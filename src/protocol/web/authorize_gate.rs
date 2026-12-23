@@ -206,7 +206,7 @@ pub(super) async fn send_app_back_to_sign_in(
         }
     }
     if let Some(session_id) = params.session_id.as_ref() {
-        if let Err(e) = state.identity.revoke_session(realm, session_id).await {
+        if let Err(e) = state.identity.require_new_sign_in(realm, session_id).await {
             tracing::warn!(error = %e, "authorize: revoking an unproved session failed");
             return handlers_common::server_error();
         }

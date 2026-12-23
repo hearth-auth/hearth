@@ -30,7 +30,7 @@ use crate::identity::{
 };
 use crate::identity::{RequiredAction, SecondFactor};
 use crate::protocol::client_info::PeerAddr;
-use crate::protocol::web::auth::{issue_auth_cookies, FirstFactor, IssuedCookies};
+use crate::protocol::web::auth::{issue_auth_cookies, FirstFactor};
 
 use super::authorize_gate::{
     mfa_use_gate, refuse_if_silent, run_authorize_gates, AuthorizeParams, Gate,
@@ -52,6 +52,7 @@ use enroll_mfa::{enroll_mfa_status, EnrollMfaStatus};
 #[template(path = "ui/required_action/update_password.html")]
 struct UpdatePasswordPageTemplate {
     error: Option<String>,
+    has_password: bool,
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -85,7 +86,7 @@ pub(super) async fn required_action_intercept(
     secure: bool,
     now: Timestamp,
 ) -> Option<Response> {
-    let mut actions = match pending_required_actions(
+    let pending = pending_required_actions(
         state,
         realm,
         user_id,
@@ -96,8 +97,8 @@ pub(super) async fn required_action_intercept(
         params.sign_in,
         params.mfa_proof,
     )
-    .await
-    {
+    .await;
+    let mut actions = match pending {
         Ok(Some(actions)) => actions,
         Ok(None) => return None,
         Err(resp) => return Some(resp),
@@ -219,6 +220,16 @@ async fn pending_required_actions(
     };
 
     let mut actions: Vec<RequiredAction> = user.required_actions().to_vec();
+    if sign_in == SignInMethod::Password && !actions.contains(&RequiredAction::UpdatePassword) {
+        match state.identity.password_has_expired(realm, user_id).await {
+            Ok(true) => actions.push(RequiredAction::UpdatePassword),
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "required actions: password age unknown; refusing");
+                return Err(handlers_common::server_error());
+            }
+        }
+    }
     if let Some(action) = scope.set_up {
         if !actions.contains(&action) {
             actions.push(action);
@@ -334,8 +345,6 @@ pub(super) async fn start_browser_actions(
     actions.sort_by_key(|a| a.priority());
     let first = actions[0];
 
-    super::auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
-
     let token = match state
         .identity
         .generate_browser_ra_token(
@@ -348,6 +357,7 @@ pub(super) async fn start_browser_actions(
             ctx.sign_in,
             access_generation,
             scope.set_up.is_some(),
+            ctx.replaces.clone(),
             None,
             now,
         )
@@ -447,7 +457,14 @@ pub(super) fn client_context(
     headers: &HeaderMap,
     peer_addr: std::net::SocketAddr,
 ) -> SessionContext {
-    crate::protocol::client_info::build_session_context(headers, peer_addr, &state.trusted_proxies)
+    SessionContext {
+        replaces: super::auth::session_in_cookie(headers, &state.cookie_secret),
+        ..crate::protocol::client_info::build_session_context(
+            headers,
+            peer_addr,
+            &state.trusted_proxies,
+        )
+    }
 }
 
 pub(super) fn forbidden_page() -> Response {
@@ -511,10 +528,7 @@ pub async fn resume_browser_flow(
         }
     };
 
-    let IssuedCookies {
-        session_cookie,
-        csrf_cookie,
-    } = issue_auth_cookies(&state.cookie_secret, realm, session.id(), secure);
+    let cookies = issue_auth_cookies(&state.cookie_secret, realm, session.id(), secure);
 
     let last_realm_cookie = super::auth::last_realm_cookie(
         &super::auth::last_realm_value(&state.identity, realm).await,
@@ -528,8 +542,7 @@ pub async fn resume_browser_flow(
 
     let mut response = Redirect::to(&location).into_response();
     append_cookie(&mut response, &clear_cookie);
-    append_cookie(&mut response, &session_cookie);
-    append_cookie(&mut response, &csrf_cookie);
+    cookies.append_to(&mut response, secure);
     append_cookie(&mut response, &last_realm_cookie);
     response
 }
@@ -565,6 +578,7 @@ pub async fn resume_oidc_flow(
         let ctx = SessionContext {
             mfa_proof: oidc_params.mfa_proof,
             sign_in: oidc_params.sign_in,
+            replaces: params.session_id.clone().map(|old| (old, realm.clone())),
             ..client.clone()
         };
         match state
@@ -573,12 +587,7 @@ pub async fn resume_oidc_flow(
             .await
         {
             Ok(session) => {
-                let replaced = params.session_id.replace(session.id().clone());
-                if let Some(old) = replaced.filter(|_| !oidc_params.browser_session_revoked) {
-                    if let Err(e) = state.identity.revoke_session(realm, &old).await {
-                        tracing::warn!(error = %e, "resume_oidc_flow: revoking the replaced session failed");
-                    }
-                }
+                params.session_id = Some(session.id().clone());
                 Some(issue_auth_cookies(
                     &state.cookie_secret,
                     realm,
@@ -610,13 +619,8 @@ pub async fn resume_oidc_flow(
     )
     .await;
     append_cookie(&mut response, &clear_cookie);
-    if let Some(IssuedCookies {
-        session_cookie,
-        csrf_cookie,
-    }) = new_session_cookies
-    {
-        append_cookie(&mut response, &session_cookie);
-        append_cookie(&mut response, &csrf_cookie);
+    if let Some(cookies) = new_session_cookies {
+        cookies.append_to(&mut response, secure);
     }
     response
 }
@@ -669,6 +673,7 @@ async fn next_required_action(
                 claims.sign_in,
                 claims.access_generation,
                 claims.old_factor_proved,
+                claims.replaces,
                 Some(&claims.flow),
                 now,
             )
@@ -997,6 +1002,10 @@ async fn advance_flow(
         append_cookie(&mut response, &ra_token::clear_ra_session_cookie(secure));
         return response;
     }
+    let client = &SessionContext {
+        replaces: claims.replaces,
+        ..client.clone()
+    };
     if claims.browser_return_to.is_some() {
         resume_browser_flow(
             state,
@@ -1122,7 +1131,8 @@ pub async fn update_password_page(
     if let Some(next) = unless_pending(&claims, RequiredAction::UpdatePassword) {
         return next;
     }
-    render_update_password_form(&state, None, ra_form_token(&state, &headers))
+    let has_password = update_password::asks_for_the_current_password(&state, &headers).await;
+    render_update_password_form(&state, None, has_password, ra_form_token(&state, &headers))
 }
 
 pub async fn update_password_submit(
@@ -1132,7 +1142,7 @@ pub async fn update_password_submit(
     Form(form): Form<UpdatePasswordForm>,
 ) -> Response {
     if read_ra_cookie(&headers).is_some() && !ra_form_ok(&state, &headers, &form.csrf) {
-        return update_password_csrf_failure(&state, &headers);
+        return update_password_csrf_failure(&state, &headers).await;
     }
     let secure = state.is_secure_request(&headers);
 
@@ -1149,17 +1159,26 @@ pub async fn update_password_submit(
         return next;
     }
     let csrf_echo = ra_form_token(&state, &headers);
+    let has_password = update_password::asks_for_the_current_password(&state, &headers).await;
 
     if *form.new_password != *form.confirm_password {
         return render_update_password_form(
             &state,
             Some("New password and confirmation do not match."),
+            has_password,
             csrf_echo,
         );
     }
 
     let access_generation = match update_password::change_required_password(
-        &state, &realm, &user_id, &token, &claims, &form, csrf_echo,
+        &state,
+        &realm,
+        &user_id,
+        &token,
+        &claims,
+        &form,
+        has_password,
+        csrf_echo,
     )
     .await
     {
@@ -1190,10 +1209,12 @@ pub async fn update_password_submit(
 fn update_password_template(
     state: &Arc<WebState>,
     error: Option<&str>,
+    has_password: bool,
     csrf: Option<String>,
 ) -> UpdatePasswordPageTemplate {
     UpdatePasswordPageTemplate {
         error: error.map(str::to_string),
+        has_password,
         chrome: false,
         active: "",
         user_email: None,
@@ -1211,15 +1232,17 @@ fn update_password_template(
 fn render_update_password_form(
     state: &Arc<WebState>,
     error: Option<&str>,
+    has_password: bool,
     csrf: Option<String>,
 ) -> Response {
-    render(&update_password_template(state, error, csrf))
+    render(&update_password_template(state, error, has_password, csrf))
 }
 
-fn update_password_csrf_failure(state: &Arc<WebState>, headers: &HeaderMap) -> Response {
+async fn update_password_csrf_failure(state: &Arc<WebState>, headers: &HeaderMap) -> Response {
     let tmpl = update_password_template(
         state,
         Some("Your session expired. Please try again."),
+        update_password::asks_for_the_current_password(state, headers).await,
         ra_form_token(state, headers),
     );
     super::templates::render_status(&tmpl, StatusCode::FORBIDDEN)

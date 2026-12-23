@@ -16,7 +16,7 @@ use crate::identity::federation::{
 };
 use crate::identity::{CreateUserRequest, IdentityError, RealmStatus, UserStatus};
 use crate::identity::{ProviderSignIn, SessionContext};
-use crate::protocol::client_info::{build_session_context, readable_client_ip, PeerAddr};
+use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
 use super::auth;
 use super::confirm_link::confirm_link_redirect;
@@ -739,7 +739,7 @@ pub(super) async fn complete_login(
 
     let ctx = SessionContext {
         sign_in: first.sign_in_method(),
-        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+        ..super::required_action::client_context(state, headers, peer_addr)
     };
     let now = state.clock.now();
     if let Some(mut ra) = super::required_action::required_action_check_browser(
@@ -760,7 +760,6 @@ pub(super) async fn complete_login(
         return ra;
     }
 
-    auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
     let session = match state
         .identity
         .start_session(realm_id, user_id, access_generation, &ctx)
@@ -775,14 +774,10 @@ pub(super) async fn complete_login(
             };
         }
     };
-    let auth::IssuedCookies {
-        session_cookie,
-        csrf_cookie,
-    } = auth::issue_auth_cookies(&state.cookie_secret, realm_id, session.id(), secure);
+    let cookies = auth::issue_auth_cookies(&state.cookie_secret, realm_id, session.id(), secure);
     state.set_current_realm(realm_id.clone());
     let mut response = Redirect::to(return_to).into_response();
-    super::handlers::append_cookie(&mut response, &session_cookie);
-    super::handlers::append_cookie(&mut response, &csrf_cookie);
+    cookies.append_to(&mut response, secure);
     super::handlers::append_cookie(&mut response, &clear_bind);
     response
 }

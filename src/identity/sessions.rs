@@ -215,7 +215,7 @@ impl SessionStore for EmbeddedSessionStore {
 mod tests {
     use super::*;
     use crate::core::Timestamp;
-    use crate::identity::types::SessionContext;
+    use crate::identity::types::{SessionContext, SessionLimits, SessionOrigin};
     use crate::storage::{EmbeddedStorageEngine, StorageConfig};
 
     #[test]
@@ -233,8 +233,8 @@ mod tests {
             Timestamp::from_micros(1_000_000),
             Timestamp::from_micros(2_000_000),
             &SessionContext::default(),
-            Some(60),
-            None,
+            SessionLimits::default(),
+            SessionOrigin::SignIn,
         );
 
         assert!(store

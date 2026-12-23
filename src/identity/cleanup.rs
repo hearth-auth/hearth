@@ -5,7 +5,8 @@ use crate::identity::magic_link::{NewestMagicLink, StoredMagicLink, UNDATED_LINK
 use crate::identity::oidc::{
     StoredDeviceCode, StoredGrantFamily, StoredPushedAuthorizationRequest,
 };
-use crate::identity::types::PendingAuthorizationRequest;
+use crate::identity::types::session::decode_session_record;
+use crate::identity::types::{PendingAuthorizationRequest, Session};
 use crate::storage::StorageEngine;
 
 mod sweep_groups;
@@ -645,6 +646,37 @@ fn sweep_session_links(
 
 const SESSION_DELETE_GRACE_MICROS: i64 = 3_600 * 1_000_000;
 
+fn holds_a_live_app(
+    realm_id: &RealmId,
+    storage: &dyn StorageEngine,
+    sign_in: &Session,
+    now: Timestamp,
+) -> Result<bool, crate::storage::StorageError> {
+    if sign_in.is_app() {
+        return Ok(false);
+    }
+    let prefix = keys::encode_session_child_prefix(sign_in.browser());
+    let rows = storage.scan(realm_id, &prefix, &keys::prefix_end(&prefix))?;
+    let ids: Vec<_> = rows
+        .iter()
+        .filter_map(|row| keys::decode_session_child_key(&row.key))
+        .collect();
+    if !ids.contains(sign_in.id()) {
+        return Ok(false);
+    }
+    for id in ids {
+        let app = storage.get_uncached(realm_id, &keys::encode_session_id(&id))?;
+        let live = app
+            .and_then(|bytes| decode_session_record(&bytes).ok())
+            .map(Session::from_storage_record)
+            .is_some_and(|session| session.is_app() && session.is_valid(now));
+        if live {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn sweep_sessions(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
@@ -656,10 +688,10 @@ fn sweep_sessions(
         &keys::session_id_scan_prefix(),
         None,
         |_, value| {
-            let Ok(record) = crate::identity::types::session::decode_session_record(value) else {
+            let Ok(record) = decode_session_record(value) else {
                 return Ok(None);
             };
-            let session = crate::identity::types::Session::from_storage_record(record);
+            let session = Session::from_storage_record(record);
             let deadline = session
                 .expires_at()
                 .as_micros()
@@ -667,14 +699,18 @@ fn sweep_sessions(
             Ok((now.as_micros() >= deadline).then(|| {
                 let [ascending, descending] =
                     keys::session_created_keys(session.id(), session.created_at());
-                [
+                let index_keys = [
                     keys::encode_user_session(session.user_id(), session.id()),
                     ascending,
                     descending,
-                ]
+                ];
+                (session, index_keys)
             }))
         },
-        |key, index_keys, batch| {
+        |key, (session, index_keys), batch| {
+            if holds_a_live_app(realm_id, storage, &session, now)? {
+                return Ok(false);
+            }
             batch.push(key.to_vec());
             if let Some(live_key) = keys::live_session_key_of_record(key) {
                 batch.push(live_key);

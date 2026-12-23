@@ -656,7 +656,7 @@ pub fn new_member() -> hearth::identity::InvitationAcceptor {
         first_name: String::new(),
         last_name: String::new(),
         password: hearth::identity::CleartextPassword::from_string(
-            "correct horse battery 42".to_string(),
+            "quartz lantern 4717 meadow orbit".to_string(),
         ),
     })
 }
