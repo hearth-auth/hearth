@@ -39,5 +39,6 @@ test('an outside sign-in with the address of an account asks for its password', 
   await unlink.getByLabel('Current password').fill(PASSWORD);
   await unlink.getByRole('button', { name: 'Unlink' }).click();
   await page.waitForURL(/\/ui\/realms\/ui-federation\/login/);
+  await expect(page.getByText('You are signed out on all devices.')).toBeVisible();
   assertPageClean(page);
 });

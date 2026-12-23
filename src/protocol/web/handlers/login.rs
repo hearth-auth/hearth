@@ -152,6 +152,7 @@ pub struct LoginQuery {
     pub return_to: Option<String>,
     pub locale: Option<String>,
     pub error: Option<String>,
+    pub notice: Option<String>,
 }
 
 fn sign_in_error_text(code: &str) -> Option<String> {
@@ -246,6 +247,11 @@ async fn login_form_impl(
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
     tmpl.federation_buttons = federation_buttons;
+    if query.notice.as_deref() == Some("unlinked") {
+        tmpl.flash = Some(Flash::success(
+            "The account is unlinked. You are signed out on all devices. Sign in again.",
+        ));
+    }
 
     let secure = state.is_secure_request(&headers);
     let (csrf_value, fresh_cookie) =
@@ -704,14 +710,18 @@ async fn login_finish(
         captcha_pending: _,
     } = prepared;
     let return_to = render_ctx.return_to.clone();
-    let session_ctx = SessionContext {
-        sign_in: crate::identity::SignInMethod::Password,
-        ..session_ctx
-    };
 
     let Ok(Some(user)) = state.identity.get_user_by_email(realm.id(), &email) else {
         reject_unknown_account(&state, &realm, &form, &client_ip, guard_ip).await;
         return render_ctx.generic_error(&email);
+    };
+
+    let Ok(access_generation) = state.identity.access_generation(realm.id(), user.id()) else {
+        return render_ctx.generic_error(&email);
+    };
+    let session_ctx = SessionContext {
+        sign_in: crate::identity::SignInMethod::Password,
+        ..session_ctx
     };
 
     let password = CleartextPassword::new(form.password.as_bytes().to_vec());
@@ -728,36 +738,19 @@ async fn login_finish(
         );
     }
     let secure = state.is_secure_request(&headers);
-    let step = match super::second_factor::second_factor_step(
+    if let Some(answer) = second_factor_answer(
         &state,
+        &headers,
         &realm,
         &user,
-        super::auth::FirstFactor::Password,
+        access_generation,
+        &render_ctx,
+        &email,
+        secure,
     )
     .await
     {
-        Ok(step) => step,
-        Err(e) => {
-            tracing::warn!(error = %e, "login: second-factor lookup failed");
-            return render_ctx.generic_error(&email);
-        }
-    };
-    match step {
-        Some(super::second_factor::SecondFactorStep::Totp) => {
-            return render_totp_step(&state, &headers, &realm, &user, &render_ctx, &email, secure);
-        }
-        Some(other) => {
-            return super::second_factor::redirect_to_second_factor(
-                &state,
-                realm.id(),
-                user.id(),
-                other,
-                super::auth::FirstFactor::Password,
-                return_to.as_deref(),
-                secure,
-            );
-        }
-        None => {}
+        return answer;
     }
 
     let now = state.clock.now();
@@ -767,6 +760,7 @@ async fn login_finish(
         user.id(),
         return_to.as_deref(),
         &session_ctx,
+        access_generation,
         super::auth::FirstFactor::Password,
         &headers,
         now,
@@ -783,12 +777,53 @@ async fn login_finish(
         &state,
         &realm,
         &user,
+        access_generation,
         &session_ctx,
         &render_ctx,
         &email,
         secure,
     )
     .await
+}
+
+async fn second_factor_answer(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    realm: &Realm,
+    user: &crate::identity::User,
+    access_generation: uuid::Uuid,
+    render_ctx: &LoginRenderCtx,
+    email: &str,
+    secure: bool,
+) -> Option<Response> {
+    let first = super::auth::FirstFactor::Password;
+    match super::second_factor::second_factor_step(state, realm, user, first).await {
+        Ok(Some(super::second_factor::SecondFactorStep::Totp)) => Some(render_totp_step(
+            state,
+            headers,
+            realm,
+            user,
+            access_generation,
+            render_ctx,
+            email,
+            secure,
+        )),
+        Ok(Some(other)) => Some(super::second_factor::redirect_to_second_factor(
+            state,
+            realm.id(),
+            user.id(),
+            other,
+            first,
+            access_generation,
+            render_ctx.return_to.as_deref(),
+            secure,
+        )),
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "login: second-factor lookup failed");
+            Some(render_ctx.generic_error(email))
+        }
+    }
 }
 
 async fn reject_unknown_account(
@@ -860,6 +895,7 @@ fn render_totp_step(
     headers: &HeaderMap,
     realm: &Realm,
     user: &crate::identity::User,
+    access_generation: uuid::Uuid,
     render_ctx: &LoginRenderCtx,
     email: &str,
     secure: bool,
@@ -869,6 +905,7 @@ fn render_totp_step(
         realm.id(),
         user.id(),
         render_ctx.return_to.as_deref(),
+        access_generation,
         secure,
         state.clock.now(),
     );
@@ -907,6 +944,7 @@ async fn start_login_session(
     state: &WebState,
     realm: &Realm,
     user: &crate::identity::User,
+    access_generation: uuid::Uuid,
     session_ctx: &SessionContext,
     render_ctx: &LoginRenderCtx,
     email: &str,
@@ -914,7 +952,7 @@ async fn start_login_session(
 ) -> Response {
     match state
         .identity
-        .create_session(realm.id(), user.id(), session_ctx)
+        .start_session(realm.id(), user.id(), access_generation, session_ctx)
         .await
     {
         Ok(session) => {

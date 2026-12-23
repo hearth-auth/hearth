@@ -29,6 +29,7 @@ class AdminGrantUserPermission extends \Hearth\Generated\Admin\Runtime\Client\Ba
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionNotFoundException
      *
@@ -40,6 +41,9 @@ class AdminGrantUserPermission extends \Hearth\Generated\Admin\Runtime\Client\Ba
         $body = (string) $response->getBody();
         if (201 === $status) {
             return null;
+        }
+        if (400 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionBadRequestException($response);
         }
         if (403 === $status) {
             throw new \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionForbiddenException($response);

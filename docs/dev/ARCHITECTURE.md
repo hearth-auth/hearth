@@ -364,6 +364,9 @@ Each layer validates what it is responsible for. **Each layer MUST validate its 
 - Read-heavy shared data MUST use lock-free structures: `core::EpochCell` (built on `crossbeam-epoch`) on the hot path. `RwLock` (`core::SwapCell`) is a fallback when lock-free is impractical, and is not permitted on the hot path.
 - `arc-swap` MUST NOT be used: 1.9.2 corrupts the heap under the `load` + `rcu` pattern and no release fixes it (tasks 26.1 and 26.5, [`reports/arc-swap-use-after-free-2026-09-21.md`](https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/arc-swap-use-after-free-2026-09-21.md)). `deny.toml` bans it.
 - `Mutex` MUST NOT be held across `.await` points. Use `tokio::sync::Mutex` only when necessary, with a comment explaining why.
+- A std lock MUST be taken through the helpers in `src/core/locks.rs`, which decide what a panic under the lock means. `make structure-check` (`xtask locks check`) refuses a bare `.lock()`, `.read()` or `.write()` in `src/`.
+  - The data is whole after each step (caches, claim maps, counters): `lock_unpoisoned()` or `lock_or_reset()` takes the lock after a panic too.
+  - A panic can leave the data half written (write-ahead log, key file, memtable, flush): `lock_or_refuse()` returns an error until a restart. `/readyz` MUST be red for each of these, and a write MUST be refused before anything is written.
 
 ### 9.2 Unsafe Code
 

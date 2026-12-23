@@ -12,6 +12,7 @@ pub struct CredentialExport {
     pub user_id: UserId,
     pub phc_string: String,
     pub created_at_micros: i64,
+    pub pepper_version: Option<u32>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -25,6 +26,14 @@ pub enum MfaFactorExport {
         user_id: UserId,
         credential: StoredWebAuthnCredential,
     },
+}
+
+impl MfaFactorExport {
+    pub fn user_id(&self) -> &UserId {
+        match self {
+            Self::Totp { user_id, .. } | Self::Passkey { user_id, .. } => user_id,
+        }
+    }
 }
 
 impl std::fmt::Debug for MfaFactorExport {
@@ -48,6 +57,7 @@ impl std::fmt::Debug for MfaFactorExport {
 pub struct RawCredential {
     pub phc_string: String,
     pub created_at_micros: Option<i64>,
+    pub pepper_version: Option<u32>,
 }
 
 #[derive(Clone, Debug)]

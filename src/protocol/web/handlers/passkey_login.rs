@@ -271,11 +271,12 @@ async fn refuse_passkey(
 async fn passkey_second_factor_gate(
     state: &Arc<WebState>,
     realm: &Realm,
-    user_id: &crate::core::UserId,
-    user_verified: bool,
+    auth_result: &crate::identity::WebAuthnAuthResult,
     secure: bool,
     return_to: Option<&str>,
 ) -> Option<Response> {
+    let user_id = auth_result.user_id();
+    let user_verified = auth_result.user_verified();
     let require_mfa_after_passkey = realm.config().passkey_requires_mfa.unwrap_or(false);
 
     if user_verified && !require_mfa_after_passkey {
@@ -316,6 +317,7 @@ async fn passkey_second_factor_gate(
             user_id,
             owed,
             first,
+            auth_result.access_generation(),
             return_to,
             secure,
         );
@@ -397,9 +399,8 @@ async fn passkey_complete_for_user(
 
     let user_verified = auth_result.user_verified();
 
-    let user = auth_result.user_id();
     if let Some(response) =
-        passkey_second_factor_gate(state, realm, user, user_verified, secure, return_to).await
+        passkey_second_factor_gate(state, realm, &auth_result, secure, return_to).await
     {
         return response;
     }
@@ -420,6 +421,7 @@ async fn passkey_complete_for_user(
         auth_result.user_id(),
         return_to,
         &session_ctx,
+        auth_result.access_generation(),
         super::auth::FirstFactor::Passkey,
         headers,
         now,
@@ -431,10 +433,25 @@ async fn passkey_complete_for_user(
     }
 
     revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
+    start_passkey_session(state, realm, &auth_result, &session_ctx, return_to, secure).await
+}
 
+async fn start_passkey_session(
+    state: &WebState,
+    realm: &Realm,
+    auth_result: &crate::identity::WebAuthnAuthResult,
+    session_ctx: &SessionContext,
+    return_to: Option<&str>,
+    secure: bool,
+) -> Response {
     match state
         .identity
-        .create_session(realm.id(), auth_result.user_id(), &session_ctx)
+        .start_session(
+            realm.id(),
+            auth_result.user_id(),
+            auth_result.access_generation(),
+            session_ctx,
+        )
         .await
     {
         Ok(session) => {

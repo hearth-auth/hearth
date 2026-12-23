@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use super::prelude::*;
+use super::RealmConfig;
 use super::{
     email, federation, oidc, ra_token, types, AgentExport, AgentId, AuditContext,
     AuthenticationOptions, AuthorizationRequest, AuthorizationResponse, AuthorizationScopes,
@@ -19,7 +20,7 @@ use super::{
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
     RevocationExport, ScimMappingExport, ScimMembersStored, SecondFactors, Session, SessionContext,
-    SessionId, SignInMethod, SignedIn, Timestamp, TokenClaims, TokenExchangeRequest,
+    SessionId, SignInMethod, Timestamp, TokenClaims, TokenExchangeRequest,
     TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
     TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
     UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest,
@@ -27,6 +28,8 @@ use super::{
     Webhook, WebhookId,
 };
 
+#[macro_use]
+mod calls;
 mod carried;
 use carried::Carried;
 
@@ -81,115 +84,6 @@ async fn off_thread<T: Send + 'static>(
         })
 }
 
-macro_rules! identity_facade {
-    (
-        hot_path {
-            $(
-                $(#[$hot_meta:meta])*
-                fn $hot:ident($($hot_arg:ident: $hot_ty:ty),* $(,)?) -> $hot_ret:ty;
-            )*
-        }
-        blocking {
-            $(
-                $(#[$meta:meta])*
-                fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> Result<$ok:ty, IdentityError>;
-            )*
-        }
-        infallible {
-            $(
-                $(#[$plain_meta:meta])*
-                fn $plain:ident($($plain_arg:ident: $plain_ty:ty),* $(,)?) -> $plain_ret:ty;
-            )*
-        }
-        own_error {
-            $(
-                $(#[$own_meta:meta])*
-                fn $own:ident($($own_arg:ident: $own_ty:ty),* $(,)?) -> Result<$own_ok:ty, $own_err:ty>;
-            )*
-        }
-        effect_only {
-            $(
-                $(#[$effect_meta:meta])*
-                fn $effect:ident($($effect_arg:ident: $effect_ty:ty),* $(,)?);
-            )*
-        }
-    ) => {
-        impl IdentityFacade {
-            $(
-                $(#[$hot_meta])*
-                pub fn $hot(&self, $($hot_arg: $hot_ty),*) -> $hot_ret {
-                    self.engine.$hot($($hot_arg),*)
-                }
-            )*
-
-            $(
-                $(#[$meta])*
-                pub async fn $name(&self, $($arg: $ty),*) -> Result<$ok, IdentityError> {
-                    let engine = Arc::clone(&self.engine);
-                    $(let $arg = <$ty as Carried>::own($arg);)*
-                    off_thread(stringify!($name), self.acting.clone(), move || {
-                        engine.$name($(<$ty as Carried>::lend(&$arg)),*)
-                    })
-                    .await
-                }
-            )*
-
-            $(
-                $(#[$plain_meta])*
-                pub async fn $plain(
-                    &self,
-                    $($plain_arg: $plain_ty),*
-                ) -> Result<$plain_ret, IdentityError> {
-                    let engine = Arc::clone(&self.engine);
-                    $(let $plain_arg = <$plain_ty as Carried>::own($plain_arg);)*
-                    off_thread(stringify!($plain), self.acting.clone(), move || {
-                        Ok(engine.$plain($(<$plain_ty as Carried>::lend(&$plain_arg)),*))
-                    })
-                    .await
-                }
-            )*
-        }
-
-        impl IdentityFacade {
-            $(
-                $(#[$own_meta])*
-                pub async fn $own(&self, $($own_arg: $own_ty),*) -> Result<$own_ok, $own_err> {
-                    let engine = Arc::clone(&self.engine);
-                    $(let $own_arg = <$own_ty as Carried>::own($own_arg);)*
-                    off_thread(stringify!($own), self.acting.clone(), move || {
-                        Ok(engine.$own($(<$own_ty as Carried>::lend(&$own_arg)),*))
-                    })
-                    .await
-                    .unwrap_or_else(|unfinished| Err(<$own_err>::from(unfinished)))
-                }
-            )*
-
-            $(
-                $(#[$effect_meta])*
-                pub async fn $effect(&self, $($effect_arg: $effect_ty),*) {
-                    let engine = Arc::clone(&self.engine);
-                    $(let $effect_arg = <$effect_ty as Carried>::own($effect_arg);)*
-                    off_thread(stringify!($effect), self.acting.clone(), move || {
-                        engine.$effect($(<$effect_ty as Carried>::lend(&$effect_arg)),*);
-                        Ok(())
-                    })
-                    .await
-                    .unwrap_or_default();
-                }
-            )*
-        }
-
-        #[cfg(test)]
-        const FACADE_METHODS: &[&str] = &[
-            $(stringify!($hot),)*
-            $(stringify!($name),)*
-            $(stringify!($plain),)*
-            $(stringify!($own),)*
-            $(stringify!($effect),)*
-        ];
-    };
-}
-
 identity_facade! {
     hot_path {
         fn get_user(realm_id: &RealmId, user_id: &UserId) -> Result<Option<User>, IdentityError>;
@@ -197,6 +91,10 @@ identity_facade! {
             realm_id: &RealmId,
             email: &str,
         ) -> Result<Option<User>, IdentityError>;
+        fn access_generation(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<uuid::Uuid, IdentityError>;
         fn get_session(
             realm_id: &RealmId,
             session_id: &SessionId,
@@ -236,6 +134,7 @@ identity_facade! {
             user_id: &UserId,
             pending_actions: Vec<RequiredAction>,
             oidc_params: ra_token::OidcParams,
+            access_generation: uuid::Uuid,
             flow: Option<&str>,
             now: Timestamp,
         ) -> Result<String, IdentityError>;
@@ -247,6 +146,7 @@ identity_facade! {
             mfa_proof: MfaProof,
             inbox_first_factor: bool,
             sign_in: SignInMethod,
+            access_generation: uuid::Uuid,
             old_factor_proved: bool,
             flow: Option<&str>,
             now: Timestamp,
@@ -341,12 +241,14 @@ identity_facade! {
             user_id: &UserId,
             ra_session_token: &str,
             ra_expires_at: Timestamp,
+            access_generation: uuid::Uuid,
             current_password: CleartextPassword,
             new_password: CleartextPassword,
-        ) -> Result<(), IdentityError>;
-        fn create_session(
+        ) -> Result<uuid::Uuid, IdentityError>;
+        fn start_session(
             realm_id: &RealmId,
             user_id: &UserId,
+            access_generation: uuid::Uuid,
             context: &SessionContext,
         ) -> Result<Session, IdentityError>;
         fn sign_out(
@@ -487,8 +389,7 @@ identity_facade! {
         fn approve_device_from_session(
             realm_id: &RealmId,
             user_code: &str,
-            user_id: &UserId,
-            signed_in: SignedIn,
+            session_id: &SessionId,
             client_ip: Option<&str>,
         ) -> Result<(), IdentityError>;
         fn pending_device_authorization(
@@ -552,6 +453,20 @@ identity_facade! {
             user_id: &UserId,
             code: &str,
         ) -> Result<(), IdentityError>;
+        fn start_totp_replacement(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<(), IdentityError>;
+        fn pending_totp_replacement(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<Option<TotpEnrollment>, IdentityError>;
+        fn confirm_totp_replacement(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            access_generation: uuid::Uuid,
+            code: &str,
+        ) -> Result<uuid::Uuid, IdentityError>;
         fn verify_totp(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -573,7 +488,7 @@ identity_facade! {
             user_id: &UserId,
             code: &str,
         ) -> Result<(), IdentityError>;
-        fn check_second_factor_budget(
+        fn claim_second_factor_guess(
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<(), IdentityError>;
@@ -676,7 +591,10 @@ identity_facade! {
             realm_id: &RealmId,
             email: &str,
         ) -> Result<MagicLinkResponse, IdentityError>;
-        fn validate_magic_link(realm_id: &RealmId, token: &str) -> Result<UserId, IdentityError>;
+        fn redeem_magic_link(
+            realm_id: &RealmId,
+            token: &str,
+        ) -> Result<crate::identity::MagicLinkSignIn, IdentityError>;
         fn register_user(
             realm_id: &RealmId,
             request: RegisterUserRequest,
@@ -1040,7 +958,30 @@ identity_facade! {
             request: &CreateRealmRequest,
             requested_id: Option<RealmId>,
             signing_key_pkcs8: Option<&[u8]>,
+            restore: Option<&types::RealmRestoreStart>,
         ) -> Result<Realm, IdentityError>;
+        fn continue_realm_restore(
+            realm_id: &RealmId,
+            restore: &types::RealmRestoreStart,
+        ) -> Result<(), IdentityError>;
+        fn restart_realm_restore(
+            realm_id: &RealmId,
+            request: &CreateRealmRequest,
+            signing_key_pkcs8: Option<&[u8]>,
+            restore: &types::RealmRestoreStart,
+        ) -> Result<(), IdentityError>;
+        fn renew_realm_restore(
+            realm_id: &RealmId,
+            run: types::RestoreRunId,
+        ) -> Result<(), IdentityError>;
+        fn stop_realm_restore(
+            realm_id: &RealmId,
+            run: types::RestoreRunId,
+        ) -> Result<(), IdentityError>;
+        fn finish_realm_restore(
+            realm_id: &RealmId,
+            run: types::RestoreRunId,
+        ) -> Result<(), IdentityError>;
         fn import_user(
             realm_id: &RealmId,
             request: &ImportUserRequest,
@@ -1059,6 +1000,7 @@ identity_facade! {
             signing_key_pkcs8: Option<&[u8]>,
             id_token_rsa_pkcs8: Option<&[u8]>,
         ) -> Result<(), IdentityError>;
+        fn restorable_realm_settings(config: &RealmConfig) -> Result<RealmConfig, IdentityError>;
         fn import_client(
             realm_id: &RealmId,
             request: &ImportClientRequest,
@@ -1444,11 +1386,13 @@ identity_facade! {
         ) -> Vec<Result<User, IdentityError>>;
         fn active_org_context(
             realm_id: &RealmId,
+            user_id: &UserId,
             org_id: Option<OrganizationId>,
         ) -> Option<OrganizationId>;
         fn flush_approval_webhook_outbox(realm_id: &RealmId) -> (u64, u64);
         fn is_storage_healthy() -> bool;
         fn is_write_fenced() -> bool;
+        fn password_pepper_versions() -> Vec<u32>;
     }
     own_error {
         fn validate_ra_token(

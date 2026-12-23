@@ -10,6 +10,7 @@ struct Cookie {
     path: String,
 }
 
+#[derive(Clone)]
 pub struct Browser {
     app: axum::Router,
     jar: Vec<Cookie>,

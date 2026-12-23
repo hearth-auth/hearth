@@ -160,7 +160,7 @@ impl PrevNextPager {
             format!("{base_url}?before={id}&pos={prev_pos}&per_page={per_page}{tail}")
         });
         let next_href = next.map(|id| {
-            let next_pos = pos + shown;
+            let next_pos = pos.saturating_add(shown);
             format!("{base_url}?after={id}&pos={next_pos}&per_page={per_page}{tail}")
         });
         Self::build(
@@ -217,7 +217,7 @@ impl PrevNextPager {
         let (range_start, range_end) = if shown == 0 {
             (0, 0)
         } else {
-            (pos + 1, pos + shown)
+            (pos.saturating_add(1), pos.saturating_add(shown))
         };
         Self {
             total,
@@ -487,6 +487,21 @@ mod tests {
             ellipsis_count >= 2,
             "middle page on large set must have 2 ellipsis items"
         );
+    }
+
+    #[test]
+    fn a_position_at_the_end_of_the_range_does_not_overflow() {
+        let pager = PrevNextPager::from_cursors(
+            1,
+            25,
+            u64::MAX,
+            1,
+            Some("a"),
+            Some("b"),
+            "/ui/admin/users",
+            "",
+        );
+        assert_eq!((pager.range_start, pager.range_end), (u64::MAX, u64::MAX));
     }
 
     #[test]

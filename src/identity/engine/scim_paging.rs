@@ -1,6 +1,7 @@
+use crate::core::LockUnpoisoned;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use crate::core::{PagedResult, RealmId, MAX_PAGE_LIMIT};
 use crate::identity::error::IdentityError;
@@ -26,17 +27,13 @@ impl PositionMemo {
 
     fn get(&self, realm_id: &RealmId, position: u64) -> Option<Vec<u8>> {
         self.last_keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_unpoisoned()
             .get(&(realm_id.clone(), position))
             .cloned()
     }
 
     fn remember(&self, realm_id: &RealmId, position: u64, last_key: Vec<u8>) {
-        let mut last_keys = self
-            .last_keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut last_keys = self.last_keys.lock_unpoisoned();
         let key = (realm_id.clone(), position);
         if last_keys.len() >= MEMO_MAX_POSITIONS && !last_keys.contains_key(&key) {
             last_keys.clear();
@@ -46,10 +43,7 @@ impl PositionMemo {
 
     #[cfg(test)]
     fn len(&self) -> usize {
-        self.last_keys
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        self.last_keys.lock_unpoisoned().len()
     }
 }
 

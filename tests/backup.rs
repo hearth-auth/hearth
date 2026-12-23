@@ -540,8 +540,10 @@ async fn overwrite_mode_refuses_over_a_live_realm() {
         mode: RestoreMode::Overwrite,
         ..import_opts_with_passphrase()
     };
+    let later = export_realm_to_file(&src, &realm, &ExportOptions::default());
+    let later = BackupArchive::open(later.path()).expect("open");
     let err = importer
-        .import_realm(&slug, &reader, &opts)
+        .import_realm(&slug, &later, &opts)
         .expect_err("overwrite over a live realm must be refused");
     assert!(
         matches!(err, hearth::backup::BackupError::RealmExists { .. }),
@@ -3324,6 +3326,9 @@ fn mint_update_ra_token(
             hearth::identity::MfaProof::None,
             false,
             hearth::identity::SignInMethod::Password,
+            h.identity()
+                .access_generation(realm, user)
+                .expect("access generation"),
             false,
             None,
             now,
@@ -3426,6 +3431,9 @@ async fn restore_keeps_ended_required_action_flows() {
             &user,
             &update_ra_token,
             ra_expires,
+            src.identity()
+                .access_generation(&realm, &user)
+                .expect("access generation"),
             &password,
             &new_password,
         )
@@ -3463,6 +3471,9 @@ async fn restore_keeps_ended_required_action_flows() {
         &user,
         &update_ra_token,
         ra_expires,
+        dst.identity()
+            .access_generation(&realm, &user)
+            .expect("access generation"),
         &new_password,
         &CleartextPassword::from_string("Yet-An0ther-S3cret!".to_string()),
     );

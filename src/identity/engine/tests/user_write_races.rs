@@ -10,15 +10,20 @@ use crate::storage::{Precondition, ScanEntry, StorageDurabilityHandle, StorageEr
 
 type AfterRead = (Vec<u8>, Box<dyn FnOnce() + Send>);
 
-struct HookedStorage {
+pub(super) struct HookedStorage {
     inner: Arc<dyn StorageEngine>,
     after_read: Mutex<Option<AfterRead>>,
-    fail_batch: AtomicBool,
+    pub(super) fail_batch: AtomicBool,
+    pub(super) fail_plain_batch: AtomicBool,
     lose_answer: AtomicBool,
     fail_deletes: AtomicBool,
 }
 
 impl HookedStorage {
+    pub(super) fn on_reading(&self, key: Vec<u8>, act: impl FnOnce() + Send + 'static) {
+        *self.after_read.lock().expect("after_read") = Some((key, Box::new(act)));
+    }
+
     fn fail_if_armed(&self) -> Result<(), StorageError> {
         if self.fail_batch.swap(false, Ordering::SeqCst) {
             return Err(StorageError::Io(std::io::Error::other(
@@ -92,6 +97,11 @@ impl StorageEngine for HookedStorage {
         deletes: &[Vec<u8>],
     ) -> Result<(), StorageError> {
         self.fail_if_armed()?;
+        if self.fail_plain_batch.swap(false, Ordering::SeqCst) {
+            return Err(StorageError::Io(std::io::Error::other(
+                "test: the plain batch write failed",
+            )));
+        }
         self.inner.write_batch(realm_id, puts, deletes)
     }
 
@@ -129,7 +139,7 @@ impl StorageEngine for HookedStorage {
 
 pub(super) struct Fixture {
     _dir: tempfile::TempDir,
-    storage: Arc<HookedStorage>,
+    pub(super) storage: Arc<HookedStorage>,
     pub(super) clock: Arc<FakeClock>,
     pub(super) engine: Arc<EmbeddedIdentityEngine>,
     pub(super) realm: RealmId,
@@ -148,6 +158,7 @@ impl Fixture {
             ),
             after_read: Mutex::new(None),
             fail_batch: AtomicBool::new(false),
+            fail_plain_batch: AtomicBool::new(false),
             lose_answer: AtomicBool::new(false),
             fail_deletes: AtomicBool::new(false),
         });
@@ -187,8 +198,7 @@ impl Fixture {
         act: impl FnOnce(&EmbeddedIdentityEngine, &RealmId) + Send + 'static,
     ) {
         let (engine, realm) = (Arc::clone(&self.engine), self.realm.clone());
-        *self.storage.after_read.lock().expect("after_read") =
-            Some((key, Box::new(move || act(&engine, &realm))));
+        self.storage.on_reading(key, move || act(&engine, &realm));
     }
 
     pub(super) fn fail_single_deletes(&self) {
@@ -248,7 +258,7 @@ fn new_email(email: &str) -> UpdateUserRequest {
     }
 }
 
-fn disable(engine: &EmbeddedIdentityEngine, realm: &RealmId, user: &UserId) {
+pub(super) fn disable(engine: &EmbeddedIdentityEngine, realm: &RealmId, user: &UserId) {
     engine
         .update_user(
             realm,

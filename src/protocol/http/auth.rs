@@ -500,6 +500,11 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
             (StatusCode::NOT_FOUND, "not found")
         }
         IdentityError::RealmSuspended => (StatusCode::FORBIDDEN, "realm suspended"),
+        IdentityError::RealmRestoreRunning | IdentityError::RealmRestoreLost => (
+            StatusCode::CONFLICT,
+            "a restore of this realm is running; wait until it ends, or two minutes after its \
+             node stopped",
+        ),
         IdentityError::RealmNotArchived => (
             StatusCode::CONFLICT,
             "only archived realms can be permanently deleted",
@@ -824,9 +829,8 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
         RbacError::InvalidPermission { .. }
         | RbacError::InvalidRoleName { .. }
         | RbacError::InvalidGroupSlug { .. }
-        | RbacError::AdminRoleNeedsRealmScope { .. } => {
-            (StatusCode::BAD_REQUEST, "invalid_request")
-        }
+        | RbacError::AdminRoleNeedsRealmScope { .. }
+        | RbacError::NotAMemberOfTheOrganization => (StatusCode::BAD_REQUEST, "invalid_request"),
         RbacError::CycleDetected { .. } => (StatusCode::BAD_REQUEST, "cycle_detected"),
         RbacError::DepthExceeded { .. }
         | RbacError::BreadthExceeded { .. }

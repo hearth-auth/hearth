@@ -7,8 +7,8 @@ use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::types::{ExternalIdChange, OrganizationRole, User};
 
+use super::access_cut::{Ending, RowChange};
 use super::scim_ids::ScimSubject;
-use super::user_write::LinkedRows;
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
 pub(super) const VERIFIED_ELSEWHERE: &str = "email_verified_outside_federated_login_browser";
@@ -93,7 +93,7 @@ impl EmbeddedIdentityEngine {
         idp_id: &IdpId,
         issuer: &str,
         external_sub: &str,
-    ) -> Result<LinkedRows, IdentityError> {
+    ) -> Result<RowChange, IdentityError> {
         let connector = self.row_as_seen(realm_id, keys::encode_idp_key(idp_id))?;
         let held = connector.expected.as_deref();
         let held = held.ok_or(IdentityError::FederationInvalidState)?;
@@ -122,13 +122,14 @@ impl EmbeddedIdentityEngine {
             .map(|sub| keys::encode_federation_ext_key(idp_id, sub))
             .into_iter()
             .collect();
-        Ok(LinkedRows {
+        Ok(RowChange {
             puts: vec![
                 (reverse.key.clone(), owner),
                 (forward.key.clone(), external_sub.as_bytes().to_vec()),
             ],
             conditions: vec![connector, reverse, forward],
             deletes,
+            ..RowChange::default()
         })
     }
 
@@ -146,17 +147,17 @@ impl EmbeddedIdentityEngine {
             let owner = <[u8; 16]>::try_from(entry.value.as_slice()).ok();
             let owner = owner.map(|user| UserId::new(uuid::Uuid::from_bytes(user)));
             if let Some(user_id) = &owner {
-                self.end_sessions_through(realm_id, user_id, idp_id)?;
-                let fwd_key = keys::encode_federation_ext_fwd_key(user_id, idp_id);
+                self.end_access_with(realm_id, user_id, Ending::Through(idp_id), || {
+                    let forward = keys::encode_federation_ext_fwd_key(user_id, idp_id);
+                    Ok(RowChange {
+                        deletes: vec![forward, entry.key.clone()],
+                        ..RowChange::default()
+                    })
+                })?;
+            } else {
                 self.storage
-                    .delete(realm_id, &fwd_key)
+                    .delete(realm_id, &entry.key)
                     .map_err(Self::storage_err)?;
-            }
-            self.storage
-                .delete(realm_id, &entry.key)
-                .map_err(Self::storage_err)?;
-            if let Some(user_id) = &owner {
-                self.end_sessions_through(realm_id, user_id, idp_id)?;
             }
         }
         Ok(entries.len())
@@ -426,22 +427,26 @@ impl FederationEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
-        let forward_key = keys::encode_federation_ext_fwd_key(user_id, idp_id);
-        self.remove_sign_in_way(
-            realm_id,
-            user_id,
-            &forward_key,
-            |held| {
-                let external_sub =
-                    std::str::from_utf8(held).map_err(|e| IdentityError::Serialization {
-                        reason: e.to_string(),
-                    })?;
-                self.end_sessions_through(realm_id, user_id, idp_id)?;
-                Ok(vec![keys::encode_federation_ext_key(idp_id, external_sub)])
-            },
-            || IdentityError::FederationNotLinked,
-        )?;
-        self.end_sessions_through(realm_id, user_id, idp_id)?;
+        self.end_access_with(realm_id, user_id, Ending::All, || {
+            let forward = keys::encode_federation_ext_fwd_key(user_id, idp_id);
+            let forward = self.row_as_seen(realm_id, forward)?;
+            let held = forward.expected.as_deref();
+            let held = std::str::from_utf8(held.ok_or(IdentityError::FederationNotLinked)?);
+            let external_sub = held.map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+            let deletes = vec![
+                keys::encode_federation_ext_key(idp_id, external_sub),
+                forward.key.clone(),
+            ];
+            let other = self.another_way_in(realm_id, user_id, &forward.key)?;
+            let conditions = other.into_iter().chain([forward]).collect();
+            Ok(RowChange {
+                conditions,
+                deletes,
+                ..RowChange::default()
+            })
+        })?;
         self.record_audit(
             realm_id,
             None,

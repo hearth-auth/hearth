@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::sync::Arc;
 
 use askama::Template;
@@ -108,10 +109,7 @@ pub async fn inbox(headers: HeaderMap, State(state): State<Arc<MailcatcherState>
         return Redirect::to("/dev/mail/login").into_response();
     }
     let emails = {
-        let inbox = state
-            .inbox
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inbox = state.inbox.lock_unpoisoned();
         inbox
             .iter()
             .rev()
@@ -135,10 +133,7 @@ pub async fn email_detail(
         return Redirect::to("/dev/mail/login").into_response();
     }
     let email = {
-        let inbox = state
-            .inbox
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inbox = state.inbox.lock_unpoisoned();
         inbox
             .iter()
             .find(|e| e.id.to_string() == id)
@@ -166,10 +161,7 @@ pub async fn delete_email(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let deleted = {
-        let mut inbox = state
-            .inbox
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inbox = state.inbox.lock_unpoisoned();
         let before = inbox.len();
         inbox.retain(|e| e.id.to_string() != id);
         inbox.len() < before
@@ -188,11 +180,7 @@ pub async fn clear_inbox(
     if !is_authenticated(&state, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    state
-        .inbox
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
+    state.inbox.lock_unpoisoned().clear();
     Redirect::to("/dev/mail").into_response()
 }
 

@@ -15,6 +15,7 @@ use crate::identity::oidc::{
 use crate::identity::prelude::*;
 use crate::identity::tokens::{self, issued_client_id, Audience, SigningKey, TokenClaims};
 use crate::identity::types::User;
+use crate::storage::Precondition;
 
 use super::validate_claim_payload;
 use super::EmbeddedIdentityEngine;
@@ -62,7 +63,8 @@ impl EmbeddedIdentityEngine {
         let code_hash = Self::sha256_hex(request.code.as_bytes());
         let code_key = keys::encode_oauth_code(&code_hash);
 
-        let stored_code = self.claim_authorization_code(realm_id, &code_hash, &code_key)?;
+        let (stored_code, code_row) =
+            self.claim_authorization_code(realm_id, &code_hash, &code_key)?;
 
         let now = self.clock.now();
         self.check_code_exchange_request(realm_id, request, &stored_code, now)?;
@@ -90,6 +92,8 @@ impl EmbeddedIdentityEngine {
             &stored_code.user_id,
             stored_code.mfa_proof,
             stored_code.auth_time,
+            stored_code.access_generation,
+            stored_code.authorizing_session_id.as_ref(),
             stored_code.browser_address.clone(),
         )?;
         if let Some(authorizing) = stored_code.authorizing_session_id.as_ref() {
@@ -134,7 +138,7 @@ impl EmbeddedIdentityEngine {
             realm_id,
             request,
             &code_hash,
-            &code_key,
+            code_row,
             &stored_code,
             session.id(),
         )?;
@@ -186,7 +190,11 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::UnsupportedGrantType);
         }
         if !client.redirect_uris().contains(&stored_code.redirect_uri)
-            || self.issued_before_client_cutoff(realm_id, stored_code)?
+            || self.is_client_uuid_cut_off(
+                realm_id,
+                *stored_code.client_id.as_uuid(),
+                stored_code.created_at.as_micros() / 1_000_000,
+            )
         {
             return Err(IdentityError::InvalidAuthorizationCode);
         }
@@ -245,9 +253,9 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         code_hash: &str,
         code_key: &[u8],
-    ) -> Result<StoredAuthorizationCode, IdentityError> {
+    ) -> Result<(StoredAuthorizationCode, Precondition), IdentityError> {
         let lock = self.code_exchange_lock(code_hash);
-        let _guard = lock.lock().expect("code_exchange_lock poisoned");
+        let _guard = lock.hold();
 
         let code_bytes = self
             .storage
@@ -271,7 +279,11 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidAuthorizationCode);
         }
 
-        Ok(code)
+        let row = Precondition {
+            key: code_key.to_vec(),
+            expected: Some(code_bytes),
+        };
+        Ok((code, row))
     }
 
     fn check_code_exchange_request(
@@ -603,7 +615,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &TokenExchangeRequest,
         code_hash: &str,
-        code_key: &[u8],
+        code_row: Precondition,
         stored_code: &StoredAuthorizationCode,
         session_id: &SessionId,
     ) -> Result<(), IdentityError> {
@@ -615,9 +627,19 @@ impl EmbeddedIdentityEngine {
             serde_json::to_vec(&spent_code).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
-        self.storage
-            .put(realm_id, code_key, &spent_bytes)
-            .map_err(Self::storage_err)?;
+        let spent = [(code_row.key.clone(), spent_bytes)];
+        let written = self.write_if(realm_id, &[code_row], &spent, &[]);
+        if !matches!(written, Ok(true)) {
+            tracing::info!(
+                realm_id = %realm_id,
+                client_id = %request.client_id,
+                "authorization code not spent; its session is ended"
+            );
+            self.revoke_session(realm_id, session_id)?;
+        }
+        if !written? {
+            return Err(IdentityError::InvalidAuthorizationCode);
+        }
         if self
             .storage
             .get(realm_id, &keys::encode_consumed_code_reuse(code_hash))

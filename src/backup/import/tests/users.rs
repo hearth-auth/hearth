@@ -89,7 +89,7 @@ fn a_restore_shares_each_durable_write_among_many_users() {
     );
 }
 
-fn capture_info_logs(f: impl FnOnce()) -> String {
+pub(super) fn capture_info_logs(f: impl FnOnce()) -> String {
     #[derive(Clone, Default)]
     struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
     impl std::io::Write for Capture {
@@ -182,71 +182,34 @@ fn a_restore_logs_its_progress_at_a_fixed_interval() {
 
 #[test]
 fn a_repeated_email_in_the_archive_is_skipped_and_reported() {
-    let rig = make_rig();
     let mut lines: Vec<String> = (0..5).map(numbered_user_line).collect();
     let mut repeat: serde_json::Value = serde_json::from_str(&numbered_user_line(9)).expect("json");
     repeat["email"] = serde_json::json!("user00002@example.com");
     lines.insert(3, repeat.to_string());
     let users: String = lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
 
-    let (report, realm, _) = restore_users(&rig, &users, RestoreMode::Skip);
+    for mode in [RestoreMode::Skip, RestoreMode::Overwrite] {
+        let rig = make_rig();
+        let (report, realm, _) = restore_users(&rig, &users, mode);
 
-    assert_eq!(report.users.created, 5);
-    assert_eq!(report.users.skipped, 1);
-    assert_eq!(report.users.errored, 0);
-    assert_eq!(report.conflicts.len(), 1, "{:?}", report.conflicts);
-    assert_eq!(report.conflicts[0].entity_type, "user");
-    assert_eq!(report.conflicts[0].identifier, "user00002@example.com");
-    assert_eq!(report.conflicts[0].reason, "email already exists");
-    let kept = rig
-        .identity
-        .get_user_by_email(&realm, "user00002@example.com")
-        .expect("get")
-        .expect("stored");
-    assert_eq!(
-        kept.id().as_uuid().to_string(),
-        "00000000-0000-0000-0001-000000000002",
-        "the first line with the email is kept"
-    );
-}
-
-#[test]
-fn a_repeated_email_in_the_archive_is_overwritten_in_overwrite_mode() {
-    let rig = make_rig();
-    let mut lines: Vec<String> = (0..5).map(numbered_user_line).collect();
-    for later in [9, 10] {
-        let mut repeat: serde_json::Value =
-            serde_json::from_str(&numbered_user_line(later)).expect("json");
-        repeat["email"] = serde_json::json!("user00002@example.com");
-        lines.push(repeat.to_string());
-    }
-    let users: String = lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
-
-    let (report, realm, _) = restore_users(&rig, &users, RestoreMode::Overwrite);
-
-    assert_eq!(report.users.created, 5);
-    assert_eq!(report.users.overwritten, 2);
-    assert_eq!(report.users.errored, 0);
-    let kept = rig
-        .identity
-        .get_user_by_email(&realm, "user00002@example.com")
-        .expect("get")
-        .expect("stored");
-    assert_eq!(
-        kept.id().as_uuid().to_string(),
-        "00000000-0000-0000-0001-000000000010",
-        "the last line with the email wins"
-    );
-    let replaced = crate::core::UserId::new(
-        uuid::Uuid::parse_str("00000000-0000-0000-0001-000000000002").expect("uuid"),
-    );
-    assert!(
-        rig.identity
-            .get_user(&realm, &replaced)
+        assert_eq!(report.users.created, 5);
+        assert_eq!(report.users.skipped, 1);
+        assert_eq!(report.users.errored, 0);
+        assert_eq!(report.conflicts.len(), 1, "{:?}", report.conflicts);
+        assert_eq!(report.conflicts[0].entity_type, "user");
+        assert_eq!(report.conflicts[0].identifier, "user00002@example.com");
+        assert_eq!(report.conflicts[0].reason, "email already exists");
+        let kept = rig
+            .identity
+            .get_user_by_email(&realm, "user00002@example.com")
             .expect("get")
-            .is_none(),
-        "the overwritten user is gone"
-    );
+            .expect("stored");
+        assert_eq!(
+            kept.id().as_uuid().to_string(),
+            "00000000-0000-0000-0001-000000000002",
+            "the first line with the email is kept"
+        );
+    }
 }
 
 #[test]

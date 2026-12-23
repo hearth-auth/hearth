@@ -274,6 +274,8 @@ All `/admin/*` routes require a bearer token whose `permissions` claim contains 
 
 Every OAuth endpoint also answers under the realm's own address, `/realms/{realm_name}/{endpoint}`, without `X-Realm-ID` and with the same behaviour: `/authorize`, `/as/par`, `/token`, `/revoke`, `/introspect`, `/device_authorization`, `/userinfo`, `/end_session`, `/register`, `/clients`, `/v1/me/permissions`, `/oauth/authorize` and `/oauth/consents`.
 
+`POST /v1/{realm}/auth/magic-link` mails a sign-in link. `{realm}` is the name or the ID of the realm; if a realm has that name, it wins.
+
 ---
 
 ## Files at a glance
@@ -685,6 +687,9 @@ passwords (the login lockout) or TOTP codes (the TOTP guess budget). No proof
 is checked until the lockout ends. Every step-up surface answers a locked
 account this way: passkey enrolment and removal here and on the account page,
 and the console's step-up forms.
+
+Removing a passkey ends all sessions of the user, on every device, and the
+refresh tokens of their apps. The user signs in again.
 
 **Response `503 Service Unavailable`:** `{"error": "temporarily_unavailable"}`
 with a `Retry-After` header — the KDF admission gate shed the password

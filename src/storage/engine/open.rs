@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -16,7 +17,7 @@ use crate::storage::sst::{self, SstReader};
 use crate::storage::wal::{segment, Wal};
 
 use super::files::SstFiles;
-use super::{DirLockGuard, RestoreFinisher, OPEN_DIRS};
+use super::{DirLockGuard, RestoreFinisher, StorageConfig, OPEN_DIRS};
 
 pub(super) fn lock_data_dir(
     data_dir: &Path,
@@ -28,7 +29,7 @@ pub(super) fn lock_data_dir(
         .canonicalize()
         .unwrap_or_else(|_| data_dir.to_path_buf());
     {
-        let mut dirs = OPEN_DIRS.lock().expect("OPEN_DIRS mutex poisoned");
+        let mut dirs = OPEN_DIRS.lock_unpoisoned();
         if !dirs.insert(canonical_dir.clone()) {
             return Err(StorageError::AlreadyLocked {
                 data_dir: data_dir.to_path_buf(),
@@ -75,8 +76,22 @@ pub(super) fn torn_restore<'f>(
     Ok(torn)
 }
 
+fn sealed_file(fs: &dyn Fs, data_dir: &Path) -> Result<Option<std::path::PathBuf>, StorageError> {
+    for path in fs.read_dir(data_dir)? {
+        let is_wal = path.file_name().is_some_and(|name| name == "hearth.wal");
+        if path.extension().is_some_and(|ext| ext == "sst")
+            || (is_wal && fs.read(&path)?.len() >= crate::storage::wal::V1_RECORD_START)
+        {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
 pub(super) fn system_kek(
     key_registry: &KeyRegistry,
+    config: &StorageConfig,
+    fs: &dyn Fs,
 ) -> Result<(RealmId, KeyEncryptionKey, KekId), StorageError> {
     let system_realm = RealmId::new(
         uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000001").map_err(|_| {
@@ -86,6 +101,14 @@ pub(super) fn system_kek(
         })?,
     );
 
+    if key_registry.get_kek_for_realm(&system_realm).is_none() && !config.allow_missing_keks {
+        if let Some(sealed) = sealed_file(fs, &config.data_dir)? {
+            return Err(StorageError::MissingStoreKey {
+                key_file: config.data_dir.join("hearth.keys"),
+                sealed,
+            });
+        }
+    }
     key_registry.ensure_kek_for_realm(&system_realm)?;
     let system_kek = key_registry
         .get_kek_for_realm(&system_realm)
@@ -233,14 +256,14 @@ pub(super) fn open_sst_readers(
 }
 
 pub(super) fn replay_wal(wal: &Wal, files: &SstFiles) -> Result<usize, StorageError> {
-    let flushed = files.lock()?.listing().flushed;
+    let flushed = files.hold()?.listing().flushed;
     let ssts = || files.readers.load_full();
     let mut replayed = 0;
     wal.replay(&*files.fs, flushed, &mut |position, entry| {
         key_count::replay_counted(&files.memtable, &ssts, entry)?;
         replayed += 1;
         if files.memtable.should_flush() {
-            files.flush(&mut *files.lock()?, |memtable| {
+            files.flush(&mut *files.hold()?, |memtable| {
                 Ok((position + 1, memtable.park()?))
             })?;
         }
@@ -285,7 +308,7 @@ pub(super) fn manifest(
         }
         Manifest::write_for_upgrade(data_dir, &**fs, &listing)?;
         format::write_format(data_dir, &**fs)?;
-        tracing::warn!(
+        tracing::info!(
             data_dir = %data_dir.display(),
             ssts = ?listing.ssts.iter().map(|s| s.number).collect::<Vec<_>>(),
             "data directory brought to the current store format with the SSTs it holds now; \

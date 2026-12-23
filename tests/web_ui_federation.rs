@@ -3488,7 +3488,7 @@ fn an_address_that_gets_no_account_is_told_so_without_a_link() {
 }
 
 #[test]
-fn whoever_disconnects_the_provider_of_this_session_lands_on_the_realms_login_page() {
+fn whoever_disconnects_a_provider_is_signed_out_everywhere_and_told_so() {
     let stub = Arc::new(StubFederationTransport::new());
     let rig = build_rig(Arc::clone(&stub));
     add_second_realm(&rig);
@@ -3511,7 +3511,7 @@ fn whoever_disconnects_the_provider_of_this_session_lands_on_the_realms_login_pa
         .expect("password");
     seed_state(&rig, "first", "nonce");
     let through_provider = answer(&rig, &stub, "first", "one", "new@example.com");
-    assert_eq!(linked(&rig, "one"), Some(user));
+    assert_eq!(linked(&rig, "one"), Some(user.clone()));
     let browser = through_provider
         .headers()
         .get_all("set-cookie")
@@ -3522,6 +3522,20 @@ fn whoever_disconnects_the_provider_of_this_session_lands_on_the_realms_login_pa
         .iter()
         .find_map(|pair| pair.strip_prefix("hearth_ui_csrf="))
         .expect("csrf cookie");
+    let elsewhere = rig
+        .identity
+        .create_session(&rig.realm_id, &user, &SessionContext::default())
+        .expect("another browser");
+    let page = |uri: &str| {
+        let request = Request::builder()
+            .uri(uri)
+            .header("cookie", browser.join("; "))
+            .body(Body::empty())
+            .expect("request");
+        body_text(send(&rig.app, request))
+    };
+    let before = page("/ui/account/linked-accounts");
+    assert!(before.contains("signs you out on all devices"), "{before}");
     let form = form_urlencoded::Serializer::new(String::new())
         .append_pair("_csrf", csrf)
         .append_pair("password", STRANGERS_PASSWORD)
@@ -3540,5 +3554,13 @@ fn whoever_disconnects_the_provider_of_this_session_lands_on_the_realms_login_pa
     let resp = send(&rig.app, request);
 
     assert_eq!(linked(&rig, "one"), None);
-    assert_eq!(location(&resp), "/ui/realms/demo/login");
+    let session = rig.identity.get_session(&rig.realm_id, elsewhere.id());
+    assert!(session.expect("get").is_none(), "the other browser");
+    let sign_in = location(&resp);
+    assert_eq!(sign_in, "/ui/realms/demo/login?notice=unlinked");
+    let after = page(&sign_in);
+    assert!(
+        after.contains("You are signed out on all devices"),
+        "{after}"
+    );
 }

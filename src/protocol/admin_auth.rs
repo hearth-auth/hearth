@@ -1,4 +1,5 @@
-use std::sync::{Mutex, PoisonError};
+use crate::core::LockUnpoisoned;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::response::IntoResponse as _;
@@ -30,28 +31,25 @@ fn count_request(
     now_micros: i64,
     window_micros: i64,
 ) -> (u32, i64) {
-    trackers
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .upsert(
-            key,
-            now_micros,
-            || RateTracker {
-                count: 0,
-                window_start_micros: now_micros,
-            },
-            |tracker| {
-                if now_micros - tracker.window_start_micros > window_micros {
-                    tracker.count = 0;
-                    tracker.window_start_micros = now_micros;
-                }
-                tracker.count = tracker.count.saturating_add(1);
-                (
-                    (tracker.count, tracker.window_start_micros),
-                    tracker.window_start_micros.saturating_add(window_micros),
-                )
-            },
-        )
+    trackers.lock_unpoisoned().upsert(
+        key,
+        now_micros,
+        || RateTracker {
+            count: 0,
+            window_start_micros: now_micros,
+        },
+        |tracker| {
+            if now_micros - tracker.window_start_micros > window_micros {
+                tracker.count = 0;
+                tracker.window_start_micros = now_micros;
+            }
+            tracker.count = tracker.count.saturating_add(1);
+            (
+                (tracker.count, tracker.window_start_micros),
+                tracker.window_start_micros.saturating_add(window_micros),
+            )
+        },
+    )
 }
 
 #[derive(Debug)]
@@ -213,7 +211,7 @@ impl TokenRateLimiter {
 
     pub fn give_back(&self, realm_id: &RealmId, bucket: &str) {
         let key = format!("{}:{}", realm_id.as_uuid(), bucket);
-        let mut trackers = self.trackers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut trackers = self.trackers.lock_unpoisoned();
         if let Some(tracker) = trackers.get_mut(&key) {
             tracker.count = tracker.count.saturating_sub(1);
         }
@@ -1141,6 +1139,44 @@ pub(crate) fn refuse_admin_role_in_one_organization(
             permission: permission.as_str().to_string(),
         }),
     }
+}
+
+pub(crate) async fn assign_role_to_user(
+    identity: &crate::identity::IdentityFacade,
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    user_id: &crate::core::UserId,
+    req: &crate::rbac::AssignRoleRequest,
+) -> Result<crate::rbac::RoleAssignment, crate::rbac::RbacError> {
+    require_member(identity, realm_id, user_id, &req.scope).await?;
+    assign_role(rbac, realm_id, req)
+}
+
+pub(crate) async fn grant_permission_to_user(
+    identity: &crate::identity::IdentityFacade,
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    grant: &crate::rbac::UserPermissionGrant,
+) -> Result<crate::rbac::UserPermissionGrant, crate::rbac::RbacError> {
+    require_member(identity, realm_id, &grant.user_id, &grant.scope).await?;
+    rbac.grant_user_permission(realm_id, grant)
+}
+
+async fn require_member(
+    identity: &crate::identity::IdentityFacade,
+    realm_id: &RealmId,
+    user_id: &crate::core::UserId,
+    scope: &crate::rbac::Scope,
+) -> Result<(), crate::rbac::RbacError> {
+    let crate::rbac::Scope::Org { org_id } = scope else {
+        return Ok(());
+    };
+    identity
+        .get_membership(realm_id, org_id, user_id)
+        .await
+        .map_err(|e| crate::rbac::RbacError::Storage(Box::new(e)))?
+        .map(|_| ())
+        .ok_or(crate::rbac::RbacError::NotAMemberOfTheOrganization)
 }
 
 pub(crate) fn assign_role(

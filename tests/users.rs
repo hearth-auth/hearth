@@ -1,7 +1,11 @@
 use hearth_test_support::common;
 use std::collections::BTreeMap;
 
-use hearth::identity::{CreateUserRequest, UpdateUserRequest, UserStatus};
+use hearth::identity::{
+    ClientExtensionResults, CreateUserRequest, RegistrationOptions, SessionContext,
+    UpdateUserRequest, UserStatus,
+};
+use hearth_test_support::webauthn_helper::TestAuthenticator;
 
 #[tokio::test]
 async fn create_and_read_user_by_id() {
@@ -345,6 +349,40 @@ async fn cross_realm_isolation() {
         .is_none());
 }
 
+fn give_passkey_totp_and_session(
+    harness: &common::TestHarness,
+    realm: &hearth::core::RealmId,
+    user: &hearth::core::UserId,
+) {
+    const RP_ID: &str = "example.com";
+    const ORIGIN: &str = "https://example.com";
+    let identity = harness.identity();
+    identity
+        .create_session(realm, user, &SessionContext::default())
+        .expect("session");
+    identity.enroll_totp(realm, user).expect("start TOTP");
+    let options = RegistrationOptions {
+        rp_id: RP_ID.to_string(),
+        discoverable: true,
+    };
+    let challenge = identity
+        .start_webauthn_registration(realm, user, &options)
+        .expect("start passkey");
+    let (client_data, attestation) =
+        TestAuthenticator::new(RP_ID).build_verified_registration_response(&challenge, ORIGIN);
+    identity
+        .complete_webauthn_registration(
+            realm,
+            user,
+            &client_data,
+            &attestation,
+            ORIGIN,
+            true,
+            &ClientExtensionResults::default(),
+        )
+        .expect("passkey");
+}
+
 #[tokio::test]
 async fn delete_user_leaves_no_residual_pii() {
     let harness = common::TestHarness::in_process()
@@ -371,13 +409,27 @@ async fn delete_user_leaves_no_residual_pii() {
     let user_id = user.id().clone();
     let user_email = user.email().to_string();
 
-    identity.delete_user(&realm, &user_id).expect("delete user");
-
-    let assert_empty = |prefix: &str, label: &str| {
+    let rows = |prefix: &str| {
         let start = prefix.as_bytes().to_vec();
         let mut end = start.clone();
         *end.last_mut().expect("non-empty prefix") += 1;
-        let entries = storage.scan(&realm, &start, &end).unwrap_or_default();
+        storage.scan(&realm, &start, &end).expect("scan")
+    };
+    give_passkey_totp_and_session(&harness, &realm, &user_id);
+    for prefix in [
+        "webauthn:cred:",
+        "webauthn:disc:",
+        "mfa:totp:",
+        "ses:id:",
+        "ses:user:",
+    ] {
+        assert!(!rows(prefix).is_empty(), "setup must write '{prefix}'");
+    }
+
+    identity.delete_user(&realm, &user_id).expect("delete user");
+
+    let assert_empty = |prefix: &str, label: &str| {
+        let entries = rows(prefix);
         assert!(
             entries.is_empty(),
             "residual PII after delete_user: prefix '{}' must be empty, found {} entries",

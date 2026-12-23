@@ -11,10 +11,11 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
-use crate::core::{IdpId, RealmId, SessionId, Timestamp, UserId};
+use crate::core::{RealmId, SessionId, Timestamp, UserId};
 use crate::identity::{IdentityError, IdentityFacade, Session};
 use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
+pub use super::first_factor::FirstFactor;
 use super::handlers_common::ForbiddenTemplate;
 use super::templates::render_status;
 use super::WebState;
@@ -71,101 +72,6 @@ impl std::fmt::Debug for CookieSecret {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FirstFactor {
-    Password,
-    Passkey,
-    Federated(Option<crate::identity::ProviderSignIn>),
-    Inbox,
-    VerifiedPasskey,
-}
-
-impl FirstFactor {
-    #[must_use]
-    pub fn proof_after_email_otp(self) -> crate::identity::MfaProof {
-        match self {
-            Self::VerifiedPasskey => crate::identity::MfaProof::ProvedWebAuthn,
-            Self::Password | Self::Passkey | Self::Federated(_) | Self::Inbox => {
-                crate::identity::MfaProof::EmailOtp
-            }
-        }
-    }
-
-    #[must_use]
-    pub fn allows_email_otp(self) -> bool {
-        self != Self::Inbox
-    }
-
-    #[must_use]
-    pub fn proof(self) -> crate::identity::MfaProof {
-        match self {
-            Self::VerifiedPasskey => crate::identity::MfaProof::ProvedWebAuthn,
-            Self::Passkey => crate::identity::MfaProof::PasskeyPossession,
-            Self::Password | Self::Federated(_) | Self::Inbox => crate::identity::MfaProof::None,
-        }
-    }
-
-    #[must_use]
-    pub fn of_sign_in(method: crate::identity::SignInMethod) -> Self {
-        use crate::identity::SignInMethod;
-        match method {
-            SignInMethod::Unknown | SignInMethod::Password => Self::Password,
-            SignInMethod::Passkey => Self::Passkey,
-            SignInMethod::Inbox => Self::Inbox,
-            SignInMethod::Federated => Self::Federated(None),
-            SignInMethod::FederatedBy(provider) => Self::Federated(Some(provider)),
-        }
-    }
-
-    #[must_use]
-    pub fn sign_in_method(self) -> crate::identity::SignInMethod {
-        use crate::identity::SignInMethod;
-        match self {
-            Self::Password => SignInMethod::Password,
-            Self::Passkey | Self::VerifiedPasskey => SignInMethod::Passkey,
-            Self::Federated(Some(provider)) => SignInMethod::FederatedBy(provider),
-            Self::Federated(None) => SignInMethod::Federated,
-            Self::Inbox => SignInMethod::Inbox,
-        }
-    }
-
-    fn wire(self) -> String {
-        match self {
-            Self::Password => "p".to_string(),
-            Self::Passkey => "k".to_string(),
-            Self::Federated(None) => "f".to_string(),
-            Self::Federated(Some(provider)) => {
-                let connector = provider.connector();
-                let until = provider.until().map(|at| at.as_micros());
-                let until = until.map(|micros| micros.to_string()).unwrap_or_default();
-                format!("f~{}~{until}", connector.as_uuid())
-            }
-            Self::Inbox => "i".to_string(),
-            Self::VerifiedPasskey => "v".to_string(),
-        }
-    }
-
-    fn from_wire(s: &str) -> Option<Self> {
-        match s {
-            "p" => Some(Self::Password),
-            "k" => Some(Self::Passkey),
-            "i" => Some(Self::Inbox),
-            "f" => Some(Self::Federated(None)),
-            "v" => Some(Self::VerifiedPasskey),
-            provider => {
-                let (connector, until) = provider.strip_prefix("f~")?.split_once('~')?;
-                let connector = IdpId::new(connector.parse().ok()?);
-                let until = match until {
-                    "" => None,
-                    micros => Some(Timestamp::from_micros(micros.parse().ok()?)),
-                };
-                let provider = crate::identity::ProviderSignIn::new(&connector, until);
-                Some(Self::Federated(Some(provider)))
-            }
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct MfaPending {
     pub user_id: UserId,
@@ -173,6 +79,7 @@ pub struct MfaPending {
     pub return_to: Option<String>,
     pub nonce: String,
     pub first_factor: FirstFactor,
+    pub access_generation: Uuid,
 }
 
 #[must_use]
@@ -181,6 +88,7 @@ pub fn issue_mfa_pending_cookie(
     realm_id: &RealmId,
     user_id: &UserId,
     return_to: Option<&str>,
+    access_generation: Uuid,
     secure: bool,
     now: Timestamp,
 ) -> String {
@@ -190,6 +98,7 @@ pub fn issue_mfa_pending_cookie(
         user_id,
         return_to,
         FirstFactor::Password,
+        access_generation,
         secure,
         now,
     )
@@ -202,6 +111,7 @@ pub fn issue_mfa_pending_cookie_after(
     user_id: &UserId,
     return_to: Option<&str>,
     first_factor: FirstFactor,
+    access_generation: Uuid,
     secure: bool,
     now: Timestamp,
 ) -> String {
@@ -215,6 +125,7 @@ pub fn issue_mfa_pending_cookie_after(
         return_to: return_to.map(str::to_string),
         nonce: BASE64URL_NOPAD.encode(&nonce_bytes),
         first_factor,
+        access_generation,
     };
     mfa_pending_cookie(secret, &pending, MFA_PENDING_TTL_SECS, secure, now)
 }
@@ -252,11 +163,13 @@ pub(super) fn mfa_pending_cookie(
         &return_to_b64,
         nonce,
         &first,
+        pending.access_generation,
     );
     let value = format!(
-        "{}.{}.{expires}.{return_to_b64}.{nonce}.{first}.{mac}",
+        "{}.{}.{expires}.{return_to_b64}.{nonce}.{first}.{}.{mac}",
         pending.user_id.as_uuid(),
         pending.realm_id.as_uuid(),
+        pending.access_generation,
     );
 
     let secure_attr = if secure { "; Secure" } else { "" };
@@ -271,13 +184,14 @@ pub fn parse_mfa_pending_cookie(
     value: &str,
     now: Timestamp,
 ) -> Option<MfaPending> {
-    let mut parts = value.splitn(7, '.');
+    let mut parts = value.splitn(8, '.');
     let uid_str = parts.next()?;
     let tid_str = parts.next()?;
     let expires_str = parts.next()?;
     let return_to_b64 = parts.next()?;
     let nonce = parts.next()?;
     let first = parts.next()?;
+    let access_generation: Uuid = parts.next()?.parse().ok()?;
     let mac_str = parts.next()?;
     if parts.next().is_some() {
         return None;
@@ -298,6 +212,7 @@ pub fn parse_mfa_pending_cookie(
         return_to_b64,
         nonce,
         first,
+        access_generation,
     );
     let mac_match: bool = expected.as_bytes().ct_eq(mac_str.as_bytes()).into();
     if !mac_match {
@@ -323,7 +238,17 @@ pub fn parse_mfa_pending_cookie(
         return_to,
         nonce: nonce.to_string(),
         first_factor,
+        access_generation,
     })
+}
+
+pub(super) fn live_pending_sign_in(state: &WebState, value: &str) -> Option<MfaPending> {
+    let pending = parse_mfa_pending_cookie(&state.cookie_secret, value, state.clock.now())?;
+    state
+        .identity
+        .access_generation(&pending.realm_id, &pending.user_id)
+        .is_ok_and(|current| current == pending.access_generation)
+        .then_some(pending)
 }
 
 #[must_use]
@@ -411,6 +336,7 @@ fn compute_mfa_pending_mac(
     return_to_b64: &str,
     nonce: &str,
     first_factor: &str,
+    access_generation: Uuid,
 ) -> String {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes())
         .expect("HMAC-SHA256 accepts any 32-byte key");
@@ -425,6 +351,8 @@ fn compute_mfa_pending_mac(
     mac.update(nonce.as_bytes());
     mac.update(b"|");
     mac.update(first_factor.as_bytes());
+    mac.update(b"|");
+    mac.update(access_generation.as_bytes());
     let tag = mac.finalize().into_bytes();
     BASE64URL_NOPAD.encode(&tag)
 }
@@ -1072,7 +1000,7 @@ fn url_encode(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{Clock, SystemClock};
+    use crate::core::{Clock, IdpId, SystemClock};
 
     fn pending_for_otp(nonce: &str) -> MfaPending {
         MfaPending {
@@ -1081,6 +1009,7 @@ mod tests {
             return_to: None,
             nonce: nonce.to_string(),
             first_factor: FirstFactor::Password,
+            access_generation: Uuid::nil(),
         }
     }
 
@@ -1252,7 +1181,15 @@ mod tests {
         let uid = UserId::generate();
         let tid = RealmId::generate();
 
-        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false, SystemClock.now());
+        let full = issue_mfa_pending_cookie(
+            &secret,
+            &tid,
+            &uid,
+            None,
+            Uuid::nil(),
+            false,
+            SystemClock.now(),
+        );
         let value = full
             .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
             .expect("prefix")
@@ -1273,7 +1210,15 @@ mod tests {
         let other = UserId::generate();
         let tid = RealmId::generate();
 
-        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false, SystemClock.now());
+        let full = issue_mfa_pending_cookie(
+            &secret,
+            &tid,
+            &uid,
+            None,
+            Uuid::nil(),
+            false,
+            SystemClock.now(),
+        );
         let value = full
             .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
             .expect("prefix")
@@ -1295,7 +1240,15 @@ mod tests {
         let tid = RealmId::generate();
         let other_tid = RealmId::generate();
 
-        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false, SystemClock.now());
+        let full = issue_mfa_pending_cookie(
+            &secret,
+            &tid,
+            &uid,
+            None,
+            Uuid::nil(),
+            false,
+            SystemClock.now(),
+        );
         let value = full
             .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
             .expect("prefix")
@@ -1317,24 +1270,24 @@ mod tests {
     #[test]
     fn mfa_pending_cookie_rejects_expired() {
         let secret = CookieSecret::from_bytes([8u8; 32]);
-        let uid = UserId::generate();
-        let tid = RealmId::generate();
+        let (uid, tid) = (UserId::generate(), RealmId::generate());
+        let issued = SystemClock.now();
+        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, Uuid::nil(), false, issued);
+        let value = full
+            .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
+            .and_then(|rest| rest.split(';').next())
+            .expect("value");
+        let after = |secs: u64| {
+            let micros = i64::try_from(secs * 1_000_000).expect("small");
+            parse_mfa_pending_cookie(
+                &secret,
+                value,
+                Timestamp::from_micros(issued.as_micros() + micros),
+            )
+        };
 
-        let now = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default();
-        let expired = now.saturating_sub(10);
-        let return_to_b64 = "";
-        let nonce = "test-nonce";
-        let mac = compute_mfa_pending_mac(&secret, &uid, &tid, expired, return_to_b64, nonce, "c");
-        let value = format!(
-            "{}.{}.{expired}.{return_to_b64}.{nonce}.c.{mac}",
-            uid.as_uuid(),
-            tid.as_uuid(),
-        );
-
-        assert!(
-            parse_mfa_pending_cookie(&secret, &value, SystemClock.now()).is_none(),
-            "expired cookie should be rejected"
-        );
+        assert!(after(MFA_PENDING_TTL_SECS - 2).is_some(), "still valid");
+        assert!(after(MFA_PENDING_TTL_SECS + 2).is_none(), "expired");
     }
 
     fn pending_value(set_cookie: &str) -> &str {
@@ -1354,13 +1307,22 @@ mod tests {
             &uid,
             None,
             FirstFactor::Inbox,
+            Uuid::nil(),
             false,
             SystemClock.now(),
         );
         let parsed = parse_mfa_pending_cookie(&secret, pending_value(&full), SystemClock.now())
             .expect("valid");
         assert_eq!(parsed.first_factor, FirstFactor::Inbox);
-        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, false, SystemClock.now());
+        let full = issue_mfa_pending_cookie(
+            &secret,
+            &tid,
+            &uid,
+            None,
+            Uuid::nil(),
+            false,
+            SystemClock.now(),
+        );
         let parsed = parse_mfa_pending_cookie(&secret, pending_value(&full), SystemClock.now())
             .expect("valid");
         assert_eq!(parsed.first_factor, FirstFactor::Password);
@@ -1380,7 +1342,16 @@ mod tests {
         for provider in [None, from(None), from(Some(end))] {
             let first = FirstFactor::Federated(provider);
             let now = SystemClock.now();
-            let full = issue_mfa_pending_cookie_after(&secret, &tid, &uid, None, first, false, now);
+            let full = issue_mfa_pending_cookie_after(
+                &secret,
+                &tid,
+                &uid,
+                None,
+                first,
+                Uuid::nil(),
+                false,
+                now,
+            );
             let parsed =
                 parse_mfa_pending_cookie(&secret, pending_value(&full), now).expect("valid");
             assert_eq!(parsed.first_factor, first);
@@ -1404,6 +1375,7 @@ mod tests {
             &uid,
             None,
             FirstFactor::Inbox,
+            Uuid::nil(),
             false,
             SystemClock.now(),
         );
@@ -1428,6 +1400,7 @@ mod tests {
             &tid,
             &uid,
             Some("/ui/admin/users"),
+            Uuid::nil(),
             false,
             SystemClock.now(),
         );

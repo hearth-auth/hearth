@@ -17,8 +17,8 @@ use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::auth::{
     clear_mfa_pending_cookie, cookie_value_from_headers, issue_auth_cookies,
-    issue_mfa_pending_cookie_after, parse_mfa_pending_cookie, revoke_prior_session_cookie,
-    FirstFactor, IssuedCookies, MfaPending, MFA_PENDING_COOKIE,
+    issue_mfa_pending_cookie_after, live_pending_sign_in, revoke_prior_session_cookie, FirstFactor,
+    IssuedCookies, MfaPending, MFA_PENDING_COOKIE,
 };
 use super::handlers::{append_cookie, OtpFactor, PasskeyLoginCompleteBody};
 use super::templates::{render, Flash};
@@ -154,6 +154,7 @@ pub(super) fn redirect_to_second_factor(
     user_id: &UserId,
     step: SecondFactorStep,
     first: FirstFactor,
+    access_generation: uuid::Uuid,
     return_to: Option<&str>,
     secure: bool,
 ) -> Response {
@@ -163,6 +164,7 @@ pub(super) fn redirect_to_second_factor(
         user_id,
         return_to,
         first,
+        access_generation,
         secure,
         state.clock.now(),
     );
@@ -214,7 +216,7 @@ fn pending_from_headers(
     headers: &HeaderMap,
 ) -> Result<MfaPending, Response> {
     cookie_value_from_headers(headers, MFA_PENDING_COOKIE)
-        .and_then(|raw| parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now()))
+        .and_then(|raw| live_pending_sign_in(state, raw))
         .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Your sign-in has expired."))
 }
 
@@ -301,7 +303,7 @@ pub async fn mfa_passkey_challenge_form(
     headers: HeaderMap,
 ) -> Response {
     let Some(pending) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE)
-        .and_then(|raw| parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now()))
+        .and_then(|raw| live_pending_sign_in(&state, raw))
     else {
         return Redirect::to("/ui/login").into_response();
     };
@@ -505,6 +507,7 @@ pub async fn mfa_passkey_challenge_complete(
         user.id(),
         pending.return_to.as_deref(),
         &session_ctx,
+        pending.access_generation,
         pending.first_factor,
         &headers,
         now,
@@ -576,7 +579,12 @@ async fn start_passkey_mfa_session(
 ) -> Response {
     match state
         .identity
-        .create_session(realm.id(), user.id(), session_ctx)
+        .start_session(
+            realm.id(),
+            user.id(),
+            pending.access_generation,
+            session_ctx,
+        )
         .await
     {
         Ok(session) => {

@@ -223,6 +223,13 @@ pub(crate) enum BackupAction {
 
         #[arg(
             long,
+            help = "Restore the audit log even though its hash chain is broken in the archive",
+            long_help = "Restore the audit log even though its hash chain is broken in the archive.\n\nBy default restore REFUSES an archive whose audit events do not match their own hashes, before it writes anything. Hearth 4.18 and earlier could split the chain itself; a changed or removed event looks the same, and Hearth cannot tell which it was. Pass this flag to restore the events as they are. The restore prints each break and records them in the realm's audit log."
+        )]
+        accept_broken_audit_chain: bool,
+
+        #[arg(
+            long,
             help = "With `--mode overwrite`, also replace the system realm's LIVE signing key with the archived one",
             long_help = "With `--mode overwrite`, also replace the system realm's LIVE signing key with the archived one.\n\nOverwrite alone replaces a live system realm's operator accounts but keeps its signing key: every live operator token is signed with it, and replacing it signs every operator out. Pass this to replace it too. A system realm with no operator (a rebuilt, empty data directory) takes the archived key without it. A key the target's system realm has rotated away from is refused either way."
         )]

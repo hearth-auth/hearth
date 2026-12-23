@@ -9,7 +9,7 @@ use crate::identity::oidc::{
 };
 use crate::identity::prelude::*;
 use crate::identity::tokens::{Audience, TokenClaims, TokenPair};
-use crate::identity::types::{ConsentKey, Session};
+use crate::identity::types::{ConsentKey, Session, UserStatus};
 
 use super::{refresh_commit, scope_grant, validate_claim_payload, EmbeddedIdentityEngine};
 
@@ -40,7 +40,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<TokenPair, IdentityError> {
         let rotation_lock = self.grant_family_lock(realm_id, fid);
         // INVARIANT: guard held only across the sync rotation window; no .await in scope.
-        let rotation_guard = rotation_lock.lock().expect("grant family lock poisoned");
+        let rotation_guard = rotation_lock.hold();
 
         let family_key = keys::encode_grant_family(fid);
         let mut family = self.load_grant_family(realm_id, &family_key)?;
@@ -213,9 +213,7 @@ impl EmbeddedIdentityEngine {
 
         let row_lock = self.session_row_lock(realm_id, session_id);
         // INVARIANT: guard held only across the sync load + check; no .await in scope.
-        let _row = row_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _row = row_lock.hold();
         let (mut session, _) = self.refreshable_session_locked(realm_id, session_id)?;
         session.refresh(self.clock.now(), self.config.session.ttl_micros);
         Ok(session)
@@ -232,6 +230,11 @@ impl EmbeddedIdentityEngine {
         let user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
+        if user.status() != UserStatus::Active || !user.required_actions().is_empty() {
+            return Err(IdentityError::InvalidGrant {
+                reason: "the user has to sign in again first".to_string(),
+            });
+        }
         self.require_grant_resource(realm_id, resource, family.resources.first())?;
 
         let resolved_client = if let Some(ref cid) = family.client_id {

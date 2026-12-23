@@ -2,8 +2,8 @@ use std::borrow::Borrow;
 
 use crate::identity::{
     ra_token, types, CleartextPassword, CodeChallengeMethod, CompleteAuthenticationParams,
-    MfaProof, OrganizationId, OrganizationRole, RealmId, RegisterUserRequest, RequiredAction,
-    ResponseMode, SignInMethod, SignedIn, Timestamp, VerificationOrigin,
+    MfaProof, OrganizationId, OrganizationRole, RealmId, RealmStatus, RegisterUserRequest,
+    RequiredAction, ResponseMode, SignInMethod, SignedIn, Timestamp, VerificationOrigin,
 };
 
 pub(super) trait Carried {
@@ -123,6 +123,8 @@ macro_rules! carried_by_value {
 }
 
 carried_by_value!(
+    uuid::Uuid,
+    Option<RealmStatus>,
     bool,
     u32,
     u64,
@@ -153,4 +155,5 @@ carried_by_value!(
     crate::identity::search::UserSortField,
     crate::identity::search::UserWalk,
     ra_token::OidcParams,
+    types::RestoreRunId,
 );

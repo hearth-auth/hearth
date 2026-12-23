@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::identity::engine::refresh_commit::RotationCommit;
 use crate::identity::oidc::{StoredGrantFamily, TokenRevocationRequest};
-use crate::storage::{ScanEntry, StorageDurabilityHandle, StorageError};
+use crate::storage::{Precondition, ScanEntry, StorageDurabilityHandle, StorageError};
 
 const RACE_ATTEMPTS: usize = 64;
 
@@ -70,7 +70,7 @@ where
     let mut caught = false;
     loop {
         let probe = engine.grant_family_lock(realm_id, fid);
-        if probe.try_lock().is_err() {
+        if probe.try_hold().is_none() {
             caught = true;
             break;
         }
@@ -402,6 +402,20 @@ impl StorageEngine for SessionWriteFailStorage {
         self.inner.await_batch_durable(handle)
     }
 
+    fn enqueue_write_batch_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        if let Some((key, _)) = puts.iter().find(|(k, _)| self.refuses(k)) {
+            return Err(self.refuse(key));
+        }
+        self.inner
+            .enqueue_write_batch_if(realm_id, conditions, puts, deletes)
+    }
+
     fn list_realms(&self) -> Result<Vec<RealmId>, StorageError> {
         self.inner.list_realms()
     }
@@ -543,6 +557,14 @@ fn disabling_a_user_fails_when_the_session_revocation_fails() {
         result.is_err(),
         "the session revocation that enforces a disable failed, so update_user \
          must report the disable it did not achieve — it returned Ok"
+    );
+    assert_eq!(
+        engine
+            .get_user(&realm_id, user.id())
+            .expect("get user")
+            .map(|u| u.status()),
+        Some(crate::identity::types::UserStatus::Active),
+        "a disable that failed stores no part of itself"
     );
 
     failing.disarm();

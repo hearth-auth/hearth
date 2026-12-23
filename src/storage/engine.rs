@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -31,11 +32,6 @@ fn record_sst_readers(readers: &[Arc<SstReader>]) {
         ));
 }
 
-pub(crate) struct PendingBatchHandle {
-    pub(crate) am_leader: bool,
-    pub(crate) ticket: u64,
-}
-
 const SNAPSHOT_RESTORE_MARKER: &str = "SNAPSHOT_RESTORE_IN_PROGRESS";
 
 const SNAPSHOT_RESTORE_MARKER_TMP: &str = "SNAPSHOT_RESTORE_IN_PROGRESS.tmp";
@@ -54,9 +50,7 @@ struct DirLockGuard(PathBuf);
 
 impl Drop for DirLockGuard {
     fn drop(&mut self) {
-        if let Ok(mut set) = OPEN_DIRS.lock() {
-            set.remove(&self.0);
-        }
+        OPEN_DIRS.lock_unpoisoned().remove(&self.0);
     }
 }
 
@@ -263,7 +257,8 @@ impl EmbeddedStorageEngine {
             config.dev_mode,
         )?);
 
-        let (system_realm, system_kek, system_kek_id) = open::system_kek(&key_registry)?;
+        let (system_realm, system_kek, system_kek_id) =
+            open::system_kek(&key_registry, &config, fs.as_ref())?;
 
         let manifest = Arc::new(Mutex::new(open::manifest(
             store_format,
@@ -296,7 +291,7 @@ impl EmbeddedStorageEngine {
 
         let rotation = Arc::clone(&files);
         wal.set_pre_rotate_fn(move |wal| {
-            let mut manifest = rotation.lock()?;
+            let mut manifest = rotation.hold()?;
             rotation.flush(&mut manifest, |memtable| wal.covered_by(|| memtable.park()))
         });
 
@@ -361,18 +356,12 @@ impl EmbeddedStorageEngine {
 
     #[cfg(feature = "test-hooks")]
     pub fn set_post_ack_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
-        if let Ok(mut slot) = self.post_ack_hook.lock() {
-            *slot = Some(hook);
-        }
+        *self.post_ack_hook.lock_unpoisoned() = Some(hook);
     }
 
     #[cfg(feature = "test-hooks")]
     fn run_post_ack_hook(&self) {
-        let hook = self
-            .post_ack_hook
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(Arc::clone));
+        let hook = self.post_ack_hook.lock_unpoisoned().clone();
         if let Some(hook) = hook {
             hook();
         }
@@ -380,24 +369,17 @@ impl EmbeddedStorageEngine {
 
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn set_pre_wal_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
-        if let Ok(mut slot) = self.pre_wal_hook.lock() {
-            *slot = Some(hook);
-        }
+        *self.pre_wal_hook.lock_unpoisoned() = Some(hook);
     }
 
     #[cfg(feature = "test-hooks")]
     pub fn set_post_enqueue_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
-        if let Ok(mut slot) = self.post_enqueue_hook.lock() {
-            *slot = Some(hook);
-        }
+        *self.post_enqueue_hook.lock_unpoisoned() = Some(hook);
     }
 
     #[cfg(any(test, feature = "test-hooks"))]
     fn run_hook(slot: &Mutex<Option<Arc<dyn Fn() + Send + Sync>>>) {
-        let hook = slot
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(Arc::clone));
+        let hook = slot.lock_unpoisoned().clone();
         if let Some(hook) = hook {
             hook();
         }
@@ -405,18 +387,12 @@ impl EmbeddedStorageEngine {
 
     #[cfg(feature = "test-hooks")]
     pub fn set_pre_promote_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
-        if let Ok(mut slot) = self.pre_promote_hook.lock() {
-            *slot = Some(hook);
-        }
+        *self.pre_promote_hook.lock_unpoisoned() = Some(hook);
     }
 
     #[cfg(feature = "test-hooks")]
     fn run_pre_promote_hook(&self) {
-        let hook = self
-            .pre_promote_hook
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(Arc::clone));
+        let hook = self.pre_promote_hook.lock_unpoisoned().clone();
         if let Some(hook) = hook {
             hook();
         }
@@ -427,6 +403,17 @@ impl EmbeddedStorageEngine {
     }
 
     fn flush_after_write(&self) -> Result<(), StorageError> {
+        let flushed = self.flush_if_due();
+        if flushed.is_err() && self.files.is_half_written() {
+            tracing::warn!(
+                "the write is in the log, but a panic stopped the flush; later writes are refused"
+            );
+            return Ok(());
+        }
+        flushed
+    }
+
+    fn flush_if_due(&self) -> Result<(), StorageError> {
         if self.active_memtable.should_flush() {
             self.flush_if_full()?;
         }
@@ -439,12 +426,31 @@ impl EmbeddedStorageEngine {
         Ok(())
     }
 
+    fn wal_for_a_write(&self) -> &Wal {
+        for (half_written, reason) in [
+            (self.files.is_half_written(), "panic_in_flush"),
+            (
+                self.active_memtable.is_half_written(),
+                "panic_in_memtable_write",
+            ),
+            (
+                self.key_registry.is_half_written(),
+                "panic_in_key_file_write",
+            ),
+        ] {
+            if half_written {
+                self.wal.engage_fence(reason);
+            }
+        }
+        &self.wal
+    }
+
     fn trigger_flush(&self) -> Result<(), StorageError> {
         self.flush_active(false)
     }
 
     fn flush_active(&self, only_if_full: bool) -> Result<(), StorageError> {
-        let mut manifest = self.files.lock()?;
+        let mut manifest = self.files.hold()?;
         if only_if_full && !self.active_memtable.should_flush() {
             return Ok(());
         }
@@ -507,7 +513,7 @@ impl EmbeddedStorageEngine {
         }
 
         let wal_entry = self.batch_entry(realm_id, puts, deletes)?;
-        let wal_handle = self.wal.enqueue_entry(
+        let wal_handle = self.wal_for_a_write().enqueue_entry(
             &wal_entry,
             || {
                 check()?;
@@ -530,8 +536,8 @@ impl EmbeddedStorageEngine {
                     StorageDurabilityHandleKind::Immediate,
                 ))
             }
-            WalDurabilityHandle::Pending { am_leader, ticket } => Ok(StorageDurabilityHandle(
-                StorageDurabilityHandleKind::Pending(PendingBatchHandle { am_leader, ticket }),
+            WalDurabilityHandle::Pending(ticket) => Ok(StorageDurabilityHandle(
+                StorageDurabilityHandleKind::Pending(ticket),
             )),
         }
     }
@@ -627,7 +633,7 @@ impl EmbeddedStorageEngine {
 
 impl StorageEngine for EmbeddedStorageEngine {
     fn is_write_fenced(&self) -> bool {
-        self.wal.is_fenced()
+        self.wal_for_a_write().is_fenced()
     }
 
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
@@ -740,7 +746,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         #[cfg(any(test, feature = "test-hooks"))]
         Self::run_hook(&self.pre_wal_hook);
 
-        self.wal.append_applying(
+        self.wal_for_a_write().append_applying(
             &entry,
             || {
                 if key_count::counted_prefix_of(key).is_some() {
@@ -782,7 +788,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         #[cfg(any(test, feature = "test-hooks"))]
         Self::run_hook(&self.pre_wal_hook);
 
-        self.wal.append_applying(
+        self.wal_for_a_write().append_applying(
             &entry,
             || {
                 if key_count::counted_prefix_of(key).is_some() {
@@ -825,7 +831,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         #[cfg(any(test, feature = "test-hooks"))]
         Self::run_hook(&self.pre_wal_hook);
 
-        self.wal.append_applying(
+        self.wal_for_a_write().append_applying(
             &wal_entry,
             || {
                 self.apply_to_memtable(realm_id, entries, &[])?;
@@ -873,13 +879,9 @@ impl StorageEngine for EmbeddedStorageEngine {
             StorageDurabilityHandleKind::Pending(p) => p,
         };
 
-        let wal_result = self.wal.await_entry_durable(
-            &WalDurabilityHandle::Pending {
-                am_leader: pending.am_leader,
-                ticket: pending.ticket,
-            },
-            || self.trigger_flush(),
-        );
+        let wal_result = self
+            .wal
+            .await_entry_durable(pending, || self.trigger_flush());
 
         if wal_result.is_ok() {
             self.flush_after_write()?;
@@ -908,11 +910,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         guard_value: &[u8],
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
-        let Ok(_guard) = self.put_if_absent_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "put_if_absent mutex poisoned",
-            )));
-        };
+        let _guard = self.put_if_absent_lock.lock_unpoisoned();
         if self.get(realm_id, guard_key)?.is_some() {
             return Ok(None);
         }
@@ -929,11 +927,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         puts: &[(Vec<u8>, Vec<u8>)],
         deletes: &[Vec<u8>],
     ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
-        let Ok(_guard) = self.put_if_absent_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "put_if_absent mutex poisoned",
-            )));
-        };
+        let _guard = self.put_if_absent_lock.lock_unpoisoned();
         #[cfg(any(test, feature = "test-hooks"))]
         Self::run_hook(&self.pre_wal_hook);
 
@@ -941,11 +935,7 @@ impl StorageEngine for EmbeddedStorageEngine {
     }
 
     fn increment_u64(&self, realm_id: &RealmId, key: &[u8]) -> Result<u64, StorageError> {
-        let Ok(_guard) = self.counter_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "increment_u64 mutex poisoned",
-            )));
-        };
+        let _guard = self.counter_lock.lock_unpoisoned();
         loop {
             let expected = self.get_uncached(realm_id, key)?;
             let next = super::decode_u64_counter(expected.as_deref())?.saturating_add(1);
@@ -985,7 +975,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         #[cfg(any(test, feature = "test-hooks"))]
         Self::run_hook(&self.pre_wal_hook);
 
-        self.wal.append_applying(
+        self.wal_for_a_write().append_applying(
             &wal_entry,
             || {
                 self.apply_to_memtable(realm_id, puts, deletes)?;
@@ -1197,7 +1187,7 @@ impl StorageEngine for EmbeddedStorageEngine {
 
     fn read_snapshot(&self) -> Result<Option<Arc<dyn StorageEngine>>, StorageError> {
         let readers = {
-            let mut manifest = self.files.lock()?;
+            let mut manifest = self.files.hold()?;
             self.flush_holding_lock(&mut manifest)?;
             self.sst_readers.load_full()
         };
