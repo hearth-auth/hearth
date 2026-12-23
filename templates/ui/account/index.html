@@ -178,6 +178,10 @@
     <div id="passkey-register-error" hidden
          class="mb-4 rounded-lg bg-danger/[0.12] px-4 py-3 text-sm font-medium text-danger-fg" role="alert"></div>
 
+    {% if !passkey_credentials.is_empty() %}
+    <p class="mb-4 text-sm text-ht-content-secondary">Deleting a passkey signs you out on all devices, this one included.</p>
+    {% endif %}
+
     <table class="w-full">
       <thead>
         <tr class="border-b border-divider-subtle">

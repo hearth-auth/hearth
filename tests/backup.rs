@@ -3317,6 +3317,9 @@ fn mint_update_ra_token(
             hearth::identity::MfaProof::None,
             false,
             hearth::identity::SignInMethod::Password,
+            h.identity()
+                .access_generation(realm, user)
+                .expect("access generation"),
             false,
             None,
             now,
@@ -3419,6 +3422,9 @@ async fn restore_keeps_ended_required_action_flows() {
             &user,
             &update_ra_token,
             ra_expires,
+            src.identity()
+                .access_generation(&realm, &user)
+                .expect("access generation"),
             &password,
             &new_password,
         )
@@ -3456,6 +3462,9 @@ async fn restore_keeps_ended_required_action_flows() {
         &user,
         &update_ra_token,
         ra_expires,
+        dst.identity()
+            .access_generation(&realm, &user)
+            .expect("access generation"),
         &new_password,
         &CleartextPassword::from_string("Yet-An0ther-S3cret!".to_string()),
     );

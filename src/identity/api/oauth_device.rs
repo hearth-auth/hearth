@@ -1,7 +1,6 @@
-use crate::core::{RealmId, UserId};
+use crate::core::{RealmId, SessionId, UserId};
 use crate::identity::{
-    oidc, DeviceAuthorizationRequest, DeviceAuthorizationResponse, IdentityError,
-    OidcTokenResponse, SignedIn,
+    oidc, DeviceAuthorizationRequest, DeviceAuthorizationResponse, IdentityError, OidcTokenResponse,
 };
 
 pub trait DeviceFlowEngine: Send + Sync {
@@ -22,8 +21,7 @@ pub trait DeviceFlowEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         user_code: &str,
-        user_id: &UserId,
-        signed_in: SignedIn,
+        session_id: &SessionId,
         client_ip: Option<&str>,
     ) -> Result<(), IdentityError>;
 
