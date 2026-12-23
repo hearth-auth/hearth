@@ -16,8 +16,8 @@ pub(crate) fn run_migrate_keycloak(
     use hearth::identity::migration::{ImportOptions, KeycloakImporter, KeycloakRealmExport};
     use uuid::Uuid;
 
-    if let (false, Some(dir)) = (dry_run, data_dir) {
-        refuse_cluster_node_store(dir, "hearth migrate keycloak")?;
+    if let Some(dir) = data_dir {
+        refuse_cluster_node_store(dir, "hearth migrate keycloak", dry_run)?;
     }
     let bytes = std::fs::read(file)?;
     let export: KeycloakRealmExport = KeycloakImporter::parse(&bytes)?;
@@ -67,8 +67,8 @@ pub(crate) fn run_migrate_auth0(
     use hearth::identity::migration::{Auth0Bundle, Auth0ImportOptions, Auth0Importer};
     use uuid::Uuid;
 
-    if let (false, Some(dir)) = (dry_run, data_dir) {
-        refuse_cluster_node_store(dir, "hearth migrate auth0")?;
+    if let Some(dir) = data_dir {
+        refuse_cluster_node_store(dir, "hearth migrate auth0", dry_run)?;
     }
     let bytes = std::fs::read(file)?;
     let bundle: Auth0Bundle = Auth0Importer::parse(&bytes)?;

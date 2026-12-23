@@ -301,37 +301,10 @@ impl ClusterEngine {
             .read_lag_threshold_ms
             .unwrap_or(ClusterConfig::DEFAULT_READ_LAG_THRESHOLD_MS);
         let read_gate = Arc::new(ReadGate::new(threshold));
-        let log_state = openraft::storage::RaftLogStorage::get_log_state(&mut log_store)
-            .await
-            .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
-        let last_purged = log_state.last_purged_log_id;
-        let vote = openraft::storage::RaftLogStorage::read_vote(&mut log_store)
-            .await
-            .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
-        let slot = Arc::clone(&observer_slot);
-        let state_machine = tokio::task::spawn_blocking(move || {
-            HearthStateMachine::open(sm_engine, slot, last_purged)
-        })
-        .await
-        .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
-        .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
-        .with_read_gate(Arc::clone(&read_gate));
+        let (state_machine, held) =
+            open_state(&mut log_store, sm_engine, &observer_slot, &raft_db_path).await?;
+        let state_machine = state_machine.with_read_gate(Arc::clone(&read_gate));
         let retired = state_machine.retired_nodes();
-        if state_machine.has_no_applied_state() {
-            refuse_restart_without_applied_state(last_purged)?;
-        } else if log_state.last_log_id.is_none() && vote.is_none() {
-            return Err(refuse_restart_without_raft_log(&raft_db_path));
-        }
-        let held = if log_state.last_log_id.is_none() && vote.is_none() {
-            let store = Arc::clone(&inner);
-            let digest = spawn_blocking(move || forming::StoreDigest::of(&*store))
-                .await
-                .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
-                .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?;
-            Some(digest)
-        } else {
-            None
-        };
 
         let cluster_identity = log_store
             .cluster_identity()
@@ -1179,6 +1152,41 @@ async fn open_removal(
         .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?
         .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
     Ok((Arc::new(Removal::new(removed)), mark))
+}
+
+async fn open_state(
+    log_store: &mut HearthLogStore,
+    store: Arc<EmbeddedStorageEngine>,
+    observer: &Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
+    raft_db_path: &std::path::Path,
+) -> Result<(HearthStateMachine, Option<forming::StoreDigest>), ClusterBuildError> {
+    let log_state = openraft::storage::RaftLogStorage::get_log_state(log_store)
+        .await
+        .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
+    let last_purged = log_state.last_purged_log_id;
+    let vote = openraft::storage::RaftLogStorage::read_vote(log_store)
+        .await
+        .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
+    let log_is_empty = log_state.last_log_id.is_none() && vote.is_none();
+    let (observer, state_store) = (Arc::clone(observer), Arc::clone(&store));
+    let state_machine =
+        spawn_blocking(move || HearthStateMachine::open(state_store, observer, last_purged))
+            .await
+            .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
+            .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?;
+    if state_machine.has_no_applied_state() {
+        refuse_restart_without_applied_state(last_purged)?;
+    } else if log_is_empty {
+        return Err(refuse_restart_without_raft_log(raft_db_path));
+    }
+    if !log_is_empty {
+        return Ok((state_machine, None));
+    }
+    let held = spawn_blocking(move || forming::StoreDigest::of(&*store))
+        .await
+        .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
+        .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?;
+    Ok((state_machine, Some(held)))
 }
 
 async fn build_network_factory(

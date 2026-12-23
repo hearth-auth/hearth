@@ -28,8 +28,9 @@ pub(crate) fn cli_storage_config(data_dir: &std::path::Path) -> StorageConfig {
 pub(crate) fn refuse_cluster_node_store(
     data_dir: &std::path::Path,
     command: &str,
+    dry_run: bool,
 ) -> Result<(), String> {
-    if !data_dir.join("raft.db").exists() {
+    if dry_run || !data_dir.join("raft.db").exists() {
         return Ok(());
     }
     Err(format!(

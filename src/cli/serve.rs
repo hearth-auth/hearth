@@ -160,18 +160,13 @@ pub(crate) async fn run_serve(
     drop(node.start_up_reads);
 
     let drain_secs = config.operational.shutdown_timeout_secs;
-    let (cluster, (core_stop_tx, mut core_stop_rx)) =
-        (Arc::clone(&node.cluster), tokio::sync::oneshot::channel());
-    spawn_shutdown_listener(shutdown_signal_tx, drain_secs, async move {
-        let _ = core_stop_tx.send(cluster.core_stopped().await);
-    });
+    let mut core_stop = drain_on_signal_or_core_stop(shutdown_signal_tx, drain_secs, &node.cluster);
 
     let mut drain_incomplete =
         serve_until_shutdown(&config, dev, protocol, &engines, tls, &shutdown_signal_rx).await?;
 
-    if !drain_peer_listeners(node.raft_server, &shutdown_signal_rx, drain_secs).await {
-        drain_incomplete = true;
-    }
+    drain_incomplete |=
+        !drain_peer_listeners(node.raft_server, &shutdown_signal_rx, drain_secs).await;
     node.cluster.shutdown().await;
 
     let _ = wh_shutdown_tx.send(());
@@ -180,7 +175,7 @@ pub(crate) async fn run_serve(
 
     let _ = std::fs::remove_file(&pid_file_path);
 
-    if let Ok(reason) = core_stop_rx.try_recv() {
+    if let Ok(reason) = core_stop.try_recv() {
         return Err(raft_core_stopped(&reason));
     }
 
@@ -210,6 +205,18 @@ fn spawn_shutdown_listener(
         );
         let _ = shutdown_signal_tx.send(Some(tokio::time::Instant::now()));
     });
+}
+
+fn drain_on_signal_or_core_stop(
+    shutdown_signal_tx: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
+    drain_secs: u64,
+    cluster: &Arc<hearth::cluster::ClusterEngine>,
+) -> tokio::sync::oneshot::Receiver<String> {
+    let (cluster, (reason_tx, reason_rx)) = (Arc::clone(cluster), tokio::sync::oneshot::channel());
+    spawn_shutdown_listener(shutdown_signal_tx, drain_secs, async move {
+        let _ = reason_tx.send(cluster.core_stopped().await);
+    });
+    reason_rx
 }
 
 fn raft_core_stopped(reason: &str) -> Box<dyn std::error::Error> {

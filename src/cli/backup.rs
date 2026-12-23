@@ -349,6 +349,7 @@ pub(crate) fn run_backup_restore(
         check_restore_signature, BackupArchive, BackupImporter, ImportOptions, SignatureCheck,
     };
 
+    refuse_cluster_node_store(data_dir, "hearth backup restore", flags.dry_run)?;
     let RestoreFlags {
         dry_run,
         skip_verify,
@@ -356,9 +357,6 @@ pub(crate) fn run_backup_restore(
         allow_unsigned,
         replace_system_signing_key,
     } = flags;
-    if !dry_run {
-        refuse_cluster_node_store(data_dir, "hearth backup restore")?;
-    }
     let verify_key = resolve_restore_verify_key(verify_key_flag, config_path)?;
 
     let mode = restore_mode(mode_str, replace_system_signing_key)?;

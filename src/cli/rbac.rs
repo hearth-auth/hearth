@@ -247,9 +247,7 @@ fn run_rbac_orphans_purge(
     data_dir: &std::path::Path,
     dry_run: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if !dry_run {
-        refuse_cluster_node_store(data_dir, "hearth rbac orphans purge")?;
-    }
+    refuse_cluster_node_store(data_dir, "hearth rbac orphans purge", dry_run)?;
     let (identity, audit, rbac) = open_orphan_engines(data_dir)?;
     let mut count = 0usize;
     for realm in orphan_realms(identity.as_ref(), realm)? {

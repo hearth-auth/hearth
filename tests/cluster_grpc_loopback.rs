@@ -739,7 +739,10 @@ async fn a_cancelled_step_down_leaves_the_leader_in_place() {
         cluster.engine_for(leader).transfer_leadership(),
     )
     .await;
-    assert!(cancelled.is_err(), "the step-down was still running");
+    assert!(
+        matches!(cancelled, Err(tokio::time::error::Elapsed { .. })),
+        "the step-down was still running"
+    );
 
     poll::throughout(Duration::from_secs(8), async || {
         let now = term(&cluster);
