@@ -140,6 +140,75 @@ fn export_peak(h: &common::TestHarness, realm: &RealmId) -> (i64, u64) {
     (peak, manifest.record_counts.users)
 }
 
+const MANIFEST_BUDGET_BYTES: i64 = 48 * 1024 * 1024;
+
+fn archive_with_manifest(before: &str, repeated: &str, after: &str, bytes: usize) -> Vec<u8> {
+    let encoder = zstd::Encoder::new(Vec::new(), 1).expect("encoder");
+    let mut text = before.to_string();
+    let mut entry = 0_u32;
+    while text.len() + repeated.len() + after.len() + 16 < bytes {
+        text.push_str(&repeated.replace("{n}", &entry.to_string()));
+        text.push(',');
+        entry += 1;
+    }
+    text.pop();
+    text.push_str(after);
+    let mut header = tar::Header::new_gnu();
+    header.set_size(text.len() as u64);
+    header.set_cksum();
+    let mut tar = tar::Builder::new(encoder);
+    tar.append_data(&mut header, "manifest.json", text.as_bytes())
+        .expect("append");
+    tar.into_inner()
+        .and_then(zstd::Encoder::finish)
+        .expect("finish")
+}
+
+#[test]
+fn a_small_archive_cannot_make_its_manifest_fill_the_memory() {
+    const FULL: usize = 16 * 1024 * 1024;
+    const OLD_LIMIT: usize = 64 * 1024 * 1024;
+    let head = r#"{"format_version":4,"hearth_version":"4","created_at":0,"#;
+    let checksums = format!(r#"{head}"realms":[],"checksums":{{"#);
+    let realms = format!(r#"{head}"checksums":{{}},"realms":["#);
+    let checksum = format!(r#""{{n}}":"{}""#, "a".repeat(64));
+    let counts = r#"{"users":0,"credentials":0,"mfa_factors":0,"clients":0,"roles":0,"permissions":0,"groups":0,"group_memberships":0,"assignments":0,"organizations":0,"scopes":0,"audit_events":0}"#;
+    let realm = format!(r#"{{"realm_id":"{{n}}","slug":"","record_counts":{counts}}}"#);
+    for (name, before, repeated, after, bytes) in [
+        (
+            "junk checksums",
+            &checksums,
+            r#""{n}":"""#,
+            "}}",
+            OLD_LIMIT - 64,
+        ),
+        (
+            "junk checksums that fit",
+            &checksums,
+            r#""{n}":"""#,
+            "}}",
+            FULL,
+        ),
+        ("checksums", &checksums, checksum.as_str(), "}}", FULL),
+        ("realms", &realms, realm.as_str(), "]}", FULL),
+    ] {
+        let archive = archive_with_manifest(before, repeated, after, bytes);
+        let mut file = tempfile::tempfile().expect("file");
+        std::io::Write::write_all(&mut file, &archive).expect("write");
+        let (opened, peak) = peak_heap_during(|| BackupArchive::from_file(file));
+        assert!(
+            peak < MANIFEST_BUDGET_BYTES,
+            "{name}: {} KB of archive took {peak} bytes of memory",
+            archive.len() / 1024
+        );
+        assert_eq!(
+            opened.is_err(),
+            name.starts_with("junk"),
+            "{name}: {opened:?}"
+        );
+    }
+}
+
 const RESTORE_GROWTH_BUDGET_BYTES: i64 = 256 * 1024;
 const RESTORE_BUDGET_BYTES: i64 = 4 * 1024 * 1024;
 
