@@ -886,20 +886,7 @@ where
         let session = UiSession::from_request_parts(parts, state).await?;
         let web_state = Arc::<WebState>::from_ref(state);
 
-        if session.realm_id != crate::identity::keys::system_realm_id() {
-            return Err(render_status(
-                &ForbiddenTemplate::new(Some(session.user_email.clone())),
-                StatusCode::FORBIDDEN,
-            ));
-        }
-
-        let is_admin = crate::protocol::admin_auth::holds_admin(
-            web_state.rbac.as_ref(),
-            &session.realm_id,
-            &session.user_id,
-        );
-
-        if is_admin {
+        if super::handlers::is_admin(&web_state, &session) {
             Ok(RequireAdmin(session))
         } else {
             Err(render_status(

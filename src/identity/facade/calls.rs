@@ -106,5 +106,3 @@ macro_rules! identity_facade {
         ];
     };
 }
-
-pub(super) use identity_facade;
