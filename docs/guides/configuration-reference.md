@@ -1154,11 +1154,13 @@ Staged capability gate for agent authentication. Features are enabled per-capabi
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `capabilities.identity` | bool | `false` | **Phase A.** Agent identity surface: `POST/GET/PATCH/DELETE /v1/agents`, credential management (`/v1/agents/{id}/credentials/keys`, `/v1/agents/{id}/credentials`), and `GET /.well-known/agent.json`. |
-| `capabilities.approval` | bool | `false` | **Phase B+C.** Approval request lifecycle and tool-level permissions. Adds `POST/GET /v1/approval-requests`, `POST /v1/approval-requests/{id}/approve`, `POST /v1/approval-requests/{id}/deny`, and `POST /v1/tools/invoke`. Requires `identity: true`. |
+| `capabilities.identity` | bool | `false` | **Phase A.** Agent identity surface: `POST/GET/PATCH/DELETE /v1/agents`, the login of an agent (`/v1/agents/{id}/login`, `/v1/agents/{id}/login/secret`), and `GET /.well-known/agent.json`. While it is `false`, no agent can sign in: the token endpoint answers `invalid_client`, the refusal is in the audit log, and a start with agents in the store logs one warning with their number. Tokens already issued to agents run until they expire. |
+| `capabilities.approval` | bool | `false` | **Phase B+C.** Approval request lifecycle and tool-level permissions. Adds `POST/GET /v1/approval-requests`, `POST /v1/approval-requests/{id}/approve`, `POST /v1/approval-requests/{id}/deny`, `POST /v1/tools/invoke`, and the page **Account → Approvals** where a user decides. Requires `identity: true`. |
 | `capabilities.advanced` | bool | `false` | **Phase D.** Attenuating Authorization Tokens (AATs), transaction tokens, and cross-realm trust policies. Adds `/v1/aats`, `/v1/transaction-tokens`, `/v1/cross-realm-policies`. Requires `identity: true`. |
 
 All three capabilities default to `false` and all routes in each group return 404 (not 401) when the capability is disabled, preventing route fingerprinting (HEA-1138).
+
+With `--dev`, a capability that the configuration does not name is on. An explicit `false` stays off, and `identity: false` also leaves the unnamed `approval` and `advanced` off.
 
 ```yaml
 agent_auth:
@@ -1506,6 +1508,7 @@ Declarative OAuth 2.0 client definitions. Keyed by a **slug** (used to derive a 
 | `trust_level` | string | `third_party` | `third_party`: the user approves the application on the consent screen, its tokens carry only what the granted scopes allow, and every token request must name a scope. `first_party`: no consent screen; only for applications that you control. |
 | `require_consent` | bool | follows `trust_level` | Without `trust_level`, `false` means `first_party`. Next to `trust_level`, it must agree with it: `third_party` with `false`, or `first_party` with `true`, fails `hearth config validate` and startup. |
 | `declared_scopes` | list | `[]` | Scopes that the client may request, in addition to the OpenID Connect scopes. An empty list sets no limit. |
+| `token_exchange_clients` | list | `[]` | Clients that may exchange an access token of this application (token exchange, RFC 8693): the key of another application of the realm, or a `client_id`. An agent is listed by its agent ID. The application itself may always exchange its own tokens. |
 | `consent_spans_orgs` | bool | `false` | Whether one approval counts in every organization of the user. With `false`, the user approves once per organization. |
 | `slug` | string | the key | Short name of the application in the console and the API. It does not change the `client_id`. |
 | `client_logo_url` | string | — | Logo on the consent screen. |
@@ -1730,7 +1733,7 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `scopes[].display_name` | string | *required* | Shown on consent screens. |
 | `scopes[].description` | string | — | Shown on consent screens. |
 | `scopes[].permissions` | array of strings | *required* | Permission names this bundle expands to. All must be declared in the realm's `permissions` list. |
-| `claims` | object | *(defaults)* | OPTIONAL override of the realm's token claim profile. Absent → default profile emits `roles`, `groups`, `permissions`, `oid` with their standard shapes. Note: under the layered profile model in [`openspec/specs/custom-permissions/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/custom-permissions/spec.md), `roles`, `groups`, AND `permissions` are gated `first_party_only: true` by default — third-party clients receive none of these by default. |
+| `claims` | object | *(defaults)* | OPTIONAL override of the realm's token claim profile. Absent → default profile emits `roles`, `groups`, `permissions`, `oid` with their standard shapes. Note: under the layered profile model in [`openspec/specs/custom-permissions/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/custom-permissions/spec.md), `roles`, `groups`, AND `permissions` are gated `first_party_only: true` by default. The access token of a third-party client carries only the tool permissions of the scopes that the user agreed to. |
 | `claims.mappings` | array of mapping | `[]` | Ordered list of claim mappings appended after the built-in defaults and evaluated under the **layered gate-aware fallback model** per (claim-name, token-target) tuple. NOT last-wins replacement — when a YAML override's release gates fail for a given context, evaluation falls back to the default mapping for the same (claim, target) rather than suppressing the claim entirely. See `openspec/specs/custom-permissions/spec.md` §"Evaluation and merge model" for the authoritative rule. |
 | `claims.mappings[].claim` | string | *required* | Target JWT claim name. Tier 1 claims (JWT-registered, identity, authorization, tenant-routing, OIDC flow, token-binding, client-identity, proof-of-possession, delegation-attestation, and verification-attestation claims) rejected at config load. See `openspec/specs/custom-permissions/spec.md` §"Claim name tiers" for the full Tier 1 list. |
 | `claims.mappings[].source` | enum | *required* | One of: `roles_from_assignments`, `groups_from_memberships`, `effective_permissions`, `org_context`, `canonical_user_field` (with `field` — closed enum of OIDC standard fields), `user_attribute` (with `attribute` — `User.attributes` map lookup, **disjoint from canonical**), `role_subset` (with `prefix`), `constant` (with `value`), `omit`. |
@@ -2011,6 +2014,8 @@ realms:
 ```
 
 With this config, an agent granted `toolgroup.email_suite.invoke` can call any of `search_emails`, `send_email`, or `get_email_thread`. An agent granted `toolgroup.email_suite.deny` is blocked from all three regardless of other `tool.*` grants (deny-wins evaluation).
+
+A new deny or a removed role counts at once in Hearth's own answers: the next call to `POST /v1/tools/invoke`, the decision endpoint and introspection. An API that reads the `permissions` claim itself sees the change only in the next token.
 
 **Related:** see [openspec/specs/tool-permissions/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/tool-permissions/spec.md) for the full `tool.*`/`toolgroup.*` permission grammar, approval lifecycle, and capability-token flow.
 

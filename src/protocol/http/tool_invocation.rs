@@ -7,7 +7,8 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::identity::tool_permissions::{evaluate_tool_access, ToolAccessDecision};
+use crate::identity::{CallParameters, TokenClaims, ToolCall};
+use crate::rbac::tool_permissions::ToolAccessDecision;
 
 use super::{auth::extract_realm_id, identity_error_to_response, AppState};
 
@@ -22,6 +23,8 @@ struct InvokeToolBody {
     tool: String,
     #[serde(default = "default_action")]
     action: String,
+    #[serde(default)]
+    parameters: CallParameters,
 }
 
 fn default_action() -> String {
@@ -71,27 +74,20 @@ async fn invoke_tool(
         return resp;
     }
 
-    let tool_groups = match state.identity.get_realm(&realm_id).await {
-        Ok(Some(realm)) => realm.config().tool_groups.clone(),
-        Ok(None) => {
-            tracing::error!(realm_id = %realm_id, "invoke_tool: realm not found");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "realm_not_found"})),
-            )
-                .into_response();
-        }
-        Err(e) => {
-            tracing::error!(error = %e, realm_id = %realm_id, "invoke_tool: failed to load realm config");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "internal_error"})),
-            )
-                .into_response();
-        }
+    if let Err(e) = state.identity.serve_token_agent(&realm_id, &claims).await {
+        return identity_error_to_response(&e).into_response();
+    }
+
+    let access = match state
+        .identity
+        .tool_access(&realm_id, &claims, &body.tool)
+        .await
+    {
+        Ok(access) => access,
+        Err(e) => return identity_error_to_response(&e).into_response(),
     };
 
-    match evaluate_tool_access(&claims.permissions, &body.tool, &tool_groups) {
+    match access {
         ToolAccessDecision::Allow => {
             let actor = claims
                 .act
@@ -128,13 +124,19 @@ async fn invoke_tool(
                 .into_response()
         }
         ToolAccessDecision::Deny => {
-            identity_error_to_response(&crate::identity::IdentityError::ToolAccessDenied {
-                tool: body.tool.clone(),
-            })
-            .into_response()
+            let (status, Json(mut refusal)) =
+                identity_error_to_response(&crate::identity::IdentityError::ToolAccessDenied {
+                    tool: body.tool.clone(),
+                });
+            refusal["error_description"] = format!(
+                "the token gives no access to this tool; ask for a scope that holds tool.{}.invoke",
+                body.tool
+            )
+            .into();
+            (status, Json(refusal)).into_response()
         }
         ToolAccessDecision::RequireApproval => {
-            check_capability_token(&state, &realm_id, &headers, &body, &claims.sub).await
+            check_capability_token(&state, &realm_id, &headers, body, &claims).await
         }
     }
 }
@@ -234,8 +236,8 @@ async fn check_capability_token(
     state: &Arc<AppState>,
     realm_id: &crate::core::RealmId,
     headers: &HeaderMap,
-    body: &InvokeToolBody,
-    caller_sub: &str,
+    body: InvokeToolBody,
+    claims: &TokenClaims,
 ) -> axum::response::Response {
     let Some(cap_token) = headers
         .get("x-capability-token")
@@ -248,14 +250,14 @@ async fn check_capability_token(
         .into_response();
     };
 
-    let tool = body.tool.clone();
-    let action = body.action.clone();
-    let sub = caller_sub.to_string();
-    let identity = Arc::clone(state);
-    let realm_id_c = realm_id.clone();
-    let result = identity
+    let call = ToolCall {
+        tool: body.tool,
+        action: body.action,
+        parameters: body.parameters,
+    };
+    let result = state
         .identity
-        .validate_capability_token(&realm_id_c, &cap_token, &tool, &action, &sub)
+        .authorize_approved_call(realm_id, claims, &cap_token, &call)
         .await;
 
     match result {

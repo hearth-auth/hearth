@@ -846,22 +846,34 @@ async function post(path: string, body: unknown) {
 }
 ```
 
-### Agent CRUD + API keys
+### Agent CRUD + sign-in
+
+The answer carries the agent's login once; the agent then signs in at the token endpoint as any
+confidential client does.
 
 ```typescript
-// Create an agent
 const agent = await post("/v1/agents", {
   display_name: "my-agent",
   owner_type: "user",
   owner_id: ownerUserId,
-  capabilities: ["urn:hearth:capability:docs:read"],
+  scopes: ["docs:read"],
 });
 
-// Issue an API key (long-lived bearer token for the agent)
-const { key } = await post(`/v1/agents/${agent.id}/credentials/keys`, {
-  label: "production key",
+const signedIn = await fetch(`${baseUrl}/realms/${realmName}/token`, {
+  method: "POST",
+  body: new URLSearchParams({
+    grant_type: "client_credentials",
+    scope: "docs:read",
+    client_id: agent.login.client_id,
+    client_secret: agent.login.client_secret,
+  }),
 });
+const { access_token } = await signedIn.json();
 ```
+
+The realm must declare each scope (`docs:read` here, under `scopes` in `hearth.yaml`); an unknown
+scope is refused. On its own, an agent gets only the scopes that its login lists. `POST /v1/agents/{id}/login/secret`
+issues a new secret and ends the old one.
 
 ### DPoP-bound tokens (RFC 9449)
 
@@ -905,15 +917,20 @@ const { access_token } = await resp2.json();
 
 ### RFC 8693 Token Exchange (OBO / act chain)
 
+The application that the subject token was issued to must list the agent ID in
+`token_exchange_clients`. The new token holds the user's tool permissions for its scopes, nothing else.
+
 ```typescript
 const body = new URLSearchParams({
   grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
   subject_token: subjectToken,
   subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
   requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
-  scope: "openid",
+  scope: "docs:read", // at most the subject token's scope
+  client_id: agent.login.client_id,
+  client_secret: agent.login.client_secret,
 });
-const resp = await fetch(`${baseUrl}/token`, { method: "POST", body, headers: { Authorization: `Basic ${creds}` } });
+const resp = await fetch(`${baseUrl}/realms/${realmName}/token`, { method: "POST", body });
 const { access_token } = await resp.json();
 // Exchanged token contains: act: { sub: "<actor-client-id>" }  (RFC 8693 §4.1)
 ```
@@ -921,12 +938,9 @@ const { access_token } = await resp.json();
 ### Attenuating Authorization Tokens — AATs (Phase D)
 
 ```typescript
-// These routes take the bare UUID of an agent.
-const agentUuid = agent.id.replace(/^agt_/, "");
-
 // Issue a root AAT for an agent
 const rootAat = await post("/v1/aats", {
-  agent_id: agentUuid,
+  agent_id: agent.id,
   tools: [
     { tool: "read_docs", actions: ["read"] },
     { tool: "search_files", actions: ["read"] },
@@ -949,8 +963,8 @@ const childAat = await post("/v1/aats/derive", {
 ```typescript
 // Issue a single-use transaction token binding agent-a → agent-b
 const txn = await post("/v1/transaction-tokens", {
-  requesting_agent_id: agentUuid,
-  target_agent_id: targetAgentUuid,
+  requesting_agent_id: agent.id,
+  target_agent_id: targetAgent.id,
   txn_id: `txn-${crypto.randomUUID()}`,
 });
 

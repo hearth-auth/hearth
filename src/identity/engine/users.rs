@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::audit::{Actor, AuditAction, AuditContext};
-use crate::core::{AgentId, RealmId, SessionId, UserId};
+use crate::core::{RealmId, SessionId, UserId};
 use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
 use crate::identity::federation::{ExternalIdentity, FederatedAddress};
@@ -314,6 +314,10 @@ impl EmbeddedIdentityEngine {
 
         self.record_removed_sign_in(realm_id, user_id)?;
 
+        if user.status() == UserStatus::Disabled {
+            self.cut_off_owned_agents(realm_id, &AgentOwner::User(user_id.clone()))?;
+        }
+
         Ok(user)
     }
 
@@ -604,24 +608,7 @@ impl EmbeddedIdentityEngine {
                 reason: format!("rbac cascade failed during delete_user: {e}"),
             })?;
 
-        {
-            let owner = AgentOwner::User(user_id.clone());
-            let prefix = keys::agent_owner_scan_prefix(owner.storage_tag(), &owner.uuid_str());
-            let end = keys::prefix_end(&prefix);
-            if let Ok(entries) = self.storage.scan(realm_id, &prefix, &end) {
-                found_any |= !entries.is_empty();
-                for entry in &entries {
-                    if let Ok(key_str) = std::str::from_utf8(&entry.key) {
-                        if let Some(uuid_str) = key_str.rsplit(':').next() {
-                            if let Ok(uuid) = uuid::Uuid::parse_str(uuid_str) {
-                                let aid = AgentId::new(uuid);
-                                let _ = self.delete_agent(realm_id, &aid, None);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        found_any |= self.delete_owned_agents(realm_id, &AgentOwner::User(user_id.clone()))?;
 
         Ok(found_any)
     }

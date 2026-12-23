@@ -1,0 +1,105 @@
+{# Core info card #}
+<div class="overflow-hidden rounded-md bg-ht-surface-elevated ring-1 ring-divider-subtle">
+  <div class="border-b border-divider px-4 py-3">
+    <h2 class="text-sm font-semibold text-ht-content-secondary">Request Details</h2>
+  </div>
+  <dl class="divide-y divide-divider-faint">
+    <div class="flex items-start gap-4 px-4 py-3">
+      <dt class="w-28 shrink-0 font-mono text-xs text-ht-content-muted pt-0.5">Tool</dt>
+      <dd class="font-mono text-sm font-medium text-ht-content-primary">{{ req.tool }}</dd>
+    </div>
+    <div class="flex items-start gap-4 px-4 py-3">
+      <dt class="w-28 shrink-0 font-mono text-xs text-ht-content-muted pt-0.5">Action</dt>
+      <dd class="font-mono text-sm text-ht-content-secondary">{{ req.action }}</dd>
+    </div>
+    <div class="flex items-start gap-4 px-4 py-3">
+      <dt class="w-28 shrink-0 font-mono text-xs text-ht-content-muted pt-0.5">Agent</dt>
+      <dd class="text-sm text-ht-content-primary">
+        {% if let Some(name) = req.agent_name %}<span class="block font-medium">{{ name }}</span>{% endif %}
+        <span class="break-all font-mono text-xs text-ht-content-muted">{{ req.agent_id }}</span>
+      </dd>
+    </div>
+    {% if let Some(user_id) = req.user_id %}
+    <div class="flex items-start gap-4 px-4 py-3">
+      <dt class="w-28 shrink-0 font-mono text-xs text-ht-content-muted pt-0.5">Acts for user</dt>
+      <dd class="break-all font-mono text-xs text-ht-content-secondary">{{ user_id }}</dd>
+    </div>
+    {% endif %}
+    <div class="flex items-start gap-4 px-4 py-3">
+      <dt class="w-28 shrink-0 font-mono text-xs text-ht-content-muted pt-0.5">Requested</dt>
+      <dd class="text-sm text-ht-content-secondary">
+        <time datetime="{{ req.requested_iso }}" title="{{ req.requested_display }}">{{ req.requested_ago }}</time>
+        <span class="ml-1 text-xs text-ht-content-muted">({{ req.requested_display }})</span>
+      </dd>
+    </div>
+    <div class="flex items-start gap-4 px-4 py-3">
+      <dt class="w-28 shrink-0 font-mono text-xs text-ht-content-muted pt-0.5">Expires</dt>
+      <dd class="text-sm text-ht-content-secondary"><time datetime="{{ req.expires_iso }}">{{ req.expires_display }}</time></dd>
+    </div>
+    {% if let Some(resolved) = req.resolved_display %}
+    <div class="flex items-start gap-4 px-4 py-3">
+      <dt class="w-28 shrink-0 font-mono text-xs text-ht-content-muted pt-0.5">Decided</dt>
+      <dd class="text-sm text-ht-content-secondary">
+        <time{% if let Some(iso) = req.resolved_iso %} datetime="{{ iso }}"{% endif %}>{{ resolved }}</time>
+        {% if let Some(decided_by) = req.decided_by %}<span class="block break-all font-mono text-xs text-ht-content-muted">by {{ decided_by }}</span>{% endif %}
+      </dd>
+    </div>
+    {% endif %}
+    {% match req.denial_reason %}
+      {% when Some with (reason) %}
+        <div class="flex items-start gap-4 px-4 py-3">
+          <dt class="w-28 shrink-0 font-mono text-xs text-ht-content-muted pt-0.5">Denial reason</dt>
+          <dd class="text-sm text-ht-content-secondary">{{ reason }}</dd>
+        </div>
+      {% when None %}
+    {% endmatch %}
+  </dl>
+</div>
+
+{# Parameters: the approval covers exactly these #}
+<div class="overflow-hidden rounded-md bg-ht-surface-elevated ring-1 ring-divider-subtle" data-testid="approval-parameters">
+  <div class="border-b border-divider px-4 py-3">
+    <h2 class="text-sm font-semibold text-ht-content-secondary">Parameters</h2>
+    <p class="mt-0.5 text-xs text-ht-content-muted">An approval covers one call with exactly these values. Hidden characters are shown as <code class="font-mono">\u{…}</code>.</p>
+  </div>
+  {% if req.parameters.is_empty() %}
+  <p class="px-4 py-3 text-sm text-ht-content-secondary">This call has no parameters.</p>
+  {% else %}
+  <dl class="divide-y divide-divider-faint">
+    {% for p in req.parameters %}
+    <div class="px-4 py-3">
+      <dt class="break-all font-mono text-xs font-medium text-ht-content-primary whitespace-pre-wrap">{{ p.name }}</dt>
+      <dd class="mt-1 break-all font-mono text-xs text-ht-content-secondary whitespace-pre-wrap">{% match p.cut %}{% when Some with (cut) %}{{ cut.start }}<details class="mt-2"><summary class="cursor-pointer font-medium text-warning-fg">Cut here: {{ cut.hidden_chars }} more characters. Show the whole value</summary><span class="mt-2 block">{{ p.value }}</span></details>{% when None %}{{ p.value }}{% endmatch %}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+  {% endif %}
+</div>
+
+{% if let Some(context) = req.context %}
+<div class="overflow-hidden rounded-md bg-ht-surface-elevated ring-1 ring-divider-subtle" data-testid="approval-context">
+  <div class="border-b border-divider px-4 py-3">
+    <h2 class="text-sm font-semibold text-ht-content-secondary">What the agent says</h2>
+    <p class="mt-0.5 text-xs text-ht-content-muted">These are the agent's own words. Hearth has not checked them.</p>
+  </div>
+  <p class="break-all px-4 py-3 text-sm text-ht-content-secondary whitespace-pre-wrap">{{ context }}</p>
+</div>
+{% endif %}
+
+{# Delegation chain #}
+{% if !req.delegation_chain.is_empty() %}
+<div class="overflow-hidden rounded-md bg-ht-surface-elevated ring-1 ring-divider-subtle">
+  <div class="border-b border-divider px-4 py-3">
+    <h2 class="text-sm font-semibold text-ht-content-secondary">Delegation Chain</h2>
+    <p class="mt-0.5 text-xs text-ht-content-muted">From the user to the agent that asks.</p>
+  </div>
+  <ol class="divide-y divide-divider-faint" aria-label="Delegation chain">
+    {% for agent_id in req.delegation_chain %}
+    <li class="flex items-center gap-3 px-4 py-2.5">
+      <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-ht-surface-base font-mono text-[10px] text-ht-content-muted ring-1 ring-divider-subtle">{{ loop.index }}</span>
+      <span class="break-all font-mono text-xs text-ht-content-secondary">{{ agent_id }}</span>
+    </li>
+    {% endfor %}
+  </ol>
+</div>
+{% endif %}

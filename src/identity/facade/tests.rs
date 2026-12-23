@@ -12,6 +12,7 @@ use crate::identity::{CreateRealmRequest, EmbeddedIdentityEngine, IdentityConfig
 use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const NOT_ON_FACADE: &[&str] = &[
+    "create_agent",
     "create_session",
     "export_all_consents",
     "export_all_credentials",
@@ -28,6 +29,8 @@ const NOT_ON_FACADE: &[&str] = &[
     "read_view",
     "remove_moved_user",
     "remove_unfinished_copy",
+    "remove_client_for_import",
+    "sweep_approval_requests",
     "validate_magic_link",
     "web_cookie_secret",
 ];

@@ -1244,7 +1244,9 @@ async fn aat_rejected_after_owning_agent_suspended() {
     h.identity()
         .reactivate_agent(&realm_id, &agent_id, None)
         .expect("reactivate agent");
-    h.identity()
-        .validate_aat(&realm_id, &resp.aat, None)
-        .expect("AAT must validate again once the agent is reactivated");
+    let old = h.identity().validate_aat(&realm_id, &resp.aat, None);
+    assert!(
+        matches!(old, Err(IdentityError::AatRevoked)),
+        "an AAT from before the suspension must stay refused, got {old:?}"
+    );
 }

@@ -1,225 +1,333 @@
-use crate::audit::AuditAction;
-use crate::core::{AgentId, ClaimValue, CustomClaims};
-use crate::identity::approval_notifier;
+use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
+use crate::core::{AgentId, ClientId, RealmId, Timestamp, TokenSubject, UserId};
 use crate::identity::prelude::*;
+use crate::identity::tokens::{delegation_chain, TokenClaims};
 use crate::identity::types::{
-    ApprovalRequest, ApprovalRequestResponse, ApprovalRequestStatus, ApprovalWebhookPayload,
-    CapabilityTokenInfo, CreateApprovalRequestInput, Page, ProtectedResource,
-    ProtectedResourceReconcileReport, RegisterProtectedResourceRequest, Rfc8693Request,
-    Rfc8693Response, UpdateProtectedResourceRequest,
+    ApprovalDecider, ApprovalRequest, ApprovalRequestStatus, CapabilityTokenInfo,
+    CreateApprovalRequestInput, Page, ProtectedResource, ProtectedResourceReconcileReport,
+    RegisterProtectedResourceRequest, Rfc8693Request, Rfc8693Response, ToolCall,
+    UpdateProtectedResourceRequest,
 };
 use crate::identity::{keys, IdentityError};
+use crate::rbac::tool_permissions::ToolAccessDecision;
 
-use super::EmbeddedIdentityEngine;
-use crate::core::RealmId;
+use super::{audit_metadata, EmbeddedIdentityEngine};
 
 const DEFAULT_CAPABILITY_TTL_SECS: i64 = 300;
 const MAX_CAPABILITY_TTL_SECS: i64 = 3600;
 const DEFAULT_APPROVAL_EXPIRY_SECS: i64 = 3600;
-
-#[derive(serde::Serialize)]
-struct ApprovalOutboxEntry<'a> {
-    request_id: &'a str,
-}
+const MAX_CONTEXT_BYTES: usize = 2 * 1024;
+const MAX_NAME_BYTES: usize = 256;
+const CAPABILITY_AUDIENCE: &str = "hearth:capability";
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn store_approval_request(
+    fn store_approval_request(
         &self,
         realm_id: &RealmId,
-        request: &CreateApprovalRequestInput,
+        claims: &TokenClaims,
+        input: &CreateApprovalRequestInput,
     ) -> Result<ApprovalRequest, IdentityError> {
-        self.require_active_agent(realm_id, &request.agent_id)?;
+        self.serve_agent_of_token(realm_id, claims)?;
+        let (Some(TokenSubject::User(user_id)), Some(agent_id)) = (
+            TokenSubject::parse(&claims.sub),
+            self.delegated_agent(realm_id, claims)?,
+        ) else {
+            return Err(IdentityError::InvalidToken);
+        };
+        let call = &input.call;
+        validate_request(input)?;
+        match self.tool_access(realm_id, claims, &call.tool)? {
+            ToolAccessDecision::RequireApproval => {}
+            ToolAccessDecision::Allow => {
+                return Err(IdentityError::InvalidInput {
+                    reason: "this tool needs no approval".to_string(),
+                })
+            }
+            ToolAccessDecision::Deny => {
+                return Err(IdentityError::ToolAccessDenied {
+                    tool: call.tool.clone(),
+                })
+            }
+        }
 
         let now = self.clock.now();
-        let now_secs = now.as_micros() / 1_000_000;
-        let expires_in = request
+        let expires_in = input
             .expires_in_secs
-            .unwrap_or(DEFAULT_APPROVAL_EXPIRY_SECS);
-        let expires_in = expires_in.clamp(1, DEFAULT_APPROVAL_EXPIRY_SECS);
-        let exp_secs = now_secs + expires_in;
-
-        let request_id = uuid::Uuid::new_v4().to_string();
-
+            .unwrap_or(DEFAULT_APPROVAL_EXPIRY_SECS)
+            .clamp(1, DEFAULT_APPROVAL_EXPIRY_SECS);
         let record = ApprovalRequest {
-            request_id: request_id.clone(),
-            agent_id: request.agent_id.clone(),
-            tool: request.tool.clone(),
-            action: request.action.clone(),
-            context: request.context.clone(),
-            delegation_chain: request.delegation_chain.clone(),
+            request_id: uuid::Uuid::new_v4().to_string(),
+            agent_id,
+            user_id: Some(user_id),
+            tool: call.tool.clone(),
+            action: call.action.clone(),
+            parameters: call.parameters.clone(),
+            context: input.context.clone(),
+            delegation_chain: delegation_chain(&claims.sub, claims.act.as_ref()),
             status: ApprovalRequestStatus::Pending,
             requested_at: now,
-            expires_at: crate::core::Timestamp::from_micros(exp_secs * 1_000_000),
+            expires_at: after_secs(now, expires_in),
             resolved_at: None,
+            decided_by: None,
+            capability_expires_at: None,
             denial_reason: None,
         };
-
-        let primary_key = keys::encode_approval_request_id(&request_id);
-        let list_key = keys::encode_approval_request_list(&request_id);
-        let pending_key = keys::encode_approval_request_pending(&request_id);
-        let outbox_key = keys::encode_approval_webhook_outbox(&request_id);
-        let bytes = serde_json::to_vec(&record).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-
-        let outbox_bytes = serde_json::to_vec(&ApprovalOutboxEntry {
-            request_id: &request_id,
-        })
-        .unwrap_or_else(|_| b"1".to_vec());
-
+        let id = &record.request_id;
         self.storage
             .put_batch(
                 realm_id,
                 &[
-                    (primary_key, bytes),
-                    (list_key, b"1".to_vec()),
-                    (pending_key, b"1".to_vec()),
-                    (outbox_key, outbox_bytes),
+                    (keys::encode_approval_request_id(id), encode(&record)?),
+                    (keys::encode_approval_request_list(id), b"1".to_vec()),
+                    (keys::encode_approval_request_pending(id), b"1".to_vec()),
                 ],
             )
             .map_err(Self::storage_err)?;
-
-        self.record_audit(
+        self.audit_approval(
             realm_id,
-            None,
+            Actor::Client(ClientId::new(*record.agent_id.as_uuid())),
             AuditAction::ApprovalRequested,
-            "approval_request",
-            &request_id,
+            &record,
         )?;
-
         Ok(record)
     }
 
-    fn require_active_agent(
+    fn delegated_agent(
         &self,
         realm_id: &RealmId,
-        agent_id: &AgentId,
-    ) -> Result<(), IdentityError> {
-        let agent = self
-            .get_agent(realm_id, agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-        if agent.status() == crate::identity::AgentStatus::Active {
-            Ok(())
-        } else {
-            Err(IdentityError::AgentRevoked)
-        }
+        claims: &TokenClaims,
+    ) -> Result<Option<AgentId>, IdentityError> {
+        let Some(agent_id) = claims.act.as_ref().and_then(|_| acting_agent_id(claims)) else {
+            return Ok(None);
+        };
+        Ok(self.get_agent(realm_id, &agent_id)?.map(|_| agent_id))
     }
 
-    fn mint_capability_token(
+    fn audit_approval(
+        &self,
+        realm_id: &RealmId,
+        actor: Actor,
+        action: AuditAction,
+        record: &ApprovalRequest,
+    ) -> Result<(), IdentityError> {
+        let ctx = AuditContext {
+            actor,
+            metadata: Some(AuditMetadata::of(&audit_metadata::Approval {
+                agent_id: record.agent_id.to_string(),
+                user_id: record.user_id.as_ref().map(ToString::to_string),
+                tool: &record.tool,
+                action: &record.action,
+            })),
+        };
+        self.record_audit(
+            realm_id,
+            Some(&ctx),
+            action,
+            "approval_request",
+            &record.request_id,
+        )?;
+        Ok(())
+    }
+
+    fn decide_approval_request(
+        &self,
+        realm_id: &RealmId,
+        request_id: &str,
+        decider: &ApprovalDecider,
+        action: AuditAction,
+        decide: impl FnOnce(&mut ApprovalRequest, Timestamp),
+    ) -> Result<ApprovalRequest, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let lock = self.approval_request_lock(request_id);
+        let _guard = lock.hold();
+
+        let mut record = self.get_approval_request(realm_id, request_id)?;
+        if let ApprovalDecider::User(user_id) = decider {
+            if record.user_id.as_ref() != Some(user_id) {
+                return Err(IdentityError::ApprovalRequestNotFound);
+            }
+        }
+        match record.status {
+            ApprovalRequestStatus::Pending => {}
+            ApprovalRequestStatus::Expired => return Err(IdentityError::ApprovalRequestExpired),
+            _ => {
+                return Err(IdentityError::ApprovalRequestNotPending {
+                    current_status: format!("{:?}", record.status).to_lowercase(),
+                })
+            }
+        }
+        if action == AuditAction::ApprovalGranted {
+            self.require_active_agent(realm_id, &record.agent_id)?;
+        }
+        if !self.claim_single_use(
+            realm_id,
+            &keys::encode_consumed_approval(request_id),
+            record.expires_at,
+        )? {
+            return Err(IdentityError::ApprovalRequestNotPending {
+                current_status: "resolved".to_string(),
+            });
+        }
+
+        let now = self.clock.now();
+        record.resolved_at = Some(now);
+        record.decided_by = Some(decider.user_id().clone());
+        decide(&mut record, now);
+        self.storage
+            .put(
+                realm_id,
+                &keys::encode_approval_request_id(request_id),
+                &encode(&record)?,
+            )
+            .map_err(Self::storage_err)?;
+        self.storage
+            .delete(realm_id, &keys::encode_approval_request_pending(request_id))
+            .map_err(Self::storage_err)?;
+        self.audit_approval(
+            realm_id,
+            Actor::User(decider.user_id().clone()),
+            action,
+            &record,
+        )?;
+        Ok(record)
+    }
+
+    fn capability_token(
         &self,
         realm_id: &RealmId,
         request: &ApprovalRequest,
-        now_secs: i64,
-        ttl: i64,
-    ) -> Result<String, IdentityError> {
-        use crate::identity::tokens::TokenClaims;
-
-        let signing_key = self.get_signing_key_or_default(realm_id);
-        let jti = uuid::Uuid::new_v4().to_string();
-        let exp = now_secs + ttl;
-        let sub = request.agent_id.as_uuid().to_string();
-
-        let mut custom = CustomClaims::new();
-        custom.insert("approval_id", ClaimValue::text(request.request_id.clone()));
-        custom.insert("tool", ClaimValue::text(request.tool.clone()));
-        custom.insert("action", ClaimValue::text(request.action.clone()));
-
+    ) -> Result<Option<CapabilityTokenInfo>, IdentityError> {
+        let now_secs = self.clock.now().as_micros() / 1_000_000;
+        let Some(expires_at) = request
+            .capability_expires_at
+            .map(|at| at.as_micros() / 1_000_000)
+            .filter(|at| request.status == ApprovalRequestStatus::Approved && *at > now_secs)
+        else {
+            return Ok(None);
+        };
         let claims = TokenClaims {
-            sub,
+            sub: TokenSubject::Agent(request.agent_id.clone()).to_string(),
             iss: self.config.token.issuer.clone(),
-            aud: crate::identity::tokens::Audience::Single("hearth:capability".to_string()),
-            exp,
+            aud: crate::identity::tokens::Audience::Single(CAPABILITY_AUDIENCE.to_string()),
+            exp: expires_at,
             iat: now_secs,
             nbf: None,
             sid: String::new(),
             tid: realm_id.as_uuid().to_string(),
             oid: None,
             token_type: "capability".to_string(),
-            jti: Some(jti),
+            jti: Some(request.request_id.clone()),
             fid: None,
-            scope: Some(format!("tool.{}.{}", request.tool, request.action)),
+            scope: None,
             nonce: None,
             azp: None,
             cnf: None,
             roles: Vec::new(),
             groups: Vec::new(),
             org_groups: Vec::new(),
-            permissions: vec![
-                format!("tool.{}.{}", request.tool, request.action),
-                format!("approval.{}.approved", request.request_id),
-            ],
+            permissions: Vec::new(),
             act: None,
             amr: Vec::new(),
-            custom,
+            custom: crate::core::CustomClaims::new(),
         };
-
-        signing_key
+        let token = self
+            .get_signing_key_or_default(realm_id)
             .issue_token(&claims)
             .map_err(|e| IdentityError::SigningError {
                 reason: e.to_string(),
-            })
+            })?;
+        Ok(Some(CapabilityTokenInfo {
+            token,
+            expires_in_secs: expires_at - now_secs,
+        }))
     }
 
-    pub(super) fn notify_approval_webhook(&self, realm_id: &RealmId, request: &ApprovalRequest) {
-        let Some(cfg) = self
-            .get_realm(realm_id)
-            .ok()
-            .flatten()
-            .and_then(|r| r.config().approval_webhook.clone())
-        else {
-            return;
+    fn stopped_since_approval(&self, realm_id: &RealmId, record: &ApprovalRequest) -> bool {
+        record.resolved_at.is_none_or(|at| {
+            self.agent_token_is_cut_off(realm_id, &record.agent_id, at.as_micros() / 1_000_000)
+        })
+    }
+
+    fn approval_of_capability_token(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<Option<ApprovalRequest>, IdentityError> {
+        let Ok(claims) = self.verify_token_signature_for_realm(realm_id, token) else {
+            return Ok(None);
         };
-
-        let delivery_id = format!("approval:{}", request.request_id);
-
-        let payload = ApprovalWebhookPayload {
-            delivery_id: delivery_id.clone(),
-            request_id: request.request_id.clone(),
-            agent_id: request.agent_id.as_uuid().to_string(),
-            tool: request.tool.clone(),
-            action: request.action.clone(),
-            context: request.context.clone(),
-            delegation_chain: request.delegation_chain.clone(),
-            approve_url: format!(
-                "{}/v1/approval-requests/{}/approve",
-                self.config.token.issuer.trim_end_matches('/'),
-                request.request_id
-            ),
-            deny_url: format!(
-                "{}/v1/approval-requests/{}/deny",
-                self.config.token.issuer.trim_end_matches('/'),
-                request.request_id
-            ),
-            expires_at_secs: request.expires_at.as_micros() / 1_000_000,
+        let now_secs = self.clock.now().as_micros() / 1_000_000;
+        let Some(request_id) = claims.jti.as_deref().filter(|_| {
+            claims.token_type == "capability"
+                && claims.aud.contains(CAPABILITY_AUDIENCE)
+                && claims.exp > now_secs
+        }) else {
+            return Ok(None);
         };
-
-        match self.approval_client.deliver(&cfg, &payload) {
-            Ok(()) => {
-                approval_notifier::log_delivery_success(&request.request_id, &cfg.url);
-                let outbox_key = keys::encode_approval_webhook_outbox(&request.request_id);
-                if let Err(e) = self.storage.delete(realm_id, &outbox_key) {
-                    tracing::warn!(
-                        request_id = %request.request_id,
-                        error = %e,
-                        "delivered approval webhook but failed to remove outbox entry"
-                    );
-                }
-            }
-            Err(reason) => {
-                approval_notifier::log_delivery_failure(&request.request_id, &reason);
-            }
+        match self.get_approval_request(realm_id, request_id) {
+            Ok(record) if record.status == ApprovalRequestStatus::Approved => Ok(Some(record)),
+            Ok(_) | Err(IdentityError::ApprovalRequestNotFound) => Ok(None),
+            Err(e) => Err(e),
         }
     }
 }
 
-fn expired_if_past(mut record: ApprovalRequest, now: crate::core::Timestamp) -> ApprovalRequest {
-    if record.status == ApprovalRequestStatus::Pending && record.expires_at <= now {
+fn validate_request(input: &CreateApprovalRequestInput) -> Result<(), IdentityError> {
+    let name_is_valid = |name: &str| !name.is_empty() && name.len() <= MAX_NAME_BYTES;
+    let reason = if !name_is_valid(&input.call.tool) || !name_is_valid(&input.call.action) {
+        "tool and action must have 1 to 256 bytes"
+    } else if input
+        .context
+        .as_ref()
+        .is_some_and(|c| c.len() > MAX_CONTEXT_BYTES)
+    {
+        "context must not exceed 2 KiB"
+    } else {
+        return Ok(());
+    };
+    Err(IdentityError::InvalidInput {
+        reason: reason.to_string(),
+    })
+}
+
+pub(super) fn acting_agent_id(claims: &TokenClaims) -> Option<AgentId> {
+    let actor = claims.act.as_ref().map_or(&claims.sub, |act| &act.sub);
+    match TokenSubject::parse(actor)? {
+        TokenSubject::Agent(id) => Some(id),
+        TokenSubject::Client(id) => Some(AgentId::new(*id.as_uuid())),
+        TokenSubject::User(id) => claims.act.as_ref().map(|_| AgentId::new(*id.as_uuid())),
+    }
+}
+
+fn after_secs(now: Timestamp, secs: i64) -> Timestamp {
+    Timestamp::from_micros((now.as_micros() / 1_000_000 + secs) * 1_000_000)
+}
+
+fn encode(record: &ApprovalRequest) -> Result<Vec<u8>, IdentityError> {
+    serde_json::to_vec(record).map_err(|e| IdentityError::Serialization {
+        reason: e.to_string(),
+    })
+}
+
+fn expired_if_past(mut record: ApprovalRequest, now: Timestamp) -> ApprovalRequest {
+    let undecidable = record.expires_at <= now || record.user_id.is_none();
+    if record.status == ApprovalRequestStatus::Pending && undecidable {
         record.status = ApprovalRequestStatus::Expired;
     }
     record
 }
 
 impl DelegationEngine for EmbeddedIdentityEngine {
+    fn create_approval_request(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        request: &CreateApprovalRequestInput,
+    ) -> Result<ApprovalRequest, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.store_approval_request(realm_id, claims, request)
+    }
+
     fn get_approval_request(
         &self,
         realm_id: &RealmId,
@@ -238,162 +346,65 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         Ok(expired_if_past(record, self.clock.now()))
     }
 
+    fn get_approval_request_of_agent(
+        &self,
+        realm_id: &RealmId,
+        agent_id: &AgentId,
+        request_id: &str,
+    ) -> Result<(ApprovalRequest, Option<CapabilityTokenInfo>), IdentityError> {
+        let record = self.get_approval_request(realm_id, request_id)?;
+        if record.agent_id != *agent_id {
+            return Err(IdentityError::ApprovalRequestNotFound);
+        }
+        let token = self.capability_token(realm_id, &record)?;
+        Ok((record, token))
+    }
+
     fn approve_approval_request(
         &self,
         realm_id: &RealmId,
         request_id: &str,
+        decider: &ApprovalDecider,
         capability_ttl_secs: Option<i64>,
-    ) -> Result<ApprovalRequestResponse, IdentityError> {
-        let lock = self.approval_request_lock(request_id);
-        let _guard = lock.hold();
-
-        let key = keys::encode_approval_request_id(request_id);
-        let bytes = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::ApprovalRequestNotFound)?;
-        let mut record: ApprovalRequest =
-            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-
-        if record.status != ApprovalRequestStatus::Pending {
-            return Err(IdentityError::ApprovalRequestNotPending {
-                current_status: format!("{:?}", record.status).to_lowercase(),
-            });
-        }
-
-        let now = self.clock.now();
-        if record.expires_at <= now {
-            return Err(IdentityError::ApprovalRequestExpired);
-        }
-
-        self.require_active_agent(realm_id, &record.agent_id)?;
-
-        let now_secs = now.as_micros() / 1_000_000;
+    ) -> Result<ApprovalRequest, IdentityError> {
         let ttl = capability_ttl_secs
             .unwrap_or(DEFAULT_CAPABILITY_TTL_SECS)
             .clamp(1, MAX_CAPABILITY_TTL_SECS);
-
-        let cap_token = self.mint_capability_token(realm_id, &record, now_secs, ttl)?;
-
-        if !self.claim_single_use(
+        self.decide_approval_request(
             realm_id,
-            &keys::encode_consumed_approval(request_id),
-            record.expires_at,
-        )? {
-            return Err(IdentityError::ApprovalRequestNotPending {
-                current_status: "resolved".to_string(),
-            });
-        }
-
-        record.status = ApprovalRequestStatus::Approved;
-        record.resolved_at = Some(now);
-
-        let updated_bytes =
-            serde_json::to_vec(&record).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-
-        let pending_key = keys::encode_approval_request_pending(request_id);
-        self.storage
-            .delete(realm_id, &pending_key)
-            .map_err(Self::storage_err)?;
-        self.storage
-            .put(realm_id, &key, &updated_bytes)
-            .map_err(Self::storage_err)?;
-
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::ApprovalGranted,
-            "approval_request",
             request_id,
-        )?;
-
-        Ok(ApprovalRequestResponse {
-            request_id: request_id.to_string(),
-            status: ApprovalRequestStatus::Approved,
-            capability_token: Some(CapabilityTokenInfo {
-                token: cap_token,
-                expires_in_secs: ttl,
-            }),
-        })
+            decider,
+            AuditAction::ApprovalGranted,
+            |record, now| {
+                record.status = ApprovalRequestStatus::Approved;
+                record.capability_expires_at = Some(after_secs(now, ttl));
+            },
+        )
     }
 
     fn deny_approval_request(
         &self,
         realm_id: &RealmId,
         request_id: &str,
+        decider: &ApprovalDecider,
         reason: Option<String>,
-    ) -> Result<ApprovalRequestResponse, IdentityError> {
-        let lock = self.approval_request_lock(request_id);
-        let _guard = lock.hold();
-
-        let key = keys::encode_approval_request_id(request_id);
-        let bytes = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::ApprovalRequestNotFound)?;
-        let mut record: ApprovalRequest =
-            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-
-        if record.status != ApprovalRequestStatus::Pending {
-            return Err(IdentityError::ApprovalRequestNotPending {
-                current_status: format!("{:?}", record.status).to_lowercase(),
-            });
-        }
-
-        if !self.claim_single_use(
+    ) -> Result<ApprovalRequest, IdentityError> {
+        self.decide_approval_request(
             realm_id,
-            &keys::encode_consumed_approval(request_id),
-            record.expires_at,
-        )? {
-            return Err(IdentityError::ApprovalRequestNotPending {
-                current_status: "resolved".to_string(),
-            });
-        }
-
-        let now = self.clock.now();
-        record.status = ApprovalRequestStatus::Denied;
-        record.resolved_at = Some(now);
-        record.denial_reason = reason;
-
-        let updated_bytes =
-            serde_json::to_vec(&record).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-
-        let pending_key = keys::encode_approval_request_pending(request_id);
-        self.storage
-            .delete(realm_id, &pending_key)
-            .map_err(Self::storage_err)?;
-        self.storage
-            .put(realm_id, &key, &updated_bytes)
-            .map_err(Self::storage_err)?;
-
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::ApprovalDenied,
-            "approval_request",
             request_id,
-        )?;
-
-        Ok(ApprovalRequestResponse {
-            request_id: request_id.to_string(),
-            status: ApprovalRequestStatus::Denied,
-            capability_token: None,
-        })
+            decider,
+            AuditAction::ApprovalDenied,
+            |record, _| {
+                record.status = ApprovalRequestStatus::Denied;
+                record.denial_reason = reason;
+            },
+        )
     }
 
     fn list_approval_requests(
         &self,
         realm_id: &RealmId,
+        user_id: Option<&UserId>,
         status_filter: Option<ApprovalRequestStatus>,
         cursor: Option<&str>,
         limit: usize,
@@ -440,10 +451,10 @@ impl DelegationEngine for EmbeddedIdentityEngine {
                 })?;
             let record = expired_if_past(record, now);
 
-            if let Some(ref sf) = status_filter {
-                if &record.status != sf {
-                    continue;
-                }
+            let wrong_status = status_filter.is_some_and(|status| record.status != status);
+            let wrong_user = user_id.is_some_and(|id| record.user_id.as_ref() != Some(id));
+            if wrong_status || wrong_user {
+                continue;
             }
 
             items.push(record);
@@ -459,118 +470,82 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         Ok(Page { items, next_cursor })
     }
 
-    fn flush_approval_webhook_outbox(&self, realm_id: &RealmId) -> (u64, u64) {
-        if self
-            .get_realm(realm_id)
-            .ok()
-            .flatten()
-            .and_then(|r| r.config().approval_webhook.clone())
-            .is_none()
-        {
-            return (0, 0);
-        }
-
-        let prefix = keys::approval_webhook_outbox_scan_prefix();
-        let end = keys::prefix_end(&prefix);
-
-        let entries = match self.storage.scan(realm_id, &prefix, &end) {
-            Ok(e) => e,
-            Err(e) => {
-                tracing::warn!(
-                    realm_id = %realm_id,
-                    error = %e,
-                    "failed to scan approval webhook outbox"
-                );
-                return (0, 0);
+    fn sweep_approval_requests(&self, realm_id: &RealmId) -> Result<u64, IdentityError> {
+        let mut removed = 0;
+        let outbox = keys::approval_webhook_outbox_scan_prefix();
+        let pending = keys::approval_request_pending_scan_prefix();
+        for prefix in [&outbox, &pending] {
+            let rows = self
+                .storage
+                .scan(realm_id, prefix, &keys::prefix_end(prefix))
+                .map_err(Self::storage_err)?;
+            for row in rows {
+                let id = String::from_utf8_lossy(row.key.get(prefix.len()..).unwrap_or_default());
+                let waits = prefix == &pending
+                    && match self.get_approval_request(realm_id, &id) {
+                        Ok(record) => record.status == ApprovalRequestStatus::Pending,
+                        Err(IdentityError::ApprovalRequestNotFound) => false,
+                        Err(e) => return Err(e),
+                    };
+                if !waits {
+                    self.storage
+                        .delete(realm_id, &row.key)
+                        .map_err(Self::storage_err)?;
+                    removed += 1;
+                }
             }
-        };
-
-        let mut delivered = 0u64;
-        let mut remaining = 0u64;
-        for entry in entries {
-            let key_str = String::from_utf8_lossy(&entry.key);
-            let Some(request_id) = key_str.strip_prefix("appreq:outbox:") else {
-                continue;
-            };
-
-            let Ok(request) = self.get_approval_request(realm_id, request_id) else {
-                continue;
-            };
-
-            self.notify_approval_webhook(realm_id, &request);
-            match self.storage.get(realm_id, &entry.key) {
-                Ok(None) => delivered += 1,
-                _ => remaining += 1,
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        (delivered, remaining)
+        Ok(removed)
     }
 
-    fn validate_capability_token(
+    fn authorize_approved_call(
         &self,
         realm_id: &RealmId,
-        token: &str,
-        tool_name: &str,
-        action: &str,
-        caller_sub: &str,
+        claims: &TokenClaims,
+        capability_token: &str,
+        call: &ToolCall,
     ) -> Result<AgentId, IdentityError> {
-        let deny = || IdentityError::ToolApprovalRequired {
-            tool: tool_name.to_string(),
+        if !self.introspected_token_is_live(realm_id, claims)? {
+            return Err(IdentityError::InvalidToken);
+        }
+        let not_approved = || IdentityError::ToolApprovalRequired {
+            tool: call.tool.clone(),
         };
-
-        let claims = self
-            .verify_token_signature_for_realm(realm_id, token)
-            .map_err(|_| deny())?;
-
-        if claims.token_type != "capability" {
-            return Err(deny());
+        let record = self
+            .approval_of_capability_token(realm_id, capability_token)?
+            .filter(|record| record.covers(call))
+            .filter(|record| !self.stopped_since_approval(realm_id, record))
+            .ok_or_else(not_approved)?;
+        let agent_id = self
+            .delegated_agent(realm_id, claims)?
+            .filter(|id| *id == record.agent_id)
+            .ok_or_else(not_approved)?;
+        let asked_for = record.user_id.clone().map(TokenSubject::User);
+        if asked_for.is_none() || TokenSubject::parse(&claims.sub) != asked_for {
+            return Err(not_approved());
         }
-
-        if !claims.aud.contains("hearth:capability") {
-            return Err(deny());
+        if self.tool_access(realm_id, claims, &call.tool)? == ToolAccessDecision::Deny {
+            return Err(IdentityError::ToolAccessDenied {
+                tool: call.tool.clone(),
+            });
         }
-
-        let now_secs = self.clock.now().as_micros() / 1_000_000;
-        if claims.exp <= now_secs {
-            return Err(deny());
-        }
-
-        let token_tool = claims.custom.text("tool").ok_or_else(deny)?;
-        let token_action = claims.custom.text("action").ok_or_else(deny)?;
-        if token_tool != tool_name || token_action != action {
-            return Err(deny());
-        }
-
-        let jti = claims.jti.as_deref().ok_or_else(deny)?;
-        let jti_key = keys::encode_capability_jti(jti);
-
-        if claims.sub != caller_sub {
-            return Err(deny());
-        }
-
-        let agent_uuid = uuid::Uuid::parse_str(&claims.sub).map_err(|_| deny())?;
-        let agent_id = AgentId::new(agent_uuid);
-
-        self.require_active_agent(realm_id, &agent_id)
-            .map_err(|_| deny())?;
-
-        let recorded = self
+        let first_use = self
             .storage
-            .put_if_absent(realm_id, &jti_key, b"1")
+            .put_if_absent(
+                realm_id,
+                &keys::encode_capability_jti(&record.request_id),
+                b"1",
+            )
             .map_err(Self::storage_err)?;
-        if !recorded {
-            return Err(deny());
+        if !first_use {
+            return Err(not_approved());
         }
-
-        self.record_audit(
+        self.audit_approval(
             realm_id,
-            None,
+            Actor::Client(ClientId::new(*agent_id.as_uuid())),
             AuditAction::AgentToolInvocation,
-            "tool",
-            &format!("{token_tool}.{token_action}"),
+            &record,
         )?;
-
         Ok(agent_id)
     }
 
@@ -665,17 +640,6 @@ impl DelegationEngine for EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
         self.revoke_user_delegation_grant(realm_id, delegation_id, user_sub)
-    }
-
-    fn create_approval_request(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::types::CreateApprovalRequestInput,
-    ) -> Result<crate::identity::types::ApprovalRequest, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let approval = self.store_approval_request(realm_id, request)?;
-        self.notify_approval_webhook(realm_id, &approval);
-        Ok(approval)
     }
 
     fn issue_aat(

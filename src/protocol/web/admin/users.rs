@@ -237,7 +237,7 @@ pub async fn admin_user_detail(
 
     let extra_permissions = build_permission_grant_rows(&state, target.id(), &uid).await;
 
-    let effective_permissions = detail::effective_permission_names(&state, target.id(), &uid);
+    let effective_permissions = detail::effective_permission_names(&state, &target.0, &uid);
 
     let available_permissions = detail::grantable_permissions(
         &state,

@@ -204,7 +204,7 @@ fn export_rate_limit_response() -> (StatusCode, Json<serde_json::Value>) {
     )
 }
 
-fn check_admin_rate_limit(
+pub(super) fn check_admin_rate_limit(
     state: &AppState,
     user_id: &UserId,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
@@ -735,11 +735,12 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         }
         IdentityError::AgentNotFound => (StatusCode::NOT_FOUND, "agent not found"),
         IdentityError::AgentRevoked => (StatusCode::FORBIDDEN, "agent revoked"),
+        IdentityError::AgentOwnerInactive => (StatusCode::FORBIDDEN, "agent_owner_inactive"),
         IdentityError::AgentRateLimitExceeded => {
             (StatusCode::TOO_MANY_REQUESTS, "agent_rate_limit_exceeded")
         }
-        IdentityError::AgentCredentialNotFound => {
-            (StatusCode::NOT_FOUND, "agent credential not found")
+        IdentityError::AgentNotReady { .. } => {
+            (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
         }
         IdentityError::ProtectedResourceNotFound => {
             (StatusCode::NOT_FOUND, "protected_resource_not_found")
@@ -890,7 +891,6 @@ const PROTO_INT64_FIELDS: &[&str] = &[
     "iat",
     "interval",
     "last_refreshed_at",
-    "revoked_at",
     "session_ttl_micros",
     "start_time",
     "timestamp",
