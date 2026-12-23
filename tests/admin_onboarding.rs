@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
-use hearth::core::{Clock, RealmId, SessionId, SystemClock};
+use hearth::core::{Clock, PageRequest, RealmId, SessionId, SystemClock};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
@@ -33,6 +33,7 @@ fn null_email_service() -> Arc<EmailService> {
 
 struct Rig {
     app: axum::Router,
+    identity: Arc<dyn IdentityEngine>,
     admin_session_id: SessionId,
 }
 
@@ -147,6 +148,7 @@ fn build_rig(pre_create_realm: bool) -> Rig {
 
     Rig {
         app,
+        identity,
         admin_session_id: admin_session.id().clone(),
     }
 }
@@ -195,7 +197,7 @@ async fn wizard_renders_on_first_run() {
     let body = to_bytes(resp.into_body(), 1 << 20).await.expect("test");
     let html = std::str::from_utf8(&body).expect("test");
     assert!(
-        html.contains("Create your first realm"),
+        html.contains("Declare your first realm"),
         "wizard step 1 heading"
     );
 }
@@ -223,11 +225,9 @@ async fn wizard_skips_when_realm_exists() {
 }
 
 #[tokio::test]
-async fn step1_creates_realm_and_redirects() {
+async fn the_wizard_does_not_create_a_realm() {
     let rig = build_rig(false);
     let cookie = admin_cookie(&rig.admin_session_id);
-
-    let body = csrf_body("display_name=Acme+Corp&realm_name=acme&theme=ember");
 
     let resp = rig
         .app
@@ -237,71 +237,45 @@ async fn step1_creates_realm_and_redirects() {
                 .uri("/ui/admin/onboarding/realm")
                 .header(header::COOKIE, cookie)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(body))
+                .body(Body::from(csrf_body(
+                    "display_name=Acme&realm_name=acme&theme=ember",
+                )))
                 .expect("test"),
         )
         .await
         .expect("test");
 
-    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    let loc = resp
-        .headers()
-        .get("location")
-        .expect("test")
-        .to_str()
-        .expect("test");
-    assert!(
-        loc.starts_with("/ui/admin/onboarding/app"),
-        "redirects to step 2: {loc}"
-    );
-    assert!(loc.contains("realm=acme"), "realm param present: {loc}");
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let realms = rig
+        .identity
+        .list_realms(&PageRequest::new(0, 10))
+        .expect("list realms");
+    assert_eq!(realms.items.len(), 0, "a realm comes from hearth.yaml only");
 }
 
 #[tokio::test]
-async fn step1_rejects_duplicate_realm_name() {
+async fn step2_says_when_the_realm_is_not_there_yet() {
     let rig = build_rig(false);
     let cookie = admin_cookie(&rig.admin_session_id);
-
-    let body = csrf_body("display_name=Acme&realm_name=acme&theme=ember");
-
-    rig.app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/ui/admin/onboarding/realm")
-                .header(header::COOKIE, &cookie)
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(body.clone()))
-                .expect("test"),
-        )
-        .await
-        .expect("test");
 
     let resp = rig
         .app
         .oneshot(
             Request::builder()
-                .method("POST")
-                .uri("/ui/admin/onboarding/realm")
+                .uri("/ui/admin/onboarding/app?realm=acme")
                 .header(header::COOKIE, cookie)
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(body))
+                .body(Body::empty())
                 .expect("test"),
         )
         .await
         .expect("test");
 
-    assert_eq!(resp.status(), StatusCode::OK);
-    let html = std::str::from_utf8(&to_bytes(resp.into_body(), 1 << 20).await.expect("test"))
-        .expect("test")
-        .to_string();
-    assert!(html.contains("already exists"), "error shown: {html}");
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
 async fn step2_app_get_renders() {
-    let rig = build_rig(false);
+    let rig = build_rig(true);
     let cookie = admin_cookie(&rig.admin_session_id);
 
     let resp = rig
@@ -309,7 +283,7 @@ async fn step2_app_get_renders() {
         .oneshot(
             Request::builder()
                 .method("GET")
-                .uri("/ui/admin/onboarding/app?realm=acme")
+                .uri("/ui/admin/onboarding/app?realm=existing-realm")
                 .header(header::COOKIE, cookie)
                 .body(Body::empty())
                 .expect("test"),
@@ -326,26 +300,11 @@ async fn step2_app_get_renders() {
 
 #[tokio::test]
 async fn step2_creates_app_and_redirects() {
-    let rig = build_rig(false);
+    let rig = build_rig(true);
     let cookie = admin_cookie(&rig.admin_session_id);
 
-    let step1_body = csrf_body("display_name=Acme&realm_name=acme&theme=ember");
-    rig.app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/ui/admin/onboarding/realm")
-                .header(header::COOKIE, &cookie)
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(step1_body))
-                .expect("test"),
-        )
-        .await
-        .expect("test");
-
     let step2_body = csrf_body(
-        "realm=acme&app_name=My+App&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&grant_authorization_code=1",
+        "realm=existing-realm&app_name=My+App&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&grant_authorization_code=1",
     );
     let resp = rig
         .app
@@ -401,26 +360,10 @@ async fn step3_invite_get_renders() {
 
 #[tokio::test]
 async fn step3_creates_user_and_redirects() {
-    let rig = build_rig(false);
+    let rig = build_rig(true);
     let cookie = admin_cookie(&rig.admin_session_id);
 
-    rig.app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/ui/admin/onboarding/realm")
-                .header(header::COOKIE, &cookie)
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(csrf_body(
-                    "display_name=Acme&realm_name=acme&theme=ember",
-                )))
-                .expect("test"),
-        )
-        .await
-        .expect("test");
-
-    let step3_body = csrf_body("realm=acme&email=newuser%40example.com&role=admin");
+    let step3_body = csrf_body("realm=existing-realm&email=newuser%40example.com&role=admin");
     let resp = rig
         .app
         .oneshot(
@@ -544,24 +487,8 @@ async fn step3_invite_does_not_log_the_reset_token() {
         .finish();
     let _log_guard = tracing::subscriber::set_default(subscriber);
 
-    let rig = build_rig(false);
+    let rig = build_rig(true);
     let cookie = admin_cookie(&rig.admin_session_id);
-
-    rig.app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/ui/admin/onboarding/realm")
-                .header(header::COOKIE, &cookie)
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(csrf_body(
-                    "display_name=Acme&realm_name=acme&theme=ember",
-                )))
-                .expect("test"),
-        )
-        .await
-        .expect("test");
 
     let resp = rig
         .app
@@ -572,7 +499,7 @@ async fn step3_invite_does_not_log_the_reset_token() {
                 .header(header::COOKIE, cookie)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(csrf_body(
-                    "realm=acme&email=newadmin%40example.com&role=admin",
+                    "realm=existing-realm&email=newadmin%40example.com&role=admin",
                 )))
                 .expect("test"),
         )

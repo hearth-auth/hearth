@@ -336,15 +336,6 @@ realms:
           type: enum
           enum_values: [starter, growth, enterprise]
         - { key: max_seats, label: Licensed Seats, type: number }
-    organizations:
-      acme-corp:
-        name: "Acme Corporation"
-        description: "Flagship enterprise customer"
-        config: { max_members: 500 }
-      beta-testers:
-        name: "Beta Testers"
-        description: "Early access program"
-        config: { max_members: 50 }
     applications:
       web-app:
         name: "Customer Web App"
@@ -558,12 +549,6 @@ realms:
       rate_limit:
         max_failed_logins: 3
         lockout_duration: "30m"
-    organizations:
-      platform-team:
-        name: "Platform Team"
-        description: "Infra + SRE"
-      product-team:
-        name: "Product Team"
     applications:
       dashboard:
         name: "Internal Dashboard"

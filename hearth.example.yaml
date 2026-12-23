@@ -566,15 +566,6 @@ oidc:
 #     password_memory_cost: 131072      # stricter for internal use
 #     web:
 #       theme: midnight                 # violet/purple dark theme
-#     organizations:
-#       acme-corp:
-#         name: "Acme Corporation"
-#         description: "Main enterprise customer"
-#         config:
-#           max_members: 500
-#       beta-testers:
-#         name: "Beta Testers"
-#         description: "Early access program"
 #
 #     # --- Custom attribute definitions ------------------------------------
 #     # Declare the allowed attribute keys for user and organization records

@@ -1,7 +1,5 @@
 use super::*;
 use crate::identity::oidc::ClientTrustLevel;
-use crate::identity::RealmConfig;
-use crate::protocol::web::themes::theme_css;
 use crate::rbac::{AssignRoleRequest, Scope as RbacScope, Subject};
 
 fn qenc(s: &str) -> String {
@@ -34,10 +32,6 @@ struct WizardTemplate {
     is_admin: bool,
     flash: Option<Flash>,
     narrow: bool,
-    error: Option<String>,
-    form_realm_name: String,
-    form_display_name: String,
-    form_theme: String,
 }
 
 pub async fn admin_onboarding_get(
@@ -65,105 +59,7 @@ pub async fn admin_onboarding_get(
         is_admin: true,
         flash: None,
         narrow: false,
-        error: None,
-        form_realm_name: String::new(),
-        form_display_name: String::new(),
-        form_theme: "ember".to_string(),
     })
-}
-
-#[derive(Debug, Deserialize)]
-pub struct RealmCreateForm {
-    #[serde(default)]
-    pub display_name: String,
-    #[serde(default)]
-    pub realm_name: String,
-    #[serde(default)]
-    pub theme: String,
-    #[serde(rename = "_csrf", default)]
-    pub csrf: String,
-}
-
-pub async fn admin_onboarding_realm_post(
-    State(state): State<Arc<WebState>>,
-    RequireAdmin(session): RequireAdmin,
-    FriendlyForm(form): FriendlyForm<RealmCreateForm>,
-) -> Response {
-    if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
-        return resp;
-    }
-
-    let display_name = form.display_name.trim().to_string();
-    let realm_name = form.realm_name.trim().to_string();
-    let selected_theme = if form.theme.is_empty() {
-        "ember".to_string()
-    } else {
-        form.theme.clone()
-    };
-
-    if display_name.is_empty() || realm_name.is_empty() {
-        return render(&WizardTemplate {
-            product_name: state.product_name.clone(),
-            logo_url: state.logo_url.clone(),
-            realm_theme_url: state.realm_theme_url(),
-            inline_theme_css: state.inline_theme_css(),
-            csrf: session.csrf.clone(),
-            chrome: true,
-            active: "onboarding",
-            user_email: Some(session.user_email.clone()),
-            is_admin: true,
-            flash: None,
-            narrow: false,
-            error: Some("Display name and realm name are required.".to_string()),
-            form_realm_name: realm_name,
-            form_display_name: display_name,
-            form_theme: selected_theme,
-        });
-    }
-
-    let realm_config = RealmConfig {
-        web_theme_name: Some(selected_theme.clone()),
-        web_theme_css: Some(theme_css(&selected_theme).to_string()),
-        ..RealmConfig::default()
-    };
-
-    match state
-        .identity
-        .create_realm(&crate::identity::CreateRealmRequest {
-            name: realm_name.clone(),
-            config: Some(realm_config),
-        })
-        .await
-    {
-        Ok(_realm) => {
-            tracing::info!(realm = %realm_name, "onboarding: realm created");
-            Redirect::to(&format!(
-                "/ui/admin/onboarding/app?realm={}",
-                qenc(&realm_name)
-            ))
-            .into_response()
-        }
-        Err(e) => {
-            let msg = friendly_identity_error(&e);
-            render(&WizardTemplate {
-                product_name: state.product_name.clone(),
-                logo_url: state.logo_url.clone(),
-                realm_theme_url: state.realm_theme_url(),
-                inline_theme_css: state.inline_theme_css(),
-                csrf: session.csrf.clone(),
-                chrome: true,
-                active: "onboarding",
-                user_email: Some(session.user_email.clone()),
-                is_admin: true,
-                flash: None,
-                narrow: false,
-                error: Some(msg),
-                form_realm_name: realm_name,
-                form_display_name: display_name,
-                form_theme: selected_theme,
-            })
-        }
-    }
 }
 
 #[derive(Template)]
@@ -194,6 +90,11 @@ pub async fn admin_onboarding_app_get(
     RequireAdmin(session): RequireAdmin,
     Query(params): Query<WizardStepParams>,
 ) -> Response {
+    if resolve_realm_by_name(&state, &params.realm).await.is_none() {
+        return handlers_common::not_found(
+            "Realm not found. Declare it in hearth.yaml and reload Hearth first.",
+        );
+    }
     render(&StepAppTemplate {
         product_name: state.product_name.clone(),
         logo_url: state.logo_url.clone(),

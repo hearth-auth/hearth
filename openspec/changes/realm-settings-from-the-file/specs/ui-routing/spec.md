@@ -10,3 +10,10 @@ The console's config editor SHALL offer to edit, check, compare and download a c
 #### Scenario: A checked document refers to a server secret
 - **WHEN** a document that puts `${HEARTH_KEK}` in a field that echoes its value is checked
 - **THEN** the answer names the field and says that the value is not valid, without the value
+
+### Requirement: The setup wizard creates no realm
+The first step of the setup wizard SHALL show how to declare a realm in `hearth.yaml` and SHALL create no realm. The application step SHALL answer `404` for a realm that does not exist.
+
+#### Scenario: The realm is not loaded yet
+- **WHEN** an operator continues with realm `acme` before Hearth has loaded a file that declares it
+- **THEN** the answer is `404`, says to declare the realm in `hearth.yaml`, and no realm exists

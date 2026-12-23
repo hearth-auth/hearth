@@ -224,39 +224,6 @@ function initRealmPill() {
 }
 
 // =========================================================================
-// Realm wizard — auto-slugs display name → realm name
-// =========================================================================
-
-function initRealmWizard() {
-  const form = document.querySelector('[data-realm-wizard]');
-  if (!form) return;
-
-  const displayInput = form.querySelector('#display_name');
-  const realmInput   = form.querySelector('#realm_name');
-  if (!displayInput || !realmInput) return;
-
-  let nameTouched = realmInput.dataset.realmNameTouched === 'true';
-
-  function toSlug(s) {
-    return s.toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 63);
-  }
-
-  displayInput.addEventListener('input', () => {
-    if (!nameTouched) {
-      realmInput.value = toSlug(displayInput.value);
-    }
-  });
-
-  realmInput.addEventListener('input', () => {
-    nameTouched = true;
-    realmInput.dataset.realmNameTouched = 'true';
-  });
-}
-
-// =========================================================================
 // Org list bulk actions — checkbox selection + confirm-delete
 // =========================================================================
 
@@ -689,7 +656,6 @@ class ConfigEditor {
     const rc = (this.config.realms || {})[realm] || {};
     const readOnly = this._root.dataset.readOnly === 'true';
     const apps = Object.entries(rc.applications || {});
-    const orgs = Object.entries(rc.organizations || {});
 
     const appRows = apps.length === 0
       ? '<p class="text-xs text-ht-content-muted">No applications defined.</p>'
@@ -698,15 +664,6 @@ class ConfigEditor {
             <span class="flex-1 font-mono text-xs text-ht-content-secondary">${escHtml(key)}</span>
             <span class="text-xs text-ht-content-muted">${escHtml(app.name || key)}</span>
             ${readOnly ? '' : `<button type="button" data-remove-app="${escAttr(realm)}" data-app-key="${escAttr(key)}" class="text-ht-content-muted hover:text-danger-fg" aria-label="Remove"><svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>`}
-          </div>`).join('');
-
-    const orgRows = orgs.length === 0
-      ? '<p class="text-xs text-ht-content-muted">No organizations defined.</p>'
-      : orgs.map(([key, org]) => `
-          <div class="flex items-center gap-2 rounded-sm border border-divider-subtle bg-ht-surface-base px-3 py-2">
-            <span class="flex-1 font-mono text-xs text-ht-content-secondary">${escHtml(key)}</span>
-            <span class="text-xs text-ht-content-muted">${escHtml(org.name || key)}</span>
-            ${readOnly ? '' : `<button type="button" data-remove-org="${escAttr(realm)}" data-org-key="${escAttr(key)}" class="text-ht-content-muted hover:text-danger-fg" aria-label="Remove"><svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>`}
           </div>`).join('');
 
     section.innerHTML = `
@@ -767,13 +724,6 @@ class ConfigEditor {
           </div>
           <div class="space-y-1">${appRows}</div>
         </div>
-        <div>
-          <div class="mb-2 flex items-center justify-between">
-            <h3 class="text-xs font-medium uppercase tracking-wider text-ht-content-muted">Organizations</h3>
-            ${readOnly ? '' : `<button type="button" data-add-org="${escAttr(realm)}" class="text-xs text-teal-fg hover:underline">+ Add</button>`}
-          </div>
-          <div class="space-y-1">${orgRows}</div>
-        </div>
       </div>`;
 
     this._attachRealmListeners(section, realm);
@@ -789,12 +739,6 @@ class ConfigEditor {
     });
     section.querySelectorAll('[data-remove-app]').forEach(btn => {
       btn.addEventListener('click', () => { this.removeApp(btn.dataset.removeApp, btn.dataset.appKey); this._renderRealmSection(btn.dataset.removeApp); });
-    });
-    section.querySelectorAll('[data-add-org]').forEach(btn => {
-      btn.addEventListener('click', () => { this.addOrg(btn.dataset.addOrg); this._renderRealmSection(btn.dataset.addOrg); });
-    });
-    section.querySelectorAll('[data-remove-org]').forEach(btn => {
-      btn.addEventListener('click', () => { this.removeOrg(btn.dataset.removeOrg, btn.dataset.orgKey); this._renderRealmSection(btn.dataset.removeOrg); });
     });
   }
 
@@ -999,14 +943,6 @@ class ConfigEditor {
     this.config.realms[realm].applications[key] = { name: key, redirect_uris: [], grant_types: ['authorization_code'] };
   }
   removeApp(realm, key) { if (confirm('Remove application "' + key + '"?')) delete this.config.realms[realm].applications[key]; }
-
-  addOrg(realm) {
-    const slug = prompt('Organization slug (lowercase, hyphens):');
-    if (!slug) return;
-    if (!this.config.realms[realm].organizations) this.config.realms[realm].organizations = {};
-    this.config.realms[realm].organizations[slug] = { name: slug };
-  }
-  removeOrg(realm, key) { if (confirm('Remove organization "' + key + '"?')) delete this.config.realms[realm].organizations[key]; }
 
   getList(path) { return this.getVal(path, []) || []; }
   addListItem(path) {
@@ -1371,7 +1307,6 @@ document.addEventListener('DOMContentLoaded', () => {
   run('RealmNav',               () => new RealmNav(document.getElementById('realm-nav')));
   run('ToastManager',           () => new ToastManager());
   run('initRealmPill',          () => initRealmPill());
-  run('initRealmWizard',        () => initRealmWizard());
   run('initOrgListBulkActions', () => initOrgListBulkActions());
   run('initRolesTab',           () => initRolesTab(document.querySelector('[data-roles-tab]')));
   run('initPasswordStrength',   () => initPasswordStrength());

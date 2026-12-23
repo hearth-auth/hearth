@@ -10,7 +10,6 @@ const NAMED_ENTRY_MAPS: &[&str] = &[
     "realms",
     "realms.*.applications",
     "realms.*.oauth_clients",
-    "realms.*.organizations",
     "realms.*.email.templates",
     "realms.*.email.templates.*.locales",
     "realms.*.federation.providers",
@@ -27,7 +26,6 @@ const APPLIED_OUTSIDE_THE_REALM_RECORD: &[&str] = &[
     "migrate",
     "migrate_from",
     "oauth_clients",
-    "organizations",
     "rotate_signing_key",
     "seed_users",
     "seeding",
@@ -375,18 +373,6 @@ fn a_realm_that_cannot_be_applied_fails_the_shared_check() {
             "{ applications: { web: { name: Web, redirect_uris: [\"http://app.example.com/cb\"] } } }",
             "applications.web",
         ),
-        (
-            "{ organizations: { acme--corp: { name: Acme } } }",
-            "organizations.acme--corp",
-        ),
-        (
-            "{ organizations: { corp: { name: ' ' } } }",
-            "organizations.corp",
-        ),
-        (
-            "{ quotas: { max_orgs: 1 }, organizations: { one: { name: One }, two: { name: Two } } }",
-            "quotas.max_orgs",
-        ),
         ("{ auth: { email_code: { ttl: 5 minutes } } }", "auth.email_code.ttl"),
         ("{ auth: { email_code: { ttl: 0s } } }", "auth.email_code.ttl"),
         ("{ auth: { email_code: { ttl: 2h } } }", "auth.email_code.ttl"),
@@ -485,4 +471,14 @@ fn every_box_of_the_settings_editor_writes_a_key_that_the_file_accepts() {
         })
         .collect();
     assert!(refused.is_empty(), "{}", refused.join("\n"));
+}
+
+#[test]
+fn organizations_are_data_and_not_a_setting() {
+    let yaml = "realms:\n  acme:\n    organizations:\n      corp: { name: Corp }\n";
+    let refused = Config::from_yaml_str_unchecked(yaml)
+        .expect_err("organizations live in the database only")
+        .to_string();
+    assert!(refused.contains("'realms.acme.organizations'"), "{refused}");
+    assert!(refused.contains("/admin/organizations"), "{refused}");
 }

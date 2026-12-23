@@ -455,10 +455,6 @@ fn admin_onboarding_and_operator_routes(routes: WebRouter) -> WebRouter {
             axum::routing::get(admin::admin_onboarding_get),
         )
         .route(
-            "/admin/onboarding/realm",
-            axum::routing::post(admin::admin_onboarding_realm_post),
-        )
-        .route(
             "/admin/onboarding/app",
             axum::routing::get(admin::admin_onboarding_app_get)
                 .post(admin::admin_onboarding_app_post),

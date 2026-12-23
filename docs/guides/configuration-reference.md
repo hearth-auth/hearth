@@ -1217,7 +1217,6 @@ Each realm entry supports:
 | `web` | object | — | Per-realm UI theme overrides. |
 | `auth` | object | — | Per-realm auth policy (MFA, password policy, rate limits, token TTLs, self-registration, and DCR). |
 | `applications` | map | — | Declarative OAuth 2.0 client definitions. |
-| `organizations` | map | — | Declarative organization definitions. |
 | `audit` | object | — | How long this realm keeps audit events. |
 
 ### `realms.<name>.email`
@@ -1486,36 +1485,6 @@ realms:
         grant_types:
           - client_credentials
         # `access_token_authorization` is NOT a YAML key — set it via the admin API.
-```
-
-### `realms.<name>.organizations`
-
-Declarative organization definitions. Keyed by **slug**. Members and invitations are managed at runtime — not via YAML.
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `name` | string | *required* | Human-readable organization name. |
-| `description` | string | — | Optional description. |
-| `config.max_members` | integer | — | Maximum number of members allowed. `null`/omitted means unlimited. |
-| `config.mfa_required` | bool | `false` | Whether every member of this organization must use MFA. It can only tighten the realm policy. It cannot turn MFA off. |
-
-Reconciliation:
-- New slug → organization **created**
-- Existing slug → `name`, `description`, `config` **updated** if changed
-- Removed slug → organization left in place (not archived, since it may have runtime members)
-
-```yaml
-realms:
-  prod:
-    organizations:
-      acme-corp:
-        name: "Acme Corporation"
-        description: "Enterprise customer"
-        config:
-          max_members: 500
-          mfa_required: true
-      beta-testers:
-        name: "Beta Testers"
 ```
 
 ### `realms.<name>.federation`
@@ -2146,11 +2115,6 @@ realms:
         redirect_uris:
           - "https://portal.example.com/callback"
         grant_types: [authorization_code, refresh_token]
-    organizations:
-      acme:
-        name: "Acme Corp"
-        config:
-          max_members: 100
 
   internal:
     session_ttl: "8h"

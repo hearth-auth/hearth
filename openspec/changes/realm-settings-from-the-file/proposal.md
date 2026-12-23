@@ -6,6 +6,8 @@ A realm setting could be changed in two places: `hearth.yaml`, and the admin API
 
 - **BREAKING:** the admin API and the console refuse each write of a realm setting with `405`, and the answer names `hearth.yaml`.
 - **BREAKING:** the console's config editor no longer writes the file. It checks a copy, compares it and offers it as a download, with literal secrets hidden.
+- **BREAKING:** organizations leave the file. They are data: the admin API, the console and SCIM manage them, and those that exist stay.
+- The setup wizard no longer creates a realm. It shows how to declare one in `hearth.yaml`.
 - Reads stay. Suspend, unsuspend and signing-key rotation stay: they are operations, not settings.
 
 ## Capabilities
@@ -14,8 +16,8 @@ A realm setting could be changed in two places: `hearth.yaml`, and the admin API
 None.
 
 ### Modified Capabilities
-- `rbac-admin-api`: one added requirement.
-- `ui-routing`: one added requirement.
+- `rbac-admin-api`: two added requirements.
+- `ui-routing`: two added requirements.
 
 ## Impact
 
