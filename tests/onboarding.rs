@@ -373,7 +373,7 @@ fn complete_setup_creates_admin_and_sends_email() {
     .expect("token");
     let _ignored = env.seed_realm("hearth-prod");
 
-    let pw = CleartextPassword::new(b"correct-horse-battery-staple".to_vec());
+    let pw = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
     let outcome = env
         .service
         .complete_setup(
@@ -631,7 +631,7 @@ fn a_refused_password_leaves_setup_open_for_the_same_address() {
         ),
         "{refused:?}"
     );
-    complete("correct-horse-battery-staple").expect("the next try works");
+    complete("quartz lantern 4717 meadow orbit").expect("the next try works");
 }
 
 #[test]
@@ -651,7 +651,7 @@ fn setup_is_closed_once_an_administrator_is_active() {
     };
     let token = ensure().expect("token");
     env.service.verify_setup_token(&token).expect("open");
-    let password = CleartextPassword::new(b"correct-horse-battery-staple".to_vec());
+    let password = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
     let system = hearth::core::RealmId::new(uuid::Uuid::nil());
     env.identity
         .create_user_with_password(
@@ -690,7 +690,7 @@ fn complete_setup_succeeds_without_app_realms() {
     .expect("ensure")
     .expect("token");
 
-    let pw = CleartextPassword::new(b"correct-horse-battery-staple".to_vec());
+    let pw = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
     let outcome = env
         .service
         .complete_setup("admin@example.com", "Admin", &pw, "http://localhost:8420")
@@ -933,7 +933,7 @@ fn ensure_setup_token_failing_email_is_non_fatal() {
 }
 
 fn submit(env: &TestEnv, service: &OnboardingService, email: &str) -> Result<(), OnboardingError> {
-    let password = CleartextPassword::new(b"correct-horse-battery-staple".to_vec());
+    let password = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
     let done = service.complete_setup(email, "Admin", &password, "http://localhost:8420")?;
     let access = env
         .authz
@@ -986,7 +986,7 @@ fn only_the_waiting_administrator_can_repeat_the_setup_on_any_node() {
     env.start(env.data_dir())
         .expect("the first start opens setup");
     let token = env.start(other_dir.path()).expect("on both nodes");
-    let password = CleartextPassword::new(b"correct-horse-battery-staple".to_vec());
+    let password = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
     let first = env
         .service
         .complete_setup("admin@example.com", "Admin", &password, "http://x")
@@ -1020,7 +1020,7 @@ fn only_the_waiting_administrator_can_repeat_the_setup_on_any_node() {
 fn setup_stays_closed_after_the_administrator_was_deleted() {
     let env = TestEnv::new();
     env.start(env.data_dir()).expect("open");
-    let password = CleartextPassword::new(b"correct-horse-battery-staple".to_vec());
+    let password = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
     let request = CreateUserRequest {
         email: "admin@example.com".to_string(),
         display_name: "Admin".to_string(),
@@ -1078,7 +1078,7 @@ fn an_administrator_made_on_the_host_closes_a_setup_that_never_finished() {
         display_name: "Host".to_string(),
         ..CreateUserRequest::default()
     };
-    let password = CleartextPassword::new(b"correct-horse-battery-staple".to_vec());
+    let password = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
     env.identity
         .create_user_with_password(
             &hearth::core::RealmId::new(uuid::Uuid::nil()),
