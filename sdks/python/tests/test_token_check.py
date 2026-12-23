@@ -10,6 +10,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
+import anyio
+import anyio.to_thread
 import httpx
 import pytest
 import respx
@@ -613,3 +615,69 @@ def test_only_an_access_token_header_is_accepted(typ, accepted, hearth):
     else:
         with pytest.raises(TokenInvalidError, match="typ"):
             client.verify_token(signed)
+
+
+@pytest.mark.parametrize(
+    "timeout", [None, httpx.Timeout(5.0), httpx.Timeout(5.0, read=None)]
+)
+def test_every_httpx_timeout_works_for_the_key_fetch(timeout, hearth):
+    HearthClient(ISSUER, "acme", timeout=timeout).verify_token(token())
+
+
+class _SlowGuard:
+    def __init__(self):
+        self.started = threading.Semaphore(0)
+        self.release = threading.Event()
+
+    def check(self, _token):
+        self.started.release()
+        self.release.wait(5)
+
+
+def _slow_middleware():
+    async def app(scope, receive, send):
+        pass
+
+    mw = RequirePermissionMiddleware(
+        app,
+        client=HearthClient(ISSUER, "acme"),
+        permission="docs.edit",
+        mode="embedded",
+    )
+    mw._guard = _SlowGuard()
+    return mw, mw._guard
+
+
+@pytest.mark.parametrize("backend", ["asyncio", "trio"])
+def test_waiting_checks_leave_the_shared_threads_free(backend):
+    mw, guard = _slow_middleware()
+
+    async def main():
+        async with anyio.create_task_group() as tasks:
+            for _ in range(60):
+                tasks.start_soon(mw, {"type": "http", "headers": []}, None, None)
+            await anyio.sleep(0.2)
+            try:
+                with anyio.fail_after(1):
+                    await anyio.to_thread.run_sync(int)
+            finally:
+                guard.release.set()
+
+    anyio.run(main, backend=backend)
+
+
+@pytest.mark.parametrize("backend", ["asyncio", "trio"])
+def test_a_time_limit_around_the_middleware_ends_the_check(backend):
+    mw, guard = _slow_middleware()
+
+    async def main():
+        began = time.monotonic()
+        try:
+            with pytest.raises(TimeoutError):
+                with anyio.fail_after(0.2):
+                    await mw({"type": "http", "headers": []}, None, None)
+            assert time.monotonic() - began < 2
+        finally:
+            guard.release.set()
+
+    anyio.run(main, backend=backend)

@@ -478,7 +478,7 @@ Two examples:
 
 ```ts
 import { HearthClient } from "@hearth-auth/sdk";
-const hearth = new HearthClient({ baseUrl: "https://auth.example.com", realmId });
+const hearth = new HearthClient({ issuerUrl: "https://auth.example.com/realms/<realm>" });
 ```
 
 **Go** — [`sdks/go/`](sdks/go) (module `github.com/hearth-auth/hearth/sdks/go/v5`)

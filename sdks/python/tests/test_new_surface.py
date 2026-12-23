@@ -628,6 +628,23 @@ class TestDeviceFlow:
         assert resp is not None
         assert resp.access_token == "eyJ..."
 
+    def test_poll_device_token_keeps_the_secret_from_another_client(self, respx_mock):
+        from hearth.client import HearthClient
+
+        route = respx_mock.post("http://localhost:8420/realms/realm-1/token").mock(
+            return_value=httpx.Response(400, json={"error": "authorization_pending"})
+        )
+        client = HearthClient(
+            "http://localhost:8420",
+            realm_id="realm-1",
+            client_id="own",
+            client_secret="s3cret",
+        )
+        client.poll_device_token("DEV123", client_id="other")
+        assert b"s3cret" not in route.calls[0].request.content
+        client.poll_device_token("DEV123", client_id="own")
+        assert b"s3cret" in route.calls[1].request.content
+
     def test_poll_device_token_returns_none_on_authorization_pending(self, respx_mock):
         respx_mock.post("http://localhost:8420/realms/realm-1/token").mock(
             return_value=httpx.Response(400, json={"error": "authorization_pending"})

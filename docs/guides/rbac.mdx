@@ -187,8 +187,8 @@ import "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 
 client := hearth.NewClient(hearthURL, realmID)
 
-// Reads embedded JWT claims locally — no network call
-if !client.HasPermission(accessToken, "docs.edit") {
+// Verifies the token locally, then reads its claims — no network call once the keys are cached
+if !client.HasPermission(ctx, accessToken, "docs.edit") {
     http.Error(w, "Forbidden", http.StatusForbidden)
     return
 }
