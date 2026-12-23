@@ -26,7 +26,7 @@ pub(super) async fn admin_list_cross_realm_policies(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let identity = state.identity.clone();
+    let identity = auth.identity(&state);
     match identity.list_cross_realm_policies(&realm_id).await {
         Ok(policies) => Json(serde_json::json!({"items": policies})).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
@@ -55,7 +55,7 @@ pub(super) async fn admin_create_cross_realm_policy(
     {
         return e;
     }
-    let identity = state.identity.clone();
+    let identity = auth.identity(&state);
     match identity.create_cross_realm_policy(&realm_id, &body).await {
         Ok(policy) => (StatusCode::CREATED, Json(policy)).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
@@ -78,7 +78,7 @@ pub(super) async fn admin_delete_cross_realm_policy(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    let identity = state.identity.clone();
+    let identity = auth.identity(&state);
     match identity
         .delete_cross_realm_policy(&realm_id, &policy_id)
         .await

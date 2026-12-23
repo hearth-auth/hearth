@@ -594,6 +594,20 @@ fn identity_changes(realm: &str, user: &str, session: &str) -> Vec<Written> {
         ),
         (
             "POST",
+            format!("/realms/{realm}/cross-realm-policies"),
+            Some(
+                json!({ "source_realm_id": uuid::Uuid::new_v4(), "allowed_capabilities": ["read"] }),
+            ),
+            vec![A::CrossRealmTrustCreated],
+        ),
+        (
+            "DELETE",
+            format!("/realms/{realm}/cross-realm-policies/{{id}}"),
+            None,
+            vec![A::CrossRealmTrustRevoked],
+        ),
+        (
+            "POST",
             format!("/realms/{realm}/rotate-signing-key"),
             None,
             vec![A::RealmUpdated],
@@ -623,7 +637,10 @@ async fn a_change_of_an_application_session_organization_user_or_key_is_one_even
         let uri = format!("/admin{path}").replace("{id}", &id);
         let (status, answer) = f.call(method, &uri, body.as_ref()).await;
         assert!(status.is_success(), "{method} {uri}: {status} {answer}");
-        if let Some(created) = answer["id"].as_str().or(answer["client_id"].as_str()) {
+        let created = ["id", "client_id", "policy_id"]
+            .iter()
+            .find_map(|key| answer[key].as_str());
+        if let Some(created) = created {
             id = created.rsplit('_').next().expect("id").to_string();
         }
         let events = new_events(&f, &mut seen);
