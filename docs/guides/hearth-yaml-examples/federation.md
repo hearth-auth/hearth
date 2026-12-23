@@ -44,7 +44,7 @@ realms:
 ```
 
 - Register your OAuth app at [https://console.cloud.google.com](https://console.cloud.google.com) and set the redirect URI to
-  `https://auth.example.com/v1/federation/callback`.
+  `https://auth.example.com/ui/realms/<realm>/federation/callback/google`.
 - `link_existing_accounts: confirm` (the default) requires the user to authenticate with their
   existing password before Hearth links the Google identity to their account.
 
@@ -130,7 +130,7 @@ realms:
 - Apple requires `client_secret` to be a short-lived JWT (ES256) signed with your Apple
   private key — not a static string. Generate it with the Apple developer tools and store it
   in the environment variable. It expires in at most 6 months.
-- Register the redirect URI `https://auth.example.com/v1/federation/callback` in your Apple
+- Register the redirect URI `https://auth.example.com/ui/realms/<realm>/federation/callback/apple` in your Apple
   Services ID configuration.
 
 ---

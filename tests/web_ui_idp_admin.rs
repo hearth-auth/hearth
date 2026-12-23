@@ -405,7 +405,7 @@ async fn detail_publishes_the_callback_url_that_is_sent_upstream() {
     let text = String::from_utf8(body.to_vec()).unwrap();
 
     let expected = format!(
-        "http://localhost/ui/realms/{}/federation/callback",
+        "http://localhost/ui/realms/{}/federation/callback/google",
         rig.realm_name
     );
     assert!(
@@ -413,7 +413,10 @@ async fn detail_publishes_the_callback_url_that_is_sent_upstream() {
         "detail page must publish the absolute realm-scoped callback URL ({expected})"
     );
     assert!(
-        !text.contains(&format!(">/realms/{}/federation/callback<", rig.realm_name)),
+        !text.contains(&format!(
+            ">/realms/{}/federation/callback/google<",
+            rig.realm_name
+        )),
         "the relative `/realms/.../federation/callback` form is not a real route"
     );
 }
