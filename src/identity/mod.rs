@@ -78,7 +78,7 @@ pub use kdf_gate::{
     admin_gate, gate, gate_for_realm, init_admin_gate, init_gate, KdfGate, KdfGateConfig,
     KdfGateError, KdfPermit, DEFAULT_ADMIN_MAX_IN_FLIGHT, DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS,
 };
-pub use magic_link::MagicLinkResponse;
+pub use magic_link::{MagicLinkResponse, MagicLinkSignIn};
 pub use mfa_policy::{
     mfa_can_be_met, realm_requires_mfa, realms_with_mfa_off, settings_no_method_can_meet,
     MfaSetting, OrgMfaSetting, UnmetMfaSettings,

@@ -117,6 +117,46 @@ fn magic_link_still_provisions_under_an_open_policy() {
 }
 
 #[test]
+fn a_new_user_of_a_sign_in_link_signs_in_after_the_realm_was_suspended_once() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = realm_with_registration_policy(&engine, RegistrationPolicy::Open);
+    for status in [RealmStatus::Suspended, RealmStatus::Active] {
+        engine
+            .update_realm(
+                &realm,
+                &UpdateRealmRequest {
+                    status: Some(status),
+                    ..UpdateRealmRequest::default()
+                },
+            )
+            .expect("change the status");
+    }
+    let token = magic_link_for_unknown_address(&engine, &realm, "newcomer@example.com");
+
+    let sign_in = engine
+        .redeem_magic_link(&realm, &token)
+        .expect("open realm must provision");
+    engine
+        .update_user(
+            &realm,
+            &sign_in.user_id,
+            &UpdateUserRequest {
+                status: Some(UserStatus::Active),
+                ..UpdateUserRequest::default()
+            },
+        )
+        .expect("activate");
+    engine
+        .start_session(
+            &realm,
+            &sign_in.user_id,
+            sign_in.access_generation,
+            &SessionContext::default(),
+        )
+        .expect("the first sign-in opens a session");
+}
+
+#[test]
 fn magic_link_for_an_existing_user_ignores_the_registration_policy() {
     let (_dir, engine, _clock) = setup_engine();
     let realm = realm_with_registration_policy(&engine, RegistrationPolicy::Disabled);

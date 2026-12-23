@@ -644,6 +644,7 @@ async fn post_expired_ra_token_redirects_to_root() {
                 old_factor_proved: false,
                 resource: None,
             },
+            uuid::Uuid::nil(),
             None,
             past,
         )

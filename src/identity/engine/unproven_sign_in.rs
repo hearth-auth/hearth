@@ -12,7 +12,7 @@ use crate::identity::types::{User, UserStatus};
 use crate::identity::webauthn::StoredWebAuthnCredential;
 use crate::storage::Precondition;
 
-use super::user_write::LinkedRows;
+use super::access_cut::RowChange;
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
 const SET_BEFORE_VERIFIED: &str = "status_set_before_email_verified";
@@ -47,13 +47,13 @@ impl EmbeddedIdentityEngine {
         keep: Option<&ProviderSubject>,
         reason: &str,
         actor: Actor,
-    ) -> Result<LinkedRows, IdentityError> {
-        self.revoke_all_user_sessions(realm_id, user_id, None)?;
+    ) -> Result<RowChange, IdentityError> {
         let found = self.collect_sign_in(realm_id, user_id, keep)?;
-        let mut rows = LinkedRows {
+        let mut rows = RowChange {
             conditions: found.conditions,
             deletes: found.keys,
-            ..LinkedRows::default()
+            ends_access: true,
+            ..RowChange::default()
         };
         if !found.kinds.is_empty() {
             let removal = SignInRemoval {
@@ -91,16 +91,16 @@ impl EmbeddedIdentityEngine {
         before: &User,
         after: &User,
         actor: Actor,
-    ) -> Result<LinkedRows, IdentityError> {
+    ) -> Result<RowChange, IdentityError> {
         let waited = before.status() == UserStatus::PendingVerification;
         let waits = after.status() == UserStatus::PendingVerification;
         if waited == waits {
-            return Ok(LinkedRows::default());
+            return Ok(RowChange::default());
         }
         let mut rows = if self.is_unproven(realm_id, before)? {
             self.sign_in_removal_rows(realm_id, after.id(), None, SET_BEFORE_VERIFIED, actor)?
         } else {
-            LinkedRows::default()
+            RowChange::default()
         };
         rows.puts.extend([
             (keys::encode_left_waiting(after.id()), Vec::new()),

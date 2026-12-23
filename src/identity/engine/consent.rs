@@ -6,7 +6,7 @@ use crate::core::{ClientId, RealmId, UserId};
 use crate::identity::claims_config::released_claim_targets;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::oidc::{OAuthClient, StoredGrantFamily};
+use crate::identity::oidc::OAuthClient;
 use crate::identity::prelude::*;
 use crate::identity::types::{
     canonicalize_scopes, ConsentDisclosure, ConsentGrant, ConsentKey, ConsentListEntry,
@@ -179,65 +179,6 @@ impl EmbeddedIdentityEngine {
         Err(IdentityError::RefreshConsentRequired)
     }
 
-    fn revoke_grant_families_for_consent(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        client_id: Option<&ClientId>,
-    ) -> Result<usize, IdentityError> {
-        let prefix = keys::grant_family_scan_prefix();
-        let end = keys::prefix_end(&prefix);
-        let entries = self
-            .storage
-            .scan(realm_id, &prefix, &end)
-            .map_err(Self::storage_err)?;
-        let mut revoked = 0usize;
-        for entry in &entries {
-            let listed: StoredGrantFamily =
-                serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            let Some(ref family_client) = listed.client_id else {
-                continue;
-            };
-            if client_id.is_some_and(|wanted| family_client != wanted) {
-                continue;
-            }
-            let owner = self.load_session_raw(realm_id, &listed.session_id)?;
-            if owner.as_ref().map(crate::identity::types::Session::user_id) != Some(user_id) {
-                continue;
-            }
-            let lock = self.grant_family_lock(realm_id, &listed.family_id);
-            // INVARIANT: guard held only across the sync re-read + revoke-write; no .await in scope.
-            let _guard = lock.hold();
-            let Some(bytes) = self
-                .storage
-                .get(realm_id, &entry.key)
-                .map_err(Self::storage_err)?
-            else {
-                continue;
-            };
-            let mut family: StoredGrantFamily =
-                serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            if self.grant_family_is_revoked(realm_id, &family)? {
-                continue;
-            }
-            self.mark_grant_family_revoked(realm_id, &family)?;
-            family.revoked = true;
-            let updated =
-                serde_json::to_vec(&family).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            self.storage
-                .put(realm_id, &entry.key, &updated)
-                .map_err(Self::storage_err)?;
-            revoked += 1;
-        }
-        Ok(revoked)
-    }
-
     fn delete_consent_rows(
         &self,
         realm_id: &RealmId,
@@ -283,7 +224,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<usize, IdentityError> {
         let prefix = keys::encode_consent_prefix_for_user(user_id);
         let deleted = self.delete_consent_rows(realm_id, &prefix, &Actor::User(user_id.clone()))?;
-        self.revoke_grant_families_for_consent(realm_id, user_id, None)?;
+        self.end_client_grants(realm_id, Some(user_id), None)?;
         Ok(deleted)
     }
 }
@@ -432,7 +373,7 @@ impl ConsentEngine for EmbeddedIdentityEngine {
         if deleted == 0 {
             return Err(IdentityError::ConsentNotFound);
         }
-        self.revoke_grant_families_for_consent(realm_id, user_id, Some(client_id))?;
+        self.end_client_grants(realm_id, Some(user_id), Some(client_id))?;
         Ok(deleted)
     }
 

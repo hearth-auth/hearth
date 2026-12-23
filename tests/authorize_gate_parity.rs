@@ -2009,6 +2009,7 @@ async fn browser_required_action_check_fails_closed_on_a_lookup_error() {
         &rig.user_id,
         None,
         &hearth::identity::SessionContext::default(),
+        uuid::Uuid::nil(),
         web::auth::FirstFactor::Password,
         &axum::http::HeaderMap::new(),
         Timestamp::from_micros(0),
@@ -2038,6 +2039,7 @@ async fn browser_required_action_check_fails_closed_on_a_realm_lookup_error() {
         &rig.user_id,
         None,
         &hearth::identity::SessionContext::default(),
+        uuid::Uuid::nil(),
         web::auth::FirstFactor::Password,
         &axum::http::HeaderMap::new(),
         Timestamp::from_micros(0),
@@ -2057,6 +2059,7 @@ async fn browser_required_action_check_routes_a_pending_action() {
         &rig.user_id,
         None,
         &hearth::identity::SessionContext::default(),
+        uuid::Uuid::nil(),
         web::auth::FirstFactor::Password,
         &axum::http::HeaderMap::new(),
         Timestamp::from_micros(0),
@@ -2071,6 +2074,122 @@ async fn browser_required_action_check_routes_a_pending_action() {
     );
 }
 
+fn open_sessions(rig: &FaultRig) -> usize {
+    rig.identity
+        .list_sessions_by_user(
+            &rig.realm_id,
+            &rig.user_id,
+            &hearth::core::PageRequest::default(),
+        )
+        .expect("sessions")
+        .items
+        .iter()
+        .filter(|session| {
+            rig.identity
+                .get_session(&rig.realm_id, session.id())
+                .expect("session")
+                .is_some()
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn a_sign_in_whose_access_ended_starts_and_finishes_no_required_action() {
+    let rig = fault_rig();
+    let proved_under = rig
+        .identity
+        .access_generation(&rig.realm_id, &rig.user_id)
+        .expect("access generation");
+    let client = SessionContext::default();
+    let session = rig
+        .identity
+        .create_session(&rig.realm_id, &rig.user_id, &client)
+        .expect("session");
+    let generation_of = |session_id| {
+        web::required_action::generation_of_open_session(
+            &rig.state,
+            &rig.realm_id,
+            &rig.user_id,
+            Some(session_id),
+        )
+    };
+    assert_eq!(
+        generation_of(session.id()).expect("the session is open"),
+        proved_under
+    );
+    rig.identity
+        .revoke_all_user_sessions(&rig.realm_id, &rig.user_id, None)
+        .expect("end all sessions");
+
+    let after_the_session = generation_of(session.id()).expect_err("the session has ended");
+    let started = web::required_action::required_action_check_browser(
+        &rig.state,
+        &rig.realm_id,
+        &rig.user_id,
+        None,
+        &client,
+        proved_under,
+        web::auth::FirstFactor::Password,
+        &axum::http::HeaderMap::new(),
+        Timestamp::from_micros(0),
+    )
+    .await
+    .expect("a pending action intercepts");
+    let user = rig.user_id.as_uuid().to_string();
+    let finished = web::required_action::resume_browser_flow(
+        &rig.state,
+        &rig.realm_id,
+        &user,
+        None,
+        hearth::identity::MfaProof::Proved,
+        hearth::identity::SignInMethod::Password,
+        proved_under,
+        &client,
+        false,
+    )
+    .await;
+    let finished_for_an_app = web::required_action::resume_oidc_flow(
+        &rig.state,
+        &rig.realm_id,
+        &user,
+        hearth::identity::ra_token::OidcParams {
+            old_factor_proved: false,
+            proof_added: false,
+            dpop_jkt: None,
+            session_id: None,
+            client_id: uuid::Uuid::new_v4().to_string(),
+            redirect_uri: "https://app.example.com/cb".to_string(),
+            scope: "openid".to_string(),
+            code_challenge: String::new(),
+            code_challenge_method: String::new(),
+            nonce: None,
+            state: None,
+            response_type: "code".to_string(),
+            response_mode: None,
+            prompt: String::new(),
+            mfa_proof: hearth::identity::MfaProof::Proved,
+            sign_in: hearth::identity::SignInMethod::Password,
+            browser_session_revoked: true,
+            resource: None,
+            organization: None,
+        },
+        proved_under,
+        &client,
+        false,
+    )
+    .await;
+
+    for (step, response) in [
+        ("session", after_the_session),
+        ("start", started),
+        ("browser", finished),
+        ("app", finished_for_an_app),
+    ] {
+        assert_eq!(location_of(&response), "/ui/login", "{step}");
+    }
+    assert_eq!(open_sessions(&rig), 0);
+}
+
 #[tokio::test]
 async fn browser_required_action_check_treats_a_missing_user_as_nothing_pending() {
     let rig = fault_rig();
@@ -2080,6 +2199,7 @@ async fn browser_required_action_check_treats_a_missing_user_as_nothing_pending(
         &UserId::new(uuid::Uuid::new_v4()),
         None,
         &hearth::identity::SessionContext::default(),
+        uuid::Uuid::nil(),
         web::auth::FirstFactor::Password,
         &axum::http::HeaderMap::new(),
         Timestamp::from_micros(0),
