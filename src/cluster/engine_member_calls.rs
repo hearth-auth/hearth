@@ -12,6 +12,7 @@ use crate::cluster::members::{
 };
 use crate::cluster::membership_plan::{MembershipRequest, Refusal};
 use crate::cluster::network::ForwardFailure;
+use crate::cluster::types::ForwardDeadline;
 use crate::cluster::wire;
 use crate::cluster::MembershipAuditor;
 
@@ -40,7 +41,7 @@ impl ClusterEngine {
         caller: &str,
     ) -> Result<(MembershipChange, MembersView), ClusterError> {
         let answer = match self
-            .change_members_here(request.clone(), caller.to_string())
+            .change_members_here(request.clone(), caller.to_string(), || true)
             .await
         {
             Err(ClusterError::MembershipRefused(Refusal::NotLeader { leader_id })) => {
@@ -63,6 +64,7 @@ impl ClusterEngine {
     pub(super) async fn serve_forwarded_members_call(
         &self,
         payload: &[u8],
+        deadline: Option<ForwardDeadline>,
     ) -> Result<ForwardedMembersOutcome, String> {
         let Ok(call) = wire::decode::<MembersCall>(payload) else {
             return Err(
@@ -75,7 +77,12 @@ impl ClusterEngine {
         let answer = match call {
             MembersCall::List => self.members_here().await.map(|view| (None, view)),
             MembersCall::Change { request, caller } => {
-                self.change_members_here(request, caller).await
+                self.change_members_here(request, caller, || {
+                    self.read_gate
+                        .as_ref()
+                        .is_some_and(|gate| gate.in_time(deadline))
+                })
+                .await
             }
         };
         Ok(match answer {
@@ -115,8 +122,11 @@ impl ClusterEngine {
         &self,
         request: MembershipRequest,
         caller: String,
+        in_time: impl Fn() -> bool + Send,
     ) -> Result<MembersAnswer, ClusterError> {
-        let change = self.change_membership(request, Some(caller)).await?;
+        let change = self
+            .change_membership(request, Some(caller), in_time)
+            .await?;
         Ok((Some(change), self.members_view().await?))
     }
 
@@ -125,7 +135,11 @@ impl ClusterEngine {
         leader: u64,
         call: MembersCall,
     ) -> Result<MembersAnswer, ClusterError> {
-        let (Some(raft), Some(ops)) = (self.raft.as_ref(), self.membership.as_ref()) else {
+        let (Some(raft), Some(ops), Some(forwarding)) = (
+            self.raft.as_ref(),
+            self.membership.as_ref(),
+            self.forwarding.as_ref(),
+        ) else {
             return Err(no_cluster());
         };
         let payload = wire::encode(&call).map_err(ClusterError::Raft)?;
@@ -133,9 +147,19 @@ impl ClusterEngine {
         let mut leader = leader;
         for round in 0..2 {
             let addr = self.node_addr(leader);
+            let deadline = match call {
+                MembersCall::List => None,
+                MembersCall::Change { .. } => {
+                    let give_up = tokio::time::Instant::now() + timeout;
+                    let Some(stamp) = forwarding.stamps.next(leader, None, give_up).await else {
+                        break;
+                    };
+                    Some(ForwardDeadline::after(stamp, timeout))
+                }
+            };
             let next = match ops
                 .forwarder()
-                .forward(leader, &addr, payload.clone(), timeout)
+                .forward(leader, &addr, payload.clone(), deadline, timeout)
                 .await
             {
                 Ok(answer) => match wire::decode::<ForwardedMembersOutcome>(&answer) {

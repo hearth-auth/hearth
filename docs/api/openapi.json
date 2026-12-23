@@ -5755,15 +5755,30 @@
           "process_epoch": {
             "type": "integer",
             "format": "int64",
-            "description": "Random per follower process. A follower ignores an echo from another\nprocess: its monotonic clock restarted with it."
+            "description": "Random per node process. A node ignores an echo from another process:\nits monotonic clock restarted with it."
           },
           "monotonic_ms": {
             "type": "integer",
             "format": "int64",
-            "description": "Milliseconds on the follower's monotonic read-gate clock."
+            "description": "Milliseconds on the node's monotonic read-gate clock."
           }
         },
-        "description": "A reading of a follower's monotonic clock."
+        "description": "A reading of a node's monotonic clock: a follower's in an AppendEntries\nanswer, the leader's in an AppendEntries request."
+      },
+      "v1ForwardDeadline": {
+        "type": "object",
+        "properties": {
+          "leader_stamp": {
+            "$ref": "#/components/schemas/v1FollowerStamp",
+            "description": "The newest leader_stamp the follower received from the leader it calls."
+          },
+          "good_for_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long the follower waits for the answer, in milliseconds."
+          }
+        },
+        "description": "Until when the leader may propose a forwarded call, on the leader's own\nclock: good_for_ms after leader_stamp. The follower received the stamp\nbefore it sent the call and waits good_for_ms from the sending, so the\nleader's limit passes before the follower gives up. No clock is compared\nacross nodes."
       },
       "v1ForwardMembershipChangeResponse": {
         "type": "object",

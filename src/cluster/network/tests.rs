@@ -199,7 +199,7 @@ async fn a_peer_client_echoes_the_stamp_of_its_latest_answer() {
     };
     let option = || RPCOption::new(Duration::from_secs(5));
     let stamp = |ms| {
-        Some(GrpcStamp {
+        Some(crate::cluster::rpc::FollowerStamp {
             process_epoch: stamping_peer::EPOCH,
             monotonic_ms: ms,
         })
@@ -262,6 +262,10 @@ async fn a_batch_past_a_log_cut_goes_as_a_heartbeat_and_reads_as_unreachable() {
     );
 }
 
+fn any_deadline() -> ForwardDeadline {
+    ForwardDeadline::after(ReadGate::new(1250).stamp(), Duration::from_secs(5))
+}
+
 #[tokio::test]
 async fn every_outgoing_rpc_carries_the_identity_metadata() {
     use crate::cluster::peer_identity::test_pki::TestCa;
@@ -320,7 +324,7 @@ async fn every_outgoing_rpc_carries_the_identity_metadata() {
     let _ = client.install_snapshot(isr, option()).await;
     let _ = factory
         .leader_forwarder()
-        .forward(2, &addr, vec![], Duration::from_secs(5))
+        .forward(2, &addr, vec![], any_deadline(), Duration::from_secs(5))
         .await;
     let node_info = factory
         .node_info_client()
@@ -332,7 +336,7 @@ async fn every_outgoing_rpc_carries_the_identity_metadata() {
     );
     let members = factory
         .members_forwarder()
-        .forward(2, &addr, vec![], Duration::from_secs(5))
+        .forward(2, &addr, vec![], None, Duration::from_secs(5))
         .await;
     assert!(
         matches!(members, Err(ForwardFailure::Unknown(_))),

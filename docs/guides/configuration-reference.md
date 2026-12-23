@@ -396,7 +396,7 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_storage_writes_in_flight` | gauge | — | Single-node storage writes in progress: running, or waiting for an `fsync`. Each one holds a thread (#596) |
 | `hearth_storage_write_permits` | gauge | — | Configured maximum single-node storage writes in progress (`storage.max_writes_in_flight`) |
 | `hearth_storage_writes_shed_total` | counter | — | Single-node storage writes refused (`503`/`Retry-After`) because `storage.max_writes_in_flight` writes were already in progress |
-| `hearth_cluster_forwarded_writes_total` | counter | `outcome` | Cluster mode: writes this node forwarded to the Raft leader, by outcome — a fixed set: `committed`, `not_applied_locally`, `not_leader`, `unreachable`, `busy`, `rejected`, `outcome_unknown` (all present at 0). See the clustering guide (H-3) |
+| `hearth_cluster_forwarded_writes_total` | counter | `outcome` | Cluster mode: writes this node forwarded to the Raft leader, by outcome — a fixed set: `committed`, `not_applied_locally`, `not_leader`, `too_late`, `unreachable`, `busy`, `rejected`, `outcome_unknown` (all present at 0). See the clustering guide (H-3) |
 
 ### `observability`
 

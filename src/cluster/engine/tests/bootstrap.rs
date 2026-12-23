@@ -244,6 +244,7 @@ async fn accepted_heartbeat(
         payload: wire::encode(&heartbeat).expect("encode"),
         leader_quorum_ack_age_ms: Some(1),
         follower_stamp_echo: echo,
+        leader_stamp: None,
     };
     let answer = handler
         .serve_append_entries(&md, Some(&certs), request)
@@ -327,6 +328,7 @@ async fn a_pristine_node_adopts_a_cluster_id_only_from_an_append_entries_raft_ac
             payload: wire::encode(&req).unwrap(),
             leader_quorum_ack_age_ms: Some(1),
             follower_stamp_echo: None,
+            leader_stamp: None,
         }
     };
 
@@ -334,6 +336,7 @@ async fn a_pristine_node_adopts_a_cluster_id_only_from_an_append_entries_raft_ac
         payload: b"not an AppendEntries".to_vec(),
         leader_quorum_ack_age_ms: Some(1),
         follower_stamp_echo: None,
+        leader_stamp: None,
     };
     let undecodable = handler
         .serve_append_entries(&md, Some(&certs), garbage)

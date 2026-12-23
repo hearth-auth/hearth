@@ -200,15 +200,16 @@ Unavailable`** with a `Retry-After` header (2 s) and one of two stable codes
 | `error_code` | When | What to do |
 |---|---|---|
 | `HEARTH_CLUSTER_UNAVAILABLE` | No leader reachable within the bound, the leader at its forwarding limit, or this node's reads fenced by replication lag. Nothing was written. | Retry after `Retry-After`. |
-| `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | The leader died or the connection dropped mid-call, a commit wait expired, or the write committed but this node has not applied it yet. | Re-read, then retry only if the write is absent. |
+| `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | The leader died or the connection dropped mid-call, a commit wait expired, or the write committed but this node has not applied it yet. If the write does take effect, it does so before any write you send after this answer. | Re-read, then retry only if the write is absent. |
 
 Neither body carries peer addresses or other internals; those are logged at `WARN` on the node.
 Earlier builds answered all of these with a generic `500`.
 
 **Metric.** `hearth_cluster_forwarded_writes_total{outcome}` counts every forwarded write on the
 forwarding node, by one of a fixed set of outcomes: `committed`, `not_applied_locally`,
-`not_leader`, `unreachable`, `busy`, `rejected`, `outcome_unknown`. All seven series exist (at 0)
-from the first scrape. Alert on a sustained rate of `outcome_unknown`, `unreachable` or `busy`.
+`not_leader`, `too_late`, `unreachable`, `busy`, `rejected`, `outcome_unknown`. All eight series
+exist (at 0) from the first scrape. `too_late` counts forwards that the leader refused because they
+were too long on the way; nothing was written, and the node sends the write again within its bound. Alert on a sustained rate of `outcome_unknown`, `unreachable` or `busy`.
 
 **Bounds.** Finding a leader plus the forwarded call are bounded by `cluster.write_timeout_ms`
 (default 10 s) plus 2 s; the follower's wait for its own apply is bounded by
