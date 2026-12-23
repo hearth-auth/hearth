@@ -140,7 +140,9 @@ impl RealmRestore<'_> {
             IdentityError::RealmRestoreRunning | IdentityError::DuplicateRealmName => {
                 BackupError::RestoreRunning { name }
             }
-            IdentityError::RealmRestoreLost => BackupError::RestoreLost { name },
+            IdentityError::RealmRestoreLost | IdentityError::RealmNotFound => {
+                BackupError::RestoreLost { name }
+            }
             e => identity_to_backup_err(e),
         }
     }

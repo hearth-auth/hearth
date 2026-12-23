@@ -164,6 +164,9 @@ fn an_operator_who_sets_the_status_ends_the_restore_state() {
             .expect("begin");
         assert_eq!(status_of(&rig), RealmStatus::Suspended);
         rig.identity
+            .stop_realm_restore(&realm_id(), start.run)
+            .expect("stop");
+        rig.identity
             .update_realm(
                 &realm_id(),
                 &UpdateRealmRequest {

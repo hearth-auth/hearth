@@ -46,9 +46,15 @@ impl EmbeddedIdentityEngine {
         let Some(restore) = realm.unfinished_restore() else {
             return Err(IdentityError::RealmRestoreLost);
         };
-        let Some(running) = restore.running.as_ref().filter(|r| r.run != run) else {
-            return Ok(restore.clone());
-        };
+        match &restore.running {
+            Some(running) if running.run != run && self.still_runs(running) => {
+                Err(IdentityError::RealmRestoreRunning)
+            }
+            _ => Ok(restore.clone()),
+        }
+    }
+
+    fn still_runs(&self, running: &RunningRestore) -> bool {
         let age = self
             .clock
             .now()
@@ -56,10 +62,17 @@ impl EmbeddedIdentityEngine {
             .saturating_sub(running.renewed_at.as_micros());
         let stopped_here = running.node == self.config.cluster_node_id
             && !self.local_restores().contains(&running.run);
-        if stopped_here || age >= RESTORE_LEASE_MICROS {
-            return Ok(restore.clone());
+        !stopped_here && age < RESTORE_LEASE_MICROS
+    }
+
+    pub(super) fn refuse_during_a_restore(&self, realm: &Realm) -> Result<(), IdentityError> {
+        let running = realm
+            .unfinished_restore()
+            .and_then(|restore| restore.running.as_ref());
+        if running.is_some_and(|running| self.still_runs(running)) {
+            return Err(IdentityError::RealmRestoreRunning);
         }
-        Err(IdentityError::RealmRestoreRunning)
+        Ok(())
     }
 
     pub(super) fn wrapped_signing_key(&self, key: &SigningKey) -> Result<Vec<u8>, IdentityError> {
@@ -164,6 +177,9 @@ impl EmbeddedIdentityEngine {
     }
 
     fn holds_restore(realm: &Realm, run: RestoreRunId) -> Result<(), IdentityError> {
+        if realm.status() == RealmStatus::DeletingInProgress {
+            return Err(IdentityError::RealmRestoreLost);
+        }
         let holder = realm
             .unfinished_restore()
             .and_then(|restore| restore.running.as_ref());

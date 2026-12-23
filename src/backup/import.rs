@@ -175,9 +175,42 @@ pub struct ImportReport {
     pub audit_events: EntityCounts,
     pub audit_chain_verified: bool,
     pub conflicts: Vec<Conflict>,
+    pub outcome: RealmOutcome,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RealmOutcome {
+    #[default]
+    Restored,
+    SystemRealm,
+    AlreadyRestored(String),
 }
 
 impl ImportReport {
+    pub fn refuse_already_restored<'a>(
+        reports: impl IntoIterator<Item = &'a ImportReport>,
+    ) -> Result<(), BackupError> {
+        let mut names = Vec::new();
+        let mut system = "";
+        for report in reports {
+            match &report.outcome {
+                RealmOutcome::Restored => return Ok(()),
+                RealmOutcome::SystemRealm => {
+                    system = " The system realm of the archive was restored.";
+                }
+                RealmOutcome::AlreadyRestored(name) => names.push(format!("'{name}'")),
+            }
+        }
+        if names.is_empty() {
+            return Ok(());
+        }
+        names.sort();
+        Err(BackupError::AlreadyRestored {
+            names: names.join(", "),
+            system,
+        })
+    }
+
     pub fn errored(&self) -> u64 {
         [
             &self.realms,
@@ -211,6 +244,17 @@ impl ImportReport {
         .iter()
         .map(|counts| counts.errored)
         .sum()
+    }
+
+    fn already_restored(&mut self, name: &str) {
+        self.outcome = RealmOutcome::AlreadyRestored(name.to_string());
+        self.realms.skipped += 1;
+        self.conflicts.push(Conflict {
+            entity_type: "realm".to_string(),
+            identifier: name.to_string(),
+            reason: "this archive already restored the realm completely; it is left as it is"
+                .to_string(),
+        });
     }
 
     fn not_restored(
@@ -574,14 +618,11 @@ impl BackupImporter {
         let target_name = opts.realm_target.as_deref().unwrap_or_else(|| realm.name());
         let archive = archive_fingerprint(reader);
         let target = self.check_target_realm(realm.id(), target_name, &archive, opts)?;
+        if realm.id().as_uuid().is_nil() {
+            report.outcome = RealmOutcome::SystemRealm;
+        }
         if target == Target::Done {
-            report.realms.skipped += 1;
-            report.conflicts.push(Conflict {
-                entity_type: "realm".to_string(),
-                identifier: target_name.to_string(),
-                reason: "this archive already restored the realm completely; it is left as it is"
-                    .to_string(),
-            });
+            report.already_restored(target_name);
             return Ok(report);
         }
         let filling_in = ImportOptions {

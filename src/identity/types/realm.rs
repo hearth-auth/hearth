@@ -444,7 +444,9 @@ impl Realm {
 
     pub(crate) fn finish_restore(&mut self) {
         if let Some(restore) = self.unfinished_restore.take() {
-            self.status = restore.status;
+            if self.status == RealmStatus::Suspended {
+                self.status = restore.status;
+            }
             self.restored_from = restore.archive;
         }
     }

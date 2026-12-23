@@ -204,6 +204,9 @@ impl EmbeddedIdentityEngine {
                 }
                 let from = request.only_from_status.unwrap_or(realm.status());
                 if let Some(status) = request.status.filter(|_| realm.status() == from) {
+                    if matches!(status, RealmStatus::Active | RealmStatus::Suspended) {
+                        self.refuse_during_a_restore(realm)?;
+                    }
                     realm.set_status(status);
                 }
                 realm.set_updated_at(now);
@@ -451,6 +454,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
 
         let existing_realm = self
             .modify_realm(realm_id, |realm| {
+                self.refuse_during_a_restore(realm)?;
                 if !matches!(
                     realm.status(),
                     RealmStatus::Archived | RealmStatus::DeletingInProgress

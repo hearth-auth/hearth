@@ -149,24 +149,81 @@ fn a_node_that_started_again_continues_its_own_restore_at_once() {
     assert_eq!(status(&again, &realm), RealmStatus::Active);
 }
 
+fn system() -> AuditContext {
+    AuditContext {
+        actor: Actor::System,
+        metadata: None,
+    }
+}
+
+fn archive_realm(node: &EmbeddedIdentityEngine, realm: &RealmId) {
+    node.update_realm(
+        realm,
+        &UpdateRealmRequest {
+            status: Some(RealmStatus::Archived),
+            ..UpdateRealmRequest::default()
+        },
+    )
+    .expect("archive");
+}
+
 #[test]
-fn a_restore_that_an_operator_opened_is_not_closed_again() {
+fn a_realm_is_not_deleted_or_opened_while_its_restore_runs() {
+    let nodes = Nodes::new();
+    let (one, two) = (nodes.start(1), nodes.start(2));
+    let restore = restore_of("a");
+    let realm = begin(&one, &restore);
+    for node in [&one, &two] {
+        let opened = node.set_realm_suspended(&realm, false, &system());
+        assert!(
+            matches!(opened, Err(IdentityError::RealmRestoreRunning)),
+            "{opened:?}"
+        );
+    }
+    archive_realm(&two, &realm);
+
+    for node in [&one, &two] {
+        let deleted = node.delete_realm(&realm);
+        assert!(
+            matches!(deleted, Err(IdentityError::RealmRestoreRunning)),
+            "{deleted:?}"
+        );
+    }
+    one.renew_realm_restore(&realm, restore.run)
+        .expect("the restore still holds the realm");
+
+    nodes.clock.advance(RESTORE_LEASE_MICROS);
+    two.delete_realm(&realm)
+        .expect("the restore was silent for as long as its lease");
+    assert!(two.get_realm(&realm).expect("read").is_none());
+    let lost = one.renew_realm_restore(&realm, restore.run);
+    assert!(lost.is_err(), "{lost:?}");
+}
+
+#[test]
+fn a_realm_is_deleted_at_once_when_its_restore_stopped() {
     let nodes = Nodes::new();
     let one = nodes.start(1);
     let restore = restore_of("a");
     let realm = begin(&one, &restore);
-    one.set_realm_suspended(
-        &realm,
-        false,
-        &AuditContext {
-            actor: Actor::System,
-            metadata: None,
-        },
-    )
-    .expect("open");
+    archive_realm(&one, &realm);
 
-    one.renew_realm_restore(&realm, restore.run).expect("renew");
-    one.finish_realm_restore(&realm, restore.run)
-        .expect("finish");
+    one.stop_realm_restore(&realm, restore.run).expect("stop");
+
+    one.delete_realm(&realm).expect("delete");
+    assert!(one.get_realm(&realm).expect("read").is_none());
+}
+
+#[test]
+fn an_operator_opens_a_realm_whose_restore_stopped() {
+    let nodes = Nodes::new();
+    let one = nodes.start(1);
+    let restore = restore_of("a");
+    let realm = begin(&one, &restore);
+    one.stop_realm_restore(&realm, restore.run).expect("stop");
+
+    one.set_realm_suspended(&realm, false, &system())
+        .expect("open");
+
     assert_eq!(status(&one, &realm), RealmStatus::Active);
 }

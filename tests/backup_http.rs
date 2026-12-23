@@ -2125,3 +2125,24 @@ async fn a_backup_without_a_backup_passphrase_is_refused() {
         "the refusal must name HEARTH_BACKUP_PASSPHRASE, got {status}: {body}"
     );
 }
+
+#[tokio::test]
+async fn an_overwrite_with_an_archive_that_already_restored_the_realm_is_refused() {
+    set_master_key();
+    let source = common::TestHarness::in_process().await.expect("harness");
+    let realm = source.create_realm();
+    source.rbac().seed_realm(&realm).expect("seed");
+    let token = make_admin_token(&source, &realm);
+    let archive = export_archive(&source, &realm, &token).await;
+    let target = common::TestHarness::in_process().await.expect("harness");
+    let system = system_realm();
+    let operator = make_system_token(&target, "operator@backup-test.example");
+    let uri = "/admin/backup/restore?mode=overwrite";
+
+    let (status, json) = post_restore(&target, uri, &operator, &system, &archive).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (status, json) = post_restore(&target, uri, &operator, &system, &archive).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert!(json.to_string().contains("already restored"), "{json}");
+}

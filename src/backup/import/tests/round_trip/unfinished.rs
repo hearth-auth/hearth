@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::*;
 use crate::identity::keys::system_realm_id;
 use crate::identity::{
-    MfaFactorExport, RealmStatus, RegisterClientRequest, UpdateUserRequest, UserStatus,
+    MfaFactorExport, RealmStatus, RegisterClientRequest, UpdateRealmRequest, UpdateUserRequest,
+    UserStatus,
 };
 use crate::storage::{Precondition, ScanEntry, StorageDurabilityHandle, StorageError};
 
@@ -415,9 +416,15 @@ fn an_overwrite_leaves_a_realm_that_the_same_archive_restored() {
         .create_user(&source.realm, &new_user("later@example.com"))
         .expect("user");
 
-    let report = restore(&rig, &first, RestoreMode::Overwrite).expect("already done");
+    let report = restore(&rig, &first, RestoreMode::Overwrite).expect("report");
 
-    assert_eq!(report.realms.skipped, 1);
+    let refused = ImportReport::refuse_already_restored([&report]).expect_err("nothing was done");
+    assert!(
+        matches!(refused, BackupError::AlreadyRestored { .. }),
+        "{refused}"
+    );
+    let skipped = restore(&rig, &first, RestoreMode::Skip).expect("skip");
+    ImportReport::refuse_already_restored([&report, &skipped]).expect("one realm was restored");
     assert_eq!(report.users.overwritten, 0);
     assert!(rig
         .identity
@@ -573,5 +580,51 @@ fn an_overwritten_operator_is_never_there_without_the_second_factor() {
             return;
         }
         write += 1;
+    }
+}
+
+#[test]
+fn a_realm_deleted_during_its_restore_leaves_no_rows() {
+    let source = Source::new();
+    let archive = source.archive("a.bak");
+    for delay in 0..20u64 {
+        let (rig, _) = failing_rig();
+        let deleted = std::thread::scope(|scope| {
+            let restoring = scope.spawn(|| restore(&rig, &archive, RestoreMode::Skip));
+            while status(&rig, &source.realm).is_none() {
+                std::hint::spin_loop();
+            }
+            std::thread::sleep(std::time::Duration::from_micros(delay * 450));
+            let archived = rig.identity.update_realm(
+                &source.realm,
+                &UpdateRealmRequest {
+                    status: Some(RealmStatus::Archived),
+                    ..UpdateRealmRequest::default()
+                },
+            );
+            archived.expect("archive");
+            let deleted = rig.identity.delete_realm(&source.realm);
+            restoring
+                .join()
+                .expect("restore thread")
+                .expect("the restore was not disturbed");
+            deleted
+        });
+        if let Err(e) = deleted {
+            assert!(
+                matches!(e, IdentityError::RealmRestoreRunning),
+                "delay {delay}: {e}"
+            );
+            assert_eq!(
+                status(&rig, &source.realm),
+                Some(RealmStatus::Archived),
+                "the restore keeps what the operator set"
+            );
+            rig.identity
+                .delete_realm(&source.realm)
+                .expect("the restore ended");
+        }
+        let left = rows(&rig, &source.realm);
+        assert!(left.is_empty(), "delay {delay}: {:?}", left.keys());
     }
 }

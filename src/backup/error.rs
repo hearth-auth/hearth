@@ -82,6 +82,13 @@ pub enum BackupError {
     RealmExists { slug: String },
 
     #[error(
+        "this archive already restored {names}, and `mode=overwrite` changed nothing there: what \
+         changed since the restore is kept. To go back to the state of the backup, delete the \
+         realm, wait until it is gone, then restore the archive again.{system}"
+    )]
+    AlreadyRestored { names: String, system: &'static str },
+
+    #[error(
         "the target already has a realm named '{name}' with another id ({realm_id}), so the \
          archived realm cannot be restored next to it. Restore into an empty data directory \
          before the server first starts, or delete the existing realm first."
@@ -111,7 +118,7 @@ pub enum BackupError {
 
     #[error(
         "this restore lost realm '{name}': another restore took it over, or the realm was \
-         changed meanwhile. The realm stays closed until a restore completes."
+         deleted or changed meanwhile. The realm stays closed until a restore completes."
     )]
     RestoreLost { name: String },
 

@@ -288,6 +288,12 @@ fn restore_archive(
         reports.insert(slug.clone(), report);
     }
 
+    ImportReport::refuse_already_restored(reports.values()).map_err(|e| RestoreRefusal {
+        kind: error_kind(&e),
+        code: None,
+        message: e.to_string(),
+        attempted: true,
+    })?;
     Ok(reports)
 }
 
@@ -295,6 +301,7 @@ fn error_kind(e: &BackupError) -> RestoreRefusalKind {
     match e {
         BackupError::RealmNotPermitted { .. } => RestoreRefusalKind::Forbidden,
         BackupError::RealmExists { .. }
+        | BackupError::AlreadyRestored { .. }
         | BackupError::RealmNameTaken { .. }
         | BackupError::RealmBeingDeleted { .. }
         | BackupError::RestoreRunning { .. }

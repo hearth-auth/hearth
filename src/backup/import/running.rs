@@ -36,7 +36,9 @@ pub(super) struct HeldReader<'a> {
 impl Read for HeldReader<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         if self.held.is_lost() {
-            return Err(std::io::Error::other("another restore took the realm over"));
+            return Err(std::io::Error::other(
+                "this restore no longer holds the realm",
+            ));
         }
         self.archive.read(buffer)
     }
@@ -60,7 +62,7 @@ impl RealmRestore<'_> {
                 scope.spawn(move || {
                     while renew.recv_timeout(RENEW_EVERY) == Err(RecvTimeoutError::Timeout) {
                         match identity.renew_realm_restore(realm_id, run) {
-                            Err(IdentityError::RealmRestoreLost) => {
+                            Err(IdentityError::RealmRestoreLost | IdentityError::RealmNotFound) => {
                                 held.lost.store(true, Ordering::Release);
                             }
                             Err(e) => warn!(error = %e, "the restore could not renew its claim"),
@@ -116,7 +118,7 @@ mod tests {
             .read(&mut buffer)
             .expect_err("the realm is lost");
 
-        assert_eq!(error.to_string(), "another restore took the realm over");
+        assert_eq!(error.to_string(), "this restore no longer holds the realm");
         assert_eq!(archive, b"second");
     }
 }

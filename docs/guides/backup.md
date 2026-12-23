@@ -517,7 +517,7 @@ hearth backup restore --input <archive> [OPTIONS]
 |---|---|---|
 | `--input`, `-i` | required | Path to the archive |
 | `--realm` | all realms | Restore only this realm (by archive slug) |
-| `--mode` | `skip` | Conflict resolution: `skip` keeps existing records. `overwrite` is **refused** when the target realm is already present, unless a restore of it did not finish — see below |
+| `--mode` | `skip` | Conflict resolution: `skip` keeps existing records. `overwrite` is **refused** when the target realm is already present, also when this same archive restored it, unless a restore of it did not finish — see below |
 | `--dry-run` | off | Parse and report without writing anything |
 | `--skip-verify` | off | Skip the integrity check restore runs before it writes. Only for a very large archive already verified out of band. **Refused whenever a verify key is configured** — usable only together with `--allow-unsigned` (see below) |
 | `--allow-missing-signing-key` | off | Restore anyway when the archive has no restorable signing key, accepting a freshly generated key (see below) |
@@ -595,7 +595,10 @@ hearth backup restore \
 > Restoring into a data directory where the realm is absent — the disaster-recovery case — is
 > unaffected and needs no `--mode` flag at all. To genuinely replace a live realm, delete it
 > explicitly, wait until `GET /admin/realms/{id}` answers `404`, then restore. A realm that is still
-> being deleted is refused as a restore target. A realm whose restore did not finish is not a live
+> being deleted is refused as a restore target. The same archive restored with `overwrite` a second
+> time is refused too: what changed in the realm since the first restore is kept, so this is no way
+> back to the state of the backup. Delete the realm and restore again for that. In an archive with
+> several realms, a repeated `overwrite` still finishes the realms that are not complete. A realm whose restore did not finish is not a live
 > realm: see "A restored realm stays suspended" below.
 >
 > **Fail-closed on unrecognized archive members (HEA-2160).** If the archive contains a member not recognized by the importer (for example, an archive produced by a newer or forked version of Hearth), restore aborts with exit `2` rather than silently skipping the unknown data. This prevents a partial restore from appearing successful while quietly discarding state. To recover, ensure the Hearth binary version matches or exceeds the version that produced the archive.
@@ -620,7 +623,7 @@ hearth backup restore \
 > suspended and gives it the status from the archive as its last step, and only when every record
 > was restored or skipped on purpose. Until then nobody can sign in to it: the sign-in pages answer
 > `503`, and `hearth serve` logs a warning for it at start-up. The report names each record that was
-> not restored, and the exit code is `1`. You have three ways on:
+> not restored, and the exit code is `1`. You have four ways on:
 >
 > - Restore **the same archive** again, in any mode. The restore continues and opens the realm when
 >   nothing is missing. In an archive with several realms, a realm that is already complete is left
@@ -629,6 +632,11 @@ hearth backup restore \
 >   clears what the stopped restore wrote. Without `overwrite` another archive is refused, because
 >   the realm would be a mix of two backups.
 > - Unsuspend the realm, to open it without the missing records.
+> - Delete the realm: take it out of `realms:` in `hearth.yaml`, restart, then send
+>   `DELETE /admin/realms/{id}`, as for every realm.
+>
+> While a restore works on a realm, the realm cannot be suspended, unsuspended or deleted: the
+> server answers `409` with `HEARTH_REALM_RESTORE_RUNNING`.
 >
 > Only one restore can work on a realm at a time, over all nodes of a cluster. A second one is
 > refused. When a node stops during a restore, another node can continue after two minutes; the same

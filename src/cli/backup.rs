@@ -360,12 +360,6 @@ fn restore_mode(
     Ok(mode)
 }
 
-fn names_system_realm(realm_id: &str) -> bool {
-    realm_id
-        .parse::<hearth::core::RealmId>()
-        .is_ok_and(|id| id.as_uuid().is_nil())
-}
-
 pub(crate) fn run_backup_restore(
     input: &std::path::Path,
     realm_slug: Option<&str>,
@@ -376,7 +370,8 @@ pub(crate) fn run_backup_restore(
     config_path: Option<&std::path::Path>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     use hearth::backup::{
-        check_restore_signature, BackupArchive, BackupImporter, ImportOptions, SignatureCheck,
+        check_restore_signature, BackupArchive, BackupImporter, ImportOptions, ImportReport,
+        RealmOutcome, SignatureCheck,
     };
 
     let RestoreFlags {
@@ -452,30 +447,25 @@ pub(crate) fn run_backup_restore(
         tracing::info!("(dry-run: no data will be written)");
     }
 
-    let system_slug = reader
-        .realms()
-        .iter()
-        .find(|r| names_system_realm(&r.realm_id))
-        .map(|r| r.slug.clone())
-        .filter(|s| slugs.contains(s));
-
     let mut had_errors = false;
-    let mut system_report = None;
+    let mut reports = Vec::new();
     for slug in &slugs {
         let report = importer.import_realm(slug, &reader, &opts)?;
         print_import_report(slug, &report);
         if report.errored() > 0 {
             had_errors = true;
         }
-        if system_slug.as_ref() == Some(slug) {
-            system_report = Some(report);
-        }
+        reports.push(report);
     }
     match compaction.stop() {
         Ok(merged) => tracing::info!(merged, "SST compaction during the restore"),
         Err(e) => tracing::warn!(error = %e, "SST compaction during the restore failed"),
     }
-    report_system_realm_restore(system_report.as_ref(), dry_run);
+    let system_report = reports
+        .iter()
+        .find(|report| report.outcome == RealmOutcome::SystemRealm);
+    report_system_realm_restore(system_report, dry_run);
+    ImportReport::refuse_already_restored(&reports)?;
     warn_unexported_families("This restore did NOT bring back");
     Ok(had_errors)
 }

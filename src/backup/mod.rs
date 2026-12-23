@@ -20,7 +20,7 @@ pub use encryption::{decrypt_archive, encrypt_archive};
 pub use error::BackupError;
 pub use export::{unwrap_dek, wrap_dek, BackupExporter, ExportOptions, SnapshotExporter};
 pub use import::{
-    BackupImporter, Conflict, EntityCounts, ImportOptions, ImportReport, RestoreMode,
+    BackupImporter, Conflict, EntityCounts, ImportOptions, ImportReport, RealmOutcome, RestoreMode,
 };
 pub use online::{
     stream_archive, ExportJob, ExportedArchive, OnlineBackup, RestoreJob, RestoreRefusal,
