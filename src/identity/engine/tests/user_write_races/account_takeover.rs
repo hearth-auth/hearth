@@ -201,6 +201,10 @@ fn every_way_in_that_was_set_before_goes_and_the_audit_log_says_so() {
 #[test]
 fn a_password_set_while_the_mail_is_opened_goes_too() {
     let w = Waiting::new();
+    let credential = keys::encode_credential_key(w.user.id());
+    w.f.storage
+        .delete(&w.f.realm, &credential)
+        .expect("an account without a password");
     let token = w.mail(true);
     let user = w.user.id().clone();
     w.f.after_reading(
@@ -236,6 +240,7 @@ fn a_provider_linked_while_the_mail_is_opened_goes_too() {
 
     w.f.assert_hook_ran();
     assert!(!w.has(&keys::encode_federation_ext_key(&w.idp, "stranger")));
+    assert!(!w.has(&keys::encode_federation_ext_fwd_key(w.user.id(), &w.idp)));
 }
 
 #[test]
