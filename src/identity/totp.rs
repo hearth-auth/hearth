@@ -198,6 +198,11 @@ pub(crate) fn step_acceptance_ends_at(step: u64) -> u64 {
         .saturating_mul(TOTP_PERIOD)
 }
 
+#[must_use]
+pub fn is_totp_code(code: &str) -> bool {
+    code.len() == 6 && code.chars().all(|c| c.is_ascii_digit())
+}
+
 pub(crate) fn validate_totp(
     secret: &[u8],
     code: &str,
