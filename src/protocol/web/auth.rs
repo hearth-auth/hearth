@@ -12,7 +12,8 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::core::{RealmId, SessionId, Timestamp, UserId};
-use crate::identity::{IdentityFacade, Session};
+use crate::identity::{IdentityError, IdentityFacade, Session};
+use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
 use super::handlers_common::ForbiddenTemplate;
 use super::templates::render_status;
@@ -29,7 +30,8 @@ pub const SYSTEM_REALM_SENTINEL: &str = "__system__";
 
 const LAST_REALM_TTL_SECS: u64 = 31_536_000;
 
-pub(super) const MFA_PENDING_TTL_SECS: u64 = 300;
+const MFA_PENDING_TTL_SECS: u64 = 300;
+const MFA_PENDING_MAX_TTL_SECS: u64 = 3_600;
 
 #[derive(Clone)]
 pub struct CookieSecret(Arc<[u8; 32]>);
@@ -186,39 +188,63 @@ pub fn issue_mfa_pending_cookie_after(
     secure: bool,
     now: Timestamp,
 ) -> String {
-    let now = u64::try_from(now.as_secs()).unwrap_or_default();
-    let expires = now + MFA_PENDING_TTL_SECS;
-
-    let return_to_b64 = match return_to {
-        Some(r) if !r.is_empty() => BASE64URL_NOPAD.encode(r.as_bytes()),
-        _ => String::new(),
-    };
-
     let rng = SystemRandom::new();
     let mut nonce_bytes = [0u8; 16];
     rng.fill(&mut nonce_bytes)
         .expect("SystemRandom::fill must not fail");
-    let nonce = BASE64URL_NOPAD.encode(&nonce_bytes);
+    let pending = MfaPending {
+        user_id: user_id.clone(),
+        realm_id: realm_id.clone(),
+        return_to: return_to.map(str::to_string),
+        nonce: BASE64URL_NOPAD.encode(&nonce_bytes),
+        first_factor,
+    };
+    mfa_pending_cookie(secret, &pending, MFA_PENDING_TTL_SECS, secure, now)
+}
 
-    let first = first_factor.wire();
+pub(super) fn mfa_pending_ttl_for_code(code_ttl_secs: u64) -> u64 {
+    code_ttl_secs.clamp(MFA_PENDING_TTL_SECS, MFA_PENDING_MAX_TTL_SECS)
+}
+
+pub(super) fn spent_mfa_nonce_until(now: Timestamp) -> u64 {
+    u64::try_from(now.as_secs())
+        .unwrap_or_default()
+        .saturating_add(MFA_PENDING_MAX_TTL_SECS)
+}
+
+pub(super) fn mfa_pending_cookie(
+    secret: &CookieSecret,
+    pending: &MfaPending,
+    ttl_secs: u64,
+    secure: bool,
+    now: Timestamp,
+) -> String {
+    let expires = u64::try_from(now.as_secs()).unwrap_or_default() + ttl_secs;
+    let return_to_b64 = pending
+        .return_to
+        .as_deref()
+        .map(|r| BASE64URL_NOPAD.encode(r.as_bytes()))
+        .unwrap_or_default();
+    let nonce = &pending.nonce;
+    let first = pending.first_factor.wire();
     let mac = compute_mfa_pending_mac(
         secret,
-        user_id,
-        realm_id,
+        &pending.user_id,
+        &pending.realm_id,
         expires,
         &return_to_b64,
-        &nonce,
+        nonce,
         first,
     );
     let value = format!(
         "{}.{}.{expires}.{return_to_b64}.{nonce}.{first}.{mac}",
-        user_id.as_uuid(),
-        realm_id.as_uuid(),
+        pending.user_id.as_uuid(),
+        pending.realm_id.as_uuid(),
     );
 
     let secure_attr = if secure { "; Secure" } else { "" };
     format!(
-        "{MFA_PENDING_COOKIE}={value}; HttpOnly; Path=/ui; SameSite=Lax; Max-Age={MFA_PENDING_TTL_SECS}{secure_attr}"
+        "{MFA_PENDING_COOKIE}={value}; HttpOnly; Path=/ui; SameSite=Lax; Max-Age={ttl_secs}{secure_attr}"
     )
 }
 
@@ -303,13 +329,14 @@ pub(super) fn issue_mfa_otp_cookie(
     pending: &MfaPending,
     factor: &str,
     otp_nonce: &str,
+    ttl_secs: u64,
     secure: bool,
 ) -> String {
     let mac = compute_mfa_otp_mac(secret, pending, factor, otp_nonce);
     let secure_attr = if secure { "; Secure" } else { "" };
     format!(
         "{MFA_OTP_COOKIE}={factor}.{otp_nonce}.{mac}; HttpOnly; Path=/ui; SameSite=Lax; \
-         Max-Age={MFA_PENDING_TTL_SECS}{secure_attr}"
+         Max-Age={ttl_secs}{secure_attr}"
     )
 }
 
@@ -456,6 +483,34 @@ pub fn fresh_csrf_cookie(secure: bool) -> (String, String) {
     (csrf_value, cookie)
 }
 
+pub(crate) struct PageToken {
+    pub(crate) value: String,
+    cookie: Option<String>,
+}
+
+impl PageToken {
+    pub(crate) fn of(state: &WebState, headers: &axum::http::HeaderMap) -> Self {
+        if let Some(value) = csrf_cookie_value_from_headers(headers) {
+            return Self {
+                value: value.to_string(),
+                cookie: None,
+            };
+        }
+        let (value, cookie) = fresh_csrf_cookie(state.is_secure_request(headers));
+        Self {
+            value,
+            cookie: Some(cookie),
+        }
+    }
+
+    pub(crate) fn keep(self, mut response: Response) -> Response {
+        if let Some(cookie) = self.cookie {
+            super::handlers::append_cookie(&mut response, &cookie);
+        }
+        response
+    }
+}
+
 #[must_use]
 pub fn csrf_token_eq(cookie_val: &str, submitted: &str) -> bool {
     ct_eq_str(cookie_val, submitted)
@@ -543,6 +598,7 @@ pub struct UiSession {
     pub mfa_proof: crate::identity::MfaProof,
     pub sign_in: crate::identity::SignInMethod,
     pub authenticated_at: crate::core::Timestamp,
+    pub client_ip: Option<String>,
 }
 
 impl UiSession {
@@ -628,6 +684,23 @@ where
             }
         };
 
+        let Ok(PeerAddr(peer)) = PeerAddr::from_request_parts(parts, state).await;
+        let client_ip = readable_client_ip(&parts.headers, peer, &web_state.trusted_proxies);
+        match web_state
+            .identity
+            .check_session_network(&realm_id, &session_id, client_ip.as_deref())
+            .await
+        {
+            Ok(()) => {}
+            Err(IdentityError::Unauthorized) => {
+                return Err(super::network_gate::refused_page(&web_state, &realm_id).await);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "UiSession: the network check failed");
+                return Err(redirect_to_login(parts));
+            }
+        }
+
         let Ok(Some(user)) = web_state.identity.get_user(&realm_id, session.user_id()) else {
             return Err(redirect_to_login(parts));
         };
@@ -642,6 +715,7 @@ where
             mfa_proof: session.mfa_proof(),
             sign_in: session.sign_in(),
             authenticated_at: session.created_at(),
+            client_ip,
         })
     }
 }
@@ -1026,7 +1100,7 @@ mod tests {
     fn mfa_otp_cookie_round_trips_for_its_own_pending_login() {
         let secret = CookieSecret::from_bytes([5u8; 32]);
         let pending = pending_for_otp("pending-a");
-        let set = issue_mfa_otp_cookie(&secret, &pending, "email_otp", "00ff", true);
+        let set = issue_mfa_otp_cookie(&secret, &pending, "email_otp", "00ff", 300, true);
         assert!(set.contains("HttpOnly") && set.contains("; Secure"));
         let parsed = parse_mfa_otp_cookie(&secret, &pending, otp_cookie_value(&set));
         assert_eq!(
@@ -1046,6 +1120,7 @@ mod tests {
             &pending_for_otp("pending-a"),
             "email_otp",
             "00ff",
+            300,
             false,
         );
         let value = otp_cookie_value(&set);
@@ -1070,7 +1145,7 @@ mod tests {
     fn mfa_otp_cookie_rejects_a_swapped_factor_or_nonce() {
         let secret = CookieSecret::from_bytes([5u8; 32]);
         let pending = pending_for_otp("pending-a");
-        let set = issue_mfa_otp_cookie(&secret, &pending, "totp", "00ff", false);
+        let set = issue_mfa_otp_cookie(&secret, &pending, "totp", "00ff", 300, false);
         let mac = otp_cookie_value(&set).rsplit_once('.').expect("mac").1;
         for forged in [
             format!("email_otp.00ff.{mac}"),

@@ -8,8 +8,8 @@ use super::dev_console;
 use super::static_assets::serve_static;
 use super::{
     account, account_consents, account_linked, admin, consent_delegations, continue_page,
-    federation, handlers, link_token, oauth_consent, required_action, saml, second_factor,
-    security, serve_branded_404, serve_favicon, WebState,
+    federation, handlers, link_token, network_gate, oauth_consent, required_action, saml,
+    second_factor, security, serve_branded_404, serve_favicon, WebState,
 };
 
 type WebRouter = Router<Arc<WebState>>;
@@ -28,7 +28,10 @@ pub fn router(state: WebState) -> Router {
         .route("/favicon.ico", axum::routing::get(serve_favicon))
         .route("/favicon.svg", axum::routing::get(serve_favicon))
         .nest("/ui", ui_routes);
-    let web = required_action_routes(web, &shared);
+    let web = web.merge(behind_network_gate(
+        required_action_routes(Router::new(), &shared),
+        &shared,
+    ));
     #[cfg(feature = "dev-endpoints")]
     let web = if shared.dev_mode {
         web.merge(dev_console::routes())
@@ -51,10 +54,13 @@ fn ui_routes(shared: &Arc<WebState>) -> WebRouter {
     let routes = sign_in_routes(routes, shared);
     let routes = recovery_and_registration_routes(routes, shared);
     let routes = realm_scoped_sign_in_routes(routes, shared);
-    let routes = admin_sign_in_and_home_routes(routes, shared);
+    let routes = admin_sign_in_routes(routes, shared);
+    let routes = provider_sign_in_routes(routes, shared);
+    let routes = behind_network_gate(routes, shared);
+    let routes = setup_and_home_routes(routes, shared);
     let routes = account_security_routes(routes);
     let routes = account_grant_routes(routes);
-    let routes = federation_and_oauth_routes(routes, shared);
+    let routes = oauth_routes(routes);
     let routes = admin_onboarding_and_operator_routes(routes);
     let routes = admin_user_routes(routes);
     let routes = admin_realm_and_rbac_routes(routes);
@@ -72,13 +78,6 @@ fn sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
     let link = axum::middleware::from_fn_with_state(Arc::clone(shared), link_token::stash);
     let cont = axum::middleware::from_fn(continue_page::end_form_navigation);
     routes
-        .route(
-            "/setup",
-            axum::routing::get(handlers::setup_form)
-                .post(handlers::setup_submit)
-                .route_layer(link.clone()),
-        )
-        .route("/setup/sent", axum::routing::get(handlers::setup_sent))
         .route(
             "/verify-email",
             axum::routing::get(handlers::verify_email)
@@ -239,7 +238,14 @@ fn realm_scoped_sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> Web
         )
 }
 
-fn admin_sign_in_and_home_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
+fn behind_network_gate(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
+    routes.route_layer(axum::middleware::from_fn_with_state(
+        Arc::clone(shared),
+        network_gate::refuse_denied_networks,
+    ))
+}
+
+fn admin_sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
     let link = axum::middleware::from_fn_with_state(Arc::clone(shared), link_token::stash);
     let cont = axum::middleware::from_fn(continue_page::end_form_navigation);
     routes
@@ -276,8 +282,20 @@ fn admin_sign_in_and_home_routes(routes: WebRouter, shared: &Arc<WebState>) -> W
             "/admin/reset-password",
             axum::routing::get(handlers::admin_reset_password_form)
                 .post(handlers::admin_reset_password_submit)
-                .route_layer(link.clone()),
+                .route_layer(link),
         )
+}
+
+fn setup_and_home_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
+    let link = axum::middleware::from_fn_with_state(Arc::clone(shared), link_token::stash);
+    routes
+        .route(
+            "/setup",
+            axum::routing::get(handlers::setup_form)
+                .post(handlers::setup_submit)
+                .route_layer(link),
+        )
+        .route("/setup/sent", axum::routing::get(handlers::setup_sent))
         .route(
             "/admin",
             axum::routing::get(|| async {
@@ -397,9 +415,8 @@ fn account_grant_routes(routes: WebRouter) -> WebRouter {
         )
 }
 
-fn federation_and_oauth_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
+fn provider_sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
     let link = axum::middleware::from_fn_with_state(Arc::clone(shared), link_token::stash);
-    let cont = axum::middleware::from_fn(continue_page::end_form_navigation);
     routes
         .route("/federation/begin", axum::routing::get(federation::begin))
         .route(
@@ -423,10 +440,6 @@ fn federation_and_oauth_routes(routes: WebRouter, shared: &Arc<WebState>) -> Web
                 .layer(link),
         )
         .route(
-            "/realms/{realm}/federation/saml/metadata",
-            axum::routing::get(saml::sp_metadata),
-        )
-        .route(
             "/realms/{realm}/federation/saml/acs",
             axum::routing::post(saml::sp_acs).route_layer(axum::extract::DefaultBodyLimit::max(
                 crate::protocol::http::BODY_LIMIT_SAML,
@@ -435,6 +448,15 @@ fn federation_and_oauth_routes(routes: WebRouter, shared: &Arc<WebState>) -> Web
         .route(
             "/realms/{realm}/federation/saml/begin",
             axum::routing::get(saml::sp_begin),
+        )
+}
+
+fn oauth_routes(routes: WebRouter) -> WebRouter {
+    let cont = axum::middleware::from_fn(continue_page::end_form_navigation);
+    routes
+        .route(
+            "/realms/{realm}/federation/saml/metadata",
+            axum::routing::get(saml::sp_metadata),
         )
         .route(
             "/oauth/authorize",
