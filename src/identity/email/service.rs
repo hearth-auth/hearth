@@ -21,7 +21,9 @@ pub struct EmailService {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignInChange {
     Totp,
+    TotpRemoved,
     Passkey,
+    PasskeyRemoved,
     EmailOtp,
     Password,
     Unlinked,
@@ -32,6 +34,8 @@ impl SignInChange {
         match self {
             Self::Totp => "An authenticator app was added to",
             Self::Passkey => "A passkey was added to",
+            Self::TotpRemoved => "An authenticator app was removed from",
+            Self::PasskeyRemoved => "A passkey was removed from",
             Self::EmailOtp => "E-mail codes were turned on for",
             Self::Password => "The password was changed for",
             Self::Unlinked => "An outside sign-in was removed from",

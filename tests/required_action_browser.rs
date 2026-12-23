@@ -371,6 +371,7 @@ async fn update_password_completes_in_a_real_browser() {
     )
     .await;
     assert_flow_finished(&resp);
+    rig.outbox.wait_for("The password was changed for").await;
     assert!(rig
         .identity
         .verify_password(

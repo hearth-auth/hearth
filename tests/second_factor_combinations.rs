@@ -1046,3 +1046,28 @@ async fn a_totp_that_the_realm_withdrew_can_be_removed() {
     assert_eq!(location(&resp).as_deref(), Some("/ui/account"));
     assert!(!has_totp());
 }
+
+#[tokio::test]
+async fn removing_totp_or_a_passkey_mails_the_user() {
+    let rig = rig(&["totp", "webauthn"], false).await;
+    rig.set_password();
+    rig.enrol_passkey(true);
+    let (mut browser, _) = rig.signed_in(SignInMethod::Passkey, MfaProof::ProvedWebAuthn);
+    let key = rig
+        .h
+        .identity()
+        .list_webauthn_credentials(&rig.realm, &rig.user)
+        .expect("passkeys")
+        .remove(0);
+    let csrf = browser.cookie("hearth_ui_csrf").expect("csrf cookie");
+    let uri = format!("/ui/account/passkeys/{}/delete", key.credential_id_b64url());
+    browser
+        .post_form(&uri, &[("_csrf".to_string(), csrf)])
+        .await;
+    rig.mail_says("A passkey was removed from").await;
+
+    let totp = rig.enrol_totp();
+    let (mut browser, _) = rig.signed_in(SignInMethod::Password, MfaProof::Proved);
+    remove_totp(&mut browser, totp_code(&totp.secret, 1)).await;
+    rig.mail_says("An authenticator app was removed from").await;
+}

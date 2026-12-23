@@ -642,6 +642,15 @@ pub async fn totp_disable(
         .await
     {
         Ok(()) | Err(IdentityError::MfaNotEnabled) => {
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
+                &state.identity,
+                state.email.as_ref(),
+                &state.audit,
+                &session.realm_id,
+                &session.user_id,
+                crate::identity::email::SignInChange::TotpRemoved,
+            )
+            .await;
             if let Err(e) = audit_mfa_event(&state, &session, "mfa_disable") {
                 tracing::warn!(error = %e, "totp disable audit append failed");
             }
@@ -1211,6 +1220,15 @@ pub async fn passkey_delete(
         .await
     {
         Ok(()) => {
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
+                &state.identity,
+                state.email.as_ref(),
+                &state.audit,
+                &session.realm_id,
+                &session.user_id,
+                crate::identity::email::SignInChange::PasskeyRemoved,
+            )
+            .await;
             if let Err(e) = audit_mfa_event(&state, &session, "passkey_revoke") {
                 tracing::warn!(error = %e, "passkey revoke audit append failed");
             }

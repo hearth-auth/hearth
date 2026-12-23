@@ -656,7 +656,18 @@ async fn webauthn_delete_credential(
         .remove_own_passkey(&realm_id, &user_id, &credential_id)
         .await
     {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
+                &state.identity,
+                state.email.as_ref(),
+                &state.audit,
+                &realm_id,
+                &user_id,
+                crate::identity::email::SignInChange::PasskeyRemoved,
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
