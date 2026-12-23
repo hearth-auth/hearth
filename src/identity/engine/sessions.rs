@@ -9,7 +9,9 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::StoredGrantFamily;
 use crate::identity::prelude::*;
-use crate::identity::types::{Session, SessionContext, SessionLimitPolicy, UserStatus};
+use crate::identity::types::{
+    Session, SessionContext, SessionLimitPolicy, SessionLimits, SessionOrigin, UserStatus,
+};
 use crate::storage::{Precondition, StorageError};
 
 use super::access_cut::RowChange;
@@ -29,6 +31,11 @@ pub(super) struct CreatedIndexWalk {
 }
 
 pub(super) const SESSION_CACHE_MAX: usize = 4096;
+
+pub(super) enum Admission<'a> {
+    SignIn,
+    App { approved_in: Option<&'a SessionId> },
+}
 
 impl EmbeddedIdentityEngine {
     pub(super) fn serialize_session(session: &Session) -> Result<Vec<u8>, IdentityError> {
@@ -139,7 +146,7 @@ impl EmbeddedIdentityEngine {
         let gen_before_read = self.session_cache_gen.load(Ordering::SeqCst);
         let now = self.clock.now();
         match self.load_session_raw(realm_id, session.id()) {
-            Ok(Some(stored)) if stored.is_valid(now) && !stored.is_policy_expired(now) => {
+            Ok(Some(stored)) if stored.is_live(now, self.session_limits(realm_id)) => {
                 self.session_cache_fill(realm_id, &Arc::new(stored), gen_before_read);
             }
             _ => self.session_cache_invalidate(realm_id, session.id()),
@@ -192,6 +199,7 @@ impl EmbeddedIdentityEngine {
         self.require_serving_reads()?;
 
         let now = self.clock.now();
+        let limits = self.session_limits(realm_id);
 
         let cache_key = (realm_id.clone(), session_id.clone());
         {
@@ -202,10 +210,10 @@ impl EmbeddedIdentityEngine {
                 return if !arc.is_valid(now) {
                     self.session_cache_evict(realm_id, session_id);
                     Ok(None)
-                } else if arc.is_policy_expired(now) {
-                    Ok(None)
-                } else {
+                } else if arc.is_live(now, limits) {
                     Ok(Some(arc))
+                } else {
+                    Ok(None)
                 };
             }
         }
@@ -213,7 +221,7 @@ impl EmbeddedIdentityEngine {
         let gen_before_read = self.session_cache_gen.load(Ordering::SeqCst);
         let session = self.load_session_raw(realm_id, session_id)?;
         match session {
-            Some(s) if s.is_valid(now) && !s.is_policy_expired(now) => {
+            Some(s) if s.is_live(now, limits) => {
                 let arc = Arc::new(s);
                 self.session_cache_fill(realm_id, &arc, gen_before_read);
                 Ok(Some(arc))
@@ -238,9 +246,8 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         session: &Session,
-        now: crate::core::Timestamp,
+        reason: &'static str,
     ) -> Result<(), IdentityError> {
-        let reason = session.policy_expiry_reason(now).unwrap_or("unknown");
         let mut evicted = session.clone();
         evicted.revoke();
         self.persist_session(realm_id, &evicted)?;
@@ -282,6 +289,7 @@ impl EmbeddedIdentityEngine {
             return Ok(0);
         }
         let now = self.clock.now();
+        let limits = self.session_limits(realm_id);
         let mut evicted: u64 = 0;
         let mut after: Option<Vec<u8>> = None;
         loop {
@@ -298,10 +306,12 @@ impl EmbeddedIdentityEngine {
                 let Some(session) = self.live_session_record(realm_id, live_key)? else {
                     continue;
                 };
+                let Some(reason) = session.limit_reached(now, limits) else {
+                    continue;
+                };
                 if session.is_valid(now)
-                    && session.is_policy_expired(now)
                     && self
-                        .evict_session_by_policy(realm_id, &session, now)
+                        .evict_session_by_policy(realm_id, &session, reason)
                         .is_ok()
                 {
                     evicted += 1;
@@ -538,11 +548,6 @@ impl EmbeddedIdentityEngine {
         let refused = |reason: &str| IdentityError::InvalidGrant {
             reason: reason.to_string(),
         };
-        if let Some(parent) = approved_in {
-            if self.get_session(realm_id, parent)?.is_none() {
-                return Err(refused("the session that approved this grant has ended"));
-            }
-        }
         if self
             .get_user(realm_id, user_id)?
             .is_some_and(|user| !user.required_actions().is_empty())
@@ -557,9 +562,12 @@ impl EmbeddedIdentityEngine {
                 access_generation: Some(access_generation),
                 ..SessionContext::default()
             },
-            true,
+            &Admission::App { approved_in },
         )
         .map_err(|e| match e {
+            IdentityError::SessionNotFound => {
+                refused("the session that approved this grant has ended")
+            }
             IdentityError::Unauthorized | IdentityError::UserNotVerified => {
                 refused("the user's access ended after this grant was approved")
             }
@@ -572,7 +580,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         context: &SessionContext,
-        derived: bool,
+        admission: &Admission<'_>,
     ) -> Result<Session, IdentityError> {
         let mut attempts = 0;
         loop {
@@ -591,7 +599,7 @@ impl EmbeddedIdentityEngine {
                 }
             }
 
-            if !derived {
+            if matches!(admission, Admission::SignIn) {
                 self.check_session_mfa_policy(realm_id, user_id, context)?;
             }
 
@@ -610,13 +618,20 @@ impl EmbeddedIdentityEngine {
                 UserStatus::Disabled => return Err(IdentityError::Unauthorized),
             }
 
-            if !derived {
-                self.check_held_second_factors(realm_id, user_id, context)?;
-            }
-
             let mut conditions = vec![realm_row, generation_row, user_row];
-            conditions.extend(self.enforce_session_limit(realm_id, user_id)?);
-            let session = self.new_session(realm_id, user_id, context);
+            let origin = match admission {
+                Admission::SignIn => {
+                    self.check_held_second_factors(realm_id, user_id, context)?;
+                    conditions.extend(self.enforce_session_limit(realm_id, user_id)?);
+                    SessionOrigin::SignIn
+                }
+                Admission::App { approved_in } => {
+                    let (origin, browser_row) = self.app_session_origin(realm_id, *approved_in)?;
+                    conditions.extend(browser_row);
+                    origin
+                }
+            };
+            let session = self.new_session(realm_id, user_id, context, origin);
             if self.persist_new_session(realm_id, user_id, context, &session, &conditions)? {
                 return Ok(session);
             }
@@ -627,6 +642,63 @@ impl EmbeddedIdentityEngine {
                 }
             }
         }
+    }
+
+    fn app_session_origin(
+        &self,
+        realm_id: &RealmId,
+        approved_in: Option<&SessionId>,
+    ) -> Result<(SessionOrigin, Option<Precondition>), IdentityError> {
+        let now = self.clock.now();
+        let Some(approved_in) = approved_in else {
+            return Ok((
+                SessionOrigin::App {
+                    signed_in_at: now,
+                    browser: None,
+                },
+                None,
+            ));
+        };
+        let (approver, unchanged) = self
+            .load_session_row(realm_id, approved_in)?
+            .filter(|(approver, _)| approver.is_live(now, self.session_limits(realm_id)))
+            .ok_or(IdentityError::SessionNotFound)?;
+        let browser = match approver.origin() {
+            SessionOrigin::App { browser, .. } => browser.clone(),
+            SessionOrigin::SignIn | SessionOrigin::OperatorToken => Some(approved_in.clone()),
+        };
+        Ok((
+            SessionOrigin::App {
+                signed_in_at: approver.signed_in_at(),
+                browser,
+            },
+            Some(unchanged),
+        ))
+    }
+
+    pub(super) fn session_limits(&self, realm_id: &RealmId) -> SessionLimits {
+        self.session_limits_cache
+            .load()
+            .get(realm_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn revoke_sign_in_and_its_apps(
+        &self,
+        realm_id: &RealmId,
+        sign_in: &Session,
+    ) -> Result<(), IdentityError> {
+        self.revoke_session(realm_id, sign_in.id())?;
+        for session in self.sessions_of_user(realm_id, sign_in.user_id())? {
+            if matches!(session.origin(), SessionOrigin::App { browser: Some(browser), .. }
+                if browser == sign_in.id())
+                && !session.is_revoked()
+            {
+                self.revoke_session(realm_id, session.id())?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn after_session_revoked(
@@ -810,12 +882,9 @@ impl EmbeddedIdentityEngine {
                     .get(realm_id, &latest_key)
                     .map_err(Self::storage_err)?;
                 let now = self.clock.now();
-                let page = self.list_sessions_by_user(
-                    realm_id,
-                    user_id,
-                    &crate::core::PageRequest::new(0, crate::core::MAX_PAGE_LIMIT),
-                )?;
-                let mut live: Vec<_> = page.items.into_iter().filter(|s| s.is_valid(now)).collect();
+                let limits = self.session_limits(realm_id);
+                let mut live = self.sessions_of_user(realm_id, user_id)?;
+                live.retain(|s| *s.origin() == SessionOrigin::SignIn && s.is_live(now, limits));
                 let active = u32::try_from(live.len()).unwrap_or(u32::MAX);
 
                 if active >= limit {
@@ -846,7 +915,7 @@ impl EmbeddedIdentityEngine {
                             live.sort_by_key(Session::created_at);
                             let mut evicted = 0u32;
                             for s in live.iter().take(to_evict) {
-                                match self.revoke_session(realm_id, s.id()) {
+                                match self.revoke_sign_in_and_its_apps(realm_id, s) {
                                     Ok(()) => evicted += 1,
                                     Err(e) => tracing::error!(
                                         error = %e,
@@ -897,32 +966,23 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         context: &SessionContext,
+        origin: SessionOrigin,
     ) -> Session {
-        let (idle_timeout_secs, absolute_timeout_secs, realm_session_ttl_micros) =
-            if let Ok(Some(realm)) = self.get_realm(realm_id) {
-                (
-                    realm.config().idle_timeout_secs,
-                    realm.config().absolute_timeout_secs,
-                    realm.config().session_ttl_micros,
-                )
-            } else {
-                (None, None, None)
-            };
-
-        let session_id = SessionId::new(crate::core::random_secret_uuid());
+        let limits = self
+            .get_realm(realm_id)
+            .ok()
+            .flatten()
+            .map(|realm| SessionLimits::of(realm.config()))
+            .unwrap_or_default();
         let now = self.clock.now();
-        let ttl_micros = realm_session_ttl_micros
-            .filter(|t| *t > 0)
-            .unwrap_or(self.config.session.ttl_micros);
-        let expires_at = now.add_micros(ttl_micros);
         Session::new(
-            session_id.clone(),
+            SessionId::new(crate::core::random_secret_uuid()),
             user_id.clone(),
             now,
-            expires_at,
+            now.add_micros(limits.ttl_or(self.config.session.ttl_micros)),
             context,
-            idle_timeout_secs,
-            absolute_timeout_secs,
+            limits,
+            origin,
         )
     }
 
@@ -1042,7 +1102,7 @@ impl SessionEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         context: &SessionContext,
     ) -> Result<Session, IdentityError> {
-        self.create_session_gated(realm_id, user_id, context, false)
+        self.create_session_gated(realm_id, user_id, context, &Admission::SignIn)
     }
 
     fn access_generation(
@@ -1104,13 +1164,40 @@ impl SessionEngine for EmbeddedIdentityEngine {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         loop {
             let (mut session, unchanged) = self.refreshable_session_locked(realm_id, session_id)?;
-            session.refresh(self.clock.now(), self.config.session.ttl_micros);
+            session.refresh(
+                self.clock.now(),
+                self.session_limits(realm_id),
+                self.config.session.ttl_micros,
+            );
             let rows = Self::slid_session_rows(&session)?;
             if self.write_if(realm_id, std::slice::from_ref(&unchanged), &rows, &[])? {
                 self.recache_session(realm_id, &session);
                 return Ok(session);
             }
         }
+    }
+
+    fn record_session_use(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<(), IdentityError> {
+        let row_lock = self.session_row_lock(realm_id, session_id);
+        // INVARIANT: guard held only across the sync load + check + persist; no .await in scope.
+        let _row = row_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (mut session, unchanged) = self.refreshable_session_locked(realm_id, session_id)?;
+        let now = self.clock.now();
+        if !session.use_is_worth_recording(now) {
+            return Ok(());
+        }
+        session.record_use(now, self.session_limits(realm_id));
+        let rows = Self::slid_session_rows(&session)?;
+        if self.write_if(realm_id, &[unchanged], &rows, &[])? {
+            self.recache_session(realm_id, &session);
+        }
+        Ok(())
     }
 
     fn list_sessions_by_user(

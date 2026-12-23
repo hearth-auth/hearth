@@ -25,9 +25,12 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::SessionNotFound);
         };
         let now = self.clock.now();
-        if !session.is_valid(now) || session.is_policy_expired(now) {
-            if session.is_valid(now) && session.is_policy_expired(now) {
-                let _ = self.evict_session_by_policy(realm_id, &session, now);
+        let limits = self.session_limits(realm_id);
+        if !session.is_live(now, limits) {
+            if let Some(reason) = session.limit_reached(now, limits) {
+                if session.is_valid(now) {
+                    let _ = self.evict_session_by_policy(realm_id, &session, reason);
+                }
             }
             self.session_cache_invalidate(realm_id, session_id);
             return Err(IdentityError::SessionNotFound);
@@ -58,7 +61,11 @@ impl EmbeddedIdentityEngine {
             if refused.as_ref() == Some(&unchanged) {
                 return Ok(RotationCommit::AlreadyClaimed);
             }
-            session.refresh(self.clock.now(), self.config.session.ttl_micros);
+            session.refresh(
+                self.clock.now(),
+                self.session_limits(realm_id),
+                self.config.session.ttl_micros,
+            );
             let mut rows = Self::slid_session_rows(&session)?;
             rows.extend([marker.clone(), family_row.clone()]);
             let conditions = [Precondition::absent(claim_key.to_vec()), unchanged];

@@ -101,6 +101,37 @@ fn a_sign_in_that_meets_a_realm_suspension_leaves_no_session() {
 }
 
 #[test]
+fn an_app_opened_while_its_browser_signs_out_gets_no_session() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let browser = f
+        .engine
+        .create_session(&f.realm, &user, &SessionContext::default())
+        .expect("browser session")
+        .id()
+        .clone();
+    let generation = f
+        .engine
+        .access_generation(&f.realm, &user)
+        .expect("access generation");
+    let ended = browser.clone();
+    f.after_reading(keys::encode_session_id(&browser), move |engine, realm| {
+        engine.revoke_session(realm, &ended).expect("sign out");
+    });
+
+    let opened = f.engine.create_derived_session(
+        &f.realm,
+        &user,
+        crate::identity::MfaProof::None,
+        generation,
+        Some(&browser),
+    );
+
+    f.assert_hook_ran();
+    assert!(matches!(opened, Err(IdentityError::InvalidGrant { .. })));
+}
+
+#[test]
 fn a_password_change_that_fails_to_store_changes_nothing() {
     let f = Fixture::new();
     let user = f.create(EMAIL).expect("user").id().clone();

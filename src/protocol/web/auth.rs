@@ -607,6 +607,19 @@ where
                 return Err(redirect_to_login(parts));
             }
         };
+        if session.use_is_worth_recording(web_state.clock.now()) {
+            match web_state
+                .identity
+                .record_session_use(&realm_id, &session_id)
+                .await
+            {
+                Ok(()) => {}
+                Err(crate::identity::IdentityError::SessionNotFound) => {
+                    return Err(redirect_to_login(parts));
+                }
+                Err(e) => tracing::warn!(error = %e, "UiSession: session use not recorded"),
+            }
+        }
 
         let Ok(Some(user)) = web_state.identity.get_user(&realm_id, session.user_id()) else {
             return Err(redirect_to_login(parts));

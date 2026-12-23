@@ -96,6 +96,7 @@ impl EmbeddedIdentityEngine {
                 .map(|_| AtomicI64::new(0))
                 .collect(),
             realm_status_cache: Arc::clone(&caches.realm_status),
+            session_limits_cache: Arc::clone(&caches.session_limits),
             // INVARIANT: guard released in scoped block before I/O in get_or_create_saml_signing_key.
             realm_saml_keys: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
@@ -194,6 +195,7 @@ impl EmbeddedIdentityEngine {
                 .map(|_| AtomicI64::new(0))
                 .collect(),
             realm_status_cache: Arc::clone(&caches.realm_status),
+            session_limits_cache: Arc::clone(&caches.session_limits),
             // INVARIANT: guard released in scoped block before I/O in get_or_create_saml_signing_key.
             realm_saml_keys: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.

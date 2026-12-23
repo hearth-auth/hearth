@@ -315,6 +315,10 @@ identity_facade! {
             realm_id: &RealmId,
             session_id: &SessionId,
         ) -> Result<Session, IdentityError>;
+        fn record_session_use(
+            realm_id: &RealmId,
+            session_id: &SessionId,
+        ) -> Result<(), IdentityError>;
         fn list_sessions_by_user(
             realm_id: &RealmId,
             user_id: &UserId,

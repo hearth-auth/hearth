@@ -14,7 +14,7 @@ use crate::identity::operator_token::{
 };
 use crate::identity::prelude::*;
 use crate::identity::tokens::{IssueTokenRequest, TokenConfig};
-use crate::identity::types::{Session, SessionContext, UserStatus};
+use crate::identity::types::{Session, SessionContext, SessionLimits, SessionOrigin, UserStatus};
 
 use super::{validate_claim_payload, EmbeddedIdentityEngine};
 
@@ -55,8 +55,8 @@ impl EmbeddedIdentityEngine {
                 user_agent_raw: Some(issuer.issued_via().to_string()),
                 ..SessionContext::default()
             },
-            None,
-            None,
+            SessionLimits::default(),
+            SessionOrigin::OperatorToken,
         );
 
         let token_config = TokenConfig {
