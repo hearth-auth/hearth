@@ -331,9 +331,9 @@ impl FederationEngine for EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
         let reverse_key = keys::encode_federation_ext_key(idp_id, external_sub);
-        self.storage
-            .delete(realm_id, &reverse_key)
-            .map_err(Self::storage_err)?;
+        self.remove_sign_in_way(realm_id, user_id, &forward_key, &[reverse_key], || {
+            IdentityError::FederationNotLinked
+        })?;
         self.record_audit(
             realm_id,
             None,
@@ -341,9 +341,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
             "federation",
             &idp_id.as_uuid().to_string(),
         )?;
-        self.storage
-            .delete(realm_id, &forward_key)
-            .map_err(Self::storage_err)
+        Ok(())
     }
 
     fn find_user_by_external_identity(

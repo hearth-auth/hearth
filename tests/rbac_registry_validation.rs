@@ -486,3 +486,38 @@ fn a_bundle_with_no_permissions_fails() {
         );
     }
 }
+
+#[test]
+fn a_parent_chain_has_one_limit_in_every_order_of_the_file() {
+    let chain = |length: usize| {
+        let ids: Vec<RoleId> = (0..length).map(|_| RoleId::generate()).collect();
+        let roles = ids.iter().enumerate();
+        roles
+            .map(|(i, id)| {
+                let parents = ids.get(i + 1).cloned().into_iter().collect();
+                make_role(id.clone(), &format!("r{i}"), &[], parents)
+            })
+            .collect::<Vec<_>>()
+    };
+    for reversed in [false, true] {
+        for (length, expected) in [(11, vec![]), (12, vec!["r0"])] {
+            let mut roles = chain(length);
+            if reversed {
+                roles.reverse();
+            }
+            let reg = RealmPermissionRegistry {
+                roles,
+                ..Default::default()
+            };
+            let errs = reg.validate().err().unwrap_or_default();
+            let deep: Vec<&str> = errs
+                .iter()
+                .filter_map(|e| match e {
+                    RegistryError::RoleParentDepthExceeded { role_name, .. } => Some(&**role_name),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(deep, expected, "{length} roles, reversed: {reversed}");
+        }
+    }
+}

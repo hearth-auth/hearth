@@ -10,11 +10,12 @@ pub trait ResolutionEngine: Send + Sync {
         requested_scope: Option<&str>,
     ) -> Result<ResolvedPermissions, RbacError>;
 
-    fn realm_wide_permissions(
+    fn resolve_uncapped(
         &self,
-        realm_id: &RealmId,
         user_id: &UserId,
-    ) -> Result<Vec<Permission>, RbacError>;
+        realm_id: &RealmId,
+        org_id: Option<&OrganizationId>,
+    ) -> Result<ResolvedPermissions, RbacError>;
 
     fn resolve_with_scopes(
         &self,

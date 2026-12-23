@@ -3314,6 +3314,7 @@ fn mint_update_ra_token(
             hearth::identity::MfaProof::None,
             false,
             hearth::identity::SignInMethod::Password,
+            false,
             None,
             now,
         )

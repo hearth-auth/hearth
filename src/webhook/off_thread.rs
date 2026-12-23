@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use crate::audit::{
+    acting_as, Actor, AuditAction, AuditContext, AuditEngine, AuditMetadata, CreateAuditEvent,
+};
 use crate::core::{RealmId, Timestamp, WebhookId};
 
 use super::{
@@ -25,12 +28,66 @@ pub async fn list(
     off_thread(move || engine.list(&query)).await
 }
 
+#[derive(serde::Serialize)]
+struct ChangedWebhook<'a> {
+    host: Option<String>,
+    enabled: bool,
+    event_filters: &'a [AuditAction],
+}
+
+impl<'a> ChangedWebhook<'a> {
+    fn of(webhook: &'a WebhookSubscription) -> Self {
+        let url = webhook.url.parse::<axum::http::Uri>().ok();
+        Self {
+            host: url.and_then(|url| url.host().map(str::to_string)),
+            enabled: webhook.enabled,
+            event_filters: &webhook.event_filters,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct ChangeLog {
+    pub audit: Arc<dyn AuditEngine>,
+    pub who: AuditContext,
+}
+
+impl ChangeLog {
+    fn record(
+        self,
+        realm_id: &RealmId,
+        action: AuditAction,
+        id: &WebhookId,
+        metadata: Option<AuditMetadata>,
+    ) {
+        let event = CreateAuditEvent {
+            realm_id: realm_id.clone(),
+            actor: Actor::System.label(),
+            action,
+            resource_type: "webhook".to_string(),
+            resource_id: id.as_uuid().to_string(),
+            metadata,
+        };
+        acting_as(Some(self.who), || {
+            crate::audit::record::record(self.audit.as_ref(), &event);
+        });
+    }
+}
+
 pub async fn create(
     engine: &Arc<dyn WebhookEngine>,
+    log: ChangeLog,
     req: CreateWebhookRequest,
 ) -> Result<WebhookSubscription, WebhookError> {
     let engine = Arc::clone(engine);
-    off_thread(move || engine.create(&req)).await
+    off_thread(move || {
+        let webhook = engine.create(&req)?;
+        let fields = AuditMetadata::of(&ChangedWebhook::of(&webhook));
+        let action = AuditAction::WebhookCreated;
+        log.record(&req.realm_id, action, &webhook.id, Some(fields));
+        Ok(webhook)
+    })
+    .await
 }
 
 pub async fn get(
@@ -44,21 +101,34 @@ pub async fn get(
 
 pub async fn update(
     engine: &Arc<dyn WebhookEngine>,
+    log: ChangeLog,
     realm_id: RealmId,
     id: WebhookId,
     req: UpdateWebhookRequest,
 ) -> Result<WebhookSubscription, WebhookError> {
     let engine = Arc::clone(engine);
-    off_thread(move || engine.update(&realm_id, &id, &req)).await
+    off_thread(move || {
+        let webhook = engine.update(&realm_id, &id, &req)?;
+        let fields = AuditMetadata::of(&ChangedWebhook::of(&webhook));
+        log.record(&realm_id, AuditAction::WebhookUpdated, &id, Some(fields));
+        Ok(webhook)
+    })
+    .await
 }
 
 pub async fn delete(
     engine: &Arc<dyn WebhookEngine>,
+    log: ChangeLog,
     realm_id: RealmId,
     id: WebhookId,
 ) -> Result<(), WebhookError> {
     let engine = Arc::clone(engine);
-    off_thread(move || engine.delete(&realm_id, &id)).await
+    off_thread(move || {
+        engine.delete(&realm_id, &id)?;
+        log.record(&realm_id, AuditAction::WebhookDeleted, &id, None);
+        Ok(())
+    })
+    .await
 }
 
 pub(super) async fn list_pending(
@@ -158,5 +228,69 @@ fn test_ping(url: &str, secret: Option<&str>, now: Timestamp) -> (bool, String) 
             }
         }
         Err(e) => (false, format!("Connection error: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::{AuditQuery, EmbeddedAuditEngine};
+    use crate::core::{Clock, FakeClock, UserId};
+    use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+    use crate::webhook::EmbeddedWebhookEngine;
+
+    #[tokio::test]
+    async fn a_change_whose_request_is_cut_off_still_has_its_event() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let storage = Arc::new(
+            EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf()))
+                .expect("storage"),
+        ) as Arc<dyn StorageEngine>;
+        let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1))) as Arc<dyn Clock>;
+        let audit = Arc::new(EmbeddedAuditEngine::new(
+            Arc::clone(&storage),
+            Arc::clone(&clock),
+        )) as Arc<dyn AuditEngine>;
+        let engine = Arc::new(EmbeddedWebhookEngine::new(storage, clock)) as Arc<dyn WebhookEngine>;
+        let admin = Actor::User(UserId::generate());
+        let log = ChangeLog {
+            audit: Arc::clone(&audit),
+            who: AuditContext {
+                actor: admin.clone(),
+                metadata: None,
+            },
+        };
+        let realm = RealmId::generate();
+        let req = CreateWebhookRequest {
+            realm_id: realm.clone(),
+            url: "https://example.com/hook".to_string(),
+            secret: "a-secret-of-enough-length".to_string(),
+            enabled: true,
+            event_filters: Vec::new(),
+        };
+
+        let mut request = Box::pin(create(&engine, log, req));
+        let polled = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(request.as_mut(), cx).is_pending())
+        });
+        assert!(polled.await, "the write runs on another thread");
+        drop(request);
+
+        let mut poll = tokio::time::interval(std::time::Duration::from_millis(5));
+        let events = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                poll.tick().await;
+                let events = audit
+                    .query(&AuditQuery::for_realm(realm.clone()))
+                    .expect("query");
+                if !events.is_empty() {
+                    return events;
+                }
+            }
+        })
+        .await
+        .expect("the stored webhook has an event");
+        assert_eq!(events[0].actor, admin.label());
+        assert_eq!(events[0].action, AuditAction::WebhookCreated);
     }
 }
