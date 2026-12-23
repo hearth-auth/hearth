@@ -185,12 +185,12 @@ test.describe('Visual — device authorization', () => {
 
 test.describe('Visual — user account pages', () => {
   test.skip(
-    () => !fs.existsSync(path.join(AUTH_DIR, 'user.json')),
-    'user.json not found — run globalSetup with user auth enabled',
+    () => !fs.existsSync(path.join(AUTH_DIR, 'realm-user.json')),
+    'realm-user.json not found — run globalSetup with user auth enabled',
   );
 
   test('account consents page matches baseline', async ({ browser }) => {
-    const ctx = await browser.newContext({ storageState: path.join(AUTH_DIR, 'user.json') });
+    const ctx = await browser.newContext({ storageState: path.join(AUTH_DIR, 'realm-user.json') });
     const page = await ctx.newPage();
 
     await page.goto(`${BASE_URL}/ui/account/consents`, { waitUntil: 'domcontentloaded' });

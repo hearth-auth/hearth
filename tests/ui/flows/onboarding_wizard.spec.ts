@@ -243,28 +243,19 @@ test.describe('Email flow — invite via mailcatcher', () => {
       page.click('#main button[type="submit"]'),
     ]);
 
-    // Wait for the invite/setup email to appear in mailcatcher. The wizard invite
-    // sends a "<product> setup required" message (identity/email/templates.rs) — match
-    // that specific subject, not "any email".
-    const found = await waitForEmail(
-      mcAuth,
-      (e) => e.subject.toLowerCase().includes('setup required'),
-      10_000,
-    );
-    expect(found.id).toBeTruthy();
+    // The invited person sets a password through the link of a reset email.
+    const found = await waitForEmail(mcAuth, (e) => e.to === email, 10_000);
+    expect(found.subject).toMatch(/^Reset your .* password$/);
 
-    // Bind the captured email to the freshly-invited recipient and extract the
-    // setup link from its body — proving the invite for THIS user was delivered.
     const body = await fetchEmailBody(mcAuth, found.id);
     expect(body).toContain(email);
     const link = extractFirstLink(body);
     if (!link) throw new Error('No setup link found in the captured invite email body');
     expect(link).toMatch(/https?:\/\//);
 
-    // Follow the link — should render the password-setup page, not a 404/500
+    // Follow the link: the page where the invited person chooses a password.
     await page.goto(link, { waitUntil: 'domcontentloaded' });
-    const status = await page.evaluate(() => document.title);
-    expect(status).not.toMatch(/error|not found/i);
+    await expect(page.locator('input[type="password"]').first()).toBeVisible();
 
     assertPageClean(page);
     await ctx.close();
