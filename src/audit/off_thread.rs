@@ -23,6 +23,16 @@ pub async fn verify_integrity(
         .unwrap_or_else(|e| Err(AuditError::Storage(Box::new(e))))
 }
 
+pub async fn count_events(
+    engine: &Arc<dyn AuditEngine>,
+    realm_id: RealmId,
+) -> Result<u64, AuditError> {
+    let engine = Arc::clone(engine);
+    tokio::task::spawn_blocking(move || engine.count_events(&realm_id))
+        .await
+        .unwrap_or_else(|e| Err(AuditError::Storage(Box::new(e))))
+}
+
 pub async fn prune_before(
     engine: &Arc<dyn AuditEngine>,
     realm_id: RealmId,
