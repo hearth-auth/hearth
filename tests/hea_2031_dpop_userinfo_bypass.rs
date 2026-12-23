@@ -450,7 +450,7 @@ async fn post_register_begin(f: &Fixture, htu: &str) -> (StatusCode, serde_json:
             Request::builder()
                 .method("POST")
                 .uri(format!("/realms/{}/webauthn/register/begin", f.realm_name))
-                .header("Authorization", format!("Bearer {}", f.access_token))
+                .header("Authorization", format!("DPoP {}", f.access_token))
                 .header("Content-Type", "application/json")
                 .header("DPoP", proof)
                 .body(Body::from("{}"))

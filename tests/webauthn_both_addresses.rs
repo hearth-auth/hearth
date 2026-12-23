@@ -118,6 +118,7 @@ impl Fixture {
 
 #[tokio::test]
 async fn every_webauthn_route_answers_under_the_realm_address() {
+    type Case<'a> = (&'a str, &'a str, &'a str, &'a [(&'a str, &'a str)]);
     let f = setup().await;
     let bearer = format!("Bearer {}", f.session_token());
     let authed = [
@@ -125,7 +126,7 @@ async fn every_webauthn_route_answers_under_the_realm_address() {
         ("content-type", "application/json"),
     ];
     let anon = [("content-type", "application/json")];
-    let cases: [(&str, &str, &str, &[(&str, &str)]); 6] = [
+    let cases: [Case; 6] = [
         ("POST", "/webauthn/register/begin", "{}", &authed),
         ("POST", "/webauthn/register/complete", "{}", &authed),
         ("POST", "/webauthn/auth/begin", "{}", &anon),
