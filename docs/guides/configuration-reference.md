@@ -1659,14 +1659,14 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `permissions[].description` | string | — | Optional longer explanation. |
 | `permissions[].category` | string | — | Optional tag for admin UI grouping. |
 | `roles` | array of role | `[]` | Role definitions. |
-| `roles[].name` | string | *required* | Role identifier, unique per realm. If a role with this name was made by hand, the file takes it over only when both grant the same permissions, parents included, and have the same `scope_kind`. Otherwise the start or reload names the role as a failure: declare it as it is, or leave it out of the file until you have renamed or deleted it. Roles of the file that have it as a parent, and new seed users that get it, wait and are named too. |
+| `roles[].name` | string | *required* | Role identifier, unique per realm: letters, digits, `.`, `_` and `-`, ≤128 chars. The name of a built-in role is refused; use that role as a parent instead. If a role with this name was made by hand, the file takes it over only when both grant the same permissions, parents included, and have the same `scope_kind`. Otherwise the start or reload names the role as a failure: declare it as it is, or leave it out of the file until you have renamed or deleted it. Roles of the file that have it as a parent, and new seed users that get it, wait and are named too. |
 | `roles[].scope_kind` | `realm` \| `organization` \| `any` | `realm` | Controls where this role may be assigned. Realm-kind roles cannot be assigned at org scope and vice versa; `any` accepts either. |
 | `roles[].permissions` | array of strings | `[]` | Permission names granted by this role. All must be declared in the realm's `permissions` list. |
 | `roles[].parents` | array of strings | `[]` | Parent role names: roles of this file, in any order, or built-in roles. An unknown name is refused. Resolution unions parent permissions (composition depth capped at 10, cycle-detected). |
 | `roles[].description` | string | — | Optional description for admin UI display. |
 | `groups` | array of group | `[]` | Group definitions. **A list, not a map.** Group memberships are runtime data (admin-UI-managed). |
-| `groups[].name` | string | *required* | Human-readable name. |
-| `groups[].slug` | string | derived from `name` | Optional realm-unique handle. |
+| `groups[].name` | string | *required* | Human-readable name, not empty. |
+| `groups[].slug` | string | derived from `name` | Realm-unique handle. Two groups with the same slug are refused. |
 | `groups[].description` | string | — | Optional description. |
 | `scopes` | array of scope bundle | `[]` | OPTIONAL coarse-grained consent bundles. When a token request specifies `scope=<name>`, the user's effective permissions are intersected with the bundle's permissions (per AUTHZ_EXPANSION). A client may also request individual permission names directly as scopes without needing a bundle. |
 | `scopes[].name` | string | *required* | Bundle identifier. Must contain `:`, must not contain `.`. Pattern: `^[A-Za-z0-9_\-]+(:[A-Za-z0-9_\-]+)+$`. ≤128 chars. Single-word names rejected. |

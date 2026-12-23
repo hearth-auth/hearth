@@ -863,12 +863,15 @@ fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue
         }
         let converted = realm.to_realm_config(name, &config.auth, config.email.branding.as_ref());
         match converted {
-            Ok(converted) => issues.extend(converted.exceeded_limits().into_iter().map(|limit| {
-                ValidationIssue {
-                    field: format!("realms.{name}.{}", limit.setting),
-                    reason: limit.reason,
-                }
-            })),
+            Ok(converted) => {
+                issues.extend(super::reconcile::check_seed_users(name, realm, &converted));
+                issues.extend(converted.exceeded_limits().into_iter().map(|limit| {
+                    ValidationIssue {
+                        field: format!("realms.{name}.{}", limit.setting),
+                        reason: limit.reason,
+                    }
+                }));
+            }
             Err(errors) => issues.extend(errors.iter().map(|error| ValidationIssue {
                 field: format!("realms.{name}"),
                 reason: error.to_string(),

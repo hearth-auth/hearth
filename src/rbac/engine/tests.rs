@@ -1,3 +1,4 @@
+mod built_in_roles;
 mod chains;
 
 use super::*;

@@ -30,8 +30,12 @@ pub(super) fn validate_startup_all(config: &Config, issues: &mut Vec<ValidationI
             ),
         );
     }
-    if let (Some(name), Some(realms)) = (&config.server.default_realm, &config.realms) {
-        if !realms.contains_key(name) {
+    if let Some(name) = &config.server.default_realm {
+        let declared = match &config.realms {
+            Some(realms) => realms.contains_key(name),
+            None => name == "default",
+        };
+        if !declared {
             refuse(
                 "server.default_realm",
                 format!("'{name}' is not a realm of this file"),

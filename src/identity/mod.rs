@@ -45,7 +45,7 @@ mod types;
 pub mod user_code;
 pub mod user_create_gate;
 pub(crate) mod user_index;
-mod validation;
+pub(crate) mod validation;
 pub(crate) mod webauthn;
 
 pub use crate::storage::kek as key_encryption;

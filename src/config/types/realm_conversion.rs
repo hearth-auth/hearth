@@ -7,7 +7,8 @@ use super::{
 };
 use crate::identity::email::EmailBranding;
 use crate::rbac::{
-    Permission, PermissionDefinition, ProtectedResource, Role, RoleId, RoleScopeKind, ScopeBundle,
+    EmbeddedRbacEngine, Permission, PermissionDefinition, ProtectedResource, Role, RoleId,
+    RoleScopeKind, ScopeBundle,
 };
 
 fn sha256_hex(input: &str) -> String {
@@ -67,7 +68,7 @@ impl RealmYamlConfig {
         let protected_resources = self.domain_protected_resources(&mut errors);
         let managed_clients = self.managed_client_ids(realm_name, &mut errors);
         let claim_profile = self.claim_profile(&managed_clients, &mut errors);
-        let groups = self.domain_groups();
+        let groups = self.domain_groups(&mut errors);
         let file = RealmFileSettings::of(self, &mut errors);
 
         if !errors.is_empty() {
@@ -248,6 +249,18 @@ impl RealmYamlConfig {
             .map(|r| (r.name.clone(), RoleId::generate()))
             .collect();
 
+        errors.extend(crate::rbac::declared_roles_too_deep(
+            &yaml_roles
+                .iter()
+                .map(|r| {
+                    (
+                        r.name.as_str(),
+                        r.parents.iter().map(String::as_str).collect(),
+                    )
+                })
+                .collect(),
+        ));
+
         let mut seen = std::collections::HashSet::new();
         yaml_roles
             .into_iter()
@@ -259,6 +272,9 @@ impl RealmYamlConfig {
                         reason: reason.to_string(),
                     });
                 };
+                if let Err(e) = EmbeddedRbacEngine::check_declared_role_name(&role.name) {
+                    refuse("name", &role.name, &e.to_string());
+                }
                 if !seen.insert(role.name.clone()) {
                     refuse("name", &role.name, "the role is declared twice");
                 }
@@ -448,7 +464,33 @@ impl RealmYamlConfig {
             })
     }
 
-    fn domain_groups(&self) -> Vec<crate::rbac::Group> {
+    fn domain_groups(
+        &self,
+        errors: &mut Vec<crate::rbac::RegistryError>,
+    ) -> Vec<crate::rbac::Group> {
+        let mut slugs = std::collections::HashSet::new();
+        for (i, group) in self.groups.iter().flatten().enumerate() {
+            let slug = group.slug();
+            let refused = if group.name.trim().is_empty() {
+                Some(("name", "a group needs a name"))
+            } else if slug.is_empty() {
+                Some((
+                    "slug",
+                    "must not be empty; leave the key out to make one from the name",
+                ))
+            } else if !slugs.insert(slug.clone()) {
+                Some(("slug", "two groups of this realm have the same slug"))
+            } else {
+                None
+            };
+            if let Some((key, reason)) = refused {
+                errors.push(crate::rbac::RegistryError::InvalidRealmConfigField {
+                    field: format!("groups[{i}].{key}"),
+                    value: slug,
+                    reason: reason.to_string(),
+                });
+            }
+        }
         self.groups
             .clone()
             .unwrap_or_default()
@@ -457,7 +499,7 @@ impl RealmYamlConfig {
                 id: crate::rbac::GroupId::generate(),
                 realm_id: crate::core::RealmId::new(uuid::Uuid::nil()),
                 name: g.name.clone(),
-                slug: g.slug.unwrap_or_else(|| make_group_slug(&g.name)),
+                slug: g.slug(),
                 description: g.description.clone(),
                 created_at: crate::core::Timestamp::from_micros(0),
                 updated_at: crate::core::Timestamp::from_micros(0),
@@ -793,28 +835,4 @@ fn password_policy_domain(auth: Option<&RealmAuthYaml>) -> Option<crate::identit
             history_depth: pp.history_depth,
             max_age_days: pp.max_age_days,
         })
-}
-
-fn make_group_slug(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut last_hyphen = true;
-    for c in name.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-            last_hyphen = false;
-        } else if !last_hyphen {
-            out.push('-');
-            last_hyphen = true;
-        }
-    }
-    if out.len() > 63 {
-        out.truncate(63);
-    }
-    if out.ends_with('-') {
-        out.pop();
-    }
-    if out.is_empty() {
-        out = "group".to_string();
-    }
-    out
 }

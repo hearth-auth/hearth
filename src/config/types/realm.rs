@@ -478,6 +478,20 @@ pub struct GroupYamlConfig {
     pub description: Option<String>,
 }
 
+impl GroupYamlConfig {
+    pub(crate) fn slug(&self) -> String {
+        self.slug.clone().unwrap_or_else(|| {
+            let mut slug = self.name.to_lowercase().replace(' ', "-");
+            let mut end = slug.len().min(63);
+            while !slug.is_char_boundary(end) {
+                end -= 1;
+            }
+            slug.truncate(end);
+            slug
+        })
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RealmMigrateYaml {

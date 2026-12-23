@@ -234,6 +234,59 @@ fn declared_protected_resources(
         .collect()
 }
 
+pub(super) fn check_seed_users(
+    name: &str,
+    realm: &RealmYamlConfig,
+    config: &RealmConfig,
+) -> Vec<ValidationIssue> {
+    use crate::identity::validation;
+
+    let mut issues = Vec::new();
+    for (i, user) in realm.seed_users.iter().flatten().enumerate() {
+        let mut check = |key: &str, result: Result<(), IdentityError>| {
+            if let Err(e) = result {
+                issues.push(ValidationIssue {
+                    field: format!("realms.{name}.seed_users[{i}].{key}"),
+                    reason: e.to_string(),
+                });
+            }
+        };
+        check("email", validation::validate_email(&user.email).map(|_| ()));
+        check(
+            "display_name",
+            validation::validate_display_name(&user.display_name).map(|_| ()),
+        );
+        let password = user.password.as_bytes();
+        let policy = config.password_policy.clone().unwrap_or_default();
+        let (display_name, email) = (user.display_name.as_str(), user.email.as_str());
+        check(
+            "password",
+            validation::validate_password_length(password)
+                .and_then(|()| validation::validate_password_floor(password))
+                .and_then(|()| {
+                    validation::validate_password_against_policy(
+                        password,
+                        &policy,
+                        Some(display_name),
+                        Some(email),
+                    )
+                }),
+        );
+        let declared = |role: &String| {
+            config.roles.iter().any(|r| r.name == *role) || crate::rbac::is_seed_role(role)
+        };
+        if let Some(role) = user.roles.iter().find(|role| !declared(role)) {
+            check(
+                "roles",
+                Err(IdentityError::InvalidInput {
+                    reason: format!("the file declares no role '{role}'"),
+                }),
+            );
+        }
+    }
+    issues
+}
+
 pub(super) fn check_realm(name: &str, realm: &RealmYamlConfig) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     let mut check = |field: String, result: Result<(), IdentityError>| {
@@ -313,23 +366,7 @@ fn reconcile_seed_user(
             reason: format!("{email} is not created: the role '{role}' of the file is not applied"),
         });
     }
-    let Some(user) = create_seed_user(engine, realm_id, realm_name, user_cfg) else {
-        return Ok(());
-    };
-    activate_seed_user(engine, realm_id, realm_name, user_cfg, &user);
-    assign_seed_user_roles(rbac, realm_id, realm_name, user_cfg, &user);
-    tracing::info!(realm = realm_name, %email, "created seed user");
-    Ok(())
-}
-
-fn create_seed_user(
-    engine: &dyn IdentityEngine,
-    realm_id: &RealmId,
-    realm_name: &str,
-    user_cfg: &SeedUserYamlConfig,
-) -> Option<User> {
-    let email = crate::identity::email::mask_email_address(&user_cfg.email);
-    let found = existing_or_created(
+    let (user, created) = existing_or_created(
         || engine.get_user_by_email(realm_id, &user_cfg.email),
         || {
             engine.create_user(
@@ -343,38 +380,46 @@ fn create_seed_user(
                 },
             )
         },
-    );
-    match found {
-        Ok((user, true)) => Some(user),
-        Ok((_, false)) => {
-            tracing::trace!(realm = realm_name, %email, "seed user already exists; skipping");
-            None
-        }
-        Err(e) => {
-            tracing::warn!(
-                realm = realm_name,
-                %email,
-                error = %e,
-                "seed user could not be created; skipping"
-            );
-            None
-        }
+    )?;
+    if !created {
+        trace!(realm = realm_name, %email, "seed user already exists; skipping");
+        return Ok(());
     }
+    if let Err(e) = finish_seed_user(engine, rbac, realm_id, realm_name, user_cfg, &user) {
+        let half_made = match engine.delete_user(realm_id, user.id()) {
+            Ok(()) => "",
+            Err(_) => {
+                "; delete this user, who is only created in part, so that the next try \
+                       creates it again"
+            }
+        };
+        return Err(IdentityError::InvalidInput {
+            reason: format!("{email} is not created: {e}{half_made}"),
+        });
+    }
+    info!(realm = realm_name, %email, "created seed user");
+    Ok(())
 }
 
-fn activate_seed_user(
+fn finish_seed_user(
     engine: &dyn IdentityEngine,
+    rbac: &dyn RbacEngine,
     realm_id: &RealmId,
     realm_name: &str,
     user_cfg: &SeedUserYamlConfig,
     user: &User,
-) {
+) -> Result<(), IdentityError> {
+    engine.set_password(
+        realm_id,
+        user.id(),
+        &CleartextPassword::from_string(user_cfg.password.clone()),
+    )?;
     let remove_required_actions = if user_cfg.email_verified {
         user.required_actions().to_vec()
     } else {
         Vec::new()
     };
-    if let Err(e) = engine.update_user(
+    engine.update_user(
         realm_id,
         user.id(),
         &UpdateUserRequest {
@@ -382,76 +427,31 @@ fn activate_seed_user(
             remove_required_actions,
             ..Default::default()
         },
-    ) {
-        tracing::warn!(
-            realm = realm_name,
-            email = %crate::identity::email::mask_email_address(&user_cfg.email),
-            error = %e,
-            "seed user: update_user (activate) failed"
-        );
+    )?;
+    for name in &user_cfg.roles {
+        let refused = |e: crate::rbac::RbacError| IdentityError::InvalidInput {
+            reason: e.to_string(),
+        };
+        let Some(role) = rbac.get_role_by_name(realm_id, name).map_err(refused)? else {
+            warn!(
+                realm = realm_name,
+                role = name,
+                "seed user: role not found; skipping assignment"
+            );
+            continue;
+        };
+        rbac.assign_role(
+            realm_id,
+            &AssignRoleRequest {
+                subject: Subject::User(user.id().clone()),
+                role_id: role.id,
+                scope: Scope::Realm,
+                assigned_by: None,
+            },
+        )
+        .map_err(refused)?;
     }
-
-    if let Err(e) = engine.set_password(
-        realm_id,
-        user.id(),
-        &CleartextPassword::from_string(user_cfg.password.clone()),
-    ) {
-        tracing::warn!(
-            realm = realm_name,
-            email = %crate::identity::email::mask_email_address(&user_cfg.email),
-            error = %e,
-            "seed user: set_password failed"
-        );
-    }
-}
-
-fn assign_seed_user_roles(
-    rbac: &dyn RbacEngine,
-    realm_id: &RealmId,
-    realm_name: &str,
-    user_cfg: &SeedUserYamlConfig,
-    user: &User,
-) {
-    for role_name in &user_cfg.roles {
-        match rbac.get_role_by_name(realm_id, role_name) {
-            Ok(Some(role)) => {
-                if let Err(e) = rbac.assign_role(
-                    realm_id,
-                    &AssignRoleRequest {
-                        subject: Subject::User(user.id().clone()),
-                        role_id: role.id.clone(),
-                        scope: Scope::Realm,
-                        assigned_by: None,
-                    },
-                ) {
-                    tracing::warn!(
-                        realm = realm_name,
-                        email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                        role = role_name,
-                        error = %e,
-                        "seed user: assign_role failed"
-                    );
-                }
-            }
-            Ok(None) => {
-                tracing::warn!(
-                    realm = realm_name,
-                    email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                    role = role_name,
-                    "seed user: role not found; skipping assignment"
-                );
-            }
-            Err(e) => {
-                tracing::warn!(
-                    realm = realm_name,
-                    email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                    role = role_name,
-                    error = %e,
-                    "seed user: get_role_by_name failed; skipping assignment"
-                );
-            }
-        }
-    }
+    Ok(())
 }
 
 pub fn seed_demo_realms(engine: &dyn IdentityEngine, config: &Config) {

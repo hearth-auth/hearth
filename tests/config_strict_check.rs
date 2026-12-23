@@ -160,6 +160,10 @@ fn a_setting_that_stops_the_server_at_its_start_fails_the_check() {
             "server.default_realm",
         ),
         (
+            "server: { default_realm: nowhere }".to_string(),
+            "server.default_realm",
+        ),
+        (
             "security: { password: { kdf: { max_in_flight: 4611686018427387904 } } }".to_string(),
             "security.password.kdf",
         ),

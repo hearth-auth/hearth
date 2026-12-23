@@ -578,7 +578,10 @@ What the file no longer names is now switched off on each start and reload, also
    into the file. Compare the console's roles, permissions and identity providers pages with it.
 2. Run `hearth config validate`. It now refuses a role with an unknown parent, a role that is
    declared twice, a role with a `hearth.*` permission and an unknown `scope_kind`. Such a role was
-   left out before, with a line in the log.
+   left out before, with a line in the log. It also refuses a role with the name of a built-in role,
+   such as `realm.admin`: such an entry replaced the permissions of that role, so administrators
+   could lose their access. Declare a role of your own, with the built-in one as its parent. A
+   built-in role that an earlier file changed gets its permissions back at the first start.
 
 ### `hearth.yaml` in a cluster
 
@@ -606,12 +609,19 @@ new version before you upgrade. New refusals:
   needs;
 - `type: microsoft`, which accepted every Microsoft tenant. Use `type: oidc` with your tenant, as in
   the [federation guide](./federation.md), and keep the provider's key: your users then stay linked;
+- a provider whose `client_id` is empty, whose endpoint is not an `http` or `https` URL, or whose
+  Microsoft endpoint names `common`, `organizations` or `consumers` instead of your tenant;
+- a role name with a character other than letters, digits, `.`, `_` and `-`, a group without a name,
+  and two groups with the same slug. Without a `slug` it comes from the name: `Ops Team` and
+  `ops team` are the same;
+- a seed user whose address, name, password or role is not accepted. The start left out such a user
+  before, with a line in the log;
 - a claim mapping that fills `roles` or `groups` from a constant, an attribute or another list. Put
   such a value into a claim with another name;
 - the keys `oidc.enforce_nonces` and `oidc.require_pkce_for_confidential_clients`, which had no
   effect: remove them;
 - a `server.bind_address` that is a name and not an IP address, a `server.default_realm` that the
-  file does not declare, and a `security.dpop_nonce_secret` or `security.key_encryption_key` that is
+  file does not declare (without a `realms` block only `default` is accepted), and a `security.dpop_nonce_secret` or `security.key_encryption_key` that is
   not 64 hex characters;
 - a `max_age_days` above `36500`, and a session timeout, a duration or an Argon2 cost above its
   limit. If passwords must never expire, leave `max_age_days` out.

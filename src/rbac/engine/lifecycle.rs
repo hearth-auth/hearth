@@ -158,7 +158,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
 
     fn reconcile_roles(&self, realm_id: &RealmId, specs: &[RoleSpec]) -> Result<(), RbacError> {
         for spec in specs {
-            Self::validate_role_name(&spec.name)?;
+            Self::check_declared_role_name(&spec.name)?;
 
             let permissions: Vec<Permission> = spec
                 .permissions
@@ -359,7 +359,7 @@ impl EmbeddedRbacEngine {
         permissions: &[Permission],
         parent_roles: &[RoleId],
     ) -> Result<bool, RbacError> {
-        if stored.yaml_managed || seed::is_seed_role(&stored.name) {
+        if stored.yaml_managed {
             return Ok(true);
         }
         Ok(stored.scope_kind == spec.scope_kind

@@ -432,6 +432,30 @@ fn is_claim_uri_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(c)
 }
 
+pub(crate) fn declared_roles_too_deep(
+    declared: &HashMap<&str, HashSet<&str>>,
+) -> Vec<RegistryError> {
+    let all = declared.len() + super::seed::SEED_ROLES.len();
+    let mut too_deep: Vec<RegistryError> = declared
+        .iter()
+        .filter(|(_, parents)| {
+            let Ok(above) = chain_levels::<_, Infallible>((*parents).clone(), all, |name| {
+                Ok(declared.get(name).map_or_else(
+                    || super::seed::seed_role_parents(name).to_vec(),
+                    |parents| parents.iter().copied().collect(),
+                ))
+            });
+            above.len() > MAX_ROLE_DEPTH && above.len() <= all
+        })
+        .map(|(name, _)| RegistryError::RoleParentDepthExceeded {
+            role_name: (*name).to_string(),
+            limit: MAX_ROLE_DEPTH,
+        })
+        .collect();
+    too_deep.sort_by_key(ToString::to_string);
+    too_deep
+}
+
 fn detect_role_cycles(roles: &[Role]) -> Vec<RegistryError> {
     let parents: HashMap<&RoleId, &[RoleId]> = roles
         .iter()

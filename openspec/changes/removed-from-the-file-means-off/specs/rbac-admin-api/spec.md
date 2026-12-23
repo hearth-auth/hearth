@@ -20,11 +20,19 @@ On each start and reload Hearth SHALL switch off every connector, role and permi
 - **THEN** the built-in permissions stay active
 
 ### Requirement: A role that cannot be applied is refused
-Hearth SHALL refuse a `hearth.yaml` with a role that names an unknown parent, that is declared twice, that holds a `hearth.*` permission, or whose `scope_kind` is not `realm`, `organization` or `any`. The order of the roles in the file SHALL NOT matter. A parent MAY be a built-in role. When roles, permissions, scopes or groups cannot be stored, the start or the reload SHALL fail.
+Hearth SHALL refuse a `hearth.yaml` with a role that names an unknown parent, that is declared twice, that has the name of a built-in role, whose name Hearth would not store, that holds a `hearth.*` permission, or whose `scope_kind` is not `realm`, `organization` or `any`. The order of the roles in the file SHALL NOT matter. A parent MAY be a built-in role. When roles, permissions, scopes or groups cannot be stored, the start or the reload SHALL fail.
 
 #### Scenario: A parent that does not exist
 - **WHEN** the operator runs `hearth config validate` on a file with a role whose parent is neither declared nor built in
 - **THEN** the check fails and names the role and the parent
+
+#### Scenario: A built-in role in the file
+- **WHEN** the file declares `realm.admin`
+- **THEN** the check fails and names the role, and its holders keep their permissions
+
+#### Scenario: A built-in role that an earlier file changed
+- **WHEN** Hearth starts with a store in which an earlier file took permissions from `realm.admin`
+- **THEN** the role has its built-in permissions again
 
 #### Scenario: A role before its parent
 - **WHEN** a role stands before its parent in the file

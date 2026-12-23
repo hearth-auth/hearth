@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A declared role does not change a role made by hand
-When `hearth.yaml` declares a role whose name belongs to a role made by hand, Hearth SHALL take that role over only if it is active, has the same scope kind and grants the same permissions, those of its parents included. A role that left the file and was then changed by hand SHALL count as made by hand. A built-in role MAY always be declared.
+When `hearth.yaml` declares a role whose name belongs to a role made by hand, Hearth SHALL take that role over only if it is active, has the same scope kind and grants the same permissions, those of its parents included. A role that left the file and was then changed by hand SHALL count as made by hand. The file SHALL NOT declare a built-in role.
 
 #### Scenario: Other permissions
 - **WHEN** the file declares `cashier` with `payments.refund`, and somebody has made a role `cashier` without it

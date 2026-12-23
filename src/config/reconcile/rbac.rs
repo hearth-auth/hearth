@@ -221,11 +221,7 @@ fn groups(realm_id: &RealmId, yaml_cfg: &RealmYamlConfig) -> Vec<Group> {
             id: GroupId::generate(),
             realm_id: realm_id.clone(),
             name: g.name.clone(),
-            slug: g.slug.clone().unwrap_or_else(|| {
-                let mut slug = g.name.to_lowercase().replace(' ', "-");
-                slug.truncate(63);
-                slug
-            }),
+            slug: g.slug(),
             description: g.description.clone(),
             created_at: Timestamp::from_micros(0),
             updated_at: Timestamp::from_micros(0),

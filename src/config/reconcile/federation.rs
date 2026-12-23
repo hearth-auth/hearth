@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use super::failures::Failures;
 use crate::config::{FederationProviderYaml, FederationYamlConfig};
-use crate::core::{IdpId, RealmId};
+use crate::core::{IdpId, RealmId, Uri};
 use crate::identity::error::IdentityError;
 use crate::identity::{IdentityEngine, RegistrationPolicy};
 
@@ -142,6 +142,65 @@ fn refuse_microsoft(
 }
 
 fn build_idp_config(
+    realm_id: &RealmId,
+    idp_id: &IdpId,
+    idp_name: &str,
+    provider: &FederationProviderYaml,
+) -> Result<crate::identity::federation::IdpConfig, IdentityError> {
+    let config = read_idp_config(realm_id, idp_id, idp_name, provider)?;
+    refuse_unusable(&config)?;
+    Ok(config)
+}
+
+fn refuse_unusable(config: &crate::identity::federation::IdpConfig) -> Result<(), IdentityError> {
+    use crate::identity::federation::IdpKind;
+
+    let refused = |key: &str, reason: &str| {
+        Err(IdentityError::InvalidInput {
+            reason: format!("federation connector '{}': `{key}` {reason}", config.name),
+        })
+    };
+    let saml = config.kind == IdpKind::Saml;
+    if !saml && config.client_id.trim().is_empty() {
+        return refused("client_id", "must not be empty");
+    }
+    let (sign_in, other) = if saml {
+        ("sso_url", "slo_url")
+    } else {
+        ("authorization_endpoint", "userinfo_endpoint")
+    };
+    let endpoints = [
+        (sign_in, Some(&config.authorization_endpoint)),
+        ("token_endpoint", (!saml).then_some(&config.token_endpoint)),
+        (other, config.userinfo_endpoint.as_ref()),
+        ("jwks_uri", config.jwks_uri.as_ref()),
+    ];
+    for (key, url) in endpoints {
+        let Some(url) = url else { continue };
+        let web = url.starts_with("https://") || url.starts_with("http://");
+        if !web || url.contains(char::is_whitespace) || Uri::try_from(url.clone()).is_err() {
+            return refused(key, "must be an http or https URL");
+        }
+    }
+    let shared = ["common", "organizations", "consumers"]
+        .map(|tenant| format!("https://login.microsoftonline.com/{tenant}/"));
+    for (key, url) in [
+        ("issuer", &config.issuer),
+        ("authorization_endpoint", &config.authorization_endpoint),
+        ("token_endpoint", &config.token_endpoint),
+    ] {
+        if shared.iter().any(|prefix| url.starts_with(prefix)) {
+            return refused(
+                key,
+                "must name one Microsoft tenant; Hearth does not accept the sign-ins of every \
+                 tenant",
+            );
+        }
+    }
+    Ok(())
+}
+
+fn read_idp_config(
     realm_id: &RealmId,
     idp_id: &IdpId,
     idp_name: &str,

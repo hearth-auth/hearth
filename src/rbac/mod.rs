@@ -17,6 +17,7 @@ pub use api::{
 };
 pub use engine::EmbeddedRbacEngine;
 pub use error::RbacError;
+pub(crate) use registry::declared_roles_too_deep;
 pub use registry::RegistryError;
 pub(crate) use resolve::enforce_token_caps;
 pub(crate) use seed::is_seed_role;
