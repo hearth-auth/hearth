@@ -21,6 +21,17 @@ A password reset link, a link to set a first password, or a magic link that is u
 - **WHEN** a password reset link is used for a disabled account
 - **THEN** the account stays disabled
 
+### Requirement: The account page says when no password is set
+If a realm allows passwords and the signed-in user has none, the account page SHALL say that no password is set and SHALL link to the page that mails a link to set one, in place of the form that asks for the current password.
+
+#### Scenario: The magic link removed a password that nobody proved
+- **WHEN** the owner of the address signs in with a magic link and opens the account page
+- **THEN** the page says that no password is set and links to the page that mails a link to set one
+
+#### Scenario: The realm does not allow passwords
+- **WHEN** a user without a password opens the account page of a realm that does not allow passwords
+- **THEN** the page does not offer to set one
+
 ### Requirement: Deleting a user withdraws invitations to the address
 Deleting a user SHALL withdraw every open invitation to the user's address in that realm, and the audit log SHALL record each one. Invitations that the user sent to other addresses SHALL stay valid.
 

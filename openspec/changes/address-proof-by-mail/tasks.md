@@ -2,3 +2,4 @@
 - [x] 1.2 Activate the account in the write that stores the new password, or in the write that the magic link makes.
 - [x] 1.3 Store the address as verified when a magic link creates the account.
 - [x] 1.4 Withdraw the open invitations to the address of a deleted user.
+- [x] 1.5 Say on the account page that no password is set, and link to the page that mails a link to set one.

@@ -11,8 +11,8 @@ use hearth::identity::hibp::{HibpError, HibpTransport};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, RegistrationPolicy, User,
-    UserStatus,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, RegistrationPolicy,
+    UpdateRealmRequest, User, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -20,6 +20,7 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tower::ServiceExt;
 
 const OWNER: &str = "owner@example.com";
+const NO_PASSWORD: &str = "No password is set for this account.";
 const REGISTERED: &str = "chosen-at-registration-1";
 const NEW: &str = "chosen-on-the-page-2";
 const PAGE: &str = "/ui/realms/acme/verify-email";
@@ -439,8 +440,13 @@ async fn a_registration_answers_the_same_for_a_free_a_waiting_a_taken_and_a_dele
     assert_eq!(to, expected, "a deleted address gets no mail");
 }
 
-async fn use_link(rig: &Rig, page: &str, token: &str, fields: &[(&str, &str)]) -> Answer {
-    let mut browser = Browser::default();
+async fn use_link(
+    rig: &Rig,
+    browser: &mut Browser,
+    page: &str,
+    token: &str,
+    fields: &[(&str, &str)],
+) -> Answer {
     let link = format!("{page}?token={token}");
     let first = browser.send(rig, "GET", &link, &[]).await;
     assert_eq!(first.status, StatusCode::SEE_OTHER);
@@ -467,12 +473,76 @@ async fn a_magic_link_opens_an_account_whose_first_mail_was_lost() {
     let mailed = mailed.expect("magic link");
 
     let page = "/ui/realms/acme/magic-link";
-    let answer = use_link(&rig, page, mailed.token(), &[]).await;
+    let mut browser = Browser::default();
+    let answer = use_link(&rig, &mut browser, page, mailed.token(), &[]).await;
 
     assert!(signs_in(&answer), "{} {}", answer.status, answer.body);
     assert_eq!(rig.user().status(), UserStatus::Active);
     assert!(rig.user().email_verified());
     assert!(!rig.opens(REGISTERED));
+
+    let account = browser.send(&rig, "GET", "/ui/account", &[]).await.body;
+    assert!(account.contains(NO_PASSWORD), "{account}");
+    assert!(!account.contains("Current password"), "{account}");
+    let set_page = "/ui/realms/acme/forgot-password";
+    assert!(
+        account.contains(&format!("href=\"{set_page}\"")),
+        "{account}"
+    );
+
+    let asked = browser.send(&rig, "GET", set_page, &[]).await;
+    assert_eq!(asked.status, StatusCode::OK);
+    let mailed = rig.identity.request_password_reset(&rig.realm, OWNER);
+    let mailed = mailed.expect("reset").expect("a link");
+    let page = "/ui/realms/acme/reset-password";
+    let chosen = [("password", NEW), ("password_confirm", NEW)];
+    use_link(&rig, &mut browser, page, &mailed, &chosen).await;
+    assert!(rig.opens(NEW));
+
+    let mut browser = Browser::default();
+    let signed_in = sign_in(&rig, &mut browser, NEW).await;
+    assert!(signs_in(&signed_in), "{}", signed_in.body);
+    let account = browser.send(&rig, "GET", "/ui/account", &[]).await.body;
+    assert!(!account.contains(NO_PASSWORD), "{account}");
+    assert!(account.contains("Current password"), "{account}");
+}
+
+#[tokio::test]
+async fn a_realm_without_passwords_does_not_offer_to_set_one() {
+    let rig = rig();
+    let config = RealmConfig {
+        registration_policy: Some(RegistrationPolicy::Open),
+        allowed_auth_methods: Some(vec!["magic_link".to_string()]),
+        ..RealmConfig::default()
+    };
+    let request = UpdateRealmRequest {
+        config: Some(config),
+        ..UpdateRealmRequest::default()
+    };
+    let changed = rig.identity.update_realm(&rig.realm, &request);
+    changed.expect("only magic links");
+    let mailed = rig.identity.request_magic_link(&rig.realm, OWNER);
+    let mailed = mailed.expect("magic link");
+
+    let mut browser = Browser::default();
+    let page = "/ui/realms/acme/magic-link";
+    let answer = use_link(&rig, &mut browser, page, mailed.token(), &[]).await;
+    assert!(signs_in(&answer), "{} {}", answer.status, answer.body);
+    let account = browser.send(&rig, "GET", "/ui/account", &[]).await;
+    assert_eq!(account.status, StatusCode::OK);
+    assert!(!account.body.contains(NO_PASSWORD), "{}", account.body);
+}
+
+async fn sign_in(rig: &Rig, browser: &mut Browser, password: &str) -> Answer {
+    let login = "/ui/realms/acme/login";
+    let html = browser.send(rig, "GET", login, &[]).await.body;
+    let csrf = hidden(&html, "_csrf");
+    let form = [
+        ("email", OWNER),
+        ("password", password),
+        ("_csrf", csrf.as_str()),
+    ];
+    browser.send(rig, "POST", login, &form).await
 }
 
 #[tokio::test]
@@ -484,17 +554,8 @@ async fn a_password_reset_opens_an_account_whose_first_mail_was_lost() {
 
     let page = "/ui/realms/acme/reset-password";
     let chosen = [("password", NEW), ("password_confirm", NEW)];
-    use_link(&rig, page, &mailed, &chosen).await;
+    use_link(&rig, &mut Browser::default(), page, &mailed, &chosen).await;
 
-    let mut browser = Browser::default();
-    let login = "/ui/realms/acme/login";
-    let html = browser.send(&rig, "GET", login, &[]).await.body;
-    let csrf = hidden(&html, "_csrf");
-    let form = [
-        ("email", OWNER),
-        ("password", NEW),
-        ("_csrf", csrf.as_str()),
-    ];
-    let answer = browser.send(&rig, "POST", login, &form).await;
+    let answer = sign_in(&rig, &mut Browser::default(), NEW).await;
     assert!(signs_in(&answer), "{} {}", answer.status, answer.body);
 }
