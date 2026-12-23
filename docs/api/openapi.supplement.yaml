@@ -357,6 +357,8 @@ paths:
         - name: realm
           in: path
           required: true
+          description: >
+            The name or the ID of the realm. A realm with that name wins.
           schema:
             type: string
       requestBody:

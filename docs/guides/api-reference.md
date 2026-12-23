@@ -272,6 +272,8 @@ All `/admin/*` routes require a bearer token whose `permissions` claim contains 
 
 Every OAuth endpoint also answers under the realm's own address, `/realms/{realm_name}/{endpoint}`, without `X-Realm-ID` and with the same behaviour: `/authorize`, `/as/par`, `/token`, `/revoke`, `/introspect`, `/device_authorization`, `/userinfo`, `/end_session`, `/register`, `/clients`, `/v1/me/permissions`, `/oauth/authorize` and `/oauth/consents`.
 
+`POST /v1/{realm}/auth/magic-link` mails a sign-in link. `{realm}` is the name or the ID of the realm; if a realm has that name, it wins.
+
 ---
 
 ## Files at a glance

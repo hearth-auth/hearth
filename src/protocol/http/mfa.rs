@@ -751,13 +751,39 @@ async fn magic_link_can_sign_in(
     }
 }
 
+async fn realm_name_of(
+    state: &AppState,
+    name_or_id: String,
+) -> Result<String, crate::identity::IdentityError> {
+    let Ok(id) = uuid::Uuid::parse_str(&name_or_id) else {
+        return Ok(name_or_id);
+    };
+    if state
+        .identity
+        .get_realm_by_name(&name_or_id)
+        .await?
+        .is_some()
+    {
+        return Ok(name_or_id);
+    }
+    let realm = state
+        .identity
+        .get_realm(&crate::core::RealmId::new(id))
+        .await?;
+    Ok(realm.map_or(name_or_id, |realm| realm.name().to_string()))
+}
+
 async fn magic_link_request(
     State(state): State<Arc<AppState>>,
     PeerAddr(peer_addr): PeerAddr,
-    Path(realm_name): Path<String>,
+    Path(realm): Path<String>,
     headers: HeaderMap,
     Json(body): Json<MagicLinkRequestBody>,
 ) -> impl IntoResponse {
+    let realm_name = match realm_name_of(&state, realm).await {
+        Ok(name) => name,
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
     let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(e) => return e,
