@@ -42,6 +42,11 @@ All notable changes to `hearth-go` are documented here.
   roles, permissions and groups.
 
 ### Changed
+- **BREAKING: `CheckPermissionRequest.OrganizationID` is now `*string`.** A nil pointer omits
+  the field, leaving the check unscoped; a non-nil pointer — even to `""` — is sent to the
+  server, so an explicit empty organization now makes the decision fail closed, matching the
+  TypeScript SDK. The old `string` with `omitempty` silently dropped an empty value and ran the
+  check unscoped.
 - **BREAKING: the module path is `github.com/hearth-auth/hearth/sdks/go/v5`** — change `/v4`
   to `/v5` in `go.mod` and in every import. Go needs the major version in the path.
 - **BREAKING: `FinishWebAuthnAuthentication` returns `*WebAuthnAuthenticationCompleteResponse`**

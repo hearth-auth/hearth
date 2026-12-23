@@ -500,6 +500,30 @@ func TestCheckPermissionNetworkErrorFailClosed(t *testing.T) {
 	}
 }
 
+func TestCheckPermissionOmitsUnsetOrgButSendsExplicitEmpty(t *testing.T) {
+	var gotRaw map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotRaw = nil
+		_ = json.NewDecoder(r.Body).Decode(&gotRaw)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(CheckPermissionResponse{Allowed: true})
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL, "r1")
+
+	_, _ = c.CheckPermission(t.Context(), "tok", CheckPermissionRequest{Permission: "p"})
+	if _, ok := gotRaw["organization_id"]; ok {
+		t.Fatalf("an unset organization must be omitted so the check stays unscoped, got %v", gotRaw)
+	}
+
+	empty := ""
+	_, _ = c.CheckPermission(t.Context(), "tok",
+		CheckPermissionRequest{Permission: "p", OrganizationID: &empty})
+	if v, ok := gotRaw["organization_id"]; !ok || v != "" {
+		t.Fatalf("an explicit empty organization must be sent so the server fails closed, got %v present=%v", v, ok)
+	}
+}
+
 // ─── Introspect direct API ───────────────────────────────────────────────────
 
 func TestIntrospectActive(t *testing.T) {
