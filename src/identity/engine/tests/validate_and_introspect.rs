@@ -109,6 +109,7 @@ fn forged_refresh_token_rejected() {
         .authorize(
             &realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/cb".to_string(),

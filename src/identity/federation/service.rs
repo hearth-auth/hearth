@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::core::{IdpId, RealmId, Timestamp, UserId};
+use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::federation::apple::AppleConnector;
 use crate::identity::federation::connector::{AuthorizeUrl, IdpConnector};
 use crate::identity::federation::github::GithubConnector;
@@ -15,8 +15,6 @@ use crate::identity::federation::types::{
 use crate::identity::{IdentityEngine, IdentityError, UserStatus};
 
 const FED_STATE_TTL_MICROS: i64 = 10 * 60 * 1_000_000;
-
-const FED_CONFIRM_TTL_MICROS: i64 = 10 * 60 * 1_000_000;
 
 #[derive(Clone)]
 pub struct FederationService {
@@ -120,72 +118,106 @@ impl FederationService {
             reason: "connector task panicked".to_string(),
         })??;
 
-        let outcome = self.resolve_identity(realm_id, identity, link_mode, now)?;
+        let outcome = self.resolve_identity(realm_id, identity, link_mode, &bag.return_to, now)?;
         Ok((bag, outcome))
+    }
+
+    fn connector_of(
+        &self,
+        realm_id: &RealmId,
+        identity: &ExternalIdentity,
+    ) -> Result<IdpConfig, IdentityError> {
+        self.engine
+            .get_idp(realm_id, &identity.idp_id)?
+            .filter(|connector| connector.issuer == identity.issuer)
+            .ok_or(IdentityError::FederationInvalidState)
+    }
+
+    pub fn linked_user(
+        &self,
+        realm_id: &RealmId,
+        identity: &ExternalIdentity,
+    ) -> Result<Option<UserId>, IdentityError> {
+        let linked = self.engine.find_user_by_external_identity(
+            realm_id,
+            &identity.idp_id,
+            &identity.external_sub,
+        )?;
+        self.connector_of(realm_id, identity)?;
+        Ok(linked)
     }
 
     pub fn resolve_identity(
         &self,
         realm_id: &RealmId,
-        identity: ExternalIdentity,
+        mut identity: ExternalIdentity,
         link_mode: LinkMode,
+        return_to: &str,
         now: Timestamp,
     ) -> Result<FederationOutcome, IdentityError> {
-        if let Some(user_id) = self.engine.find_user_by_external_identity(
-            realm_id,
-            &identity.idp_id,
-            &identity.external_sub,
-        )? {
+        if crate::identity::validation::validate_email(&identity.email).is_err() {
+            identity.email.clear();
+            identity.email_verified = false;
+        }
+
+        let connector = self.connector_of(realm_id, &identity)?;
+        if identity.external_sub.trim().is_empty() {
+            tracing::warn!(idp = %connector.name, "the provider's answer has an empty user ID");
+            return Err(IdentityError::FederationInvalidState);
+        }
+
+        if let Some(user_id) = self.linked_user(realm_id, &identity)? {
             return Ok(FederationOutcome::ExistingUser(user_id, identity));
         }
 
+        let holder = if identity.email.is_empty() {
+            None
+        } else {
+            self.engine.get_user_by_email(realm_id, &identity.email)?
+        };
+        if holder.is_some() {
+            if let Some(user_id) = self.linked_user(realm_id, &identity)? {
+                return Ok(FederationOutcome::ExistingUser(user_id, identity));
+            }
+        }
+
         if identity.is_linkable_by_email() {
-            if let Some(existing) = self.engine.get_user_by_email(realm_id, &identity.email)? {
-                let unproven = existing.status() == UserStatus::PendingVerification
-                    && !existing.email_verified();
-                match link_mode {
-                    LinkMode::Disabled => {}
-                    LinkMode::Confirm if !unproven => {
-                        let ticket = ConfirmLinkTicket {
-                            ticket: crate::core::random_secret_hex(),
-                            realm_id: realm_id.clone(),
-                            user_id: existing.id().clone(),
-                            identity: identity.clone(),
-                            expires_at: Timestamp::from_micros(
-                                now.as_micros() + FED_CONFIRM_TTL_MICROS,
-                            ),
-                        };
-                        self.engine.put_confirm_link_ticket(&ticket)?;
-                        return Ok(FederationOutcome::ConfirmLinkRequired(ticket));
-                    }
-                    LinkMode::Auto | LinkMode::Confirm => {
-                        self.engine.link_external_identity(
-                            realm_id,
-                            existing.id(),
-                            &identity.idp_id,
-                            &identity.external_sub,
-                        )?;
-                        return Ok(FederationOutcome::AutoLinked(
-                            existing.id().clone(),
-                            identity,
-                        ));
-                    }
+            if let Some(existing) = holder {
+                if existing.status() == UserStatus::Disabled {
+                    tracing::warn!(idp = %connector.name, "the address belongs to a disabled account");
+                    return Err(IdentityError::Unauthorized);
                 }
+                let administers = || self.engine.is_administrator(realm_id, existing.id());
+                let joins = match link_mode {
+                    LinkMode::Disabled => return Ok(FederationOutcome::JitProvision(identity)),
+                    _ if self.engine.awaits_first_proof(realm_id, &existing)? => true,
+                    LinkMode::Auto => !administers()?,
+                    LinkMode::Confirm => false,
+                };
+                if joins {
+                    self.engine.link_external_identity(
+                        realm_id,
+                        existing.id(),
+                        &identity.idp_id,
+                        &identity.issuer,
+                        &identity.external_sub,
+                    )?;
+                    let user_id = existing.id().clone();
+                    return Ok(FederationOutcome::AutoLinked(user_id, identity));
+                }
+                let ticket = ConfirmLinkTicket::issue(
+                    realm_id.clone(),
+                    existing.id().clone(),
+                    identity.clone(),
+                    return_to.to_string(),
+                    now,
+                );
+                self.engine.put_confirm_link_ticket(&ticket)?;
+                return Ok(FederationOutcome::ConfirmLinkRequired(ticket));
             }
         }
 
         Ok(FederationOutcome::JitProvision(identity))
-    }
-
-    pub fn after_jit_provision(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        idp_id: &IdpId,
-        external_sub: &str,
-    ) -> Result<(), IdentityError> {
-        self.engine
-            .link_external_identity(realm_id, user_id, idp_id, external_sub)
     }
 
     fn connector_for(&self, cfg: &IdpConfig) -> Result<Box<dyn IdpConnector>, IdentityError> {

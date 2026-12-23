@@ -415,7 +415,8 @@ observability:
 
 ### `operational`
 
-Operational limits and timeouts.
+Operational limits and timeouts. Each `*_secs` value is at most 3,153,600,000 (100 years); a larger
+one is refused at start.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -883,7 +884,7 @@ Global per-IP and per-account rate-limit thresholds. These are the server-wide d
 | `login_per_account.max_failures` | integer | `5` | Maximum consecutive failures for a single account before it is locked out. |
 | `login_per_account.lockout_seconds` | integer | `300` | Duration (seconds) of the account lockout after `max_failures` is reached. |
 | `admin_per_minute` | integer | `100` | Maximum admin-API requests per minute per admin user. Requests beyond the cap receive `429 Too Many Requests`. Set to `0` to disable the limiter entirely. |
-| `token_per_minute` | integer | `200` | Maximum OAuth token, pushed-authorization (`/as/par`), introspection, revocation and device-authorization requests per minute per `(realm, client)` pair, counted before the client is authenticated — keyed on the claimed `client_id` (body, else Basic username), or on the client IP when there is none. `/as/par` (and its realm twin) has its **own** budget of this size, so a login's push and its code exchange each draw on a separate bucket; the other endpoints share one. Set to `0` to disable the limiter entirely. |
+| `token_per_minute` | integer | `200` | Maximum OAuth token, pushed-authorization (`/as/par`), introspection, revocation and device-authorization requests per minute and realm. A request that a confidential client completes counts against that client, from whatever address it comes. Every other request (a public client, a wrong secret, an unknown `client_id`, a failed grant) counts against its source address (IPv6 per /64), so nobody can use up the limit of a client by naming it. Behind a proxy, set `server.trusted_proxies` before you upgrade: without it every request comes from the address of the proxy, and a stranger who sends `token_per_minute` junk requests in a minute makes Hearth answer every app of the realm with `429`. `/as/par` (and its realm twin) has its **own** budget of this size, so a login's push and its code exchange each draw on a separate bucket; the other endpoints share one. Set to `0` to disable the limiter entirely. |
 
 ```yaml
 security:
@@ -1375,6 +1376,7 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 | `require_uppercase` | bool | — | Require at least one uppercase letter. |
 | `require_number` | bool | — | Require at least one digit. |
 | `require_special` | bool | — | Require at least one special character. |
+| `max_age_days` | integer | — | A password older than this must be changed at the next sign-in. At most `36500` (100 years). |
 | `breach_check` | bool | `true` | Refuse a new password that is in the Have I Been Pwned list. Only the first 5 characters of the password's SHA-1 hash leave the server. If the service does not answer, the password is accepted and Hearth writes a `breach_check_unavailable` audit event. Set `false` on a server without internet access. |
 
 #### `realms.<name>.auth.token`
@@ -1453,6 +1455,7 @@ The policy comes from this file only. To change it, edit `hearth.yaml` and reloa
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `mode` | string | `"disabled"` | DCR policy: `"disabled"` (only admins may create clients), `"open"` (any caller may register a client — unauthenticated), or `"authenticated"` (requires an RFC 7591 §3.1 initial access token: a bearer token issued by this realm whose `permissions` claim carries `hearth.clients.admin` or `hearth.admin`; any other valid token is refused with `403 insufficient_scope`). |
+| `client_id_metadata_documents` | bool | `false` | Accept an `https` address as `client_id` and read the app's name and redirect addresses from the document there ([details](api-reference.md#client-id-metadata-documents)). Hearth then sends `GET` requests to public addresses that apps name. Does not depend on `mode`. |
 
 ```yaml
 realms:
@@ -1490,7 +1493,7 @@ Declarative OAuth 2.0 client definitions. Keyed by a **slug** (used to derive a 
 | `jwks` | mapping or string | — | The client's public JWK Set (RFC 7517), inline: a YAML mapping `{keys: [...]}` or the same object as a JSON string. Its keys verify the client's `private_key_jwt` assertions and signed request objects (JAR). Public keys only. YAML is authoritative: removing the key removes the client's JWKS on the next reconcile — unless that would leave the client with no credential at all (no secret, no JWKS), which would make it a public client: that change is refused with a warning, reported in the reconcile report, and the application is left unchanged. The REST admin API refuses runtime changes to `jwks`, `assertion_public_key` and `dpop_bound_access_tokens` of a YAML-declared application (`409`). |
 | `access_token_authorization` | string | `embedded` | How the client's tokens deliver RBAC data: `embedded`, `introspection` or `decision` (see [Token Authorization Modes](rbac.mdx#token-authorization-modes)). A client in `introspection` or `decision` mode is a declared resource server: it may introspect every user-session token for Hearth (`aud` `hearth`) of the realm that has no `azp`, such as the access tokens an SPA gets from the authorization-code flow. A token issued for a protected resource is visible to that resource's `introspection_client` (see `protected_resources`). Config load refuses any other value, including the admin API's upper-case spelling. YAML is authoritative: every reconcile applies the value, and an omitted key sets `embedded`. The REST admin API refuses a different mode for a YAML-declared application (`409`). |
 | `require_pkce` | bool | `true` | Whether every authorization request from this client must carry a PKCE `code_challenge` (S256). Set `false` only for a confidential client (`confidential: true` or `jwks`) that cannot send PKCE; for any other client, `false` fails `hearth config validate` and startup. A public client always needs PKCE. With `false`, a request that does carry `code_challenge` is still checked, and a token request that sends `code_verifier` for a code issued without `code_challenge` is refused (`invalid_grant`). YAML is authoritative: the value is re-applied on every reconcile, and the REST admin API refuses a runtime change of a YAML-declared application (`409`). |
-| `dpop_bound_access_tokens` | bool | `false` | RFC 9449 §5.2 client metadata. When `true`, every token request from this client — `authorization_code`, `refresh_token`, `client_credentials`, `jwt-bearer` and `device_code` — must carry a `DPoP` proof, or it is refused with `invalid_dpop_proof`; the issued tokens are bound to the proof key (`cnf.jkt`, `token_type: DPoP`). The Hearth SDKs do not check DPoP proofs yet and refuse a bound token with `401`. YAML is authoritative: the value is re-applied on every reconcile. |
+| `dpop_bound_access_tokens` | bool | `false` | RFC 9449 §5.2 client metadata. When `true`, every token request from this client — `authorization_code`, `refresh_token`, `client_credentials`, `jwt-bearer`, `device_code` and token exchange — must carry a `DPoP` proof, or it is refused with `invalid_dpop_proof`; the issued tokens are bound to the proof key (`cnf.jkt`, `token_type: DPoP`). The Hearth SDKs do not check DPoP proofs yet and refuse a bound token with `401`. YAML is authoritative: the value is re-applied on every reconcile. |
 | `id_token_signed_response_alg` | string | `"EdDSA"` | Algorithm this client's **ID tokens** are signed with: `"EdDSA"` or `"RS256"` (case-sensitive; anything else fails `hearth config validate` and startup). `RS256` is for relying parties that only verify the OpenID Connect default; it creates the realm's RSA-3072 ID-token key on first use and publishes it in the realm JWKS. Access and refresh tokens are always EdDSA. Clients registered through Dynamic Client Registration default to `RS256` instead — see [openspec/specs/oidc-provider/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/oidc-provider/spec.md). |
 | `backchannel_logout_uri` | string | — | Where Hearth sends the logout token when a user's session ends (OIDC Back-Channel Logout). |
 | `frontchannel_logout_uri` | string | — | Page that the browser loads in a hidden frame at logout (OIDC Front-Channel Logout). |
@@ -1537,7 +1540,7 @@ Declarative external IdP connector configuration. Reconciled with storage at sta
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `link_existing_accounts` | string | `"confirm"` | How to handle an external identity that matches an existing local user by email. One of: `disabled` (always JIT-provision a new account), `confirm` (require local-credential re-auth before linking — Keycloak-equivalent default), `auto` (auto-link on verified email match — **account-takeover risk, see the warning below**). |
+| `link_existing_accounts` | string | `"confirm"` | How to handle an external identity that matches an existing local user by email. One of: `disabled` (always JIT-provision a new account), `confirm` (require a sign-in to the local account before linking — Keycloak-equivalent default), `auto` (auto-link on verified email match — **account-takeover risk, see the warning below**). |
 | `providers` | map | `{}` | Connector definitions keyed by a slug used as the `?idp=<slug>` query parameter on the login page. |
 
 > ⚠️ **`link_existing_accounts: auto` is an account-takeover risk.** In `auto` mode Hearth
@@ -1550,7 +1553,7 @@ Declarative external IdP connector configuration. Reconciled with storage at sta
 > over the victim's existing Hearth account, including its roles, groups and permissions.
 > The setting is realm-wide, so a single low-trust connector weakens every account in the
 > realm. Use `auto` only when the realm federates to exactly one high-trust IdP that verifies
-> email addresses (Google, Microsoft Entra ID). Otherwise keep the `confirm` default.
+> email addresses (such as Google). Otherwise keep the `confirm` default.
 
 #### `realms.<name>.federation.providers.<idp>`
 
@@ -1558,11 +1561,11 @@ Each entry under `providers` declares one external identity provider. The `type`
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `type` | string | *required* | Protocol selector: `oidc` (generic), `google`, `microsoft`, `apple`, `github`, or `saml`. Presets (`google`, `microsoft`, etc.) have discovery URLs and scopes pre-filled. |
+| `type` | string | *required* | Protocol selector: `oidc` (generic), `google`, `apple`, `github`, or `saml`. Presets (`google`, `github`, etc.) have discovery URLs and scopes pre-filled. |
 | `display_name` | string | preset default | Human-readable label shown on the login button. Overrides the preset default. |
 | `client_id` | string | — | OAuth client ID registered at the upstream IdP. |
 | `client_secret` | string | — | OAuth client secret. Use `${ENV_VAR}` substitution — never commit plaintext. |
-| `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets (use to pin to a specific Azure AD tenant). |
+| `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets. |
 | `allow_new_users` | bool | `false` | Whether somebody without an account here gets one at their first sign-in through this provider. With `true`, this provider admits every user it signs in, whatever `auth.registration` says. With `false`, `auth.registration` decides: `open` admits everybody, `domain_restricted` admits addresses in `allowed_domains`, and `invite_only` and `disabled` (the default) admit nobody. A user who already has an account linked to this provider signs in either way. |
 | `scopes` | list | preset default | OAuth scopes to request. Defaults to `["openid", "email", "profile"]` for OIDC types. |
 | `claim_mappings` | map | — | Per-claim renames for IdPs that use non-standard claim names. Maps a Hearth field name (e.g. `"email"`) to the upstream claim name the IdP sends (e.g. `"upn"`). Useful for Azure AD (`"email": "upn"`) and custom Okta apps. |
@@ -2171,6 +2174,7 @@ Every field's default value at a glance.
 | `realms.<name>.auth.webauthn_attestation` | `require_large_blob` | `false` |
 | `realms.<name>.auth.registration` | `mode` | `"disabled"` |
 | `realms.<name>.auth.dcr` | `mode` | `"disabled"` |
+| `realms.<name>.auth.dcr` | `client_id_metadata_documents` | `false` |
 | `realms.<name>.auth.password_policy` | `breach_check` | `true` |
 | `realms.<name>.auth.email_code` | `ttl` | `"10m"` |
 | `realms.<name>.auth.email_code` | `max_attempts` | `5` |

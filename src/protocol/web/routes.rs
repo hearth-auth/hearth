@@ -7,9 +7,9 @@ use axum::Router;
 use super::dev_console;
 use super::static_assets::serve_static;
 use super::{
-    account, account_consents, account_linked, admin, consent_delegations, continue_page,
-    federation, handlers, link_token, network_gate, oauth_consent, required_action, saml,
-    second_factor, security, serve_branded_404, serve_favicon, WebState,
+    account, account_consents, account_linked, admin, confirm_link, consent_delegations,
+    continue_page, federation, handlers, link_token, network_gate, oauth_consent, required_action,
+    saml, second_factor, security, serve_branded_404, serve_favicon, WebState,
 };
 
 type WebRouter = Router<Arc<WebState>>;
@@ -310,6 +310,10 @@ fn setup_and_home_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter
             "/device",
             axum::routing::get(handlers::device_approve_form).post(handlers::device_approve_submit),
         )
+        .route(
+            "/realms/{realm}/device",
+            axum::routing::get(handlers::device_approve_form_scoped),
+        )
         .route("/logout", axum::routing::post(handlers::logout_submit))
 }
 
@@ -424,8 +428,8 @@ fn provider_sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRout
         .route("/federation/begin", axum::routing::get(federation::begin))
         .route(
             "/federation/confirm-link",
-            axum::routing::get(federation::confirm_link_page)
-                .post(federation::confirm_link_submit)
+            axum::routing::get(confirm_link::confirm_link_page)
+                .post(confirm_link::confirm_link_submit)
                 .layer(link.clone()),
         )
         .route(
@@ -438,8 +442,8 @@ fn provider_sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRout
         )
         .route(
             "/realms/{realm}/federation/confirm-link",
-            axum::routing::get(federation::confirm_link_page_scoped)
-                .post(federation::confirm_link_submit_scoped)
+            axum::routing::get(confirm_link::confirm_link_page_scoped)
+                .post(confirm_link::confirm_link_submit_scoped)
                 .layer(link),
         )
         .route(

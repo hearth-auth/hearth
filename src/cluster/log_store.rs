@@ -1,3 +1,4 @@
+use crate::core::LockOrRefuse;
 use std::fmt::Debug;
 use std::ops::RangeBounds;
 use std::path::Path;
@@ -231,6 +232,15 @@ pub struct ClusterIdentity {
 }
 
 impl ClusterIdentity {
+    pub(crate) fn log_is_half_written(&self) -> bool {
+        self.store.as_ref().is_some_and(|store| store.is_poisoned())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn panic_under_the_log_lock(&self) {
+        crate::core::panic_under(self.store.as_ref().expect("a clustered node has a log"));
+    }
+
     #[must_use]
     pub fn in_memory(id: Option<ClusterId>) -> Arc<Self> {
         let slot = OnceLock::new();
@@ -290,9 +300,7 @@ impl ClusterIdentity {
             return Ok(false);
         };
         tokio::task::spawn_blocking(move || {
-            let inner = store
-                .lock()
-                .map_err(|e| io_err(std::io::Error::other(e.to_string())))?;
+            let inner = store.lock_or_refuse().map_err(io_err)?;
             run(&inner)
         })
         .await
@@ -303,9 +311,7 @@ impl ClusterIdentity {
         let Some(store) = &self.store else {
             return Ok(None);
         };
-        let inner = store
-            .lock()
-            .map_err(|e| read_err(std::io::Error::other(e.to_string())))?;
+        let inner = store.lock_or_refuse().map_err(read_err)?;
         inner
             .read_meta(KEY_FORMED_FROM)?
             .map(|bytes| StoreDigest::try_from(bytes.as_slice()).map_err(read_err))
@@ -316,9 +322,7 @@ impl ClusterIdentity {
         let Some(store) = &self.store else {
             return Ok(self.get());
         };
-        let inner = store
-            .lock()
-            .map_err(|e| read_err(std::io::Error::other(e.to_string())))?;
+        let inner = store.lock_or_refuse().map_err(read_err)?;
         inner
             .read_meta(KEY_CLUSTER_ID)?
             .map(|bytes| decode_cluster_id(&bytes))
@@ -337,9 +341,7 @@ impl ClusterIdentity {
             return Ok(self.hold(id, formed_from));
         };
         let held = tokio::task::spawn_blocking(move || -> Result<ClusterId, StorageError<u64>> {
-            let inner = store
-                .lock()
-                .map_err(|e| io_err(std::io::Error::other(e.to_string())))?;
+            let inner = store.lock_or_refuse().map_err(io_err)?;
             if let Some(held) = inner.read_meta(KEY_CLUSTER_ID)? {
                 return decode_cluster_id(&held);
             }
@@ -405,10 +407,7 @@ impl RaftLogReader<HearthRaftConfig> for HearthLogReader {
     where
         RB: RangeBounds<u64> + Clone + Debug + Send,
     {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|e| read_err(std::io::Error::other(e.to_string())))?;
+        let inner = self.inner.lock_or_refuse().map_err(read_err)?;
         inner.read_entries_range(range)
     }
 }
@@ -421,10 +420,7 @@ impl RaftLogReader<HearthRaftConfig> for HearthLogStore {
     where
         RB: RangeBounds<u64> + Clone + Debug + Send,
     {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|e| read_err(std::io::Error::other(e.to_string())))?;
+        let inner = self.inner.lock_or_refuse().map_err(read_err)?;
         inner.read_entries_range(range)
     }
 }
@@ -436,18 +432,12 @@ pub(crate) struct RemovedMark {
 
 impl RemovedMark {
     pub(crate) fn is_set(&self) -> Result<bool, StorageError<u64>> {
-        let inner = self
-            .store
-            .lock()
-            .map_err(|e| read_err(std::io::Error::other(e.to_string())))?;
+        let inner = self.store.lock_or_refuse().map_err(read_err)?;
         Ok(inner.read_meta(KEY_REMOVED)?.is_some())
     }
 
     pub(crate) fn set(&self) -> Result<(), StorageError<u64>> {
-        let inner = self
-            .store
-            .lock()
-            .map_err(|e| io_err(std::io::Error::other(e.to_string())))?;
+        let inner = self.store.lock_or_refuse().map_err(io_err)?;
         inner.write_meta(KEY_REMOVED, &[1])
     }
 }
@@ -464,10 +454,7 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
     type LogReader = HearthLogReader;
 
     async fn get_log_state(&mut self) -> Result<LogState<HearthRaftConfig>, StorageError<u64>> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|e| read_err(std::io::Error::other(e.to_string())))?;
+        let inner = self.inner.lock_or_refuse().map_err(read_err)?;
         let last_purged_log_id = inner.last_purged_log_id()?;
         let last_log_id = inner.last_log_id()?;
         let last_log_id = last_log_id.or(last_purged_log_id);
@@ -485,20 +472,14 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
 
     async fn save_vote(&mut self, vote: &Vote<u64>) -> Result<(), StorageError<u64>> {
         let bytes = serde_json::to_vec(vote).map_err(io_err)?;
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|e| io_err(std::io::Error::other(e.to_string())))?;
+        let inner = self.inner.lock_or_refuse().map_err(io_err)?;
         inner.write_meta(KEY_VOTE, &bytes)?;
         debug!(?vote, "vote persisted");
         Ok(())
     }
 
     async fn read_vote(&mut self) -> Result<Option<Vote<u64>>, StorageError<u64>> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|e| read_err(std::io::Error::other(e.to_string())))?;
+        let inner = self.inner.lock_or_refuse().map_err(read_err)?;
         match inner.read_meta(KEY_VOTE)? {
             None => Ok(None),
             Some(bytes) => {
@@ -512,10 +493,7 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
         &mut self,
         committed: Option<LogId<u64>>,
     ) -> Result<(), StorageError<u64>> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|e| io_err(std::io::Error::other(e.to_string())))?;
+        let inner = self.inner.lock_or_refuse().map_err(io_err)?;
         match committed {
             None => {
                 inner.write_meta(KEY_COMMITTED, b"null")?;
@@ -529,10 +507,7 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
     }
 
     async fn read_committed(&mut self) -> Result<Option<LogId<u64>>, StorageError<u64>> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|e| read_err(std::io::Error::other(e.to_string())))?;
+        let inner = self.inner.lock_or_refuse().map_err(read_err)?;
         match inner.read_meta(KEY_COMMITTED)? {
             None => Ok(None),
             Some(bytes) if bytes == b"null" => Ok(None),
@@ -552,10 +527,7 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
         I: IntoIterator<Item = Entry<HearthRaftConfig>> + Send,
         I::IntoIter: Send,
     {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|e| io_err(std::io::Error::other(e.to_string())))?;
+        let inner = self.inner.lock_or_refuse().map_err(io_err)?;
         let txn = inner
             .db
             .begin_write()
@@ -579,10 +551,7 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
     }
 
     async fn truncate(&mut self, log_id: LogId<u64>) -> Result<(), StorageError<u64>> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|e| io_err(std::io::Error::other(e.to_string())))?;
+        let inner = self.inner.lock_or_refuse().map_err(io_err)?;
         let txn = inner
             .db
             .begin_write()
@@ -615,10 +584,7 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
     }
 
     async fn purge(&mut self, log_id: LogId<u64>) -> Result<(), StorageError<u64>> {
-        let inner = self
-            .inner
-            .lock()
-            .map_err(|e| io_err(std::io::Error::other(e.to_string())))?;
+        let inner = self.inner.lock_or_refuse().map_err(io_err)?;
         let txn = inner
             .db
             .begin_write()

@@ -208,6 +208,8 @@ message IntrospectionResponse {
   optional int64 iat = 6;
   optional string token_type = 7;
   optional string iss = 8;
+  // The REST answer sends a string for one audience and a list of strings for
+  // several (RFC 7662).
   optional string aud = 9;
   optional AccessTokenAuthorization mode = 10;
   repeated string permissions = 11;

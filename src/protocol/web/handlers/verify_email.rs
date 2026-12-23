@@ -7,7 +7,7 @@ use axum::response::Response;
 use axum::Form;
 use serde::Deserialize;
 
-use crate::identity::IdentityError;
+use crate::identity::{IdentityError, VerificationOrigin};
 
 use super::super::link_token;
 use super::super::templates::{render, render_status, Flash};
@@ -283,6 +283,10 @@ async fn verify_email_impl(
     let logo_url = state.logo_url.clone();
     let origin = link_token::verification_origin(&state.cookie_secret, headers, &token);
 
+    let federated_return = (origin == VerificationOrigin::FederatedLoginBrowser)
+        .then(|| link_token::federated_return_query(headers))
+        .flatten();
+
     link_token::mark_spent(
         match state
             .identity
@@ -290,7 +294,10 @@ async fn verify_email_impl(
             .await
         {
             Ok(_) => {
-                let login_url = format!("{action_prefix}/login");
+                let mut login_url = format!("{action_prefix}/login");
+                if let Some(query) = federated_return {
+                    login_url = format!("{login_url}?{query}");
+                }
                 let mut tmpl = VerifyOkTemplate::new(login_url, product_name, logo_url);
                 tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
                 tmpl.inline_theme_css = state.inline_theme_css();

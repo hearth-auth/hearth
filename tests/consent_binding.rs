@@ -235,6 +235,7 @@ impl Fixture {
             .authorize(
                 &self.realm,
                 &AuthorizationRequest {
+                    dpop_jkt: None,
                     client_id: client(client_key),
                     redirect_uri: REDIRECT_URI.into(),
                     response_type: "code".into(),

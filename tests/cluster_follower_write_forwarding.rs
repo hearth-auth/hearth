@@ -269,6 +269,7 @@ fn push_par_on(identity: &EmbeddedIdentityEngine, realm_id: &RealmId, node_id: u
         .push_authorization_request(
             realm_id,
             &hearth::identity::PushedAuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client,
                 redirect_uri: REDIRECT.to_string(),
@@ -283,6 +284,7 @@ fn push_par_on(identity: &EmbeddedIdentityEngine, realm_id: &RealmId, node_id: u
                 response_mode: None,
                 prompt: None,
                 max_age: None,
+                id_token_hint: None,
             },
         )
         .unwrap_or_else(|e| panic!("node {node_id} refused a PAR push: {e:?}"));

@@ -396,7 +396,12 @@ fn verifying_in_the_browser_that_signed_in_keeps_the_federated_link() {
         pending_jit_account(&rig, &stub, "st-same", "ext-same", "same@corp.example");
 
     let resp = verify_in_browser(&rig, &token, &jar);
-    assert_eq!(resp.status(), StatusCode::OK, "{}", body_text(resp));
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = body_text(resp);
+    assert!(
+        html.contains("/ui/realms/demo/login?return_to=%2Fui%2Faccount"),
+        "the way back to where the user was going: {html}"
+    );
 
     let linked = linked_user(&rig, "ext-same");
     assert_eq!(linked.id(), user.id(), "the link survives verification");
@@ -538,6 +543,7 @@ fn email_scope_token(h: &common::TestHarness, realm: &RealmId, user: &UserId) ->
         .authorize(
             realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.clone(),
                 redirect_uri: REDIRECT_URI.into(),

@@ -6,6 +6,7 @@ use hearth::core::{RealmId, Timestamp};
 use hearth::storage::encryption;
 use hearth::storage::fs::Fs;
 use hearth::storage::wal::{SyncMode, Wal, WalConfig, WalEntry, WalOperation};
+use hearth::storage::StorageError;
 
 use crate::FaultFs;
 
@@ -531,6 +532,41 @@ fn leader_panic_in_pre_rotate_does_not_strand_in_flight_batch() {
         "all {N} writers must return after a leader panic; only {finished} did — \
          in-flight batch members are stranded on their condvars"
     );
+}
+
+#[test]
+fn a_panic_while_a_write_is_committed_refuses_writes_and_reports_the_fence() {
+    for sync_mode in [SyncMode::EveryWrite, SyncMode::None] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = WalConfig {
+            max_size: 1,
+            sync_mode: sync_mode.clone(),
+        };
+        let wal = open_wal(&dir.path().join("panic.wal"), config);
+        assert!(!wal.is_fenced());
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wal.append_with_pre_rotate(&make_entry(b"lost", b"v"), || {
+                panic!("simulated panic while the log is locked")
+            })
+        }));
+        let payload = panicked.expect_err("the panic must surface");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"simulated panic while the log is locked"),
+            "{sync_mode:?}: another panic came first"
+        );
+
+        assert!(
+            wal.is_fenced(),
+            "{sync_mode:?}: a log that can take no write must say so"
+        );
+        let next = wal.append(&make_entry(b"next", b"v"));
+        assert!(
+            matches!(&next, Err(StorageError::Io(e)) if e.to_string().contains("fenced")),
+            "{sync_mode:?}: a write after the panic must be refused, got {next:?}"
+        );
+    }
 }
 
 #[test]

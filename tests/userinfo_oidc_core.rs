@@ -93,6 +93,7 @@ fn code_flow(rig: &Rig, scope: &str) -> OidcTokenResponse {
         .authorize(
             &rig.realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: rig.client.clone(),
                 redirect_uri: REDIRECT_URI.to_string(),

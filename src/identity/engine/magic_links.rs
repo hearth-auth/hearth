@@ -1,4 +1,4 @@
-use crate::core::RealmId;
+use crate::core::{LockUnpoisoned, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::magic_link::MAGIC_LINK_EXPIRY_MICROS;
@@ -21,10 +21,7 @@ impl EmbeddedIdentityEngine {
         email: &str,
     ) -> Result<(), IdentityError> {
         let key = Self::magic_link_tracker_key(realm_id, email);
-        let trackers = self
-            .magic_link_rate_trackers
-            .lock()
-            .expect("magic link tracker lock");
+        let trackers = self.magic_link_rate_trackers.lock_unpoisoned();
         if let Some(tracker) = trackers.get(&key) {
             if tracker.failed_count >= Self::MAGIC_LINK_MAX_REQUESTS {
                 let now = self.clock.now().as_micros();
@@ -41,22 +38,23 @@ impl EmbeddedIdentityEngine {
         let key = Self::magic_link_tracker_key(realm_id, email);
         let now = self.clock.now().as_micros();
         let new_count = {
-            let mut trackers = self
-                .magic_link_rate_trackers
-                .lock()
-                .expect("magic link tracker lock");
+            let mut trackers = self.magic_link_rate_trackers.lock_unpoisoned();
             let tracker = trackers.entry(key).or_insert(AttemptTracker {
                 failed_count: 0,
                 last_failure_micros: now,
             });
-            tracker.failed_count += 1;
-            tracker.last_failure_micros = now;
+            tracker.count_failure(
+                Self::MAGIC_LINK_MAX_REQUESTS,
+                Self::MAGIC_LINK_RATE_WINDOW_MICROS,
+                now,
+            );
             tracker.failed_count
         };
         let wal_key = keys::encode_magic_link_rl_tracker(email);
         let blob = RateTrackerBlob {
             failed_count: u64::from(new_count),
             last_failure_micros: now,
+            recent_micros: Vec::new(),
         };
         if let Ok(bytes) = serde_json::to_vec(&blob) {
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use hearth::audit::{AuditAction, AuditQuery};
-use hearth::core::{IdpId, RealmId, UserId};
+use hearth::core::{RealmId, UserId};
 use hearth::identity::{
     CleartextPassword, CreateUserRequest, IdentityError, ImportUserRequest, RegisterUserRequest,
     RegistrationPolicy, SessionContext, UpdateRealmRequest, UpdateUserRequest, UserStatus,
@@ -11,6 +11,7 @@ use hearth::identity::{
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use hearth_test_support::common::TestHarness;
+use hearth_test_support::connector::{register_connector, ISSUER};
 use tower::ServiceExt as _;
 
 const EMAIL: &str = "new@corp.example";
@@ -173,9 +174,10 @@ async fn a_new_status_ends_what_was_set_before_the_address_was_verified() {
 async fn the_audit_log_names_the_kinds_of_methods_that_were_removed() {
     let rig = Rig::new().await;
     let (user, _) = rig.register();
+    let provider = register_connector(rig.harness.identity(), &rig.realm);
     rig.harness
         .identity()
-        .link_external_identity(&rig.realm, &user, &IdpId::generate(), "ext-registrant")
+        .link_external_identity(&rig.realm, &user, &provider, ISSUER, "ext-registrant")
         .expect("link");
 
     rig.set_status(&user, UserStatus::Active);

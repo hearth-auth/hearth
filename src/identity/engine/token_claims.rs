@@ -179,6 +179,16 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
+    pub(super) fn token_ttl_within(
+        &self,
+        realm_id: &RealmId,
+        session: &crate::identity::Session,
+        now: crate::core::Timestamp,
+    ) -> (i64, i64) {
+        let (access, refresh) = self.effective_token_ttl_secs(realm_id);
+        (access.min(session.remaining_secs(now)), refresh)
+    }
+
     pub(super) fn effective_token_ttl_secs(&self, realm_id: &RealmId) -> (i64, i64) {
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             let cfg = realm.config();
