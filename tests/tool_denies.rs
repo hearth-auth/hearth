@@ -4,9 +4,9 @@ use hearth::core::{ClientId, OrganizationId, RealmId, Timestamp, UserId};
 use hearth::identity::claims_config::{ClaimMapping, ClaimProfile, ClaimSource};
 use hearth::identity::{
     AccessTokenAuthorization, ClientTrustLevel, CreateOrganizationRequest, CreateRealmRequest,
-    CreateUserRequest, DecidePermissionRequest, OrganizationRole, OrganizationStatus, RealmConfig,
-    RegisterClientRequest, Rfc8693Request, SessionContext, TokenIntrospectionRequest,
-    TokenIssuanceContext, UpdateOrganizationRequest,
+    CreateUserRequest, DecidePermissionRequest, OperatorTokenIssuer, OrganizationRole,
+    OrganizationStatus, RealmConfig, RegisterClientRequest, Rfc8693Request, SessionContext,
+    TokenIntrospectionRequest, TokenIssuanceContext, UpdateOrganizationRequest,
 };
 use hearth::rbac::{
     AssignRoleRequest, CreateGroupRequest, CreateRoleRequest, GroupId, GroupMember, Permission,
@@ -230,15 +230,18 @@ impl Fixture {
     }
 
     fn token(&self) -> String {
+        self.token_for(TokenIssuanceContext {
+            granted_scopes: BTreeSet::from(["tools".to_string()]),
+            oid: Some(self.org.to_string()),
+            ..TokenIssuanceContext::default()
+        })
+    }
+
+    fn token_for(&self, context: TokenIssuanceContext) -> String {
         let identity = self.h.identity();
         let session = identity
             .create_session(&self.realm, &self.user, &SessionContext::default())
             .unwrap();
-        let context = TokenIssuanceContext {
-            granted_scopes: BTreeSet::from(["tools".to_string()]),
-            oid: Some(self.org.to_string()),
-            ..TokenIssuanceContext::default()
-        };
         identity
             .issue_tokens_with_context(&self.realm, &self.user, session.id(), &context)
             .unwrap()
@@ -300,7 +303,12 @@ impl Fixture {
     }
 
     async fn own_permissions(&self, token: &str, query: &str) -> Vec<String> {
-        let url = format!("{}/v1/me/permissions{query}", self.h.base_url().unwrap());
+        self.permissions_at(token, &format!("/v1/me/permissions{query}"))
+            .await
+    }
+
+    async fn permissions_at(&self, token: &str, path: &str) -> Vec<String> {
+        let url = format!("{}{path}", self.h.base_url().unwrap());
         let response = reqwest::Client::new()
             .get(url)
             .bearer_auth(token)
@@ -410,8 +418,11 @@ async fn a_deny_of_an_organization_outlives_its_suspension() {
             .unwrap();
         assert!(!f.decides(&token, MAIL), "{deny}");
         assert!(f.decides(&token, READ), "{deny}");
+        assert!(!f.calls(&token, "mail").await, "{deny}");
+        assert!(f.calls(&token, "read").await, "{deny}");
         for (place, permissions) in f.answers(&token).await {
             assert!(!permissions.iter().any(|p| p == MAIL), "{deny}, {place}");
+            assert!(permissions.iter().any(|p| p == deny), "{deny}, {place}");
         }
     }
 }
@@ -423,6 +434,45 @@ async fn a_deny_added_later_reaches_the_places_that_answer_live() {
     f.deny("role", "toolgroup.post.deny");
     assert!(!f.decides(&token, MAIL));
     assert_eq!(f.introspected(&token), [READ, "toolgroup.post.deny"]);
+    assert!(!f.calls(&token, "mail").await);
+    assert!(f.calls(&token, "read").await);
+}
+
+#[tokio::test]
+async fn a_tool_call_needs_the_permission_in_the_token_and_now() {
+    let f = fixture().await;
+    let old = f.token();
+    let fax = f.role(&["tool.fax.invoke"], &[]);
+    f.assign(Subject::User(f.user.clone()), fax, Scope::Realm);
+    assert!(!f.calls(&old, "fax").await, "not in the token");
+    assert!(f.calls(&old, "mail").await, "control");
+    let rbac = f.h.rbac();
+    for held in rbac.list_user_assignments(&f.realm, &f.user).unwrap() {
+        rbac.unassign_role(&f.realm, &held.id).unwrap();
+    }
+    assert!(!f.calls(&old, "mail").await, "no longer held");
+}
+
+#[tokio::test]
+async fn the_admin_view_of_a_user_applies_denies() {
+    for deny in ["tool.mail.deny", "toolgroup.post.deny"] {
+        let f = fixture().await;
+        f.deny("role", deny);
+        f.h.rbac().seed_realm(&f.realm).unwrap();
+        let role =
+            f.h.rbac()
+                .get_role_by_name(&f.realm, "realm.admin")
+                .unwrap();
+        let admin = role.unwrap().id;
+        let path = format!("/admin/users/{}/effective-permissions", f.user.as_uuid());
+        f.assign(Subject::User(f.user.clone()), admin, Scope::Realm);
+        let permissions = f
+            .permissions_at(&f.token_for(TokenIssuanceContext::default()), &path)
+            .await;
+        assert!(!permissions.iter().any(|p| p == MAIL), "{permissions:?}");
+        assert!(permissions.iter().any(|p| p == deny), "{permissions:?}");
+        assert!(permissions.iter().any(|p| p == READ), "{permissions:?}");
+    }
 }
 
 #[tokio::test]
@@ -433,4 +483,54 @@ async fn denies_do_not_use_up_the_permissions_of_a_token() {
     let role = f.role(&denies, &[]);
     f.assign(Subject::User(f.user.clone()), role, Scope::Realm);
     assert_eq!(f.in_token(&f.token()).len(), 122);
+}
+
+#[tokio::test]
+async fn an_operator_token_does_not_list_a_denied_tool() {
+    let h = common::TestHarness::in_process().await.unwrap();
+    let system = RealmId::new(uuid::Uuid::nil());
+    h.rbac().seed_realm(&system).unwrap();
+    let operator = h
+        .identity()
+        .create_admin_user(&CreateUserRequest {
+            email: "ops@example.com".into(),
+            display_name: "Operator".into(),
+            ..CreateUserRequest::default()
+        })
+        .unwrap();
+    let assign = |role_id: RoleId| {
+        let request = AssignRoleRequest {
+            subject: Subject::User(operator.id().clone()),
+            role_id,
+            scope: Scope::Realm,
+            assigned_by: None,
+        };
+        h.rbac().assign_role(&system, &request).unwrap();
+    };
+    let role = |permission: &str| {
+        let request = CreateRoleRequest {
+            name: format!("role-{}", uuid::Uuid::new_v4()),
+            permissions: vec![Permission::new(permission).unwrap()],
+            ..CreateRoleRequest::default()
+        };
+        h.rbac().create_role(&system, &request).unwrap().id
+    };
+    let in_token = || {
+        let token = h
+            .identity()
+            .issue_operator_token(
+                operator.id(),
+                std::time::Duration::from_secs(900),
+                &OperatorTokenIssuer::HostCli,
+            )
+            .unwrap();
+        let claims = h.identity().validate_token(&system, token.access_token());
+        claims.unwrap().permissions.contains(&MAIL.to_string())
+    };
+    let admin = h.rbac().get_role_by_name(&system, "realm.admin").unwrap();
+    assign(admin.unwrap().id);
+    assign(role(MAIL));
+    assert!(in_token(), "control");
+    assign(role("tool.mail.deny"));
+    assert!(!in_token());
 }

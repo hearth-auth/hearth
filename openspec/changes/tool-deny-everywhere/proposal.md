@@ -11,6 +11,8 @@ deny, and so could a permission that `hearth.yaml` no longer declares.
   of the tool or by a tool group, and keeps the deny in the list.
 - A token exchange keeps the denies of both sides.
 - A deny stays when its permission is no longer declared, and when its organization is suspended.
+- `POST /v1/tools/invoke` also reads the current permissions of the token's user, so a new deny or a
+  removed role counts at the next call. It read only the token before.
 - Denies do not count towards the 100 permissions that a token may carry.
 
 ## Capabilities
@@ -21,6 +23,6 @@ deny, and so could a permission that `hearth.yaml` no longer declares.
 
 ## Impact
 
-Permission resolution, the token exchange and live resolution. The token of a user with both
-`tool.x.invoke` and `tool.x.deny` carries only the deny. Requests that a tool check refused are
-refused as before.
+Permission resolution, the token exchange and live resolution. A tool call reads the store. The token of a user with both
+`tool.x.invoke` and `tool.x.deny` carries only the deny. A tool call that was refused is refused as
+before.

@@ -4,6 +4,7 @@ use crate::identity::{
     IntrospectionResponse, JwtBearerRequest, OidcDiscoveryDocument, OidcTokenResponse, TokenClaims,
     TokenExchangeRequest, TokenIntrospectionRequest, TokenRevocationRequest, UserInfoResponse,
 };
+use crate::rbac::tool_permissions::ToolAccessDecision;
 
 pub trait OidcEndpointEngine: Send + Sync {
     fn exchange_authorization_code(
@@ -54,6 +55,13 @@ pub trait OidcEndpointEngine: Send + Sync {
         realm_id: &RealmId,
         request: &oidc::DecidePermissionRequest,
     ) -> Result<oidc::DecidePermissionResponse, IdentityError>;
+
+    fn tool_access(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        tool: &str,
+    ) -> Result<ToolAccessDecision, IdentityError>;
 
     fn live_token_authority(
         &self,

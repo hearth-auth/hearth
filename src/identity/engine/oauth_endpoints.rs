@@ -15,7 +15,9 @@ use crate::identity::tokens::{
 };
 use crate::identity::validation;
 use crate::rbac::error::RbacError;
-use crate::rbac::tool_permissions::permissions_of_both;
+use crate::rbac::tool_permissions::{
+    evaluate_tool_access, permissions_of_both, ToolAccessDecision,
+};
 
 use super::scope_grant::parse_org_claim;
 use super::EmbeddedIdentityEngine;
@@ -966,6 +968,20 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
             return Ok(crate::identity::oidc::DecidePermissionResponse { allowed: false });
         }
         Ok(self.decide_permission_for_token(realm_id, request))
+    }
+
+    fn tool_access(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        tool: &str,
+    ) -> Result<ToolAccessDecision, IdentityError> {
+        let org_id =
+            self.active_org_context(realm_id, claims.oid.as_deref().and_then(parse_org_claim));
+        let live = self.live_token_authority(realm_id, claims, org_id.as_ref(), None)?;
+        let groups = self.tool_groups(realm_id)?;
+        let permissions = permissions_of_both(&claims.permissions, &live.permissions, &groups);
+        Ok(evaluate_tool_access(&permissions, tool, &groups))
     }
 }
 

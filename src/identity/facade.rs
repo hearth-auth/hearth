@@ -25,6 +25,7 @@ use super::{
     UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult, WebAuthnCredentialInfo,
     Webhook, WebhookId,
 };
+use crate::rbac::tool_permissions::ToolAccessDecision;
 
 mod carried;
 use carried::Carried;
@@ -487,6 +488,11 @@ identity_facade! {
             realm_id: &RealmId,
             request: &oidc::DecidePermissionRequest,
         ) -> Result<oidc::DecidePermissionResponse, IdentityError>;
+        fn tool_access(
+            realm_id: &RealmId,
+            claims: &TokenClaims,
+            tool: &str,
+        ) -> Result<ToolAccessDecision, IdentityError>;
         fn live_token_authority(
             realm_id: &RealmId,
             claims: &TokenClaims,

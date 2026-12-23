@@ -1946,6 +1946,8 @@ realms:
 
 With this config, an agent granted `toolgroup.email_suite.invoke` can call any of `search_emails`, `send_email`, or `get_email_thread`. An agent granted `toolgroup.email_suite.deny` is blocked from all three regardless of other `tool.*` grants (deny-wins evaluation).
 
+A new deny or a removed role counts at once in Hearth's own answers: the next call to `POST /v1/tools/invoke`, the decision endpoint and introspection. An API that reads the `permissions` claim itself sees the change only in the next token.
+
 **Related:** see [openspec/specs/tool-permissions/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/tool-permissions/spec.md) for the full `tool.*`/`toolgroup.*` permission grammar, approval lifecycle, and capability-token flow.
 
 ---
