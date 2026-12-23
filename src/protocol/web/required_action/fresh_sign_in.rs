@@ -41,7 +41,7 @@ pub(super) async fn before_app(
         Ok(false) => None,
         Ok(true) => Some(match params.resume.as_deref() {
             Some(query) => {
-                super::super::reauthentication::sign_in_again(state, realm, query, now).await
+                super::super::reauthentication::sign_in_redirect(state, realm, query, now).await
             }
             None => {
                 send_app_back_to_sign_in(

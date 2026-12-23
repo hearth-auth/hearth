@@ -270,6 +270,7 @@ fn mint_code(fx: &Fx, org: bool) -> String {
         .authorize(
             &fx.realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: org.then(|| ORG_SLUG.to_string()),
                 client_id: fx.app_id().clone(),
                 redirect_uri: CALLBACK.to_string(),
@@ -765,6 +766,7 @@ fn register_upstream(fx: &Fx, kind: IdpKind, trust_asserted_email: bool) -> IdpI
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email,
+            allow_new_users: true,
             apple: None,
             created_at: Timestamp::from_micros(0),
             updated_at: Timestamp::from_micros(0),
@@ -1209,8 +1211,14 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                 proof: MfaProof::None,
                 sign_in: hearth::identity::SignInMethod::Unknown,
             };
-            id.approve_device_from_session(&fx.realm, &started.user_code, fx.uid(), signed_in)
-                .expect("approve device");
+            id.approve_device_from_session(
+                &fx.realm,
+                &started.user_code,
+                fx.uid(),
+                signed_in,
+                None,
+            )
+            .expect("approve device");
             (
                 Some(fx.app_id()),
                 serde_json::json!({
@@ -1256,6 +1264,7 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                     fx.uid(),
                     session.id(),
                     &TokenIssuanceContext {
+                        amr: Vec::new(),
                         client_id: None,
                         granted_scopes: BTreeSet::from(["openid".to_string()]),
                         oid: None,

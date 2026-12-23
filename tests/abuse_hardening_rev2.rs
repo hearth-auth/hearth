@@ -76,6 +76,7 @@ fn make_idp_config(leeway_seconds: u32) -> hearth::identity::federation::IdpConf
         portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
+        allow_new_users: false,
         apple: None,
         created_at: Timestamp::from_micros(0),
         updated_at: Timestamp::from_micros(0),
@@ -309,6 +310,7 @@ fn make_pending(realm_id: RealmId, engine: &dyn IdentityEngine) -> (String, Real
     use hearth::core::{ClientId, UserId};
     let now = Timestamp::from_micros(1_700_000_000_000_000);
     let pending = PendingAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         realm_id: realm_id.clone(),
         user_id: UserId::generate(),
@@ -338,6 +340,7 @@ fn a34_pending_auth_carries_realm_id_serde_roundtrip() {
     use hearth::core::{ClientId, UserId};
     let now = Timestamp::from_micros(1_700_000_000_000_000);
     let pending = PendingAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
         user_id: UserId::generate(),

@@ -1,5 +1,6 @@
+use crate::core::LockUnpoisoned;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use rand_core::{OsRng, RngCore};
@@ -83,7 +84,7 @@ impl ReadGate {
     }
 
     pub(crate) fn record_contact_once_applied(&self, at_ms: u64, leader_commit: Option<u64>) {
-        let mut applied = self.applied.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut applied = self.applied.lock_unpoisoned();
         match leader_commit {
             Some(commit) if applied.index.is_none_or(|index| index < commit) => {
                 if applied.oldest.is_none() {
@@ -97,7 +98,7 @@ impl ReadGate {
     }
 
     pub(crate) fn note_applied(&self, index: u64) {
-        let mut guard = self.applied.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = self.applied.lock_unpoisoned();
         let applied = &mut *guard;
         applied.index = applied.index.max(Some(index));
         for slot in [&mut applied.oldest, &mut applied.latest] {
@@ -183,14 +184,14 @@ impl ReadGate {
     }
 
     pub(crate) fn begin_install(&self) {
-        let mut applied = self.applied.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut applied = self.applied.lock_unpoisoned();
         applied.drop_waiting();
         self.word.fetch_or(INSTALL_HOLD, Ordering::AcqRel);
         self.word.fetch_and(!DEADLINE, Ordering::AcqRel);
     }
 
     pub(crate) fn end_install(&self) {
-        let mut applied = self.applied.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut applied = self.applied.lock_unpoisoned();
         applied.drop_waiting();
         self.word
             .fetch_and(!(INSTALL_HOLD | DEADLINE), Ordering::AcqRel);

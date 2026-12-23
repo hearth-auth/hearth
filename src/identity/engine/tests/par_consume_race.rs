@@ -33,6 +33,7 @@ fn a_par_request_uri_is_consumed_once_under_concurrency() {
             .push_authorization_request(
                 &realm,
                 &PushedAuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: client.clone(),
                     redirect_uri: "https://app.example.com/cb".to_string(),
@@ -47,6 +48,7 @@ fn a_par_request_uri_is_consumed_once_under_concurrency() {
                     response_mode: None,
                     prompt: None,
                     max_age: None,
+                    id_token_hint: None,
                 },
             )
             .expect("push PAR");
@@ -95,6 +97,7 @@ fn a_consumed_par_marker_outlives_the_request_uri_then_is_swept() {
         .push_authorization_request(
             &realm,
             &PushedAuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client,
                 redirect_uri: "https://app.example.com/cb".to_string(),
@@ -109,6 +112,7 @@ fn a_consumed_par_marker_outlives_the_request_uri_then_is_swept() {
                 response_mode: None,
                 prompt: None,
                 max_age: None,
+                id_token_hint: None,
             },
         )
         .expect("push PAR");

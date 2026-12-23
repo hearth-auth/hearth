@@ -141,6 +141,8 @@ pub(crate) fn cluster_to_storage_err(e: ClusterError) -> crate::storage::Storage
         | ClusterError::AlreadyInitialized(_)
         | ClusterError::NotTheInitialiser { .. }
         | ClusterError::JoinsExisting
+        | ClusterError::PeerDataDiffers { .. }
+        | ClusterError::StepDownInProgress
         | ClusterError::MembershipRefused(_)) => {
             StorageError::Io(std::io::Error::other(format!("raft: {e}")))
         }

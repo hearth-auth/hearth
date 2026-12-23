@@ -144,7 +144,8 @@ impl EmbeddedIdentityEngine {
                     reason: "unrecognized password hash format".to_string(),
                 }
             })?;
-            let created_at = raw.created_at_micros.unwrap_or_else(|| now.as_micros());
+            let now = now.as_micros();
+            let created_at = raw.created_at_micros.map_or(now, |at| at.min(now));
             let stored = StoredCredential {
                 algorithm,
                 hash: raw.phc_string.clone(),

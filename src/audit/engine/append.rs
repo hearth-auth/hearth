@@ -7,7 +7,7 @@ use crate::audit::types::{AuditAction, AuditEvent, CreateAuditEvent};
 use crate::audit::{AuditMetadata, AuditPendingWrite};
 use crate::cluster::{AuditChainWriter, AuditedWrite, ChainedWrite};
 use crate::codec;
-use crate::core::{AuditEventId, RealmId, Timestamp};
+use crate::core::{AuditEventId, LockUnpoisoned, RealmId, Timestamp};
 use crate::storage::{
     LeaderChain, Precondition, StorageDurabilityHandle, StorageDurabilityHandleKind,
 };
@@ -218,7 +218,7 @@ impl EmbeddedAuditEngine {
     ) -> Result<AuditPendingWrite, AuditError> {
         let chain_lock = self.realm_chain_lock(&request.realm_id);
         let (event, handle) = {
-            let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
+            let mut cached = chain_lock.lock_or_reset(|cached| *cached = None);
             self.append_to_head(request, conditions, rows, &mut cached)?
         };
 
@@ -228,7 +228,7 @@ impl EmbeddedAuditEngine {
             event,
             handle,
             on_failure: Box::new(move || {
-                *chain_lock.lock().expect("realm chain lock poisoned") = None;
+                *chain_lock.lock_unpoisoned() = None;
             }),
             on_success: Box::new(move || {
                 Self::record_chain_anchor(anchor_storage.as_ref(), &anchor_realm_id);

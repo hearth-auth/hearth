@@ -1,15 +1,14 @@
-use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use crate::core::{Clock, ImportOutcome, RealmId, UserId};
+use crate::core::{Clock, ImportOutcome, OrganizationId, RealmId, UserId};
 use crate::storage::StorageEngine;
 
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::store::{RbacStore, StagedRows};
 use crate::rbac::types::{
-    AssignmentId, Group, GroupMembershipEdge, Role, RoleAssignment, RoleId, Subject,
+    AssignmentId, GroupMembershipEdge, Role, RoleAssignment, RoleId, Subject,
 };
 
 use super::{EmbeddedRbacEngine, RoleReferences};
@@ -19,7 +18,6 @@ impl EmbeddedRbacEngine {
         Self {
             store: RbacStore::new(storage),
             clock,
-            assign_write_lock: std::sync::Mutex::new(()),
         }
     }
 
@@ -29,33 +27,12 @@ impl EmbeddedRbacEngine {
         )))
     }
 
-    fn outcome(exists: bool) -> ImportOutcome {
+    pub(super) fn outcome(exists: bool) -> ImportOutcome {
         if exists {
             ImportOutcome::Overwritten
         } else {
             ImportOutcome::Created
         }
-    }
-
-    pub(super) fn stage_group(
-        store: &RbacStore,
-        realm_id: &RealmId,
-        group: &Group,
-        overwrite: bool,
-    ) -> Result<Option<StagedRows>, RbacError> {
-        let group_key = keys::encode_group(&group.id);
-        let exists = store.get(realm_id, &group_key)?.is_some();
-        if exists && !overwrite {
-            return Ok(None);
-        }
-        let slug_key = keys::encode_group_slug(realm_id, &group.slug);
-        Ok(Some((
-            vec![
-                (group_key, Self::ser(group)?),
-                (slug_key, Self::ser(&group.id)?),
-            ],
-            Self::outcome(exists),
-        )))
     }
 
     pub(super) fn stage_assignment(
@@ -100,6 +77,14 @@ impl EmbeddedRbacEngine {
             vec![
                 (forward, Self::ser(&edge.member)?),
                 (reverse, Self::ser(&edge.group_id)?),
+                (
+                    keys::GROUP_HIERARCHY.to_vec(),
+                    uuid::Uuid::new_v4().as_bytes().to_vec(),
+                ),
+                (
+                    keys::encode_group_last_use(&edge.group_id),
+                    uuid::Uuid::new_v4().as_bytes().to_vec(),
+                ),
             ],
             Self::outcome(exists),
         )))
@@ -112,18 +97,18 @@ impl EmbeddedRbacEngine {
         only_user: Option<&UserId>,
     ) -> Result<usize, RbacError> {
         let end = keys::prefix_end(prefix);
-        let entries = self.store.scan(realm_id, prefix, &end)?;
         let mut removed = 0usize;
-        for entry in &entries {
+        loop {
+            let mut found = self.store.scan_keys(realm_id, prefix, &end)?;
             if let Some(user_id) = only_user {
-                if !Self::org_role_key_names_user(&entry.key, user_id) {
-                    continue;
-                }
+                found.retain(|key| Self::org_role_key_names_user(key, user_id));
             }
-            self.store.delete(realm_id, &entry.key)?;
-            removed += 1;
+            if found.is_empty() {
+                return Ok(removed);
+            }
+            removed += found.len();
+            self.store.write_batch(realm_id, &[], &found)?;
         }
-        Ok(removed)
     }
 
     fn org_role_key_names_user(key: &[u8], user_id: &UserId) -> bool {
@@ -142,6 +127,7 @@ impl EmbeddedRbacEngine {
         &self,
         realm_id: &RealmId,
         role: &Role,
+        owns_name: bool,
     ) -> Result<RoleReferences, RbacError> {
         let asgn_prefix = keys::assign_role_scan_prefix(&role.id);
         let asgn_end = keys::prefix_end(&asgn_prefix);
@@ -155,24 +141,22 @@ impl EmbeddedRbacEngine {
         let mut children = Vec::new();
         for e in self.store.scan(realm_id, &name_prefix, &name_end)? {
             let id: RoleId = Self::de(&e.value)?;
-            if let Some(r) = self.load_role(realm_id, &id)? {
-                if r.parent_roles.contains(&role.id) {
-                    children.push(r);
-                }
+            match self.load_role_row(realm_id, &id) {
+                Ok(child) if child.0.parent_roles.contains(&role.id) => children.push(child),
+                Ok(_) | Err(RbacError::RoleNotFound) => {}
+                Err(e) => return Err(e),
             }
         }
-        let org_rows = self.org_rows_named(realm_id, &role.name)?;
+        let org_rows = if owns_name {
+            self.org_rows_named(realm_id, &role.name)?
+        } else {
+            Vec::new()
+        };
         Ok(RoleReferences {
             assignments,
             children,
             org_rows,
         })
-    }
-
-    pub(super) fn lock_writes(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.assign_write_lock
-            .lock()
-            .expect("assign write lock poisoned")
     }
 
     pub(super) fn org_rows_named(
@@ -194,53 +178,18 @@ impl EmbeddedRbacEngine {
         Ok(rows)
     }
 
-    pub(super) fn store_named_role(
-        &self,
-        realm_id: &RealmId,
-        role: &Role,
-    ) -> Result<(), RbacError> {
-        let owns = |name: &str| -> Result<bool, RbacError> {
-            Ok(self.load_role_id_by_name(realm_id, name)?.as_ref() == Some(&role.id))
-        };
-        let mut puts = vec![
-            (keys::encode_role(&role.id), Self::ser(role)?),
-            (
-                keys::encode_role_name(realm_id, &role.name),
-                Self::ser(&role.id)?,
-            ),
-        ];
-        let mut deletes = Vec::new();
-        let mut moved = HashSet::new();
-        if let Some(old) = self.load_role(realm_id, &role.id)? {
-            if old.name != role.name && owns(&old.name)? {
-                deletes.push(keys::encode_role_name(realm_id, &old.name));
-                for key in self.org_rows_named(realm_id, &old.name)? {
-                    let holder = &key[..key.len() - old.name.len()];
-                    moved.insert([holder, role.name.as_bytes()].concat());
-                    deletes.push(key);
-                }
-            }
-        }
-        if !owns(&role.name)? {
-            let mut stale = self.org_rows_named(realm_id, &role.name)?;
-            stale.retain(|key| !moved.contains(key));
-            deletes.extend(stale);
-        }
-        let value = Self::ser(&role.name)?;
-        puts.extend(moved.into_iter().map(|key| (key, value.clone())));
-        self.store.write_batch(realm_id, &puts, &deletes)?;
-        Ok(())
+    pub(super) fn org_role_key_holder(key: &[u8], role_name: &str) -> Option<UserId> {
+        let (_org, user, role) = Self::org_role_key_parts(key)?;
+        (role == role_name).then_some(user)
     }
 
-    pub(super) fn org_role_key_holder(key: &[u8], role_name: &str) -> Option<UserId> {
+    pub(super) fn org_role_key_parts(key: &[u8]) -> Option<(OrganizationId, UserId, &str)> {
         let text = std::str::from_utf8(key).ok()?;
         let rest = text.strip_prefix(keys::ORG_ROLE_PREFIX)?;
-        let mut parts = rest.splitn(4, ':');
-        let (_realm, _org, user, role) = (parts.next(), parts.next(), parts.next()?, parts.next()?);
-        if role != role_name {
-            return None;
-        }
-        uuid::Uuid::parse_str(user).ok().map(UserId::new)
+        let mut parts = rest.splitn(4, ':').skip(1);
+        let org = uuid::Uuid::parse_str(parts.next()?).ok()?;
+        let user = uuid::Uuid::parse_str(parts.next()?).ok()?;
+        Some((OrganizationId::new(org), UserId::new(user), parts.next()?))
     }
 
     pub(super) fn ser<T: serde::Serialize>(v: &T) -> Result<Vec<u8>, RbacError> {

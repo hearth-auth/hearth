@@ -41,6 +41,9 @@ impl NotFoundTemplate {
 #[derive(Template)]
 #[template(path = "ui/errors/forbidden.html")]
 pub(crate) struct ForbiddenTemplate {
+    pub(crate) detail: &'static str,
+    pub(crate) back_href: String,
+    pub(crate) back_label: &'static str,
     pub(crate) chrome: bool,
     pub(crate) active: &'static str,
     pub(crate) user_email: Option<String>,
@@ -57,6 +60,9 @@ pub(crate) struct ForbiddenTemplate {
 impl ForbiddenTemplate {
     pub(crate) fn new(user_email: Option<String>) -> Self {
         Self {
+            detail: "You do not have permission to view this page.",
+            back_href: "/ui/".to_string(),
+            back_label: "Return to the dashboard",
             chrome: true,
             active: "",
             user_email,
@@ -68,6 +74,17 @@ impl ForbiddenTemplate {
             logo_url: super::DEFAULT_LOGO_URL.to_string(),
             realm_theme_url: None,
             inline_theme_css: None,
+        }
+    }
+
+    pub(crate) fn refused_network(sign_in: String) -> Self {
+        Self {
+            detail: "Your organization does not allow access from your current network. \
+                     Connect to an allowed network, then sign in again.",
+            back_href: sign_in,
+            back_label: "Back to sign-in",
+            chrome: false,
+            ..Self::new(None)
         }
     }
 }
@@ -110,9 +127,7 @@ impl ServerErrorTemplate {
 #[template(path = "ui/errors/service_unavailable.html")]
 pub(crate) struct KdfShedTemplate {
     pub(crate) retry_after_secs: u64,
-    pub(crate) email: String,
-    pub(crate) return_to: Option<String>,
-    pub(crate) form_action: Option<String>,
+    pub(crate) retry_url: Option<String>,
     pub(crate) chrome: bool,
     pub(crate) active: &'static str,
     pub(crate) user_email: Option<String>,
@@ -162,6 +177,16 @@ pub(crate) fn not_found_authed(
     )
 }
 
+pub(crate) fn sign_in_refused(realm_name: &str, detail: &'static str) -> Response {
+    render_status(
+        &ForbiddenTemplate {
+            detail,
+            ..ForbiddenTemplate::refused_network(super::auth::login_url_for_realm(Some(realm_name)))
+        },
+        StatusCode::FORBIDDEN,
+    )
+}
+
 pub(crate) fn bad_request(msg: &str) -> Response {
     render_status(
         &NotFoundTemplate::new(msg.to_string()),
@@ -204,6 +229,15 @@ pub(crate) fn too_many_requests(state: &super::WebState, msg: &str) -> Response 
         },
         StatusCode::TOO_MANY_REQUESTS,
     )
+}
+
+pub(crate) fn lookup_failed(err: &crate::identity::IdentityError) -> Response {
+    let status = if crate::protocol::http::credential_unavailable_response(err).is_some() {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    render_status(&ServerErrorTemplate::new(), status)
 }
 
 pub(crate) fn server_error() -> Response {

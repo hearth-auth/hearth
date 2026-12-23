@@ -43,7 +43,7 @@ pub trait AuditChainWriter: Send + Sync {
     fn write(self: std::sync::Arc<Self>, write: AuditedWrite) -> ChainedWrite;
 }
 
-pub use config::{ClusterConfig, PeerConfig};
+pub use config::{is_wildcard_address, ClusterConfig, PeerConfig};
 pub use engine::{
     is_not_leader, ClusterBuildError, ClusterEngine, ClusterError, ClusterStorageAdapter,
     MembershipChange, StartUpReads, DEFAULT_MAX_WRITES_IN_FLIGHT,

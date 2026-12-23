@@ -12,7 +12,7 @@ use crate::identity::federation::state::{
 use crate::identity::federation::types::{
     ConfirmLinkTicket, ExternalIdentity, IdpConfig, IdpKind, LinkMode, StateBag,
 };
-use crate::identity::{IdentityEngine, IdentityError};
+use crate::identity::{IdentityEngine, IdentityError, UserStatus};
 
 const FED_STATE_TTL_MICROS: i64 = 10 * 60 * 1_000_000;
 
@@ -27,10 +27,10 @@ pub struct FederationService {
 
 #[derive(Debug)]
 pub enum FederationOutcome {
-    ExistingUser(UserId),
+    ExistingUser(UserId, ExternalIdentity),
     JitProvision(ExternalIdentity),
     ConfirmLinkRequired(ConfirmLinkTicket),
-    AutoLinked(UserId),
+    AutoLinked(UserId, ExternalIdentity),
 }
 
 #[must_use]
@@ -136,23 +136,16 @@ impl FederationService {
             &identity.idp_id,
             &identity.external_sub,
         )? {
-            return Ok(FederationOutcome::ExistingUser(user_id));
+            return Ok(FederationOutcome::ExistingUser(user_id, identity));
         }
 
         if identity.is_linkable_by_email() {
             if let Some(existing) = self.engine.get_user_by_email(realm_id, &identity.email)? {
+                let unproven = existing.status() == UserStatus::PendingVerification
+                    && !existing.email_verified();
                 match link_mode {
                     LinkMode::Disabled => {}
-                    LinkMode::Auto => {
-                        self.engine.link_external_identity(
-                            realm_id,
-                            existing.id(),
-                            &identity.idp_id,
-                            &identity.external_sub,
-                        )?;
-                        return Ok(FederationOutcome::AutoLinked(existing.id().clone()));
-                    }
-                    LinkMode::Confirm => {
+                    LinkMode::Confirm if !unproven => {
                         let ticket = ConfirmLinkTicket {
                             ticket: crate::core::random_secret_hex(),
                             realm_id: realm_id.clone(),
@@ -164,6 +157,18 @@ impl FederationService {
                         };
                         self.engine.put_confirm_link_ticket(&ticket)?;
                         return Ok(FederationOutcome::ConfirmLinkRequired(ticket));
+                    }
+                    LinkMode::Auto | LinkMode::Confirm => {
+                        self.engine.link_external_identity(
+                            realm_id,
+                            existing.id(),
+                            &identity.idp_id,
+                            &identity.external_sub,
+                        )?;
+                        return Ok(FederationOutcome::AutoLinked(
+                            existing.id().clone(),
+                            identity,
+                        ));
                     }
                 }
             }

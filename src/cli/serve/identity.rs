@@ -37,7 +37,12 @@ pub(super) async fn load_identity<'a>(
     joined: &'a dyn Fn() -> bool,
     add_command: Option<&'a str>,
 ) -> Result<(Engines<'a>, AuditEventReceiver), Box<dyn std::error::Error>> {
-    let identity_config = identity_config(config, node)?;
+    let mut window = match (config.cluster.as_ref(), add_command) {
+        (Some(_), Some(add_command)) => StartUpWindow::join(add_command, joined),
+        (Some(_), None) => StartUpWindow::cold_start(std::time::Duration::from_secs(120)),
+        (None, _) => StartUpWindow::local(),
+    };
+    let identity_config = identity_config(config, node, &mut window).await?;
 
     let cleanup_enabled = identity_config.cleanup.enabled;
     let cleanup_interval_secs = identity_config.cleanup.interval_secs;
@@ -65,12 +70,6 @@ pub(super) async fn load_identity<'a>(
         .set_audit_chain_writer(Arc::clone(&audit_chain) as Arc<dyn AuditChainWriter>);
     let audit_engine: Arc<dyn AuditEngine> =
         Arc::new(NotifyingAuditEngine::new(audit_chain, webhook_tx));
-
-    let mut window = match (config.cluster.as_ref(), add_command) {
-        (Some(_), Some(add_command)) => StartUpWindow::join(add_command, joined),
-        (Some(_), None) => StartUpWindow::cold_start(std::time::Duration::from_secs(120)),
-        (None, _) => StartUpWindow::local(),
-    };
 
     let mut identity_started = std::time::Instant::now();
     let raw_identity_engine = Arc::new(
@@ -112,9 +111,10 @@ pub(super) async fn load_identity<'a>(
     Ok((engines, webhook_rx))
 }
 
-fn identity_config(
+async fn identity_config(
     config: &Config,
     node: &NodeStorage,
+    window: &mut StartUpWindow<'_>,
 ) -> Result<IdentityConfig, Box<dyn std::error::Error>> {
     let oidc_config = oidc_config_from(config);
     let token_config = token_config_from(config);
@@ -143,12 +143,17 @@ fn identity_config(
         .into());
     }
     if let Some(kek) = storage_kek.as_ref() {
-        let check_started = std::time::Instant::now();
-        hearth::identity::kek_rotation::rotate_key_encryption_key(
-            &node.storage,
-            kek,
-            previous_kek.as_ref(),
-        )?;
+        let mut check_started = std::time::Instant::now();
+        window
+            .run(&node.storage, || {
+                check_started = std::time::Instant::now();
+                hearth::identity::kek_rotation::rotate_key_encryption_key(
+                    &node.storage,
+                    kek,
+                    previous_kek.as_ref(),
+                )
+            })
+            .await?;
         info!(
             elapsed_ms = check_started.elapsed().as_millis(),
             "stored keys checked against HEARTH_KEK"

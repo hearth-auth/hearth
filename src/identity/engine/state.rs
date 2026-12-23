@@ -12,7 +12,7 @@ use crate::storage::StorageEngine;
 
 use super::{
     advisory_lock, control, failed_sign_ins, id_token_keys, orphan_audit, scim_paging,
-    AttemptTracker, IdentityConfig, RetiringSigningKey, ShardedEpochMap,
+    AttemptTracker, IdentityConfig, RecentFailures, RetiringSigningKey, ShardedEpochMap,
 };
 
 pub struct EmbeddedIdentityEngine {
@@ -25,6 +25,7 @@ pub struct EmbeddedIdentityEngine {
     pub(super) dummy_hashes: Mutex<std::collections::HashMap<RealmId, String>>,
     pub(super) orphan_audit: orphan_audit::OrphanAuditLimiter,
     pub(super) failed_sign_ins: failed_sign_ins::FailedSignInBudget,
+    pub(super) network_refusals: failed_sign_ins::FailedSignInBudget,
     pub(super) scim_page_memo: scim_paging::PositionMemo,
     pub(super) signing_key: Arc<SigningKey>,
     pub(super) realm_signing_keys: Arc<ShardedEpochMap<RealmId, Arc<SigningKey>>>,
@@ -56,7 +57,7 @@ pub struct EmbeddedIdentityEngine {
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) registration_ip_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    pub(super) ip_login_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
+    pub(super) ip_login_rate_trackers: Mutex<HashMap<String, RecentFailures>>,
     pub(super) webauthn_challenges: WebAuthnChallengeStore,
     // INVARIANT: inner (per-user) guard held only across the sync count-check + create window; no .await in scope.
     pub(super) session_limit_locks: advisory_lock::AdvisoryLockMap,

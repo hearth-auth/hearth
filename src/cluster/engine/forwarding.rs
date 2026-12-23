@@ -54,6 +54,11 @@ impl ClusterEngine {
         let mut named: Option<u64> = None;
 
         for _ in 0..MAX_ROUTING_ROUNDS {
+            if !self.await_step_down(deadline).await {
+                return Err(ClusterError::NotLeader {
+                    leader_addr: self.current_leader_addr(),
+                });
+            }
             let hint = match self.propose_local(raft, cmd.clone()).await {
                 Ok(resp) => return Ok(resp.data),
                 Err(LocalProposal::NotLeader(hint)) => hint,
@@ -343,7 +348,7 @@ impl ClusterEngine {
                 reason: e.to_string(),
             };
         }
-        if raft.metrics().borrow().running_state.is_err() {
+        if self.is_stepping_down() || raft.metrics().borrow().running_state.is_err() {
             return ForwardedWriteOutcome::NotLeader { leader_id: None };
         }
         let cmd = cmd.restamped(self.leader_timestamp_now());

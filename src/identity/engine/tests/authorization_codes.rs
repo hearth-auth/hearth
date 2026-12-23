@@ -87,6 +87,7 @@ fn generate_authorization_code_with_correct_params() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -120,6 +121,7 @@ fn exchange_authorization_code_returns_tokens() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -182,6 +184,7 @@ fn authorization_code_single_use() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -244,6 +247,7 @@ fn a_reused_code_ends_the_grant_of_the_first_exchange() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -323,6 +327,7 @@ fn authorization_code_expiration() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -394,6 +399,7 @@ fn adversarial_authorization_code_reuse_rejected() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -521,6 +527,7 @@ fn adversarial_open_redirect_non_registered_uri_rejected() {
     let result = engine.authorize(
         &realm,
         &AuthorizationRequest {
+            dpop_jkt: None,
             organization: None,
             client_id: client.client_id().clone(),
             redirect_uri: "https://evil.example.com/steal-tokens".to_string(),
@@ -544,7 +551,7 @@ fn adversarial_open_redirect_non_registered_uri_rejected() {
 }
 
 #[test]
-fn adversarial_csrf_missing_state_rejected() {
+fn a_request_without_any_csrf_protection_is_refused() {
     let (_dir, engine, _clock) = setup_engine();
     let realm = create_test_realm(&engine);
     let client = register_test_client(&engine, &realm);
@@ -553,6 +560,7 @@ fn adversarial_csrf_missing_state_rejected() {
     let result = engine.authorize(
         &realm,
         &AuthorizationRequest {
+            dpop_jkt: None,
             organization: None,
             client_id: client.client_id().clone(),
             redirect_uri: "https://app.example.com/callback".to_string(),
@@ -560,8 +568,8 @@ fn adversarial_csrf_missing_state_rejected() {
             state: String::new(),
             response_type: "code".to_string(),
             user_id: user.id().clone(),
-            code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
-            code_challenge_method: Some(CodeChallengeMethod::S256),
+            code_challenge: None,
+            code_challenge_method: None,
             nonce: None,
             resource: None,
             amr_values: Vec::new(),
@@ -571,6 +579,6 @@ fn adversarial_csrf_missing_state_rejected() {
     );
     assert!(
         matches!(result, Err(IdentityError::InvalidGrant { .. })),
-        "missing state must be rejected, got: {result:?}"
+        "a request with no state, nonce or PKCE must be refused, got: {result:?}"
     );
 }

@@ -2943,6 +2943,11 @@
         "signing_key_check": {
           "$ref": "#/definitions/v1SigningKeyCheck",
           "description": "Whether the node could unwrap the system realm's global signing key\nwith its own key-encryption key."
+        },
+        "store_digest": {
+          "type": "string",
+          "format": "byte",
+          "description": "SHA-256 over the realm IDs in the node's store and the rows of its system\nrealm, without the node-local rate limits, taken when the node started.\nSet only while the node belongs to no cluster: the node that forms one\ncompares it with its own."
         }
       },
       "description": "GetNodeInfo RPC response: what the node says about itself."
@@ -3056,7 +3061,8 @@
           "type": "string"
         },
         "aud": {
-          "type": "string"
+          "type": "string",
+          "description": "The REST answer sends a string for one audience and a list of strings for\nseveral (RFC 7662)."
         },
         "mode": {
           "$ref": "#/definitions/v1AccessTokenAuthorization"

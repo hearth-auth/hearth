@@ -7,6 +7,7 @@ pub mod backchannel_logout;
 pub mod claims_config;
 pub(crate) mod cleanup;
 pub mod client_auth;
+pub mod client_metadata;
 pub(crate) mod credentials;
 pub mod dpop;
 pub mod email;
@@ -115,17 +116,18 @@ pub use types::{
     AttributeType, AuthorizationScopes, BreachCheckConfig, BulkResult, CidrPolicy, ConsentDecision,
     ConsentDisclosure, ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry, ConsentRecord,
     ConsentState, ConsentSurface, CreateInvitationRequest, CreateOrganizationRequest,
-    CreateRealmRequest, CreateUserRequest, CreateWebhookRequest, CredentialExport, DcrPolicy,
-    DemoSeedOutcome, DemoSeedSpec, FederationLinkExport, ImportClientRequest, ImportRecords,
-    ImportUserRequest, InvitationStatus, MfaFactorExport, MfaProof, MigrationReport, Organization,
-    OrganizationConfig, OrganizationInvitation, OrganizationMembership, OrganizationRole,
-    OrganizationStatus, Page, PasswordEmail, PasswordEmailKind, PasswordPolicy,
-    PendingAuthorizationRequest, RawCredential, Realm, RealmConfig, RealmQuotaConfig, RealmStatus,
-    RegisterUserRequest, RegisterUserResponse, RegistrationPolicy, RequiredAction,
-    RestoredUserState, ScimMappingExport, ScimMappingKind, Session, SessionContext,
-    SessionLimitPolicy, SignInMethod, UpdateOrganizationRequest, UpdateRealmRequest,
-    UpdateUserRequest, UpdateWebhookRequest, User, UserStatus, VerificationOrigin,
-    WebAuthnAttestationPolicy, Webhook,
+    CreateRealmRequest, CreateScimUserRequest, CreateUserRequest, CreateWebhookRequest,
+    CredentialExport, DcrPolicy, DemoSeedOutcome, DemoSeedSpec, ExternalIdChange,
+    FederationLinkExport, ImportClientRequest, ImportRecords, ImportUserRequest, InvitationStatus,
+    MfaFactorExport, MfaProof, MigrationReport, Organization, OrganizationConfig,
+    OrganizationInvitation, OrganizationMembership, OrganizationRole, OrganizationStatus, Page,
+    PasswordEmail, PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest, RawCredential,
+    Realm, RealmConfig, RealmQuotaConfig, RealmStatus, RegisterUserRequest, RegisterUserResponse,
+    RegistrationPolicy, RequiredAction, RestoredUserState, ScimMappingExport, ScimMappingKind,
+    ScimMembersStored, Session, SessionContext, SessionLimitPolicy, SignInMethod,
+    UpdateOrganizationRequest, UpdateRealmRequest, UpdateScimOrganizationRequest,
+    UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest, User, UserStatus,
+    VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
     AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentCredential,

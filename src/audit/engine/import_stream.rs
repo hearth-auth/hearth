@@ -1,7 +1,7 @@
 use crate::audit::error::AuditError;
 use crate::audit::keys;
 use crate::audit::types::AuditEvent;
-use crate::core::{RealmId, Timestamp};
+use crate::core::{LockUnpoisoned, RealmId, Timestamp};
 
 use super::append::{Row, MAX_HEAD_CHANGES};
 use super::{encode_event, restore_marked_metadata, ChainHead, EmbeddedAuditEngine};
@@ -54,7 +54,7 @@ impl EmbeddedAuditEngine {
     ) -> Result<ImportedChunk, AuditError> {
         let hmac_key = self.get_realm_hmac_key(realm_id)?;
         let chain_lock = self.realm_chain_lock(realm_id);
-        let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
+        let mut cached = chain_lock.lock_or_reset(|cached| *cached = None);
         let mut restamped = chunk.restamp;
         for _ in 0..MAX_HEAD_CHANGES {
             let (mut head, unchanged) = self.head_to_extend(realm_id, &hmac_key, cached.take())?;
@@ -79,7 +79,7 @@ impl EmbeddedAuditEngine {
             drop(cached);
 
             if let Err(e) = self.storage.await_batch_durable(handle) {
-                *chain_lock.lock().expect("realm chain lock poisoned") = None;
+                *chain_lock.lock_unpoisoned() = None;
                 return Err(AuditError::from(e));
             }
             return Ok(ImportedChunk { seq, restamped });

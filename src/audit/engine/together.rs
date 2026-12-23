@@ -1,12 +1,12 @@
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::oneshot;
 
 use crate::audit::error::AuditError;
 use crate::audit::keys;
 use crate::audit::types::{AuditEvent, CreateAuditEvent};
-use crate::core::RealmId;
+use crate::core::{LockUnpoisoned, RealmId};
 use crate::storage::{Precondition, StorageError};
 
 use super::append::{ForwardedEvent, Row, MAX_HEAD_CHANGES};
@@ -55,7 +55,7 @@ pub(super) struct ChainQueue(Mutex<QueueState>);
 
 impl ChainQueue {
     fn state(&self) -> MutexGuard<'_, QueueState> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.lock_unpoisoned()
     }
 
     fn join(self: &Arc<Self>, mut write: Waiting) -> oneshot::Receiver<Message> {
@@ -190,10 +190,7 @@ impl EmbeddedAuditEngine {
         rows: &[Row],
     ) -> oneshot::Receiver<Message> {
         let queue = {
-            let mut queues = self
-                .chain_queues
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut queues = self.chain_queues.lock_unpoisoned();
             queues.retain(|_, queue| Arc::strong_count(queue) > 1);
             Arc::clone(queues.entry(request.realm_id.clone()).or_default())
         };
@@ -260,7 +257,7 @@ impl EmbeddedAuditEngine {
             };
         }
         let chain_lock = self.realm_chain_lock(realm_id);
-        let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
+        let mut cached = chain_lock.lock_or_reset(|cached| *cached = None);
         match self.chain_batch(realm_id, batch, &mut cached) {
             Ok(answers) => answers,
             Err(AuditError::Storage(e)) => {

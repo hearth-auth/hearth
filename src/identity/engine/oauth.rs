@@ -111,6 +111,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         client_id: &ClientId,
+        dpop_jkt: Option<&str>,
     ) -> Result<(), IdentityError> {
         const TOKEN_EXCHANGE_GRANT: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
         let client = self
@@ -133,7 +134,7 @@ impl EmbeddedIdentityEngine {
                 oauth_error: "unauthorized_client",
             });
         }
-        Ok(())
+        Self::require_dpop_for_bound_client(Some(&client), dpop_jkt)
     }
 
     pub(super) fn validate_protected_resource_request(
@@ -312,7 +313,7 @@ impl EmbeddedIdentityEngine {
             }
             let lock = self.grant_family_lock(realm_id, &listed.family_id);
             // INVARIANT: guard held only across the sync re-read + revoke-write window; no .await in scope.
-            let _guard = lock.lock().expect("grant family lock poisoned");
+            let _guard = lock.hold();
             let Some(bytes) = self
                 .storage
                 .get(realm_id, &entry.key)

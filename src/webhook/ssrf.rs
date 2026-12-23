@@ -1,4 +1,4 @@
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::OnceLock;
 
 use ureq::config::Config as UreqConfig;
@@ -23,12 +23,19 @@ const BLOCKED_CIDR_STRS: &[&str] = &[
     "198.51.100.0/24",
     "203.0.113.0/24",
     "198.18.0.0/15",
+    "192.88.99.0/24",
+    "224.0.0.0/4",
     "240.0.0.0/4",
     "255.255.255.255/32",
-    "::/128",
-    "::1/128",
+    "::/96",
+    "::ffff:0:0:0/96",
+    "64:ff9b:1::/48",
+    "2001::/32",
+    "2002::/16",
     "fc00::/7",
     "fe80::/10",
+    "fec0::/10",
+    "ff00::/8",
 ];
 
 fn blocked_cidrs() -> &'static [IpRange] {
@@ -41,9 +48,19 @@ fn blocked_cidrs() -> &'static [IpRange] {
     })
 }
 
+fn nat64_target(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+    let [0x64, 0xff9b, 0, 0, 0, 0, high, low] = ip.segments() else {
+        return None;
+    };
+    Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)))
+}
+
 pub fn is_ssrf_blocked(ip: IpAddr) -> bool {
     let effective = match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .or_else(|| nat64_target(v6))
+            .map_or(ip, IpAddr::V4),
         v4 @ IpAddr::V4(_) => v4,
     };
     blocked_cidrs().iter().any(|c| c.contains(effective))
@@ -185,8 +202,6 @@ fn extract_host_port(url: &str) -> Result<(String, u16), WebhookError> {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-
     use super::*;
 
     fn v4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
@@ -259,6 +274,29 @@ mod tests {
     #[test]
     fn link_local_ipv6_is_blocked() {
         assert!(is_ssrf_blocked(v6("fe80::1")));
+    }
+
+    #[test]
+    fn multicast_and_addresses_that_carry_an_ipv4_address_are_blocked() {
+        for ip in [
+            "224.0.0.1",
+            "239.255.255.250",
+            "192.88.99.1",
+            "ff02::1",
+            "fec0::1",
+            "::127.0.0.1",
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b:1::a00:1",
+            "2002:7f00:1::",
+            "2001::7f00:1",
+            "::ffff:0:7f00:1",
+        ] {
+            assert!(is_ssrf_blocked(ip.parse().expect("address")), "{ip}");
+        }
+        assert!(
+            !is_ssrf_blocked(v6("64:ff9b::808:808")),
+            "a public host through NAT64"
+        );
     }
 
     #[test]
@@ -600,5 +638,43 @@ mod tests {
     #[test]
     fn admin_test_ping_egress_refuses_redirect_to_internal() {
         assert_redirect_refused("web::admin::webhooks::fire_test_ping");
+    }
+
+    #[test]
+    fn a_compressed_answer_is_not_unpacked() {
+        const UNPACKED: usize = 4 * 1024 * 1024;
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        gzip.write_all(&vec![b' '; UNPACKED]).expect("compress");
+        let packed = gzip.finish().expect("compress");
+
+        let server = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/", server.local_addr().expect("address"));
+        let body = packed.clone();
+        let requests = thread::spawn(move || {
+            [(); 2].map(|()| {
+                let (mut stream, _) = server.accept().expect("accept");
+                let mut request = [0u8; 4096];
+                let read = stream.read(&mut request).expect("read the request");
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                     Content-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).expect("write the head");
+                stream.write_all(&body).expect("write the body");
+                String::from_utf8_lossy(&request[..read]).to_ascii_lowercase()
+            })
+        });
+        let answer = || ureq::get(&url).call().expect("answer").into_body();
+
+        let bytes = answer().read_to_vec().expect("the body as it was sent");
+        let text = answer().read_to_string();
+
+        assert_eq!(bytes.len(), packed.len());
+        let err = text.expect_err("packed bytes are no text");
+        assert!(err.to_string().contains("UTF-8"), "{err}");
+        for request in requests.join().expect("server") {
+            assert!(!request.contains("accept-encoding"), "{request}");
+        }
     }
 }

@@ -20,6 +20,54 @@
         }
       }
     },
+    "/.well-known/oauth-authorization-server/realms/{realm}": {
+      "get": {
+        "summary": "Authorization server metadata of a realm (RFC 8414)",
+        "operationId": "realmAuthorizationServerMetadata",
+        "tags": [
+          "OIDC"
+        ],
+        "parameters": [
+          {
+            "name": "realm",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON metadata document"
+          }
+        }
+      }
+    },
+    "/.well-known/oauth-protected-resource/realms/{realm}": {
+      "get": {
+        "summary": "Protected resource metadata of a realm (RFC 9728)",
+        "operationId": "realmProtectedResourceMetadata",
+        "tags": [
+          "OIDC"
+        ],
+        "parameters": [
+          {
+            "name": "realm",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON metadata document"
+          }
+        }
+      }
+    },
     "/.well-known/openid-configuration": {
       "get": {
         "summary": "OIDC Discovery document (global realm)",
@@ -30,6 +78,30 @@
         "responses": {
           "200": {
             "description": "OpenID Connect discovery metadata (RFC 8414)"
+          }
+        }
+      }
+    },
+    "/.well-known/openid-configuration/realms/{realm}": {
+      "get": {
+        "summary": "OIDC discovery of a realm at its RFC 8414 address",
+        "operationId": "realmOidcDiscoveryWellKnown",
+        "tags": [
+          "OIDC"
+        ],
+        "parameters": [
+          {
+            "name": "realm",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "JSON metadata document"
           }
         }
       }
@@ -489,7 +561,7 @@
     "/admin/cluster/bootstrap": {
       "post": {
         "summary": "Bootstrap the Raft cluster",
-        "description": "Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409.",
+        "description": "Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409. So does a node that holds data while a peer is not confirmed to hold the same data.",
         "operationId": "adminClusterBootstrap",
         "tags": [
           "Cluster"
@@ -936,7 +1008,7 @@
             "description": "Body is not valid JSON or contains an unknown field"
           },
           "409": {
-            "description": "This node is not the leader"
+            "description": "This node is not the leader, or it is already stepping down"
           },
           "422": {
             "description": "target_node_id was supplied; targeted leadership transfer is not supported"
@@ -1264,7 +1336,7 @@
             "description": "The role assignment"
           },
           "403": {
-            "description": "The role holds permissions the caller lacks"
+            "description": "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"
           },
           "404": {
             "description": "No such group or organization"
@@ -1491,7 +1563,7 @@
             "description": "Added"
           },
           "403": {
-            "description": "The role holds permissions the caller lacks"
+            "description": "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"
           },
           "404": {
             "description": "No such organization, user or role"
@@ -2070,6 +2142,9 @@
           "400": {
             "description": "Invalid field, or `cycle_detected`: the role would inherit from itself"
           },
+          "403": {
+            "description": "The role would hold permissions the caller lacks, or the change takes an admin permission from somebody who outranks the caller, or takes such a holder over a token limit"
+          },
           "404": {
             "description": "No such role in the realm"
           },
@@ -2493,7 +2568,7 @@
             "description": "The grant"
           },
           "403": {
-            "description": "The caller does not hold the permission"
+            "description": "The caller does not hold the permission, or the user holds admin permissions the caller lacks"
           },
           "404": {
             "description": "No such user or organization"
@@ -2606,7 +2681,7 @@
             }
           },
           "403": {
-            "description": "The role holds permissions the caller lacks"
+            "description": "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"
           },
           "404": {
             "description": "No such user or role in the realm"
@@ -2927,7 +3002,7 @@
     "/as/par": {
       "post": {
         "summary": "Pushed Authorization Request (RFC 9126)",
-        "description": "The client authenticates exactly as at the token endpoint (RFC 9126 \u00a72):\na confidential client with `client_secret_basic`, `client_secret_post`\nor `private_key_jwt` (`client_assertion_type` + `client_assertion`); a\npublic client identifies itself with `client_id` alone and may not\npresent a secret. Body `client_id` is optional under\n`client_secret_basic`.\n\nBesides the authorization parameters of RFC 6749 and RFC 9126, the\nbody may carry `organization` (an organization ID or slug): the code\nis then issued in that organization context, and its tokens carry\n`oid`. A user who is not an active member is refused at `/authorize`\nwith `access_denied`.\n",
+        "description": "The client authenticates exactly as at the token endpoint (RFC 9126 \u00a72):\na confidential client with `client_secret_basic`, `client_secret_post`\nor `private_key_jwt` (`client_assertion_type` + `client_assertion`); a\npublic client identifies itself with `client_id` alone and may not\npresent a secret. Body `client_id` is optional under\n`client_secret_basic`.\n\nBesides the authorization parameters of RFC 6749 and RFC 9126, the\nbody may carry `organization` (an organization ID or slug): the code\nis then issued in that organization context, and its tokens carry\n`oid`. A user who is not an active member is refused at `/authorize`\nwith `access_denied`.\n\n`dpop_jkt`, or a `DPoP` proof header on this request, ties the code to\nthat key (RFC 9449 \u00a710): only a proof from the key redeems it.\n",
         "operationId": "pushedAuthorizationRequest",
         "tags": [
           "OAuth"
@@ -2953,7 +3028,7 @@
             "description": "`invalid_client` \u2014 missing, wrong or unverifiable client authentication (carries `WWW-Authenticate: Basic`)"
           },
           "429": {
-            "description": "The client's `security.rate_limiting.token_per_minute` budget (keyed on the claimed `client_id`, else the client IP) is spent; retry after `Retry-After` seconds"
+            "description": "The `security.rate_limiting.token_per_minute` budget of the source address, or of the confidential client, is spent; retry after `Retry-After` seconds"
           },
           "503": {
             "description": "`kdf_overloaded` (`error_code` `HEARTH_RATE_LIMITED`) \u2014 the client-secret verification was shed by the KDF admission gate; retry after `Retry-After` seconds"
@@ -3136,6 +3211,30 @@
         "tags": [
           "OIDC"
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "id_token_hint": {
+                    "type": "string"
+                  },
+                  "post_logout_redirect_uri": {
+                    "type": "string"
+                  },
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
         "responses": {
           "302": {
             "description": "Redirect to post-logout URI"
@@ -4629,7 +4728,7 @@
             "description": "Accepted. The same answer whether or not the address has an account; a link is mailed only to an address that can sign in.\n"
           },
           "403": {
-            "description": "The caller is challenged: resend with a solved `captcha_token`. `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`.\n"
+            "description": "The caller is challenged: resend with a solved `captcha_token`. `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`. Or the realm's network list refuses the caller's address: the body has no such code, and a `captcha_token` does not help.\n"
           },
           "429": {
             "description": "Rate limited (`HEARTH_RATE_LIMITED`); retry after `Retry-After` seconds.\n"
@@ -4647,6 +4746,9 @@
         "responses": {
           "200": {
             "description": "PublicKeyCredentialRequestOptions JSON"
+          },
+          "403": {
+            "description": "The realm's network list refuses the caller's address"
           }
         }
       }
@@ -4733,7 +4835,7 @@
             "description": "The user is not active."
           },
           "403": {
-            "description": "The realm is suspended or does not allow sign-in with a passkey, or the caller is challenged: then `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`, and the caller resends with a solved `captcha_token`.\n"
+            "description": "The realm is suspended or does not allow sign-in with a passkey, or the caller is challenged: then `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`, and the caller resends with a solved `captcha_token`. Or the realm's network list refuses the caller's address: the body has no such code, and a `captcha_token` does not help.\n"
           },
           "429": {
             "description": "Rate limited (`HEARTH_RATE_LIMITED`); retry after `Retry-After` seconds.\n"
@@ -5492,6 +5594,10 @@
           "request_uri": {
             "type": "string",
             "description": "PAR request_uri (RFC 9126). When set, the server expands the stored\npushed authorization parameters. Other authorization fields are ignored\nwhen this is set."
+          },
+          "dpop_jkt": {
+            "type": "string",
+            "description": "SHA-256 thumbprint of the DPoP key that must redeem the code (RFC 9449 \u00a710)"
           }
         },
         "description": "Request to initiate an OAuth 2.0 authorization."
@@ -5811,6 +5917,11 @@
           "signing_key_check": {
             "$ref": "#/components/schemas/v1SigningKeyCheck",
             "description": "Whether the node could unwrap the system realm's global signing key\nwith its own key-encryption key."
+          },
+          "store_digest": {
+            "type": "string",
+            "format": "byte",
+            "description": "SHA-256 over the realm IDs in the node's store and the rows of its system\nrealm, without the node-local rate limits, taken when the node started.\nSet only while the node belongs to no cluster: the node that forms one\ncompares it with its own."
           }
         },
         "description": "GetNodeInfo RPC response: what the node says about itself."
@@ -5924,7 +6035,18 @@
             "type": "string"
           },
           "aud": {
-            "type": "string"
+            "description": "The audience: a string, or a list of strings when the token names more than one",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
           },
           "mode": {
             "$ref": "#/components/schemas/v1AccessTokenAuthorization"
@@ -5945,6 +6067,19 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          },
+          "cnf": {
+            "type": "object",
+            "description": "Only for a DPoP-bound token: the key that the caller must prove (RFC 9449 \u00a76.2)",
+            "required": [
+              "jkt"
+            ],
+            "properties": {
+              "jkt": {
+                "type": "string",
+                "description": "SHA-256 thumbprint of the key"
+              }
             }
           }
         },

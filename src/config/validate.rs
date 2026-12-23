@@ -570,12 +570,13 @@ fn validate_argon2_ceilings(
 #[must_use]
 pub fn deferred_server_warnings(server: &ServerConfig) -> Vec<String> {
     let mut warnings = Vec::new();
-    if server.trusted_proxies.is_empty() && is_public_listener(&server.bind_address) {
+    if server.trusted_proxies.is_empty() {
         warnings.push(format!(
-            "server.trusted_proxies is empty on a public listener ({}) — all requests will use \
-             the direct socket IP for per-IP rate limiting and audit records. \
-             If Hearth is behind a reverse proxy, set server.trusted_proxies to the \
-             proxy IP(s) so the real client IP is read from X-Forwarded-For.",
+            "server.trusted_proxies is empty (listener {}): Hearth uses the address of the direct \
+             connection for rate limits and audit records. Behind a reverse proxy that is one \
+             address for everybody, so a stranger's requests can make Hearth answer every app of \
+             a realm with 429. If a proxy stands in front of Hearth, set server.trusted_proxies \
+             to its IP(s) so that the client address is read from X-Forwarded-For.",
             server.bind_address
         ));
     }
@@ -686,6 +687,35 @@ fn validate_cluster_all(cluster: Option<&ClusterConfig>, issues: &mut Vec<Valida
                     ClusterConfig::MIN_READ_LAG_THRESHOLD_MS,
                     ClusterConfig::RAFT_TICK_INTERVAL_MS,
                     ClusterConfig::READ_LAG_MARGIN_MS
+                ),
+            });
+        }
+    }
+    validate_cluster_addresses(cluster, issues);
+}
+
+fn validate_cluster_addresses(cluster: &ClusterConfig, issues: &mut Vec<ValidationIssue>) {
+    let forms_the_cluster =
+        !cluster.join_existing && cluster.peers.iter().all(|p| cluster.node_id <= p.id);
+    if forms_the_cluster && crate::cluster::is_wildcard_address(&cluster.peer_address) {
+        issues.push(ValidationIssue {
+            field: "cluster.peer_address".to_string(),
+            reason: format!(
+                "'{}' is a wildcard. This node has the lowest node ID, so it forms the cluster \
+                 and stores this address as the one that the other nodes dial, and it cannot be \
+                 changed later. Set the IP address on which the other nodes reach this node",
+                cluster.peer_address
+            ),
+        });
+    }
+    for (i, peer) in cluster.peers.iter().enumerate() {
+        if crate::cluster::is_wildcard_address(&peer.address) {
+            issues.push(ValidationIssue {
+                field: format!("cluster.peers[{i}].address"),
+                reason: format!(
+                    "'{}' is a wildcard, which no node can dial. Set the address on which this \
+                     node reaches node {}",
+                    peer.address, peer.id
                 ),
             });
         }

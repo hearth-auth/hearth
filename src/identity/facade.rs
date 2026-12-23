@@ -7,23 +7,24 @@ use super::{
     BulkResult, CleartextPassword, ClientCredentialsRequest, ClientCredentialsResponse,
     ClientExtensionResults, ClientId, CodeChallengeMethod, CompleteAuthenticationParams,
     ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry, ConsentRecord,
-    CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest,
-    CreateWebhookRequest, DemoSeedOutcome, DemoSeedSpec, DeviceAuthorizationRequest,
-    DeviceAuthorizationResponse, FederationLinkExport, IdentityError, ImportClientRequest,
-    ImportOutcome, ImportUserRequest, IntrospectionResponse, InvitationId, JarClaims, JwksDocument,
-    JwtBearerRequest, MagicLinkResponse, MfaFactorExport, MfaProof, OAuthClient,
-    OidcDiscoveryDocument, OidcTokenResponse, OperatorToken, OperatorTokenIssuer, Organization,
-    OrganizationId, OrganizationInvitation, OrganizationMembership, OrganizationRole, Page,
-    PageRequest, PagedResult, PasswordEmail, PasswordEmailKind, PendingAuthorizationRequest,
+    CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest, CreateScimUserRequest,
+    CreateUserRequest, CreateWebhookRequest, DemoSeedOutcome, DemoSeedSpec,
+    DeviceAuthorizationRequest, DeviceAuthorizationResponse, FederationLinkExport, IdentityError,
+    ImportClientRequest, ImportOutcome, ImportUserRequest, IntrospectionResponse, InvitationId,
+    JarClaims, JwksDocument, JwtBearerRequest, MagicLinkResponse, MfaFactorExport, MfaProof,
+    OAuthClient, OidcDiscoveryDocument, OidcTokenResponse, OperatorToken, OperatorTokenIssuer,
+    Organization, OrganizationId, OrganizationInvitation, OrganizationMembership, OrganizationRole,
+    Page, PageRequest, PagedResult, PasswordEmail, PasswordEmailKind, PendingAuthorizationRequest,
     PushedAuthorizationRequest, PushedAuthorizationResponse, Realm, RealmId, RealmStatus,
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
-    RevocationExport, ScimMappingExport, SecondFactors, Session, SessionContext, SessionId,
-    SignInMethod, SignedIn, Timestamp, TokenClaims, TokenExchangeRequest,
+    RevocationExport, ScimMappingExport, ScimMembersStored, SecondFactors, Session, SessionContext,
+    SessionId, SignInMethod, SignedIn, Timestamp, TokenClaims, TokenExchangeRequest,
     TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
     TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
-    UpdateUserRequest, UpdateWebhookRequest, User, UserId, UserInfoResponse, VerificationOrigin,
-    WebAuthnAuthResult, WebAuthnCredentialInfo, Webhook, WebhookId,
+    UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest,
+    User, UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult, WebAuthnCredentialInfo,
+    Webhook, WebhookId,
 };
 
 mod carried;
@@ -265,13 +266,31 @@ identity_facade! {
         fn provision_federated_user(
             realm_id: &RealmId,
             request: &CreateUserRequest,
-            email_verified: bool,
+            idp_id: &crate::core::IdpId,
+            address: federation::FederatedAddress,
         ) -> Result<User, IdentityError>;
         fn create_admin_user(request: &CreateUserRequest) -> Result<User, IdentityError>;
         fn update_user(
             realm_id: &RealmId,
             user_id: &UserId,
             request: &UpdateUserRequest,
+        ) -> Result<User, IdentityError>;
+        fn sign_in_methods(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<Vec<&'static str>, IdentityError>;
+        fn unproven_sign_in_methods(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<Vec<&'static str>, IdentityError>;
+        fn create_scim_user(
+            realm_id: &RealmId,
+            request: &CreateScimUserRequest,
+        ) -> Result<User, IdentityError>;
+        fn update_scim_user(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            request: &UpdateScimUserRequest,
         ) -> Result<User, IdentityError>;
         fn delete_user(realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
         fn create_user_attributed(
@@ -289,6 +308,11 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
             audit_ctx: &AuditContext,
+        ) -> Result<(), IdentityError>;
+        fn check_new_password(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            password: CleartextPassword,
         ) -> Result<(), IdentityError>;
         fn set_password(
             realm_id: &RealmId,
@@ -324,6 +348,10 @@ identity_facade! {
             user_id: &UserId,
             context: &SessionContext,
         ) -> Result<Session, IdentityError>;
+        fn sign_out(
+            realm_id: &RealmId,
+            session_id: &SessionId,
+        ) -> Result<Vec<oidc::FrontchannelTarget>, IdentityError>;
         fn revoke_session(realm_id: &RealmId, session_id: &SessionId) -> Result<(), IdentityError>;
         fn refresh_session(
             realm_id: &RealmId,
@@ -378,7 +406,14 @@ identity_facade! {
             dpop_jkt: Option<&str>,
             bind_ctx: Option<&RefreshBindContext>,
             resource: Option<&str>,
+            scope: Option<&str>,
         ) -> Result<TokenPair, IdentityError>;
+        fn client_of_metadata_document(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            url: &str,
+            http: &Arc<dyn federation::FederationHttpTransport>,
+        ) -> Result<OAuthClient, IdentityError>;
         fn register_client(
             realm_id: &RealmId,
             request: &RegisterClientRequest,
@@ -400,6 +435,7 @@ identity_facade! {
             request: &AuthorizationRequest,
             mfa_proof: MfaProof,
             session_id: Option<&SessionId>,
+            client_ip: Option<&str>,
         ) -> Result<AuthorizationResponse, IdentityError>;
         fn authorize_non_interactive(
             realm_id: &RealmId,
@@ -410,6 +446,7 @@ identity_facade! {
             realm_id: &RealmId,
             request: &TokenExchangeRequest,
         ) -> Result<OidcTokenResponse, IdentityError>;
+        fn id_token_subject(realm_id: &RealmId, id_token: &str) -> Result<UserId, IdentityError>;
         fn initiate_logout(
             realm_id: &RealmId,
             request: &oidc::RpLogoutRequest,
@@ -451,6 +488,7 @@ identity_facade! {
             user_code: &str,
             user_id: &UserId,
             signed_in: SignedIn,
+            client_ip: Option<&str>,
         ) -> Result<(), IdentityError>;
         fn pending_device_authorization(
             realm_id: &RealmId,
@@ -540,6 +578,11 @@ identity_facade! {
         ) -> Result<(), IdentityError>;
         fn check_realm_network_policy(
             realm_id: &RealmId,
+            client_ip: Option<&str>,
+        ) -> Result<(), IdentityError>;
+        fn check_session_network(
+            realm_id: &RealmId,
+            session_id: &SessionId,
             client_ip: Option<&str>,
         ) -> Result<(), IdentityError>;
         fn burn_mfa_nonce(
@@ -658,6 +701,16 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<String, IdentityError>;
+        fn issue_provider_verification_token(
+            realm_id: &RealmId,
+            user: &User,
+            identity: &crate::identity::federation::ExternalIdentity,
+        ) -> Result<String, IdentityError>;
+        fn admit_provider_mail(
+            realm_id: &RealmId,
+            email: &str,
+            vouched: bool,
+        ) -> Result<(), IdentityError>;
         fn verify_email_token(realm_id: &RealmId, token: &str) -> Result<UserId, IdentityError>;
         fn verify_email_token_from(
             realm_id: &RealmId,
@@ -767,7 +820,13 @@ identity_facade! {
         fn create_scim_organization(
             realm_id: &RealmId,
             request: &CreateOrganizationRequest,
+            external_id: Option<&str>,
         ) -> Result<Organization, IdentityError>;
+        fn update_scim_organization(
+            realm_id: &RealmId,
+            org_id: &OrganizationId,
+            request: &UpdateScimOrganizationRequest,
+        ) -> Result<ScimMembersStored, IdentityError>;
         fn create_organization(
             realm_id: &RealmId,
             request: &CreateOrganizationRequest,
@@ -804,6 +863,12 @@ identity_facade! {
             user_id: &UserId,
             role: OrganizationRole,
         ) -> Result<OrganizationMembership, IdentityError>;
+        fn grant_organization_role(
+            realm_id: &RealmId,
+            org_id: &OrganizationId,
+            user_id: &UserId,
+            role_name: &str,
+        ) -> Result<bool, IdentityError>;
         fn remove_member(
             realm_id: &RealmId,
             org_id: &OrganizationId,

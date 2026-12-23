@@ -9,6 +9,7 @@ use hearth::identity::{
 
 fn plain_session_context() -> SessionContext {
     SessionContext {
+        limit_address: None,
         ip_address: None,
         user_agent_raw: None,
         device_label: None,

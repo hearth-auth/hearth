@@ -118,7 +118,7 @@ redb = "2"
 tonic = { version = "0.14", features = ["transport", "tls-ring", "gzip"] }
 tonic-prost = "0.14"
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["trace"] }
+tower-http = { version = "0.6", features = ["catch-panic", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 tracing-opentelemetry = "0.33"
@@ -144,7 +144,8 @@ opentelemetry-otlp = { version = "0.32", default-features = false, features = [
     "internal-logs",
 ] }
 opentelemetry-semantic-conventions = "0.32"
-ureq = { version = "3", features = ["json"] }
+# Without "gzip" and "brotli": Hearth takes no compressed answers.
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 woothee = "0.13"
@@ -297,7 +298,7 @@ opt-level = 3
 
 [profile.release]
 overflow-checks = true
-panic = "abort"
+panic = "unwind"
 lto = "thin"
 strip = "symbols"
 

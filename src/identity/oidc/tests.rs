@@ -198,6 +198,7 @@ fn oidc_token_response_accessors() {
 #[test]
 fn stored_authorization_code_serde_round_trip() {
     let code = StoredAuthorizationCode {
+        dpop_jkt: None,
         org_id: None,
         code_hash: "abc123".to_string(),
         client_id: ClientId::generate(),
@@ -216,6 +217,7 @@ fn stored_authorization_code_serde_round_trip() {
         authorizing_session_id: Some(crate::core::SessionId::generate()),
         issued_session_id: None,
         auth_time: None,
+        browser_address: None,
     };
 
     let json = serde_json::to_string(&code).expect("serialize");
@@ -231,6 +233,7 @@ fn stored_authorization_code_serde_round_trip() {
 #[test]
 fn a_stored_code_without_an_authorizing_session_decodes() {
     let code = StoredAuthorizationCode {
+        dpop_jkt: None,
         org_id: None,
         code_hash: "abc123".to_string(),
         client_id: ClientId::generate(),
@@ -249,6 +252,7 @@ fn a_stored_code_without_an_authorizing_session_decodes() {
         authorizing_session_id: None,
         issued_session_id: None,
         auth_time: None,
+        browser_address: None,
     };
     let json = serde_json::to_string(&code).expect("serialize");
     assert!(
@@ -302,6 +306,7 @@ fn discovery_document_serde_round_trip() {
         request_object_signing_alg_values_supported: Vec::new(),
         request_parameter_supported: true,
         request_uri_parameter_supported: false,
+        client_id_metadata_document_supported: false,
     };
 
     let json = serde_json::to_string(&doc).expect("serialize");

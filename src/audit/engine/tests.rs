@@ -1395,6 +1395,40 @@ fn a_tampered_imported_event_is_detected() {
 }
 
 #[test]
+fn a_replicated_event_is_seen_after_a_panic() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage: Arc<dyn StorageEngine> = Arc::new(
+        EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf())).expect("open"),
+    );
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let here = EmbeddedAuditEngine::new(Arc::clone(&storage), clock.clone());
+    let other_node = EmbeddedAuditEngine::new(storage, clock.clone());
+    let realm = RealmId::generate();
+    let request = CreateAuditEvent {
+        realm_id: realm.clone(),
+        actor: "user_123".to_string(),
+        action: AuditAction::UserCreated,
+        resource_type: "user".to_string(),
+        resource_id: "user_456".to_string(),
+        metadata: None,
+    };
+    here.append(&request).expect("append");
+    crate::core::panic_under(&here.chain_locks);
+
+    clock.advance(1_000_000);
+    other_node.append(&request).expect("append on another node");
+    here.on_replicated_row(&realm, &keys::chain_head_key());
+    clock.advance(1_000_000);
+    here.append(&request).expect("append");
+
+    assert_eq!(here.count_events(&realm).expect("count"), 3);
+    assert!(
+        here.verify_integrity(&realm, None, None).expect("verify"),
+        "the chain must not fork"
+    );
+}
+
+#[test]
 fn a_time_before_1970_sorts_before_every_event() {
     let (engine, realm_id, clock) = setup_with_clock();
     clock.advance(-6_000_000);

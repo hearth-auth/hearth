@@ -3,9 +3,9 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
 
-use crate::core::{ClientId, RealmId, UserId};
+use crate::core::{RealmId, UserId};
 use crate::protocol::admin_auth::{
-    ExportRateLimitOutcome, RateLimitOutcome, TokenRateLimitOutcome, TokenRateLimiter,
+    ExportRateLimitOutcome, RateLimitOutcome, TokenRateLimitOutcome,
 };
 use crate::rbac::RbacError;
 
@@ -25,32 +25,11 @@ pub(crate) async fn extract_admin_auth(
 ) -> Result<AdminAuth, (StatusCode, Json<serde_json::Value>)> {
     let realm_id = extract_realm_id(headers)?;
 
-    let auth_header = headers
-        .get("authorization")
-        .ok_or_else(|| {
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error": "missing authorization header"})),
-            )
-        })?
-        .to_str()
-        .map_err(|_| {
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error": "invalid authorization header"})),
-            )
-        })?;
-
-    let token = auth_header.strip_prefix("Bearer ").ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error": "invalid authorization scheme"})),
-        )
-    })?;
+    let token = extract_access_token(headers)?;
 
     let claims = state
         .identity
-        .validate_token(&realm_id, token)
+        .validate_token(&realm_id, &token)
         .map_err(|e| {
             credential_unavailable_response(&e).unwrap_or_else(|| {
                 (
@@ -113,28 +92,26 @@ pub(crate) async fn enforce_admin_dpop(
         .map_or_else(|| req.uri().path().to_string(), |o| o.0.path().to_string());
     let method = req.method().as_str().to_string();
 
-    let bound = {
-        let headers = req.headers();
-        let token = headers
-            .get("authorization")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .map(str::to_owned);
-        match (token, extract_realm_id(headers)) {
-            (Some(token), Ok(realm_id)) => state
-                .identity
-                .validate_token(&realm_id, &token)
-                .ok()
-                .and_then(|claims| claims.cnf.as_ref().map(|cnf| cnf.jkt.clone()))
-                .map(|jkt| {
-                    let proof = headers
-                        .get("dpop")
-                        .and_then(|v| v.to_str().ok())
-                        .map(str::to_owned);
-                    (token, realm_id, jkt, proof)
-                }),
-            _ => None,
-        }
+    let headers = req.headers();
+    let proof = match dpop_proof(headers) {
+        Ok(proof) => proof,
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
+    let bound = match (access_token(headers), extract_realm_id(headers)) {
+        (Some((_, token)), Ok(realm_id)) => match state.identity.validate_token(&realm_id, token) {
+            Ok(claims) => {
+                if let Err(refusal) = check_token_scheme(headers, claims.cnf.is_some()) {
+                    return refusal.into_response();
+                }
+                claims.cnf.as_ref().map(|cnf| {
+                    let proof = proof.map(str::to_owned);
+                    (token.to_owned(), realm_id, cnf.jkt.clone(), proof)
+                })
+            }
+            Err(e) if claims_a_binding(token) => return refused_token_response(&e).into_response(),
+            Err(_) => None,
+        },
+        _ => None,
     };
     let outcome = match bound {
         Some((token, realm_id, jkt, proof)) => {
@@ -395,49 +372,7 @@ pub(crate) fn emit_export_watermark(
     );
 }
 
-pub(crate) fn check_token_rate_limit(
-    state: &AppState,
-    realm_id: &RealmId,
-    client_id: &ClientId,
-) -> Result<(), Response> {
-    token_rate_limit_outcome(&state.token_rate_limiter.check(
-        realm_id,
-        client_id,
-        state.clock.now().as_micros(),
-    ))
-}
-
-pub(crate) fn check_anonymous_token_rate_limit(
-    state: &AppState,
-    realm_id: &RealmId,
-    client_ip: &str,
-) -> Result<(), Response> {
-    let bucket = TokenRateLimiter::anonymous_ip_bucket(client_ip);
-    token_rate_limit_outcome(&state.token_rate_limiter.check_bucket(
-        realm_id,
-        &bucket,
-        state.clock.now().as_micros(),
-    ))
-}
-
-pub(crate) fn check_client_or_ip_rate_limit(
-    limiter: &TokenRateLimiter,
-    realm_id: &RealmId,
-    claimed_client: Option<&ClientId>,
-    peer_ip: &str,
-    now: crate::core::Timestamp,
-) -> Result<(), Response> {
-    token_rate_limit_outcome(&match claimed_client {
-        Some(client) => limiter.check(realm_id, client, now.as_micros()),
-        None => limiter.check_bucket(
-            realm_id,
-            &TokenRateLimiter::anonymous_ip_bucket(peer_ip),
-            now.as_micros(),
-        ),
-    })
-}
-
-fn token_rate_limit_outcome(outcome: &TokenRateLimitOutcome) -> Result<(), Response> {
+pub(crate) fn token_rate_limit_outcome(outcome: &TokenRateLimitOutcome) -> Result<(), Response> {
     match outcome {
         TokenRateLimitOutcome::Allowed => Ok(()),
         TokenRateLimitOutcome::Exceeded { retry_after_secs } => {
@@ -644,6 +579,9 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::AlreadyMember => (StatusCode::CONFLICT, "already a member"),
         IdentityError::NotAMember => (StatusCode::NOT_FOUND, "not a member"),
         IdentityError::LastOwner => (StatusCode::CONFLICT, "cannot remove last owner"),
+        IdentityError::OrganizationAdministrator { .. } => {
+            (StatusCode::FORBIDDEN, "member is an owner or administrator")
+        }
         IdentityError::MemberLimitReached => {
             (StatusCode::UNPROCESSABLE_ENTITY, "member limit reached")
         }
@@ -702,6 +640,10 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::DuplicateScimExternalId => {
             (StatusCode::CONFLICT, "SCIM externalId already in use")
         }
+        IdentityError::VersionMismatch => (
+            StatusCode::PRECONDITION_FAILED,
+            "resource changed since the expected version",
+        ),
         IdentityError::Saml(ref e) => match e {
             crate::identity::federation::saml::SamlError::MetadataFetch { .. } => {
                 (StatusCode::BAD_GATEWAY, "SAML metadata fetch failed")
@@ -881,7 +823,9 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
         }
         RbacError::RoleArchived => (StatusCode::CONFLICT, "role_archived"),
         RbacError::RoleInUse { .. } => (StatusCode::CONFLICT, "role_in_use"),
-        RbacError::YamlManaged { .. } => (StatusCode::CONFLICT, "yaml_managed"),
+        RbacError::YamlManaged { .. } | RbacError::RoleMadeByHand { .. } => {
+            (StatusCode::CONFLICT, "yaml_managed")
+        }
         RbacError::ReservedNamespace { .. } => (StatusCode::FORBIDDEN, "reserved_namespace"),
         RbacError::InvalidScope { .. } => (StatusCode::BAD_REQUEST, "invalid_scope"),
         RbacError::Storage(_) | RbacError::Serialization { .. } => {
@@ -898,7 +842,10 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
 }
 pub(crate) fn proto_to_rest_json<T: Serialize>(value: &T) -> serde_json::Value {
     match serde_json::to_value(value) {
-        Ok(v) => coerce_string_ints(v),
+        Ok(mut v) => {
+            int64_strings_to_numbers(&mut v);
+            v
+        }
         Err(e) => {
             tracing::error!(error = %e, "proto serialization failed");
             serde_json::Value::Null
@@ -906,26 +853,49 @@ pub(crate) fn proto_to_rest_json<T: Serialize>(value: &T) -> serde_json::Value {
     }
 }
 
-fn coerce_string_ints(v: serde_json::Value) -> serde_json::Value {
-    match v {
-        serde_json::Value::String(ref s) => {
-            if let Ok(n) = s.parse::<i64>() {
-                serde_json::Value::Number(n.into())
-            } else {
-                v
+const PROTO_INT64_FIELDS: &[&str] = &[
+    "added_at_micros",
+    "assigned_at_micros",
+    "created_at",
+    "created_at_micros",
+    "end_time",
+    "event_count",
+    "exp",
+    "expires_at",
+    "expires_in",
+    "granted_at",
+    "iat",
+    "interval",
+    "last_refreshed_at",
+    "revoked_at",
+    "session_ttl_micros",
+    "start_time",
+    "timestamp",
+    "updated_at",
+    "updated_at_micros",
+];
+
+const PROTO_STRING_MAP: &str = "attributes";
+
+fn int64_strings_to_numbers(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (name, field) in map.iter_mut() {
+                if PROTO_INT64_FIELDS.contains(&name.as_str()) {
+                    let number = field.as_str().and_then(|s| s.parse::<i64>().ok());
+                    if let Some(number) = number {
+                        *field = number.into();
+                    }
+                } else if name != PROTO_STRING_MAP {
+                    int64_strings_to_numbers(field);
+                }
             }
         }
-        serde_json::Value::Object(map) => serde_json::Value::Object(
-            map.into_iter()
-                .map(|(k, v)| (k, coerce_string_ints(v)))
-                .collect(),
-        ),
-        serde_json::Value::Array(arr) => {
-            serde_json::Value::Array(arr.into_iter().map(coerce_string_ints).collect())
-        }
-        other => other,
+        serde_json::Value::Array(items) => items.iter_mut().for_each(int64_strings_to_numbers),
+        _ => {}
     }
 }
+
 async fn enforce_dpop_binding(
     proof: Option<&str>,
     state: &AppState,
@@ -1097,11 +1067,7 @@ async fn user_auth_claims(
     (UserId, std::sync::Arc<crate::identity::TokenClaims>),
     (StatusCode, Json<serde_json::Value>),
 > {
-    let Some(token) = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-    else {
+    let Some((_, token)) = access_token(headers) else {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error": "invalid_token"})),
@@ -1158,24 +1124,97 @@ async fn bound_claims(
     htm: &str,
     htu: &str,
 ) -> Result<std::sync::Arc<crate::identity::TokenClaims>, (StatusCode, Json<serde_json::Value>)> {
-    let claims = validated.map_err(|e| {
-        credential_unavailable_response(&e).unwrap_or_else(|| {
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error": "invalid_token"})),
-            )
-        })
-    })?;
+    let claims = validated.map_err(|e| refused_token_response(&e))?;
+    check_token_scheme(headers, claims.cnf.is_some())?;
 
     if let Some(ref cnf) = claims.cnf {
-        let proof = headers.get("dpop").and_then(|v| v.to_str().ok());
+        let proof = dpop_proof(headers).map_err(|e| identity_error_to_response(&e))?;
         enforce_dpop_binding(proof, state, realm_id, token, &cnf.jkt, htm, htu).await?;
     }
 
     Ok(claims)
 }
 
-pub(crate) fn extract_bearer_token(
+fn refused_token_response(
+    err: &crate::identity::IdentityError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    credential_unavailable_response(err).unwrap_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "invalid_token"})),
+        )
+    })
+}
+
+fn claims_a_binding(token: &str) -> bool {
+    crate::identity::tokens::decode_claims_unverified(token).is_ok_and(|c| c.cnf.is_some())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TokenScheme {
+    Bearer,
+    Dpop,
+}
+
+fn split_access_token(authorization: &str) -> Option<(TokenScheme, &str)> {
+    let (scheme, token) = authorization.split_once(' ')?;
+    if scheme.eq_ignore_ascii_case("bearer") {
+        Some((TokenScheme::Bearer, token))
+    } else if scheme.eq_ignore_ascii_case("dpop") {
+        Some((TokenScheme::Dpop, token))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn access_token(headers: &HeaderMap) -> Option<(TokenScheme, &str)> {
+    split_access_token(headers.get("authorization")?.to_str().ok()?)
+}
+
+pub(crate) fn dpop_proof(
+    headers: &HeaderMap,
+) -> Result<Option<&str>, crate::identity::IdentityError> {
+    let mut proofs = headers.get_all("dpop").iter();
+    let (Some(proof), None) = (proofs.next(), proofs.next()) else {
+        return if headers.contains_key("dpop") {
+            Err(crate::identity::IdentityError::InvalidDPopProof {
+                reason: "more than one DPoP header".to_string(),
+            })
+        } else {
+            Ok(None)
+        };
+    };
+    proof
+        .to_str()
+        .map(Some)
+        .map_err(|_| crate::identity::IdentityError::InvalidDPopProof {
+            reason: "the DPoP header is not a JWT".to_string(),
+        })
+}
+
+pub(crate) fn check_token_scheme(
+    headers: &HeaderMap,
+    bound: bool,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let description = match (access_token(headers), bound) {
+        (Some((TokenScheme::Bearer, _)), true) => {
+            "a DPoP-bound access token must be sent as `Authorization: DPoP`"
+        }
+        (Some((TokenScheme::Dpop, _)), false) => {
+            "`Authorization: DPoP` needs a DPoP-bound access token"
+        }
+        _ => return Ok(()),
+    };
+    Err((
+        StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({
+            "error": "invalid_token",
+            "error_description": description,
+        })),
+    ))
+}
+
+pub(crate) fn extract_access_token(
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
     let auth_header = headers
@@ -1193,9 +1232,8 @@ pub(crate) fn extract_bearer_token(
                 Json(serde_json::json!({"error": "invalid authorization header"})),
             )
         })?;
-    auth_header
-        .strip_prefix("Bearer ")
-        .map(ToString::to_string)
+    split_access_token(auth_header)
+        .map(|(_, token)| token.to_string())
         .ok_or_else(|| {
             (
                 StatusCode::UNAUTHORIZED,
@@ -1217,11 +1255,7 @@ pub(crate) async fn resolve_realm_by_name(
             .into_response()),
         Err(e) => {
             tracing::warn!(error = %e, realm_name = %name, "realm lookup failed");
-            Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "internal_error"})),
-            )
-                .into_response())
+            Err(identity_error_to_response(&e).into_response())
         }
     }
 }
@@ -1252,20 +1286,41 @@ mod proto_json_tests {
     #[test]
     fn preserves_large_int64_without_precision_loss() {
         let big: i64 = 9_007_199_254_740_993;
-        let v = proto_to_rest_json(&serde_json::json!({ "n": big.to_string() }));
-        assert_eq!(v["n"].as_i64(), Some(big));
-        assert!(v["n"].is_number());
+        let v = proto_to_rest_json(&serde_json::json!({ "users": [{ "exp": big.to_string() }] }));
+        assert_eq!(v["users"][0]["exp"].as_i64(), Some(big));
     }
 
     #[test]
-    fn recurses_into_nested_objects_and_arrays() {
+    fn a_string_of_digits_stays_a_string() {
         let v = proto_to_rest_json(&serde_json::json!({
-            "outer": { "inner": "42" },
-            "list": ["1", "2", "-3"],
+            "display_name": "007",
+            "attributes": { "exp": "42" },
         }));
-        assert_eq!(v["outer"]["inner"].as_i64(), Some(42));
-        assert_eq!(v["list"][0].as_i64(), Some(1));
-        assert_eq!(v["list"][2].as_i64(), Some(-3));
+        assert_eq!(v["display_name"].as_str(), Some("007"));
+        assert_eq!(v["attributes"]["exp"].as_str(), Some("42"));
+    }
+
+    #[test]
+    fn every_int64_field_of_the_protos_is_listed() {
+        let protos = [
+            include_str!("../../../proto/hearth/identity/v1/identity.proto"),
+            include_str!("../../../proto/hearth/identity/v1/oauth.proto"),
+            include_str!("../../../proto/hearth/rbac/v1/rbac.proto"),
+            include_str!("../../../proto/hearth/events/v1/audit.proto"),
+        ];
+        let mut declared: Vec<&str> = protos
+            .iter()
+            .flat_map(|proto| proto.lines())
+            .filter_map(|line| {
+                let mut words = line
+                    .split_whitespace()
+                    .skip_while(|word| *word == "optional");
+                matches!(words.next(), Some("int64" | "uint64")).then(|| words.next())?
+            })
+            .collect();
+        declared.sort_unstable();
+        declared.dedup();
+        assert_eq!(declared, super::PROTO_INT64_FIELDS);
     }
 
     #[test]
@@ -1334,78 +1389,7 @@ mod rate_limit_attribution_tests {
 }
 
 #[cfg(test)]
-mod cluster_unavailable_tests {
-    use super::{identity_error_to_response, rbac_error_to_response};
-    use crate::identity::IdentityError;
-    use crate::protocol::error_codes::{CLUSTER_UNAVAILABLE, CLUSTER_WRITE_OUTCOME_UNKNOWN};
-    use crate::rbac::RbacError;
-    use crate::storage::{ClusterUnavailableCause, StorageError};
-    use axum::http::StatusCode;
-
-    fn outage(unknown: bool) -> StorageError {
-        if unknown {
-            StorageError::ClusterWriteOutcomeUnknown {
-                reason: "10.1.1.1".to_string(),
-            }
-        } else {
-            StorageError::ClusterUnavailable {
-                cause: ClusterUnavailableCause::LeaderBusy,
-                reason: "10.1.1.1".to_string(),
-            }
-        }
-    }
-
-    #[test]
-    fn rbac_and_identity_cluster_outages_are_503_with_stable_codes() {
-        for (unknown, code) in [
-            (false, CLUSTER_UNAVAILABLE),
-            (true, CLUSTER_WRITE_OUTCOME_UNKNOWN),
-        ] {
-            let (status, body) =
-                rbac_error_to_response(&RbacError::Storage(Box::new(outage(unknown))));
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(body.0["error_code"], code, "{}", body.0);
-            assert!(!body.0.to_string().contains("10.1.1.1"), "{}", body.0);
-
-            let (status, body) =
-                identity_error_to_response(&IdentityError::Storage(Box::new(outage(unknown))));
-            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-            assert_eq!(body.0["error_code"], code, "{}", body.0);
-            assert!(!body.0.to_string().contains("10.1.1.1"), "{}", body.0);
-        }
-    }
-
-    #[test]
-    fn the_unavailable_description_does_not_name_a_cluster() {
-        let (status, body) = crate::protocol::http::auth::cluster_unavailable_response(
-            crate::storage::RetryClass::Unavailable,
-        );
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body.0["error_code"], CLUSTER_UNAVAILABLE, "{}", body.0);
-        let description = body.0["error_description"].as_str().unwrap_or_default();
-        assert!(!description.contains("cluster"), "{description}");
-        assert!(description.contains("nothing was written"), "{description}");
-    }
-
-    #[test]
-    fn a_refresh_that_needs_consent_again_is_invalid_grant_with_consent_required() {
-        let (status, body) = identity_error_to_response(&IdentityError::RefreshConsentRequired);
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(body.0["error"], "invalid_grant", "{}", body.0);
-        assert_eq!(
-            body.0["error_description"], "consent_required",
-            "{}",
-            body.0
-        );
-    }
-
-    #[test]
-    fn an_organization_the_user_cannot_use_is_access_denied() {
-        let (status, body) = identity_error_to_response(&IdentityError::OrganizationAccessDenied);
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(body.0["error"], "access_denied", "{}", body.0);
-    }
-}
+mod cluster_unavailable_tests;
 
 #[cfg(test)]
 mod internal_error_logging_tests;
