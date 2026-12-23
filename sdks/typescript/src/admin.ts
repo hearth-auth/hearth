@@ -56,7 +56,7 @@ const AUTHORIZATION_WORDS = {
 
 function word<K extends string>(words: Record<K, string>, field: string, value?: K) {
   if (value === undefined) return undefined;
-  if (!Object.hasOwn(words, value)) {
+  if (!Object.keys(words).includes(value)) {
     throw new ConfigurationError(`AdminClient: unknown ${field} "${value}"`);
   }
   return words[value];

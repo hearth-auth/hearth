@@ -783,7 +783,8 @@ class HearthClient:
         or ``slow_down``).  The caller owns the sleep loop.
 
         :param device_code: The ``device_code`` from :meth:`start_device_flow`.
-        :param client_id: Override client ID (falls back to constructor value).
+        :param client_id: Override client ID (falls back to constructor value). Another
+            client than the configured one is sent without the configured secret.
         :raises TokenExpiredError: when the device code has expired.
         :raises HearthError: on other fatal errors (e.g. ``access_denied``).
         """
@@ -796,7 +797,7 @@ class HearthClient:
             "device_code": device_code,
             "client_id": cid,
         }
-        if self._client_secret:
+        if self._client_secret and cid == self._client_id:
             body["client_secret"] = self._client_secret
 
         resp = self._post_realm_path(
