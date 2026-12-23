@@ -6,11 +6,13 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Json;
 
+use crate::audit::Actor;
 use crate::core::{ClientId, RealmId, UserId};
 use crate::identity::{
     AuthenticationOptions, CompleteAuthenticationParams, FactorEnrolment, IdentityError, MfaProof,
     Realm, SecondFactor, SessionContext, SignInMethod, SignInStep, User,
 };
+use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::auth::{
@@ -460,8 +462,10 @@ pub async fn mfa_passkey_challenge_complete(
         Err(resp) => return resp,
     };
 
+    let client = build_session_context(&headers, peer_addr, &state.trusted_proxies);
+    let ip = client.ip_address.as_deref();
     let result =
-        match verify_passkey_assertion(&state, &headers, realm.id(), user.id(), &body).await {
+        match verify_passkey_assertion(&state, &headers, ip, realm.id(), user.id(), &body).await {
             Ok(r) => r,
             Err(resp) => return resp,
         };
@@ -495,7 +499,7 @@ pub async fn mfa_passkey_challenge_complete(
             MfaProof::Proved
         },
         sign_in: pending.first_factor.sign_in_method(),
-        ..build_session_context(&headers, peer_addr, &state.trusted_proxies)
+        ..client
     };
     if let Some(ra) = super::required_action::required_action_check_browser(
         &state,
@@ -524,6 +528,7 @@ pub async fn mfa_passkey_challenge_complete(
 pub(super) async fn verify_passkey_assertion(
     state: &WebState,
     headers: &HeaderMap,
+    client_ip: Option<&str>,
     realm_id: &RealmId,
     user_id: &UserId,
     body: &PasskeyLoginCompleteBody,
@@ -552,28 +557,15 @@ pub(super) async fn verify_passkey_assertion(
         user_handle: user_handle.as_deref(),
         origin: &origin,
     };
-    let result = match state
+    state
         .identity
-        .complete_webauthn_authentication(realm_id, params)
+        .acting_as(signing_in(Actor::User(user_id.clone()), client_ip))
+        .complete_webauthn_second_factor(realm_id, user_id, params)
         .await
-    {
-        Ok(r) => r,
-        Err(e) => {
+        .map_err(|e| {
             tracing::warn!(error = %e, "mfa-passkey-challenge: assertion rejected");
-            return Err(json_error(
-                StatusCode::UNAUTHORIZED,
-                "Passkey check failed.",
-            ));
-        }
-    };
-    if result.user_id() != user_id {
-        tracing::warn!("mfa-passkey-challenge: assertion from another account's passkey");
-        return Err(json_error(
-            StatusCode::UNAUTHORIZED,
-            "Passkey check failed.",
-        ));
-    }
-    Ok(result)
+            json_error(StatusCode::UNAUTHORIZED, "Passkey check failed.")
+        })
 }
 
 async fn start_passkey_mfa_session(

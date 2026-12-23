@@ -16,12 +16,13 @@ use super::super::second_factor::{
 use super::super::WebState;
 use super::passkey::header_token_ok;
 use super::{
-    enroll_mfa_status, next_required_action, ra_claims_user_id, ra_form_ok, ra_form_refused,
-    ra_form_token, validated_ra_session, EnrollMfaStatus,
+    client_context, enroll_mfa_status, next_required_action, ra_claims_user_id, ra_form_ok,
+    ra_form_refused, ra_form_token, validated_ra_session, EnrollMfaStatus,
 };
 use crate::core::{RealmId, UserId};
 use crate::identity::ra_token::RaClaims;
 use crate::identity::{is_totp_code, RequiredAction, SecondFactor};
+use crate::protocol::client_info::PeerAddr;
 
 pub(super) const CODE_PAGE: &str = "/required-action/enroll-mfa/old-code";
 pub(super) const RECOVERY_PAGE: &str = "/required-action/enroll-mfa/old-recovery-code";
@@ -188,6 +189,7 @@ pub async fn old_passkey_begin(State(state): State<Arc<WebState>>, headers: Head
 
 pub async fn old_passkey_complete(
     State(state): State<Arc<WebState>>,
+    PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
     Json(body): Json<PasskeyLoginCompleteBody>,
 ) -> Response {
@@ -195,7 +197,9 @@ pub async fn old_passkey_complete(
         Ok(owed) => owed,
         Err(response) => return response,
     };
-    match verify_passkey_assertion(&state, &headers, &owed.realm, &owed.user, &body).await {
+    let client = client_context(&state, &headers, peer_addr);
+    let ip = client.ip_address.as_deref();
+    match verify_passkey_assertion(&state, &headers, ip, &owed.realm, &owed.user, &body).await {
         Ok(_) => redirect_as_json(&go_on(&state, &headers, owed).await),
         Err(response) => response,
     }

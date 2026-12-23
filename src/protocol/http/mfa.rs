@@ -528,6 +528,10 @@ async fn webauthn_auth_complete(
     };
     match state
         .identity
+        .acting_as(crate::protocol::audit_log::signing_in(
+            crate::audit::Actor::Anonymous,
+            guard_ip.map(|ip| ip.to_string()).as_deref(),
+        ))
         .complete_webauthn_authentication(&realm_id, params)
         .await
     {

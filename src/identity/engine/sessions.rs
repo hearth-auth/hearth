@@ -540,7 +540,8 @@ impl EmbeddedIdentityEngine {
         }
 
         if !derived {
-            self.check_realm_network_policy(realm_id, context.ip_address.as_deref())?;
+            self.check_realm_network_policy(realm_id, context.ip_address.as_deref())
+                .inspect_err(|_| self.audit_network_refusal(realm_id, user_id, context))?;
             self.check_session_mfa_policy(realm_id, user_id, context)?;
         }
 
@@ -741,19 +742,16 @@ impl EmbeddedIdentityEngine {
         )
     }
 
-    fn persist_new_session(
-        &self,
-        realm_id: &RealmId,
+    fn new_session_rows(
         user_id: &UserId,
-        context: &SessionContext,
         session: &Session,
         admission: Option<&Precondition>,
-    ) -> Result<bool, IdentityError> {
+    ) -> Result<SessionRows, IdentityError> {
         let session_id = session.id();
         let session_bytes = Self::serialize_session(session)?;
         let id_key = keys::encode_session_id(session.id());
         let user_session_key = keys::encode_user_session(user_id, session_id);
-        let mut session_kvs: Vec<(Vec<u8>, Vec<u8>)> = vec![
+        let mut session_kvs: SessionRows = vec![
             (id_key, session_bytes),
             (keys::encode_live_session(session_id), Vec::new()),
             (user_session_key, Vec::new()),
@@ -765,12 +763,27 @@ impl EmbeddedIdentityEngine {
                 session_id.as_uuid().as_bytes().to_vec(),
             ));
         }
+        Ok(session_kvs)
+    }
+
+    fn persist_new_session(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        context: &SessionContext,
+        session: &Session,
+        admission: Option<&Precondition>,
+    ) -> Result<bool, IdentityError> {
+        let session_id = session.id();
+        let session_kvs = Self::new_session_rows(user_id, session, admission)?;
 
         let session_audit_ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
-            metadata: Some(AuditMetadata::of(&audit_metadata::ClientOrigin {
+            metadata: Some(AuditMetadata::of(&audit_metadata::NewSession {
                 ip: context.ip_address.as_deref(),
                 ua: context.user_agent_raw.as_deref(),
+                method: context.sign_in.label(),
+                second_factor: context.second_factor_label(),
             })),
         };
         let audit_request = CreateAuditEvent {

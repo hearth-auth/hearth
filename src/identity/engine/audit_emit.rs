@@ -15,20 +15,24 @@ impl EmbeddedIdentityEngine {
         let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
         let user_id_str = user_id.as_uuid().to_string();
 
-        let failed_ctx = AuditContext {
-            actor: Actor::Anonymous,
-            metadata: Some(AuditMetadata::of(&audit_metadata::LoginAttempts {
-                attempt_count,
-            })),
-        };
-        self.record_audit(
-            realm_id,
-            Some(&failed_ctx),
-            AuditAction::LoginFailed,
-            "credential",
-            &user_id_str,
-        )
-        .unwrap_or_else(AuditGap::already_failing);
+        if let Some(not_recorded) = self.admit_failed_sign_in(realm_id) {
+            let failed_ctx = AuditContext {
+                actor: Actor::Anonymous,
+                metadata: Some(AuditMetadata::of(&audit_metadata::LoginAttempts {
+                    method: "password",
+                    attempt_count,
+                    not_recorded,
+                })),
+            };
+            self.record_audit(
+                realm_id,
+                Some(&failed_ctx),
+                AuditAction::LoginFailed,
+                "credential",
+                &user_id_str,
+            )
+            .unwrap_or_else(AuditGap::already_failing);
+        }
 
         if attempt_count >= max_attempts {
             let locked_ctx = AuditContext {
