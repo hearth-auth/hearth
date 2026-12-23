@@ -116,17 +116,24 @@ impl EmbeddedIdentityEngine {
         agent_id: &AgentId,
         only_of: Option<&AgentOwner>,
     ) -> Result<(), IdentityError> {
-        loop {
-            let (agent, agent_unchanged) = self.agent_row(realm_id, agent_id)?;
-            if only_of.is_some_and(|owner| owner != agent.owner()) {
+        self.modify_agent(realm_id, agent_id, |rows| {
+            if only_of.is_some_and(|owner| owner != rows.agent.owner()) {
                 return Err(IdentityError::AgentNotFound);
             }
+            rows.agent.set_status(AgentStatus::Revoked);
+            Ok(())
+        })?;
+        loop {
+            let (agent, agent_unchanged) = self.agent_row(realm_id, agent_id)?;
             let (login, login_unchanged) = self.login_row(realm_id, agent_id)?;
-            let login_id = login_id(agent_id);
+            if login.is_some() {
+                self.remove_client(realm_id, &login_id(agent_id))?;
+                continue;
+            }
+            self.purge_agent_leftovers(realm_id, agent_id)?;
             let deletes = [
                 owner_index_key(agent.owner(), agent_id),
                 keys::encode_agent_id(agent_id),
-                keys::encode_oauth_client(&login_id),
             ];
             let (id, value) = self.cut_off_of_stopped_agent(agent_id);
             let puts = [(keys::encode_revoked_jti(&id), value.to_le_bytes().to_vec())];
@@ -141,10 +148,7 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?
             {
                 self.insert_revoked_jti_cache(realm_id, &id, value);
-                if login.is_some() {
-                    self.remove_rows_of_deleted_client(realm_id, &login_id)?;
-                }
-                return self.purge_agent_leftovers(realm_id, agent_id);
+                return Ok(());
             }
         }
     }

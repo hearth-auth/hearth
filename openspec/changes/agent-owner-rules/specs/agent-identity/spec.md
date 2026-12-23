@@ -23,7 +23,7 @@ Hearth SHALL refuse to create an agent for a disabled user or a suspended organi
 - **THEN** the agent is created, and its sign-in succeeds
 
 ### Requirement: An agent can get a new owner
-`PATCH /v1/agents/{id}` SHALL accept `owner_type` and `owner_id` together, for a caller with `hearth.agents.admin`. The new owner MUST be active and in the same realm. The change SHALL record an audit event that names the old and the new owner. A delegation and a waiting approval request stay bound to the user they name; neither SHALL move to the new owner. When the new owner is disabled at the same moment, the agent's tokens SHALL be cut off as if it had belonged to that owner before.
+`PATCH /v1/agents/{id}` SHALL accept `owner_type` and `owner_id` together, for a caller with `hearth.agents.admin`. The new owner MUST be active and in the same realm. A revoked agent keeps its owner. The change SHALL record an audit event that names the old and the new owner. A delegation and a waiting approval request stay bound to the user they name; neither SHALL move to the new owner. When the new owner is disabled at the same moment, the agent's tokens SHALL be cut off as if it had belonged to that owner before.
 
 #### Scenario: A person leaves
 - **WHEN** an administrator gives the agent of a disabled user to an active user

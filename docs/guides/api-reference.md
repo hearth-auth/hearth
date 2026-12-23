@@ -221,7 +221,7 @@ A service that checks the signature of a token itself, without introspection, ac
 until it expires. Use introspection, or a short token lifetime, where that matters.
 
 To give an agent a new owner, send `owner_type` and `owner_id` together to `PATCH /v1/agents/{id}`.
-The new owner must be active (`403` if not). Deleting an owner still deletes its agents, so change
+The new owner must be active, and the agent must not be revoked (`403` if not). Deleting an owner still deletes its agents, so change
 the owner first.
 
 ### Let an outside agent use tools
