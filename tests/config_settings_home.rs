@@ -10,7 +10,6 @@ const NAMED_ENTRY_MAPS: &[&str] = &[
     "realms",
     "realms.*.applications",
     "realms.*.oauth_clients",
-    "realms.*.organizations",
     "realms.*.email.templates",
     "realms.*.email.templates.*.locales",
     "realms.*.federation.providers",
@@ -27,7 +26,6 @@ const APPLIED_OUTSIDE_THE_REALM_RECORD: &[&str] = &[
     "migrate",
     "migrate_from",
     "oauth_clients",
-    "organizations",
     "rotate_signing_key",
     "seed_users",
     "seeding",
@@ -397,4 +395,14 @@ fn a_realm_that_cannot_be_applied_fails_the_shared_check() {
             "{realm} must be refused by Config::validate_all and name {names}; got {issues:?}"
         );
     }
+}
+
+#[test]
+fn organizations_are_data_and_not_a_setting() {
+    let yaml = "realms:\n  acme:\n    organizations:\n      corp: { name: Corp }\n";
+    let refused = Config::from_yaml_str_unchecked(yaml)
+        .expect_err("organizations live in the database only")
+        .to_string();
+    assert!(refused.contains("'realms.acme.organizations'"), "{refused}");
+    assert!(refused.contains("/admin/organizations"), "{refused}");
 }

@@ -10,3 +10,10 @@ Hearth SHALL refuse `PATCH /admin/realms/{id}/config`, `PATCH /admin/realms/{id}
 #### Scenario: An admin aims the write at another realm
 - **WHEN** a realm-scoped admin sends the same request for a realm that is not its own
 - **THEN** the answer is `403`
+
+### Requirement: Organizations are not in hearth.yaml
+Hearth SHALL refuse a `hearth.yaml` that holds `realms.<name>.organizations`, and the error SHALL name the key and `/admin/organizations`. An upgrade SHALL NOT archive or change an organization that an earlier version created from the file.
+
+#### Scenario: A file from an earlier version
+- **WHEN** Hearth starts with a file that holds `realms.acme.organizations`
+- **THEN** it does not start, and the error says that organizations are managed through the console and `/admin/organizations`

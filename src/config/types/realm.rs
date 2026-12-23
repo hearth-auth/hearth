@@ -261,25 +261,6 @@ pub struct AttributeDefinitionsYaml {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OrganizationYamlConfig {
-    pub name: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub config: Option<OrgConfigYaml>,
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OrgConfigYaml {
-    #[serde(default)]
-    pub max_members: Option<u32>,
-    #[serde(default)]
-    pub mfa_required: Option<bool>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ApplicationYamlConfig {
     pub name: String,
     #[serde(default)]
@@ -603,8 +584,6 @@ pub struct RealmYamlConfig {
     pub scim: Option<RealmScimYaml>,
     #[serde(default)]
     pub applications: Option<std::collections::HashMap<String, ApplicationYamlConfig>>,
-    #[serde(default)]
-    pub organizations: Option<std::collections::HashMap<String, OrganizationYamlConfig>>,
     #[serde(default)]
     pub federation: Option<FederationYamlConfig>,
     #[serde(default)]

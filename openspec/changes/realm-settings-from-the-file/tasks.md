@@ -9,3 +9,8 @@
 - [x] 2.1 Remove both routes that write the file. Test: `the_console_has_no_route_that_writes_the_file`
 - [x] 2.2 Hide literal secrets on the page and in the download, and refuse a file that still holds the marker. Test: `the_page_and_the_download_hide_a_literal_secret`
 - [x] 2.3 Never answer a check with a value from the environment. Test: `a_check_never_answers_with_a_value_from_the_environment`
+
+## 3. Data stays out of the file, realms stay out of the console
+
+- [x] 3.1 Refuse `realms.<name>.organizations`. Test: `organizations_are_data_and_not_a_setting`
+- [x] 3.2 The setup wizard shows how to declare a realm and creates none. Test: `the_wizard_does_not_create_a_realm`

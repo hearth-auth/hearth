@@ -563,7 +563,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /realms/{realm}/federation/saml/begin sp_begin",
             "GET /oauth/consent consent_page",
             "GET /admin/onboarding admin_onboarding_get",
-            "POST /admin/onboarding/realm admin_onboarding_realm_post",
             "GET /admin/onboarding/app admin_onboarding_app_get",
             "POST /admin/onboarding/app admin_onboarding_app_post",
             "GET /admin/onboarding/invite admin_onboarding_invite_get",

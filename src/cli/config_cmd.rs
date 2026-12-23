@@ -102,7 +102,6 @@ pub(crate) fn run_config_reconciliation(
                 apps_updated = app_updated,
                 apps_archived = app_archived,
                 apps_refused = app_refused,
-                orgs = report.organizations.len(),
                 "configuration reconciliation complete"
             );
         }

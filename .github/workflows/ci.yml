@@ -1108,7 +1108,7 @@ jobs:
         run: make dev-reset
 
       - name: Start Hearth dev server
-        run: HEARTH_DEV_DATA_DIR=./data/dev ./target/debug/hearth serve --dev &
+        run: HEARTH_DEV_DATA_DIR=./data/dev ./target/debug/hearth serve --dev --config tests/ui/hearth.yaml &
 
       - name: Wait for server to be ready
         run: cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 60000
