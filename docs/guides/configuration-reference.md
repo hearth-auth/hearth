@@ -1871,7 +1871,7 @@ Three fields trigger one-shot realm data migrations during startup reconciliatio
 | `users` | bool | `true` | Whether to copy user records and credentials. |
 | `orgs` | bool | `true` | Whether to copy organization memberships for migrated users. |
 | `applications` | bool | `false` | Whether to copy OAuth 2.0 application (client) registrations. |
-| `on_conflict` | string | `"error"` | Action when a user with the same email already exists in the destination realm: `"error"` (collect all conflicts and abort startup with a full list) or `"skip"` (leave conflicting users in the source realm and continue). |
+| `on_conflict` | string | `"error"` | Action when a user with the same email or user ID already exists in the destination realm: `"error"` (collect all conflicts and abort startup with a full list) or `"skip"` (leave conflicting users in the source realm and continue). |
 
 ```yaml
 realms:

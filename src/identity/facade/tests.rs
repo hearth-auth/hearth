@@ -23,6 +23,7 @@ const NOT_ON_FACADE: &[&str] = &[
     "import_records",
     "read_snapshot",
     "read_view",
+    "remove_moved_user",
 ];
 
 fn trait_methods() -> BTreeSet<String> {

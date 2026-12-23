@@ -61,12 +61,16 @@ realms:
 
 | `on_conflict` | Behaviour |
 |---------------|-----------|
-| `error` (default) | Startup aborts if a user with the same email already exists in the destination. Operator must resolve manually. |
+| `error` (default) | Startup aborts if a user with the same email or the same user ID already exists in the destination. Operator must resolve manually. |
 | `skip` | Conflicting users are left in the source; migration continues with the remaining records. |
 
 ### Atomicity and crash safety
 
-Each user is written to the WAL as an atomic batch. A progress key (`config:migration:progress:{source}:{user_id}`) is committed after each user. If Hearth crashes mid-migration, the next boot resumes from the last completed user — no user is migrated twice, no user is lost.
+The account of each user is written as an atomic batch, and a progress key (`config:migration:progress:{source}:{user_id}`) records how far the user has come. If Hearth stops during the migration, the next boot continues where it stopped, with each `on_conflict` setting. A user who is already in the destination is not copied again: the next boot only removes the account from the source.
+
+### What a move does to the source account
+
+`migrate_from` deletes each moved user from the source realm in the same way as a deletion in the admin console: the sessions and refresh tokens of the user in the source realm end, and the audit log of the source realm has a `user_deleted` event. The user signs in again in the destination realm. `copy_from` changes nothing in the source realm.
 
 ### `archive_drop`
 

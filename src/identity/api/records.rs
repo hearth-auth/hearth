@@ -70,6 +70,8 @@ pub trait RecordEngine: Send + Sync {
         user_id: &UserId,
     ) -> Result<Option<MfaFactorExport>, IdentityError>;
 
+    fn remove_moved_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
+
     fn import_mfa_factor(
         &self,
         realm_id: &RealmId,

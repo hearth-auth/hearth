@@ -622,11 +622,24 @@ impl RecordEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<Option<crate::identity::MfaFactorExport>, IdentityError> {
-        let state = self.load_mfa_state(realm_id, user_id)?;
-        Ok(state.map(|state| crate::identity::MfaFactorExport::Totp {
+        let Some(mut state) = self.load_mfa_state(realm_id, user_id)? else {
+            return Ok(None);
+        };
+        for slot in &mut state.recovery_code_hashes {
+            if let Some(hash) = slot {
+                if self.recovery_code_is_claimed(realm_id, user_id, hash)? {
+                    *slot = None;
+                }
+            }
+        }
+        Ok(Some(crate::identity::MfaFactorExport::Totp {
             user_id: user_id.clone(),
             state,
         }))
+    }
+
+    fn remove_moved_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
+        self.delete_user_impl(realm_id, user_id, None)
     }
 
     fn import_mfa_factor(
