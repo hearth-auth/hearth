@@ -86,7 +86,8 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   while the node knows no leader, and with `"cluster": "no_quorum"` while it
   leads but no quorum has acknowledged it for over 3 s. A node restarted on
   its own last vote resumes as a leader with no quorum, so it reports
-  `no_quorum` until a quorum is back. It answers `503` with
+  `no_quorum` until a quorum is back. `"cluster": "raft_stopped"` means that the
+  node's Raft core has stopped: restart the node. It answers `503` with
   `"cluster": "not_in_contact"` when the node is out of contact (see
   [Reads on a node out of contact](#reads-on-a-node-out-of-contact)): a follower
   whose leader died reports it within `cluster.read_lag_threshold_ms`, before its
@@ -219,15 +220,24 @@ Unavailable`** with a `Retry-After` header (2 s) and one of two stable codes
 | `error_code` | When | What to do |
 |---|---|---|
 | `HEARTH_CLUSTER_UNAVAILABLE` | No leader reachable within the bound, the leader at its forwarding limit, or this node's reads fenced by replication lag. Nothing was written. | Retry after `Retry-After`. |
-| `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | The leader died or the connection dropped mid-call, a commit wait expired, or the write committed but this node has not applied it yet. | Re-read, then retry only if the write is absent. |
+| `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | The leader died or the connection dropped mid-call, a commit wait expired, or the write committed but this node has not applied it yet. If the write does take effect, it does so before any write you send after this answer. | Re-read, then retry only if the write is absent. |
+
+A request that takes longer than `operational.request_timeout_secs` (default 30 s) answers `504`
+with `request timed out`. Treat that as an unknown outcome too: re-read before you retry. The
+server does not stop the work it has begun. If the request makes several changes, the ones not
+yet made when the `504` goes out can still follow, also after a write that you send next. In a
+cluster the server refuses to start with a timeout that is not more than 3 s longer than
+`cluster.write_timeout_ms`, so the smallest value with the default write bound is 14.
 
 Neither body carries peer addresses or other internals; those are logged at `WARN` on the node.
 Earlier builds answered all of these with a generic `500`.
 
 **Metric.** `hearth_cluster_forwarded_writes_total{outcome}` counts every forwarded write on the
-forwarding node, by one of a fixed set of outcomes: `committed`, `not_applied_locally`,
-`not_leader`, `unreachable`, `busy`, `rejected`, `outcome_unknown`. All seven series exist (at 0)
-from the first scrape. Alert on a sustained rate of `outcome_unknown`, `unreachable` or `busy`.
+forwarding node, except `too_late`, which the leader counts, by one of a fixed set of outcomes: `committed`, `not_applied_locally`,
+`not_leader`, `too_late`, `unreachable`, `busy`, `rejected`, `outcome_unknown`. All eight series
+exist (at 0) from the first scrape. `too_late` counts forwards that this
+node refused as the leader because they were too long on the way; nothing was written, and the
+sending node sends the write again if it still waits for the answer. Alert on a sustained rate of `outcome_unknown`, `unreachable` or `busy`.
 
 **Bounds.** Finding a leader plus the forwarded call are bounded by `cluster.write_timeout_ms`
 (default 10 s) plus 2 s; the follower's wait for its own apply is bounded by

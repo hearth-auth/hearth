@@ -4,6 +4,7 @@ mod comments;
 mod errors;
 mod json_values;
 mod layers;
+mod locks;
 mod mod_files;
 mod sizes;
 mod spawns;
@@ -29,6 +30,7 @@ const USAGE: &str = "usage:
   cargo run -q -p xtask -- json check
   cargo run -q -p xtask -- sizes check
   cargo run -q -p xtask -- errors check
+  cargo run -q -p xtask -- locks check
   cargo run -q -p xtask -- mod-rs check
   cargo run -q -p xtask -- mod-rs baseline
   cargo run -q -p xtask -- allows check
@@ -116,6 +118,17 @@ wildcard arm.
 Not checked: pub(crate) and private enums, enums inside a function or a #[cfg(test)] module, and
 @generated files.";
 
+const LOCK_GUIDANCE: &str =
+    "A panic poisons the std lock that it leaves. Code in src/ takes a lock only through the helpers
+in src/core/locks.rs, so that each lock has one of two answers to that:
+  - lock_unpoisoned(), read_unpoisoned(), write_unpoisoned(), or lock_or_reset(): the data is
+    whole after each step (a cache, a claim map, a counter). The lock is taken after a panic too,
+    also by cleanups.
+  - lock_or_refuse(): a panic can leave the data half written (the write-ahead log, the key file,
+    the memtable, a flush). The caller gets an error until a restart, and /readyz must say so:
+    storage locks are listed in EmbeddedStorageEngine::wal_for_a_write.
+Not checked: tokio locks (.lock().await), stdin, stdout and stderr, and #[cfg(test)] code.";
+
 const MOD_RS_GUIDANCE: &str =
     "A mod.rs under src/ holds only module declarations (mod a;), use items and re-exports,
 and trait definitions (https://github.com/hearth-auth/hearth/issues/1017). Everything else is
@@ -162,6 +175,7 @@ fn main() -> ExitCode {
         ["json", "check"] => check_json_values(),
         ["sizes", "check"] => check_sizes(),
         ["errors", "check"] => check_errors(),
+        ["locks", "check"] => check_locks(),
         ["mod-rs", "check"] => check_mod_files(),
         ["mod-rs", "baseline"] => print_mod_files_baseline(),
         ["allows", "check"] => check_allows(),
@@ -301,6 +315,43 @@ fn check_blocking() -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
     writeln!(out, "\n{count} problem(s).\n\n{BLOCKING_GUIDANCE}").map_err(|e| e.to_string())?;
+    Ok(ExitCode::FAILURE)
+}
+
+fn check_locks() -> Result<ExitCode, String> {
+    let root = repo_root()?;
+    let mut scans = Vec::new();
+    for file in rust_files(&root, &[PRODUCTION_CODE])? {
+        let scan = locks::scan(&read(&root, &file)?);
+        scans.push((file, scan));
+    }
+    let test_paths: Vec<String> = scans
+        .iter()
+        .flat_map(|(file, scan)| spawns::test_paths(file, &scan.test_modules))
+        .collect();
+    let test_paths: Vec<&str> = test_paths.iter().map(String::as_str).collect();
+    let mut out = io::stdout().lock();
+    let mut count = 0;
+    for (file, scan) in &scans {
+        if file == locks::HELPERS || spawns::listed(file, &test_paths) {
+            continue;
+        }
+        for finding in &scan.findings {
+            count += 1;
+            writeln!(
+                out,
+                "{file}:{}: {} on a std lock; use a helper from {}",
+                finding.line,
+                finding.form,
+                locks::HELPERS
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    if count == 0 {
+        return Ok(ExitCode::SUCCESS);
+    }
+    writeln!(out, "\n{count} problem(s).\n\n{LOCK_GUIDANCE}").map_err(|e| e.to_string())?;
     Ok(ExitCode::FAILURE)
 }
 

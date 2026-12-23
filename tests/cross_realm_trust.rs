@@ -324,3 +324,25 @@ async fn a_realm_with_no_policies_reports_nothing_for_itself() {
         "a realm with no stored policy must never appear in the report; got {found:?}"
     );
 }
+
+#[tokio::test]
+async fn an_expiry_that_does_not_fit_the_clock_is_refused() {
+    let h = TestHarness::in_process().await.expect("harness init");
+    let target = make_realm(&h, "target");
+    let source = make_realm(&h, "source");
+
+    for secs in [i64::MAX, i64::MAX / 1_000_000, i64::MIN] {
+        let created = h.identity().create_cross_realm_policy(
+            &target,
+            &CreateCrossRealmPolicyRequest {
+                source_realm_id: source.clone(),
+                allowed_capabilities: vec!["search:read".to_string()],
+                expires_in_secs: Some(secs),
+            },
+        );
+        assert!(
+            matches!(created, Err(IdentityError::InvalidInput { .. })),
+            "expires_in_secs {secs}: {created:?}"
+        );
+    }
+}

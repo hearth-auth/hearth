@@ -765,6 +765,15 @@ mod tests {
     }
 
     #[test]
+    fn claims_with_the_largest_expiry_do_not_overflow() {
+        let cfg = sample_config();
+        let state = sample_state("nnn", "vvv");
+        let mut claims = sample_claims("nnn", 1_700_000_000);
+        claims.exp = i64::MAX;
+        verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).expect("not expired");
+    }
+
+    #[test]
     fn claims_accept_expired_within_skew() {
         let cfg = sample_config();
         let state = sample_state("nnn", "vvv");

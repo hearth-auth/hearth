@@ -5,7 +5,7 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::audit::{AuditAction, AuditContext, AuditMetadata};
-use crate::core::{ClientId, RealmId, SessionId, UserId};
+use crate::core::{ClientId, LockUnpoisoned, RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -51,15 +51,9 @@ impl EmbeddedIdentityEngine {
                 m
             });
         }
-        if let Ok(mut mfa) = self.mfa_dek_cache.lock() {
-            mfa.remove(realm_id);
-        }
-        if let Ok(mut dummies) = self.dummy_hashes.lock() {
-            dummies.remove(realm_id);
-        }
-        if let Ok(mut nonce) = self.dpop_nonce_cache.lock() {
-            nonce.remove(realm_id);
-        }
+        self.mfa_dek_cache.lock_unpoisoned().remove(realm_id);
+        self.dummy_hashes.lock_unpoisoned().remove(realm_id);
+        self.dpop_nonce_cache.lock_unpoisoned().remove(realm_id);
         self.realm_key_epoch.remove(realm_id);
     }
 
@@ -173,7 +167,7 @@ impl EmbeddedIdentityEngine {
         if let Some(ref new_name) = request.name {
             super::validation::validate_realm_name(new_name)?;
         }
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
         let now = self.clock.now();
         let (before, realm) = self
             .modify_realm(realm_id, |realm| {
@@ -261,7 +255,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             });
         }
 
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
 
         let now = self.clock.now();
         let realm_id = RealmId::generate();
@@ -371,7 +365,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
     }
 
     fn apply_system_realm_mfa_required(&self, required: bool) -> Result<bool, IdentityError> {
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
         let sys_realm = keys::system_realm_id();
         let setting = crate::identity::MfaSetting::from(Some(required));
         let now = self.clock.now();
@@ -430,7 +424,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             });
         }
 
-        let ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let ops_guard = self.realm_ops_lock.lock_unpoisoned();
 
         let existing_realm = self
             .modify_realm(realm_id, |realm| {
@@ -663,7 +657,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
                 });
             }
         }
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
 
         let realm_id = requested_id.unwrap_or_else(RealmId::generate);
 
