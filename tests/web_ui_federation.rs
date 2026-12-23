@@ -17,7 +17,7 @@ use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::tokens::RsaSigningKey;
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
-    IdentityConfig, IdentityEngine, RealmConfig, UpdateRealmRequest,
+    IdentityConfig, IdentityEngine, RealmConfig, RegistrationPolicy, UpdateRealmRequest,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -106,6 +106,7 @@ fn build_rig(stub: Arc<StubFederationTransport>) -> Rig {
             leeway_seconds: IdpConfig::default_leeway_seconds(),
             want_assertions_signed: false,
             trust_asserted_email: false,
+            allow_new_users: true,
             apple: None,
             created_at: hearth::core::Timestamp::from_micros(0),
             updated_at: hearth::core::Timestamp::from_micros(0),
@@ -961,6 +962,7 @@ fn register_apple_idp(rig: &Rig) {
             leeway_seconds: IdpConfig::default_leeway_seconds(),
             want_assertions_signed: false,
             trust_asserted_email: false,
+            allow_new_users: true,
             apple: Some(AppleConfig {
                 team_id: "A1B2C3D4E5".to_string(),
                 key_id: "ABCDE12345".to_string(),
@@ -1426,4 +1428,184 @@ fn a_posted_answer_that_names_another_issuer_is_refused() {
         ))
         .expect("request");
     refused_without_an_exchange(&rig, &stub, req);
+}
+
+fn set_registration_policy(rig: &Rig, policy: Option<RegistrationPolicy>) {
+    rig.identity
+        .update_realm(
+            &rig.realm_id,
+            &UpdateRealmRequest {
+                name: None,
+                status: None,
+                config: Some(RealmConfig {
+                    registration_policy: policy,
+                    federation_link_mode: Some(LinkMode::Disabled),
+                    ..RealmConfig::default()
+                }),
+            },
+        )
+        .expect("update realm");
+}
+
+fn sign_in_upstream(
+    rig: &Rig,
+    stub: &StubFederationTransport,
+    subject: &str,
+    email: &str,
+    email_verified: bool,
+) -> axum::http::Response<Body> {
+    let state = format!("state-{}", uuid::Uuid::new_v4());
+    seed_state(rig, &state, "nonce-join");
+    stub_successful_oidc_callback(
+        stub,
+        "code-join",
+        "nonce-join",
+        subject,
+        email,
+        email_verified,
+    );
+    send(
+        &rig.app,
+        Request::builder()
+            .header("cookie", fed_bind_cookie(&state))
+            .uri(format!(
+                "/ui/realms/demo/federation/callback/upstream?state={state}&code=code-join"
+            ))
+            .body(Body::empty())
+            .unwrap(),
+    )
+}
+
+fn set_allow_new_users(rig: &Rig, allow_new_users: bool) {
+    let connector = rig
+        .identity
+        .get_idp(&rig.realm_id, &rig.idp_id)
+        .expect("look up connector")
+        .expect("connector exists");
+    rig.identity
+        .register_idp(&IdpConfig {
+            allow_new_users,
+            ..connector
+        })
+        .expect("update connector");
+}
+
+fn has_session(resp: &axum::http::Response<Body>) -> bool {
+    resp.headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|c| c.starts_with("hearth_ui_session=") && !c.starts_with("hearth_ui_session=;"))
+}
+
+fn user_count(rig: &Rig) -> usize {
+    rig.identity
+        .list_users(&rig.realm_id, &hearth::core::PageRequest::default())
+        .expect("list users")
+        .items
+        .len()
+}
+
+#[test]
+fn a_first_external_sign_in_follows_the_registration_policy() {
+    let only_corp = || RegistrationPolicy::DomainRestricted(vec!["corp.example".to_string()]);
+    let cases = [
+        (None, "new@other.example", true, false),
+        (
+            Some(RegistrationPolicy::Disabled),
+            "new@other.example",
+            true,
+            false,
+        ),
+        (
+            Some(RegistrationPolicy::InviteOnly),
+            "new@other.example",
+            true,
+            false,
+        ),
+        (Some(only_corp()), "new@other.example", true, false),
+        (Some(only_corp()), "new@other.example", false, false),
+        (Some(only_corp()), "", false, false),
+        (Some(only_corp()), "taken@corp.example", false, false),
+        (Some(RegistrationPolicy::Disabled), "", false, false),
+        (Some(only_corp()), "new@corp.example", true, true),
+        (
+            Some(RegistrationPolicy::Open),
+            "new@other.example",
+            true,
+            true,
+        ),
+    ];
+    for (policy, email, verified, admitted) in cases {
+        let case = format!("{policy:?}, {email:?}, verified: {verified}");
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        set_allow_new_users(&rig, false);
+        set_registration_policy(&rig, policy);
+        rig.identity
+            .create_user(
+                &rig.realm_id,
+                &CreateUserRequest {
+                    email: "taken@corp.example".to_string(),
+                    display_name: "Taken".to_string(),
+                    ..CreateUserRequest::default()
+                },
+            )
+            .expect("an administrator can always add a user");
+
+        let resp = sign_in_upstream(&rig, &stub, "ext-new", email, verified);
+
+        assert_eq!(user_count(&rig), 1 + usize::from(admitted), "users: {case}");
+        assert_eq!(has_session(&resp), admitted, "session: {case}");
+        let expected = if admitted {
+            StatusCode::SEE_OTHER
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        assert_eq!(resp.status(), expected, "status: {case}");
+    }
+}
+
+#[test]
+fn a_connector_that_allows_new_users_admits_them_while_registration_is_closed() {
+    for policy in [
+        None,
+        Some(RegistrationPolicy::Disabled),
+        Some(RegistrationPolicy::InviteOnly),
+        Some(RegistrationPolicy::DomainRestricted(vec![
+            "corp.example".to_string()
+        ])),
+    ] {
+        let case = format!("{policy:?}");
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        set_allow_new_users(&rig, true);
+        set_registration_policy(&rig, policy);
+
+        let resp = sign_in_upstream(&rig, &stub, "ext-staff", "staff@other.example", true);
+        assert!(has_session(&resp), "first sign-in: {case}");
+        assert_eq!(user_count(&rig), 1, "{case}");
+
+        set_allow_new_users(&rig, false);
+        let resp = sign_in_upstream(&rig, &stub, "ext-staff", "staff@other.example", true);
+        assert!(
+            has_session(&resp),
+            "an existing user still signs in: {case}"
+        );
+        assert_eq!(user_count(&rig), 1, "{case}");
+    }
+}
+
+#[test]
+fn a_refused_first_sign_in_says_what_to_do() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    set_allow_new_users(&rig, false);
+    let resp = sign_in_upstream(&rig, &stub, "ext-new", "new@other.example", true);
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let body = runtime
+        .block_on(to_bytes(resp.into_body(), 1 << 20))
+        .expect("body");
+    let page = String::from_utf8(body.to_vec()).expect("utf-8");
+    assert!(page.contains("Ask an administrator to add you"), "{page}");
 }

@@ -104,6 +104,8 @@ pub struct IdpConfig {
     #[serde(default)]
     pub trust_asserted_email: bool,
     #[serde(default)]
+    pub allow_new_users: bool,
+    #[serde(default)]
     pub apple: Option<AppleConfig>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -113,6 +115,13 @@ impl IdpConfig {
     pub fn default_leeway_seconds() -> u32 {
         60
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FederatedAddress {
+    Verified,
+    Unverified,
+    Placeholder,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -281,6 +290,7 @@ mod tests {
             leeway_seconds: IdpConfig::default_leeway_seconds(),
             want_assertions_signed: false,
             trust_asserted_email: false,
+            allow_new_users: false,
             apple: None,
             created_at: Timestamp::from_micros(1),
             updated_at: Timestamp::from_micros(2),

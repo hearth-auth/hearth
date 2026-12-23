@@ -295,6 +295,7 @@ realms:
         okta:
           type: oidc
           display_name: "Okta"
+          allow_new_users: true    # staff get an account at their first sign-in
           issuer:                 "https://your-domain.okta.com"
           authorization_endpoint: "https://your-domain.okta.com/oauth2/v1/authorize"
           token_endpoint:         "https://your-domain.okta.com/oauth2/v1/token"
@@ -373,6 +374,7 @@ realms:
         corp-saml:
           type: saml
           display_name: "Corporate SSO"
+          allow_new_users: true    # staff get an account at their first sign-in
           entity_id: "https://idp.corp.example/saml2"      # IdP entity ID
           sso_url:   "https://idp.corp.example/saml2/sso"  # IdP SSO URL (HTTP-Redirect)
           # Paste the IdP signing certificate PEM inline.
@@ -432,6 +434,39 @@ Regardless of configuration, Hearth enforces the following SAML protections:
 
 See [Security Hardening Guide — SAML 2.0](./security-hardening.md#saml-20) for an
 operator-focused summary of all SAML enforcement behaviors.
+
+---
+
+## Who may join through a provider
+
+A person's first sign-in through a provider creates their Hearth account only if the realm lets
+them join. By default it does not: registration is closed, so the sign-in is refused with a page
+that says to ask an administrator. Choose one:
+
+- **The provider knows your users** (your company's Okta, Entra ID or Keycloak): set
+  `allow_new_users: true` on that provider. Everybody it signs in gets an account, whatever
+  `auth.registration` says.
+- **Anybody can have an account at the provider** (Google, GitHub, Apple): leave
+  `allow_new_users` out, and let [`auth.registration`](configuration-reference.md#realmsnameauthregistration)
+  decide. With `open`, everybody may join. With `domain_restricted`, only addresses in
+  `allowed_domains` may; a sign-in that brings no usable address is refused. With `invite_only`
+  or `disabled`, nobody joins this way.
+
+```yaml
+realms:
+  default:
+    federation:
+      providers:
+        okta:
+          type: oidc
+          allow_new_users: true    # staff get an account at their first sign-in
+          # …
+        google:
+          type: google             # existing users only, while registration is closed
+          # …
+```
+
+A user whose account is already linked to the provider signs in either way.
 
 ---
 

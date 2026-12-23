@@ -13,8 +13,8 @@ use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{FormSecret, IdpId, RealmId, UserId};
 use crate::identity::federation::{
     compute_confirm_ticket_mac, compute_federation_state_mac, verify_confirm_ticket_mac,
-    verify_federation_state_mac, ConfirmLinkTicket, ExternalIdentity, FederationOutcome,
-    FederationService,
+    verify_federation_state_mac, ConfirmLinkTicket, ExternalIdentity, FederatedAddress,
+    FederationOutcome, FederationService,
 };
 use crate::identity::SessionContext;
 use crate::identity::{CreateUserRequest, IdentityError, UserStatus};
@@ -30,6 +30,8 @@ use crate::abuse::redirect::validate_return_to;
 const CONFIRM_LINK_COOKIE: &str = "hearth_ui_fed_confirm";
 
 const FED_BIND_COOKIE: &str = "hearth_fed_bind";
+const NO_ACCOUNT_COPY: &str = "You have no account here yet, and this sign-in cannot create one. \
+     Ask an administrator to add you.";
 pub(super) const SAME_SITE_CROSS_SITE_POST: &str = "None; Secure";
 
 #[derive(Debug, Deserialize)]
@@ -367,16 +369,25 @@ async fn provision_jit_user_and_login(
         last_name: identity.last_name.clone(),
         attributes: BTreeMap::new(),
     };
-    let created = if synthetic {
-        state.identity.create_user(realm_id, &req).await
-    } else {
-        state
-            .identity
-            .provision_federated_user(realm_id, &req, identity.email_verified)
-            .await
+    let address = match (synthetic, identity.email_verified) {
+        (true, _) => FederatedAddress::Placeholder,
+        (false, true) => FederatedAddress::Verified,
+        (false, false) => FederatedAddress::Unverified,
     };
+    let created = state
+        .identity
+        .provision_federated_user(realm_id, &req, &identity.idp_id, address)
+        .await;
     let new_user = match created {
         Ok(u) => u,
+        Err(
+            IdentityError::RegistrationDisabled
+            | IdentityError::RegistrationRequiresInvitation
+            | IdentityError::RegistrationDomainNotAllowed { .. },
+        ) => {
+            tracing::info!(idp = %identity.idp_id, "federation: this connector admits no new users");
+            return handlers_common::forbidden(NO_ACCOUNT_COPY);
+        }
         Err(e) => {
             tracing::warn!(error = %e, "JIT user create failed");
             return handlers_common::server_error();

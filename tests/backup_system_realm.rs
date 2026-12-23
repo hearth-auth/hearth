@@ -902,6 +902,7 @@ async fn a_system_realm_restore_refuses_what_the_live_api_never_creates_there() 
         leeway_seconds: IdpConfig::default_leeway_seconds(),
         want_assertions_signed: false,
         trust_asserted_email: false,
+        allow_new_users: false,
         apple: None,
         created_at: hearth::core::Timestamp::from_micros(0),
         updated_at: hearth::core::Timestamp::from_micros(0),

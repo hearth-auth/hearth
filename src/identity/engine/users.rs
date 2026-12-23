@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
 use crate::audit::{AuditAction, AuditContext};
-use crate::core::{AgentId, RealmId, SessionId, UserId};
+use crate::core::{AgentId, IdpId, RealmId, SessionId, UserId};
 use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
+use crate::identity::federation::FederatedAddress;
 use crate::identity::prelude::*;
 use crate::identity::types::{
     AgentOwner, BulkResult, CreateUserRequest, DemoSeedOutcome, DemoSeedSpec,
@@ -724,14 +725,23 @@ impl UserEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &CreateUserRequest,
-        email_verified: bool,
+        idp_id: &IdpId,
+        address: FederatedAddress,
     ) -> Result<User, IdentityError> {
         self.check_user_creation(realm_id, "provision_federated_user")?;
-        let status = if email_verified {
-            self.config.default_status
-        } else {
-            UserStatus::PendingVerification
+        let connector = self
+            .get_idp(realm_id, idp_id)?
+            .ok_or(IdentityError::FederationUnknownConnector)?;
+        if !connector.allow_new_users {
+            self.require_jit_registration_allowed(realm_id, &request.email)?;
+        }
+        let status = match address {
+            FederatedAddress::Verified | FederatedAddress::Placeholder => {
+                self.config.default_status
+            }
+            FederatedAddress::Unverified => UserStatus::PendingVerification,
         };
+        let email_verified = address == FederatedAddress::Verified;
         self.create_user_record(realm_id, request, status, email_verified, None)
     }
 
