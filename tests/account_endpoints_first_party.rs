@@ -1,5 +1,5 @@
 use hearth::identity::ClientExtensionResults;
-use hearth_test_support::common;
+use hearth_test_support::common::{self, ListedExchange};
 
 use hearth_test_support::webauthn_helper;
 
@@ -277,7 +277,7 @@ fn delegated_token(
         .client_id()
         .clone();
     h.identity()
-        .rfc8693_token_exchange(
+        .listed_exchange(
             realm,
             &Rfc8693Request {
                 client_id: exchanger,
@@ -547,9 +547,11 @@ async fn a_delegated_token_cannot_use_the_consent_and_passkey_endpoints() {
         )
         .expect("consent");
     let own_token = f.token(Some(&own));
+    let app = common::issuing_app(f.h.identity(), &f.realm);
+    let app_token = f.token(Some(&app));
     let own_consent = format!("/oauth/consents/{}", own.as_uuid());
 
-    for subject in [&f.first_party, &own_token] {
+    for subject in [&app_token, &own_token] {
         let delegated = delegated_token(&f.h, &f.realm, subject, "openid");
         for (method, uri) in [
             ("GET", "/oauth/consents"),

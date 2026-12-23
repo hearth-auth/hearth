@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::common::{self, ListedExchange};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -400,7 +400,7 @@ async fn only_an_access_token_can_be_introspected_or_exchanged() {
     let refusal = |subject: &str, actor: &str| {
         env.h
             .identity()
-            .rfc8693_token_exchange(
+            .listed_exchange(
                 &env.realm,
                 &Rfc8693Request {
                     client_id: service.clone(),

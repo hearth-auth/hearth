@@ -678,13 +678,16 @@ func makeDPopProof(priv *ecdsa.PrivateKey, htm, htu, nonce string) string { ... 
 
 ### RFC 8693 Token Exchange
 
+The application that the subject token was issued to must list the agent ID in
+`token_exchange_clients`. The new token holds the user's tool permissions for its scopes, nothing else.
+
 ```go
 vals := url.Values{
     "grant_type":            {"urn:ietf:params:oauth:grant-type:token-exchange"},
     "subject_token":         {subjectToken},
     "subject_token_type":    {"urn:ietf:params:oauth:token-type:access_token"},
     "requested_token_type":  {"urn:ietf:params:oauth:token-type:access_token"},
-    "scope":                 {"docs:read"}, // at most what the subject token and the agent's login both hold
+    "scope":                 {"docs:read"}, // at most the subject token's scope
     "client_id":             {login["client_id"].(string)},
     "client_secret":         {login["client_secret"].(string)},
 }

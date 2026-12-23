@@ -917,13 +917,16 @@ const { access_token } = await resp2.json();
 
 ### RFC 8693 Token Exchange (OBO / act chain)
 
+The application that the subject token was issued to must list the agent ID in
+`token_exchange_clients`. The new token holds the user's tool permissions for its scopes, nothing else.
+
 ```typescript
 const body = new URLSearchParams({
   grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
   subject_token: subjectToken,
   subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
   requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
-  scope: "docs:read", // at most what the subject token and the agent's login both hold
+  scope: "docs:read", // at most the subject token's scope
   client_id: agent.login.client_id,
   client_secret: agent.login.client_secret,
 });

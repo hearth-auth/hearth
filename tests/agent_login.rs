@@ -171,6 +171,8 @@ impl Fixture {
     }
 
     async fn exchange(&self, login: &Login, subject: &str) -> (StatusCode, Value) {
+        let exchanger = login.id.parse().unwrap();
+        common::list_exchanger(self.h.identity(), &self.realm, subject, &exchanger);
         self.token(&[
             ("grant_type", EXCHANGE),
             ("client_id", &login.id),
@@ -247,6 +249,7 @@ impl Fixture {
                 &user,
                 session.id(),
                 &TokenIssuanceContext {
+                    client_id: Some(common::issuing_app(identity, &self.realm)),
                     granted_scopes: std::iter::once("docs:read".to_string()).collect(),
                     ..TokenIssuanceContext::default()
                 },
@@ -335,7 +338,12 @@ async fn an_agent_signs_in_with_the_secret_of_its_login() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         body,
-        json!({"client_id": login.id, "authentication": "client_secret", "scopes": ["docs:read"]})
+        json!({
+            "client_id": login.id,
+            "authentication": "client_secret",
+            "scopes": ["docs:read"],
+            "token_exchange_clients": [],
+        })
     );
 }
 
@@ -872,6 +880,8 @@ async fn a_cut_off_ends_every_token_of_the_agent_everywhere() {
         let (_, own) = f.sign_in(&cut, Some("docs:read")).await;
         let (_, delegated) = f.exchange(&cut, &f.subject_token()).await;
         let (_, chained) = f.exchange(&last, access(&delegated)).await;
+        let onward = next.id.parse().unwrap();
+        common::list_exchanger(id, &f.realm, access(&delegated), &onward);
         let tokens = [
             ("own", access(&own)),
             ("delegated", access(&delegated)),
@@ -1038,6 +1048,8 @@ async fn an_exchange_refuses_a_cut_off_actor_token() {
     let (f, clock) = fixture_with_clock().await;
     let login = f.agent(&["docs:read"]).await;
     let subject = f.subject_token();
+    let exchanger = login.id.parse().unwrap();
+    common::list_exchanger(f.h.identity(), &f.realm, &subject, &exchanger);
     let (_, before) = f.sign_in(&login, Some("docs:read")).await;
     f.transition(&login, "suspend").await;
     clock.advance(61 * SECOND);
@@ -1541,4 +1553,37 @@ async fn disabling_the_owner_of_a_suspended_agent_keeps_its_tokens_refused() {
     set_status(&f, &owner, UserStatus::Disabled);
     clock.advance(600 * SECOND);
     assert!(!f.accepted(access(&late)));
+}
+
+#[tokio::test]
+async fn an_agent_lists_who_may_exchange_the_tokens_users_delegated_to_it() {
+    let f = fixture().await;
+    let extra = json!({"scopes": ["docs:read"], "max_delegation_depth": 3});
+    let first = f.agent_with(extra.clone()).await;
+    let second = f.agent_with(extra).await;
+    let (status, body) = f.exchange(&first, &f.subject_token()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let delegated = access(&body).to_string();
+    let onward = [
+        ("grant_type", EXCHANGE),
+        ("client_id", second.id.as_str()),
+        ("client_secret", second.secret.as_str()),
+        ("subject_token", delegated.as_str()),
+        ("subject_token_type", ACCESS),
+    ];
+    let (status, body) = f.token(&onward).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "unauthorized_client");
+
+    let path = format!("/v1/agents/{}/login", first.id);
+    let list = json!({"token_exchange_clients": [second.id]});
+    let (status, body) = f.admin(Method::PATCH, &path, Some(list.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["token_exchange_clients"],
+        list["token_exchange_clients"]
+    );
+    assert_eq!(body["scopes"], json!(["docs:read"]));
+    let (status, body) = f.token(&onward).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

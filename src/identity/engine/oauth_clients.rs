@@ -467,6 +467,9 @@ impl EmbeddedIdentityEngine {
         if let Some(declared_scopes) = &request.declared_scopes {
             client.set_declared_scopes(declared_scopes.clone());
         }
+        if let Some(exchangers) = &request.token_exchange_clients {
+            client.set_token_exchange_clients(exchangers.clone());
+        }
         if let Some(consent_spans_orgs) = request.consent_spans_orgs {
             client.set_consent_spans_orgs(consent_spans_orgs);
         }

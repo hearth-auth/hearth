@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::common::{self, ListedExchange};
 
 use std::sync::Arc;
 
@@ -36,8 +36,7 @@ fn client(h: &common::TestHarness, realm: &RealmId, secret: bool, grants: &[&str
         .clone()
 }
 
-fn subject_token(h: &common::TestHarness, realm: &RealmId) -> String {
-    h.declare_scopes(realm, &["read"]);
+fn subject_token(h: &common::TestHarness, realm: &RealmId, client: Option<&ClientId>) -> String {
     let user = h
         .identity()
         .create_user(
@@ -59,7 +58,8 @@ fn subject_token(h: &common::TestHarness, realm: &RealmId) -> String {
             user.id(),
             session.id(),
             &TokenIssuanceContext {
-                granted_scopes: std::iter::once("read".to_string()).collect(),
+                granted_scopes: std::iter::once("openid".to_string()).collect(),
+                client_id: client.cloned(),
                 ..TokenIssuanceContext::default()
             },
         )
@@ -75,12 +75,13 @@ fn exchange(
     audience: Option<&str>,
     resource: Option<&str>,
 ) -> Result<String, IdentityError> {
+    let issuing_app = common::issuing_app(h.identity(), realm);
     h.identity()
-        .rfc8693_token_exchange(
+        .listed_exchange(
             realm,
             &Rfc8693Request {
                 client_id: client.clone(),
-                subject_token: subject_token(h, realm),
+                subject_token: subject_token(h, realm, Some(&issuing_app)),
                 subject_token_type: "urn:ietf:params:oauth:token-type:access_token".to_string(),
                 actor_token: None,
                 actor_token_type: None,
@@ -188,7 +189,8 @@ async fn audience_already_in_the_subject_token_is_allowed() {
     let c = client(&h, &realm, true, &[TE]);
     let subject_aud = "hearth";
     let subject =
-        hearth::identity::tokens::decode_claims_unverified(&subject_token(&h, &realm)).unwrap();
+        hearth::identity::tokens::decode_claims_unverified(&subject_token(&h, &realm, None))
+            .unwrap();
     assert!(subject.aud.contains(subject_aud), "precondition");
     exchange(&h, &realm, &c, Some(subject_aud), None).expect("the subject's own audience");
 }
@@ -214,7 +216,7 @@ async fn public_client_token_exchange_over_http_is_refused() {
         "grant_type={TE}&client_id={}&subject_token={}\
          &subject_token_type=urn:ietf:params:oauth:token-type:access_token",
         c.as_uuid(),
-        subject_token(&h, &realm)
+        subject_token(&h, &realm, None)
     );
     let state = Arc::new(AppState::new(
         h.identity_arc(),

@@ -220,6 +220,8 @@ pub struct OAuthClient {
     frontchannel_logout_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     post_logout_redirect_uris: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    token_exchange_clients: Vec<ClientId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     assertion_public_key: Option<String>,
     #[serde(default)]
@@ -300,6 +302,7 @@ impl OAuthClient {
             backchannel_logout_uri: None,
             frontchannel_logout_uri: None,
             post_logout_redirect_uris: Vec::new(),
+            token_exchange_clients: Vec::new(),
             assertion_public_key: None,
             access_token_authorization: AccessTokenAuthorization::Embedded,
             jwks: None,
@@ -341,6 +344,7 @@ impl OAuthClient {
             backchannel_logout_uri: None,
             frontchannel_logout_uri: None,
             post_logout_redirect_uris: Vec::new(),
+            token_exchange_clients: Vec::new(),
             assertion_public_key: None,
             access_token_authorization: AccessTokenAuthorization::Embedded,
             jwks: None,
@@ -531,6 +535,14 @@ impl OAuthClient {
         self.post_logout_redirect_uris = uris;
     }
 
+    pub fn token_exchange_clients(&self) -> &[ClientId] {
+        &self.token_exchange_clients
+    }
+
+    pub(crate) fn set_token_exchange_clients(&mut self, clients: Vec<ClientId>) {
+        self.token_exchange_clients = clients;
+    }
+
     pub fn assertion_public_key(&self) -> Option<&str> {
         self.assertion_public_key.as_deref()
     }
@@ -664,6 +676,7 @@ impl OAuthClient {
             backchannel_logout_uri => "backchannel_logout_uri",
             frontchannel_logout_uri => "frontchannel_logout_uri",
             post_logout_redirect_uris => "post_logout_redirect_uris",
+            token_exchange_clients => "token_exchange_clients",
             access_token_authorization => "access_token_authorization",
             jwks => "jwks",
             id_token_signed_response_alg => "id_token_signed_response_alg",
@@ -691,6 +704,7 @@ pub struct UpdateClientRequest {
     pub backchannel_logout_uri: Option<Option<String>>,
     pub frontchannel_logout_uri: Option<Option<String>>,
     pub post_logout_redirect_uris: Option<Vec<String>>,
+    pub token_exchange_clients: Option<Vec<ClientId>>,
     pub status: Option<ApplicationStatus>,
     pub assertion_public_key: Option<Option<String>>,
     pub access_token_authorization: Option<AccessTokenAuthorization>,

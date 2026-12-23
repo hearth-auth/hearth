@@ -1282,6 +1282,24 @@ fn validate_app_consent(
     });
 }
 
+fn validate_app_exchange_clients(
+    prefix: &str,
+    app: &super::types::ApplicationYamlConfig,
+    apps: &std::collections::HashMap<String, super::types::ApplicationYamlConfig>,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    for entry in app.token_exchange_clients.iter().flatten() {
+        if !apps.contains_key(entry) && entry.parse::<crate::core::ClientId>().is_err() {
+            issues.push(ValidationIssue {
+                field: format!("{prefix}.token_exchange_clients"),
+                reason: format!(
+                    "'{entry}' is neither an application of this realm nor a client ID"
+                ),
+            });
+        }
+    }
+}
+
 fn validate_app_jwks(
     prefix: &str,
     app: &super::types::ApplicationYamlConfig,
@@ -1328,6 +1346,7 @@ fn validate_realm_applications_all(
                     }
                 }
             }
+            validate_app_exchange_clients(&prefix, app, apps, issues);
             validate_app_id_token_alg(&prefix, app, issues);
             validate_app_jwks(&prefix, app, issues);
             validate_app_require_pkce(&prefix, app, issues);

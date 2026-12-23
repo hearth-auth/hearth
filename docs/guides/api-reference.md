@@ -219,6 +219,24 @@ To give an agent a new owner, send `owner_type` and `owner_id` together to `PATC
 The new owner must be active (`403` if not). Deleting an owner still deletes its agents, so change
 the owner first.
 
+### Let an outside agent use tools
+
+An outside app that acts for a user gets the scopes that the user agrees to on the consent page.
+
+1. Declare a scope that names the tool permission, for example `mail:read` with
+   `tool.read_mail.invoke`, under `scopes` in `hearth.yaml`, and give the permission to the users.
+2. The app registers itself at `POST /register`, or you register it, and it sends the user to the
+   authorization endpoint with `scope=mail:read`.
+3. Your API or MCP server checks the `scope` of the token.
+
+The tokens of a third-party app carry no `permissions`. `POST /v1/tools/invoke` and
+`POST /oauth/authorize` therefore refuse them: use these two for your own first-party apps.
+
+Both use the same rule: a permission through a tool group counts, and a deny wins.
+`POST /oauth/authorize` answers from what the user holds now. `POST /v1/tools/invoke` also needs
+the permission in the token, so a new permission counts there from the next token on. A refusal
+there answers `403 tool_access_denied`, and `error_description` names the missing permission.
+
 ### Trust policies
 
 A policy at `/v1/cross-realm-policies` limits what administrators of the system realm may do in your
@@ -615,6 +633,26 @@ session stays live. Being named in a token's `aud` does not make a resource serv
 a session that no client owns, use the admin session API (`DELETE /admin/sessions/{id}`).
 Discovery lists the accepted methods in `introspection_endpoint_auth_methods_supported`
 and `revocation_endpoint_auth_methods_supported`.
+
+### Token exchange: acting for a user
+
+A service or an agent exchanges a user's access token (`subject_token`) for a delegated token
+(RFC 8693). The delegated token names the user in `sub` and the caller in `act.sub`.
+
+- The caller may exchange its own tokens, and the tokens of an application that lists the caller in
+  `token_exchange_clients`. Any other exchange answers `unauthorized_client`. A delegated token
+  belongs to the client in its `act.sub`. For an agent, set the list with
+  `PATCH /v1/agents/{id}/login`.
+- `permissions` holds only the tool permissions (`tool.*`, `toolgroup.*`) that the scopes of the
+  delegated token name and that the user has now. A tool deny of the user stays.
+  Ask for a scope that names a tool: with `openid` alone, the list is empty. By default a token of a
+  third-party application carries no permissions, and neither does a token delegated from it.
+- With `resource` or `audience` for another target, each scope is resolved again there. A scope that
+  the target does not define is left out; if none is left, the answer is `invalid_scope`. For a
+  third-party application, the user must have agreed to the scopes for that target, or the answer is
+  `invalid_grant`.
+- After the user revokes the delegation, the same caller cannot exchange the same subject token
+  again (`invalid_grant`).
 
 ### Realm-scoped token endpoint
 

@@ -1455,6 +1455,7 @@ Declarative OAuth 2.0 client definitions. Keyed by a **slug** (used to derive a 
 | `trust_level` | string | `third_party` | `third_party`: the user approves the application on the consent screen, its tokens carry only what the granted scopes allow, and every token request must name a scope. `first_party`: no consent screen; only for applications that you control. |
 | `require_consent` | bool | follows `trust_level` | Without `trust_level`, `false` means `first_party`. Next to `trust_level`, it must agree with it: `third_party` with `false`, or `first_party` with `true`, fails `hearth config validate` and startup. |
 | `declared_scopes` | list | `[]` | Scopes that the client may request, in addition to the OpenID Connect scopes. An empty list sets no limit. |
+| `token_exchange_clients` | list | `[]` | Clients that may exchange an access token of this application (token exchange, RFC 8693): the key of another application of the realm, or a `client_id`. An agent is listed by its agent ID. The application itself may always exchange its own tokens. |
 | `consent_spans_orgs` | bool | `false` | Whether one approval counts in every organization of the user. With `false`, the user approves once per organization. |
 | `slug` | string | the key | Short name of the application in the console and the API. It does not change the `client_id`. |
 | `client_logo_url` | string | — | Logo on the consent screen. |

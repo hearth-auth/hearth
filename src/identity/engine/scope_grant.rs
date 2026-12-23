@@ -2,7 +2,7 @@ use crate::core::{OrganizationId, RealmId, Uri, UserId};
 use crate::identity::oidc::OAuthClient;
 use crate::identity::prelude::*;
 use crate::identity::tokens::{parse_issued_client_id, TokenClaims};
-use crate::identity::types::{AuthorizationScopes, ConsentKey, User};
+use crate::identity::types::{AuthorizationScopes, ConsentKey, ConsentState, User};
 use crate::identity::{ClientTrustLevel, IdentityError};
 use crate::rbac::tool_permissions::{remove_denied_tools, ToolGroupMap};
 use crate::rbac::{Permission, RbacError, ResolvedPermissions, ScopeMode, ScopeRequest};
@@ -264,7 +264,8 @@ impl EmbeddedIdentityEngine {
                 resource: resource.as_ref(),
                 org_id,
                 mode: ScopeMode::Reissue,
-                narrowed: self.grant_family_narrowed(realm_id, claims.fid.as_deref()),
+                narrowed: claims.act.is_some()
+                    || self.grant_family_narrowed(realm_id, claims.fid.as_deref()),
                 issuing: true,
             },
         ) {
@@ -283,6 +284,61 @@ impl EmbeddedIdentityEngine {
             Err(IdentityError::InvalidGrant { .. }) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    pub(super) fn scopes_at_target(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        org_id: Option<&OrganizationId>,
+    ) -> Result<String, IdentityError> {
+        let user_id = Self::parse_user_id_claim(claims).ok();
+        let client = match claims.client_id().and_then(parse_issued_client_id) {
+            Some(client_id) => self.get_client(realm_id, &client_id)?,
+            None => None,
+        };
+        let resource = claims
+            .aud
+            .resource(&self.config.token.audience)
+            .and_then(|r| Uri::try_from(r.to_string()).ok());
+        let mut kept = Vec::new();
+        for scope in scope_list(claims.scope.as_deref()) {
+            match self.grant_scopes(
+                realm_id,
+                &ScopeGrant {
+                    user_id: user_id.as_ref(),
+                    client: client.as_ref(),
+                    requested: std::slice::from_ref(&scope),
+                    resource: resource.as_ref(),
+                    org_id,
+                    mode: ScopeMode::Reissue,
+                    narrowed: true,
+                    issuing: false,
+                },
+            ) {
+                Ok(_) => kept.push(scope),
+                Err(IdentityError::InvalidGrant { .. }) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if kept.is_empty() {
+            return Err(IdentityError::EmptyScopeIntersection);
+        }
+        if let (Some(user_id), Some(client)) = (user_id, &client) {
+            let key = ConsentKey {
+                user_id,
+                client_id: client.client_id().clone(),
+                org_id: org_id.cloned(),
+                resource,
+            };
+            if self.consent_state(realm_id, client, &key, &kept)? == ConsentState::Missing {
+                return Err(IdentityError::TokenExchangeRejected {
+                    reason: "the user has not consented to these scopes at this target".to_string(),
+                    oauth_error: "invalid_grant",
+                });
+            }
+        }
+        Ok(kept.join(" "))
     }
 
     pub(super) fn remove_what_denies_cover(

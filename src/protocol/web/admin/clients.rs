@@ -486,6 +486,7 @@ struct AppEditTemplate {
     form_trust_level: String,
     form_require_consent: bool,
     form_declared_scopes: String,
+    form_token_exchange_clients: String,
     form_client_logo_url: String,
     form_access_token_authorization: String,
     form_id_token_signed_response_alg: String,
@@ -526,6 +527,12 @@ impl AppEditTemplate {
             "third_party".to_string()
         };
         let declared_scopes = app.declared_scopes().join(" ");
+        let token_exchange_clients = app
+            .token_exchange_clients()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
         let client_logo_url = app.client_logo_url().unwrap_or("").to_string();
         let slug = app.slug().to_string();
         let require_consent = app.require_consent();
@@ -553,6 +560,7 @@ impl AppEditTemplate {
             form_trust_level: trust_level,
             form_require_consent: require_consent,
             form_declared_scopes: declared_scopes,
+            form_token_exchange_clients: token_exchange_clients,
             form_client_logo_url: client_logo_url,
             form_access_token_authorization: access_token_authorization_mode,
             form_id_token_signed_response_alg: id_token_alg.as_str().to_string(),
@@ -631,6 +639,7 @@ pub struct AppEditForm {
     pub require_consent: String,
     #[serde(default)]
     pub declared_scopes: String,
+    pub token_exchange_clients: Option<String>,
     #[serde(default)]
     pub client_logo_url: String,
     #[serde(default)]
@@ -675,9 +684,25 @@ fn edit_form_grant_types(form: &AppEditForm, existing: Option<&OAuthClient>) -> 
     grant_types
 }
 
+fn parse_exchange_clients(form: &AppEditForm) -> Result<Option<Vec<ClientId>>, IdentityError> {
+    form.token_exchange_clients
+        .as_deref()
+        .map(|list| {
+            list.split_whitespace()
+                .map(|id| {
+                    id.parse().map_err(|_| IdentityError::InvalidInput {
+                        reason: format!("'{id}' is not a client ID"),
+                    })
+                })
+                .collect()
+        })
+        .transpose()
+}
+
 fn build_app_update_request(
     form: &AppEditForm,
     existing: Option<&OAuthClient>,
+    token_exchange_clients: Option<Vec<ClientId>>,
 ) -> UpdateClientRequest {
     let redirect_uris: Vec<String> = form
         .redirect_uris
@@ -734,6 +759,7 @@ fn build_app_update_request(
         slug,
         trust_level,
         declared_scopes: Some(declared_scopes),
+        token_exchange_clients,
         consent_spans_orgs: None,
         backchannel_logout_uri: None,
         frontchannel_logout_uri: None,
@@ -762,6 +788,9 @@ fn render_app_edit_invalid(
     let mut tpl = AppEditTemplate::from_client(app, &target.0, session, state);
     tpl.error = Some(reason);
     tpl.form_client_name.clone_from(&form.client_name);
+    if let Some(exchangers) = &form.token_exchange_clients {
+        tpl.form_token_exchange_clients.clone_from(exchangers);
+    }
     tpl.form_access_token_authorization
         .clone_from(&form.access_token_authorization);
     if !form.id_token_signed_response_alg.is_empty() {
@@ -808,15 +837,19 @@ pub async fn admin_app_edit_submit(
         );
     }
 
-    let req = build_app_update_request(&form, existing.as_ref());
-
     let realm_name = target.0.name().to_string();
 
-    match state
-        .identity
-        .update_client(target.id(), &client_id, &req)
-        .await
-    {
+    let updated = match parse_exchange_clients(&form) {
+        Ok(exchangers) => {
+            let req = build_app_update_request(&form, existing.as_ref(), exchangers);
+            state
+                .identity
+                .update_client(target.id(), &client_id, &req)
+                .await
+        }
+        Err(e) => Err(e),
+    };
+    match updated {
         Ok(_client) => {
             audit_app_event(&state, &session, &target.0, &client_id, "update");
             Redirect::to(&format!(

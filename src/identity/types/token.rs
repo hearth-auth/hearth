@@ -466,6 +466,7 @@ pub struct AgentLoginRequest {
 #[derive(Clone, Debug, Default)]
 pub struct UpdateAgentLoginRequest {
     pub scopes: Option<Vec<String>>,
+    pub token_exchange_clients: Option<Vec<ClientId>>,
     pub jwks: Option<String>,
 }
 

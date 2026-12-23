@@ -570,6 +570,18 @@ An agent from before this version has no login. Create one with `POST /v1/agents
 then list its scopes with `PATCH /v1/agents/{id}/login`. The agent API keys are gone; stored keys are
 not used.
 
+### Token exchange
+
+- A client can exchange only its own tokens and the tokens of an application that lists it. The list
+  is empty after the upgrade, so an exchange across applications answers `unauthorized_client` until
+  you add each client to `token_exchange_clients` of the application that the token was issued to: in
+  `hearth.yaml`, with `PATCH /admin/applications/{id}`, or in the console. For the delegated tokens of
+  an agent, use `PATCH /v1/agents/{id}/login`.
+- A token that names no client, for example one from a magic link, cannot be exchanged.
+- An exchange for another resource keeps only the scopes that this resource defines. For a third-party
+  application, the user must have agreed to these scopes for that resource.
+- An `actor_token` without a `scope` allows nothing. Ask for the scope when you get that token.
+
 ### Realm names
 
 `hearth config validate` and the start now refuse a realm with a reserved name: a word of the admin

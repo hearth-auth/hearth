@@ -1,11 +1,14 @@
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::RealmId;
+use crate::core::{ClientId, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
-use crate::identity::tokens::TokenClaims;
+use crate::identity::tokens::{parse_issued_client_id, TokenClaims};
 use crate::identity::types::{Rfc8693Request, Rfc8693Response};
 
+use crate::rbac::tool_permissions::{is_tool_permission, remove_denied_tools};
+
+use super::scope_grant::parse_org_claim;
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
@@ -30,7 +33,7 @@ impl EmbeddedIdentityEngine {
         let subject_claims = self.exchange_subject_claims(realm_id, request, now_secs)?;
         let subject_remaining = subject_claims.exp.saturating_sub(now_secs);
 
-        let (actor_sub, actor_scope_owned, actor_permissions_owned) =
+        let (actor_sub, actor_scope_owned) =
             self.exchange_actor(realm_id, request, &subject_claims, now_secs)?;
 
         let new_depth = self.check_exchange_chain(realm_id, &actor_sub, &subject_claims)?;
@@ -47,15 +50,9 @@ impl EmbeddedIdentityEngine {
 
         let aud = self.exchange_audience(realm_id, request, &subject_claims)?;
 
-        let permissions = crate::rbac::tool_permissions::permissions_of_both(
-            &subject_claims.permissions,
-            &actor_permissions_owned,
-            &self.tool_groups(realm_id)?,
-        );
-
         let signing_key = self.get_signing_key_or_default(realm_id);
         let jti = uuid::Uuid::new_v4().to_string();
-        let issued_claims = self.exchanged_token_claims(
+        let mut issued_claims = self.exchanged_token_claims(
             realm_id,
             request,
             &subject_claims,
@@ -64,9 +61,12 @@ impl EmbeddedIdentityEngine {
             (now_secs, exp),
             &jti,
             &effective_scope,
-            permissions,
             subject_claims.custom.clone(),
         );
+        let (effective_scope, permissions) =
+            self.delegated_authority(realm_id, &subject_claims, &issued_claims)?;
+        issued_claims.scope = Some(effective_scope.clone());
+        issued_claims.permissions = permissions;
         let access_token = signing_key.issue_token(&issued_claims)?;
 
         self.audit_token_exchange(
@@ -140,11 +140,55 @@ impl EmbeddedIdentityEngine {
                 }
             }
         }
+        self.require_exchange_allowed(realm_id, &request.client_id, &subject_claims)?;
         if let Some(ref jti) = request.dpop_jti {
             self.check_and_record_dpop_jti(realm_id, jti, now_secs)?;
         }
 
         Ok(subject_claims)
+    }
+
+    fn require_exchange_allowed(
+        &self,
+        realm_id: &RealmId,
+        exchanger: &ClientId,
+        subject: &TokenClaims,
+    ) -> Result<(), IdentityError> {
+        let refuse = |reason: &str, oauth_error| {
+            Err(IdentityError::TokenExchangeRejected {
+                reason: reason.to_string(),
+                oauth_error,
+            })
+        };
+        let issued_to = subject
+            .act
+            .as_ref()
+            .map(|act| act.sub.as_str())
+            .or_else(|| subject.client_id())
+            .and_then(parse_issued_client_id);
+        let Some(issued_to) = issued_to else {
+            return refuse("subject_token names no client", "invalid_grant");
+        };
+        if issued_to != *exchanger
+            && !self
+                .get_client(realm_id, &issued_to)?
+                .is_some_and(|c| c.token_exchange_clients().contains(exchanger))
+        {
+            tracing::warn!(
+                app = %issued_to,
+                client = %exchanger,
+                "token exchange refused: add the client to token_exchange_clients of the app"
+            );
+            return refuse(
+                "the client of the subject_token does not list this client in \
+                 token_exchange_clients",
+                "unauthorized_client",
+            );
+        }
+        if self.delegation_was_revoked(realm_id, exchanger, subject)? {
+            return refuse("the user revoked this delegation", "invalid_grant");
+        }
+        Ok(())
     }
 
     fn exchange_actor(
@@ -153,7 +197,7 @@ impl EmbeddedIdentityEngine {
         request: &Rfc8693Request,
         subject_claims: &TokenClaims,
         now_secs: i64,
-    ) -> Result<(String, String, Vec<String>), IdentityError> {
+    ) -> Result<(String, String), IdentityError> {
         if let Some(ref actor_jwt) = request.actor_token {
             const JWT_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:jwt";
             if request.actor_token_type.as_deref() != Some(JWT_TOKEN_TYPE) {
@@ -211,19 +255,14 @@ impl EmbeddedIdentityEngine {
             let actor_exp = actor_claims.exp;
             self.check_and_record_actor_jti(realm_id, &actor_jti, now_secs, actor_exp)?;
 
-            let scope = actor_claims
-                .scope
-                .unwrap_or_else(|| subject_claims.scope.clone().unwrap_or_default());
-
             Ok((
                 crate::identity::tokens::issued_client_id(&request.client_id),
-                scope,
-                actor_claims.permissions.clone(),
+                actor_claims.scope.unwrap_or_default(),
             ))
         } else {
             let actor_sub = crate::identity::tokens::issued_client_id(&request.client_id);
             let actor_scope = subject_claims.scope.clone().unwrap_or_default();
-            Ok((actor_sub, actor_scope, Vec::new()))
+            Ok((actor_sub, actor_scope))
         }
     }
 
@@ -306,6 +345,32 @@ impl EmbeddedIdentityEngine {
         }
     }
 
+    fn delegated_authority(
+        &self,
+        realm_id: &RealmId,
+        subject: &TokenClaims,
+        delegated: &TokenClaims,
+    ) -> Result<(String, Vec<String>), IdentityError> {
+        let org_id =
+            self.active_org_context(realm_id, subject.oid.as_deref().and_then(parse_org_claim));
+        let mut delegated = TokenClaims {
+            azp: subject.azp.clone(),
+            permissions: subject.permissions.clone(),
+            ..delegated.clone()
+        };
+        if delegated.aud != subject.aud {
+            delegated.scope = Some(self.scopes_at_target(realm_id, &delegated, org_id.as_ref())?);
+        }
+        let mut permissions = self
+            .live_token_authority(realm_id, &delegated, org_id.as_ref(), None)?
+            .permissions;
+        permissions.retain(|p| is_tool_permission(p));
+        permissions.sort_unstable();
+        permissions.dedup();
+        remove_denied_tools(&mut permissions, &self.tool_groups(realm_id)?);
+        Ok((delegated.scope.unwrap_or_default(), permissions))
+    }
+
     fn exchanged_token_claims(
         &self,
         realm_id: &RealmId,
@@ -316,7 +381,6 @@ impl EmbeddedIdentityEngine {
         (now_secs, exp): (i64, i64),
         jti: &str,
         effective_scope: &str,
-        permissions: Vec<String>,
         custom: crate::core::CustomClaims,
     ) -> TokenClaims {
         use crate::identity::tokens::ActClaim;
@@ -344,7 +408,7 @@ impl EmbeddedIdentityEngine {
             roles: Vec::new(),
             groups: Vec::new(),
             org_groups: Vec::new(),
-            permissions,
+            permissions: Vec::new(),
             act: Some(ActClaim {
                 sub: actor_sub.to_string(),
                 act: subject_claims.act.clone().map(Box::new),

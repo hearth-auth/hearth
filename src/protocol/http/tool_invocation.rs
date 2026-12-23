@@ -121,10 +121,16 @@ async fn invoke_tool(
                 .into_response()
         }
         ToolAccessDecision::Deny => {
-            identity_error_to_response(&crate::identity::IdentityError::ToolAccessDenied {
-                tool: body.tool.clone(),
-            })
-            .into_response()
+            let (status, Json(mut refusal)) =
+                identity_error_to_response(&crate::identity::IdentityError::ToolAccessDenied {
+                    tool: body.tool.clone(),
+                });
+            refusal["error_description"] = format!(
+                "the token gives no access to this tool; ask for a scope that holds tool.{}.invoke",
+                body.tool
+            )
+            .into();
+            (status, Json(refusal)).into_response()
         }
         ToolAccessDecision::RequireApproval => {
             check_capability_token(&state, &realm_id, &headers, &body, &claims.sub).await

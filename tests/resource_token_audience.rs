@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::common::{self, ListedExchange};
 
 use std::sync::Arc;
 
@@ -106,6 +106,10 @@ async fn setup() -> Fixture {
 
 impl Fixture {
     fn token(&self, resource: Option<&str>) -> String {
+        self.token_of(resource, Some(&self.server))
+    }
+
+    fn token_of(&self, resource: Option<&str>, client: Option<&ClientId>) -> String {
         let id = self.h.identity();
         let session = id
             .create_session(&self.realm, &self.user, &SessionContext::default())
@@ -115,6 +119,7 @@ impl Fixture {
             &self.user,
             session.id(),
             &TokenIssuanceContext {
+                client_id: client.cloned(),
                 resource: resource.map(|r| Uri::try_from(r.to_string()).expect("uri")),
                 granted_scopes: std::iter::once("openid".to_string()).collect(),
                 ..TokenIssuanceContext::default()
@@ -128,7 +133,7 @@ impl Fixture {
     fn exchange(&self, subject: &str, resource: Option<&str>, audience: Option<&str>) -> String {
         self.h
             .identity()
-            .rfc8693_token_exchange(
+            .listed_exchange(
                 &self.realm,
                 &Rfc8693Request {
                     client_id: self.server.clone(),
@@ -193,9 +198,9 @@ fn audience(token: &str) -> Audience {
 #[tokio::test]
 async fn a_token_for_another_api_does_not_open_hearths_own_apis() {
     let f = setup().await;
-    let own = f.token(None);
+    let own = f.token_of(None, None);
     let bound = f.token(Some(API));
-    let exchanged = f.exchange(&own, Some(API), None);
+    let exchanged = f.exchange(&f.token(None), Some(API), None);
     assert_eq!(audience(&own), Audience::single("hearth"));
     assert_eq!(audience(&bound), Audience::single(API));
     assert_eq!(audience(&exchanged), Audience::single(API));
@@ -286,7 +291,7 @@ async fn an_api_can_exchange_its_token_for_another_api_but_not_for_hearth() {
         Audience::single(API)
     );
 
-    let refused = f.h.identity().rfc8693_token_exchange(
+    let refused = f.h.identity().listed_exchange(
         &f.realm,
         &Rfc8693Request {
             client_id: f.server.clone(),
@@ -489,7 +494,7 @@ async fn an_exchange_names_one_target() {
     let f = setup().await;
     let own = f.token(None);
     let both = |resource: &str, audience: &str| {
-        f.h.identity().rfc8693_token_exchange(
+        f.h.identity().listed_exchange(
             &f.realm,
             &Rfc8693Request {
                 client_id: f.server.clone(),

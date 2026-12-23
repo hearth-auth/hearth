@@ -149,6 +149,9 @@ impl EmbeddedIdentityEngine {
             if let Some(scopes) = &request.scopes {
                 login.set_declared_scopes(checked_scopes(scopes)?);
             }
+            if let Some(exchangers) = &request.token_exchange_clients {
+                login.set_token_exchange_clients(exchangers.clone());
+            }
             if let Some(jwks) = request.jwks.as_deref() {
                 set_login_keys(login, jwks)?;
             }
@@ -156,6 +159,10 @@ impl EmbeddedIdentityEngine {
         })?;
         let changed: Vec<_> = [
             request.scopes.as_ref().map(|_| "scopes"),
+            request
+                .token_exchange_clients
+                .as_ref()
+                .map(|_| "token_exchange_clients"),
             request.jwks.as_ref().map(|_| "keys"),
         ]
         .into_iter()

@@ -545,6 +545,7 @@ struct LoginResponse {
     client_id: String,
     authentication: &'static str,
     scopes: Vec<String>,
+    token_exchange_clients: Vec<ClientId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     client_secret: Option<String>,
 }
@@ -572,6 +573,7 @@ fn login_to_wire(
             "private_key_jwt"
         },
         scopes: login.declared_scopes().to_vec(),
+        token_exchange_clients: login.token_exchange_clients().to_vec(),
         client_secret: client_secret.map(|s| s.expose().to_string()),
     }
 }
@@ -604,6 +606,7 @@ async fn get_login(
 #[serde(deny_unknown_fields)]
 struct UpdateLoginBody {
     scopes: Option<Vec<String>>,
+    token_exchange_clients: Option<Vec<ClientId>>,
     #[serde(default, deserialize_with = "deserialize_nullable_jwks")]
     jwks: Option<Option<String>>,
 }
@@ -628,6 +631,7 @@ async fn update_login(
     }
     let request = UpdateAgentLoginRequest {
         scopes: body.scopes,
+        token_exchange_clients: body.token_exchange_clients,
         jwks: body.jwks.flatten(),
     };
     match state

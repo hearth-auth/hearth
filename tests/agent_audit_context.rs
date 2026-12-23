@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::common::{self, ListedExchange};
 
 use hearth::audit::{AuditAction, AuditEvent, AuditQuery};
 use hearth::core::{ClientId, RealmId, UserId};
@@ -51,7 +51,7 @@ fn user_token(identity: &dyn IdentityEngine, realm: &RealmId, user: &UserId) -> 
             session.id(),
             &TokenIssuanceContext {
                 amr: Vec::new(),
-                client_id: None,
+                client_id: Some(common::issuing_app(identity, realm)),
                 granted_scopes: std::iter::once(SCOPE.to_string()).collect(),
                 oid: None,
                 resource: None,
@@ -107,7 +107,7 @@ fn actor_client(identity: &dyn IdentityEngine, realm: &RealmId) -> (ClientId, St
 fn exchange(identity: &dyn IdentityEngine, realm: &RealmId, subject_token: String) -> String {
     let (client_id, actor_token) = actor_client(identity, realm);
     identity
-        .rfc8693_token_exchange(
+        .listed_exchange(
             realm,
             &Rfc8693Request {
                 client_id,

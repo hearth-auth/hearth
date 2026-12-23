@@ -2350,3 +2350,57 @@ async fn admin_sessions_list_pages_newest_first_with_a_cursor() {
         "the All list shows its total"
     );
 }
+
+#[tokio::test]
+async fn console_edit_sets_the_clients_that_may_exchange_the_tokens_of_an_app() {
+    let rig = build_rig();
+    let client = register_rp(&rig, "EdDSA");
+    let service = register_rp(&rig, "EdDSA").client_id().clone();
+    let path = format!(
+        "/ui/admin/realms/acme/applications/{}",
+        client.client_id().as_uuid()
+    );
+    let edit = format!("{path}/edit");
+    let listed = || {
+        rig.identity
+            .get_client(&rig.realm_id, client.client_id())
+            .expect("get_client")
+            .expect("the client exists")
+            .token_exchange_clients()
+            .to_vec()
+    };
+    let form = |field: &str| format!("client_name=Console+RP&{RP_FORM}{field}");
+
+    let list = format!("&token_exchange_clients={}", service.as_uuid());
+    let (status, _, body) = console_request(&rig, &edit, Some(&form(&list))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{:?}", form_error(&body));
+    assert_eq!(listed(), std::slice::from_ref(&service));
+    for page in [&path, &edit] {
+        let (_, _, body) = console_request(&rig, page, None).await;
+        assert!(body.contains(&service.as_uuid().to_string()), "{page}");
+    }
+
+    let wrong = "&token_exchange_clients=not-an-id";
+    let (status, _, body) = console_request(&rig, &edit, Some(&form(wrong))).await;
+    assert_eq!(status, StatusCode::OK);
+    let error = form_error(&body).expect("the form shows an error");
+    assert!(error.contains("not-an-id"), "got: {error}");
+    assert!(
+        body.matches("not-an-id").count() > 1,
+        "the typed list is kept"
+    );
+    assert_eq!(listed(), std::slice::from_ref(&service));
+
+    let (status, _, _) = console_request(&rig, &edit, Some(&form(""))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        listed(),
+        [service],
+        "a form without the field changes nothing"
+    );
+
+    let empty = "&token_exchange_clients=";
+    let (status, _, _) = console_request(&rig, &edit, Some(&form(empty))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(listed(), []);
+}

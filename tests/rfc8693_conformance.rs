@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::common::{self, ListedExchange};
 
 use hearth::core::RealmId;
 use hearth::core::{Clock, SystemClock};
@@ -68,7 +68,7 @@ fn make_subject_token(
             session.id(),
             &TokenIssuanceContext {
                 amr: Vec::new(),
-                client_id: None,
+                client_id: Some(common::issuing_app(identity, realm_id)),
                 granted_scopes,
                 oid: None,
                 resource: None,
@@ -193,7 +193,7 @@ async fn rfc8693_response_required_fields() {
     let subject_token = make_subject_token(identity, &realm_id, &user_id, "mcp:tools:invoke");
 
     let response = identity
-        .rfc8693_token_exchange(
+        .listed_exchange(
             &realm_id,
             &Rfc8693Request {
                 client_id: make_exchange_client(identity, &realm_id),
@@ -261,7 +261,7 @@ async fn rfc8693_err01_wrong_subject_token_type() {
     );
 
     let err = identity
-        .rfc8693_token_exchange(
+        .listed_exchange(
             &realm_id,
             &Rfc8693Request {
                 client_id: make_exchange_client(identity, &realm_id),
@@ -318,7 +318,7 @@ async fn rfc8693_err02_invalid_signature_subject_token_rejected() {
     );
 
     let err = identity
-        .rfc8693_token_exchange(
+        .listed_exchange(
             &realm_id,
             &Rfc8693Request {
                 client_id: make_exchange_client(identity, &realm_id),
@@ -369,7 +369,7 @@ async fn rfc8693_err03_scope_wider_than_subject() {
     let subject_token = make_subject_token(identity, &realm_id, &user_id, "openid");
 
     let err = identity
-        .rfc8693_token_exchange(
+        .listed_exchange(
             &realm_id,
             &Rfc8693Request {
                 client_id: make_exchange_client(identity, &realm_id),

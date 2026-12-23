@@ -4601,7 +4601,7 @@
       },
       "patch": {
         "summary": "Change the scopes or the public keys of an agent's login",
-        "description": "`scopes` lists what the agent may ask for on its own; an empty list means none. `jwks` switches the login to `private_key_jwt` and ends its client secret.",
+        "description": "`scopes` lists what the agent may ask for on its own; an empty list means none. `token_exchange_clients` lists the clients that may exchange a delegated token of this agent. `jwks` switches the login to `private_key_jwt` and ends its client secret.",
         "operationId": "updateAgentLogin",
         "tags": [
           "Agents"
@@ -4622,6 +4622,13 @@
                     "type": "array",
                     "items": {
                       "type": "string"
+                    }
+                  },
+                  "token_exchange_clients": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
                     }
                   },
                   "jwks": {
@@ -7049,7 +7056,8 @@
         "required": [
           "client_id",
           "authentication",
-          "scopes"
+          "scopes",
+          "token_exchange_clients"
         ],
         "properties": {
           "client_id": {
@@ -7066,6 +7074,13 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          },
+          "token_exchange_clients": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
             }
           },
           "client_secret": {

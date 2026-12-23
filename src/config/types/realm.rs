@@ -273,6 +273,8 @@ pub struct ApplicationYamlConfig {
     #[serde(default)]
     pub post_logout_redirect_uris: Option<Vec<String>>,
     #[serde(default)]
+    pub token_exchange_clients: Option<Vec<String>>,
+    #[serde(default)]
     pub confidential: Option<bool>,
     #[serde(default)]
     pub client_secret: Option<crate::core::FormSecret>,

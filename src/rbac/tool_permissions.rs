@@ -56,10 +56,18 @@ pub fn parse_toolgroup_permission(perm: &str) -> Option<(String, ToolPermissionK
     Some((group_name.to_string(), kind))
 }
 
-pub fn is_tool_deny(permission: &str) -> bool {
+fn tool_permission_kind(permission: &str) -> Option<ToolPermissionKind> {
     parse_tool_permission(permission)
         .or_else(|| parse_toolgroup_permission(permission))
-        .is_some_and(|(_, kind)| kind == ToolPermissionKind::Deny)
+        .map(|(_, kind)| kind)
+}
+
+pub fn is_tool_permission(permission: &str) -> bool {
+    tool_permission_kind(permission).is_some()
+}
+
+pub fn is_tool_deny(permission: &str) -> bool {
+    tool_permission_kind(permission) == Some(ToolPermissionKind::Deny)
 }
 
 pub fn remove_denied_tools<P: AsRef<str>>(permissions: &mut Vec<P>, groups: &ToolGroupMap) {
@@ -102,6 +110,15 @@ pub fn permissions_of_both(one: &[String], other: &[String], groups: &ToolGroupM
     }
     remove_denied_tools(&mut both, groups);
     both
+}
+
+pub fn allows(permissions: &[String], asked: &str, groups: &ToolGroupMap) -> bool {
+    match parse_tool_permission(asked) {
+        Some((tool, ToolPermissionKind::Invoke)) => {
+            evaluate_tool_access(permissions, &tool, groups) == ToolAccessDecision::Allow
+        }
+        _ => permissions.iter().any(|held| held == asked),
+    }
 }
 
 pub fn evaluate_tool_access(
