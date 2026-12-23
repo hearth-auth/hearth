@@ -876,7 +876,30 @@ fn inheriting(
     }
 }
 
-fn admin_holders(
+pub(crate) const OWN_ADMIN: &str = "This would take away your own access as an administrator of \
+     this server. Another administrator with hearth.admin has to do this.";
+
+pub(crate) fn takes_own_admin(
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    actor: &UserId,
+    removal: &crate::rbac::AccessRemoval,
+) -> bool {
+    crate::identity::keys::is_system_realm(realm_id)
+        && !rbac
+            .resolve_without(actor, realm_id, removal)
+            .is_ok_and(|held| {
+                held.permissions
+                    .iter()
+                    .any(|p| p.as_str() == "hearth.admin")
+            })
+}
+
+pub(crate) fn is_own_operator_account(realm_id: &RealmId, actor: &UserId, target: &UserId) -> bool {
+    crate::identity::keys::is_system_realm(realm_id) && actor == target
+}
+
+pub(crate) fn admin_holders(
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
 ) -> Result<std::collections::HashSet<UserId>, UserCeilingError> {

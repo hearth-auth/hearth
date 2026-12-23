@@ -18,6 +18,7 @@ mod resolver;
 mod roles;
 mod staging;
 mod user_grants;
+mod without;
 
 pub struct EmbeddedRbacEngine {
     store: RbacStore,

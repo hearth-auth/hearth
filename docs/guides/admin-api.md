@@ -69,6 +69,13 @@ console admits only `hearth.admin`, so the rule holds there by construction. `he
 reconciliation (`roles:`) is operator-authoritative and is not subject to it. When a reload takes
 holders of a changed role over a token limit, the log says how many users get no tokens, and the limit.
 
+**Your own operator account.** An operator, a user with `hearth.admin` in the system realm, cannot
+delete or disable their own account, and cannot take away their own `hearth.admin`, for example by
+deleting the group it comes from. `PATCH`/`DELETE /admin/users/{id}` and the `disable` operation of
+`POST /admin/users/bulk` answer `409 own_account`; the console shows the reason. Let another
+operator make the change. This is one check before the change: two operators who remove each other at
+the same moment can both succeed.
+
 ### List users
 
 `GET /admin/users`
