@@ -54,7 +54,7 @@ pub use server::{
 pub use state_machine::HearthStateMachine;
 pub use types::{
     ClusterId, FollowerStamp, ForwardedWriteOutcome, HearthLogData, HearthLogResponse, HearthNode,
-    HearthRaftConfig, RaftCommand,
+    HearthRaftConfig, RaftCommand, StoreDigest,
 };
 pub use wire::{
     APPEND_BATCH_BYTES, MAX_COMMAND_BYTES, MAX_PEER_MESSAGE_BYTES, SNAPSHOT_CHUNK_BYTES,

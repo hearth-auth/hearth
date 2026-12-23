@@ -7,11 +7,12 @@ use tokio_rustls::rustls::{
 use tonic::metadata::{MetadataMap, MetadataValue};
 use x509_parser::extensions::{GeneralName, ParsedExtension};
 
-use crate::cluster::types::ClusterId;
+use crate::cluster::types::{ClusterId, StoreDigest};
 
 pub(crate) const CLUSTER_ID_KEY: &str = "x-hearth-cluster-id";
 pub(crate) const SOURCE_NODE_KEY: &str = "x-hearth-source-node";
 pub(crate) const TARGET_NODE_KEY: &str = "x-hearth-target-node";
+pub(crate) const STORE_KEY: &str = "x-hearth-store-digest";
 pub(crate) const REFUSAL_KEY: &str = "x-hearth-peer-refusal";
 
 pub const NODE_URI_PREFIX: &str = "urn:hearth:node:";
@@ -21,6 +22,7 @@ pub struct PeerClaim {
     pub cluster_id: Option<ClusterId>,
     pub source: u64,
     pub target: u64,
+    pub store: Option<StoreDigest>,
 }
 
 impl PeerClaim {
@@ -29,6 +31,9 @@ impl PeerClaim {
             if let Ok(value) = MetadataValue::try_from(id.as_uuid().to_string()) {
                 metadata.insert(CLUSTER_ID_KEY, value);
             }
+        }
+        if let Some(Ok(value)) = self.store.map(|d| MetadataValue::try_from(hex::encode(d))) {
+            metadata.insert(STORE_KEY, value);
         }
         metadata.insert(SOURCE_NODE_KEY, MetadataValue::from(self.source));
         metadata.insert(TARGET_NODE_KEY, MetadataValue::from(self.target));
@@ -53,10 +58,19 @@ impl PeerClaim {
                     .map_err(|_| PeerRefusal::MissingIdentity)
             })
             .transpose()?;
+        let store = text(STORE_KEY)?
+            .map(|v| {
+                let mut digest = StoreDigest::default();
+                hex::decode_to_slice(v, &mut digest)
+                    .map(|()| digest)
+                    .map_err(|_| PeerRefusal::MissingIdentity)
+            })
+            .transpose()?;
         Ok(Self {
             cluster_id,
             source: node(SOURCE_NODE_KEY)?,
             target: node(TARGET_NODE_KEY)?,
+            store,
         })
     }
 }
@@ -70,16 +84,18 @@ pub enum PeerRefusal {
     WrongCluster,
     NotAMember,
     Removed,
+    OtherData,
 }
 
 impl PeerRefusal {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::MissingIdentity,
         Self::CertificateMismatch,
         Self::WrongNode,
         Self::WrongCluster,
         Self::NotAMember,
         Self::Removed,
+        Self::OtherData,
     ];
 
     #[must_use]
@@ -91,11 +107,12 @@ impl PeerRefusal {
             Self::WrongCluster => "WRONG_CLUSTER",
             Self::NotAMember => "NOT_A_MEMBER",
             Self::Removed => "REMOVED",
+            Self::OtherData => "OTHER_DATA",
         }
     }
 
-    pub(crate) fn to_status(self) -> tonic::Status {
-        let message = match self {
+    pub(crate) const fn message(self) -> &'static str {
+        match self {
             Self::MissingIdentity => {
                 "the RPC names no source or target node ID (a peer of an older Hearth build?)"
             }
@@ -107,8 +124,19 @@ impl PeerRefusal {
             Self::WrongCluster => "this RPC comes from another cluster",
             Self::NotAMember => "the sender is not a member of this node's cluster",
             Self::Removed => "the sender was removed from this cluster",
-        };
-        let message = format!("{}: {message}", self.code());
+            Self::OtherData => {
+                "the node that refuses holds data, and the cluster of the sender was not formed \
+                 from the same data. It did not join, and its data is unchanged. If its data is \
+                 the data to keep, stop every node, replace the data directory of each other node \
+                 by a copy of its data directory (without raft.db), and start them again. If the \
+                 data of the cluster is the data to keep, stop the node that refuses and start it \
+                 on an empty data directory"
+            }
+        }
+    }
+
+    pub(crate) fn to_status(self) -> tonic::Status {
+        let message = format!("{}: {}", self.code(), self.message());
         let mut status = match self {
             Self::CertificateMismatch => tonic::Status::permission_denied(message),
             _ => tonic::Status::failed_precondition(message),
@@ -172,6 +200,7 @@ pub enum Admission {
 pub struct LocalPeer {
     pub node_id: u64,
     pub cluster_id: Option<ClusterId>,
+    pub unshared_data: Option<StoreDigest>,
 }
 
 pub fn admit(
@@ -193,6 +222,9 @@ pub fn admit(
         (None, Some(theirs)) if rpc.is_from_leader() => Some(theirs),
         (None, _) => None,
     };
+    if rpc.is_raft() && local.unshared_data.is_some() && local.unshared_data != claim.store {
+        return Err(PeerRefusal::OtherData);
+    }
     match standing(claim.source) {
         PeerStanding::Retired => Err(PeerRefusal::Removed),
         PeerStanding::NotAMember if !rpc.is_raft() => Err(PeerRefusal::NotAMember),
@@ -415,6 +447,7 @@ mod tests {
         LocalPeer {
             node_id: 2,
             cluster_id,
+            unshared_data: None,
         }
     }
 
@@ -423,7 +456,56 @@ mod tests {
             cluster_id,
             source,
             target,
+            store: None,
         }
+    }
+
+    #[test]
+    fn a_node_with_data_joins_only_a_cluster_formed_from_the_same_data() {
+        let holds = |digest| LocalPeer {
+            unshared_data: Some(digest),
+            ..local(None)
+        };
+        let from = |store| PeerClaim {
+            store,
+            ..claim(Some(A), 1, 2)
+        };
+        for rpc in [
+            PeerRpc::Vote,
+            PeerRpc::AppendEntries,
+            PeerRpc::InstallSnapshot,
+        ] {
+            for other in [None, Some([8; 32])] {
+                let got = admit(holds([7; 32]), &from(other), Some(1), rpc, member);
+                assert_eq!(got, Err(PeerRefusal::OtherData), "{rpc:?} {other:?}");
+            }
+            let got = admit(holds([7; 32]), &from(Some([7; 32])), Some(1), rpc, member);
+            assert!(got.is_ok(), "{rpc:?}: {got:?}");
+            let empty = admit(local(None), &from(Some([8; 32])), Some(1), rpc, member);
+            assert!(empty.is_ok(), "an empty node joins: {rpc:?}: {empty:?}");
+        }
+        let asked = admit(
+            holds([7; 32]),
+            &from(None),
+            Some(1),
+            PeerRpc::GetNodeInfo,
+            member,
+        );
+        assert_eq!(asked, Ok(Admission::Serve), "it still says what it holds");
+    }
+
+    #[test]
+    fn the_store_digest_survives_the_metadata() {
+        let sent = PeerClaim {
+            store: Some([0xA7; 32]),
+            ..claim(Some(A), 1, 2)
+        };
+        let mut md = MetadataMap::new();
+        sent.stamp(&mut md);
+        assert_eq!(PeerClaim::read(&md), Ok(sent));
+
+        md.insert(STORE_KEY, MetadataValue::from_static("a7"));
+        assert_eq!(PeerClaim::read(&md), Err(PeerRefusal::MissingIdentity));
     }
 
     fn member(_: u64) -> PeerStanding {

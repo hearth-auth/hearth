@@ -8,8 +8,8 @@ When the Raft core of a running node stops because of an error, the process SHAL
 - **THEN** its process ends with a failure status and names the reason
 - **AND** the other two nodes stay ready
 
-### Requirement: A node with data forms a cluster only with equal peers
-A node whose store holds data SHALL initialise a cluster only after every other member answered that it belongs to no cluster and holds the same realm IDs and the same system-realm rows, node-local rate limits excepted. Until then it SHALL name a member that differs or did not answer in its log and in the answer of `POST /admin/cluster/bootstrap`, and SHALL ask again.
+### Requirement: A node forms a cluster only with equal peers
+A node, also one whose store is empty, SHALL initialise a cluster only after every other member answered that it belongs to no cluster and holds the same realm IDs and the same system-realm rows, node-local rate limits excepted. Until then it SHALL name a member that differs or did not answer in its log and in the answer of `POST /admin/cluster/bootstrap`, and SHALL ask again.
 
 #### Scenario: One node was restored and the others are empty
 - **WHEN** the lowest node ID starts on a restored store and its peers start empty
@@ -18,6 +18,36 @@ A node whose store holds data SHALL initialise a cluster only after every other 
 #### Scenario: Every node holds the same copy
 - **WHEN** every member starts on a copy of one stopped store
 - **THEN** the lowest node ID initialises the cluster
+
+#### Scenario: Only the lowest node is empty
+- **WHEN** the lowest node ID starts empty and its peers start on a store with data
+- **THEN** no cluster forms, and the log of the lowest node names a peer that holds data
+
+#### Scenario: Empty nodes start one after the other
+- **WHEN** the nodes of a new cluster start empty and one of them is not up yet
+- **THEN** no cluster forms, and the log of the lowest node names the node that did not answer
+- **AND** the cluster forms when that node is up
+
+### Requirement: A node with data refuses a cluster of other data
+A cluster SHALL keep the digest of the data it was formed from beside its cluster ID, and each node SHALL send it with every peer RPC. A node whose store held data when it started, and that has no cluster ID and no Raft log, SHALL refuse every Raft RPC that carries no such digest or another one than its own, before it stores a vote, a log entry, a snapshot or a cluster ID. It SHALL log what the operator can do.
+
+#### Scenario: A single server becomes node 2 of a new cluster
+- **WHEN** node 2 holds data, and nodes 1 and 3 start empty
+- **THEN** no cluster forms, and node 2 keeps its data
+- **AND** when nodes 1 and 3 start again on a copy of the data directory of node 2 without `raft.db`, the cluster forms and every node serves that data
+
+#### Scenario: A node with data meets a cluster that formed without it
+- **WHEN** a member of a cluster that formed empty is started on a store with data and without `raft.db`
+- **THEN** it does not join, its data is unchanged, and its log names `OTHER_DATA` and how to go on
+- **AND** the other two nodes stay ready
+
+### Requirement: An empty node does not start beside a running cluster
+The lowest node ID of `cluster.peers` SHALL NOT start when its store is empty, it has no cluster ID, `cluster.join_existing` is not set, and a peer answers that it belongs to a cluster. It SHALL name the peer and how to join or replace the node.
+
+#### Scenario: The lowest node lost its store
+- **WHEN** a member with the lowest node ID loses its data directory and starts again while its cluster runs
+- **THEN** its process ends with a failure status and names a peer that belongs to a cluster
+- **AND** the other two nodes stay ready
 
 ### Requirement: A node without its Raft log does not start
 A node whose store holds the state of a cluster SHALL NOT start when its Raft log and vote are missing. It SHALL name the file and the way to replace the node.

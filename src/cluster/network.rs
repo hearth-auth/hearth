@@ -207,6 +207,7 @@ impl LocalIdentity {
             cluster_id: self.cluster_identity.get(),
             source: self.node_id,
             target,
+            store: self.cluster_identity.store_digest(),
         }
         .stamp(request.metadata_mut());
         request

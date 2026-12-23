@@ -68,6 +68,12 @@ async fn try_clustered_node(
     ClusterEngine::build_clustered(inner, &config, &storage_cfg).await
 }
 
+async fn form_without_asking(node: &ClusterEngine) {
+    let members = node.initial_members().cloned().unwrap();
+    let raft = node.raft.as_ref().unwrap();
+    raft.initialize(members).await.unwrap();
+}
+
 fn persisted_cluster_id(engine: &ClusterEngine) -> Option<ClusterId> {
     engine
         .cluster_identity
@@ -154,11 +160,12 @@ async fn one_voter_cannot_talk_a_member_out_of_its_cluster() {
 
     let dir = tempdir().unwrap();
     let node = clustered_node(dir.path(), 1, &[2, 3]).await;
+    form_without_asking(&node).await;
     let voters = || {
         let metrics = node.raft_metrics().unwrap();
         metrics.membership_config.membership().voter_ids().count()
     };
-    assert!(eventually(|| voters() == 3).await, "node 1 initialises");
+    assert!(eventually(|| voters() == 3).await, "node 1 is initialised");
     let removed = || node.not_ready_reason() == Some("removed");
     let told = |peer| node.removal.as_ref().unwrap().told(peer);
 
@@ -260,10 +267,13 @@ async fn a_joining_node_never_initialises_a_cluster() {
 
     let control_dir = tempdir().unwrap();
     let designated = clustered_node_with(&ca, control_dir.path(), 1, &[2, 3], false).await;
+    let members = designated.initial_members().cloned().unwrap();
+    let waits = designated.initialize_cluster(members).await;
     assert!(
-        designated.cluster_id().is_some(),
-        "the lowest node ID initialises itself without the key"
+        matches!(waits, Err(ClusterError::PeerDataDiffers { peer: 2, .. })),
+        "without the key the lowest node ID asks its peers: {waits:?}"
     );
+    form_without_asking(&designated).await;
     assert_eq!(
         designated.not_ready_reason(),
         Some("no_leader"),
@@ -287,6 +297,7 @@ async fn accepted_heartbeat(
         cluster_id: Some(ClusterId::new(Uuid::from_u128(0xA))),
         source: 1,
         target: 2,
+        store: None,
     }
     .stamp(&mut md);
     let certs = vec![CertificateDer::from(ca.leaf_for_node(1).der)];
@@ -369,6 +380,7 @@ async fn a_pristine_node_adopts_a_cluster_id_only_from_an_append_entries_raft_ac
         cluster_id: Some(A),
         source: 1,
         target: 2,
+        store: None,
     }
     .stamp(&mut md);
     let certs = vec![CertificateDer::from(ca.leaf_for_node(1).der)];

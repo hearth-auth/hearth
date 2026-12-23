@@ -4,3 +4,5 @@
 - [x] 1.2 End the process when the Raft core stopped
 - [x] 1.3 Refuse to start when the store holds a cluster's state and the Raft log is missing
 - [x] 1.4 Compare the store with every peer before a node with data initialises a cluster
+- [x] 1.5 Ask the peers before an empty node initialises a cluster too, and refuse to start beside a running one
+- [x] 1.6 Refuse every Raft RPC of a cluster that was not formed from the data this node holds

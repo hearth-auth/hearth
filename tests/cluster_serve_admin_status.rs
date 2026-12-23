@@ -1210,3 +1210,180 @@ async fn a_leader_that_stopped_with_a_backlog_starts_again() {
 
     await_readyz(&f.client, nodes[leader].port, (200, "\"ready\""), 40, logs).await;
 }
+
+const FORMED: &str = "Raft membership initialised";
+
+struct ThreeOfFour {
+    all: FourNodes,
+    configs: Vec<PathBuf>,
+}
+
+impl ThreeOfFour {
+    fn new() -> Self {
+        let all = FourNodes::new();
+        let configs = all.nodes[..3]
+            .iter()
+            .map(|n| write_config(all.path(), n, &all.nodes[..3]))
+            .collect();
+        Self { all, configs }
+    }
+
+    fn start(&self, id: usize) -> Server {
+        spawn_node(
+            self.all.path(),
+            &self.all.nodes[id - 1],
+            &self.configs[id - 1],
+        )
+        .0
+    }
+
+    fn start_seeded(&self, id: usize) -> Server {
+        copy_dir(&self.all.seed, &self.all.path().join(format!("data{id}")));
+        self.start(id)
+    }
+
+    async fn node_1_logs(&self, words: &[&str]) {
+        poll::eventually(Duration::from_secs(30), async || {
+            let log = self.all.log_of(1);
+            if words.iter().all(|word| log.contains(word)) {
+                Ok(())
+            } else {
+                Err(Diagnosis(move || format!("no {words:?} in:\n{log}")))
+            }
+        })
+        .await;
+    }
+
+    async fn no_cluster_forms(&self) {
+        poll::throughout(Duration::from_secs(8), async || {
+            let log = self.all.log_of(1);
+            if log.contains(FORMED) {
+                Err(Diagnosis(move || {
+                    format!("node 1 formed a cluster:\n{log}")
+                }))
+            } else {
+                Ok(())
+            }
+        })
+        .await;
+    }
+
+    async fn follow_the_text_and_keep_the_data_of_node_2(&self, token: &str) {
+        let data = |id: usize| self.all.path().join(format!("data{id}"));
+        for id in [1, 3] {
+            std::fs::remove_dir_all(data(id)).expect("remove the store of the other node");
+            copy_dir(&data(2), &data(id));
+            std::fs::remove_file(data(id).join("raft.db")).expect("remove raft.db");
+        }
+        let _nodes = [1, 2, 3].map(|id| self.start(id));
+        self.ready(&[1, 2, 3]).await;
+        for node in &self.all.nodes[..3] {
+            let url = node_url(node, "/admin/cluster/members");
+            let (status, body) =
+                admin_json(&self.all.client, reqwest::Method::GET, &url, token, None).await;
+            assert_eq!(status, 200, "node {} lost data: {body}", node.id);
+        }
+    }
+
+    async fn ready(&self, ids: &[usize]) {
+        for id in ids {
+            let port = self.all.nodes[id - 1].port;
+            let ready = (200, "\"ready\"");
+            await_readyz(&self.all.client, port, ready, 60, || self.all.logs()).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_cluster_forms_once_every_peer_has_answered() {
+    let f = ThreeOfFour::new();
+    let _first = f.start(1);
+    let _second = f.start(2);
+    f.node_1_logs(&["not formed; trying again", "node 3", "no answer"])
+        .await;
+    f.no_cluster_forms().await;
+
+    let _third = f.start(3);
+    f.ready(&[1, 2, 3]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_lowest_node_forms_no_cluster_beside_a_node_that_holds_data() {
+    let f = ThreeOfFour::new();
+    let token = mint_token(&f.all.seed, &f.configs[1]);
+    let first = f.start(1);
+    let second = f.start_seeded(2);
+    let third = f.start(3);
+    f.node_1_logs(&["not formed; trying again", "node 2", "it holds data"])
+        .await;
+    f.no_cluster_forms().await;
+
+    drop((first, second, third));
+    f.follow_the_text_and_keep_the_data_of_node_2(&token).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_holds_data_refuses_a_cluster_without_that_data() {
+    let f = ThreeOfFour::new();
+    let token = mint_token(&f.all.seed, &f.configs[1]);
+    let first = f.start(1);
+    let second = f.start(2);
+    let third = f.start(3);
+    f.ready(&[1, 2, 3]).await;
+
+    drop(second);
+    std::fs::remove_dir_all(f.all.path().join("data2")).expect("remove the store of node 2");
+    let second = f.start_seeded(2);
+    poll::eventually(Duration::from_secs(30), async || {
+        let log = f.all.log_of(2);
+        if log.contains("OTHER_DATA") && log.contains("replace the data directory") {
+            Ok(())
+        } else {
+            Err(Diagnosis(move || format!("node 2 did not refuse:\n{log}")))
+        }
+    })
+    .await;
+    poll::throughout(Duration::from_secs(5), async || {
+        let log = f.all.log_of(2);
+        if log.contains("joined cluster") {
+            Err(Diagnosis(move || format!("node 2 joined:\n{log}")))
+        } else {
+            Ok(())
+        }
+    })
+    .await;
+    f.ready(&[1, 3]).await;
+
+    drop((first, second, third));
+    f.follow_the_text_and_keep_the_data_of_node_2(&token).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lowest_node_that_lost_its_store_does_not_start_beside_its_cluster() {
+    let f = ThreeOfFour::new();
+    let first = f.start_seeded(1);
+    let _others = [f.start_seeded(2), f.start_seeded(3)];
+    f.ready(&[1, 2, 3]).await;
+
+    drop(first);
+    std::fs::remove_dir_all(f.all.path().join("data1")).expect("lose the store");
+    let mut wiped = f.start(1);
+    let status = poll::eventually(Duration::from_secs(30), || {
+        let ended = wiped.0.try_wait().expect("try_wait");
+        let all = &f.all;
+        async move { ended.ok_or(Diagnosis(move || all.logs())) }
+    })
+    .await;
+
+    assert!(!status.success(), "{status}");
+    let log = f.all.log_of(1);
+    for word in [
+        "already belongs to a cluster",
+        "join_existing",
+        "new node ID",
+    ] {
+        assert!(log.contains(word), "{word}:\n{log}");
+    }
+    assert!(!log.contains(FORMED), "{log}");
+    f.ready(&[2, 3]).await;
+}

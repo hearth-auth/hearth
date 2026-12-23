@@ -13,6 +13,7 @@ use hearth::audit::{AuditAction, AuditEngine, AuditQuery, CreateAuditEvent, Embe
 use hearth::cluster::peer_identity::PeerStanding;
 use hearth::cluster::{
     ClusterEngine, ClusterId, FollowerStamp, IncomingRpcDispatch, LeaderRpcAnswer, NodeInfo,
+    StoreDigest,
 };
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
 use hearth::identity::prelude::*;
@@ -770,7 +771,15 @@ impl IncomingRpcDispatch for HeldAdoption {
         IncomingRpcDispatch::expect_cluster_id(&*self.engine);
     }
 
-    async fn adopt_cluster_id(&self, id: ClusterId) -> Result<ClusterId, String> {
+    fn unshared_data(&self) -> Option<StoreDigest> {
+        IncomingRpcDispatch::unshared_data(&*self.engine)
+    }
+
+    async fn adopt_cluster_id(
+        &self,
+        id: ClusterId,
+        formed_from: Option<StoreDigest>,
+    ) -> Result<ClusterId, String> {
         if self.fail_first.swap(false, Ordering::SeqCst) {
             return Err("injected: the cluster ID write to raft.db failed".to_string());
         }
@@ -779,7 +788,7 @@ impl IncomingRpcDispatch for HeldAdoption {
             .wait_for(|released| *released)
             .await
             .map_err(|e| e.to_string())?;
-        IncomingRpcDispatch::adopt_cluster_id(&*self.engine, id).await
+        IncomingRpcDispatch::adopt_cluster_id(&*self.engine, id, formed_from).await
     }
 
     async fn append_entries(

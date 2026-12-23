@@ -10,7 +10,7 @@ use redb::{Database, ReadableTable, TableDefinition};
 use tokio::sync::Notify;
 use tracing::{debug, trace};
 
-use crate::cluster::types::{ClusterId, HearthRaftConfig};
+use crate::cluster::types::{ClusterId, HearthRaftConfig, StoreDigest};
 
 const LOG_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("raft_log");
 const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("raft_meta");
@@ -19,6 +19,7 @@ const KEY_VOTE: &str = "vote";
 const KEY_LAST_PURGED: &str = "last_purged";
 const KEY_COMMITTED: &str = "committed";
 const KEY_CLUSTER_ID: &str = "cluster_id";
+const KEY_FORMED_FROM: &str = "formed_from";
 const KEY_REMOVED: &str = "removed";
 
 fn io_err(e: impl std::error::Error + Send + Sync + 'static) -> StorageError<u64> {
@@ -187,12 +188,17 @@ impl HearthLogStore {
     pub fn cluster_identity(&self) -> Result<Arc<ClusterIdentity>, StorageError<u64>> {
         let identity = ClusterIdentity {
             slot: OnceLock::new(),
+            formed_from: OnceLock::new(),
+            started_with: OnceLock::new(),
             store: Some(Arc::clone(&self.inner)),
             expected: AtomicBool::new(false),
             held: Notify::new(),
         };
         if let Some(id) = identity.persisted()? {
             let _ = identity.slot.set(id);
+            if let Some(digest) = identity.persisted_store()? {
+                let _ = identity.formed_from.set(digest);
+            }
         }
         Ok(Arc::new(identity))
     }
@@ -200,6 +206,8 @@ impl HearthLogStore {
 
 pub struct ClusterIdentity {
     slot: OnceLock<ClusterId>,
+    formed_from: OnceLock<StoreDigest>,
+    started_with: OnceLock<(StoreDigest, bool)>,
     store: Option<Arc<Mutex<Inner>>>,
     expected: AtomicBool,
     held: Notify,
@@ -214,6 +222,8 @@ impl ClusterIdentity {
         }
         Arc::new(Self {
             slot,
+            formed_from: OnceLock::new(),
+            started_with: OnceLock::new(),
             store: None,
             expected: AtomicBool::new(false),
             held: Notify::new(),
@@ -223,6 +233,38 @@ impl ClusterIdentity {
     #[must_use]
     pub fn get(&self) -> Option<ClusterId> {
         self.slot.get().copied()
+    }
+
+    pub(crate) fn started_with(&self, digest: StoreDigest, empty: bool) {
+        let _ = self.started_with.set((digest, empty));
+    }
+
+    pub(crate) fn store_digest(&self) -> Option<StoreDigest> {
+        let started_with = || self.started_with.get().map(|(digest, _)| digest);
+        self.formed_from.get().or_else(started_with).copied()
+    }
+
+    pub(crate) fn unshared_data(&self) -> Option<StoreDigest> {
+        if self.get().is_some() {
+            return None;
+        }
+        self.started_with
+            .get()
+            .filter(|(_, empty)| !empty)
+            .map(|(digest, _)| *digest)
+    }
+
+    fn persisted_store(&self) -> Result<Option<StoreDigest>, StorageError<u64>> {
+        let Some(store) = &self.store else {
+            return Ok(None);
+        };
+        let inner = store
+            .lock()
+            .map_err(|e| read_err(std::io::Error::other(e.to_string())))?;
+        inner
+            .read_meta(KEY_FORMED_FROM)?
+            .map(|bytes| StoreDigest::try_from(bytes.as_slice()).map_err(read_err))
+            .transpose()
     }
 
     pub fn persisted(&self) -> Result<Option<ClusterId>, StorageError<u64>> {
@@ -238,12 +280,16 @@ impl ClusterIdentity {
             .transpose()
     }
 
-    pub async fn adopt(&self, id: ClusterId) -> Result<ClusterId, StorageError<u64>> {
+    pub async fn adopt(
+        &self,
+        id: ClusterId,
+        formed_from: Option<StoreDigest>,
+    ) -> Result<ClusterId, StorageError<u64>> {
         if let Some(current) = self.get() {
             return Ok(current);
         }
         let Some(store) = self.store.clone() else {
-            return Ok(self.hold(id));
+            return Ok(self.hold(id, formed_from));
         };
         let held = tokio::task::spawn_blocking(move || -> Result<ClusterId, StorageError<u64>> {
             let inner = store
@@ -252,15 +298,21 @@ impl ClusterIdentity {
             if let Some(held) = inner.read_meta(KEY_CLUSTER_ID)? {
                 return decode_cluster_id(&held);
             }
+            if let Some(digest) = formed_from {
+                inner.write_meta(KEY_FORMED_FROM, &digest)?;
+            }
             inner.write_meta(KEY_CLUSTER_ID, id.as_uuid().as_bytes())?;
             Ok(id)
         })
         .await
         .map_err(|e| io_err(std::io::Error::other(e.to_string())))??;
-        Ok(self.hold(held))
+        Ok(self.hold(held, formed_from))
     }
 
-    fn hold(&self, id: ClusterId) -> ClusterId {
+    fn hold(&self, id: ClusterId, formed_from: Option<StoreDigest>) -> ClusterId {
+        if let Some(digest) = formed_from {
+            let _ = self.formed_from.set(digest);
+        }
         let held = *self.slot.get_or_init(|| id);
         self.held.notify_waiters();
         held
@@ -734,9 +786,14 @@ mod tests {
         };
         tokio::task::yield_now().await;
         assert!(!waiter.is_finished(), "forwardable without a cluster ID");
-        identity.adopt(A).await.unwrap();
+        identity.adopt(A, Some([7; 32])).await.unwrap();
 
         assert!(waiter.await.unwrap(), "not forwardable once adopted");
+        assert_eq!(
+            store.cluster_identity().unwrap().store_digest(),
+            Some([7; 32]),
+            "a restarted node still knows what its cluster was formed from"
+        );
         assert!(
             tokio::time::Instant::now() < deadline,
             "woken by the deadline, not by the adoption"

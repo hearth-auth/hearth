@@ -344,6 +344,7 @@ async fn every_outgoing_rpc_carries_the_identity_metadata() {
         cluster_id: Some(cluster_id),
         source: 1,
         target: 2,
+        store: None,
     });
     let seen = peer.seen.lock().unwrap().clone();
     let rpcs: Vec<_> = seen.iter().map(|(rpc, _)| *rpc).collect();

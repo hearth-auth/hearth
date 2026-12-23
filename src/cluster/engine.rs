@@ -16,7 +16,9 @@ use crate::cluster::read_gate::{ReadGate, Refusal};
 use crate::cluster::removal::{self, Removal};
 use crate::cluster::server::{IncomingRpcDispatch, LeaderRpcAnswer};
 use crate::cluster::state_machine::{HearthStateMachine, RetiredNodes};
-use crate::cluster::types::{ClusterId, FollowerStamp, HearthNode, HearthRaftConfig, RaftCommand};
+use crate::cluster::types::{
+    ClusterId, FollowerStamp, HearthNode, HearthRaftConfig, RaftCommand, StoreDigest,
+};
 use crate::cluster::wire::{self, SNAPSHOT_CHUNK_BYTES};
 use crate::cluster::ClusterConfig;
 use crate::cluster::ReplicatedWriteObserver;
@@ -114,10 +116,11 @@ pub enum ClusterError {
     JoinsExisting,
 
     #[error(
-        "this node holds data, and node {peer} is not confirmed to hold the same data: {why}. A \
-         cluster does not copy data that was there before it formed, so the nodes would differ \
-         for ever. Stop every node, copy this node's data directory (without raft.db) to the \
-         others, and start them again. This node keeps asking and forms the cluster when they match"
+        "node {peer} is not confirmed to hold the same data as this node: {why}. A cluster does \
+         not copy data that was there before it formed, so the nodes would differ for ever. If a \
+         node holds data, stop every node, copy that data directory (without raft.db) to the \
+         others, and start them again. This node keeps asking and forms the cluster when every \
+         peer answers and all match"
     )]
     PeerDataDiffers { peer: u64, why: String },
 
@@ -172,6 +175,13 @@ pub enum ClusterBuildError {
     Tls(#[from] std::io::Error),
     #[error("failed to initialise Raft: {0}")]
     RaftInit(String),
+    #[error(
+        "this node holds no data, and node {peer} already belongs to a cluster. If node {node_id} \
+         was a member and lost its store, replace it by a new node ID with `hearth cluster \
+         members replace`. If it is new, set cluster.join_existing and add it with `hearth \
+         cluster members add`"
+    )]
+    PeersHaveACluster { node_id: u64, peer: u64 },
 }
 
 pub struct StartUpReads {
@@ -309,6 +319,9 @@ impl ClusterEngine {
         let cluster_identity = log_store
             .cluster_identity()
             .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
+        if let Some(held) = &held {
+            held.tell(&cluster_identity);
+        }
         let (removal, removed_mark) = open_removal(&log_store).await?;
 
         let network_factory = build_network_factory(config, &cluster_identity, &read_gate, faults)
@@ -359,7 +372,7 @@ impl ClusterEngine {
             config,
             &initial_members,
         )
-        .await;
+        .await?;
 
         info!(
             node_id = config.node_id,
@@ -399,7 +412,7 @@ impl ClusterEngine {
         forming: &Arc<forming::Forming>,
         config: &ClusterConfig,
         initial_members: &BTreeMap<u64, HearthNode>,
-    ) {
+    ) -> Result<(), ClusterBuildError> {
         let designated_initialiser = initial_members.keys().copied().min();
         if !config.join_existing
             && !config.peers.is_empty()
@@ -412,8 +425,9 @@ impl ClusterEngine {
                 config.node_id,
                 initial_members.clone(),
             )
-            .await;
+            .await?;
         }
+        Ok(())
     }
 
     pub async fn initialize_cluster(
@@ -918,12 +932,23 @@ impl IncomingRpcDispatch for ClusterEngine {
         }
     }
 
-    async fn adopt_cluster_id(&self, id: ClusterId) -> Result<ClusterId, String> {
+    fn unshared_data(&self) -> Option<StoreDigest> {
+        self.cluster_identity.as_ref()?.unshared_data()
+    }
+
+    async fn adopt_cluster_id(
+        &self,
+        id: ClusterId,
+        formed_from: Option<StoreDigest>,
+    ) -> Result<ClusterId, String> {
         let identity = self
             .cluster_identity
             .as_ref()
             .ok_or("Raft not initialised")?;
-        identity.adopt(id).await.map_err(|e| e.to_string())
+        identity
+            .adopt(id, formed_from)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     async fn append_entries(
@@ -1024,7 +1049,7 @@ async fn initialize_with_cluster_id(
     }
     forming.check_peers(node_id, &members).await?;
     let cluster_id = identity
-        .adopt(ClusterId::random())
+        .adopt(ClusterId::random(), identity.store_digest())
         .await
         .map_err(|e| ClusterError::Raft(format!("cannot persist the cluster ID: {e}")))?;
     raft.initialize(members).await.map_err(|e| match e {
@@ -1159,7 +1184,7 @@ async fn open_state(
     store: Arc<EmbeddedStorageEngine>,
     observer: &Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
     raft_db_path: &std::path::Path,
-) -> Result<(HearthStateMachine, Option<forming::StoreDigest>), ClusterBuildError> {
+) -> Result<(HearthStateMachine, Option<forming::HeldData>), ClusterBuildError> {
     let log_state = openraft::storage::RaftLogStorage::get_log_state(log_store)
         .await
         .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
@@ -1182,7 +1207,7 @@ async fn open_state(
     if !log_is_empty {
         return Ok((state_machine, None));
     }
-    let held = spawn_blocking(move || forming::StoreDigest::of(&*store))
+    let held = spawn_blocking(move || forming::HeldData::of(&*store))
         .await
         .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
         .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?;

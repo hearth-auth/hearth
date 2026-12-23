@@ -14,7 +14,7 @@ use crate::cluster::node_info::NodeInfo;
 use crate::cluster::peer_identity::{
     admit, certificate_node_id, Admission, LocalPeer, PeerClaim, PeerRefusal, PeerRpc, PeerStanding,
 };
-use crate::cluster::types::{ClusterId, FollowerStamp};
+use crate::cluster::types::{ClusterId, FollowerStamp, StoreDigest};
 
 use crate::cluster::rpc::{
     self,
@@ -32,11 +32,14 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
 
     fn peer_standing(&self, node: u64) -> PeerStanding;
 
+    fn unshared_data(&self) -> Option<StoreDigest>;
+
     fn expect_cluster_id(&self);
 
     fn adopt_cluster_id(
         &self,
         id: ClusterId,
+        formed_from: Option<StoreDigest>,
     ) -> impl std::future::Future<Output = Result<ClusterId, String>> + Send;
 
     fn append_entries(
@@ -110,6 +113,7 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         let local = LocalPeer {
             node_id: self.node_id,
             cluster_id: self.dispatch.cluster_id(),
+            unshared_data: self.dispatch.unshared_data(),
         };
         let admission = admit(local, &claim, cert_node, rpc, |node| {
             self.dispatch.peer_standing(node)
@@ -136,8 +140,9 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         };
         let dispatch = Arc::clone(&self.dispatch);
         let (node_id, leader) = (self.node_id, admitted.claim.source);
+        let formed_from = admitted.claim.store;
         let adoption = tokio::spawn(async move {
-            let held = dispatch.adopt_cluster_id(id).await;
+            let held = dispatch.adopt_cluster_id(id, formed_from).await;
             match &held {
                 Ok(held) if *held == id => info!(
                     node_id,
@@ -182,6 +187,7 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
                 ?source,
                 ?target,
                 refusal = refusal.code(),
+                reason = refusal.message(),
                 "refused a peer RPC (logged at most every 30 s)"
             );
         } else {
@@ -518,9 +524,17 @@ impl IncomingRpcDispatch for NoopDispatch {
         PeerStanding::Pristine
     }
 
+    fn unshared_data(&self) -> Option<StoreDigest> {
+        None
+    }
+
     fn expect_cluster_id(&self) {}
 
-    async fn adopt_cluster_id(&self, _id: ClusterId) -> Result<ClusterId, String> {
+    async fn adopt_cluster_id(
+        &self,
+        _id: ClusterId,
+        _formed_from: Option<StoreDigest>,
+    ) -> Result<ClusterId, String> {
         Err("Raft engine not initialised".to_string())
     }
 
@@ -652,7 +666,15 @@ mod tests {
             self.identity.expect();
         }
 
-        async fn adopt_cluster_id(&self, id: ClusterId) -> Result<ClusterId, String> {
+        fn unshared_data(&self) -> Option<StoreDigest> {
+            self.identity.unshared_data()
+        }
+
+        async fn adopt_cluster_id(
+            &self,
+            id: ClusterId,
+            formed_from: Option<StoreDigest>,
+        ) -> Result<ClusterId, String> {
             if let Some(hold) = &self.hold {
                 hold.reached.send_replace(true);
                 let mut release = hold.release.clone();
@@ -661,7 +683,10 @@ mod tests {
                     .await
                     .map_err(|e| e.to_string())?;
             }
-            self.identity.adopt(id).await.map_err(|e| e.to_string())
+            self.identity
+                .adopt(id, formed_from)
+                .await
+                .map_err(|e| e.to_string())
         }
 
         async fn append_entries(
@@ -714,6 +739,7 @@ mod tests {
             cluster_id,
             source,
             target,
+            store: None,
         }
         .stamp(&mut md);
         md
