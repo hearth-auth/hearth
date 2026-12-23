@@ -4,6 +4,7 @@ mod credentials;
 pub mod cross_realm;
 mod error;
 mod keycloak;
+mod realm_access;
 mod restrictions;
 
 pub use auth0::{

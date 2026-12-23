@@ -11,7 +11,8 @@ use crate::identity::{
     AgentOwner, CreateAgentRequest, CreateOrganizationRequest, OrganizationRole,
 };
 use crate::rbac::{
-    AssignRoleRequest, CreateRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Subject,
+    AssignRoleRequest, CreateGroupRequest, CreateRoleRequest, EmbeddedRbacEngine, GroupId,
+    GroupMember, Permission, RbacEngine, RoleId, Scope, Subject, UserPermissionGrant,
 };
 use crate::storage::{ScanEntry, StorageError};
 
@@ -204,6 +205,14 @@ impl Portal {
         &self,
         destination: &RealmId,
     ) -> Result<CrossRealmMigrationReport, CrossRealmMigrationError> {
+        self.migrate(destination, true)
+    }
+
+    fn migrate(
+        &self,
+        destination: &RealmId,
+        move_semantics: bool,
+    ) -> Result<CrossRealmMigrationReport, CrossRealmMigrationError> {
         execute_cross_realm_migration(
             &self.engine,
             self.rbac.as_ref(),
@@ -211,7 +220,10 @@ impl Portal {
             &self.source,
             destination,
             "old-portal",
-            &CrossRealmMigrateOptions::default(),
+            &CrossRealmMigrateOptions {
+                move_semantics,
+                ..CrossRealmMigrateOptions::default()
+            },
         )
     }
 
@@ -280,7 +292,7 @@ fn an_unfinished_move_refuses_another_destination_and_changes_nothing() {
         let source = portal.is_complete_in(&portal.source);
 
         match portal.move_to(&portal.other) {
-            Ok(report) if matches!(first, Err(CrossRealmMigrationError::NotRecorded { .. })) => {
+            Ok(report) if matches!(first, Err(CrossRealmMigrationError::NotStarted { .. })) => {
                 assert_eq!(report.migrated, 1, "{when}");
                 assert!(portal.is_complete_in(&portal.other), "{when}");
                 continue;
@@ -374,5 +386,385 @@ fn corporate_provider(realm: &RealmId) -> IdpConfig {
         apple: None,
         created_at: now,
         updated_at: now,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Access {
+    RealmRole,
+    OrganizationRole,
+    AdditionalRole,
+    Group,
+    Permission,
+}
+
+const ALL_ACCESS: [Access; 5] = [
+    Access::RealmRole,
+    Access::OrganizationRole,
+    Access::AdditionalRole,
+    Access::Group,
+    Access::Permission,
+];
+
+impl Access {
+    fn name(self) -> &'static str {
+        match self {
+            Self::RealmRole => "auditor",
+            Self::OrganizationRole => "reviewer",
+            Self::AdditionalRole => "planner",
+            Self::Group => "staff",
+            Self::Permission => "docs.direct",
+        }
+    }
+}
+
+fn permission(name: &str) -> Permission {
+    Permission::new(name).expect("permission")
+}
+
+impl Portal {
+    fn acme(&self, realm: &RealmId) -> OrganizationId {
+        let org = self.engine.get_organization_by_slug(realm, "acme");
+        org.expect("read").expect("org").id().clone()
+    }
+
+    fn role(&self, realm: &RealmId, name: &str, gives: &str) -> RoleId {
+        let request = CreateRoleRequest {
+            name: name.to_string(),
+            permissions: vec![permission(gives)],
+            ..Default::default()
+        };
+        self.rbac.create_role(realm, &request).expect("role").id
+    }
+
+    fn assign(&self, realm: &RealmId, subject: Subject, role_id: RoleId, scope: Scope) {
+        let request = AssignRoleRequest {
+            subject,
+            role_id,
+            scope,
+            assigned_by: None,
+        };
+        self.rbac.assign_role(realm, &request).expect("assign");
+    }
+
+    fn define(&self, realm: &RealmId, access: Access, gives: &str) {
+        match access {
+            Access::RealmRole | Access::OrganizationRole | Access::AdditionalRole => {
+                self.role(realm, access.name(), gives);
+            }
+            Access::Group => {
+                let role = self.role(realm, "staff-role", gives);
+                let group = CreateGroupRequest {
+                    name: "Staff".to_string(),
+                    slug: "staff".to_string(),
+                    description: None,
+                };
+                let group = self.rbac.create_group(realm, &group).expect("group");
+                self.assign(realm, Subject::Group(group.id), role, Scope::Realm);
+            }
+            Access::Permission => self
+                .rbac
+                .reconcile_permissions(realm, &[access.name().to_string()])
+                .expect("permission"),
+        }
+    }
+
+    fn group(&self, realm: &RealmId) -> Option<GroupId> {
+        let page = crate::core::PageRequest::new(0, 100);
+        let groups = self.rbac.list_groups(realm, &page).expect("groups").items;
+        groups.into_iter().find(|g| g.slug == "staff").map(|g| g.id)
+    }
+
+    fn give(&self, access: Access) {
+        let (realm, user) = (&self.source, Subject::User(self.user.clone()));
+        let role = || {
+            let role = self.rbac.get_role_by_name(realm, access.name());
+            role.expect("read").expect("role").id
+        };
+        let org_id = self.acme(realm);
+        match access {
+            Access::RealmRole => self.assign(realm, user, role(), Scope::Realm),
+            Access::OrganizationRole => self.assign(realm, user, role(), Scope::Org { org_id }),
+            Access::AdditionalRole => self
+                .rbac
+                .add_additional_role(realm, &org_id, &self.user, access.name(), None)
+                .expect("additional role"),
+            Access::Group => {
+                let group = self.group(realm).expect("group");
+                self.rbac
+                    .add_group_member(realm, &group, &GroupMember::User(self.user.clone()))
+                    .expect("group member");
+            }
+            Access::Permission => {
+                self.grant(access.name());
+            }
+        }
+    }
+
+    fn grant(&self, name: &str) {
+        let grant = UserPermissionGrant {
+            realm_id: self.source.clone(),
+            user_id: self.user.clone(),
+            permission: permission(name),
+            scope: Scope::Realm,
+            granted_at: Timestamp::from_micros(1),
+            granted_by: None,
+        };
+        self.rbac
+            .seed_user_permission_unchecked(&self.source, &grant)
+            .expect("grant");
+    }
+
+    fn has(&self, realm: &RealmId, access: Access) -> bool {
+        let org_id = self.acme(realm);
+        let assigned = |scope: Scope| {
+            let roles = self.rbac.list_user_assignments(realm, &self.user);
+            roles.expect("roles").iter().any(|a| {
+                let role = self.rbac.get_role(realm, &a.role_id).expect("read");
+                a.scope == scope && role.is_some_and(|role| role.name == access.name())
+            })
+        };
+        match access {
+            Access::RealmRole => assigned(Scope::Realm),
+            Access::OrganizationRole => assigned(Scope::Org { org_id }),
+            Access::AdditionalRole => self
+                .rbac
+                .list_additional_roles(realm, &org_id, &self.user)
+                .expect("additional roles")
+                .contains(&access.name().to_string()),
+            Access::Group => self.group(realm).is_some_and(|group| {
+                let members = self.rbac.list_group_members(realm, &group, None, 10);
+                let member = GroupMember::User(self.user.clone());
+                members.expect("members").items.contains(&member)
+            }),
+            Access::Permission => self
+                .rbac
+                .list_user_permissions(realm, &self.user)
+                .expect("permissions")
+                .iter()
+                .any(|grant| {
+                    grant.permission.as_str() == access.name() && &grant.realm_id == realm
+                }),
+        }
+    }
+
+    fn in_source(&self) -> bool {
+        let user = self.engine.get_user(&self.source, &self.user);
+        user.expect("read").is_some()
+    }
+}
+
+#[test]
+fn a_move_carries_every_kind_of_access_that_the_destination_has_too() {
+    let portal = Portal::new();
+    for access in ALL_ACCESS {
+        portal.define(&portal.source, access, "docs.read");
+        portal.define(&portal.destination, access, "docs.read");
+        portal.give(access);
+    }
+
+    let report = portal.move_to(&portal.destination).expect("move");
+
+    assert_eq!((report.migrated, report.failed), (1, 0), "{report:?}");
+    assert_eq!(report.not_copied, Vec::<String>::new());
+    let organizations: Vec<&String> = report.organizations_matched.iter().collect();
+    assert!(
+        matches!(organizations[..], [one] if one.starts_with("'acme': 'Acme'")),
+        "{organizations:?}"
+    );
+    for access in ALL_ACCESS {
+        assert!(portal.has(&portal.destination, access), "{access:?}");
+    }
+    assert!(!portal.in_source());
+}
+
+#[test]
+fn a_user_stays_in_the_source_until_the_destination_has_the_same_access() {
+    for access in ALL_ACCESS {
+        for other_rights in [false, true] {
+            if other_rights && access == Access::Permission {
+                continue;
+            }
+            let portal = Portal::new();
+            let when = format!("{access:?}, other rights {other_rights}");
+            portal.define(&portal.source, access, "docs.read");
+            portal.give(access);
+            if other_rights {
+                portal.define(&portal.destination, access, "docs.delete");
+            }
+
+            let report = portal.move_to(&portal.destination).expect("move");
+
+            assert_eq!((report.migrated, report.failed), (0, 1), "{when}");
+            let reason = &report.failed_users[0];
+            assert!(reason.contains(access.name()), "{when}: {reason}");
+            assert!(portal.in_source(), "{when}");
+            assert!(portal.is_complete_in(&portal.destination), "{when}");
+            assert!(!portal.has(&portal.destination, access), "{when}");
+            if other_rights {
+                continue;
+            }
+
+            let roles = portal
+                .rbac
+                .list_user_assignments(&portal.destination, &portal.user);
+            let billing = &roles.expect("roles")[0].id;
+            portal
+                .rbac
+                .unassign_role(&portal.destination, billing)
+                .expect("an administrator removes a role in the destination");
+            portal.define(&portal.destination, access, "docs.read");
+            let report = portal.move_to(&portal.destination).expect("move");
+
+            assert_eq!((report.migrated, report.failed), (1, 0), "{when}");
+            assert!(portal.has(&portal.destination, access), "{when}");
+            let billing = portal.rbac.get_role_by_name(&portal.destination, "billing");
+            let billing = billing.expect("read").expect("role").id;
+            let roles = portal
+                .rbac
+                .list_user_assignments(&portal.destination, &portal.user);
+            let given_back = roles.expect("roles").iter().any(|a| a.role_id == billing);
+            assert!(!given_back, "{when}");
+            assert!(!portal.in_source(), "{when}");
+        }
+    }
+}
+
+#[test]
+fn a_group_that_gives_more_in_the_destination_is_not_the_same_group() {
+    let portal = Portal::new();
+    portal.define(&portal.source, Access::Group, "docs.read");
+    let staff = portal.group(&portal.source).expect("group");
+    let role = portal
+        .rbac
+        .get_role_by_name(&portal.source, "staff-role")
+        .expect("read")
+        .expect("role");
+    for assignment in portal
+        .rbac
+        .list_group_assignments(&portal.source, &staff)
+        .expect("assignments")
+    {
+        portal
+            .rbac
+            .unassign_role(&portal.source, &assignment.id)
+            .expect("unassign");
+    }
+    let org_id = portal.acme(&portal.source);
+    let scope = Scope::Org { org_id };
+    portal.assign(&portal.source, Subject::Group(staff), role.id, scope);
+    portal.give(Access::Group);
+    portal.define(&portal.destination, Access::Group, "docs.read");
+
+    let report = portal.move_to(&portal.destination).expect("move");
+
+    assert_eq!((report.migrated, report.failed), (0, 1), "{report:?}");
+    assert!(!portal.has(&portal.destination, Access::Group));
+}
+
+#[test]
+fn a_copy_names_the_access_that_the_destination_does_not_have() {
+    for access in ALL_ACCESS {
+        let portal = Portal::new();
+        portal.define(&portal.source, access, "docs.read");
+        portal.give(access);
+
+        let report = portal.migrate(&portal.destination, false).expect("copy");
+
+        assert_eq!((report.migrated, report.failed), (1, 0), "{access:?}");
+        assert_eq!(report.not_copied.len(), 1, "{access:?}: {report:?}");
+        assert!(report.not_copied[0].contains(access.name()), "{report:?}");
+        assert!(portal.in_source() && portal.has(&portal.source, access));
+    }
+}
+
+#[test]
+fn administrator_rights_are_named_and_do_not_move() {
+    for kind in ["role", "group", "permission"] {
+        let portal = Portal::new();
+        for realm in [&portal.source, &portal.destination] {
+            portal.rbac.seed_realm(realm).expect("seed");
+        }
+        let user = Subject::User(portal.user.clone());
+        let admin = |realm: &RealmId| {
+            let role = portal.rbac.get_role_by_name(realm, "realm.admin");
+            role.expect("read").expect("role").id
+        };
+        match kind {
+            "role" => portal.assign(&portal.source, user, admin(&portal.source), Scope::Realm),
+            "group" => {
+                for realm in [&portal.source, &portal.destination] {
+                    portal.define(realm, Access::Group, "docs.read");
+                    let group = Subject::Group(portal.group(realm).expect("group"));
+                    portal.assign(realm, group, admin(realm), Scope::Realm);
+                }
+                portal.give(Access::Group);
+            }
+            _ => portal.grant("hearth.users.admin"),
+        }
+
+        let report = portal.move_to(&portal.destination).expect("move");
+
+        assert_eq!((report.migrated, report.failed), (1, 0), "{kind}");
+        assert_eq!(report.not_copied.len(), 1, "{kind}: {report:?}");
+        assert!(report.not_copied[0].contains("administrator"), "{report:?}");
+        let rights = portal
+            .rbac
+            .resolve_permissions(&portal.user, &portal.destination, None, None)
+            .expect("rights")
+            .permissions;
+        assert!(
+            rights.iter().all(|p| !p.is_reserved()),
+            "{kind}: {rights:?}"
+        );
+        assert!(portal.is_complete_in(&portal.destination), "{kind}");
+    }
+}
+
+#[test]
+fn the_note_on_a_provider_user_says_whether_an_email_link_works() {
+    for (methods, link_works) in [(None, true), (Some(vec!["password".to_string()]), false)] {
+        let portal = Portal::new();
+        let mut config = portal
+            .engine
+            .get_realm(&portal.destination)
+            .expect("read")
+            .expect("realm")
+            .config()
+            .clone();
+        config.allowed_auth_methods = methods;
+        let update = UpdateRealmRequest {
+            config: Some(config),
+            ..Default::default()
+        };
+        portal
+            .engine
+            .update_realm(&portal.destination, &update)
+            .expect("update");
+        let idp = corporate_provider(&portal.source);
+        portal.engine.register_idp(&idp).expect("provider");
+        portal
+            .engine
+            .link_external_identity(&portal.source, &portal.user, &idp.id, "external-1")
+            .expect("link");
+
+        let report = portal.move_to(&portal.destination).expect("move");
+
+        let user = portal.engine.get_user(&portal.destination, &portal.user);
+        let user = user.expect("read").expect("moved");
+        let link = portal
+            .engine
+            .request_magic_link(&portal.destination, user.email());
+        let signs_in = link.is_ok_and(|link| {
+            portal
+                .engine
+                .validate_magic_link(&portal.destination, link.token())
+                .is_ok_and(|id| id == portal.user)
+        });
+        assert_eq!(signs_in, link_works);
+        let note = report.not_copied.iter().find(|n| n.contains("no password"));
+        let note = note.expect("the user has no password");
+        assert_eq!(note.contains("a link by e-mail"), link_works, "{note}");
+        assert_eq!(note.contains("cannot sign in"), !link_works, "{note}");
     }
 }

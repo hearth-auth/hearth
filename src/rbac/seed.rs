@@ -9,6 +9,21 @@ use super::keys;
 use super::store::RbacStore;
 use super::types::{Permission, PermissionRecord, PermissionStatus, Role, RoleId, RoleScopeKind};
 
+pub const SUPERUSER_PERMISSION: &str = "hearth.admin";
+
+pub const ADMIN_PERMISSIONS: &[&str] = &[
+    SUPERUSER_PERMISSION,
+    "hearth.users.admin",
+    "hearth.clients.admin",
+    "hearth.realm.admin",
+    "hearth.agents.admin",
+];
+
+#[must_use]
+pub fn is_admin_permission(permission: &str) -> bool {
+    ADMIN_PERMISSIONS.contains(&permission)
+}
+
 pub(crate) const SEED_PERMISSIONS: &[(&str, &str)] = &[
     (
         "hearth.admin",

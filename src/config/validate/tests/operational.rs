@@ -141,3 +141,30 @@ fn the_connection_budgets_have_safe_defaults() {
     assert_eq!(config.operational.max_connections_per_ip, 64);
     assert_eq!(config.operational.http2_keepalive_interval_secs, 30);
 }
+
+#[test]
+fn a_source_realm_feeds_one_destination() {
+    for (second, reported) in [
+        ("copy_from: production", true),
+        ("migrate_from: production", true),
+        ("copy_from: archive", false),
+    ] {
+        let config = Config::from_yaml_str_unchecked(&format!(
+            "realms:\n  staging:\n    copy_from: production\n  testing:\n    {second}\n"
+        ))
+        .expect("parse");
+        let issues = config.validate_all();
+        let found: Vec<&str> = issues
+            .iter()
+            .filter(|issue| issue.reason.contains("'production'"))
+            .map(|issue| issue.reason.as_str())
+            .collect();
+        assert_eq!(found.len(), usize::from(reported), "{second}: {issues:?}");
+        assert!(
+            found
+                .iter()
+                .all(|r| r.contains("staging") && r.contains("testing")),
+            "{found:?}"
+        );
+    }
+}
