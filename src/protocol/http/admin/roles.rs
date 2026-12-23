@@ -409,16 +409,17 @@ pub(super) fn audit_role_change(
         metadata["scope"] = serde_json::json!(format!("org:{}", org_id.as_uuid()));
         metadata["org_id"] = serde_json::json!(org_id.as_uuid().to_string());
     }
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: auth.realm_id.clone(),
-        actor: auth.user_id.as_uuid().to_string(),
-        action,
-        resource_type: resource_type.to_string(),
-        resource_id,
-        metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
-    }) {
-        tracing::warn!(error = %e, "role change audit append failed");
-    }
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: auth.realm_id.clone(),
+            actor: auth.user_id.as_uuid().to_string(),
+            action,
+            resource_type: resource_type.to_string(),
+            resource_id,
+            metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
+        },
+    );
 }
 
 pub(super) async fn resolve_org_scope(

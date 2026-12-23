@@ -1051,20 +1051,21 @@ fn audit_consent_event(
     scopes: &[String],
     via: &'static str,
 ) {
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: realm.clone(),
-        actor: user_id.as_uuid().to_string(),
-        action,
-        resource_type: "oauth_client".to_string(),
-        resource_id: client_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-            "via": via,
-            "scopes": scopes,
-            "client_id": client_id.as_uuid().to_string(),
-        }))),
-    }) {
-        tracing::warn!(error = %e, "consent audit append failed");
-    }
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: realm.clone(),
+            actor: user_id.as_uuid().to_string(),
+            action,
+            resource_type: "oauth_client".to_string(),
+            resource_id: client_id.as_uuid().to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
+                "via": via,
+                "scopes": scopes,
+                "client_id": client_id.as_uuid().to_string(),
+            }))),
+        },
+    );
 }
 
 #[cfg(test)]

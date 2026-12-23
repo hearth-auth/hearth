@@ -998,20 +998,21 @@ fn apply_signing_key_rotation(
     let grace_period_secs = config_rotation_grace_secs(config);
     engine.rotate_realm_signing_key(realm.id(), grace_period_secs)?;
 
-    if let Err(e) = audit.append(&crate::audit::CreateAuditEvent {
-        realm_id: realm.id().clone(),
-        actor: "system".to_string(),
-        action: crate::audit::AuditAction::RealmUpdated,
-        resource_type: "realm".to_string(),
-        resource_id: realm.id().as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&ConfigKeyRotation {
-            action: "rotate_signing_key",
-            grace_period_secs,
-            source: "config",
-        })),
-    }) {
-        warn!(realm = realm_name, error = %e, "config-driven signing key rotation: audit append failed");
-    }
+    crate::audit::record::record(
+        audit,
+        &crate::audit::CreateAuditEvent {
+            realm_id: realm.id().clone(),
+            actor: "system".to_string(),
+            action: crate::audit::AuditAction::RealmUpdated,
+            resource_type: "realm".to_string(),
+            resource_id: realm.id().as_uuid().to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(&ConfigKeyRotation {
+                action: "rotate_signing_key",
+                grace_period_secs,
+                source: "config",
+            })),
+        },
+    );
     Ok(())
 }
 

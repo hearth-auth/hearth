@@ -103,20 +103,21 @@ fn audit_permission_change(
         Scope::Org { org_id } => format!("org:{}", org_id.as_uuid()),
         Scope::Realm => "realm".to_string(),
     };
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: auth.realm_id.clone(),
-        actor: auth.user_id.as_uuid().to_string(),
-        action,
-        resource_type: "user".to_string(),
-        resource_id: target.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-            "via": "api",
-            "permission": permission,
-            "scope": scope,
-        }))),
-    }) {
-        tracing::warn!(error = %e, "permission change audit append failed");
-    }
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: auth.realm_id.clone(),
+            actor: auth.user_id.as_uuid().to_string(),
+            action,
+            resource_type: "user".to_string(),
+            resource_id: target.as_uuid().to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
+                "via": "api",
+                "permission": permission,
+                "scope": scope,
+            }))),
+        },
+    );
 }
 
 pub(super) async fn admin_assign_group_role(

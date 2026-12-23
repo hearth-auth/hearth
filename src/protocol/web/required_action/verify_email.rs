@@ -50,19 +50,20 @@ pub(super) async fn auto_clear_verified_email(
         );
     }
 
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: realm.clone(),
-        actor: user_id.as_uuid().to_string(),
-        action: AuditAction::RequiredActionAutoCleared,
-        resource_type: "user".to_string(),
-        resource_id: user_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-            "action_type": "VERIFY_EMAIL",
-            "reason": "email_already_verified"
-        }))),
-    }) {
-        tracing::warn!(error = %e, "verify_email_page: auto-clear audit append failed");
-    }
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: realm.clone(),
+            actor: user_id.as_uuid().to_string(),
+            action: AuditAction::RequiredActionAutoCleared,
+            resource_type: "user".to_string(),
+            resource_id: user_id.as_uuid().to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
+                "action_type": "VERIFY_EMAIL",
+                "reason": "email_already_verified"
+            }))),
+        },
+    );
 }
 
 pub(super) async fn send_verification_link(
@@ -146,16 +147,17 @@ pub(super) async fn record_email_verified(
         );
     }
 
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: realm.clone(),
-        actor: user_id.as_uuid().to_string(),
-        action: AuditAction::RequiredActionCompleted,
-        resource_type: "user".to_string(),
-        resource_id: user_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({ "action_type": "VERIFY_EMAIL" }),
-        )),
-    }) {
-        tracing::warn!(error = %e, "verify_email_confirm: audit append failed");
-    }
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: realm.clone(),
+            actor: user_id.as_uuid().to_string(),
+            action: AuditAction::RequiredActionCompleted,
+            resource_type: "user".to_string(),
+            resource_id: user_id.as_uuid().to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "action_type": "VERIFY_EMAIL" }),
+            )),
+        },
+    );
 }

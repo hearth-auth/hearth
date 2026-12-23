@@ -60,40 +60,31 @@ mod tests {
     }
 
     #[test]
-    fn no_protocol_audit_write_discards_its_result() {
+    fn every_protocol_audit_write_goes_through_record() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/protocol");
         let mut files = Vec::new();
         rust_sources(&root, &mut files);
         assert!(
             files.len() > 20,
-            "the scan found only {} files under {} — the walk is broken, not the code",
+            "the scan found only {} files under {}: the walk is broken, not the code",
             files.len(),
             root.display()
         );
 
-        let discard = concat!("let ", "_ = ");
+        let call = concat!("audit", ".append(");
         let mut offenders = Vec::new();
         for file in &files {
-            let Ok(text) = std::fs::read_to_string(file) else {
-                continue;
-            };
-            for (i, line) in text.lines().enumerate() {
-                let trimmed = line.trim_start();
-                if trimmed.starts_with("//") {
-                    continue;
-                }
-                if trimmed.starts_with(discard) && trimmed.contains("audit.append(") {
-                    offenders.push(format!("{}:{}", file.display(), i + 1));
-                }
+            let text = std::fs::read_to_string(file).expect("read source");
+            let joined: String = text.split_whitespace().collect();
+            if joined.contains(call) {
+                offenders.push(file.display().to_string());
             }
         }
 
-        assert!(
-            offenders.is_empty(),
-            "{} protocol-layer audit write(s) discard their Result with no log line. \
-             Route them through `crate::protocol::audit_log::record` instead:\n  {}",
-            offenders.len(),
-            offenders.join("\n  ")
+        assert_eq!(
+            offenders,
+            Vec::<String>::new(),
+            "these files append audit events themselves; call `crate::protocol::audit_log::record`"
         );
     }
 }

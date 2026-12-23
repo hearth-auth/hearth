@@ -207,16 +207,17 @@ fn audit_self_session_revoke(
     } else {
         serde_json::json!({ "via": "self" })
     };
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: session.realm_id.clone(),
-        actor: session.user_id.as_uuid().to_string(),
-        action: AuditAction::SessionRevoked,
-        resource_type: "session".to_string(),
-        resource_id: target.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
-    }) {
-        tracing::warn!(error = %e, "self session revoke audit append failed");
-    }
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: session.realm_id.clone(),
+            actor: session.user_id.as_uuid().to_string(),
+            action: AuditAction::SessionRevoked,
+            resource_type: "session".to_string(),
+            resource_id: target.as_uuid().to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
+        },
+    );
 }
 
 async fn load_session_rows(state: &Arc<WebState>, session: &UiSession) -> Vec<AccountSessionRow> {

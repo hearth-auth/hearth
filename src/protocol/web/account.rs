@@ -194,9 +194,7 @@ pub async fn account_change_password(
 
     match change_result {
         Ok(()) => {
-            if let Err(e) = audit_password_changed(&state, &session) {
-                tracing::warn!(error = %e, "account password change audit append failed");
-            }
+            audit_password_changed(&state, &session);
             crate::protocol::sign_in_change_mail::notify_sign_in_change(
                 &state.identity,
                 state.email.as_ref(),
@@ -294,22 +292,21 @@ async fn render_with_flash(state: &Arc<WebState>, session: &UiSession, flash: Fl
     render(&tmpl)
 }
 
-fn audit_password_changed(
-    state: &Arc<WebState>,
-    session: &UiSession,
-) -> Result<(), crate::audit::AuditError> {
+fn audit_password_changed(state: &Arc<WebState>, session: &UiSession) {
     use crate::audit::{AuditAction, CreateAuditEvent};
-    state.audit.append(&CreateAuditEvent {
-        realm_id: session.realm_id.clone(),
-        actor: session.user_id.as_uuid().to_string(),
-        action: AuditAction::CredentialChanged,
-        resource_type: "user".to_string(),
-        resource_id: session.user_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({ "via": "ui" }),
-        )),
-    })?;
-    Ok(())
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: session.realm_id.clone(),
+            actor: session.user_id.as_uuid().to_string(),
+            action: AuditAction::CredentialChanged,
+            resource_type: "user".to_string(),
+            resource_id: session.user_id.as_uuid().to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "via": "ui" }),
+            )),
+        },
+    );
 }
 
 pub fn generate_qr_svg(provisioning_uri: &str) -> String {
@@ -573,9 +570,7 @@ pub async fn totp_activate(
                 crate::identity::email::SignInChange::Totp,
             )
             .await;
-            if let Err(e) = audit_mfa_event(&state, &session, "mfa_enable") {
-                tracing::warn!(error = %e, "totp enable audit append failed");
-            }
+            audit_mfa_event(&state, &session, "mfa_enable");
             Redirect::to("/ui/account").into_response()
         }
         Err(IdentityError::InvalidMfaCode) => {
@@ -643,9 +638,7 @@ pub async fn totp_disable(
         .await
     {
         Ok(()) | Err(IdentityError::MfaNotEnabled) => {
-            if let Err(e) = audit_mfa_event(&state, &session, "mfa_disable") {
-                tracing::warn!(error = %e, "totp disable audit append failed");
-            }
+            audit_mfa_event(&state, &session, "mfa_disable");
             Redirect::to("/ui/account").into_response()
         }
         Err(e) => {
@@ -865,23 +858,21 @@ async fn render_totp_error(state: &Arc<WebState>, session: &UiSession, msg: &str
     render(&tmpl)
 }
 
-fn audit_mfa_event(
-    state: &Arc<WebState>,
-    session: &UiSession,
-    op: &'static str,
-) -> Result<(), crate::audit::AuditError> {
+fn audit_mfa_event(state: &Arc<WebState>, session: &UiSession, op: &'static str) {
     use crate::audit::{AuditAction, CreateAuditEvent};
-    state.audit.append(&CreateAuditEvent {
-        realm_id: session.realm_id.clone(),
-        actor: session.user_id.as_uuid().to_string(),
-        action: AuditAction::CredentialChanged,
-        resource_type: "user".to_string(),
-        resource_id: session.user_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({ "via": "ui", "op": op }),
-        )),
-    })?;
-    Ok(())
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: session.realm_id.clone(),
+            actor: session.user_id.as_uuid().to_string(),
+            action: AuditAction::CredentialChanged,
+            resource_type: "user".to_string(),
+            resource_id: session.user_id.as_uuid().to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "via": "ui", "op": op }),
+            )),
+        },
+    );
 }
 
 async fn load_passkey_rows(state: &Arc<WebState>, session: &UiSession) -> Vec<PasskeyRow> {
@@ -1129,9 +1120,7 @@ pub async fn passkey_register_complete(
                 crate::identity::email::SignInChange::Passkey,
             )
             .await;
-            if let Err(e) = audit_mfa_event(&state, &session, "passkey_register") {
-                tracing::warn!(error = %e, "passkey register audit append failed");
-            }
+            audit_mfa_event(&state, &session, "passkey_register");
             (StatusCode::OK, "OK").into_response()
         }
         Err(e) => {
@@ -1212,9 +1201,7 @@ pub async fn passkey_delete(
         .await
     {
         Ok(()) => {
-            if let Err(e) = audit_mfa_event(&state, &session, "passkey_revoke") {
-                tracing::warn!(error = %e, "passkey revoke audit append failed");
-            }
+            audit_mfa_event(&state, &session, "passkey_revoke");
         }
         Err(IdentityError::LastSignInMethod) => return last_way_in_response(),
         Err(e) => {

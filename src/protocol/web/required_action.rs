@@ -955,19 +955,20 @@ async fn skip_satisfied_action(
     now: Timestamp,
 ) -> Response {
     clear_persisted_action(state, realm, user_id, action).await;
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: realm.clone(),
-        actor: user_id.as_uuid().to_string(),
-        action: AuditAction::RequiredActionAutoCleared,
-        resource_type: "user".to_string(),
-        resource_id: user_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-            "action_type": crate::protocol::convert::identity::required_action_to_wire(action),
-            "reason": reason,
-        }))),
-    }) {
-        tracing::warn!(error = %e, "skip_satisfied_action: audit append failed");
-    }
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: realm.clone(),
+            actor: user_id.as_uuid().to_string(),
+            action: AuditAction::RequiredActionAutoCleared,
+            resource_type: "user".to_string(),
+            resource_id: user_id.as_uuid().to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
+                "action_type": crate::protocol::convert::identity::required_action_to_wire(action),
+                "reason": reason,
+            }))),
+        },
+    );
     advance_flow(state, realm, claims, action, client, secure, now).await
 }
 
