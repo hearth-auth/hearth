@@ -134,9 +134,9 @@ verify.mjs — Hearth Auth0 migration smoke test
   ✓ JWKS has at least one key
   ✓ key type is OKP (asymmetric)
   ✓ curve is Ed25519
-▸ step 4 — ROPC login as migrated user alice
-  ✓ ROPC returns access_token
-  ✓ alice@acme-corp.test logged in successfully
+▸ step 4 — browser login as migrated user alice
+  ✓ alice@acme-corp.test: password accepted (migrated bcrypt hash verified), next step is the second factor
+  ✓ wrong password is rejected
 ▸ step 5 — /v1/me/permissions (alice has admin role)
   ✓ alice has "admin" role
   ✓ effective roles: [admin]
@@ -151,17 +151,15 @@ verify.mjs — Hearth Auth0 migration smoke test
 
 | User | Status after import | Password | Notes |
 |------|--------------------|---------|----|
-| alice@acme-corp.test | Active | `TestMigration1!` | bcrypt hash included; can log in immediately |
-| bob@acme-corp.test | PendingVerification | — | `email_verified: false`; must reset password on first login |
+| alice@acme-corp.test | Active | `TestMigration1!` | bcrypt hash included; sets up a second factor at the first sign-in |
+| bob@acme-corp.test | Active | — | `email_verified: false`; must set a password, then verify the address at the first sign-in |
 | charlie@acme-corp.test | Disabled | — | `blocked: true`; cannot log in until an admin re-enables the account |
 
 ### Users without importable credentials
 
 Auth0 does not export password hashes by default. Users imported without a
-credential (like bob) land in `UserStatus::PendingVerification` when their
-email is unverified, or `UserStatus::Active` with no stored credential when
-their email is verified. Either way, their **first login attempt will fail**
-until they complete a password reset.
+credential (like bob) are active accounts with no stored password. Their
+**first login attempt will fail** until they complete a password reset.
 
 Operators should send reset emails immediately after migration:
 
@@ -181,7 +179,8 @@ the user receives a single-use, time-limited link to set a new password.
 |---|---|---|
 | Tenant name | Realm name (slug) | Slugified if needed (spaces → hyphens) |
 | Tenant UUID | Realm UUID | Preserved when `tenant.id` is a valid UUID |
-| `email_verified: false` | `UserStatus::PendingVerification` | Password reset required |
+| `email_verified: false` | `VERIFY_EMAIL` required action | The user verifies the address at the first sign-in |
+| `is_first_party: true` | First party application | Every other application is third party |
 | `blocked: true` | `UserStatus::Disabled` | Admin must re-enable |
 | `custom_password_hash` (bcrypt) | PHC string, verified natively | No re-hash needed |
 | `custom_password_hash` (md5/sha1) | Skipped, warning emitted | Unsupported algorithms |

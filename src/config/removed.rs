@@ -23,6 +23,18 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
         ),
     },
     RemovedKey {
+        path: "realms.*.migrate.users",
+        feature: "a realm move without users (the key had no effect)",
+        removed_in: V5,
+        replacement: Some("to move nobody, remove `migrate_from` or `copy_from` from the realm"),
+    },
+    RemovedKey {
+        path: "realms.*.migrate.applications",
+        feature: "moving the applications of a realm (the key had no effect)",
+        removed_in: V5,
+        replacement: Some("declare the applications under `applications` of the destination realm"),
+    },
+    RemovedKey {
         path: "realms.*.saml_service_providers",
         feature: "the SAML IdP side (Hearth issuing assertions to service providers)",
         removed_in: V3,
