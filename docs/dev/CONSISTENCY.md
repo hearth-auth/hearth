@@ -57,7 +57,7 @@ defined in `src/identity/error/wire_codes.rs:190-197`.
 |---|---|---|
 | **W1** | An acknowledged write is committed. It survives the loss of any minority of voters, including `kill -9`, power loss and restart. | Implemented |
 | **W2** | Acknowledged writes are never lost and never reordered. Every node applies committed entries in log order. | Implemented |
-| **W3** | A write answered with **unknown outcome** MAY have committed or MAY NOT. Clients MUST treat it as unknown and re-read before retrying. A write answered **unavailable** was not committed. | Implemented |
+| **W3** | A write answered with **unknown outcome** MAY have committed or MAY NOT. It has its place in the log before every write that is sent after that answer, or it is never written: it never replaces a newer acknowledged write. Clients MUST treat it as unknown and re-read before retrying. A `504` ("request timed out") is an unknown outcome too, with one limit for a request that makes several writes (see "a request that times out" below). A write answered **unavailable** was not committed. | Implemented (cluster-late-forwards) |
 | **W4** | A single-use claim (`PutIfAbsent`) succeeds at most once across the cluster, for any number of racing nodes. | Implemented |
 | **W5** | A counter increment (`IncrementU64`) counts at most once per log entry, also when a snapshot install re-applies entries. | Implemented |
 | **W6** | A membership change loses no acknowledged write. After a node is added, promoted, removed or replaced, every voter shows every write acknowledged before and during the change, also when the leader changes, a partition happens or a node is killed with `kill -9` during it. | Implemented (cluster-membership-changes) |
@@ -83,6 +83,36 @@ Evidence:
 - **W3.** A timed-out proposal is not cancelled, so it can still commit (`engine.rs:838-850`).
   A forwarded write is retried only when it provably never entered a log (`engine.rs:826-836`).
   The mapping from cluster errors to the two `503` codes is in `engine.rs:1744-1765`.
+- **W3, a forwarded write that arrives late.** A forward can lie in a TCP buffer through a
+  partition and reach the leader long after the caller was told "unknown". So every
+  `AppendEntries` carries a stamp of the leader: its own monotonic clock and the random epoch of
+  its process. The follower keeps the newest stamp from the leader it follows
+  (`src/cluster/leader_stamps.rs`) and sends it back with each write and membership change it
+  forwards, together with the time that it will wait for the answer (at most
+  `cluster.write_timeout_ms` plus 2 s). Directly before the proposal the leader refuses the call
+  when the epoch is not its own, when there is no stamp, or when its own clock is past the stamp
+  plus that time (`ReadGate::in_time`). The follower had the stamp before it sent the call, so
+  this limit passes before the follower gives up. No clock is compared across nodes; only the
+  length of the wait is, and two clocks measure it at the same speed. openraft takes proposals
+  in the order they arrive, so a write proposed in time is ahead of every write sent after the
+  answer. A refusal is "not written": the follower waits for a newer stamp and sends the write
+  again within its own deadline, or answers **unavailable**; a membership change is sent again
+  once. Right after an election a follower
+  waits for the first `AppendEntries` of the new leader before it forwards. Tests
+  (`tests/cluster_grpc_loopback.rs`):
+  `a_forwarded_write_delivered_after_its_caller_gave_up_is_not_written`,
+  `a_forwarded_membership_change_delivered_after_its_caller_gave_up_changes_nothing`,
+  `a_write_refused_as_too_late_is_sent_again_with_a_newer_stamp`,
+  `a_membership_change_refused_as_too_late_is_sent_again_with_a_newer_stamp`.
+- **W3, a request that times out.** After `operational.request_timeout_secs` the client gets a
+  `504`, but the call goes on in its blocking task, so its writes can still be made. With a
+  `cluster:` section the server refuses a timeout that is not more than 3 s longer
+  than `cluster.write_timeout_ms` (`validate_cluster_all`), so a request that makes one
+  write and starts it at once has that write's place in the log before the `504`. **Limit:** a
+  request can make several writes one after the other, or wait before it writes. A write that
+  it has not sent when the `504` goes out is still made afterwards, and can then come after a
+  newer write of the client. The task is not stopped between two writes: that would leave half
+  of the change, for example a disabled user whose sessions are still open.
 - **W4.** Single-use artifacts are claimed with a `consumed:` marker through `put_if_absent`,
   evaluated inside the state machine's apply (`state_machine.rs:573`). The list of artifacts is in
   [ARCHITECTURE.md §16.3](./ARCHITECTURE.md#163-cluster-read-consistency).

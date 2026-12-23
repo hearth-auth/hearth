@@ -1,6 +1,7 @@
 mod config;
 pub mod engine;
 pub(crate) mod error;
+mod leader_stamps;
 pub mod log_store;
 pub mod members;
 pub mod membership_plan;
@@ -54,8 +55,8 @@ pub use server::{
 };
 pub use state_machine::HearthStateMachine;
 pub use types::{
-    ClusterId, FollowerStamp, ForwardedWriteOutcome, HearthLogData, HearthLogResponse, HearthNode,
-    HearthRaftConfig, RaftCommand,
+    ClusterId, FollowerStamp, ForwardDeadline, ForwardedWriteOutcome, HearthLogData,
+    HearthLogResponse, HearthNode, HearthRaftConfig, RaftCommand,
 };
 pub use wire::{
     APPEND_BATCH_BYTES, MAX_COMMAND_BYTES, MAX_PEER_MESSAGE_BYTES, SNAPSHOT_CHUNK_BYTES,
