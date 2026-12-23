@@ -14,11 +14,12 @@ yarn add @hearth-auth/sdk
 pnpm add @hearth-auth/sdk
 ```
 
-**Peer dependencies:** both optional. React (`>=17 <20`) is needed only for the `HearthProvider` / `useHasPermission` hooks. Next.js (`>=14`) is needed only if you import `@hearth-auth/sdk/nextjs` or `@hearth-auth/sdk/nextjs/edge`.
+**Peer dependencies:** both optional. React (`>=17 <20`) is needed only if you import `@hearth-auth/sdk/react`. Next.js (`>=14`) is needed only if you import `@hearth-auth/sdk/nextjs` or `@hearth-auth/sdk/nextjs/edge`.
 
 | Import path | What it gives you |
 |---|---|
-| `@hearth-auth/sdk` | `HearthClient`, token verification, OAuth flows, Express/Fastify middleware, admin client, React hooks, browser auth |
+| `@hearth-auth/sdk` | `HearthClient`, token verification, OAuth flows, Express/Fastify middleware, admin client, browser auth |
+| `@hearth-auth/sdk/react` | `HearthProvider`, `useHasPermission` and the other React hooks |
 | `@hearth-auth/sdk/nextjs` | `withHearthAuth` (Pages Router) and `getHearthClaims` (App Router Route Handlers) |
 | `@hearth-auth/sdk/nextjs/edge` | `hearthEdgeMiddleware` for `middleware.ts` on the Edge Runtime |
 
@@ -205,17 +206,17 @@ Use `client.permissions()` when you need post-issuance accuracy (e.g., after an 
 
 ## React integration
 
-The React hooks are exported from the main `@hearth-auth/sdk` package. No subpath import needed.
+The provider and the hooks live at `@hearth-auth/sdk/react`. The main entry point does not load React.
 
 ```tsx
+import { createHearth } from "@hearth-auth/sdk";
 import {
-  createHearth,
   HearthProvider,
   useHasPermission,
   useHasRole,
   useInGroup,
   useInOrg,
-} from "@hearth-auth/sdk";
+} from "@hearth-auth/sdk/react";
 
 // 1. Create the facade once at app startup
 const hearth = createHearth({

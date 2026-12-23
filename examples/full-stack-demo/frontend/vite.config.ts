@@ -14,6 +14,11 @@ export default defineConfig({
     alias: {
       // Resolve the local SDK from TypeScript sources so Vite
       // handles transpilation rather than requiring a build step.
+      // The longer path first: an alias also matches the paths below it.
+      "@hearth-auth/sdk/react": resolve(
+        __dirname,
+        "../../../sdks/typescript/src/react.tsx",
+      ),
       "@hearth-auth/sdk": resolve(
         __dirname,
         "../../../sdks/typescript/src/index.ts",

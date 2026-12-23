@@ -15,8 +15,8 @@ npm install @hearth-auth/sdk
 # or: yarn add @hearth-auth/sdk  |  pnpm add @hearth-auth/sdk
 ```
 
-**Peer dependencies:** both optional. React 17–19 is needed only for the
-`HearthProvider` and hooks. Next.js 14 or later is needed only for
+**Peer dependencies:** both optional. React 17–19 is needed only for
+`@hearth-auth/sdk/react`. Next.js 14 or later is needed only for
 `@hearth-auth/sdk/nextjs` and `@hearth-auth/sdk/nextjs/edge`. The `HearthClient`
 and `createHearth` factory work in any TypeScript environment.
 
@@ -24,7 +24,8 @@ One package covers the browser and the server:
 
 | Import path | What it gives you |
 |---|---|
-| `@hearth-auth/sdk` | `HearthClient`, token verification, OAuth flows, Express and Fastify middleware, admin client, React hooks, browser auth |
+| `@hearth-auth/sdk` | `HearthClient`, token verification, OAuth flows, Express and Fastify middleware, admin client, browser auth |
+| `@hearth-auth/sdk/react` | `HearthProvider`, `useHasPermission` and the other React hooks |
 | `@hearth-auth/sdk/nextjs` | `withHearthAuth` (Pages Router) and `getHearthClaims` (App Router Route Handlers) |
 | `@hearth-auth/sdk/nextjs/edge` | `hearthEdgeMiddleware` for `middleware.ts` on the Edge Runtime |
 
@@ -160,11 +161,13 @@ import {
   createHearth,
   createHearthAuth,
   HearthApiClient,
+} from "@hearth-auth/sdk";
+import {
   HearthProvider,
   useHasPermission,
   useHasRole,
   useInGroup,
-} from "@hearth-auth/sdk";
+} from "@hearth-auth/sdk/react";
 
 // Initialize once at app startup — handles PKCE, token storage, and silent refresh.
 // The access token stays in memory; see /docs/guides/browser-spa-tokens

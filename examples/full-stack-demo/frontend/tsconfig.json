@@ -17,6 +17,7 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["vite/client"],
     "paths": {
+      "@hearth-auth/sdk/react": ["../../../sdks/typescript/src/react.tsx"],
       "@hearth-auth/sdk": ["../../../sdks/typescript/src/index.ts"]
     }
   },
