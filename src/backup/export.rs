@@ -11,7 +11,7 @@ use serde::Serialize;
 use tracing::instrument;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::audit::AuditEngine;
+use crate::audit::{AuditEngine, ChainBreaks};
 use crate::core::{ExportVisitor, RealmId};
 use crate::identity::prelude::*;
 use crate::identity::{CredentialExport, Realm, User};
@@ -20,11 +20,13 @@ use crate::webhook::{WebhookEngine, WebhookQuery};
 
 use super::stream::EncryptWriter;
 use super::synced_writer::SyncedWriter;
+use super::types::{ORGANIZATION_ROLES_MEMBER, USER_PERMISSIONS_MEMBER};
 use super::{ArchiveWriter, BackupError, DekWrappingParams, RealmManifest, RecordCounts};
 
 const DEK_WRAP_M_COST: u32 = 65_536;
 const DEK_WRAP_T_COST: u32 = 3;
 const DEK_WRAP_P_COST: u32 = 4;
+const DEK_WRAP_COST_LIMITS: (u32, u32, u32) = (1024 * 1024, 32, 16);
 
 #[derive(Clone, Debug, Default)]
 pub struct ExportOptions {
@@ -80,6 +82,18 @@ impl BackupExporter {
         dek: &[u8; 32],
         passphrase: &SecretString,
     ) -> Result<(String, DekWrappingParams), BackupError> {
+        Self::wrap_dek_at_cost(
+            dek,
+            passphrase,
+            (DEK_WRAP_M_COST, DEK_WRAP_T_COST, DEK_WRAP_P_COST),
+        )
+    }
+
+    pub(crate) fn wrap_dek_at_cost(
+        dek: &[u8; 32],
+        passphrase: &SecretString,
+        (m_cost, t_cost, p_cost): (u32, u32, u32),
+    ) -> Result<(String, DekWrappingParams), BackupError> {
         let rng = SystemRandom::new();
         let salt = generate::<[u8; 16]>(&rng)
             .map_err(|_| BackupError::Crypto("salt generation failed".into()))?
@@ -87,7 +101,13 @@ impl BackupExporter {
         let nonce_bytes = generate::<[u8; 12]>(&rng)
             .map_err(|_| BackupError::Crypto("nonce generation failed".into()))?
             .expose();
-        let mut wk = derive_dek_wrapping_key(passphrase.expose_secret().as_bytes(), &salt)?;
+        let mut wk = derive_dek_wrapping_key_with_params(
+            passphrase.expose_secret().as_bytes(),
+            &salt,
+            m_cost,
+            t_cost,
+            p_cost,
+        )?;
         let unbound = UnboundKey::new(&AES_256_GCM, &wk)
             .map_err(|_| BackupError::Crypto("AES key init failed".into()))?;
         wk.zeroize();
@@ -103,9 +123,9 @@ impl BackupExporter {
             BASE64.encode(full),
             DekWrappingParams {
                 salt_b64: BASE64.encode(salt),
-                m_cost: DEK_WRAP_M_COST,
-                t_cost: DEK_WRAP_T_COST,
-                p_cost: DEK_WRAP_P_COST,
+                m_cost,
+                t_cost,
+                p_cost,
             },
         ))
     }
@@ -115,6 +135,15 @@ impl BackupExporter {
         params: &DekWrappingParams,
         passphrase: &SecretString,
     ) -> Result<Zeroizing<[u8; 32]>, BackupError> {
+        let (m_limit, t_limit, p_limit) = DEK_WRAP_COST_LIMITS;
+        if params.m_cost > m_limit || params.t_cost > t_limit || params.p_cost > p_limit {
+            return Err(BackupError::Crypto(format!(
+                "the key derivation costs in the manifest are above the limits (m_cost {} of \
+                 {m_limit}, t_cost {} of {t_limit}, p_cost {} of {p_limit}); Hearth never writes \
+                 such an archive",
+                params.m_cost, params.t_cost, params.p_cost
+            )));
+        }
         let blob = BASE64
             .decode(wrapped_b64)
             .map_err(|e| BackupError::Crypto(format!("wrapped DEK decode: {e}")))?;
@@ -217,7 +246,14 @@ impl BackupExporter {
             .map_err(|e| engine_error(&e))?;
         let slug = realm
             .as_ref()
-            .map_or_else(|| realm_id.as_uuid().to_string(), |r| slugify(r.name()));
+            .map_or_else(String::new, |r| slugify(r.name()));
+        let slug = if slug.is_empty() {
+            realm_id.as_uuid().to_string()
+        } else if writer.holds_realm(&slug) {
+            format!("{slug}-{}", realm_id.as_uuid())
+        } else {
+            slug
+        };
         let prefix = format!("realms/{slug}");
         let mut counts = RecordCounts::default();
         let mut out = MemberOutput {
@@ -238,6 +274,7 @@ impl BackupExporter {
             slug,
             record_counts: counts,
             audit_chain_included,
+            direct_grants_included: true,
         })
     }
 
@@ -248,7 +285,12 @@ impl BackupExporter {
         out: &mut MemberOutput<'_>,
     ) -> Result<(), BackupError> {
         if let Some(r) = realm {
-            out.bytes("realm.json", &Zeroizing::new(serde_json::to_vec_pretty(r)?))?;
+            out.bytes(
+                "realm.json",
+                &Zeroizing::new(serde_json::to_vec_pretty(
+                    &r.clone().without_restore_state(),
+                )?),
+            )?;
         }
 
         let pkcs8 = Zeroizing::new(
@@ -277,22 +319,42 @@ impl BackupExporter {
     ) -> Result<bool, BackupError> {
         let mut audit_chain_included = false;
         if opts.include_audit {
+            let material = self
+                .audit
+                .export_chain_material(realm_id)
+                .map_err(|e| engine_error(&e))?;
+            let mut verifier = material
+                .as_ref()
+                .map(crate::audit::AuditChainMaterial::verifier)
+                .transpose()
+                .map_err(|e| engine_error(&e))?;
+            let mut breaks = ChainBreaks::default();
             let (events, spooled) = out.ndjson_spooled("audit.ndjson", |visit| {
-                self.audit.export_events(realm_id, visit)
+                self.audit.export_events(realm_id, &mut |event| {
+                    if let Some(verifier) = &mut verifier {
+                        breaks.observe(verifier, &event);
+                    }
+                    visit(event)
+                })
             })?;
             counts.audit_events = events;
+            if !breaks.is_empty() {
+                tracing::warn!(
+                    realm_id = %realm_id.as_uuid(),
+                    breaks = breaks.count(),
+                    "the audit log of this realm does not match its own hashes: its chain breaks \
+                     at {breaks}. A restore refuses this archive unless `hearth backup restore` \
+                     runs with --accept-broken-audit-chain"
+                );
+            }
             if let Some(member) = spooled {
-                let material = self
-                    .audit
-                    .export_chain_material(realm_id)
-                    .map_err(|e| engine_error(&e))?
-                    .ok_or_else(|| {
-                        BackupError::Engine(
-                            "realm has audit events but no chain material; refusing to write an \
-                             archive whose audit log cannot be verified on restore"
-                                .to_string(),
-                        )
-                    })?;
+                let material = material.ok_or_else(|| {
+                    BackupError::Engine(
+                        "realm has audit events but no chain material; refusing to write an \
+                         archive whose audit log cannot be verified on restore"
+                            .to_string(),
+                    )
+                })?;
                 out.bytes(
                     "audit_chain.json",
                     &Zeroizing::new(serde_json::to_vec(&material)?),
@@ -378,6 +440,14 @@ impl BackupExporter {
                 self.identity
                     .export_all_organization_memberships(realm_id, visit)
             })?;
+
+        counts.user_permissions = out.ndjson(USER_PERMISSIONS_MEMBER, |visit| {
+            self.rbac.export_all_user_permissions(realm_id, visit)
+        })?;
+
+        counts.organization_roles = out.ndjson(ORGANIZATION_ROLES_MEMBER, |visit| {
+            self.rbac.export_all_organization_roles(realm_id, visit)
+        })?;
         Ok(())
     }
 
@@ -472,7 +542,11 @@ struct MemberOutput<'a> {
 
 impl MemberOutput<'_> {
     fn bytes(&mut self, name: &str, data: &[u8]) -> Result<(), BackupError> {
-        let mut member = MemberWriter::new(format!("{}/{name}", self.prefix), self.dek)?;
+        let mut member = MemberWriter::new(
+            format!("{}/{name}", self.prefix),
+            self.dek,
+            self.writer.keep_room,
+        )?;
         member.out.write_all(data)?;
         member.finish_into(self.writer)
     }
@@ -500,7 +574,11 @@ impl MemberOutput<'_> {
         E: std::fmt::Display,
         F: FnOnce(&mut ExportVisitor<'_, T>) -> Result<(), E>,
     {
-        let mut member = MemberWriter::new(format!("{}/{name}", self.prefix), self.dek)?;
+        let mut member = MemberWriter::new(
+            format!("{}/{name}", self.prefix),
+            self.dek,
+            self.writer.keep_room,
+        )?;
         let mut failure = None;
         walk(&mut |record: T| match member.record(&record) {
             Ok(()) => ControlFlow::Continue(()),
@@ -631,8 +709,8 @@ struct MemberWriter {
 }
 
 impl MemberWriter {
-    fn new(path: String, dek: &[u8; 32]) -> Result<Self, BackupError> {
-        let spool = SyncedWriter::for_file(tempfile::tempfile()?)?;
+    fn new(path: String, dek: &[u8; 32], keep_room: bool) -> Result<Self, BackupError> {
+        let spool = SyncedWriter::for_file(tempfile::tempfile()?, keep_room)?;
         let spool = BufWriter::with_capacity(SPOOL_BUFFER_LEN, spool);
         let out = EncryptWriter::new(spool, dek, &path)?;
         Ok(Self {
@@ -729,16 +807,6 @@ fn slugify(name: &str) -> String {
         }
     }
     slug.trim_end_matches('-').to_string()
-}
-
-fn derive_dek_wrapping_key(password: &[u8], salt: &[u8; 16]) -> Result<[u8; 32], BackupError> {
-    derive_dek_wrapping_key_with_params(
-        password,
-        salt,
-        DEK_WRAP_M_COST,
-        DEK_WRAP_T_COST,
-        DEK_WRAP_P_COST,
-    )
 }
 
 fn derive_dek_wrapping_key_with_params(
@@ -839,7 +907,7 @@ mod tests {
         use super::super::synced_writer::SYNC_WINDOW;
         let dek = [7u8; 32];
         let mut member =
-            MemberWriter::new("realms/r/users.ndjson".to_string(), &dek).expect("member");
+            MemberWriter::new("realms/r/users.ndjson".to_string(), &dek, false).expect("member");
         let line = "x".repeat(1_000);
         let mut most = 0;
         for _ in 0..(3 * SYNC_WINDOW / 1_000) {
