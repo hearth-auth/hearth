@@ -11,6 +11,20 @@ disallowed-methods = [
     { path = "std::time::SystemTime::now", reason = "read the wall clock through the `Clock` held by the engine or server state (`hearth::core::Clock`: `state.clock.now()`, `self.clock.now()`); tests use `FakeClock` or `SystemClock`" },
     { path = "std::time::SystemTime::elapsed", reason = "read the wall clock through the `Clock` held by the engine or server state (`hearth::core::Clock`: `state.clock.now()`, `self.clock.now()`); tests use `FakeClock` or `SystemClock`" },
     { path = "time::OffsetDateTime::now_utc", reason = "read the wall clock through the `Clock` held by the engine or server state (`hearth::core::Clock`: `state.clock.now()`, `self.clock.now()`); tests use `FakeClock` or `SystemClock`" },
+    { path = "ureq::Agent::new_with_config", reason = "each outgoing call has an end time and an answer limit: `hearth::webhook::outbound` (`agent_for_one_call`, `text`, `json`)" },
+    { path = "ureq::Agent::new_with_defaults", reason = "each outgoing call has an end time and an answer limit: `hearth::webhook::outbound` (`agent_for_one_call`, `text`, `json`)" },
+    { path = "ureq::config::Config::new_agent", reason = "each outgoing call has an end time and an answer limit: `hearth::webhook::outbound` (`agent_for_one_call`, `text`, `json`)" },
+    { path = "ureq::agent", reason = "each outgoing call has an end time and an answer limit: `hearth::webhook::outbound` (`agent_for_one_call`, `text`, `json`)" },
+    { path = "ureq::run", reason = "each outgoing call has an end time and an answer limit: `hearth::webhook::outbound` (`agent_for_one_call`, `text`, `json`)" },
+    { path = "ureq::get", reason = "each outgoing call has an end time and an answer limit: `hearth::webhook::outbound` (`agent_for_one_call`, `text`, `json`)" },
+    { path = "ureq::post", reason = "each outgoing call has an end time and an answer limit: `hearth::webhook::outbound` (`agent_for_one_call`, `text`, `json`)" },
+    { path = "ureq::put", reason = "each outgoing call has an end time and an answer limit: `hearth::webhook::outbound` (`agent_for_one_call`, `text`, `json`)" },
+    { path = "ureq::delete", reason = "each outgoing call has an end time and an answer limit: `hearth::webhook::outbound` (`agent_for_one_call`, `text`, `json`)" },
+    { path = "ureq::head", reason = "each outgoing call has an end time and an answer limit: `hearth::webhook::outbound` (`agent_for_one_call`, `text`, `json`)" },
+    { path = "ureq::patch", reason = "each outgoing call has an end time and an answer limit: `hearth::webhook::outbound` (`agent_for_one_call`, `text`, `json`)" },
+    { path = "ureq::Body::read_to_string", reason = "each outgoing call has an end time and an answer limit: `hearth::webhook::outbound` (`agent_for_one_call`, `text`, `json`)" },
+    { path = "ureq::Body::read_to_vec", reason = "each outgoing call has an end time and an answer limit: `hearth::webhook::outbound` (`agent_for_one_call`, `text`, `json`)" },
+    { path = "ureq::Body::read_json", reason = "each outgoing call has an end time and an answer limit: `hearth::webhook::outbound` (`agent_for_one_call`, `text`, `json`)" },
 ]
 
 disallowed-macros = [

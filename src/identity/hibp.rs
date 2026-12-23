@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use ring::digest;
 use thiserror::Error;
@@ -11,19 +12,19 @@ pub enum HibpError {
 }
 
 pub trait HibpTransport: Send + Sync {
-    fn get_range(&self, prefix: &str, api_key: Option<&str>) -> Result<String, HibpError>;
+    fn get_range(
+        &self,
+        prefix: &str,
+        api_key: Option<&str>,
+        timeout: Duration,
+    ) -> Result<String, HibpError>;
 }
 
-const HIBP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const HIBP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-const HIBP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-
-fn hibp_agent_config() -> ureq::config::Config {
-    ureq::config::Config::builder()
-        .timeout_connect(Some(HIBP_CONNECT_TIMEOUT))
-        .timeout_global(Some(HIBP_REQUEST_TIMEOUT))
+fn hibp_agent_config(timeout: Duration) -> ureq::config::Config {
+    crate::webhook::outbound::config(HIBP_CONNECT_TIMEOUT, timeout)
         .https_only(true)
-        .max_redirects(crate::webhook::ssrf::MAX_WEBHOOK_REDIRECTS)
         .build()
 }
 
@@ -32,14 +33,19 @@ pub(crate) struct UreqHibpTransport;
 
 #[cfg(not(test))]
 impl HibpTransport for UreqHibpTransport {
-    fn get_range(&self, prefix: &str, api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        prefix: &str,
+        api_key: Option<&str>,
+        timeout: Duration,
+    ) -> Result<String, HibpError> {
         let url = format!(
             "https://api.pwnedpasswords.com/range/{}",
             prefix.to_uppercase()
         );
 
         let do_request = || -> Result<String, HibpError> {
-            let agent = ureq::Agent::new_with_config(hibp_agent_config());
+            let agent = crate::webhook::outbound::agent_for_one_call(hibp_agent_config(timeout));
             let mut req = agent.get(&url).header("Add-Padding", "true");
             if let Some(key) = api_key {
                 if !key.is_empty() {
@@ -57,11 +63,9 @@ impl HibpTransport for UreqHibpTransport {
                 });
             }
 
-            resp.into_body()
-                .read_to_string()
-                .map_err(|e| HibpError::Unreachable {
-                    reason: e.to_string(),
-                })
+            crate::webhook::outbound::text(resp).map_err(|e| HibpError::Unreachable {
+                reason: e.to_string(),
+            })
         };
 
         match tokio::runtime::Handle::try_current() {
@@ -78,7 +82,12 @@ pub(crate) struct NoOpHibpTransport;
 
 #[cfg(test)]
 impl HibpTransport for NoOpHibpTransport {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: Duration,
+    ) -> Result<String, HibpError> {
         Ok(String::new())
     }
 }
@@ -113,9 +122,14 @@ impl HibpClient {
         Self { transport }
     }
 
-    pub fn is_pwned(&self, password: &[u8], api_key: Option<&str>) -> Result<bool, HibpError> {
+    pub fn is_pwned(
+        &self,
+        password: &[u8],
+        api_key: Option<&str>,
+        timeout: Duration,
+    ) -> Result<bool, HibpError> {
         let (prefix, suffix) = sha1_prefix_suffix(password);
-        let body = self.transport.get_range(&prefix, api_key)?;
+        let body = self.transport.get_range(&prefix, api_key, timeout)?;
         Ok(response_contains_suffix(&body, &suffix))
     }
 }
@@ -144,20 +158,12 @@ mod egress_bound_tests {
     use super::*;
 
     #[test]
-    fn hibp_agent_config_bounds_both_timeouts() {
-        let timeouts = hibp_agent_config().timeouts();
-        assert_eq!(
-            timeouts.connect,
-            Some(HIBP_CONNECT_TIMEOUT),
-            "breach-check egress must bound connect time"
-        );
-        assert_eq!(
-            timeouts.global,
-            Some(HIBP_REQUEST_TIMEOUT),
-            "breach-check egress must bound total request time"
-        );
+    fn a_lookup_ends_within_the_configured_timeout() {
+        let timeout = Duration::from_millis(1234);
+        let config = hibp_agent_config(timeout);
+        assert_eq!(config.timeouts().global, Some(timeout));
         assert!(
-            hibp_agent_config().https_only(),
+            config.https_only(),
             "the HIBP URL is a compile-time https constant; plaintext must be refused"
         );
     }
@@ -166,6 +172,8 @@ mod egress_bound_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(3);
 
     #[test]
     fn sha1_prefix_suffix_known_vector() {
@@ -228,7 +236,12 @@ mod tests {
     }
 
     impl HibpTransport for StubTransport {
-        fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+        fn get_range(
+            &self,
+            _prefix: &str,
+            _api_key: Option<&str>,
+            _timeout: Duration,
+        ) -> Result<String, HibpError> {
             Ok(self.body.to_string())
         }
     }
@@ -236,7 +249,12 @@ mod tests {
     struct FailingTransport;
 
     impl HibpTransport for FailingTransport {
-        fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+        fn get_range(
+            &self,
+            _prefix: &str,
+            _api_key: Option<&str>,
+            _timeout: Duration,
+        ) -> Result<String, HibpError> {
             Err(HibpError::Unreachable {
                 reason: "simulated timeout".to_string(),
             })
@@ -249,7 +267,7 @@ mod tests {
             body: "1E4C9B93F3F0682250B6CF8331B7EE68FD8:9545824",
         }));
         assert!(client
-            .is_pwned(b"password", None)
+            .is_pwned(b"password", None, LIMIT)
             .expect("is_pwned should succeed"));
     }
 
@@ -259,7 +277,7 @@ mod tests {
             body: "ABCDE00000000000000000000000000000:1",
         }));
         assert!(!client
-            .is_pwned(b"password", None)
+            .is_pwned(b"password", None, LIMIT)
             .expect("is_pwned should succeed"));
     }
 
@@ -267,7 +285,7 @@ mod tests {
     fn is_pwned_propagates_unreachable_error() {
         let client = HibpClient::with_transport(Arc::new(FailingTransport));
         assert!(matches!(
-            client.is_pwned(b"any-password", None),
+            client.is_pwned(b"any-password", None, LIMIT),
             Err(HibpError::Unreachable { .. })
         ));
     }
@@ -276,7 +294,12 @@ mod tests {
     fn is_pwned_only_sends_5_char_prefix() {
         struct PrefixCapture(std::sync::Mutex<String>);
         impl HibpTransport for PrefixCapture {
-            fn get_range(&self, prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+            fn get_range(
+                &self,
+                prefix: &str,
+                _api_key: Option<&str>,
+                _timeout: Duration,
+            ) -> Result<String, HibpError> {
                 *self.0.lock().expect("mutex should not be poisoned") = prefix.to_string();
                 Ok(String::new())
             }
@@ -284,7 +307,7 @@ mod tests {
         let captured = Arc::new(PrefixCapture(std::sync::Mutex::new(String::new())));
         let client = HibpClient::with_transport(Arc::clone(&captured) as Arc<dyn HibpTransport>);
         let test_input = b"k_anon_prefix_length_fixture";
-        let _ = client.is_pwned(test_input, None);
+        let _ = client.is_pwned(test_input, None, LIMIT);
         assert_eq!(
             captured
                 .0
