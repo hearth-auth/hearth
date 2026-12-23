@@ -34,6 +34,8 @@ const LARGE_ANSWER_BYTES: u64 = 1024 * 1024;
 
 const TIMEOUT_EXEMPT_PREFIXES: &[&str] = &["/admin/backup"];
 
+const OPERATOR_PREFIXES: [&str; 2] = ["/admin/backup", "/admin/cluster"];
+
 #[derive(Debug, Clone)]
 pub struct ServerLimits {
     pub request_timeout: Duration,
@@ -163,10 +165,14 @@ pub(super) async fn limit_write_requests(req: Request, next: Next) -> Response {
     if !handled_inline || req.method().is_safe() {
         return next.run(req).await;
     }
-    let (parts, body) = req.into_parts();
-    let Ok(body) = arrived(body).await else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
+    let for_the_operator = OPERATOR_PREFIXES.iter().any(|own| path.starts_with(own));
+    let (parts, mut body) = req.into_parts();
+    if !for_the_operator {
+        body = match arrived(body).await {
+            Ok(body) => body,
+            Err(_) => return StatusCode::BAD_REQUEST.into_response(),
+        };
+    }
     let req = Request::from_parts(parts, body);
     let Ok(_admitted) = ADMITTED_WRITES.try_acquire() else {
         return too_many_writes_response();

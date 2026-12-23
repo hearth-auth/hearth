@@ -133,8 +133,8 @@ struct AgentCardQuery {
 }
 
 async fn agent_card(
-    State(state): State<Arc<AppState>>,
     Admin { realm_id, .. }: Admin<AgentsAdmin>,
+    State(state): State<Arc<AppState>>,
     Query(query): Query<AgentCardQuery>,
 ) -> impl IntoResponse {
     let Some(agent_id_str) = query.agent_id else {
@@ -213,8 +213,8 @@ fn default_delegation_depth() -> u8 {
 }
 
 async fn create_agent(
-    State(state): State<Arc<AppState>>,
     Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
+    State(state): State<Arc<AppState>>,
     Json(body): Json<CreateAgentBody>,
 ) -> impl IntoResponse {
     let owner = match parse_owner(&body.owner_type, &body.owner_id) {
@@ -280,8 +280,8 @@ fn parse_agent_status(s: &str) -> Option<AgentStatus> {
 }
 
 async fn list_agents(
-    State(state): State<Arc<AppState>>,
     Admin { realm_id, .. }: Admin<AgentsAdmin>,
+    State(state): State<Arc<AppState>>,
     Query(params): Query<ListAgentsParams>,
 ) -> impl IntoResponse {
     let owner = match &params.owner_id {
@@ -346,8 +346,8 @@ async fn list_agents(
 }
 
 async fn get_agent(
-    State(state): State<Arc<AppState>>,
     Admin { realm_id, .. }: Admin<AgentsAdmin>,
+    State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     let Ok(agent_id) = id.parse::<AgentId>() else {
@@ -385,8 +385,8 @@ struct UpdateAgentBody {
 }
 
 async fn update_agent(
-    State(state): State<Arc<AppState>>,
     Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
+    State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(body): Json<UpdateAgentBody>,
 ) -> impl IntoResponse {
@@ -436,8 +436,8 @@ async fn update_agent(
 }
 
 async fn delete_agent(
-    State(state): State<Arc<AppState>>,
     Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
+    State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     let Ok(agent_id) = id.parse::<AgentId>() else {
@@ -509,24 +509,24 @@ async fn agent_lifecycle_transition(
 }
 
 async fn suspend_agent(
-    State(state): State<Arc<AppState>>,
     admin: Admin<AgentsAdmin>,
+    State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     agent_lifecycle_transition(&state, &admin, &id, LifecycleTransition::Suspend).await
 }
 
 async fn reactivate_agent(
-    State(state): State<Arc<AppState>>,
     admin: Admin<AgentsAdmin>,
+    State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     agent_lifecycle_transition(&state, &admin, &id, LifecycleTransition::Reactivate).await
 }
 
 async fn revoke_agent(
-    State(state): State<Arc<AppState>>,
     admin: Admin<AgentsAdmin>,
+    State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
     agent_lifecycle_transition(&state, &admin, &id, LifecycleTransition::Revoke).await
@@ -579,8 +579,8 @@ fn invalid_agent_id() -> axum::response::Response {
 }
 
 async fn get_login(
-    State(state): State<Arc<AppState>>,
     Admin { realm_id, .. }: Admin<AgentsAdmin>,
+    State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> axum::response::Response {
     let Ok(agent_id) = id.parse::<AgentId>() else {
@@ -604,8 +604,8 @@ struct UpdateLoginBody {
 }
 
 async fn update_login(
-    State(state): State<Arc<AppState>>,
     Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
+    State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     Json(body): Json<UpdateLoginBody>,
 ) -> axum::response::Response {
@@ -637,8 +637,8 @@ async fn update_login(
 }
 
 async fn issue_secret(
-    State(state): State<Arc<AppState>>,
     Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
+    State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> axum::response::Response {
     let Ok(agent_id) = id.parse::<AgentId>() else {

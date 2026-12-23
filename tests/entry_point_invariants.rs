@@ -65,9 +65,8 @@ const fn ep(
 const WEB: &str = "src/protocol/web/routes.rs";
 const DEV_BOOTSTRAP: &str = "POST /admin/bootstrap admin_bootstrap";
 
-const FILES_WITH_AN_OWN_ADMIN_CHECK: [&str; 4] = [
+const FILES_WITH_AN_OWN_ADMIN_CHECK: [&str; 3] = [
     "src/protocol/http/admin/gate.rs",
-    "src/protocol/http/agents.rs",
     "src/protocol/http/auth.rs",
     "src/protocol/scim/auth.rs",
 ];

@@ -247,7 +247,10 @@ fn admin_prefix(route: &super::FoundRoute) -> Option<&'static str> {
 }
 
 pub(super) fn is_admin_route(route: &super::FoundRoute) -> bool {
-    !route.file.starts_with("src/protocol/scim/") && admin_prefix(route).is_some()
+    let template = format!("{} {}", route.method, route.path);
+    !route.file.starts_with("src/protocol/scim/")
+        && admin_prefix(route).is_some()
+        && !ALSO_FOR_THE_USER_OF_AN_AGENT.contains(&&*template)
 }
 
 struct AdminRoute {
