@@ -286,7 +286,8 @@ impl ChaosCluster {
 
     fn leader_idx_excluding(&self, exclude: &[u64]) -> Option<usize> {
         self.nodes.iter().position(|n| {
-            if exclude.contains(&n.id) {
+            let killed = !self.registry.lock().unwrap().contains_key(&n.id);
+            if killed || exclude.contains(&n.id) {
                 return false;
             }
             let m = n.raft().metrics().borrow().clone();
@@ -437,6 +438,11 @@ async fn simulation_leader_kill_mid_write_sequence() {
     }
 
     let committed = committed.lock().unwrap().clone();
+    assert!(
+        committed.len() > usize::from(WRITE_COUNT) / 2,
+        "the two survivors are a majority, so most writes must commit: {} of {WRITE_COUNT}",
+        committed.len()
+    );
 
     if let Some(&max_idx) = committed.values().max() {
         let survivor_indices: Vec<usize> = cluster
@@ -599,9 +605,8 @@ async fn simulation_committed_writes_survive_sequential_leadership_changes() {
             let result = cluster
                 .write_with_retry(&[key], &[val], &killed_ids, Duration::from_secs(8))
                 .await;
-            if result.is_some() {
-                committed_keys.insert(key, val);
-            }
+            assert!(result.is_some(), "round {round}: key={key} did not commit");
+            committed_keys.insert(key, val);
         }
 
         cluster.nodes[leader_idx]
