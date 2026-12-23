@@ -12,6 +12,7 @@ use crate::rbac::types::{
     Subject, UserPermissionGrant,
 };
 
+use super::conditional::new_mark;
 use super::{EmbeddedRbacEngine, RoleReferences};
 
 impl EmbeddedRbacEngine {
@@ -52,14 +53,16 @@ impl EmbeddedRbacEngine {
             Subject::Group(g) => keys::encode_assign_group(g, &assignment.id),
         };
         let role_idx = keys::encode_assign_role(&assignment.role_id, &assignment.id);
-        Ok(Some((
-            vec![
-                (pri, Self::ser(assignment)?),
-                (subject_idx, Self::ser(&assignment.id)?),
-                (role_idx, Self::ser(&assignment.id)?),
-            ],
-            Self::outcome(exists),
-        )))
+        let mut rows = vec![
+            (pri, Self::ser(assignment)?),
+            (subject_idx, Self::ser(&assignment.id)?),
+            (role_idx, Self::ser(&assignment.id)?),
+            (keys::encode_role_last_use(&assignment.role_id), new_mark()),
+        ];
+        if let Subject::Group(group_id) = &assignment.subject {
+            rows.push((keys::encode_group_last_use(group_id), new_mark()));
+        }
+        Ok(Some((rows, Self::outcome(exists))))
     }
 
     pub(super) fn stage_group_membership(
@@ -78,14 +81,8 @@ impl EmbeddedRbacEngine {
             vec![
                 (forward, Self::ser(&edge.member)?),
                 (reverse, Self::ser(&edge.group_id)?),
-                (
-                    keys::GROUP_HIERARCHY.to_vec(),
-                    uuid::Uuid::new_v4().as_bytes().to_vec(),
-                ),
-                (
-                    keys::encode_group_last_use(&edge.group_id),
-                    uuid::Uuid::new_v4().as_bytes().to_vec(),
-                ),
+                (keys::GROUP_HIERARCHY.to_vec(), new_mark()),
+                (keys::encode_group_last_use(&edge.group_id), new_mark()),
             ],
             Self::outcome(exists),
         )))
@@ -157,10 +154,7 @@ impl EmbeddedRbacEngine {
         Ok(Some((
             vec![
                 (key, Self::ser(&grant.role_name)?),
-                (
-                    keys::encode_role_last_use(&role_id),
-                    uuid::Uuid::new_v4().as_bytes().to_vec(),
-                ),
+                (keys::encode_role_last_use(&role_id), new_mark()),
             ],
             Self::outcome(exists),
         )))

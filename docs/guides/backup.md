@@ -659,10 +659,10 @@ hearth backup restore \
 >
 > A restore, over HTTP or from the command line, also looks at the volume of the data directory
 > before it writes the first record. It needs twelve times the size of the unpacked records there,
-> plus the same 5 %. In our measurements the log and the files took up to ten times that size for a
-> moment, and up to six times at the end. If there is less, it says how much it needs and changes
-> nothing. In a cluster only the node that takes the
-> request can look at its own volume: check the other nodes yourself.
+> plus the same 5 %. It is that much because Hearth holds the old and the new files at once while it
+> merges them; afterwards that space is free again. If there is less, the restore says how much it
+> needs and changes nothing. In a cluster only the node that takes the request can look at its own
+> volume: check the other nodes yourself.
 >
 > **Password costs.** A realm whose `password_memory_cost` or `password_time_cost` is below today's
 > minimum gets the minimum, and the report says so. Stored passwords keep working. A cost above the
