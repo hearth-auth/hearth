@@ -104,6 +104,10 @@ impl UserGrantEngine for EmbeddedRbacEngine {
                 reason: "role name must not be empty".to_string(),
             });
         }
+        let _guard = self
+            .assign_write_lock
+            .lock()
+            .expect("assign write lock poisoned");
         if self.get_role_by_name(realm_id, role_name)?.is_none() {
             return Err(RbacError::RoleNotFound);
         }

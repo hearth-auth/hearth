@@ -1,6 +1,7 @@
 use super::*;
 use crate::core::{FakeClock, OrganizationId, RealmId, Timestamp, UserId};
 use crate::rbac::error::RbacError;
+use crate::rbac::keys;
 use crate::rbac::prelude::*;
 use crate::rbac::resolve::{Resolver, ScopeLookup};
 use crate::rbac::types::{
@@ -1128,4 +1129,102 @@ fn a_bump_reaches_the_bumper_while_it_lives() {
     engine.init_sv_bumper(&(Arc::clone(&counts) as Arc<dyn SvBumper>));
     engine.bump_sv_for_user(&realm, &UserId::generate());
     assert_eq!(counts.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+fn rename_role(engine: &EmbeddedRbacEngine, realm: &RealmId, role: &RoleId, name: &str) {
+    engine
+        .update_role(
+            realm,
+            role,
+            &UpdateRoleRequest {
+                name: Some(name.to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("rename");
+}
+
+fn org_permissions(
+    engine: &EmbeddedRbacEngine,
+    realm: &RealmId,
+    org: &OrganizationId,
+    user: &UserId,
+) -> Vec<Permission> {
+    engine
+        .resolve_permissions(user, realm, Some(org), None)
+        .expect("resolve")
+        .permissions
+}
+
+#[test]
+fn a_renamed_role_stays_with_its_extra_role_holders_and_its_old_name_gives_nothing() {
+    let (e, realm) = mk_engine();
+    let weak = mk_role(&e, &realm, "billing", "docs.read");
+    let strong = mk_role(&e, &realm, "owner", "docs.delete");
+    let org = OrganizationId::new(uuid::Uuid::new_v4());
+    let users = [UserId::generate(), UserId::generate()];
+    for user in &users {
+        e.add_additional_role(&realm, &org, user, "billing", None)
+            .expect("extra role");
+    }
+
+    let stale = keys::encode_org_extra_role(&realm, &org, &users[0], "finance");
+    let value = EmbeddedRbacEngine::ser(&"finance").expect("ser");
+    e.store.put(&realm, &stale, &value).expect("old row");
+
+    rename_role(&e, &realm, &weak, "finance");
+    rename_role(&e, &realm, &strong, "billing");
+
+    for user in &users {
+        assert_eq!(
+            org_permissions(&e, &realm, &org, user),
+            [perm("docs.read")],
+            "the holder keeps the renamed role and gets no other"
+        );
+        assert_eq!(
+            e.list_additional_roles(&realm, &org, user).expect("list"),
+            ["finance"]
+        );
+    }
+}
+
+type TakeName = fn(&EmbeddedRbacEngine, &RealmId);
+
+#[test]
+fn a_role_that_takes_a_free_name_reaches_nobody_through_old_rows() {
+    let take_name: [(&str, TakeName); 3] = [
+        ("a new role", |e, realm| {
+            mk_role(e, realm, "ghost", "docs.delete");
+        }),
+        ("a renamed role", |e, realm| {
+            let role = mk_role(e, realm, "owner", "docs.delete");
+            rename_role(e, realm, &role, "ghost");
+        }),
+        ("a role from hearth.yaml", |e, realm| {
+            e.reconcile_roles(
+                realm,
+                &[crate::rbac::RoleSpec {
+                    name: "ghost".to_string(),
+                    description: None,
+                    permissions: vec!["docs.delete".to_string()],
+                    parent_names: vec![],
+                    scope_kind: crate::rbac::RoleScopeKind::Realm,
+                }],
+            )
+            .expect("reconcile");
+        }),
+    ];
+    for (how, take) in take_name {
+        let (e, realm) = mk_engine();
+        let org = OrganizationId::new(uuid::Uuid::new_v4());
+        let user = UserId::generate();
+        let row = keys::encode_org_extra_role(&realm, &org, &user, "ghost");
+        let value = EmbeddedRbacEngine::ser(&"ghost").expect("ser");
+        e.store.put(&realm, &row, &value).expect("old row");
+
+        take(&e, &realm);
+
+        assert!(e.get_role_by_name(&realm, "ghost").expect("get").is_some());
+        assert_eq!(org_permissions(&e, &realm, &org, &user), [], "{how}");
+    }
 }

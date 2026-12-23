@@ -1,0 +1,24 @@
+## Why
+
+An extra organization role is stored under the role's name. After a rename its holders lost the role without notice, although deleting the same role is refused while someone holds it. The old name stayed in their list, and belonged to whichever role took that name next.
+
+## What Changes
+
+- Renaming a role keeps every holder. Extra organization roles move to the new name in the same write.
+- A role that takes a free name, by creation, rename or `hearth.yaml`, starts without holders. Rows that earlier renames left behind under that name are removed.
+- An extra organization role cannot be added while a role is being created or renamed.
+
+## Capabilities
+
+### New Capabilities
+
+None.
+
+### Modified Capabilities
+
+- `rbac-admin-api`: what a rename does to the holders of a role.
+
+## Impact
+
+- **Code:** `src/rbac/engine/` (`roles.rs`, `staging.rs`, `lifecycle.rs`, `user_grants.rs`). No change to the stored format or the API.
+- **Operators:** a member who lost an extra organization role through an earlier rename does not get it back. Add the role again.

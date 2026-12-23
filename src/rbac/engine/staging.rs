@@ -162,19 +162,43 @@ impl EmbeddedRbacEngine {
                 }
             }
         }
-        let org_prefix = keys::org_extra_role_realm_scan_prefix(realm_id);
-        let org_end = keys::prefix_end(&org_prefix);
-        let org_rows = self
-            .store
-            .scan_keys(realm_id, &org_prefix, &org_end)?
-            .into_iter()
-            .filter(|k| Self::org_role_key_holder(k, &role.name).is_some())
-            .collect();
+        let org_rows = self.org_rows_named(realm_id, &role.name)?;
         Ok(RoleReferences {
             assignments,
             children,
             org_rows,
         })
+    }
+
+    pub(super) fn org_rows_named(
+        &self,
+        realm_id: &RealmId,
+        role_name: &str,
+    ) -> Result<Vec<Vec<u8>>, RbacError> {
+        let prefix = keys::org_extra_role_realm_scan_prefix(realm_id);
+        let end = keys::prefix_end(&prefix);
+        let mut rows = self.store.scan_keys(realm_id, &prefix, &end)?;
+        rows.retain(|k| Self::org_role_key_holder(k, role_name).is_some());
+        Ok(rows)
+    }
+
+    pub(super) fn store_new_role(&self, realm_id: &RealmId, role: &Role) -> Result<(), RbacError> {
+        let _guard = self
+            .assign_write_lock
+            .lock()
+            .expect("assign write lock poisoned");
+        self.store.write_batch(
+            realm_id,
+            &[
+                (keys::encode_role(&role.id), Self::ser(role)?),
+                (
+                    keys::encode_role_name(realm_id, &role.name),
+                    Self::ser(&role.id)?,
+                ),
+            ],
+            &self.org_rows_named(realm_id, &role.name)?,
+        )?;
+        Ok(())
     }
 
     pub(super) fn org_role_key_holder(key: &[u8], role_name: &str) -> Option<UserId> {

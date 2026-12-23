@@ -223,15 +223,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                 updated_at: now,
             };
             self.check_role_parents_no_cycle(realm_id, &role.id, &role.parent_roles)?;
-            let role_key = keys::encode_role(&role.id);
-            let name_key = keys::encode_role_name(realm_id, &role.name);
-            self.store.put_batch(
-                realm_id,
-                &[
-                    (role_key, Self::ser(&role)?),
-                    (name_key, Self::ser(&role.id)?),
-                ],
-            )?;
+            self.store_new_role(realm_id, &role)?;
         }
         Ok(())
     }
