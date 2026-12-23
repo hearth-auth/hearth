@@ -15,6 +15,7 @@ struct HookedStorage {
     after_read: Mutex<Option<AfterRead>>,
     fail_batch: AtomicBool,
     lose_answer: AtomicBool,
+    fail_deletes: AtomicBool,
 }
 
 impl HookedStorage {
@@ -47,6 +48,11 @@ impl StorageEngine for HookedStorage {
     }
 
     fn delete(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), StorageError> {
+        if self.fail_deletes.load(Ordering::SeqCst) {
+            return Err(StorageError::Io(std::io::Error::other(
+                "test: the delete failed",
+            )));
+        }
         self.inner.delete(realm_id, key)
     }
 
@@ -121,19 +127,19 @@ impl StorageEngine for HookedStorage {
     }
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
     storage: Arc<HookedStorage>,
-    clock: Arc<FakeClock>,
-    engine: Arc<EmbeddedIdentityEngine>,
-    realm: RealmId,
+    pub(super) clock: Arc<FakeClock>,
+    pub(super) engine: Arc<EmbeddedIdentityEngine>,
+    pub(super) realm: RealmId,
 }
 
 const OLD: &str = "old@example.com";
 const NEW: &str = "new@example.com";
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let storage = Arc::new(HookedStorage {
             inner: Arc::new(
@@ -143,6 +149,7 @@ impl Fixture {
             after_read: Mutex::new(None),
             fail_batch: AtomicBool::new(false),
             lose_answer: AtomicBool::new(false),
+            fail_deletes: AtomicBool::new(false),
         });
         let shared = Arc::clone(&storage) as Arc<dyn StorageEngine>;
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
@@ -174,7 +181,7 @@ impl Fixture {
         }
     }
 
-    fn after_reading(
+    pub(super) fn after_reading(
         &self,
         key: Vec<u8>,
         act: impl FnOnce(&EmbeddedIdentityEngine, &RealmId) + Send + 'static,
@@ -184,7 +191,11 @@ impl Fixture {
             Some((key, Box::new(move || act(&engine, &realm))));
     }
 
-    fn assert_hook_ran(&self) {
+    pub(super) fn fail_single_deletes(&self) {
+        self.storage.fail_deletes.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn assert_hook_ran(&self) {
         assert!(
             self.storage
                 .after_read
@@ -195,7 +206,7 @@ impl Fixture {
         );
     }
 
-    fn create(&self, email: &str) -> Result<User, IdentityError> {
+    pub(super) fn create(&self, email: &str) -> Result<User, IdentityError> {
         create_with_email(&self.engine, &self.realm, email)
     }
 
@@ -210,7 +221,7 @@ impl Fixture {
             .map(|user| user.id().clone())
     }
 
-    fn stored(&self, user: &UserId) -> Option<User> {
+    pub(super) fn stored(&self, user: &UserId) -> Option<User> {
         self.engine.get_user(&self.realm, user).expect("get user")
     }
 }
@@ -354,18 +365,20 @@ fn disabling_a_user_during_an_email_verification_is_kept() {
         disable(engine, realm, &target);
     });
 
-    f.engine
-        .verify_email_token_from(
-            &f.realm,
-            &token,
-            crate::identity::VerificationOrigin::Elsewhere,
-        )
-        .expect("verify");
+    let opened = f.engine.verify_email_token_from(
+        &f.realm,
+        &token,
+        crate::identity::VerificationOrigin::Elsewhere,
+    );
+    assert!(matches!(
+        opened,
+        Err(IdentityError::VerificationTokenInvalid)
+    ));
 
     f.assert_hook_ran();
     let stored = f.stored(&user).expect("stored");
     assert_eq!(stored.status(), UserStatus::Disabled);
-    assert!(stored.email_verified());
+    assert!(!stored.email_verified());
 }
 
 #[test]

@@ -601,4 +601,42 @@ mod tests {
     fn admin_test_ping_egress_refuses_redirect_to_internal() {
         assert_redirect_refused("web::admin::webhooks::fire_test_ping");
     }
+
+    #[test]
+    fn a_compressed_answer_is_not_unpacked() {
+        const UNPACKED: usize = 4 * 1024 * 1024;
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        gzip.write_all(&vec![b' '; UNPACKED]).expect("compress");
+        let packed = gzip.finish().expect("compress");
+
+        let server = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/", server.local_addr().expect("address"));
+        let body = packed.clone();
+        let requests = thread::spawn(move || {
+            [(); 2].map(|()| {
+                let (mut stream, _) = server.accept().expect("accept");
+                let mut request = [0u8; 4096];
+                let read = stream.read(&mut request).expect("read the request");
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                     Content-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).expect("write the head");
+                stream.write_all(&body).expect("write the body");
+                String::from_utf8_lossy(&request[..read]).to_ascii_lowercase()
+            })
+        });
+        let answer = || ureq::get(&url).call().expect("answer").into_body();
+
+        let bytes = answer().read_to_vec().expect("the body as it was sent");
+        let text = answer().read_to_string();
+
+        assert_eq!(bytes.len(), packed.len());
+        let err = text.expect_err("packed bytes are no text");
+        assert!(err.to_string().contains("UTF-8"), "{err}");
+        for request in requests.join().expect("server") {
+            assert!(!request.contains("accept-encoding"), "{request}");
+        }
+    }
 }
