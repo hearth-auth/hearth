@@ -1,3 +1,4 @@
+use crate::audit::ChainBreaks;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -22,6 +23,9 @@ pub enum BackupError {
     #[error("unsupported archive format version: {0}")]
     UnsupportedVersion(u32),
 
+    #[error("{0}")]
+    Refused(String),
+
     #[error("export engine error: {0}")]
     Engine(String),
 
@@ -40,6 +44,12 @@ pub enum BackupError {
          written; it cannot be restored without silently losing the data those files held."
     )]
     MissingMembers { count: usize, paths: String },
+
+    #[error(
+        "archive member '{path}' is in the archive twice; the archive was changed after it was \
+         written, or an older Hearth wrote it from two realms with a similar name"
+    )]
+    DuplicateMember { path: String },
 
     #[error(
         "archive member '{path}' is not listed in manifest.json — its contents cannot be \
@@ -80,6 +90,62 @@ pub enum BackupError {
          instance where this realm is absent."
     )]
     RealmExists { slug: String },
+
+    #[error(
+        "this archive already restored {names}, and `mode=overwrite` changed nothing there: what \
+         changed since the restore is kept. To go back to the state of the backup, delete the \
+         realm, wait until it is gone, then restore the archive again.{system}"
+    )]
+    AlreadyRestored { names: String, system: &'static str },
+
+    #[error(
+        "the audit log of realm '{slug}' in this archive does not match its own hashes: the chain \
+         breaks {} time(s), at {breaks}. Nothing was restored. An older Hearth could split the \
+         chain itself; a changed or removed event looks the same. To restore the events as they \
+         are, run `hearth backup restore` with --accept-broken-audit-chain",
+        breaks.count()
+    )]
+    BrokenAuditChain { slug: String, breaks: ChainBreaks },
+
+    #[error(
+        "the target already has a realm named '{name}' with another id ({realm_id}), so the \
+         archived realm cannot be restored next to it. Restore into an empty data directory \
+         before the server first starts, or delete the existing realm first."
+    )]
+    RealmNameTaken { name: String, realm_id: String },
+
+    #[error(
+        "realm '{name}' of the archive has a setting that Hearth does not accept: {reason}. \
+         Nothing was restored"
+    )]
+    RealmSettings { name: String, reason: String },
+
+    #[error(
+        "realm '{name}' is being deleted; finish the delete with DELETE /admin/realms/{{id}}, \
+         wait until the realm is gone, then restore"
+    )]
+    RealmBeingDeleted { name: String },
+
+    #[error(
+        "another restore of realm '{name}' is running, on this node or on another one; wait \
+         until it ends. A restore that was killed on another node blocks the next one for two \
+         minutes."
+    )]
+    RestoreRunning { name: String },
+
+    #[error(
+        "realm '{name}' holds part of a restore of another archive that did not finish. Restore \
+         the same archive as before to finish it, or start over with this one with `--mode \
+         overwrite` (`mode=overwrite` over HTTP), which first clears what the unfinished restore \
+         wrote."
+    )]
+    UnfinishedRestoreOfAnotherArchive { name: String },
+
+    #[error(
+        "this restore lost realm '{name}': another restore took it over, or the realm was \
+         deleted or changed meanwhile. The realm stays closed until a restore completes."
+    )]
+    RestoreLost { name: String },
 
     #[error(
         "refusing to restore: no backup verify key is configured, so the archive's origin \

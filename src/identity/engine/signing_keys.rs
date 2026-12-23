@@ -581,4 +581,25 @@ impl KeyEngine for EmbeddedIdentityEngine {
         }
         Ok(())
     }
+
+    fn restorable_realm_settings(
+        &self,
+        config: &crate::identity::RealmConfig,
+    ) -> Result<crate::identity::RealmConfig, IdentityError> {
+        crate::identity::credentials::refuse_argon2_cost_above_limit(
+            config.password_memory_cost,
+            config.password_time_cost,
+        )
+        .map_err(|reason| IdentityError::InvalidInput { reason })?;
+        let mut config = config.clone();
+        if self.check_realm_argon2_floor(&config).is_err() {
+            let own = &self.config.credential;
+            let memory = config.password_memory_cost.unwrap_or(own.memory_cost_kib);
+            let time = config.password_time_cost.unwrap_or(own.time_cost);
+            config.password_memory_cost =
+                Some(memory.max(crate::identity::credentials::OWASP_ARGON2_MIN_MEMORY_KIB_T2));
+            config.password_time_cost = Some(time.max(2));
+        }
+        Ok(config)
+    }
 }

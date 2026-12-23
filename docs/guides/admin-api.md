@@ -858,6 +858,8 @@ new logins until it is reinstated. Unsuspend restores service; users sign in aga
 - **The system realm cannot be suspended** (`403`).
 - **Archived or deleting realms do not move** (`409`, `HEARTH_REALM_ARCHIVED`): only
   reappearing in `hearth.yaml` reactivates an archived realm.
+- **A realm that a backup restore works on does not move** (`409`,
+  `HEARTH_REALM_RESTORE_RUNNING`), and cannot be deleted, until the restore ends.
 - **Audited** in the target realm as `realm_updated`, attributed to the caller, with
   `previous_status` and `status` in the metadata.
 - **Survives reloads:** YAML reconciliation (startup or `SIGHUP`) never clears a suspension.

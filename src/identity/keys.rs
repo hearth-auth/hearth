@@ -3,6 +3,7 @@ use crate::core::{
     AgentCredentialId, AgentId, ClientId, IdpId, InvitationId, OrganizationId, RealmId,
     ResourceServerId, SessionId, UserId, WebhookId,
 };
+pub(crate) use crate::storage::prefix_scan_end as prefix_end;
 
 const USER_ID_PREFIX: &str = "usr:id:";
 
@@ -293,14 +294,6 @@ pub(crate) fn session_id_of_created_key(
         id
     };
     Some(SessionId::new(uuid::Uuid::from_bytes(id)))
-}
-
-pub(crate) fn prefix_end(prefix: &[u8]) -> Vec<u8> {
-    let mut end = prefix.to_vec();
-    if let Some(last) = end.last_mut() {
-        *last = last.saturating_add(1);
-    }
-    end
 }
 
 pub(crate) fn oauth_client_scan_prefix() -> Vec<u8> {

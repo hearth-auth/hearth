@@ -107,6 +107,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupCreateServiceUnavailableException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -117,6 +118,9 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param null|string|resource|\Psr\Http\Message\StreamInterface $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreInsufficientStorageException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */

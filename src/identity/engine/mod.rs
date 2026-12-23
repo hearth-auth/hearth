@@ -53,6 +53,7 @@ mod prompt_none;
 mod protected_resources;
 mod rate_limit;
 mod realm_cascade;
+mod realm_restore;
 mod realm_write;
 mod realms;
 mod record_export;
