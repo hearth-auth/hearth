@@ -4,7 +4,7 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::OAuthClient;
 use crate::identity::tokens::TokenClaims;
-use crate::identity::types::{Agent, AgentStatus};
+use crate::identity::types::{Agent, AgentOwner, AgentStatus};
 use crate::storage::Precondition;
 
 use super::agent_login::{encode_agent_row, encode_login_row, login_id, login_status};
@@ -114,18 +114,19 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
+        only_of: Option<&AgentOwner>,
     ) -> Result<(), IdentityError> {
         loop {
             let (agent, agent_unchanged) = self.agent_row(realm_id, agent_id)?;
-            let (login, login_unchanged) = self.login_row(realm_id, agent_id)?;
-            if login.is_some() {
-                self.remove_client(realm_id, &login_id(agent_id))?;
-                continue;
+            if only_of.is_some_and(|owner| owner != agent.owner()) {
+                return Err(IdentityError::AgentNotFound);
             }
-            self.purge_agent_leftovers(realm_id, agent_id)?;
+            let (login, login_unchanged) = self.login_row(realm_id, agent_id)?;
+            let login_id = login_id(agent_id);
             let deletes = [
                 owner_index_key(agent.owner(), agent_id),
                 keys::encode_agent_id(agent_id),
+                keys::encode_oauth_client(&login_id),
             ];
             let (id, value) = self.cut_off_of_stopped_agent(agent_id);
             let puts = [(keys::encode_revoked_jti(&id), value.to_le_bytes().to_vec())];
@@ -140,7 +141,10 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?
             {
                 self.insert_revoked_jti_cache(realm_id, &id, value);
-                return Ok(());
+                if login.is_some() {
+                    self.remove_rows_of_deleted_client(realm_id, &login_id)?;
+                }
+                return self.purge_agent_leftovers(realm_id, agent_id);
             }
         }
     }

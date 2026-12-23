@@ -85,8 +85,23 @@ impl EmbeddedIdentityEngine {
         owner: &AgentOwner,
     ) -> Result<bool, IdentityError> {
         self.for_each_owned_agent(realm_id, owner, |agent_id| {
-            self.delete_agent(realm_id, agent_id, None)
+            self.remove_agent_rows(realm_id, agent_id, Some(owner))?;
+            self.audit_agent_change(realm_id, agent_id, None, AuditAction::AgentDeleted, &[])
         })
+    }
+
+    pub(super) fn cut_off_agent_of_stopped_owner(
+        &self,
+        realm_id: &RealmId,
+        agent: &Agent,
+    ) -> Result<(), IdentityError> {
+        if self.owner_problem(realm_id, agent.owner())?.is_none() {
+            return Ok(());
+        }
+        match self.cut_off_active_agent(realm_id, agent.id()) {
+            Err(IdentityError::AgentNotFound) => Ok(()),
+            done => done,
+        }
     }
 
     pub(super) fn cut_off_owned_agents(
@@ -122,8 +137,10 @@ impl EmbeddedIdentityEngine {
                     .get_agent(realm_id, &id)?
                     .is_some_and(|agent| agent.owner() == owner);
                 if is_current {
-                    act(&id)?;
-                    continue;
+                    match act(&id) {
+                        Ok(()) | Err(IdentityError::AgentNotFound) => continue,
+                        Err(e) => return Err(e),
+                    }
                 }
             }
             self.storage

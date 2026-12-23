@@ -367,6 +367,9 @@ impl AgentEngine for EmbeddedIdentityEngine {
             }
             Ok(old_owner)
         })?;
+        if *rows.agent.owner() != old_owner {
+            self.cut_off_agent_of_stopped_owner(realm_id, &rows.agent)?;
+        }
         self.audit_agent_update(realm_id, &rows.agent, &old_owner, caller)?;
         Ok(rows.agent)
     }
@@ -378,7 +381,7 @@ impl AgentEngine for EmbeddedIdentityEngine {
         caller: Option<&crate::core::UserId>,
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
-        self.remove_agent_rows(realm_id, agent_id)?;
+        self.remove_agent_rows(realm_id, agent_id, None)?;
         self.audit_agent_change(realm_id, agent_id, caller, AuditAction::AgentDeleted, &[])
     }
 

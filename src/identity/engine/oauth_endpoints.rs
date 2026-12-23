@@ -430,9 +430,6 @@ impl EmbeddedIdentityEngine {
         let Ok(claims) = self.validate_resource_token(realm_id, &request.token) else {
             return DENY;
         };
-        if self.refuse_unserved_agents(realm_id, &claims).is_err() {
-            return DENY;
-        }
 
         if let Some(resource) = request.resource.as_deref() {
             let Ok(resource) = Uri::try_from(resource.to_string()) else {
@@ -844,6 +841,7 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
     ) -> Result<crate::identity::oidc::LiveTokenAuthority, IdentityError> {
         use crate::identity::oidc::LiveTokenAuthority;
 
+        self.refuse_unserved_agents(realm_id, claims)?;
         let Some((user, issued_to, mut resolved)) = self.token_grant(realm_id, claims, org_id)?
         else {
             return Ok(LiveTokenAuthority::default());
