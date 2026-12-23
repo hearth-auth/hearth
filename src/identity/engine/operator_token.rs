@@ -64,13 +64,6 @@ impl EmbeddedIdentityEngine {
             refresh_token_ttl_secs: ttl_secs,
             ..self.config.token.clone()
         };
-        let sv_claim = self.get_realm(&realm_id).ok().flatten().and_then(|realm| {
-            realm
-                .config()
-                .session_version
-                .enabled
-                .then(|| self.get_session_sv(&realm_id, &session_id))
-        });
         let pair = self
             .get_signing_key_or_default(&realm_id)
             .issue_token_pair(&IssueTokenRequest {
@@ -88,7 +81,6 @@ impl EmbeddedIdentityEngine {
                 custom,
                 resource: None,
                 dpop_jkt: None,
-                sv: sv_claim,
                 scope: None,
                 fid: None,
             })?;

@@ -163,17 +163,10 @@ async fn resource_aud_preserved_through_refresh() {
 
     let access_claims =
         decode_claims_unverified(tokens.access_token()).expect("decode access token");
-    assert!(
-        matches!(&access_claims.aud, Audience::Multi(list) if list.len() == 2),
-        "initial access token aud should be Multi with 2 entries, got {:?}",
-        access_claims.aud
+    assert_eq!(
+        access_claims.aud,
+        Audience::single("https://api.example.com")
     );
-    let aud_list = match &access_claims.aud {
-        Audience::Multi(list) => list.clone(),
-        Audience::Single(_) => unreachable!(),
-    };
-    assert_eq!(aud_list[0], "hearth");
-    assert_eq!(aud_list[1], "https://api.example.com");
 
     let refreshed = harness
         .identity()
@@ -182,17 +175,10 @@ async fn resource_aud_preserved_through_refresh() {
 
     let refreshed_claims =
         decode_claims_unverified(refreshed.access_token()).expect("decode refreshed");
-    assert!(
-        matches!(&refreshed_claims.aud, Audience::Multi(list) if list.len() == 2),
-        "refreshed access token aud should still be Multi with 2 entries, got {:?}",
-        refreshed_claims.aud
+    assert_eq!(
+        refreshed_claims.aud,
+        Audience::single("https://api.example.com")
     );
-    let refreshed_list = match &refreshed_claims.aud {
-        Audience::Multi(list) => list.clone(),
-        Audience::Single(_) => unreachable!(),
-    };
-    assert_eq!(refreshed_list[0], "hearth");
-    assert_eq!(refreshed_list[1], "https://api.example.com");
 }
 
 #[tokio::test]

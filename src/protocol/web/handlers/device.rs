@@ -244,7 +244,7 @@ async fn record_device_consent(
             user_id: user_id.clone(),
             client_id: pending.client_id.clone(),
             org_id: None,
-            resource: None,
+            resource: pending.resource.clone(),
         },
         scopes,
         via: crate::identity::ConsentSurface::Device,
