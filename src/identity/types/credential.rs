@@ -12,6 +12,7 @@ pub struct CredentialExport {
     pub user_id: UserId,
     pub phc_string: String,
     pub created_at_micros: i64,
+    pub pepper_version: Option<u32>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -48,6 +49,7 @@ impl std::fmt::Debug for MfaFactorExport {
 pub struct RawCredential {
     pub phc_string: String,
     pub created_at_micros: Option<i64>,
+    pub pepper_version: Option<u32>,
 }
 
 #[derive(Clone, Debug)]

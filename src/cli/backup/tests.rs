@@ -374,6 +374,8 @@ fn restore_exit_code_counts_every_entity_bucket() {
         ("permissions", |r, c| r.permissions = c),
         ("groups", |r, c| r.groups = c),
         ("assignments", |r, c| r.assignments = c),
+        ("user_permissions", |r, c| r.user_permissions = c),
+        ("organization_roles", |r, c| r.organization_roles = c),
         ("scopes", |r, c| r.scopes = c),
         ("organizations", |r, c| r.organizations = c),
         ("audit_events", |r, c| r.audit_events = c),

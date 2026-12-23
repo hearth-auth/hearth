@@ -15,6 +15,7 @@ mod archive_checks;
 mod clients;
 mod large_members;
 mod modes;
+mod round_trip;
 mod users;
 
 struct TestRig {
@@ -27,14 +28,23 @@ struct TestRig {
 }
 
 fn make_rig() -> TestRig {
-    make_rig_with(crate::storage::wal::SyncMode::None)
+    make_rig_with(
+        crate::storage::wal::SyncMode::None,
+        IdentityConfig::default(),
+    )
 }
 
 fn make_durable_rig() -> TestRig {
-    make_rig_with(crate::storage::wal::SyncMode::EveryWrite)
+    make_rig_with(
+        crate::storage::wal::SyncMode::EveryWrite,
+        IdentityConfig::default(),
+    )
 }
 
-fn make_rig_with(sync_mode: crate::storage::wal::SyncMode) -> TestRig {
+fn make_rig_with(
+    sync_mode: crate::storage::wal::SyncMode,
+    identity_config: IdentityConfig,
+) -> TestRig {
     let dir = TempDir::new().expect("tmpdir");
     let mut config = StorageConfig::dev(dir.path().to_path_buf());
     config.wal_config.sync_mode = sync_mode;
@@ -49,7 +59,7 @@ fn make_rig_with(sync_mode: crate::storage::wal::SyncMode) -> TestRig {
         EmbeddedIdentityEngine::new(
             Arc::clone(&storage),
             Arc::clone(&clock),
-            IdentityConfig::default(),
+            identity_config,
             Arc::clone(&audit),
         )
         .expect("identity engine"),

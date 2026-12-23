@@ -7,9 +7,9 @@ use crate::rbac::keys;
 use crate::rbac::prelude::*;
 use crate::rbac::seed::StoredScope;
 use crate::rbac::types::{
-    Group, GroupMember, GroupMembershipEdge, OrphanKind, OrphanRef, Permission, PermissionRecord,
-    PermissionStatus, RbacImportRecords, Role, RoleAssignment, RoleId, RoleStatus, ScopeExport,
-    UserPermissionGrant,
+    Group, GroupMember, GroupMembershipEdge, OrganizationRoleGrant, OrphanKind, OrphanRef,
+    Permission, PermissionRecord, PermissionStatus, RbacImportRecords, Role, RoleAssignment,
+    RoleId, RoleStatus, ScopeExport, UserPermissionGrant,
 };
 
 use super::EmbeddedRbacEngine;
@@ -169,6 +169,46 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
         Ok(())
     }
 
+    fn export_all_user_permissions(
+        &self,
+        realm_id: &RealmId,
+        visit: &mut crate::core::ExportVisitor<'_, UserPermissionGrant>,
+    ) -> Result<(), RbacError> {
+        let prefix = keys::user_permission_realm_scan_prefix(realm_id);
+        let end = keys::prefix_end(&prefix);
+        self.store
+            .visit_entries(realm_id, &prefix, &end, &mut |_, value| {
+                if let Ok(grant) = Self::de::<UserPermissionGrant>(value) {
+                    return visit(grant);
+                }
+                tracing::warn!(%realm_id, "skipping an unreadable user permission grant");
+                std::ops::ControlFlow::Continue(())
+            })?;
+        Ok(())
+    }
+
+    fn export_all_organization_roles(
+        &self,
+        realm_id: &RealmId,
+        visit: &mut crate::core::ExportVisitor<'_, OrganizationRoleGrant>,
+    ) -> Result<(), RbacError> {
+        let prefix = keys::org_extra_role_realm_scan_prefix(realm_id);
+        let end = keys::prefix_end(&prefix);
+        self.store
+            .visit_entries(realm_id, &prefix, &end, &mut |key, _| {
+                if let Some((org_id, user_id, role_name)) = keys::decode_org_extra_role(key) {
+                    return visit(OrganizationRoleGrant {
+                        org_id,
+                        user_id,
+                        role_name: role_name.to_string(),
+                    });
+                }
+                tracing::warn!(%realm_id, "skipping an unreadable organization role grant");
+                std::ops::ControlFlow::Continue(())
+            })?;
+        Ok(())
+    }
+
     fn import_role(
         &self,
         realm_id: &RealmId,
@@ -303,6 +343,16 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
             RbacImportRecords::GroupMemberships(edges) => {
                 self.store.import_staged(realm_id, edges, |edge| {
                     Self::stage_group_membership(&self.store, realm_id, edge, overwrite)
+                })
+            }
+            RbacImportRecords::UserPermissions(grants) => {
+                self.store.import_staged(realm_id, grants, |grant| {
+                    Self::stage_user_permission(&self.store, realm_id, grant, overwrite)
+                })
+            }
+            RbacImportRecords::OrganizationRoles(grants) => {
+                self.store.import_staged(realm_id, grants, |grant| {
+                    Self::stage_organization_role(&self.store, realm_id, grant, overwrite)
                 })
             }
         }

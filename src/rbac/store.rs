@@ -9,7 +9,9 @@ use super::keys;
 use super::resolution_cache::ShardedResolutionCache;
 use super::types::ResolvedPermissions;
 
-pub(super) type StagedRows = (Vec<(Vec<u8>, Vec<u8>)>, ImportOutcome);
+pub(super) type Rows = Vec<(Vec<u8>, Vec<u8>)>;
+
+pub(super) type StagedRows = (Rows, ImportOutcome);
 
 pub(super) struct RbacStore {
     storage: Arc<dyn StorageEngine>,

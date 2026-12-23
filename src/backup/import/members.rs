@@ -8,15 +8,16 @@ use crate::identity::{
     RetiringSigningKeyExport, RevocationExport, ScimMappingExport,
 };
 use crate::rbac::{
-    Group, GroupMembershipEdge, PermissionRecord, RbacImportRecords, Role, RoleAssignment,
-    ScopeExport,
+    Group, GroupMembershipEdge, OrganizationRoleGrant, PermissionRecord, RbacImportRecords, Role,
+    RoleAssignment, ScopeExport, UserPermissionGrant,
 };
 use crate::webhook::WebhookSubscription;
 use tracing::warn;
 
 use super::{
     each, engine_results, read_small, restore_records, BackupClient, BackupError, BackupUserLine,
-    Conflict, NdjsonRecords, RealmRestore, RestoreMode, RESTORE_USER_BATCH,
+    Conflict, NdjsonRecords, RealmRestore, RestoreMode, ORGANIZATION_ROLES_MEMBER,
+    RESTORE_USER_BATCH, USER_PERMISSIONS_MEMBER,
 };
 
 impl RealmRestore<'_> {
@@ -183,6 +184,34 @@ impl RealmRestore<'_> {
                     engine_results(importer.rbac.import_records(
                         realm_id,
                         RbacImportRecords::GroupMemberships(batch),
+                        overwrite,
+                    ))
+                },
+            )?,
+            USER_PERMISSIONS_MEMBER => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.user_permissions,
+                |batch: &[UserPermissionGrant]| {
+                    engine_results(importer.rbac.import_records(
+                        realm_id,
+                        RbacImportRecords::UserPermissions(batch),
+                        overwrite,
+                    ))
+                },
+            )?,
+            ORGANIZATION_ROLES_MEMBER => restore_records(
+                member,
+                path,
+                opts,
+                progress,
+                &mut report.organization_roles,
+                |batch: &[OrganizationRoleGrant]| {
+                    engine_results(importer.rbac.import_records(
+                        realm_id,
+                        RbacImportRecords::OrganizationRoles(batch),
                         overwrite,
                     ))
                 },

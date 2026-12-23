@@ -9,6 +9,8 @@ const LARGE_MEMBERS: &[&str] = &[
     "assignments.ndjson",
     "group_memberships.ndjson",
     "organization_memberships.ndjson",
+    "user_permissions.ndjson",
+    "organization_roles.ndjson",
     "consents.ndjson",
     "agents.ndjson",
     "federation_links.ndjson",
@@ -95,6 +97,19 @@ fn large_member_record(member: &str, i: u32) -> serde_json::Value {
             "role": "Member",
             "joined_at": 1,
             "invited_by": null
+        }),
+        "user_permissions.ndjson" => json!({
+            "realm_id": BATCH_REALM,
+            "user_id": user,
+            "permission": "invoice.read",
+            "scope": { "type": "realm" },
+            "granted_at": 1,
+            "granted_by": null
+        }),
+        "organization_roles.ndjson" => json!({
+            "org_id": test_uuid(0x0003, i % 5),
+            "user_id": user,
+            "role_name": "billing"
         }),
         "consents.ndjson" => {
             let client = test_uuid(0x0006, i % 3);
@@ -189,6 +204,8 @@ fn member_counts<'r>(report: &'r ImportReport, member: &str) -> &'r EntityCounts
         "assignments.ndjson" => &report.assignments,
         "group_memberships.ndjson" => &report.group_memberships,
         "organization_memberships.ndjson" => &report.organization_memberships,
+        "user_permissions.ndjson" => &report.user_permissions,
+        "organization_roles.ndjson" => &report.organization_roles,
         "consents.ndjson" => &report.consents,
         "agents.ndjson" => &report.agents,
         "federation_links.ndjson" => &report.federation_links,

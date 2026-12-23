@@ -5,10 +5,10 @@ use crate::storage::StorageEngine;
 
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
-use crate::rbac::store::{RbacStore, StagedRows};
+use crate::rbac::store::{RbacStore, Rows, StagedRows};
 use crate::rbac::types::{
-    AssignmentId, Group, GroupId, GroupMember, GroupMembershipEdge, Role, RoleAssignment, RoleId,
-    Subject,
+    AssignmentId, Group, GroupId, GroupMember, GroupMembershipEdge, OrganizationRoleGrant, Role,
+    RoleAssignment, RoleId, Subject, UserPermissionGrant,
 };
 use crate::rbac::SvBumper;
 
@@ -102,6 +102,65 @@ impl EmbeddedRbacEngine {
                 (forward, Self::ser(&edge.member)?),
                 (reverse, Self::ser(&edge.group_id)?),
             ],
+            Self::outcome(exists),
+        )))
+    }
+
+    pub(super) fn user_permission_rows(
+        realm_id: &RealmId,
+        grant: &UserPermissionGrant,
+    ) -> Result<Rows, RbacError> {
+        let UserPermissionGrant {
+            user_id,
+            permission,
+            scope,
+            ..
+        } = grant;
+        let permission = permission.as_str();
+        Ok(vec![
+            (
+                keys::encode_user_permission(realm_id, user_id, scope, permission),
+                Self::ser(grant)?,
+            ),
+            (
+                keys::encode_user_permission_by_perm(realm_id, permission, scope, user_id),
+                Vec::new(),
+            ),
+        ])
+    }
+
+    pub(super) fn stage_user_permission(
+        store: &RbacStore,
+        realm_id: &RealmId,
+        grant: &UserPermissionGrant,
+        overwrite: bool,
+    ) -> Result<Option<StagedRows>, RbacError> {
+        let grant = UserPermissionGrant {
+            realm_id: realm_id.clone(),
+            ..grant.clone()
+        };
+        let rows = Self::user_permission_rows(realm_id, &grant)?;
+        let exists = store.get(realm_id, &rows[0].0)?.is_some();
+        if exists && !overwrite {
+            return Ok(None);
+        }
+        Ok(Some((rows, Self::outcome(exists))))
+    }
+
+    pub(super) fn stage_organization_role(
+        store: &RbacStore,
+        realm_id: &RealmId,
+        grant: &OrganizationRoleGrant,
+        overwrite: bool,
+    ) -> Result<Option<StagedRows>, RbacError> {
+        let key =
+            keys::encode_org_extra_role(realm_id, &grant.org_id, &grant.user_id, &grant.role_name);
+        let exists = store.get(realm_id, &key)?.is_some();
+        if exists && !overwrite {
+            return Ok(None);
+        }
+        Ok(Some((
+            vec![(key, Self::ser(&grant.role_name)?)],
             Self::outcome(exists),
         )))
     }

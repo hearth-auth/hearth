@@ -20,6 +20,7 @@ use crate::webhook::{WebhookEngine, WebhookQuery};
 
 use super::stream::EncryptWriter;
 use super::synced_writer::SyncedWriter;
+use super::types::{ORGANIZATION_ROLES_MEMBER, USER_PERMISSIONS_MEMBER};
 use super::{ArchiveWriter, BackupError, DekWrappingParams, RealmManifest, RecordCounts};
 
 const DEK_WRAP_M_COST: u32 = 65_536;
@@ -378,6 +379,14 @@ impl BackupExporter {
                 self.identity
                     .export_all_organization_memberships(realm_id, visit)
             })?;
+
+        counts.user_permissions = out.ndjson(USER_PERMISSIONS_MEMBER, |visit| {
+            self.rbac.export_all_user_permissions(realm_id, visit)
+        })?;
+
+        counts.organization_roles = out.ndjson(ORGANIZATION_ROLES_MEMBER, |visit| {
+            self.rbac.export_all_organization_roles(realm_id, visit)
+        })?;
         Ok(())
     }
 

@@ -6,6 +6,9 @@ use crate::core::Timestamp;
 
 pub const MANIFEST_VERSION: u32 = 4;
 
+pub(crate) const USER_PERMISSIONS_MEMBER: &str = "user_permissions.ndjson";
+pub(crate) const ORGANIZATION_ROLES_MEMBER: &str = "organization_roles.ndjson";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordCounts {
     pub users: u64,
@@ -22,6 +25,10 @@ pub struct RecordCounts {
     pub organizations: u64,
     #[serde(default)]
     pub organization_memberships: u64,
+    #[serde(default)]
+    pub user_permissions: u64,
+    #[serde(default)]
+    pub organization_roles: u64,
     #[serde(default)]
     pub consents: u64,
     #[serde(default)]

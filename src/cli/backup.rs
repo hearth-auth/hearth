@@ -544,6 +544,8 @@ fn import_report_had_errors(report: &hearth::backup::ImportReport) -> bool {
         || report.groups.errored > 0
         || report.group_memberships.errored > 0
         || report.assignments.errored > 0
+        || report.user_permissions.errored > 0
+        || report.organization_roles.errored > 0
         || report.scopes.errored > 0
         || report.organizations.errored > 0
         || report.organization_memberships.errored > 0
@@ -677,7 +679,7 @@ pub(crate) fn run_backup_inspect(
 }
 
 fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) {
-    let buckets: [(&str, &hearth::backup::EntityCounts); 23] = [
+    let buckets: [(&str, &hearth::backup::EntityCounts); 25] = [
         ("realms", &report.realms),
         ("users", &report.users),
         ("mfa", &report.mfa_factors),
@@ -687,6 +689,8 @@ fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) {
         ("groups", &report.groups),
         ("group members", &report.group_memberships),
         ("assignments", &report.assignments),
+        ("user grants", &report.user_permissions),
+        ("org roles", &report.organization_roles),
         ("scopes", &report.scopes),
         ("orgs", &report.organizations),
         ("org members", &report.organization_memberships),

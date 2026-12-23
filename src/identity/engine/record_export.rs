@@ -543,6 +543,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
                 user_id: UserId::new(uuid),
                 phc_string: stored.hash,
                 created_at_micros: stored.created_at,
+                pepper_version: stored.pepper_version,
             })
         })
     }
