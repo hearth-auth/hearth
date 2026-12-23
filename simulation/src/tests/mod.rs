@@ -12,6 +12,7 @@ mod raft_conditional_replay;
 mod rbac_concurrent_assignments;
 mod realm_concurrent_io;
 mod realm_crash;
+mod realm_restore_crash;
 mod session_crash;
 mod snapshot_install_crash;
 mod snapshot_restore_crash;

@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -6,13 +7,15 @@ use std::time::Duration;
 use axum::extract::ConnectInfo;
 use axum::http::StatusCode;
 use axum::Router;
-use hyper_util::server::graceful::{GracefulShutdown, Watcher};
+use hyper::service::Service as _;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 use tracing::info;
 use tracing::{debug, error, warn};
 
-use super::conn_guard::FirstBytesDeadline;
+use super::activity::{Quiet, Request};
+use super::conn_guard::{ClientDeadlines, LastAnswer};
 use super::limits::{
     apply_request_timeout, connection_gate, limit_write_requests, per_ip_limiter, server_limits,
     ConnectionGate, ServerLimits,
@@ -56,20 +59,19 @@ pub async fn serve_router_on(
     );
 
     let app = apply_request_timeout(limit_write_requests(app));
-    let graceful = GracefulShutdown::new();
+    let connections = watch::Sender::new(());
     accept_until(
         &listener,
         &app,
         None,
         &connection_gate(),
-        true,
-        &graceful,
+        &connections,
         shutdown,
     )
     .await;
     info!("HTTP server shutting down, draining in-flight requests");
 
-    graceful.shutdown().await;
+    drain(&connections).await;
     info!("HTTP server drained all in-flight requests");
     Ok(())
 }
@@ -112,7 +114,7 @@ pub async fn serve_tls_router(
     );
 
     let app = apply_request_timeout(limit_write_requests(app));
-    let graceful = GracefulShutdown::new();
+    let connections = watch::Sender::new(());
 
     let mut shutdown_rx = shutdown;
     accept_until(
@@ -120,8 +122,7 @@ pub async fn serve_tls_router(
         &app,
         Some(&tls_acceptor),
         &connection_gate(),
-        false,
-        &graceful,
+        &connections,
         async move {
             let _ = shutdown_rx.changed().await;
         },
@@ -133,7 +134,7 @@ pub async fn serve_tls_router(
     );
 
     tokio::select! {
-        () = graceful.shutdown() => {
+        () = drain(&connections) => {
             info!("HTTPS server drained all in-flight requests");
             Ok(())
         }
@@ -155,8 +156,7 @@ async fn accept_until(
     app: &Router,
     tls: Option<&tokio_rustls::TlsAcceptor>,
     gate: &Arc<ConnectionGate>,
-    upgrades: bool,
-    graceful: &GracefulShutdown,
+    connections: &watch::Sender<()>,
     shutdown: impl Future<Output = ()>,
 ) {
     let limits = server_limits();
@@ -189,7 +189,7 @@ async fn accept_until(
                 let gate = Arc::clone(gate);
                 let tls = tls.cloned();
                 let limits = limits.clone();
-                let watcher = graceful.watcher();
+                let closing = connections.subscribe();
 
                 tokio::spawn(async move {
                     let _ip_guard = ip_guard;
@@ -204,7 +204,7 @@ async fn accept_until(
                     };
 
                     let Some(acceptor) = tls else {
-                        serve_connection(stream, peer_addr, app, &limits, upgrades, watcher).await;
+                        serve_connection(stream, peer_addr, app, &limits, closing).await;
                         return;
                     };
                     let tls_stream = match tokio::time::timeout(
@@ -226,7 +226,7 @@ async fn accept_until(
                             return;
                         }
                     };
-                    serve_connection(tls_stream, peer_addr, app, &limits, upgrades, watcher).await;
+                    serve_connection(tls_stream, peer_addr, app, &limits, closing).await;
                 });
             }
             () = &mut shutdown => break,
@@ -245,34 +245,65 @@ async fn serve_connection<IO>(
     peer_addr: SocketAddr,
     app: Router,
     limits: &ServerLimits,
-    upgrades: bool,
-    watcher: Watcher,
+    mut closing: watch::Receiver<()>,
 ) where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let io = hyper_util::rt::TokioIo::new(FirstBytesDeadline::new(io, limits.header_read_timeout));
-    let service = hyper_util::service::TowerToHyperService::new(tower::Layer::layer(
-        &axum::Extension(ConnectInfo::<SocketAddr>(peer_addr)),
+    let answer = Arc::new(LastAnswer::default());
+    let io = hyper_util::rt::TokioIo::new(ClientDeadlines::new(
+        io,
+        limits.header_read_timeout,
+        limits.request_timeout,
+        Arc::clone(&answer),
+    ));
+    let app = hyper_util::service::TowerToHyperService::new(tower::Layer::layer(
+        &(
+            axum::Extension(ConnectInfo::<SocketAddr>(peer_addr)),
+            axum::Extension(Arc::clone(&answer)),
+        ),
         app,
     ));
+    let of_connection = Arc::clone(&answer);
+    let service = hyper::service::service_fn(move |request| {
+        let tracked = Request::begin(&of_connection);
+        let response = app.call(request);
+        async move { Ok::<_, Infallible>(response.await?.map(|body| tracked.answer(body))) }
+    });
 
     let builder = connection_builder(limits);
-    let result = if upgrades {
-        watcher
-            .watch(
-                builder
-                    .serve_connection_with_upgrades(io, service)
-                    .into_owned(),
-            )
-            .await
-    } else {
-        watcher
-            .watch(builder.serve_connection(io, service).into_owned())
-            .await
-    };
-    if let Err(e) = result {
-        debug!(peer = %peer_addr, error = %e, "connection error");
+    let mut connection = std::pin::pin!(builder.serve_connection(io, service));
+    let write_limit = limits.request_timeout;
+    let mut last_wait = None;
+    loop {
+        let quiet = answer.quiet(last_wait.unwrap_or(limits.idle_timeout), write_limit);
+        tokio::select! {
+            result = connection.as_mut() => {
+                if let Err(e) = result {
+                    debug!(peer = %peer_addr, error = %e, "connection error");
+                }
+                return;
+            }
+            _ = closing.changed(), if last_wait.is_none() => {}
+            quiet = quiet => {
+                if let Quiet::ClientStalled(limit) = quiet {
+                    answer.log_cut(limit);
+                    return;
+                }
+                if last_wait.is_some() {
+                    debug!(peer = %peer_addr, "connection closed: it did not end when asked to");
+                    return;
+                }
+            }
+        }
+        connection.as_mut().graceful_shutdown();
+        answer.activity.touch();
+        last_wait = Some(write_limit);
     }
+}
+
+async fn drain(connections: &watch::Sender<()>) {
+    connections.send_replace(());
+    connections.closed().await;
 }
 
 fn connection_builder(
@@ -283,7 +314,7 @@ fn connection_builder(
     builder
         .http1()
         .timer(hyper_util::rt::TokioTimer::new())
-        .header_read_timeout(limits.header_read_timeout);
+        .header_read_timeout(None);
     builder
         .http2()
         .timer(hyper_util::rt::TokioTimer::new())
@@ -334,9 +365,9 @@ pub async fn serve_redirect(
         limits.max_connections,
         limits.queue_depth,
     ));
-    let graceful = GracefulShutdown::new();
-    accept_until(&listener, &app, None, &gate, false, &graceful, shutdown).await;
-    graceful.shutdown().await;
+    let connections = watch::Sender::new(());
+    accept_until(&listener, &app, None, &gate, &connections, shutdown).await;
+    drain(&connections).await;
 
     Ok(())
 }

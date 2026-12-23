@@ -7,7 +7,7 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::tokens::{self, JwksDocument, SigningKey};
-use crate::storage::StorageEngine;
+use crate::storage::{Precondition, StorageEngine};
 
 use super::{EmbeddedIdentityEngine, KeyFamily};
 
@@ -100,22 +100,49 @@ impl EmbeddedIdentityEngine {
         let sys_realm = keys::system_realm_id();
         let storage_key = keys::encode_global_signing_key();
 
-        if let Some(raw) = storage
-            .get(&sys_realm, &storage_key)
-            .map_err(|e| IdentityError::Storage(Box::new(e)))?
-        {
-            let key_bytes = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)?;
-            return SigningKey::from_pkcs8(&key_bytes);
-        }
+        crate::storage::existing_or_created(
+            || {
+                let Some(raw) = storage.get(&sys_realm, &storage_key)? else {
+                    return Ok(None);
+                };
+                let key_bytes = crate::identity::key_encryption::unwrap_key_strict(&raw, kek)?;
+                SigningKey::from_pkcs8(&key_bytes).map(Some)
+            },
+            || {
+                let signing_key = SigningKey::generate()?;
+                let stored =
+                    crate::identity::key_encryption::wrap_key(signing_key.pkcs8_bytes(), kek)?;
+                if storage.put_if_absent(&sys_realm, &storage_key, &stored)? {
+                    Ok(signing_key)
+                } else {
+                    Err(IdentityError::Internal {
+                        reason: "the global signing key is missing right after it was stored"
+                            .to_string(),
+                    })
+                }
+            },
+        )
+        .map(|(signing_key, _)| signing_key)
+    }
 
-        let signing_key = SigningKey::generate()?;
-        let plaintext = Zeroizing::new(signing_key.pkcs8_bytes().to_vec());
-        let stored = crate::identity::key_encryption::wrap_key(&plaintext, kek)?;
-        storage
-            .put(&sys_realm, &storage_key, &stored)
-            .map_err(|e| IdentityError::Storage(Box::new(e)))?;
-
-        Ok(signing_key)
+    fn stored_active_key(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(Precondition, SigningKey), IdentityError> {
+        let row_key = keys::encode_realm_signing_key(realm_id);
+        let row = self
+            .storage
+            .get(&keys::system_realm_id(), &row_key)?
+            .ok_or(IdentityError::RealmNotFound)?;
+        self.sync_realm_key_epoch(realm_id);
+        let kek = self
+            .config
+            .key_encryption_key
+            .as_ref()
+            .map(crate::storage::kek::StorageKek::as_bytes);
+        let pkcs8 = crate::identity::key_encryption::unwrap_key_strict(&row, kek)?;
+        let key = SigningKey::from_pkcs8(&pkcs8)?;
+        Ok((Precondition::unchanged(row_key, row), key))
     }
 
     pub fn signing_key(&self) -> &SigningKey {
@@ -196,6 +223,157 @@ impl EmbeddedIdentityEngine {
             }
         }
         out
+    }
+
+    fn try_rotate_realm_signing_key(
+        &self,
+        realm_id: &RealmId,
+        grace_period_secs: u64,
+    ) -> Result<bool, IdentityError> {
+        let sys_realm = keys::system_realm_id();
+        let (unchanged, old_key) = self.stored_active_key(realm_id)?;
+        let old_key_id = old_key.key_id().to_string();
+        let old_pkcs8 = Zeroizing::new(old_key.pkcs8_bytes().to_vec());
+
+        let (old_rsa, rsa_present) = match self.load_realm_id_token_rsa_key(realm_id) {
+            Ok(Some(key)) => (Some(key), true),
+            Ok(None) => (None, false),
+            Err(e) => {
+                tracing::error!(
+                    realm = %realm_id.as_uuid(),
+                    error = %e,
+                    "RS256 ID-token key could not be loaded; rotation replaces it with no \
+                     grace window"
+                );
+                (None, true)
+            }
+        };
+        let new_rsa = if rsa_present {
+            Some(tokens::RsaIdTokenSigningKey::generate()?)
+        } else {
+            None
+        };
+
+        let new_key = SigningKey::generate()?;
+        let new_pkcs8 = Zeroizing::new(new_key.pkcs8_bytes().to_vec());
+        let kek = self
+            .config
+            .key_encryption_key
+            .as_ref()
+            .map(crate::storage::kek::StorageKek::as_bytes);
+        let new_stored = crate::identity::key_encryption::wrap_key(&new_pkcs8, kek)?;
+
+        let mut puts: Vec<(Vec<u8>, Vec<u8>)> =
+            vec![(keys::encode_realm_signing_key(realm_id), new_stored)];
+        let mut deletes: Vec<Vec<u8>> = Vec::new();
+
+        let now_secs = self.clock.now().as_unix_secs();
+        let revoking = grace_period_secs == 0;
+        let cutoff = if revoking { None } else { Some(now_secs) };
+        let purge = self.retiring_rows_to_purge(realm_id, KeyFamily::Ed25519, cutoff)?;
+        let purged = purge.rows.len();
+        deletes.extend(purge.rows);
+        let mut retired = purge.kids;
+        retired.push(old_key_id.clone());
+        puts.extend(Self::retired_record_puts(
+            realm_id,
+            KeyFamily::Ed25519,
+            &retired,
+            now_secs,
+        ));
+
+        let deadline_secs = now_secs.saturating_add(grace_period_secs);
+        if !revoking {
+            let old_stored = crate::identity::key_encryption::wrap_key(&old_pkcs8, kek)?;
+            puts.push((
+                keys::encode_realm_retiring_key(realm_id, deadline_secs, &old_key_id),
+                old_stored,
+            ));
+        }
+
+        let rsa_rotation = self.plan_realm_id_token_rsa_rotation(
+            realm_id,
+            old_rsa.as_deref(),
+            new_rsa.as_ref(),
+            now_secs,
+            deadline_secs,
+            revoking,
+            &mut puts,
+            &mut deletes,
+        )?;
+
+        let (epoch, epoch_entry) = self.realm_key_epoch_bump_locked(realm_id);
+        puts.push(epoch_entry);
+        if !self.write_if(&sys_realm, &[unchanged], &puts, &deletes)? {
+            return Ok(false);
+        }
+        self.evict_realm_key_caches_locked(realm_id, epoch);
+
+        let (rsa_old_kid, rsa_new_kid) = match &rsa_rotation {
+            Some((old, new)) => (old.clone().unwrap_or_default(), new.clone()),
+            None => (String::new(), String::new()),
+        };
+        tracing::info!(
+            realm = %realm_id.as_uuid(),
+            old_kid = %old_key_id,
+            new_kid = %new_key.key_id(),
+            rs256_old_kid = %rsa_old_kid,
+            rs256_new_kid = %rsa_new_kid,
+            grace_period_secs,
+            deadline_secs,
+            purged_retiring_keys = purged,
+            outcome = if revoking {
+                "every retired key for this realm is revoked"
+            } else {
+                "old key enters its grace period"
+            },
+            "signing key rotated"
+        );
+
+        Ok(true)
+    }
+
+    fn try_import_system_realm_key(
+        &self,
+        archived: &SigningKey,
+        overwrite: bool,
+    ) -> Result<Option<ImportOutcome>, IdentityError> {
+        let sys_realm = keys::system_realm_id();
+        let (unchanged, current) = self.stored_active_key(&sys_realm)?;
+        let outcome = self.plan_system_key_import(&current, archived, overwrite)?;
+        if outcome == ImportOutcome::Skipped {
+            return Ok(Some(outcome));
+        }
+        let pristine = outcome == ImportOutcome::Created;
+
+        let kek = self
+            .config
+            .key_encryption_key
+            .as_ref()
+            .map(crate::storage::kek::StorageKek::as_bytes);
+        let plaintext = Zeroizing::new(archived.pkcs8_bytes().to_vec());
+        let stored = crate::identity::key_encryption::wrap_key(&plaintext, kek)?;
+        let now_secs = self.clock.now().as_unix_secs();
+        let mut puts = vec![(keys::encode_realm_signing_key(&sys_realm), stored)];
+        puts.extend(Self::retired_record_puts(
+            &sys_realm,
+            KeyFamily::Ed25519,
+            &[current.key_id().to_string()],
+            now_secs,
+        ));
+        let (epoch, epoch_entry) = self.realm_key_epoch_bump_locked(&sys_realm);
+        puts.push(epoch_entry);
+        if !self.write_if(&sys_realm, &[unchanged], &puts, &[])? {
+            return Ok(None);
+        }
+        self.evict_realm_key_caches_locked(&sys_realm, epoch);
+        tracing::warn!(
+            new_kid = %archived.key_id(),
+            replaced_kid = %current.key_id(),
+            pristine,
+            "system realm signing key restored from a backup archive"
+        );
+        Ok(Some(outcome))
     }
 
     pub(super) fn plan_system_key_import(
@@ -290,107 +468,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
         grace_period_secs: u64,
     ) -> Result<(), IdentityError> {
         let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
-
-        let sys_realm = keys::system_realm_id();
-        let old_key = self.get_or_load_realm_signing_key(realm_id)?;
-        let old_key_id = old_key.key_id().to_string();
-        let old_pkcs8 = Zeroizing::new(old_key.pkcs8_bytes().to_vec());
-
-        let (old_rsa, rsa_present) = match self.load_realm_id_token_rsa_key(realm_id) {
-            Ok(Some(key)) => (Some(key), true),
-            Ok(None) => (None, false),
-            Err(e) => {
-                tracing::error!(
-                    realm = %realm_id.as_uuid(),
-                    error = %e,
-                    "RS256 ID-token key could not be loaded; rotation replaces it with no \
-                     grace window"
-                );
-                (None, true)
-            }
-        };
-        let new_rsa = if rsa_present {
-            Some(tokens::RsaIdTokenSigningKey::generate()?)
-        } else {
-            None
-        };
-
-        let new_key = SigningKey::generate()?;
-        let new_pkcs8 = Zeroizing::new(new_key.pkcs8_bytes().to_vec());
-        let kek = self
-            .config
-            .key_encryption_key
-            .as_ref()
-            .map(crate::storage::kek::StorageKek::as_bytes);
-        let new_stored = crate::identity::key_encryption::wrap_key(&new_pkcs8, kek)?;
-
-        let mut puts: Vec<(Vec<u8>, Vec<u8>)> =
-            vec![(keys::encode_realm_signing_key(realm_id), new_stored)];
-        let mut deletes: Vec<Vec<u8>> = Vec::new();
-
-        let now_secs = self.clock.now().as_unix_secs();
-        let revoking = grace_period_secs == 0;
-        let cutoff = if revoking { None } else { Some(now_secs) };
-        let purge = self.retiring_rows_to_purge(realm_id, KeyFamily::Ed25519, cutoff)?;
-        let purged = purge.rows.len();
-        deletes.extend(purge.rows);
-        let mut retired = purge.kids;
-        retired.push(old_key_id.clone());
-        puts.extend(Self::retired_record_puts(
-            realm_id,
-            KeyFamily::Ed25519,
-            &retired,
-            now_secs,
-        ));
-
-        let deadline_secs = now_secs.saturating_add(grace_period_secs);
-        if !revoking {
-            let old_stored = crate::identity::key_encryption::wrap_key(&old_pkcs8, kek)?;
-            puts.push((
-                keys::encode_realm_retiring_key(realm_id, deadline_secs, &old_key_id),
-                old_stored,
-            ));
-        }
-
-        let rsa_rotation = self.plan_realm_id_token_rsa_rotation(
-            realm_id,
-            old_rsa.as_deref(),
-            new_rsa.as_ref(),
-            now_secs,
-            deadline_secs,
-            revoking,
-            &mut puts,
-            &mut deletes,
-        )?;
-
-        let (epoch, epoch_entry) = self.realm_key_epoch_bump_locked(realm_id);
-        puts.push(epoch_entry);
-        self.storage
-            .write_batch(&sys_realm, &puts, &deletes)
-            .map_err(Self::storage_err)?;
-        self.evict_realm_key_caches_locked(realm_id, epoch);
-
-        let (rsa_old_kid, rsa_new_kid) = match &rsa_rotation {
-            Some((old, new)) => (old.clone().unwrap_or_default(), new.clone()),
-            None => (String::new(), String::new()),
-        };
-        tracing::info!(
-            realm = %realm_id.as_uuid(),
-            old_kid = %old_key_id,
-            new_kid = %new_key.key_id(),
-            rs256_old_kid = %rsa_old_kid,
-            rs256_new_kid = %rsa_new_kid,
-            grace_period_secs,
-            deadline_secs,
-            purged_retiring_keys = purged,
-            outcome = if revoking {
-                "every retired key for this realm is revoked"
-            } else {
-                "old key enters its grace period"
-            },
-            "signing key rotated"
-        );
-
+        while !self.try_rotate_realm_signing_key(realm_id, grace_period_secs)? {}
         Ok(())
     }
 
@@ -420,44 +498,12 @@ impl KeyEngine for EmbeddedIdentityEngine {
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError> {
         let archived = SigningKey::from_pkcs8(pkcs8)?;
-        let sys_realm = keys::system_realm_id();
         let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
-
-        let current = self.get_or_load_realm_signing_key(&sys_realm)?;
-        let outcome = self.plan_system_key_import(&current, &archived, overwrite)?;
-        if outcome == ImportOutcome::Skipped {
-            return Ok(outcome);
+        loop {
+            if let Some(outcome) = self.try_import_system_realm_key(&archived, overwrite)? {
+                return Ok(outcome);
+            }
         }
-        let pristine = outcome == ImportOutcome::Created;
-
-        let kek = self
-            .config
-            .key_encryption_key
-            .as_ref()
-            .map(crate::storage::kek::StorageKek::as_bytes);
-        let plaintext = Zeroizing::new(archived.pkcs8_bytes().to_vec());
-        let stored = crate::identity::key_encryption::wrap_key(&plaintext, kek)?;
-        let now_secs = self.clock.now().as_unix_secs();
-        let mut puts = vec![(keys::encode_realm_signing_key(&sys_realm), stored)];
-        puts.extend(Self::retired_record_puts(
-            &sys_realm,
-            KeyFamily::Ed25519,
-            &[current.key_id().to_string()],
-            now_secs,
-        ));
-        let (epoch, epoch_entry) = self.realm_key_epoch_bump_locked(&sys_realm);
-        puts.push(epoch_entry);
-        self.storage
-            .put_batch(&sys_realm, &puts)
-            .map_err(Self::storage_err)?;
-        self.evict_realm_key_caches_locked(&sys_realm, epoch);
-        tracing::warn!(
-            new_kid = %archived.key_id(),
-            replaced_kid = %current.key_id(),
-            pristine,
-            "system realm signing key restored from a backup archive"
-        );
-        Ok(outcome)
     }
 
     fn generate_ra_token(
@@ -576,5 +622,26 @@ impl KeyEngine for EmbeddedIdentityEngine {
             self.refuse_rotated_away_active_key(realm_id, KeyFamily::IdTokenRs256, key.key_id())?;
         }
         Ok(())
+    }
+
+    fn restorable_realm_settings(
+        &self,
+        config: &crate::identity::RealmConfig,
+    ) -> Result<crate::identity::RealmConfig, IdentityError> {
+        crate::identity::credentials::refuse_argon2_cost_above_limit(
+            config.password_memory_cost,
+            config.password_time_cost,
+        )
+        .map_err(|reason| IdentityError::InvalidInput { reason })?;
+        let mut config = config.clone();
+        if self.check_realm_argon2_floor(&config).is_err() {
+            let own = &self.config.credential;
+            let memory = config.password_memory_cost.unwrap_or(own.memory_cost_kib);
+            let time = config.password_time_cost.unwrap_or(own.time_cost);
+            config.password_memory_cost =
+                Some(memory.max(crate::identity::credentials::OWASP_ARGON2_MIN_MEMORY_KIB_T2));
+            config.password_time_cost = Some(time.max(2));
+        }
+        Ok(config)
     }
 }

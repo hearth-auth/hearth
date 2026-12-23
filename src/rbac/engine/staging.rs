@@ -6,11 +6,13 @@ use crate::storage::StorageEngine;
 
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
-use crate::rbac::store::{RbacStore, StagedRows};
+use crate::rbac::store::{RbacStore, Rows, StagedRows};
 use crate::rbac::types::{
-    AssignmentId, GroupMembershipEdge, Role, RoleAssignment, RoleId, Subject,
+    AssignmentId, GroupMembershipEdge, OrganizationRoleGrant, Role, RoleAssignment, RoleId,
+    Subject, UserPermissionGrant,
 };
 
+use super::conditional::new_mark;
 use super::{EmbeddedRbacEngine, RoleReferences};
 
 impl EmbeddedRbacEngine {
@@ -51,14 +53,16 @@ impl EmbeddedRbacEngine {
             Subject::Group(g) => keys::encode_assign_group(g, &assignment.id),
         };
         let role_idx = keys::encode_assign_role(&assignment.role_id, &assignment.id);
-        Ok(Some((
-            vec![
-                (pri, Self::ser(assignment)?),
-                (subject_idx, Self::ser(&assignment.id)?),
-                (role_idx, Self::ser(&assignment.id)?),
-            ],
-            Self::outcome(exists),
-        )))
+        let mut rows = vec![
+            (pri, Self::ser(assignment)?),
+            (subject_idx, Self::ser(&assignment.id)?),
+            (role_idx, Self::ser(&assignment.id)?),
+            (keys::encode_role_last_use(&assignment.role_id), new_mark()),
+        ];
+        if let Subject::Group(group_id) = &assignment.subject {
+            rows.push((keys::encode_group_last_use(group_id), new_mark()));
+        }
+        Ok(Some((rows, Self::outcome(exists))))
     }
 
     pub(super) fn stage_group_membership(
@@ -77,14 +81,80 @@ impl EmbeddedRbacEngine {
             vec![
                 (forward, Self::ser(&edge.member)?),
                 (reverse, Self::ser(&edge.group_id)?),
-                (
-                    keys::GROUP_HIERARCHY.to_vec(),
-                    uuid::Uuid::new_v4().as_bytes().to_vec(),
-                ),
-                (
-                    keys::encode_group_last_use(&edge.group_id),
-                    uuid::Uuid::new_v4().as_bytes().to_vec(),
-                ),
+                (keys::GROUP_HIERARCHY.to_vec(), new_mark()),
+                (keys::encode_group_last_use(&edge.group_id), new_mark()),
+            ],
+            Self::outcome(exists),
+        )))
+    }
+
+    pub(super) fn user_permission_rows(
+        realm_id: &RealmId,
+        grant: &UserPermissionGrant,
+    ) -> Result<Rows, RbacError> {
+        let UserPermissionGrant {
+            user_id,
+            permission,
+            scope,
+            ..
+        } = grant;
+        let permission = permission.as_str();
+        Ok(vec![
+            (
+                keys::encode_user_permission(realm_id, user_id, scope, permission),
+                Self::ser(grant)?,
+            ),
+            (
+                keys::encode_user_permission_by_perm(realm_id, permission, scope, user_id),
+                Vec::new(),
+            ),
+        ])
+    }
+
+    pub(super) fn stage_user_permission(
+        store: &RbacStore,
+        realm_id: &RealmId,
+        grant: &UserPermissionGrant,
+        overwrite: bool,
+    ) -> Result<Option<StagedRows>, RbacError> {
+        let grant = UserPermissionGrant {
+            realm_id: realm_id.clone(),
+            ..grant.clone()
+        };
+        let rows = Self::user_permission_rows(realm_id, &grant)?;
+        let exists = store.get(realm_id, &rows[0].0)?.is_some();
+        if exists && !overwrite {
+            return Ok(None);
+        }
+        Ok(Some((rows, Self::outcome(exists))))
+    }
+
+    pub(super) fn stage_organization_role(
+        store: &RbacStore,
+        realm_id: &RealmId,
+        grant: &OrganizationRoleGrant,
+        overwrite: bool,
+    ) -> Result<Option<StagedRows>, RbacError> {
+        let key =
+            keys::encode_org_extra_role(realm_id, &grant.org_id, &grant.user_id, &grant.role_name);
+        let exists = store.get(realm_id, &key)?.is_some();
+        if exists && !overwrite {
+            return Ok(None);
+        }
+        let holder = store
+            .get(
+                realm_id,
+                &keys::encode_role_name(realm_id, &grant.role_name),
+            )?
+            .map(|bytes| Self::de::<RoleId>(&bytes))
+            .transpose()?;
+        let Some(role_id) = holder.filter(|role_id| Some(role_id) == grant.role_id.as_ref()) else {
+            return Err(RbacError::RoleNotFound);
+        };
+        Ok(Some((
+            vec![
+                (key, Self::ser(&grant.role_name)?),
+                (keys::encode_role_last_use(&role_id), new_mark()),
             ],
             Self::outcome(exists),
         )))

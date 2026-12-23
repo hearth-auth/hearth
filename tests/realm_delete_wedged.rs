@@ -203,3 +203,21 @@ async fn reconciliation_completes_when_a_declared_realm_is_wedged() {
         "the realm that was not wedged must still be reconciled"
     );
 }
+
+#[tokio::test]
+async fn a_wedged_realm_that_is_no_longer_declared_does_not_stop_the_start_up() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let wedged = setup_realm(&h);
+    wedge_realm(&h, &wedged);
+    let declared = HashMap::from([("healthy-corp".to_string(), RealmYamlConfig::default())]);
+
+    reconcile_realms(h.identity(), h.rbac(), &config_with_realms(declared))
+        .expect("an unfinished delete must not abort startup reconciliation");
+
+    let stored = h
+        .identity()
+        .get_realm(&wedged)
+        .expect("get realm")
+        .expect("realm");
+    assert_eq!(stored.status(), RealmStatus::DeletingInProgress);
+}

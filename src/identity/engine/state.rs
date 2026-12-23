@@ -3,10 +3,10 @@ use std::sync::atomic::{AtomicI64, AtomicU64};
 use std::sync::{Arc, Mutex};
 
 use crate::audit::AuditEngine;
-use crate::core::{Clock, EpochCell, RealmId};
+use crate::core::{Clock, EpochCell, LockUnpoisoned, RealmId};
 use crate::identity::keys;
 use crate::identity::tokens::{self, SigningKey};
-use crate::identity::types::RealmStatus;
+use crate::identity::types::{RealmStatus, RestoreRunId};
 use crate::identity::webauthn::WebAuthnChallengeStore;
 use crate::storage::StorageEngine;
 
@@ -72,6 +72,10 @@ pub struct EmbeddedIdentityEngine {
     pub(super) txn_locks: advisory_lock::AdvisoryLockMap,
     // INVARIANT: guard held for the entire sync realm lifecycle operation; released when the method returns.
     pub(super) realm_ops_lock: Mutex<()>,
+    // INVARIANT: guard held only while an id is added or removed; the id stays in the set until its cascade ends.
+    pub(super) running_realm_deletes: Arc<Mutex<std::collections::HashSet<RealmId>>>,
+    // INVARIANT: guard held only while a run is added, removed or looked up; a run is in the set from before its claim is written until it ends.
+    pub(super) running_realm_restores: Mutex<std::collections::HashSet<RestoreRunId>>,
     // INVARIANT: guard held for the entire sync org write operation; released when the method returns.
     pub(super) org_write_lock: Mutex<()>,
     pub(super) search_merge_lock: Mutex<std::collections::HashMap<RealmId, Vec<u8>>>,
@@ -112,6 +116,7 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
     fn on_replicated_put(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) {
         self.rbac.on_replicated_row(realm_id, key);
         self.audit.on_replicated_row(realm_id, key);
+        self.forget_replaced_secret(realm_id, key);
         if keys::is_system_realm(realm_id) && key == keys::encode_control_epoch().as_slice() {
             match crate::storage::decode_u64_counter(Some(value)) {
                 Ok(epoch) => self.control.signal(epoch),
@@ -143,6 +148,7 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
     fn on_replicated_delete(&self, realm_id: &RealmId, key: &[u8]) {
         self.rbac.on_replicated_row(realm_id, key);
         self.audit.on_replicated_row(realm_id, key);
+        self.forget_replaced_secret(realm_id, key);
         let prefix = keys::revoked_jti_scan_prefix();
         if let Some(jti_bytes) = key.strip_prefix(prefix.as_slice()) {
             let jti = String::from_utf8_lossy(jti_bytes);
@@ -165,6 +171,7 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.rbac.on_replicated_snapshot();
         self.audit.on_replicated_snapshot();
+        self.forget_all_secrets();
         self.control.reload_after_reset(store).map_err(|e| {
             tracing::error!(
                 error = %e,
@@ -181,5 +188,25 @@ impl Drop for EmbeddedIdentityEngine {
         for worker in std::mem::take(&mut self.control_worker) {
             let _ = worker.join();
         }
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    fn forget_replaced_secret(&self, realm_id: &RealmId, key: &[u8]) {
+        if key == keys::mfa_dek_key() {
+            self.mfa_dek_cache.lock_unpoisoned().remove(realm_id);
+        } else if key == keys::dpop_nonce_secret_key() {
+            self.dpop_nonce_cache.lock_unpoisoned().remove(realm_id);
+        } else if keys::is_system_realm(realm_id)
+            && key.starts_with(&keys::realm_saml_key_scan_prefix())
+        {
+            self.realm_saml_keys.lock_unpoisoned().clear();
+        }
+    }
+
+    fn forget_all_secrets(&self) {
+        self.mfa_dek_cache.lock_unpoisoned().clear();
+        self.dpop_nonce_cache.lock_unpoisoned().clear();
+        self.realm_saml_keys.lock_unpoisoned().clear();
     }
 }
