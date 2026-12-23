@@ -1,24 +1,35 @@
 use crate::core::RealmId;
-use crate::rbac::{Permission, RbacEngine, RbacError, RoleId};
+use crate::rbac::{GroupId, Permission, RbacEngine, RbacError, RoleId};
 
-pub(crate) fn role_definition_ceiling_violation(
+use super::admin_auth::SUPERUSER_PERMISSION;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Grant<'a> {
+    Permission(&'a Permission),
+    Role(&'a RoleId),
+    Group(&'a GroupId),
+}
+
+pub(crate) fn permission_beyond_caller<'g>(
     rbac: &dyn RbacEngine,
     realm_id: &RealmId,
     held: &[String],
-    permissions: &[Permission],
-    parent_roles: &[RoleId],
-) -> Result<Option<String>, RbacError> {
-    if held.iter().any(|p| p == "hearth.admin") {
+    grants: impl IntoIterator<Item = Grant<'g>>,
+) -> Result<Option<Permission>, RbacError> {
+    if held.iter().any(|p| p == SUPERUSER_PERMISSION) {
         return Ok(None);
     }
-    let holds = |p: &Permission| held.iter().any(|h| h.as_str() == p.as_str());
-    if let Some(p) = permissions.iter().find(|p| !holds(p)) {
-        return Ok(Some(p.as_str().to_string()));
-    }
-    for parent in parent_roles {
-        let inherited = rbac.resolve_role_permissions(realm_id, parent)?;
-        if let Some(p) = inherited.iter().find(|p| !holds(p)) {
-            return Ok(Some(p.as_str().to_string()));
+    for grant in grants {
+        let conferred = match grant {
+            Grant::Permission(permission) => vec![permission.clone()],
+            Grant::Role(role) => rbac.resolve_role_permissions(realm_id, role)?,
+            Grant::Group(group) => rbac.group_conferred_permissions(realm_id, group)?,
+        };
+        let missing = conferred
+            .into_iter()
+            .find(|p| !held.iter().any(|h| h == p.as_str()));
+        if missing.is_some() {
+            return Ok(missing);
         }
     }
     Ok(None)

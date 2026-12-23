@@ -13,13 +13,14 @@ use super::super::{
 };
 use super::{
     audit_role_change, parse_user_id_path, reject_system_realm_write, require_user_in_realm,
-    role_permission_ceiling_refusal, ChangedRole, PaginationParams,
+    ChangedRole, PaginationParams,
 };
 use crate::core::OrganizationId;
 use crate::identity::{
     CreateOrganizationRequest, OrgMfaSetting, Organization, OrganizationConfig, OrganizationStatus,
     UpdateOrganizationRequest,
 };
+use crate::protocol::role_ceiling::Grant;
 
 #[derive(Debug, Serialize)]
 struct OrganizationDto {
@@ -378,7 +379,7 @@ pub(super) async fn admin_add_additional_role(
         }
         Err(e) => return rbac_error_to_response(&e).into_response(),
     };
-    if let Some(refusal) = role_permission_ceiling_refusal(&state, &auth, &role.id) {
+    if let Err(refusal) = auth.may_grant(&state, [Grant::Role(&role.id)]) {
         return refusal;
     }
     match state
