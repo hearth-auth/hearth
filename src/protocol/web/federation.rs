@@ -17,7 +17,7 @@ use crate::identity::federation::{
     FederationService, IdpKind,
 };
 use crate::identity::SessionContext;
-use crate::identity::{CreateUserRequest, IdentityError, RealmStatus, UserStatus};
+use crate::identity::{CreateUserRequest, IdentityError, Realm, RealmStatus, UserStatus};
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::auth;
@@ -404,14 +404,11 @@ pub(super) async fn complete_federation_outcome(
             answer: login_error(realm_name, "fed_link_failed", None),
         });
     }
-    if let Ok(Some(realm)) = state.identity.get_realm(realm_id).await {
-        if realm.status() != RealmStatus::Active {
-            return Err(RefusedSignIn {
-                reason: "realm_suspended",
-                answer: login_error(realm_name, "federation_failed", None),
-            });
-        }
-    }
+    let Ok(Some(realm)) = state.identity.get_realm(realm_id).await else {
+        tracing::warn!("federation: realm lookup failed after the upstream login");
+        return Ok(handlers_common::server_error());
+    };
+    refuse_inactive(&realm)?;
     match outcome {
         FederationOutcome::ExistingUser(user_id) => {
             let link = (bag_idp_id, false);
@@ -808,6 +805,33 @@ pub(super) async fn link_waiting_for(
     (offered.user_id == *user_id).then(|| format!("/ui/realms/{realm}/federation/confirm-link"))
 }
 
+async fn may_link(
+    state: &WebState,
+    headers: &HeaderMap,
+    peer_addr: SocketAddr,
+    realm_id: &RealmId,
+    realm_name: &str,
+) -> Result<Option<Response>, RefusedSignIn> {
+    let client_ip = build_session_context(headers, peer_addr, &state.trusted_proxies).ip_address;
+    if state
+        .identity
+        .check_realm_network_policy(realm_id, client_ip.as_deref())
+        .await
+        .is_err()
+    {
+        return Err(RefusedSignIn {
+            reason: "network_policy",
+            answer: login_error(realm_name, "fed_link_failed", None),
+        });
+    }
+    let Ok(Some(realm)) = state.identity.get_realm(realm_id).await else {
+        tracing::warn!("federation: realm lookup failed before linking");
+        return Ok(Some(handlers_common::server_error()));
+    };
+    refuse_inactive(&realm)?;
+    Ok(None)
+}
+
 async fn confirm_link_submit_impl(
     state: Arc<WebState>,
     realm_name: Option<String>,
@@ -826,15 +850,13 @@ async fn confirm_link_submit_impl(
     else {
         return Redirect::to(&login_url).into_response();
     };
-    let client_ip = build_session_context(&headers, peer_addr, &state.trusted_proxies).ip_address;
-    if state
-        .identity
-        .check_realm_network_policy(&realm_id, client_ip.as_deref())
-        .await
-        .is_err()
-    {
-        record_refused(&state, &headers, peer_addr, &realm_id, "network_policy").await;
-        return login_error(&realm, "fed_link_failed", None);
+    match may_link(&state, &headers, peer_addr, &realm_id, &realm).await {
+        Ok(None) => {}
+        Ok(Some(failed)) => return failed,
+        Err(refused) => {
+            record_refused(&state, &headers, peer_addr, &realm_id, refused.reason).await;
+            return refused.answer;
+        }
     }
     let signed_in = signed_in_since(&state, &headers, &ticket_rec);
     if !signed_in && form.password.is_empty() {
@@ -928,6 +950,16 @@ async fn uses_form_post_callback(state: &WebState, realm_id: &RealmId, idp_name:
     )
 }
 
+fn refuse_inactive(realm: &Realm) -> Result<(), RefusedSignIn> {
+    if realm.status() == RealmStatus::Active {
+        return Ok(());
+    }
+    Err(RefusedSignIn {
+        reason: "realm_suspended",
+        answer: login_error(realm.name(), "federation_failed", None),
+    })
+}
+
 async fn complete_login(
     state: &Arc<WebState>,
     headers: &HeaderMap,
@@ -963,6 +995,7 @@ async fn sign_in_or_next_step(
         tracing::warn!("federation: realm or user lookup failed after the upstream login");
         return Ok(handlers_common::server_error());
     };
+    refuse_inactive(&realm)?;
 
     let first = auth::FirstFactor::Federated;
     match super::second_factor::second_factor_step(state, &realm, &user, first).await {

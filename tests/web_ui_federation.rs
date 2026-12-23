@@ -2094,6 +2094,44 @@ fn a_linked_user_is_refused_on_the_login_page_when_the_realm_or_the_account_is_o
 }
 
 #[test]
+fn a_waiting_link_is_refused_when_the_realm_is_suspended_meanwhile() {
+    use hearth::audit::{Actor, AuditAction, AuditContext};
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    let (uri, cookie, csrf, ticket) = confirm_page_context(&rig, &stub);
+    let admin = AuditContext {
+        actor: Actor::Anonymous,
+        metadata: None,
+    };
+    rig.identity
+        .set_realm_suspended(&rig.realm_id, true, &admin)
+        .expect("suspend");
+
+    let form = format!("ticket={ticket}&password=a-first-long-password&_csrf={csrf}");
+    let request = Request::builder()
+        .method("POST")
+        .header("cookie", cookie)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .uri(&uri)
+        .body(Body::from(form))
+        .unwrap();
+    let resp = send(&rig.app, request);
+
+    assert_eq!(
+        location(&resp),
+        "/ui/realms/demo/login?error=federation_failed"
+    );
+    one_refusal(&rig, "waiting link", "realm_suspended");
+    let linked = rig
+        .identity
+        .find_user_by_external_identity(&rig.realm_id, &rig.idp_id, "ext-scoped-1")
+        .expect("link lookup");
+    assert_eq!(linked, None, "no link in a suspended realm");
+    let sessions = audited(&rig, AuditAction::SessionCreated);
+    assert_eq!(sessions.len(), 0, "no session: {sessions:?}");
+}
+
+#[test]
 fn a_flood_of_begun_provider_sign_ins_is_limited() {
     let rig = build_rig(Arc::new(StubFederationTransport::new()));
     for _ in 0..603 {
