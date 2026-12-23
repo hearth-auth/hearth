@@ -1,10 +1,29 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmailBranding {
     pub accent_color: Option<String>,
     pub support_email: Option<String>,
     pub custom_footer_text: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmailBrandingYaml {
+    accent_color: Option<String>,
+    support_email: Option<String>,
+    custom_footer_text: Option<String>,
+}
+
+pub(crate) fn branding_from_yaml<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<EmailBranding>, D::Error> {
+    let yaml = Option::<EmailBrandingYaml>::deserialize(deserializer)?;
+    Ok(yaml.map(|yaml| EmailBranding {
+        accent_color: yaml.accent_color,
+        support_email: yaml.support_email,
+        custom_footer_text: yaml.custom_footer_text,
+    }))
 }
 
 impl EmailBranding {
