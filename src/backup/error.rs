@@ -22,6 +22,18 @@ pub enum BackupError {
     )]
     MemberTooLarge { path: String, size: u64, limit: u64 },
 
+    #[error(
+        "the archive has a PAX header, which Hearth never writes — pack the archive again with \
+         `tar --format=gnu`"
+    )]
+    PaxHeader,
+
+    #[error(
+        "the manifest would have {size} bytes; at most {limit} are accepted on restore — back up \
+         fewer realms in one archive"
+    )]
+    TooManyRealms { size: u64, limit: u64 },
+
     #[error("manifest.json not found in archive")]
     ManifestNotFound,
 

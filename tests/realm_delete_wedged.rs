@@ -145,6 +145,28 @@ async fn a_wedged_realm_can_be_deleted_again_through_the_admin_api() {
 }
 
 #[tokio::test]
+async fn the_rows_of_a_realm_whose_record_is_gone_can_still_be_deleted() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let token = system_admin_token(&h, "rows");
+    let app = build_app(&h);
+    let interrupted = RealmId::generate();
+    let storage = h.storage_arc();
+    storage
+        .put(&interrupted, b"left", b"behind")
+        .expect("a row that a kill in the middle of the delete left");
+
+    for expected in [StatusCode::NO_CONTENT, StatusCode::NOT_FOUND] {
+        let answer = app
+            .clone()
+            .oneshot(delete_request(&interrupted, &token))
+            .await
+            .expect("delete realm");
+        assert_eq!(answer.status(), expected);
+        assert_eq!(storage.get(&interrupted, b"left").expect("read"), None);
+    }
+}
+
+#[tokio::test]
 async fn an_active_realm_is_still_refused_by_the_admin_api() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let token = system_admin_token(&h, "active");

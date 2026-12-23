@@ -71,6 +71,7 @@ pub struct BackupManifest {
     pub hearth_version: String,
     pub created_at: Timestamp,
     pub realms: Vec<RealmManifest>,
+    #[serde(deserialize_with = "sha256_checksums")]
     pub checksums: BTreeMap<String, String>,
     #[serde(default)]
     pub sections_encrypted: bool,
@@ -82,6 +83,38 @@ pub struct BackupManifest {
     pub detached_signature_b64: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub signing_key_dek_b64: Option<String>,
+}
+
+fn sha256_checksums<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<BTreeMap<String, String>, D::Error> {
+    struct Checksums;
+
+    impl<'de> serde::de::Visitor<'de> for Checksums {
+        type Value = BTreeMap<String, String>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a SHA-256 checksum in hex for each member")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut checksums = BTreeMap::new();
+            while let Some((path, checksum)) = map.next_entry::<String, String>()? {
+                if checksum.len() != 64 {
+                    return Err(serde::de::Error::custom(format!(
+                        "the checksum of member '{path}' is not a SHA-256 checksum"
+                    )));
+                }
+                checksums.insert(path, checksum);
+            }
+            Ok(checksums)
+        }
+    }
+
+    from.deserialize_map(Checksums)
 }
 
 impl BackupManifest {
@@ -135,7 +168,7 @@ mod tests {
                 },
                 audit_chain_included: false,
             }],
-            checksums: [("realms/acme/users.ndjson".to_string(), "abc123".to_string())]
+            checksums: [("realms/acme/users.ndjson".to_string(), "ab".repeat(32))]
                 .into_iter()
                 .collect(),
             sections_encrypted: false,

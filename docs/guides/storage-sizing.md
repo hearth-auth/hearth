@@ -77,6 +77,8 @@ On startup, `auto_size::auto_size_hot_tier_capacity()` takes the smallest of:
 2. Cgroup v2 → `memory.max`
 3. Cgroup v1 → `memory.limit_in_bytes`
 
+Hearth reads only the limit of its own control group as the container sees it. It does not see a limit on a parent group, or `MemoryMax` of a systemd unit. Set the sizes yourself there.
+
 It then reserves `max(20%, 2 GiB)` as an OS/application margin and divides the
 remainder by 1 024 bytes to produce the hot tier capacity, subject to a floor of
 1 000 entries.

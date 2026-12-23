@@ -427,6 +427,7 @@ Operational limits and timeouts.
 | `header_read_timeout_secs` | integer | `10` | Seconds a client has to send its first bytes and each complete set of HTTP/1.1 request headers. Also closes an HTTP/1.1 keep-alive connection left idle this long. Must be greater than 0. |
 | `tls_handshake_timeout_secs` | integer | `10` | Seconds a client has to complete the TLS handshake on the HTTPS listener. Must be greater than 0. |
 | `http2_keepalive_interval_secs` | integer | `30` | Seconds between HTTP/2 keep-alive `PING`s (HTTP(S) listener); a peer that does not acknowledge within 20 s is disconnected. `0` disables pings. |
+| `max_restore_upload_mb` | integer | `1024` | Largest upload in MiB that `POST /admin/backup/restore` accepts; a larger one is answered with `413`. The upload is written to the temporary directory (`$TMPDIR`, else `/tmp`), which needs that much free space. Must be greater than 0. `hearth backup restore` has no such limit. |
 
 Together, `max_connections_per_ip`, `header_read_timeout_secs` and `tls_handshake_timeout_secs` stop one client from holding every connection slot with requests it never finishes (GA audit 2026-09-28, B6).
 
@@ -2100,6 +2101,7 @@ Every field's default value at a glance.
 | `operational` | `header_read_timeout_secs` | `10` |
 | `operational` | `tls_handshake_timeout_secs` | `10` |
 | `operational` | `http2_keepalive_interval_secs` | `30` |
+| `operational` | `max_restore_upload_mb` | `1024` |
 | `operational.user_create` | `max_in_flight` | `64` |
 | `operational.user_create` | `max_queue_wait_ms` | `250` |
 | `operational.user_create` | `retry_after_secs` | `1` |

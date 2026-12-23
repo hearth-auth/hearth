@@ -25,6 +25,8 @@ const DEFAULT_MAX_CONNECTIONS_PER_IP: u32 = 64;
 
 const DEFAULT_HTTP2_KEEPALIVE_INTERVAL_SECS: u64 = 30;
 
+const DEFAULT_MAX_RESTORE_UPLOAD_BYTES: usize = 1024 * 1024 * 1024;
+
 const TIMEOUT_EXEMPT_PREFIXES: &[&str] = &["/admin/backup"];
 
 #[derive(Debug, Clone)]
@@ -39,6 +41,7 @@ pub struct ServerLimits {
     pub max_connections_per_ip: u32,
     pub per_ip_exempt: crate::core::TrustedProxies,
     pub http2_keepalive_interval: Option<Duration>,
+    pub max_restore_upload_bytes: usize,
 }
 
 impl Default for ServerLimits {
@@ -56,6 +59,7 @@ impl Default for ServerLimits {
             http2_keepalive_interval: Some(Duration::from_secs(
                 DEFAULT_HTTP2_KEEPALIVE_INTERVAL_SECS,
             )),
+            max_restore_upload_bytes: DEFAULT_MAX_RESTORE_UPLOAD_BYTES,
         }
     }
 }
@@ -93,6 +97,10 @@ fn installed() -> &'static Installed {
 
 pub(crate) fn server_limits() -> ServerLimits {
     installed().limits.clone()
+}
+
+pub(super) fn restore_upload_limit() -> usize {
+    installed().limits.max_restore_upload_bytes
 }
 
 pub(crate) fn connection_gate() -> Arc<ConnectionGate> {

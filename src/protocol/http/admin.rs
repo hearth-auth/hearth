@@ -15,7 +15,7 @@ use crate::protocol::proto::identity::v1 as pb;
 
 #[cfg(feature = "dev-endpoints")]
 use super::identity_error_to_response;
-use super::{advanced, oauth, run_user_create_admitted, AppState, BACKUP_RESTORE_BODY_LIMIT};
+use super::{advanced, oauth, run_user_create_admitted, AppState};
 
 use audit::{
     admin_get_user_effective_permissions, admin_list_audit, admin_list_user_consents,
@@ -265,7 +265,7 @@ fn backup_config_and_session_routes(
         .route(
             "/backup/restore",
             post(admin_backup_restore)
-                .route_layer(DefaultBodyLimit::max(BACKUP_RESTORE_BODY_LIMIT)),
+                .route_layer(DefaultBodyLimit::max(super::limits::restore_upload_limit())),
         )
         .route(
             "/realms/{realm_id}/users/{user_id}/required-actions",

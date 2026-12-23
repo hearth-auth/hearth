@@ -358,10 +358,9 @@ fn a_member_that_expands_past_its_limit_is_refused_before_it_is_read() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("bomb.hearth-backup");
     for (kind, name, size) in [
-        (tar::EntryType::Regular, "manifest.json", 65 << 20),
+        (tar::EntryType::Regular, "manifest.json", 17 << 20),
         (tar::EntryType::GNULongName, "././@LongLink", 1 << 20),
         (tar::EntryType::GNULongLink, "././@LongLink", 1 << 20),
-        (tar::EntryType::XHeader, "pax", 1 << 20),
     ] {
         write_tar(&path, kind, name, size);
         let Err(err) = BackupArchive::open(&path) else {
@@ -372,4 +371,24 @@ fn a_member_that_expands_past_its_limit_is_refused_before_it_is_read() {
             "{kind:?}: {err:?}"
         );
     }
+}
+
+#[test]
+fn an_archive_with_a_pax_header_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("pax.hearth-backup");
+    for kind in [tar::EntryType::XHeader, tar::EntryType::XGlobalHeader] {
+        write_tar(&path, kind, "pax", 16);
+        let err = BackupArchive::open(&path).expect_err("a PAX header");
+        assert!(matches!(err, BackupError::PaxHeader), "{kind:?}: {err:?}");
+    }
+}
+
+#[test]
+fn an_archive_whose_manifest_could_not_be_restored_is_not_written() {
+    let writer = BackupArchive::create_in(tempfile::tempfile().expect("file")).expect("create");
+    let mut manifest = BackupManifest::new(vec![], crate::core::Timestamp::from_micros(0));
+    manifest.hearth_version = "v".repeat(17 << 20);
+    let err = writer.finish(manifest).expect_err("too large");
+    assert!(matches!(err, BackupError::TooManyRealms { .. }), "{err:?}");
 }

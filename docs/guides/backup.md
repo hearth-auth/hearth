@@ -781,10 +781,21 @@ the file write.
 - **Temporary disk space.** The server writes the archive to the system
   temporary directory (`$TMPDIR`) before it sends it. It also writes each
   member, encrypted, to a temporary file before it adds the member to the
-  archive. The shipped Docker Compose file puts this directory on the data
-  volume, because its `/tmp` holds 64 MB. Keep free space there for the archive plus its largest member
+  archive. A restore through the API first writes the
+  uploaded archive there. Do not put this directory on the data volume: an
+  archive that fills the data volume stops all writes. The shipped Docker
+  Compose file uses a volume of its own (`hearth_tmp`), and the Helm chart an
+  `emptyDir` of at most `tmpSizeLimit` (default `4Gi`; Kubernetes restarts a pod
+  that uses more). Keep free space there for the archive plus its largest member
   (usually `users.ndjson`, about the size of the archive for a realm with
-  many users).
+  many users). The files have no name, so nothing stays behind after a crash.
+- **Limits.** `POST /admin/backup/restore` accepts an upload of at most
+  `operational.max_restore_upload_mb` (default 1024) and answers `413` above
+  that. `hearth backup restore` has no such limit. The manifest of an archive has at
+  most 16 MiB, enough for several thousand realms; a backup that would need more
+  is refused when it is made: back up the realms in several archives. An
+  archive with PAX headers is refused, so pack one that you unpacked again with
+  `tar --format=gnu`.
 - **One extra SST file** per backup, which normal compaction merges.
 
 The snapshot is **single-node**: it is the state of the node that runs the

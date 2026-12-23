@@ -47,6 +47,8 @@ services:
     volumes:
       # Named volume keeps WAL + SSTs across restarts. Use `down -v` to wipe.
       - hearth_data:/var/lib/hearth
+      # Not on the data volume: an archive that fills this one stops no writes.
+      - hearth_tmp:/tmp
       # Bind-mount your local hearth.yaml (from the project root) read-only.
       # Adjust the path if your config lives elsewhere.
       - ../hearth.yaml:/etc/hearth/hearth.yaml:ro
@@ -75,9 +77,6 @@ services:
         required: true
     environment:
       RUST_LOG: "info"
-      # A backup or a restore writes its archive to a temporary file first. It
-      # can be larger than the 64 MB /tmp below, so it goes to the data volume.
-      TMPDIR: "/var/lib/hearth"
     restart: unless-stopped
     healthcheck:
       # /readyz performs a genuine storage probe; /health is always-200 (process alive only).
@@ -99,8 +98,6 @@ services:
     cap_drop:
       - ALL
     read_only: true
-    tmpfs:
-      - /tmp:size=64m,mode=1777
     deploy:
       resources:
         limits:
@@ -136,4 +133,7 @@ services:
       - /tmp:size=32m,mode=1777
 
 volumes:
+  # Archives of a running backup or restore. The files have no name, so nothing
+  # stays here after a stop or a kill.
+  hearth_tmp:
   hearth_data:

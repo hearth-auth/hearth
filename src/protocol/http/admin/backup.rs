@@ -238,12 +238,28 @@ pub(super) async fn admin_backup_restore(
     restore_response(result, dry_run)
 }
 
+fn upload_refused(e: &axum::extract::multipart::MultipartError) -> axum::response::Response {
+    let status = e.status();
+    let error = if status == StatusCode::PAYLOAD_TOO_LARGE {
+        "the archive is larger than operational.max_restore_upload_mb; raise the limit, or \
+         restore with `hearth backup restore` while the server is stopped"
+            .to_string()
+    } else {
+        format!("read upload: {e}")
+    };
+    (status, Json(serde_json::json!({"error": error}))).into_response()
+}
+
 async fn spool_restore_upload(
     multipart: &mut axum::extract::Multipart,
     async_tmp: &mut tokio::fs::File,
 ) -> Result<bool, axum::response::Response> {
     let mut file_found = false;
-    'fields: while let Ok(Some(field)) = multipart.next_field().await {
+    'fields: while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| upload_refused(&e))?
+    {
         if field.name().unwrap_or("") != "file" {
             continue;
         }
@@ -264,13 +280,7 @@ async fn spool_restore_upload(
                     }
                 }
                 Ok(None) => break,
-                Err(e) => {
-                    return Err((
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({"error": format!("read upload: {e}")})),
-                    )
-                        .into_response());
-                }
+                Err(e) => return Err(upload_refused(&e)),
             }
         }
 

@@ -13,7 +13,10 @@ pub struct BackupArchive;
 
 impl BackupArchive {
     pub fn create(path: &Path) -> Result<ArchiveWriter, BackupError> {
-        let file = std::fs::File::create(path)?;
+        Self::create_in(std::fs::File::create(path)?)
+    }
+
+    pub fn create_in(file: std::fs::File) -> Result<ArchiveWriter, BackupError> {
         let file = synced_writer::SyncedWriter::for_file(file)?;
         let encoder = zstd::Encoder::new(file, 0)?;
         let builder = tar::Builder::new(encoder);
@@ -134,6 +137,12 @@ impl ArchiveWriter {
         }
 
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+        if manifest_bytes.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err(BackupError::TooManyRealms {
+                size: manifest_bytes.len() as u64,
+                limit: MAX_MANIFEST_BYTES,
+            });
+        }
 
         let mut header = tar::Header::new_gnu();
         header.set_size(manifest_bytes.len() as u64);
@@ -323,7 +332,7 @@ impl ArchiveReader {
     }
 }
 
-const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 
 const MAX_NAME_BYTES: u64 = 64 * 1024;
 
@@ -343,12 +352,10 @@ fn manifest_from(source: impl Read) -> Result<BackupManifest, BackupError> {
         let is_manifest = entry_path == "manifest.json";
         let limit = if is_manifest {
             MAX_MANIFEST_BYTES
-        } else if kind.is_gnu_longname()
-            || kind.is_gnu_longlink()
-            || kind.is_pax_local_extensions()
-            || kind.is_pax_global_extensions()
-        {
+        } else if kind.is_gnu_longname() || kind.is_gnu_longlink() {
             MAX_NAME_BYTES
+        } else if kind.is_pax_local_extensions() || kind.is_pax_global_extensions() {
+            return Err(BackupError::PaxHeader);
         } else {
             continue;
         };
@@ -361,9 +368,9 @@ fn manifest_from(source: impl Read) -> Result<BackupManifest, BackupError> {
             });
         }
         if is_manifest && manifest.is_none() {
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes)?;
-            manifest = Some(serde_json::from_slice(&bytes)?);
+            manifest = Some(serde_json::from_reader(std::io::BufReader::new(
+                &mut entry,
+            ))?);
         }
     }
     manifest.ok_or(BackupError::ManifestNotFound)
