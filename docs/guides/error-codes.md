@@ -126,6 +126,12 @@ whose target state already holds is not refused: it answers success.
 | `HEARTH_REALM_ARCHIVED` | Suspend or unsuspend was requested for a realm that is archived or being deleted; those realms follow `hearth.yaml` only. Returned as `409`. |
 | `HEARTH_REALM_NOT_ARCHIVED` | Permanent deletion was requested for a realm that is not archived. Remove it from `hearth.yaml` and restart to archive it first. Returned as `409`. |
 
+### Agents
+
+| Code | Meaning |
+|------|---------|
+| `agent_not_ready` | The agent was reactivated, or its owner enabled again, less than 60 seconds after the stop, and it cannot get a token yet. Returned as `503 temporarily_unavailable` with `Retry-After`; send the request again after that many seconds. |
+
 ### Input Validation
 
 | Code | Meaning |

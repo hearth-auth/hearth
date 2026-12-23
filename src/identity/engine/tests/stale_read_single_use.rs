@@ -420,33 +420,20 @@ fn make_agent(f: &Fixture) -> crate::core::AgentId {
 fn an_approval_request_is_decided_once_despite_a_stale_read() {
     let f = fixture();
     let agent = make_agent(&f);
-    let created = f
-        .engine
-        .create_approval_request(
-            &f.realm,
-            &crate::identity::types::CreateApprovalRequestInput {
-                agent_id: agent,
-                tool: "delete_file".to_string(),
-                action: "invoke".to_string(),
-                context: serde_json::json!({}),
-                delegation_chain: vec![],
-                expires_in_secs: None,
-            },
-        )
-        .expect("create request");
+    let request = ask_for_approval(&f.engine, &f.realm, &agent, None);
     f.storage.arm("appreq:id:");
     f.engine
-        .approve_approval_request(&f.realm, &created.request_id, None)
+        .approve_approval_request(&f.realm, &request, &some_agent_admin(), None)
         .expect("first approval");
     assert!(
         f.engine
-            .approve_approval_request(&f.realm, &created.request_id, None)
+            .approve_approval_request(&f.realm, &request, &some_agent_admin(), None)
             .is_err(),
         "a stale read of the approval request minted a second capability token"
     );
     assert!(
         f.engine
-            .deny_approval_request(&f.realm, &created.request_id, None)
+            .deny_approval_request(&f.realm, &request, &some_agent_admin(), None)
             .is_err(),
         "a stale read of the approval request let a deny overwrite the approval"
     );

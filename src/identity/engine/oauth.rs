@@ -8,7 +8,7 @@ use crate::identity::oidc::{
     StoredGrantFamily,
 };
 use crate::identity::prelude::*;
-use crate::identity::tokens::Audience;
+use crate::identity::tokens::{parse_issued_client_id, Audience, TokenClaims};
 use crate::identity::types::{
     BulkResult, CreateUserRequest, DelegationGrantEntry, Session, StoredDelegationGrant,
     UpdateUserRequest, User, UserStatus,
@@ -75,6 +75,7 @@ impl EmbeddedIdentityEngine {
                         resource: None,
                         mode: ScopeMode::Reissue,
                         narrowed: false,
+                        tool_groups: &config.tool_groups,
                     },
                 )
                 .map_err(|e| IdentityError::Internal {
@@ -137,7 +138,8 @@ impl EmbeddedIdentityEngine {
                 oauth_error: "unauthorized_client",
             });
         }
-        Self::require_dpop_for_bound_client(Some(&client), dpop_jkt)
+        Self::require_dpop_for_bound_client(Some(&client), dpop_jkt)?;
+        self.admit_agent_login(realm_id, &client)
     }
 
     pub(super) fn validate_protected_resource_request(
@@ -604,6 +606,42 @@ impl EmbeddedIdentityEngine {
         self.revoke_delegation_tree(realm_id, grant, "self")
     }
 
+    pub(super) fn delegation_was_revoked(
+        &self,
+        realm_id: &RealmId,
+        actor: &ClientId,
+        subject: &TokenClaims,
+    ) -> Result<bool, IdentityError> {
+        let Some(jti) = &subject.jti else {
+            return Ok(false);
+        };
+        Ok(self
+            .delegations_from_token(realm_id, jti)?
+            .iter()
+            .any(|g| g.revoked && parse_issued_client_id(&g.actor_sub).as_ref() == Some(actor)))
+    }
+
+    fn delegations_from_token(
+        &self,
+        realm_id: &RealmId,
+        parent_jti: &str,
+    ) -> Result<Vec<StoredDelegationGrant>, IdentityError> {
+        let prefix = keys::delegation_grant_parent_prefix(parent_jti);
+        let rows = self
+            .storage
+            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+            .map_err(Self::storage_err)?;
+        let mut grants = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let Some(id) = row.key.get(prefix.len()..) else {
+                continue;
+            };
+            let id = String::from_utf8_lossy(id);
+            grants.extend(self.load_delegation_grant(realm_id, &id)?);
+        }
+        Ok(grants)
+    }
+
     pub(super) fn revoke_delegation_tree(
         &self,
         realm_id: &RealmId,
@@ -623,21 +661,9 @@ impl EmbeddedIdentityEngine {
                 },
                 parent_delegation.as_deref(),
             )?;
-            let prefix = keys::delegation_grant_parent_prefix(&grant.token_jti);
-            let end = keys::prefix_end(&prefix);
-            let children = self
-                .storage
-                .scan(realm_id, &prefix, &end)
-                .map_err(Self::storage_err)?;
-            for entry in &children {
-                let Some(child_id) = entry.key.get(prefix.len()..) else {
-                    continue;
-                };
-                let child_id = String::from_utf8_lossy(child_id);
-                if let Some(child) = self.load_delegation_grant(realm_id, &child_id)? {
-                    if !child.revoked {
-                        pending.push((child, Some(grant.delegation_id.clone())));
-                    }
+            for child in self.delegations_from_token(realm_id, &grant.token_jti)? {
+                if !child.revoked {
+                    pending.push((child, Some(grant.delegation_id.clone())));
                 }
             }
         }

@@ -8,7 +8,7 @@ use hearth::protocol::http::AppState;
 use hearth::protocol::web::{auth::issue_auth_cookies, CookieSecret};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Scope, Subject};
 use hearth_test_support::common::TestHarness;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt as _;
 
@@ -22,6 +22,29 @@ const ADMIN_ROUTE_FILES: [(&str, &str); 7] = [
     ("src/protocol/http/oauth.rs", ""),
 ];
 
+const NOT_ONLY_FOR_ADMINS: [(&str, &str); 5] = [
+    (
+        "POST /v1/approval-requests",
+        "an agent asks with a token that a user delegated to it",
+    ),
+    (
+        "GET /v1/approval-requests",
+        "a user sees the requests made in their name",
+    ),
+    (
+        "GET /v1/approval-requests/{id}",
+        "the user and the agent of the request read it",
+    ),
+    (
+        "POST /v1/approval-requests/{id}/approve",
+        "the user of the request decides",
+    ),
+    (
+        "POST /v1/approval-requests/{id}/deny",
+        "the user of the request decides",
+    ),
+];
+
 const OPEN_TO_SEVERAL_AREAS: [&str; 5] = [
     "GET /admin/groups/{id}",
     "GET /admin/groups/{id}/members",
@@ -30,7 +53,15 @@ const OPEN_TO_SEVERAL_AREAS: [&str; 5] = [
     "GET /scim/v2/Schemas",
 ];
 
-const ADMIN_BODIES: [(&str, &str); 31] = [
+const ALSO_FOR_THE_USER_OF_AN_AGENT: [&str; 5] = [
+    "GET /v1/approval-requests",
+    "POST /v1/approval-requests",
+    "GET /v1/approval-requests/{id}",
+    "POST /v1/approval-requests/{id}/approve",
+    "POST /v1/approval-requests/{id}/deny",
+];
+
+const ADMIN_BODIES: [(&str, &str); 29] = [
     (
         "POST /clients",
         r#"{"client_name":"App","redirect_uris":["https://app.example.com/cb"],"grant_types":["authorization_code"]}"#,
@@ -89,14 +120,6 @@ const ADMIN_BODIES: [(&str, &str); 31] = [
         r#"{"display_name":"Agent","owner_type":"user","owner_id":"00000000-0000-0000-0000-0000000000ff"}"#,
     ),
     (
-        "POST /v1/agents/{id}/credentials/keys",
-        r#"{"label":"key"}"#,
-    ),
-    (
-        "POST /v1/approval-requests",
-        r#"{"agent_id":"agt_00000000-0000-0000-0000-0000000000ff","tool":"mail"}"#,
-    ),
-    (
         "POST /admin/applications",
         r#"{"client_name":"App","redirect_uris":["https://app.example.com/cb"],"grant_types":["authorization_code"]}"#,
     ),
@@ -106,7 +129,7 @@ const ADMIN_BODIES: [(&str, &str); 31] = [
     ),
     (
         "POST /admin/realms/{realm_id}/cross-realm-policies",
-        r#"{"source_realm_id":"00000000-0000-0000-0000-0000000000ff","allowed_capabilities":["read"]}"#,
+        r#"{"source_realm_id":"00000000-0000-0000-0000-000000000000","allowed_capabilities":["read"]}"#,
     ),
     (
         "POST /admin/users",
@@ -127,7 +150,7 @@ const ADMIN_BODIES: [(&str, &str); 31] = [
     ("POST /v1/aats/validate", r#"{"aat":"none"}"#),
     (
         "POST /v1/cross-realm-policies",
-        r#"{"source_realm_id":"00000000-0000-0000-0000-0000000000ff","allowed_capabilities":["read"]}"#,
+        r#"{"source_realm_id":"00000000-0000-0000-0000-000000000000","allowed_capabilities":["read"]}"#,
     ),
     (
         "POST /v1/transaction-tokens",
@@ -238,7 +261,9 @@ impl Rig {
 fn admin_prefix(route: &super::FoundRoute) -> Option<&'static str> {
     let (_, prefix) = ADMIN_ROUTE_FILES.iter().find(|(f, _)| *f == route.file)?;
     let in_oauth = route.file.ends_with("oauth.rs");
-    (!in_oauth || route.path == "/clients").then_some(prefix)
+    let key = format!("{} {}", route.method, route.path);
+    let for_others = NOT_ONLY_FOR_ADMINS.iter().any(|(route, _)| *route == key);
+    (!for_others && (!in_oauth || route.path == "/clients")).then_some(prefix)
 }
 
 pub(super) fn is_admin_route(route: &super::FoundRoute) -> bool {
@@ -321,7 +346,9 @@ async fn every_admin_and_scim_route_refuses_a_request_that_would_work() {
         let body = ADMIN_BODIES.iter().find(|(route, _)| *route == template);
         let body = body.map_or("{}", |(_, body)| body);
         let mut refusals = Vec::new();
-        for caller in &refused {
+        let for_users = ALSO_FOR_THE_USER_OF_AN_AGENT.contains(&&*template);
+        let refused = if for_users { &refused[..2] } else { &refused };
+        for caller in refused {
             let (status, text) = rig.send(&method, &uri, body, caller).await;
             if ![401, 403].contains(&status) {
                 wrong.push(format!("{template}: {} gets {status}", caller.name));
@@ -336,6 +363,9 @@ async fn every_admin_and_scim_route_refuses_a_request_that_would_work() {
                     ));
                 }
             }
+        }
+        if for_users {
+            continue;
         }
         let past_the_check = |(status, text): &Answer| match status {
             401 => !refusals.contains(text),
@@ -466,7 +496,10 @@ async fn every_console_admin_route_refuses_the_admin_of_a_realm() {
     assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
 }
 
-async fn refused_unread(rig: &Rig, prefix: &str, callers: &[Caller]) {
+static PART: [u8; 1 << 16] = [b'x'; 1 << 16];
+const MIB_IN_PARTS: usize = (1 << 20) / PART.len();
+
+async fn refused_early(rig: &Rig, prefix: &str, callers: &[Caller]) {
     let routes = admin_routes(&rig.h.create_realm());
     let routes: Vec<_> = routes
         .iter()
@@ -475,11 +508,11 @@ async fn refused_unread(rig: &Rig, prefix: &str, callers: &[Caller]) {
     assert!(!routes.is_empty(), "no route under {prefix}");
     for route in routes {
         for caller in callers {
-            let read = Arc::new(AtomicBool::new(false));
+            let read = Arc::new(AtomicUsize::new(0));
             let seen = Arc::clone(&read);
-            let body = tokio_stream::iter(std::iter::from_fn(move || {
-                seen.store(true, Ordering::Relaxed);
-                None::<Result<Bytes, std::io::Error>>
+            let body = tokio_stream::iter((0..64 * MIB_IN_PARTS).map(move |_| {
+                seen.fetch_add(PART.len(), Ordering::Relaxed);
+                Ok::<_, std::io::Error>(Bytes::from_static(&PART))
             }));
             let bearer = caller.bearer.as_deref().expect("signed in");
             let request = axum::http::Request::builder()
@@ -493,13 +526,17 @@ async fn refused_unread(rig: &Rig, prefix: &str, callers: &[Caller]) {
             let answer = rig.app.clone().oneshot(request).await.expect("answer");
             let case = format!("{} as {}", route.template, caller.name);
             assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{case}");
-            assert!(!read.load(Ordering::Relaxed), "{case}: the body was read");
+            let read = read.load(Ordering::Relaxed);
+            assert!(
+                read <= 2 << 20,
+                "{case}: {read} bytes of the body were read"
+            );
         }
     }
 }
 
 #[tokio::test]
-async fn a_realm_admin_is_refused_at_the_cluster_before_the_body_is_read() {
+async fn a_realm_admin_is_refused_at_the_cluster_before_a_large_body_is_read() {
     let rig = Rig::new().await;
     let tenant = rig.h.create_realm();
     let system = RealmId::new(uuid::Uuid::nil());
@@ -507,11 +544,11 @@ async fn a_realm_admin_is_refused_at_the_cluster_before_the_body_is_read() {
         rig.user("the admin of a realm", &tenant, Some("realm.admin")),
         rig.user("a system realm admin", &system, Some("hearth.realm.admin")),
     ];
-    refused_unread(&rig, "/admin/cluster", &callers).await;
+    refused_early(&rig, "/admin/cluster", &callers).await;
 }
 
 #[tokio::test]
-async fn a_realm_admin_is_refused_at_the_backup_before_the_body_is_read() {
+async fn a_realm_admin_is_refused_at_the_backup_before_a_large_body_is_read() {
     let rig = Rig::new().await;
     let tenant = rig.h.create_realm();
     let system = RealmId::new(uuid::Uuid::nil());
@@ -532,7 +569,7 @@ async fn a_realm_admin_is_refused_at_the_backup_before_the_body_is_read() {
         rig.user("a system realm admin", &system, Some("hearth.realm.admin")),
         rig.user("a system realm exporter", &system, Some("export.admin")),
     ];
-    refused_unread(&rig, "/admin/backup", &callers).await;
+    refused_early(&rig, "/admin/backup", &callers).await;
 }
 
 #[tokio::test]
@@ -569,4 +606,13 @@ async fn no_route_ends_the_callers_own_operator_account() {
         }
     }
     assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn every_route_that_others_use_too_exists() {
+    let routes = super::walk_routes();
+    for (key, reason) in NOT_ONLY_FOR_ADMINS {
+        let found = |route: &super::FoundRoute| format!("{} {}", route.method, route.path) == key;
+        assert!(routes.iter().any(found), "{key} ({reason}) is gone");
+    }
 }

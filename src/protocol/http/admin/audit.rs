@@ -218,7 +218,7 @@ pub(super) async fn admin_get_user_effective_permissions(
     };
     let scope = params.get("scope").cloned();
 
-    let resolved = match state.rbac.resolve_permissions(
+    let mut resolved = match state.rbac.resolve_permissions(
         &user_id,
         &auth.realm_id,
         org_id.as_ref(),
@@ -227,6 +227,14 @@ pub(super) async fn admin_get_user_effective_permissions(
         Ok(r) => r,
         Err(e) => return rbac_error_to_response(&e).into_response(),
     };
+    match state.identity.get_realm(&auth.realm_id).await {
+        Ok(Some(realm)) => crate::rbac::tool_permissions::remove_denied_tools(
+            &mut resolved.permissions,
+            &realm.config().tool_groups,
+        ),
+        Ok(None) => {}
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    }
 
     (
         StatusCode::OK,

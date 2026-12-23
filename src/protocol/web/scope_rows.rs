@@ -2,6 +2,9 @@ use std::collections::BTreeSet;
 
 use crate::core::{RealmId, Uri};
 use crate::identity::{IdentityError, Realm, ScopesByResource};
+use crate::rbac::tool_permissions::{
+    parse_tool_permission, parse_toolgroup_permission, ToolPermissionKind,
+};
 use crate::rbac::{ProtectedResource, ScopeBundle};
 
 use super::WebState;
@@ -58,10 +61,13 @@ impl ScopeTexts {
             .to_string()
     }
 
-    pub(super) fn permission_name(&self, name: &str) -> Option<&str> {
+    pub(super) fn permission_text(&self, name: &str) -> Option<String> {
+        if let Some(label) = tool_label(name) {
+            return Some(label);
+        }
         let declared = &self.0.as_ref()?.config().permissions;
         let permission = declared.iter().find(|p| p.name.as_str() == name)?;
-        Some(&permission.display_name)
+        Some(permission.display_name.clone())
     }
 
     fn bundles(&self, resource: Option<&str>) -> &[ScopeBundle] {
@@ -89,4 +95,48 @@ fn standard_scope(name: &str) -> Option<&'static str> {
         "offline_access" => "Keep this access while you are not using the application",
         _ => return None,
     })
+}
+
+fn tool_label(permission: &str) -> Option<String> {
+    let (tools, later, kind) = if let Some((tool, kind)) = parse_tool_permission(permission) {
+        (format!("the tool {tool}"), "", kind)
+    } else {
+        let (group, kind) = parse_toolgroup_permission(permission)?;
+        let tools = format!("every tool in the group {group}");
+        (tools, ", also tools added later", kind)
+    };
+    Some(match kind {
+        ToolPermissionKind::Invoke => format!("Use {tools}{later}"),
+        ToolPermissionKind::InvokeWithApproval => {
+            format!("Use {tools}{later}, each time after an approval")
+        }
+        ToolPermissionKind::Deny => format!("Not allowed: {tools}{later}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_group_is_shown_as_a_group() {
+        for (permission, shown) in [
+            ("tool.read_mail.invoke", Some("Use the tool read_mail")),
+            (
+                "tool.pay.invoke_with_approval",
+                Some("Use the tool pay, each time after an approval"),
+            ),
+            (
+                "toolgroup.mail.invoke",
+                Some("Use every tool in the group mail, also tools added later"),
+            ),
+            (
+                "toolgroup.mail.deny",
+                Some("Not allowed: every tool in the group mail, also tools added later"),
+            ),
+            ("docs.view", None),
+        ] {
+            assert_eq!(tool_label(permission).as_deref(), shown);
+        }
+    }
 }

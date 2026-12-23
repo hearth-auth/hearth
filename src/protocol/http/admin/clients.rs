@@ -189,6 +189,7 @@ pub(super) struct AdminUpdateClientBody {
     #[serde(default, deserialize_with = "deserialize_nullable_string")]
     frontchannel_logout_uri: Option<Option<String>>,
     post_logout_redirect_uris: Option<Vec<String>>,
+    token_exchange_clients: Option<Vec<crate::core::ClientId>>,
     require_consent: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_mode")]
     access_token_authorization: Option<crate::identity::AccessTokenAuthorization>,
@@ -205,7 +206,9 @@ pub(super) struct AdminUpdateClientBody {
     require_pkce: Option<bool>,
 }
 
-fn deserialize_nullable_jwks<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
+pub(in crate::protocol::http) fn deserialize_nullable_jwks<'de, D>(
+    d: D,
+) -> Result<Option<Option<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -243,6 +246,7 @@ fn update_request(
         backchannel_logout_uri: body.backchannel_logout_uri,
         frontchannel_logout_uri: body.frontchannel_logout_uri,
         post_logout_redirect_uris: body.post_logout_redirect_uris,
+        token_exchange_clients: body.token_exchange_clients,
         require_consent: body.require_consent,
         access_token_authorization: body.access_token_authorization,
         trust_level,

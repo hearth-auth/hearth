@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 mod api;
-pub mod approval_notifier;
 pub mod audit_prune;
 pub mod backchannel_logout;
 pub mod claims_config;
@@ -40,7 +39,6 @@ pub mod sessions;
 pub mod signing_key_probe;
 pub mod step_up;
 pub mod tokens;
-pub mod tool_permissions;
 pub(crate) mod totp;
 mod types;
 pub mod user_code;
@@ -116,8 +114,8 @@ pub use tokens::{
 };
 pub use totp::{is_totp_code, RecoveryCodes, TotpEnrollment};
 pub use types::{
-    canonicalize_scopes, ApprovalWebhookConfig, AttributeDefinition, AttributeDefinitions,
-    AttributeType, AuthorizationScopes, BreachCheckConfig, BulkResult, CidrPolicy, ConsentDecision,
+    canonicalize_scopes, AttributeDefinition, AttributeDefinitions, AttributeType,
+    AuthorizationScopes, BreachCheckConfig, BulkResult, CidrPolicy, ConsentDecision,
     ConsentDisclosure, ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry, ConsentPreview,
     ConsentRecord, ConsentState, ConsentSurface, CreateInvitationRequest,
     CreateOrganizationRequest, CreateRealmRequest, CreateScimUserRequest, CreateUserRequest,
@@ -134,16 +132,16 @@ pub use types::{
     UpdateWebhookRequest, User, UserStatus, VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
-    AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentCredential,
-    AgentCredentialKind, AgentExport, AgentOwner, AgentStatus, ApprovalRequest,
-    ApprovalRequestResponse, ApprovalRequestStatus, CapabilityTokenInfo, CreateAgentApiKeyRequest,
-    CreateAgentApiKeyResponse, CreateAgentRequest, CreateApprovalRequestInput,
-    CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest, CrossRealmTrustPolicy,
-    DelegationGrantEntry, DeriveAatRequest, IssueAatRequest, ListAgentsQuery, PlaintextApiKey,
-    ProtectedResource, ProtectedResourceReconcileReport, RealmRestoreStart,
-    RegisterProtectedResourceRequest, RestoreRunId, RetiringSigningKeyExport, RevocationExport,
-    Rfc8693Request, Rfc8693Response, StoredDelegationGrant, TransactionTokenClaims,
-    TransactionTokenResponse, UpdateAgentRequest, UpdateProtectedResourceRequest,
+    AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentExport,
+    AgentLoginRequest, AgentNotServed, AgentOwner, AgentStatus, ApprovalDecider, ApprovalRequest,
+    ApprovalRequestStatus, CallParameters, CapabilityTokenInfo, CreateAgentRequest,
+    CreateApprovalRequestInput, CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest,
+    CreatedAgent, CrossRealmTrustPolicy, DelegationGrantEntry, DeriveAatRequest, IssueAatRequest,
+    ListAgentsQuery, ParameterValue, ProtectedResource, ProtectedResourceReconcileReport,
+    RealmRestoreStart, RegisterProtectedResourceRequest, RestoreRunId, RetiringSigningKeyExport,
+    RevocationExport, Rfc8693Request, Rfc8693Response, StoredDelegationGrant, ToolCall,
+    TransactionTokenClaims, TransactionTokenResponse, UpdateAgentLoginRequest, UpdateAgentRequest,
+    UpdateProtectedResourceRequest,
 };
 pub use user_create_gate::{
     init_user_create_gate, user_create_gate, UserCreateGate, UserCreateGateConfig,

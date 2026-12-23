@@ -117,8 +117,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
             let Ok(agent) = serde_json::from_slice::<Agent>(&entry.value) else {
                 continue;
             };
-            let credentials = self.list_agent_credentials(realm_id, agent.id())?;
-            out.push(AgentExport { agent, credentials });
+            out.push(AgentExport { agent });
         }
         Ok(out)
     }

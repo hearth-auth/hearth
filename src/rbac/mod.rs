@@ -10,6 +10,7 @@ mod resolution_cache;
 mod resolve;
 mod seed;
 mod store;
+pub mod tool_permissions;
 mod types;
 
 pub use api::{

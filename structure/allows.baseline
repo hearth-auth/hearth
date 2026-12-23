@@ -21,7 +21,7 @@ src/protocol/web/admin/realms/audit_actions.rs clippy::too_many_lines 2
 src/protocol/web/auth.rs clippy::unwrap_used 3
 src/protocol/web/link_token.rs clippy::unwrap_used 1
 src/protocol/web/static_assets.rs clippy::unwrap_used 1
-test-support/src/common.rs clippy::unused_async 3
+test-support/src/common.rs clippy::unused_async 2
 tests/abuse_a28_a33.rs clippy::too_many_lines 1
 tests/admin_audit_ui.rs clippy::too_many_lines 1
 tests/admin_bulk_ops.rs clippy::too_many_lines 1

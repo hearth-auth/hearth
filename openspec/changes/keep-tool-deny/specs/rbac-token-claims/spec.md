@@ -17,7 +17,7 @@
 
 #### Scenario: Narrowing keeps a tool deny
 - **WHEN** a user holds `tool.send_email.invoke` and `tool.send_email.deny`, and a token is requested with `scope=tool.send_email.invoke`
-- **THEN** the token's `permissions` hold both
+- **THEN** the token's `permissions` hold `tool.send_email.deny` and not `tool.send_email.invoke`
 - **AND** the tool check denies `send_email`
 
 #### Scenario: A deny granted after sign-in

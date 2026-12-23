@@ -12,7 +12,7 @@ use crate::identity::{
 };
 
 use super::admin::gate::{Admin, AgentsAdmin};
-use super::{identity_error_to_response, AppState};
+use super::{identity_error_response, identity_error_to_response, AppState};
 
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::{delete, get, post};
@@ -44,7 +44,7 @@ async fn issue_aat(
     let identity = state.identity.clone();
     match identity.issue_aat(&realm_id, &body).await {
         Ok(resp) => (StatusCode::CREATED, Json(resp)).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => identity_error_response(&e),
     }
 }
 
@@ -126,7 +126,7 @@ async fn issue_transaction_token(
             Json(serde_json::json!({"error": "transaction_token_replayed"})),
         )
             .into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => identity_error_response(&e),
     }
 }
 

@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::common::{self, ListedExchange};
 
 use hearth::config::reconcile::reconcile_realms;
 use hearth::config::Config;
@@ -70,7 +70,6 @@ fn app(h: &common::TestHarness, realm: &RealmId, name: &str) -> ClientId {
 }
 
 fn audience_only_token(h: &common::TestHarness, realm: &RealmId) -> String {
-    h.declare_scopes(realm, &["read"]);
     let exchanger = h
         .identity()
         .register_client(
@@ -110,7 +109,8 @@ fn audience_only_token(h: &common::TestHarness, realm: &RealmId) -> String {
             user.id(),
             session.id(),
             &TokenIssuanceContext {
-                granted_scopes: std::iter::once("read".to_string()).collect(),
+                client_id: Some(common::issuing_app(h.identity(), realm)),
+                granted_scopes: std::iter::once("openid".to_string()).collect(),
                 ..TokenIssuanceContext::default()
             },
         )
@@ -119,7 +119,7 @@ fn audience_only_token(h: &common::TestHarness, realm: &RealmId) -> String {
         .to_string();
     let token = h
         .identity()
-        .rfc8693_token_exchange(
+        .listed_exchange(
             realm,
             &Rfc8693Request {
                 client_id: exchanger,
