@@ -119,6 +119,8 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   `localStorage`. A copied tab that did not run while the other one refreshed drops its old
   tokens and needs a new sign-in; the other tab stays signed in. To notice this, the SDK keeps
   a SHA-256 of the newest refresh token in `localStorage`.
+- **`createHearthAuth` works where the browser blocks storage**, with `"memory"` or a custom
+  store. It threw at creation.
 - **`handleCallback` refuses a callback when no login is running.** It accepted one without `state`.
 - **`logout()` without an ID token returns to the application.** Hearth answered `400`.
 - **A scheduled refresh that fails is tried again**, first after 5 s, then with a growing
