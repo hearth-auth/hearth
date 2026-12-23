@@ -5,6 +5,7 @@ use hearth::identity::{
     CreateUserRequest, MfaProof, SessionContext, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::http::AppState;
+use hearth::protocol::web::{auth::issue_auth_cookies, CookieSecret};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Scope, Subject};
 use hearth_test_support::common::TestHarness;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -355,6 +356,111 @@ async fn every_admin_and_scim_route_refuses_a_request_that_would_work() {
         }
         if !answers.iter().any(past_the_check) {
             wrong.push(format!("{template}: no admin gets in: {answers:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
+}
+
+const CSRF: &str = "console-walk";
+
+fn console_cookie(rig: &Rig, secret: &CookieSecret, caller: &Caller) -> String {
+    let context = SessionContext {
+        mfa_proof: MfaProof::Proved,
+        ..Default::default()
+    };
+    let session = rig
+        .h
+        .identity()
+        .create_session(&caller.realm, &caller.id, &context);
+    let session = session.expect("session").id().clone();
+    let cookies = issue_auth_cookies(secret, &caller.realm, &session, false);
+    let session = cookies.session_cookie.split(';').next().expect("cookie");
+    format!("{session}; hearth_ui_csrf={CSRF}")
+}
+
+async fn ask_console(app: &axum::Router, method: &str, uri: &str, cookie: &str) -> (u16, String) {
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("cookie", cookie)
+        .header("x-csrf-token", CSRF)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(format!("_csrf={CSRF}&csrf={CSRF}")))
+        .expect("request");
+    let answer = app.clone().oneshot(request).await.expect("answer");
+    let location = answer.headers().get("location");
+    let location = location.map_or("", |value| value.to_str().expect("ascii"));
+    (answer.status().as_u16(), location.to_string())
+}
+
+#[tokio::test]
+async fn every_console_admin_route_refuses_the_admin_of_a_realm() {
+    let fx = super::fixture::fixture().await;
+    let (app, secret) = (fx.web, fx.secret);
+    let rig = Rig {
+        h: fx.h,
+        app: fx.rest,
+    };
+    let system = RealmId::new(uuid::Uuid::nil());
+    let tenant = rig.h.create_realm();
+    let other = rig.h.create_realm();
+    let [own_name, other_name] = [&tenant, &other].map(|id| {
+        let realm = rig.h.identity().get_realm(id).expect("read");
+        realm.expect("realm").name().to_string()
+    });
+    let refused = [
+        rig.user("the admin of a realm", &tenant, Some("realm.admin")),
+        rig.user("an ordinary system user", &system, None),
+        rig.user("a system user admin", &system, Some("hearth.users.admin")),
+    ];
+    let refused = refused.map(|caller| (caller.name, console_cookie(&rig, &secret, &caller)));
+    let operator = rig.user("an operator", &system, Some("realm.admin"));
+
+    let missing = uuid::Uuid::from_u128(0xff).to_string();
+    let routes: Vec<_> = super::walk_routes()
+        .into_iter()
+        .filter(|route| route.file == super::WEB && route.path.starts_with("/admin/"))
+        .filter(|route| {
+            let key = format!("{} {} {}", route.method, route.path, route.handler);
+            !super::OPEN_CONSOLE_PAGES.contains(&&*key)
+        })
+        .collect();
+    assert!(routes.len() > 100, "only {} routes found", routes.len());
+    let uri = |path: &str, realm: &str| {
+        let parts = path.split('/').map(|part| match part {
+            "{realm}" | "{name}" => realm,
+            part if part.starts_with('{') => &missing,
+            part => part,
+        });
+        format!("/ui{}", parts.collect::<Vec<_>>().join("/"))
+    };
+    let mut wrong = Vec::new();
+    for route in &routes {
+        for realm in [&*own_name, &other_name, "system"] {
+            let uri = uri(&route.path, realm);
+            for (name, cookie) in &refused {
+                let (status, _) = ask_console(&app, &route.method, &uri, cookie).await;
+                if status != 403 {
+                    wrong.push(format!("{} {uri}: {name} gets {status}", route.method));
+                }
+            }
+            let (status, to) = ask_console(&app, &route.method, &uri, "").await;
+            if !(to.starts_with("/ui/admin/login") || [401, 403].contains(&status)) {
+                wrong.push(format!("{} {uri}: nobody gets {status} {to}", route.method));
+            }
+        }
+    }
+    let asks_for_the_password =
+        |route: &&super::FoundRoute| route.method == "POST" && route.path == "/admin/api-tokens";
+    for route in routes.iter().filter(|route| !asks_for_the_password(route)) {
+        let uri = uri(&route.path, &other_name);
+        let cookie = console_cookie(&rig, &secret, &operator);
+        let (status, to) = ask_console(&app, &route.method, &uri, &cookie).await;
+        if [401, 403].contains(&status) || to.starts_with("/ui/admin/login") {
+            wrong.push(format!(
+                "{} {uri}: an operator gets {status} {to}",
+                route.method
+            ));
         }
     }
     assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
