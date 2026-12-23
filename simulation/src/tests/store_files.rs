@@ -375,6 +375,50 @@ fn a_kill_at_any_change_during_the_upgrade_leaves_a_store_that_starts() {
 }
 
 #[test]
+fn a_kill_at_any_change_during_the_upgrade_counts_every_older_row() {
+    const PREFIX: &[u8] = b"usr:id:";
+    let realm = RealmId::new(uuid::Uuid::from_u128(7));
+    let key = |n: u8| [PREFIX, &[n]].concat();
+    let older_store = || {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = open(dir.path());
+        for n in 0..3 {
+            engine.put_without_count_for_test(&realm, &key(n), b"v");
+        }
+        engine.flush_memtable().expect("flush");
+        engine.put(&realm, &key(3), b"v").expect("put");
+        engine.delete(&realm, &key(0)).expect("delete");
+        drop(engine);
+        std::fs::remove_file(dir.path().join("MANIFEST")).expect("remove MANIFEST");
+        std::fs::write(dir.path().join("FORMAT"), "hearth-store-format 6\n").expect("FORMAT");
+        dir
+    };
+    for at in 0.. {
+        let dir = older_store();
+        let fs = FaultFs::new();
+        let faults = fs.config.clone();
+        faults.kill_after_ops(at);
+        drop(EmbeddedStorageEngine::open_with_fs(
+            config(dir.path()),
+            Arc::new(fs),
+        ));
+        for start in 1..=2 {
+            assert_eq!(
+                open(dir.path())
+                    .count_prefix(&realm, PREFIX, 0)
+                    .expect("count"),
+                3,
+                "kill at change {at}, start {start}"
+            );
+        }
+        if !faults.killed() {
+            assert!(at > 10, "the upgrade changes the disk, {at} changes");
+            break;
+        }
+    }
+}
+
+#[test]
 fn a_power_loss_at_any_change_during_the_upgrade_leaves_a_store_that_starts() {
     let intact = copy_of_the_format_6_store();
     let expected = rows_of_the_format_6_store(&open(intact.path()));

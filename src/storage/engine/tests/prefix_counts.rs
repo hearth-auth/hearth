@@ -225,3 +225,46 @@ fn a_conditional_batch_cannot_write_a_stored_count() {
     assert!(write(&[], &[row(1).0, counter]));
     assert_eq!(count(), 2);
 }
+
+fn open_at(dir: &std::path::Path) -> EmbeddedStorageEngine {
+    EmbeddedStorageEngine::open(StorageConfig::test_config(dir.to_path_buf())).expect("open")
+}
+
+fn store_of_the_previous_format_with_uncounted_rows(
+    dir: &std::path::Path,
+    realm: &RealmId,
+) -> Vec<Vec<u8>> {
+    let prefix = crate::core::COUNTED_KEY_PREFIXES[0];
+    let keys: Vec<Vec<u8>> = (0..5u8).map(|n| [prefix, &[n]].concat()).collect();
+    let engine = open_at(dir);
+    for key in &keys[..3] {
+        engine.put_without_count_for_test(realm, key, b"v");
+    }
+    engine.flush_memtable().expect("flush");
+    for key in &keys[3..] {
+        engine.put(realm, key, b"v").expect("put");
+    }
+    engine.delete(realm, &keys[0]).expect("delete");
+    drop(engine);
+    std::fs::remove_file(dir.join("MANIFEST")).expect("remove MANIFEST");
+    std::fs::write(dir.join("FORMAT"), "hearth-store-format 6\n").expect("write FORMAT");
+    keys
+}
+
+#[test]
+fn the_upgrade_counts_the_rows_that_no_release_had_counted() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let realm = RealmId::generate();
+    let prefix = crate::core::COUNTED_KEY_PREFIXES[0];
+    let keys = store_of_the_previous_format_with_uncounted_rows(dir.path(), &realm);
+    let count =
+        |engine: &EmbeddedStorageEngine| engine.count_prefix(&realm, prefix, 0).expect("count");
+
+    let engine = open_at(dir.path());
+    assert_eq!(count(&engine), 4);
+    engine.delete(&realm, &keys[1]).expect("delete");
+    assert_eq!(count(&engine), 3);
+    drop(engine);
+
+    assert_eq!(count(&open_at(dir.path())), 3, "after another start");
+}

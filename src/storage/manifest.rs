@@ -14,6 +14,8 @@ const UPGRADE_FILE: &str = "MANIFEST.upgrade";
 
 const HEADER: &str = "hearth-manifest 1";
 
+const UNCOUNTED: &str = "uncounted";
+
 const ID_LEN: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +55,7 @@ pub(crate) struct Segment {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Listing {
+    pub(crate) uncounted: bool,
     pub(crate) flushed: u64,
     pub(crate) wal: Option<Segment>,
     pub(crate) next_wal: Option<Segment>,
@@ -68,6 +71,9 @@ impl Listing {
             let _ = writeln!(text, "{content} {crc:08x}");
         };
         line(HEADER.to_string());
+        if self.uncounted {
+            line(UNCOUNTED.to_string());
+        }
         line(format!("flushed {}", self.flushed));
         for (name, segment) in [("wal", self.wal), ("next-wal", self.next_wal)] {
             if let Some(Segment { id, first }) = segment {
@@ -109,6 +115,7 @@ impl Listing {
                 }))
             };
             match words[..] {
+                [UNCOUNTED] => listing.uncounted = true,
                 ["flushed", lsn] => listing.flushed = number(lsn)?,
                 ["wal", first, id] => listing.wal = segment(first, id)?,
                 ["next-wal", first, id] => listing.next_wal = segment(first, id)?,
@@ -257,6 +264,7 @@ mod tests {
     fn full_listing() -> Listing {
         let id = |byte| FileId([byte; ID_LEN]);
         Listing {
+            uncounted: true,
             flushed: 41,
             wal: Some(Segment {
                 id: id(1),

@@ -331,6 +331,7 @@ impl EmbeddedStorageEngine {
         if let Some((snapshot_id, finish)) = torn {
             engine.finish_torn_restore(marker_path, snapshot_id, finish)?;
         }
+        engine.count_rows_of_an_upgraded_store()?;
         Ok(engine)
     }
 
@@ -603,8 +604,8 @@ impl EmbeddedStorageEngine {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn put_without_count_for_test(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) {
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn put_without_count_for_test(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) {
         self.active_memtable
             .put(realm_id, key, value)
             .expect("memtable put");

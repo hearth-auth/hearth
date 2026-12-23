@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use fs2::FileExt as _;
 
-use crate::core::RealmId;
+use crate::core::{RealmId, COUNTED_KEY_PREFIXES};
 use crate::storage::block_cache::BlockCache;
 use crate::storage::encryption::{self, KekId, KeyEncryptionKey};
 use crate::storage::error::StorageError;
@@ -14,9 +14,10 @@ use crate::storage::key_registry::KeyRegistry;
 use crate::storage::manifest::{sst_path, FileId, ListedSst, Listing, Manifest, Segment};
 use crate::storage::sst::{self, SstReader};
 use crate::storage::wal::{segment, Wal};
+use crate::storage::{paging, StorageEngine as _};
 
 use super::files::SstFiles;
-use super::{DirLockGuard, RestoreFinisher, OPEN_DIRS};
+use super::{DirLockGuard, EmbeddedStorageEngine, RestoreFinisher, OPEN_DIRS};
 
 pub(super) fn lock_data_dir(
     data_dir: &Path,
@@ -233,11 +234,17 @@ pub(super) fn open_sst_readers(
 }
 
 pub(super) fn replay_wal(wal: &Wal, files: &SstFiles) -> Result<usize, StorageError> {
-    let flushed = files.lock()?.listing().flushed;
+    let Listing {
+        flushed, uncounted, ..
+    } = *files.lock()?.listing();
     let ssts = || files.readers.load_full();
     let mut replayed = 0;
     wal.replay(&*files.fs, flushed, &mut |position, entry| {
-        key_count::replay_counted(&files.memtable, &ssts, entry)?;
+        if uncounted {
+            files.memtable.apply_wal_entry(entry)?;
+        } else {
+            key_count::replay_counted(&files.memtable, &ssts, entry)?;
+        }
         replayed += 1;
         if files.memtable.should_flush() {
             files.flush(&mut *files.lock()?, |memtable| {
@@ -247,6 +254,41 @@ pub(super) fn replay_wal(wal: &Wal, files: &SstFiles) -> Result<usize, StorageEr
         Ok(())
     })?;
     Ok(replayed)
+}
+
+impl EmbeddedStorageEngine {
+    pub(super) fn count_rows_of_an_upgraded_store(&self) -> Result<(), StorageError> {
+        if !self.files.lock()?.listing().uncounted {
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
+        let realms = self.list_realms()?;
+        for realm_id in &realms {
+            for prefix in COUNTED_KEY_PREFIXES {
+                let key = key_count::counter_key(prefix);
+                let count = paging::count_prefix(self, realm_id, prefix, 0)?;
+                if count > 0 {
+                    self.active_memtable
+                        .put(realm_id, &key, &count.to_le_bytes())?;
+                } else if self.get_uncached(realm_id, &key)?.is_some() {
+                    self.active_memtable.delete(realm_id, &key)?;
+                }
+            }
+        }
+        self.flush_memtable()?;
+        let mut manifest = self.files.lock()?;
+        let counted = Listing {
+            uncounted: false,
+            ..manifest.listing().clone()
+        };
+        manifest.commit(counted)?;
+        tracing::info!(
+            realms = realms.len(),
+            elapsed_ms = started.elapsed().as_millis(),
+            "counted the users and sessions of a store from an older release"
+        );
+        Ok(())
+    }
 }
 
 pub(super) fn log_opened(
@@ -275,7 +317,10 @@ pub(super) fn manifest(
     fs: &Arc<dyn Fs>,
 ) -> Result<Manifest, StorageError> {
     if store_format == StoreFormat::Previous {
-        let listing = listing_of_format_6(data_dir, &**fs)?;
+        let listing = Listing {
+            uncounted: true,
+            ..listing_of_format_6(data_dir, &**fs)?
+        };
         if listing.wal.is_none() && !listing.ssts.is_empty() {
             tracing::warn!(
                 data_dir = %data_dir.display(),
