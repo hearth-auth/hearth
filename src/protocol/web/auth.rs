@@ -95,6 +95,26 @@ impl FirstFactor {
     }
 
     #[must_use]
+    pub fn proof(self) -> crate::identity::MfaProof {
+        match self {
+            Self::VerifiedPasskey => crate::identity::MfaProof::ProvedWebAuthn,
+            Self::Passkey => crate::identity::MfaProof::PasskeyPossession,
+            Self::Password | Self::Federated | Self::Inbox => crate::identity::MfaProof::None,
+        }
+    }
+
+    #[must_use]
+    pub fn of_sign_in(method: crate::identity::SignInMethod) -> Self {
+        use crate::identity::SignInMethod;
+        match method {
+            SignInMethod::Unknown | SignInMethod::Password => Self::Password,
+            SignInMethod::Passkey => Self::Passkey,
+            SignInMethod::Inbox => Self::Inbox,
+            SignInMethod::Federated => Self::Federated,
+        }
+    }
+
+    #[must_use]
     pub fn sign_in_method(self) -> crate::identity::SignInMethod {
         use crate::identity::SignInMethod;
         match self {

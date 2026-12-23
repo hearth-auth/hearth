@@ -1220,7 +1220,7 @@ async fn enrol_email_otp(rig: &Rig, browser: &mut Browser, page: &str) -> axum::
 }
 
 #[tokio::test]
-async fn an_email_otp_enrolled_after_a_magic_link_is_not_a_second_factor() {
+async fn an_email_otp_enrolled_after_a_magic_link_signs_in_and_is_not_a_second_factor() {
     let rig = build_rig(&["email_otp"]);
     let email = "jar-magic-emailotp@example.com";
     user_with_actions(&rig, email, vec![RequiredAction::EnrollEmailOtp]);
@@ -1250,14 +1250,11 @@ async fn an_email_otp_enrolled_after_a_magic_link_is_not_a_second_factor() {
     let page = location(&resp).expect("the link redirects");
     let resp = enrol_email_otp(&rig, &mut browser, &page).await;
 
+    assert_eq!(location(&resp).as_deref(), Some("/ui"));
     assert_eq!(
-        resp.status(),
-        StatusCode::FORBIDDEN,
-        "a magic link plus an email OTP from the same inbox is one factor: no session"
-    );
-    assert!(
-        !browser.has_cookie("hearth_ui_session"),
-        "no session was opened on the strength of the same inbox twice"
+        jar_session_proof(&rig, &browser),
+        hearth::identity::MfaProof::None,
+        "a magic link plus an email OTP from the same inbox is one factor"
     );
 }
 

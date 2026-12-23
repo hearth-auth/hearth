@@ -701,6 +701,12 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /required-action/UPDATE_PASSWORD update_password_page",
             "POST /required-action/ENROLL_EMAIL_OTP/send enroll_email_otp_send",
             "POST /required-action/enroll-mfa/passkey/begin passkey_begin",
+            "GET /required-action/enroll-mfa/old-code old_code_form",
+            "POST /required-action/enroll-mfa/old-code old_code_submit",
+            "GET /required-action/enroll-mfa/old-recovery-code old_recovery_code_form",
+            "GET /required-action/enroll-mfa/old-passkey old_passkey_form",
+            "POST /required-action/enroll-mfa/old-passkey/begin old_passkey_begin",
+            "POST /required-action/enroll-mfa/old-passkey/complete old_passkey_complete",
         ],
     ),
     (

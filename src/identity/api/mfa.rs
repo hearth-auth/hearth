@@ -1,7 +1,8 @@
 use crate::core::{RealmId, UserId};
 use crate::identity::{
     email, AuthenticationOptions, ClientExtensionResults, CompleteAuthenticationParams,
-    IdentityError, RegistrationOptions, TotpEnrollment, WebAuthnAuthResult, WebAuthnCredentialInfo,
+    IdentityError, RegistrationOptions, SecondFactors, TotpEnrollment, WebAuthnAuthResult,
+    WebAuthnCredentialInfo,
 };
 
 pub trait MfaEngine: Send + Sync {
@@ -45,11 +46,18 @@ pub trait MfaEngine: Send + Sync {
 
     fn mfa_enabled(&self, realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError>;
 
-    fn has_second_factor(
+    fn second_factors(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-    ) -> Result<bool, IdentityError>;
+    ) -> Result<SecondFactors, IdentityError>;
+
+    fn verify_withdrawn_totp(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        code: &str,
+    ) -> Result<(), IdentityError>;
 
     fn check_second_factor_budget(
         &self,
@@ -60,12 +68,6 @@ pub trait MfaEngine: Send + Sync {
     fn record_second_factor_failure(&self, realm_id: &RealmId, user_id: &UserId);
 
     fn clear_second_factor_failures(&self, realm_id: &RealmId, user_id: &UserId);
-
-    fn has_passkey_factor(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<bool, IdentityError>;
 
     fn burn_mfa_nonce(
         &self,
