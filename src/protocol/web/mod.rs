@@ -24,6 +24,7 @@ mod reauthentication;
 pub mod required_action;
 mod routes;
 pub mod saml;
+mod scope_rows;
 pub mod second_factor;
 pub mod secret_reveal;
 pub mod security;

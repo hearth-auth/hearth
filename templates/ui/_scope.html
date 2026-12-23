@@ -1,0 +1,5 @@
+<span class="flex flex-wrap items-center gap-2">
+  {% if let Some(title) = scope.title %}<span class="text-sm text-ht-content-primary">{{ title }}</span>{% endif %}
+  <code class="font-mono text-[11px] text-ht-content-secondary">{{ scope.name }}</code>
+</span>
+{% if let Some(detail) = scope.detail %}<span class="mt-0.5 block text-xs text-ht-content-muted">{{ detail }}</span>{% endif %}

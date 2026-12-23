@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use askama::Template;
@@ -11,6 +12,7 @@ use crate::identity::{ConsentListEntry, IdentityError};
 
 use super::auth::{verify_csrf_form_field, UiSession};
 use super::handlers_common;
+use super::scope_rows::{ScopeRow, ScopeTexts};
 use super::templates::{render, Flash};
 use super::WebState;
 
@@ -18,7 +20,7 @@ struct ConsentRow {
     client_id: String,
     client_name: String,
     client_logo_url: Option<String>,
-    scopes: Vec<String>,
+    scopes: Vec<ScopeRow>,
     granted_at: String,
     granted_at_iso: String,
     updated_at: String,
@@ -193,6 +195,9 @@ pub async fn revoke_all_consents(
 }
 
 async fn load_consents(state: &Arc<WebState>, session: &UiSession) -> Vec<ConsentRow> {
+    let texts = ScopeTexts::read(state, &session.realm_id)
+        .await
+        .unwrap_or_default();
     state
         .identity
         .list_consents_by_user(&session.realm_id, &session.user_id)
@@ -203,7 +208,15 @@ async fn load_consents(state: &Arc<WebState>, session: &UiSession) -> Vec<Consen
             client_id: e.record.client_id.as_uuid().to_string(),
             client_name: e.client_name,
             client_logo_url: e.client_logo_url,
-            scopes: e.record.granted_scopes,
+            scopes: e
+                .scopes_by_resource
+                .iter()
+                .flat_map(|(resource, scopes)| {
+                    texts.rows(resource.as_deref(), scopes.iter().map(String::as_str))
+                })
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect(),
             granted_at: format_ts(e.record.granted_at),
             granted_at_iso: super::format_ts_iso(e.record.granted_at),
             updated_at: format_ts(e.record.updated_at),

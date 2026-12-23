@@ -16,6 +16,7 @@ use super::super::templates::render;
 use super::super::WebState;
 use super::dashboard::is_admin;
 use super::register::captcha_client_ip;
+use crate::protocol::web::scope_rows::{ScopeRow, ScopeTexts};
 
 #[derive(Debug, Deserialize)]
 pub struct DeviceApproveParams {
@@ -42,7 +43,7 @@ pub struct DeviceApproveTemplate {
 pub struct DevicePendingView {
     pub client_name: String,
     pub client_logo_url: Option<String>,
-    pub scopes: Vec<String>,
+    pub scopes: Vec<ScopeRow>,
     pub user_code: String,
 }
 
@@ -368,6 +369,12 @@ async fn confirm_device(
         Ok(None) => return Redirect::to("/ui/device?flash=invalid").into_response(),
         Err(e) => return device_lookup_failed(&e),
     };
+    let texts = match ScopeTexts::read(state, &session.realm_id).await {
+        Ok(texts) => texts,
+        Err(e) => return device_lookup_failed(&e),
+    };
+    let requested = pending.scope.as_deref().unwrap_or_default();
+    let resource = pending.resource.as_ref().map(crate::core::Uri::as_str);
     render(&DeviceApproveTemplate {
         chrome: true,
         active: "",
@@ -383,13 +390,7 @@ async fn confirm_device(
         pending: Some(DevicePendingView {
             client_name: client.client_name().to_string(),
             client_logo_url: client.client_logo_url().map(str::to_string),
-            scopes: pending
-                .scope
-                .as_deref()
-                .unwrap_or_default()
-                .split_whitespace()
-                .map(str::to_string)
-                .collect(),
+            scopes: texts.rows(resource, requested.split_whitespace()),
             user_code: code.to_string(),
         }),
     })

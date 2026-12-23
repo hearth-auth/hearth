@@ -46,9 +46,9 @@
       <div>
         <p class="mb-2 font-mono text-[11px] uppercase tracking-[0.12em] text-ht-content-muted">Permissions requested</p>
         <ul class="space-y-2" data-testid="device-scopes">
-          {% for s in p.scopes %}
+          {% for scope in p.scopes %}
           <li class="flex items-start gap-3 rounded-md bg-ht-surface-base p-3 ring-1 ring-divider-subtle">
-            <code class="font-mono text-[13px] text-ht-content-primary">{{ s }}</code>
+            <div>{% include "ui/_scope.html" %}</div>
           </li>
           {% endfor %}
         </ul>
