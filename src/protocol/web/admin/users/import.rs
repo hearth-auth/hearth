@@ -186,7 +186,8 @@ async fn import_csv_row(
                 attributes: None,
                 status: None,
                 email: None,
-                required_actions: None,
+                add_required_actions: Vec::new(),
+                remove_required_actions: Vec::new(),
                 email_otp_enabled: None,
             };
             if let Err(e) = state.identity.update_user(realm_id, user.id(), &req).await {

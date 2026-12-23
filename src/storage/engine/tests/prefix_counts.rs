@@ -203,3 +203,25 @@ fn scan_prefix_paged_cap_zero_reports_exact_total_above_default() {
     );
     assert_eq!(window.len(), 25);
 }
+
+#[test]
+fn a_conditional_batch_cannot_write_a_stored_count() {
+    let (_dir, engine) = setup_engine();
+    let realm = RealmId::generate();
+    let prefix = crate::core::COUNTED_KEY_PREFIXES[0];
+    let row = |n: u8| ([prefix, &[n]].concat(), vec![n]);
+    let counter = crate::storage::key_count::counter_key(prefix);
+    let forged = (counter.clone(), 99u64.to_le_bytes().to_vec());
+    let write = |puts: &[(Vec<u8>, Vec<u8>)], deletes: &[Vec<u8>]| {
+        let absent = [Precondition::absent(b"other".to_vec())];
+        engine
+            .write_batch_if(&realm, &absent, puts, deletes)
+            .expect("write")
+    };
+    let count = || engine.count_prefix(&realm, prefix, 1_000).expect("count");
+
+    assert!(write(&[row(1), row(2), row(3), forged], &[]));
+    assert_eq!(count(), 3);
+    assert!(write(&[], &[row(1).0, counter]));
+    assert_eq!(count(), 2);
+}

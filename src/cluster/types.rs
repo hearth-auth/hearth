@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::core::RealmId;
+use crate::storage::Precondition;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HearthNode {
@@ -77,6 +78,16 @@ pub enum RaftCommand {
         #[serde(with = "crate::cluster::wire::bytes")]
         value: Vec<u8>,
     },
+    WriteBatchIf {
+        leader_timestamp: i64,
+        realm: RealmId,
+        #[serde(with = "crate::cluster::wire::preconditions")]
+        conditions: Vec<Precondition>,
+        #[serde(with = "crate::cluster::wire::byte_pairs")]
+        puts: Vec<(Vec<u8>, Vec<u8>)>,
+        #[serde(with = "crate::cluster::wire::byte_list")]
+        deletes: Vec<Vec<u8>>,
+    },
     IncrementU64 {
         leader_timestamp: i64,
         realm: RealmId,
@@ -108,6 +119,9 @@ impl RaftCommand {
             | Self::PutIfAbsent {
                 leader_timestamp, ..
             }
+            | Self::WriteBatchIf {
+                leader_timestamp, ..
+            }
             | Self::IncrementU64 {
                 leader_timestamp, ..
             }
@@ -123,21 +137,31 @@ impl RaftCommand {
         const ENVELOPE: usize = 128;
         const PER_ITEM: usize = 18;
         let item = |b: &Vec<u8>| b.len() + PER_ITEM;
+        let batch = |puts: &[(Vec<u8>, Vec<u8>)], deletes: &[Vec<u8>]| {
+            puts.iter()
+                .map(|(k, v)| item(k) + item(v) + PER_ITEM)
+                .sum::<usize>()
+                + deletes.iter().map(item).sum::<usize>()
+        };
         ENVELOPE
             + match self {
                 Self::Put { key, value, .. } | Self::PutIfAbsent { key, value, .. } => {
                     item(key) + item(value)
                 }
                 Self::Delete { key, .. } | Self::IncrementU64 { key, .. } => item(key),
-                Self::Batch { entries, .. } => entries
-                    .iter()
-                    .map(|(k, v)| item(k) + item(v) + PER_ITEM)
-                    .sum(),
-                Self::WriteBatch { puts, deletes, .. } => {
-                    puts.iter()
-                        .map(|(k, v)| item(k) + item(v) + PER_ITEM)
-                        .sum::<usize>()
-                        + deletes.iter().map(item).sum::<usize>()
+                Self::Batch { entries, .. } => batch(entries, &[]),
+                Self::WriteBatch { puts, deletes, .. } => batch(puts, deletes),
+                Self::WriteBatchIf {
+                    conditions,
+                    puts,
+                    deletes,
+                    ..
+                } => {
+                    batch(puts, deletes)
+                        + conditions
+                            .iter()
+                            .map(|c| item(&c.key) + c.expected.as_ref().map_or(0, item) + PER_ITEM)
+                            .sum::<usize>()
                 }
                 Self::RetireNode { .. } => 0,
             }

@@ -186,7 +186,7 @@ fn create_user_needing_email_otp_enrolment(rig: &Rig, email: &str) -> String {
             user.id(),
             &UpdateUserRequest {
                 status: Some(UserStatus::Active),
-                required_actions: Some(vec![RequiredAction::EnrollEmailOtp]),
+                add_required_actions: vec![RequiredAction::EnrollEmailOtp],
                 ..Default::default()
             },
         )

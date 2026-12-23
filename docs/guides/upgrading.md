@@ -528,6 +528,12 @@ providers are not affected.
 If a provider takes only one address, change it right after the upgrade. Sign-in through that
 provider may not work between the two steps.
 
+### Objects stored twice under one name
+
+Up to v4.18.7, nodes that started at the same moment could store a protected resource, a role or
+a group of `hearth.yaml` twice. The newer release prevents this but does not remove existing
+copies: delete the extra one, then restart a node to apply the file again.
+
 ## Cluster upgrades
 
 Cluster mode is experimental. A release that changes the Raft log format or the peer transport
@@ -535,6 +541,13 @@ needs a full-cluster restart, not a rolling upgrade: an older and a newer node c
 Raft messages. The `CHANGELOG.md` entry of such a release says so. Before a full-cluster
 restart, copy each node's whole data directory (including `raft.db`) aside, so that you can roll
 back.
+
+### Upgrading a cluster to conditional writes
+
+The release after v4.18.7 adds a Raft command, the conditional batch write. An older node cannot
+read it: once a newer leader sends one, replication to that node stops until the node is
+upgraded. Stop all nodes, upgrade all of them, then start them. A rollback after the first such
+write needs the copied data directories.
 
 <a id="cluster-purged-log-upgrade"></a>
 
