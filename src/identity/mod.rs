@@ -124,7 +124,7 @@ pub use types::{
     PasswordEmail, PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest, RawCredential,
     Realm, RealmConfig, RealmQuotaConfig, RealmStatus, RegisterUserRequest, RegisterUserResponse,
     RegistrationPolicy, RequiredAction, RestoredUserState, ScimMappingExport, ScimMappingKind,
-    ScimMembersStored, Session, SessionContext, SessionLimitPolicy, SignInMethod,
+    ScimMembersStored, ScopesByResource, Session, SessionContext, SessionLimitPolicy, SignInMethod,
     UpdateOrganizationRequest, UpdateRealmRequest, UpdateScimOrganizationRequest,
     UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest, User, UserStatus,
     VerificationOrigin, WebAuthnAttestationPolicy, Webhook,

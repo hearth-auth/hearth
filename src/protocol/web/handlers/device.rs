@@ -43,6 +43,7 @@ pub struct DeviceApproveTemplate {
 pub struct DevicePendingView {
     pub client_name: String,
     pub client_logo_url: Option<String>,
+    pub resource_name: Option<String>,
     pub scopes: Vec<ScopeRow>,
     pub user_code: String,
 }
@@ -390,6 +391,7 @@ async fn confirm_device(
         pending: Some(DevicePendingView {
             client_name: client.client_name().to_string(),
             client_logo_url: client.client_logo_url().map(str::to_string),
+            resource_name: resource.map(|r| texts.resource_name(r)),
             scopes: texts.rows(resource, requested.split_whitespace()),
             user_code: code.to_string(),
         }),

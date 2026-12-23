@@ -1,6 +1,8 @@
+use std::collections::BTreeSet;
+
 use crate::core::{RealmId, Uri};
-use crate::identity::{IdentityError, Realm};
-use crate::rbac::ScopeBundle;
+use crate::identity::{IdentityError, Realm, ScopesByResource};
+use crate::rbac::{ProtectedResource, ScopeBundle};
 
 use super::WebState;
 
@@ -40,20 +42,34 @@ impl ScopeTexts {
             .collect()
     }
 
-    fn bundles(&self, resource: Option<&str>) -> &[ScopeBundle] {
-        let Some(config) = self.0.as_ref().map(Realm::config) else {
-            return &[];
-        };
-        let Some(resource) = resource else {
-            return &config.scopes;
-        };
-        config
-            .protected_resources
+    pub(super) fn consented(&self, scopes: &ScopesByResource) -> Vec<ScopeRow> {
+        let rows: BTreeSet<ScopeRow> = scopes
             .iter()
-            .find(|r| {
-                Uri::try_from(r.resource_uri.clone()).is_ok_and(|uri| uri.as_str() == resource)
+            .flat_map(|(resource, names)| {
+                self.rows(resource.as_deref(), names.iter().map(String::as_str))
             })
-            .map_or(&[], |r| &r.scopes)
+            .collect();
+        rows.into_iter().collect()
+    }
+
+    pub(super) fn resource_name(&self, resource: &str) -> String {
+        self.resource(resource)
+            .map_or(resource, |r| &r.display_name)
+            .to_string()
+    }
+
+    fn bundles(&self, resource: Option<&str>) -> &[ScopeBundle] {
+        match resource {
+            Some(resource) => self.resource(resource).map_or(&[], |r| &r.scopes),
+            None => self.0.as_ref().map_or(&[], |r| &r.config().scopes),
+        }
+    }
+
+    fn resource(&self, resource: &str) -> Option<&ProtectedResource> {
+        let declared = &self.0.as_ref()?.config().protected_resources;
+        declared.iter().find(|r| {
+            Uri::try_from(r.resource_uri.clone()).is_ok_and(|uri| uri.as_str() == resource)
+        })
     }
 }
 

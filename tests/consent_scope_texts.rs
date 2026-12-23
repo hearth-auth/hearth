@@ -18,6 +18,7 @@ use hearth_test_support::common::TestHarness;
 
 const REALM: &str = "acme";
 const MCP: &str = "https://mcp.acme.com";
+const FOR_RESOURCE: &str = ">for Acme &lt;Tools&gt;<";
 const EMAIL_TEXT: &str = "Your email address";
 const READ_DOCS: [&str; 3] = [
     "read:docs",
@@ -52,7 +53,7 @@ realms:
         permissions: [docs.read]{bundle}
     protected_resources:
       - resource_uri: "{MCP}"
-        display_name: MCP
+        display_name: "Acme <Tools>"
         scopes:
           - name: "mcp:tools:invoke"
             display_name: Run tools for you
@@ -229,9 +230,11 @@ async fn the_consent_page_says_what_each_scope_means() {
     assert_shows(&page, "consent page", &READ_DOCS);
     assert_shows(&page, "consent page", &[">email<", EMAIL_TEXT]);
     assert!(!page.contains("<b>not</b>"));
+    assert!(!page.contains("data-testid=\"resource\""));
 
     let page = rig.consent_page("mcp:tools:invoke", MCP).await;
     assert_shows(&page, "consent page of a resource", &INVOKE);
+    assert_shows(&page, "consent page of a resource", &[FOR_RESOURCE]);
 }
 
 #[tokio::test]
@@ -243,6 +246,7 @@ async fn the_device_page_says_what_each_scope_means() {
 
     let page = rig.device_page("mcp:tools:invoke", Some(MCP)).await;
     assert_shows(&page, "device page of a resource", &INVOKE);
+    assert_shows(&page, "device page of a resource", &[FOR_RESOURCE]);
 }
 
 #[tokio::test]

@@ -22,6 +22,7 @@
         <p class="font-mono text-[11px] uppercase tracking-[0.14em] text-ht-content-muted">Device authorization</p>
         <h1 class="font-display text-xl font-medium text-ht-content-primary" data-testid="device-client-name">{{ p.client_name }}</h1>
         <p class="text-sm text-ht-content-muted">wants to access your account from a device.</p>
+        {% if let Some(resource) = p.resource_name %}<p class="text-sm text-ht-content-secondary" data-testid="resource">for {{ resource }}</p>{% endif %}
       </div>
     </div>
 

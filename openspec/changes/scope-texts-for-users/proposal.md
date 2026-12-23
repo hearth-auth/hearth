@@ -5,8 +5,10 @@ where a user approves an application showed only the scope's name, such as `read
 
 ## What Changes
 
-- The consent page, the device page and the user's lists of applications show the `display_name` and
-  the `description` of each scope bundle, beside the scope's name.
+- The consent page, the device page, the user's lists of applications and the administrator's list of
+  a user's applications show the `display_name` and the `description` of each scope bundle, beside the
+  scope's name.
+- The consent page and the device page name the protected resource that the approval is for.
 - The OIDC standard scopes have fixed texts.
 
 ## Capabilities
@@ -16,4 +18,4 @@ where a user approves an application showed only the scope's name, such as `read
 
 ## Impact
 
-Operators: the texts of the scope bundles in `hearth.yaml` are now visible to users. Read them once.
+Operators: the texts of the scope bundles and protected resources in `hearth.yaml` are now visible to users. Read them once.

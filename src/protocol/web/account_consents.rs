@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use askama::Template;
@@ -208,15 +207,7 @@ async fn load_consents(state: &Arc<WebState>, session: &UiSession) -> Vec<Consen
             client_id: e.record.client_id.as_uuid().to_string(),
             client_name: e.client_name,
             client_logo_url: e.client_logo_url,
-            scopes: e
-                .scopes_by_resource
-                .iter()
-                .flat_map(|(resource, scopes)| {
-                    texts.rows(resource.as_deref(), scopes.iter().map(String::as_str))
-                })
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect(),
+            scopes: texts.consented(&e.scopes_by_resource),
             granted_at: format_ts(e.record.granted_at),
             granted_at_iso: super::format_ts_iso(e.record.granted_at),
             updated_at: format_ts(e.record.updated_at),

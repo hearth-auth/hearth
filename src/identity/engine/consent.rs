@@ -10,7 +10,7 @@ use crate::identity::oidc::{OAuthClient, StoredGrantFamily};
 use crate::identity::prelude::*;
 use crate::identity::types::{
     canonicalize_scopes, ConsentDisclosure, ConsentGrant, ConsentKey, ConsentListEntry,
-    ConsentRecord, ConsentState,
+    ConsentRecord, ConsentState, ScopesByResource,
 };
 
 use super::EmbeddedIdentityEngine;
@@ -385,7 +385,7 @@ impl ConsentEngine for EmbeddedIdentityEngine {
             .scan(realm_id, &prefix, &end)
             .map_err(Self::storage_err)?;
         let mut by_client: BTreeMap<ClientId, ConsentRecord> = BTreeMap::new();
-        let mut scopes: BTreeMap<ClientId, Vec<(Option<String>, Vec<String>)>> = BTreeMap::new();
+        let mut scopes: BTreeMap<ClientId, ScopesByResource> = BTreeMap::new();
         for entry in &entries {
             let rec: ConsentRecord =
                 serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
