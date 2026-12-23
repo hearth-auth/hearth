@@ -16,10 +16,11 @@
         </svg>
       </div>
       {% endmatch %}
-      <div>
+      <div class="min-w-0 break-words">
         <p class="font-mono text-[11px] uppercase tracking-[0.14em] text-ht-content-muted">Authorization request</p>
-        <h1 class="font-display text-xl font-medium text-ht-content-primary">{{ client_name }}</h1>
+        <h1 class="font-display text-xl font-medium text-ht-content-primary"><bdi>{{ client_name }}</bdi></h1>
         <p class="text-sm text-ht-content-muted">wants to access your account.</p>
+        {% if let Some(resource) = resource_name %}<p class="text-sm text-ht-content-secondary" data-testid="resource">for <bdi>{{ resource }}</bdi></p>{% endif %}
         {% match client_host %}
         {% when Some with (host) %}
         <p class="mt-2 text-sm text-ht-content-secondary" data-testid="client-host">Hearth does not know this application. It is published by <code class="font-mono text-[13px] text-ht-content-primary">{{ host }}</code> and returns you to <code class="font-mono text-[13px] text-ht-content-primary">{{ return_host }}</code>. Approve only if you trust both.</p>
@@ -40,17 +41,17 @@
       <div>
         <p class="mb-2 font-mono text-[11px] uppercase tracking-[0.12em] text-ht-content-muted">Permissions requested</p>
         <ul class="space-y-2">
-          {% for s in scopes %}
+          {% for (scope, already_granted) in scopes %}
           <li class="flex items-start gap-3 rounded-md bg-ht-surface-base p-3 ring-1 ring-divider-subtle">
             <input type="checkbox"
-                   id="scope-{{ s.name }}"
+                   id="scope-{{ scope.name }}"
                    name="scope"
-                   value="{{ s.name }}"
-                   {% if s.already_granted %}checked{% else %}checked{% endif %}
+                   value="{{ scope.name }}"
+                   checked
                    class="mt-0.5 h-4 w-4 rounded border-divider bg-ht-surface-raised text-ember-500 focus:ring-ember-500/50">
-            <label for="scope-{{ s.name }}" class="flex-1 text-sm text-ht-content-secondary">
-              <code class="font-mono text-[13px] text-ht-content-primary">{{ s.name }}</code>
-              {% if s.already_granted %}
+            <label for="scope-{{ scope.name }}" class="min-w-0 flex-1 break-words text-sm text-ht-content-secondary">
+              {% include "ui/_scope.html" %}
+              {% if already_granted %}
               <span class="ml-2 text-[11px] font-medium uppercase tracking-wider text-ht-content-muted">Previously granted</span>
               {% endif %}
             </label>

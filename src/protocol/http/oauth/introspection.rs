@@ -64,13 +64,9 @@ async fn revoke(
     };
 
     let mut resp = match state.identity.revoke_token(realm_id, &request).await {
-        Ok(session_ended) => {
-            if session_ended {
-                crate::metrics::metrics().active_sessions.dec();
-            }
+        Ok(()) | Err(crate::identity::IdentityError::InvalidToken) => {
             StatusCode::OK.into_response()
         }
-        Err(crate::identity::IdentityError::InvalidToken) => StatusCode::OK.into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     };
     apply_cors_to_response(&mut resp, state, realm_id, &client_id, headers).await;

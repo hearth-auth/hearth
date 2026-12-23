@@ -32,3 +32,23 @@ export function loadCredentials(): Credentials {
   }
   return JSON.parse(fs.readFileSync(p, 'utf-8')) as Credentials;
 }
+
+/** An application of the test's own: withdrawing a user's consent also ends its device codes. */
+export async function createApp(name: string): Promise<string> {
+  const creds = loadCredentials();
+  const created = await fetch(`${process.env.HEARTH_URL ?? 'http://127.0.0.1:8420'}/admin/applications`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${creds.access_token}`,
+      'X-Realm-ID': creds.realm_id,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      client_name: name,
+      redirect_uris: ['https://example.com/callback'],
+      grant_types: ['authorization_code', 'urn:ietf:params:oauth:grant-type:device_code'],
+    }),
+  });
+  if (created.status !== 201) throw new Error(`create app: ${created.status} ${await created.text()}`);
+  return ((await created.json()) as { client_id: string }).client_id;
+}

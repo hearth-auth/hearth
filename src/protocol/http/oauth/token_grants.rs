@@ -337,7 +337,6 @@ async fn authorization_code_grant(ctx: GrantContext<'_>, body: HttpTokenRequest)
                         "authorization_code",
                     ])
                     .inc();
-                crate::metrics::metrics().active_sessions.inc();
                 TokenResponse::answer(
                     response.access_token(),
                     response.id_token(),
@@ -492,10 +491,7 @@ async fn client_credentials_grant(ctx: GrantContext<'_>, body: HttpTokenRequest)
         .await
         {
             Ok(response) => {
-                crate::metrics::metrics()
-                    .auth_attempts_total
-                    .with_label_values(&[realm_str.as_str(), "success"])
-                    .inc();
+                crate::metrics::metrics().count_sign_in(realm_id, "success");
                 crate::metrics::metrics()
                     .tokens_issued_total
                     .with_label_values(&[realm_str.as_str(), "client_credentials"])
@@ -503,10 +499,7 @@ async fn client_credentials_grant(ctx: GrantContext<'_>, body: HttpTokenRequest)
                 TokenResponse::answer(response.access_token(), "", "")
             }
             Err(e) => {
-                crate::metrics::metrics()
-                    .auth_attempts_total
-                    .with_label_values(&[realm_str.as_str(), "failure"])
-                    .inc();
+                crate::metrics::metrics().count_sign_in(realm_id, "failure");
                 identity_error_response(&e)
             }
         },
@@ -566,7 +559,6 @@ async fn device_code_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gra
                         "urn:ietf:params:oauth:grant-type:device_code",
                     ])
                     .inc();
-                crate::metrics::metrics().active_sessions.inc();
                 TokenResponse::answer(
                     response.access_token(),
                     response.id_token(),
