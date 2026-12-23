@@ -1,36 +1,26 @@
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 
 use crate::audit::{Actor, AuditContext};
 use crate::protocol::proto::identity::v1 as pb;
 
-use super::{
-    extract_admin_auth, identity_error_to_response, proto_to_rest_json, require_admin_permission,
-    AppState,
-};
+use super::admin::gate::{Admin, UsersAdmin};
+use super::{identity_error_to_response, proto_to_rest_json, AppState};
 
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::post;
-    axum::Router::new().route("/users", post(create_user))
+    axum::Router::new().route("/users", post(create_user_over_api))
 }
 
-async fn create_user(
+async fn create_user_over_api(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<pb::CreateUserRequest>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
-
     let request = crate::identity::CreateUserRequest::from(body);
 
     let identity = state.identity.clone();

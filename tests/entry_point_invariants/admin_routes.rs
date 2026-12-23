@@ -234,6 +234,16 @@ impl Rig {
     }
 }
 
+fn admin_prefix(route: &super::FoundRoute) -> Option<&'static str> {
+    let (_, prefix) = ADMIN_ROUTE_FILES.iter().find(|(f, _)| *f == route.file)?;
+    let in_oauth = route.file.ends_with("oauth.rs");
+    (!in_oauth || route.path == "/clients").then_some(prefix)
+}
+
+pub(super) fn is_admin_route(route: &super::FoundRoute) -> bool {
+    !route.file.starts_with("src/protocol/scim/") && admin_prefix(route).is_some()
+}
+
 struct AdminRoute {
     template: String,
     method: String,
@@ -247,19 +257,13 @@ fn admin_routes(tenant: &RealmId) -> Vec<AdminRoute> {
     let missing = uuid::Uuid::from_u128(0xff).to_string();
     let mut routes = Vec::new();
     for route in super::walk_routes() {
-        let Some((_, prefix)) = ADMIN_ROUTE_FILES.iter().find(|(f, _)| *f == route.file) else {
+        let Some(prefix) = admin_prefix(&route) else {
             continue;
         };
-        if route.file.ends_with("oauth.rs") && route.path != "/clients" {
-            continue;
-        }
         let path = format!("{prefix}{}", route.path);
         let template = format!("{} {path}", route.method);
         let key = format!("{} {} {}", route.method, route.path, route.handler);
-        let checks_before_the_body = ["src/protocol/http/admin", "src/protocol/scim/"]
-            .iter()
-            .any(|area| route.file.starts_with(area))
-            && !baseline.lines().any(|line| line == key);
+        let checks_before_the_body = !baseline.lines().any(|line| line == key);
         let uri: Vec<String> = path
             .replace("{realm_id}", &tenant.as_uuid().to_string())
             .split('/')

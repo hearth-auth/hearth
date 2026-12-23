@@ -26,7 +26,7 @@ mod userinfo;
 
 use token_grants::token_exchange;
 
-use super::{auth, extract_admin_auth, require_admin_permission, require_app_admin};
+use super::{auth, require_app_admin};
 use authorize::{authorize, authorize_browser_redirect, pushed_authorization_request};
 pub(super) use client_auth::enforce_confidential_client_auth;
 use client_auth::{

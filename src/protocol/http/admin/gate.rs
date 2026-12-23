@@ -61,6 +61,15 @@ impl AdminPermission for ClientsAdmin {
 }
 
 #[derive(Debug)]
+pub(crate) struct AgentsAdmin;
+
+impl AdminPermission for AgentsAdmin {
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        require_admin_permission(auth, "hearth.agents.admin")
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct RealmOrUsersAdmin;
 
 impl AdminPermission for RealmOrUsersAdmin {
