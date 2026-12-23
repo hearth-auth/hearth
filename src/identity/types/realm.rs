@@ -424,7 +424,9 @@ impl Realm {
     }
 
     pub(crate) fn set_status(&mut self, status: RealmStatus) {
-        if matches!(status, RealmStatus::Active | RealmStatus::Suspended) {
+        if status == RealmStatus::Active
+            || (status == RealmStatus::Suspended && !self.is_unfinished_import())
+        {
             self.unfinished_restore = None;
         }
         self.status = status;

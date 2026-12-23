@@ -180,3 +180,26 @@ fn a_realm_of_an_unfinished_restore_takes_no_changes_that_an_import_makes() {
         }
     }
 }
+
+#[test]
+fn an_unfinished_import_that_an_administrator_suspended_is_run_again() {
+    let export = KeycloakImporter::parse(EXPORT.as_bytes()).expect("parse");
+    let portal = Portal::new();
+    portal.storage.arm(12, false);
+    assert!(importer(&portal).import_realm(&export, None).is_err());
+    portal.storage.arm(NEVER, true);
+    let realm = portal.engine.get_realm_by_name("acme").expect("read");
+    let realm = realm.expect("the unfinished realm").id().clone();
+    let suspend = UpdateRealmRequest {
+        status: Some(RealmStatus::Suspended),
+        ..UpdateRealmRequest::default()
+    };
+    portal
+        .engine
+        .update_realm(&realm, &suspend)
+        .expect("suspend");
+
+    let report = importer(&portal).import_realm(&export, None);
+
+    assert_eq!(report.expect("import again").users_imported, 2);
+}

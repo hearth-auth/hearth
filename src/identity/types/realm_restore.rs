@@ -7,6 +7,7 @@ use super::realm::RealmStatus;
 
 pub const RESTORE_LEASE_MICROS: i64 = 120_000_000;
 
+// INVARIANT: no backup has this value as its `archive`; that one is a hex digest.
 pub(crate) const IMPORT_MARK: &str = "hearth migrate";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
