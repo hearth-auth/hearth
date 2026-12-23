@@ -242,7 +242,8 @@ fn a_suspended_realm_takes_everything_from_the_file() {
         .map(|r| r.display_name.clone())
         .collect();
     assert_eq!(resources, ["New"]);
-    assert_eq!(engine.list_idps(aa.id()).expect("providers").len(), 0);
+    let offered = engine.list_idps(aa.id()).expect("providers");
+    assert!(offered.is_empty(), "{offered:?}");
     assert!(app(engine.as_ref(), "zz", "late").is_some());
 }
 

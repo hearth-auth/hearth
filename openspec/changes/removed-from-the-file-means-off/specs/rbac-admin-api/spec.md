@@ -1,0 +1,31 @@
+## ADDED Requirements
+
+### Requirement: What leaves hearth.yaml is switched off
+On each start and reload Hearth SHALL switch off every connector, role and permission that `hearth.yaml` declared earlier and no longer names, also when the whole block that held it is absent. Hearth SHALL NOT delete it, and SHALL switch the same object on again when its entry returns. A connector that is off SHALL answer as an unknown one, and SHALL keep the links of its users. Built-in roles and permissions SHALL stay active. A group that leaves the file SHALL keep its members and roles, and SHALL become editable in the console.
+
+#### Scenario: The federation block is removed
+- **WHEN** a realm no longer has a `federation` block and Hearth reconciles
+- **THEN** no user can sign in with a connector of that realm
+
+#### Scenario: A connector returns
+- **WHEN** the connector is declared again under the same key
+- **THEN** a user who was linked to it before signs in to the same account
+
+#### Scenario: The roles block is removed
+- **WHEN** a realm no longer has a `roles` block and Hearth reconciles
+- **THEN** the roles that the file declared are archived
+
+#### Scenario: A file declares one permission
+- **WHEN** a realm declares a `permissions` list without the built-in names
+- **THEN** the built-in permissions stay active
+
+### Requirement: A role that cannot be applied is refused
+Hearth SHALL refuse a `hearth.yaml` with a role that names an unknown parent, that is declared twice, that holds a `hearth.*` permission, or whose `scope_kind` is not `realm`, `organization` or `any`. The order of the roles in the file SHALL NOT matter. A parent MAY be a built-in role. When roles, permissions, scopes or groups cannot be stored, the start or the reload SHALL fail.
+
+#### Scenario: A parent that does not exist
+- **WHEN** the operator runs `hearth config validate` on a file with a role whose parent is neither declared nor built in
+- **THEN** the check fails and names the role and the parent
+
+#### Scenario: A role before its parent
+- **WHEN** a role stands before its parent in the file
+- **THEN** both roles are applied

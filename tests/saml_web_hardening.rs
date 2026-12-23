@@ -190,6 +190,7 @@ fn register_saml_idp_trusting(
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email,
+            disabled: false,
             apple: None,
             created_at: now,
             updated_at: now,

@@ -754,10 +754,6 @@ pub(crate) fn encode_federation_ext_key(idp_id: &IdpId, external_sub: &str) -> V
     format!("{FED_EXT_PREFIX}{}:{external_sub}", idp_id.as_uuid()).into_bytes()
 }
 
-pub(crate) fn encode_federation_ext_prefix_for_idp(idp_id: &IdpId) -> Vec<u8> {
-    format!("{FED_EXT_PREFIX}{}:", idp_id.as_uuid()).into_bytes()
-}
-
 pub(crate) fn encode_federation_ext_fwd_key(user_id: &UserId, idp_id: &IdpId) -> Vec<u8> {
     format!(
         "{FED_EXT_FWD_PREFIX}{}:{}",

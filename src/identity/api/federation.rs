@@ -18,7 +18,7 @@ pub trait FederationEngine: Send + Sync {
 
     fn list_idps(&self, realm_id: &RealmId) -> Result<Vec<federation::IdpConfig>, IdentityError>;
 
-    fn delete_idp(
+    fn disable_idp(
         &self,
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,

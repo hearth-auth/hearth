@@ -248,14 +248,46 @@ impl RealmYamlConfig {
             .map(|r| (r.name.clone(), RoleId::generate()))
             .collect();
 
+        let mut seen = std::collections::HashSet::new();
         yaml_roles
             .into_iter()
             .map(|role| {
+                let mut refuse = |key: &str, value: &str, reason: &str| {
+                    errors.push(RegistryError::InvalidRealmConfigField {
+                        field: format!("roles.{}.{key}", role.name),
+                        value: value.to_string(),
+                        reason: reason.to_string(),
+                    });
+                };
+                if !seen.insert(role.name.clone()) {
+                    refuse("name", &role.name, "the role is declared twice");
+                }
                 let scope_kind = match role.scope_kind.as_deref() {
                     Some("organization") => RoleScopeKind::Organization,
                     Some("any") => RoleScopeKind::Any,
-                    _ => RoleScopeKind::Realm,
+                    None | Some("realm") => RoleScopeKind::Realm,
+                    Some(other) => {
+                        refuse("scope_kind", other, "use realm, organization or any");
+                        RoleScopeKind::Realm
+                    }
                 };
+                for parent in &role.parents {
+                    if !name_to_id.contains_key(parent) && !crate::rbac::is_seed_role(parent) {
+                        refuse(
+                            "parents",
+                            parent,
+                            "the file declares no such role, and Hearth has no built-in role of \
+                             this name",
+                        );
+                    }
+                }
+                for permission in role.permissions.iter().filter(|p| p.starts_with("hearth.")) {
+                    refuse(
+                        "permissions",
+                        permission,
+                        "only the built-in roles of Hearth may hold a hearth.* permission",
+                    );
+                }
 
                 let id = name_to_id[role.name.as_str()].clone();
 

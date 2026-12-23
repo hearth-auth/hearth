@@ -172,16 +172,21 @@ impl LifecycleEngine for EmbeddedRbacEngine {
             let Ok(mut record) = Self::de::<PermissionRecord>(&entry.value) else {
                 continue;
             };
-            if record.status != PermissionStatus::Active {
-                continue;
-            }
             let perm_name = record.name.as_str();
             if perm_name.starts_with("hearth.") {
                 continue;
             }
-            if !yaml_names.contains(perm_name) {
-                record.status = PermissionStatus::Archived;
+            let seeded = seed::SEED_PERMISSIONS
+                .iter()
+                .any(|(name, _)| *name == perm_name);
+            let wanted = if seeded || yaml_names.contains(perm_name) {
+                PermissionStatus::Active
+            } else {
+                PermissionStatus::Archived
+            };
+            if record.status != wanted {
                 let key = keys::encode_permission(realm_id, perm_name);
+                record.status = wanted;
                 self.store.put(realm_id, &key, &Self::ser(&record)?)?;
             }
         }

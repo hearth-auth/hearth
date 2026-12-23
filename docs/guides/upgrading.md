@@ -562,6 +562,17 @@ you already have such a realm and the name is in `security.reserved_slugs`, set 
 name. For a word of the admin URLs, declare a realm with another name and move the users with
 `migrate_from`.
 
+### Roles, permissions and connectors in `hearth.yaml`
+
+What the file no longer names is now switched off on each start and reload, also when a whole
+`roles`, `permissions` or `federation` block is gone. Before the upgrade:
+
+1. If a role, permission or connector came from the file and still counts for your users, put it back
+   into the file. Compare the console's roles, permissions and identity providers pages with it.
+2. Run `hearth config validate`. It now refuses a role with an unknown parent, a role that is
+   declared twice, a role with a `hearth.*` permission and an unknown `scope_kind`. Such a role was
+   left out before, with a line in the log.
+
 ## Cluster upgrades
 
 Cluster mode is experimental. A release that changes the Raft log format or the peer transport

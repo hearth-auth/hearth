@@ -201,6 +201,10 @@ pub(crate) struct StoredScope {
     pub(crate) permissions: Option<Vec<Permission>>,
 }
 
+pub(crate) fn is_seed_role(name: &str) -> bool {
+    SEED_ROLES.iter().any(|role| role.name == name)
+}
+
 pub(crate) fn seed_realm(
     store: &RbacStore,
     clock: &Arc<dyn Clock>,

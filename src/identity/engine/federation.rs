@@ -87,7 +87,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
             serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
-        Ok(Some(cfg))
+        Ok(Some(cfg).filter(|cfg| !cfg.disabled))
     }
 
     fn get_idp_by_name(
@@ -106,7 +106,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
                 .map_err(|e| IdentityError::Serialization {
                     reason: e.to_string(),
                 })?;
-            if cfg.name == name {
+            if cfg.name == name && !cfg.disabled {
                 return Ok(Some(cfg));
             }
         }
@@ -129,37 +129,25 @@ impl FederationEngine for EmbeddedIdentityEngine {
                 .map_err(|e| IdentityError::Serialization {
                     reason: e.to_string(),
                 })?;
-            out.push(cfg);
+            if !cfg.disabled {
+                out.push(cfg);
+            }
         }
         Ok(out)
     }
 
-    fn delete_idp(
+    fn disable_idp(
         &self,
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
-        self.require_realm_to_configure(realm_id)?;
-        let ext_prefix = keys::encode_federation_ext_prefix_for_idp(idp_id);
-        let ext_end = keys::prefix_end(&ext_prefix);
-        let ext_entries = self
-            .storage
-            .scan(realm_id, &ext_prefix, &ext_end)
-            .map_err(Self::storage_err)?;
-        for entry in &ext_entries {
-            if entry.value.len() == 16 {
-                let mut b = [0u8; 16];
-                b.copy_from_slice(&entry.value);
-                let user_id = UserId::new(uuid::Uuid::from_bytes(b));
-                let fwd_key = keys::encode_federation_ext_fwd_key(&user_id, idp_id);
-                self.storage
-                    .delete(realm_id, &fwd_key)
-                    .map_err(Self::storage_err)?;
-            }
-            self.storage
-                .delete(realm_id, &entry.key)
-                .map_err(Self::storage_err)?;
-        }
+        let Some(mut config) = self.get_idp(realm_id, idp_id)? else {
+            return Ok(());
+        };
+        config.disabled = true;
+        let bytes = serde_json::to_vec(&config).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
         self.record_audit(
             realm_id,
             None,
@@ -167,9 +155,8 @@ impl FederationEngine for EmbeddedIdentityEngine {
             "idp",
             &idp_id.as_uuid().to_string(),
         )?;
-        let key = keys::encode_idp_key(idp_id);
         self.storage
-            .delete(realm_id, &key)
+            .put(realm_id, &keys::encode_idp_key(idp_id), &bytes)
             .map_err(Self::storage_err)
     }
 

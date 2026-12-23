@@ -18,6 +18,7 @@ pub use engine::EmbeddedRbacEngine;
 pub use error::RbacError;
 pub use registry::RegistryError;
 pub(crate) use resolve::enforce_token_caps;
+pub(crate) use seed::is_seed_role;
 pub use seed::seed_permission_description;
 #[cfg(test)]
 pub(crate) use seed::SEED_PERMISSIONS;

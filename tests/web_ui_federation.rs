@@ -108,6 +108,7 @@ fn build_rig(stub: Arc<StubFederationTransport>) -> Rig {
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            disabled: false,
             apple: None,
             created_at: hearth::core::Timestamp::from_micros(0),
             updated_at: hearth::core::Timestamp::from_micros(0),
@@ -393,8 +394,8 @@ fn login_page_omits_federation_section_when_no_connectors() {
     let stub = Arc::new(StubFederationTransport::new());
     let rig = build_rig(stub);
     rig.identity
-        .delete_idp(&rig.realm_id, &rig.idp_id)
-        .expect("delete idp");
+        .disable_idp(&rig.realm_id, &rig.idp_id)
+        .expect("disable idp");
     let resp = send(
         &rig.app,
         Request::builder()
@@ -996,6 +997,7 @@ fn register_apple_idp(rig: &Rig) {
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            disabled: false,
             apple: Some(AppleConfig {
                 team_id: "A1B2C3D4E5".to_string(),
                 key_id: "ABCDE12345".to_string(),

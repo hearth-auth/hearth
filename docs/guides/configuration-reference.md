@@ -1501,7 +1501,7 @@ realms:
 
 ### `realms.<name>.federation`
 
-Declarative external IdP connector configuration. Reconciled with storage at startup; connectors not represented in YAML are removed.
+Declarative external IdP connector configuration, applied at startup and on reload. A connector that leaves the file, or the whole `federation` block, is switched off: nobody can sign in with it. The links between it and your users stay, so they work again when the connector returns under the same key. A renamed key is a new connector without links; to change only the name that users see, change `display_name`.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1649,7 +1649,7 @@ configuration key 'security.tarpit' is no longer supported: the A-17 login tarpi
 > are declared directly under `realms.<name>`. A config file that wraps them in `rbac:`
 > is rejected at startup by `deny_unknown_fields`.
 
-Declarative role, permission, group, and scope setup for the realm's RBAC model. See [`openspec/specs/rbac-model/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/rbac-model/spec.md) for the semantic model and [`openspec/specs/custom-permissions/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/custom-permissions/spec.md) for the full registry, scope-bundle, and claim-profile surfaces.
+Declarative role, permission, group, and scope setup for the realm's RBAC model. A role, permission or scope that leaves the file is switched off, also when its whole block leaves: it grants nothing in new tokens. The built-in roles and permissions stay. A group that leaves the file keeps its members and roles and can then be changed in the console. See [`openspec/specs/rbac-model/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/rbac-model/spec.md) for the semantic model and [`openspec/specs/custom-permissions/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/custom-permissions/spec.md) for the full registry, scope-bundle, and claim-profile surfaces.
 
 **Authoring model:** permissions, roles, and scope bundles are YAML-only. The admin UI displays them read-only. Runtime data (group memberships, user role assignments, user extras, OAuth consents) is admin-UI-managed. A YAML reload hot-swaps the registry via `ArcSwap`; dangling references are handled lazily (fail-closed at resolution).
 
@@ -1664,7 +1664,7 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `roles[].name` | string | *required* | Role identifier, unique per realm. |
 | `roles[].scope_kind` | `realm` \| `organization` \| `any` | `realm` | Controls where this role may be assigned. Realm-kind roles cannot be assigned at org scope and vice versa; `any` accepts either. |
 | `roles[].permissions` | array of strings | `[]` | Permission names granted by this role. All must be declared in the realm's `permissions` list. |
-| `roles[].parents` | array of strings | `[]` | Parent role names. Resolution unions parent permissions (composition depth capped at 10, cycle-detected). |
+| `roles[].parents` | array of strings | `[]` | Parent role names: roles of this file, in any order, or built-in roles. An unknown name is refused. Resolution unions parent permissions (composition depth capped at 10, cycle-detected). |
 | `roles[].description` | string | — | Optional description for admin UI display. |
 | `groups` | array of group | `[]` | Group definitions. **A list, not a map.** Group memberships are runtime data (admin-UI-managed). |
 | `groups[].name` | string | *required* | Human-readable name. |

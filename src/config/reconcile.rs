@@ -212,6 +212,16 @@ fn seed_realm_or_log(rbac: &dyn RbacEngine, realm_id: &RealmId, realm_name: &str
     }
 }
 
+fn apply_rbac(
+    rbac: &dyn RbacEngine,
+    realm_id: &RealmId,
+    yaml_cfg: &RealmYamlConfig,
+) -> Result<(), IdentityError> {
+    reconcile_rbac_for_realm(rbac, realm_id, yaml_cfg).map_err(|e| IdentityError::InvalidInput {
+        reason: e.to_string(),
+    })
+}
+
 fn declared_protected_resources(
     realm_name: &str,
     yaml_cfg: &RealmYamlConfig,
@@ -625,7 +635,8 @@ fn reconcile_declared_realms(
         let Some(Some(realm_id)) = failures.keep(name, "settings", stored) else {
             continue;
         };
-        reconcile_rbac_for_realm(rbac, &realm_id, name, yaml_cfg);
+        let permissions = apply_rbac(rbac, &realm_id, yaml_cfg);
+        failures.keep(name, "permissions, roles, scopes and groups", permissions);
         let resources = reconcile_protected_resources_for_realm(engine, &realm_id, name, yaml_cfg);
         failures.keep(name, "protected_resources", resources);
 
@@ -636,9 +647,8 @@ fn reconcile_declared_realms(
         let apps = declared_apps(yaml_cfg);
         reconcile_applications(engine, &realm_id, name, apps, &[], report, &mut failures);
 
-        if let Some(fed) = &yaml_cfg.federation {
-            reconcile_federation_for_realm(engine, &realm_id, name, fed, &mut failures);
-        }
+        let fed = yaml_cfg.federation.as_ref();
+        reconcile_federation_for_realm(engine, &realm_id, name, fed, &mut failures);
     }
 
     archive_undeclared_realms(engine, &yaml_names, report, &mut failures)?;
@@ -1093,7 +1103,9 @@ fn apply_rbac_changes(
             return;
         }
     };
-    reconcile_rbac_for_realm(rbac, realm.id(), realm_name, realm_yaml);
+    if let Err(e) = apply_rbac(rbac, realm.id(), realm_yaml) {
+        warn!(realm = realm_name, error = %e, "apply_diff: RBAC reconciliation failed");
+    }
 }
 
 pub fn detect_orphaned_realms(

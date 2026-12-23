@@ -11,30 +11,44 @@ pub(super) fn reconcile_federation_for_realm(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
     realm_name: &str,
-    fed: &FederationYamlConfig,
+    fed: Option<&FederationYamlConfig>,
     failures: &mut Failures,
 ) {
     let ns = Uuid::new_v5(&Uuid::NAMESPACE_OID, b"hearth.federation.connector.id");
     let mut yaml_ids: std::collections::HashSet<IdpId> = std::collections::HashSet::new();
 
-    for (idp_name, provider) in &fed.providers {
+    for (idp_name, provider) in fed.iter().flat_map(|fed| &fed.providers) {
         let seed = format!("{realm_name}:{idp_name}");
         let idp_id = IdpId::new(Uuid::new_v5(&ns, seed.as_bytes()));
         yaml_ids.insert(idp_id.clone());
 
-        let applied = build_idp_config(realm_id, &idp_id, idp_name, provider)
-            .and_then(|cfg| engine.register_idp(&cfg));
+        let applied = apply_connector(engine, realm_id, &idp_id, idp_name, provider);
         let what = format!("federation.providers.{idp_name}");
-        if failures.keep(realm_name, &what, applied).is_some() {
-            info!(realm = %realm_name, idp = %idp_name, "reconciled federation connector");
+        if failures.keep(realm_name, &what, applied) == Some(true) {
+            info!(realm = %realm_name, idp = %idp_name, "applied federation connector");
         }
     }
 
-    let removed = remove_undeclared_idps(engine, realm_id, realm_name, &yaml_ids);
-    failures.keep(realm_name, "federation", removed);
+    let disabled = disable_undeclared_idps(engine, realm_id, realm_name, &yaml_ids);
+    failures.keep(realm_name, "federation", disabled);
 }
 
-fn remove_undeclared_idps(
+fn apply_connector(
+    engine: &dyn IdentityEngine,
+    realm_id: &RealmId,
+    idp_id: &IdpId,
+    idp_name: &str,
+    provider: &FederationProviderYaml,
+) -> Result<bool, IdentityError> {
+    let cfg = build_idp_config(realm_id, idp_id, idp_name, provider)?;
+    let changed = engine.get_idp(realm_id, idp_id)?.as_ref() != Some(&cfg);
+    if changed {
+        engine.register_idp(&cfg)?;
+    }
+    Ok(changed)
+}
+
+fn disable_undeclared_idps(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
     realm_name: &str,
@@ -42,8 +56,8 @@ fn remove_undeclared_idps(
 ) -> Result<(), IdentityError> {
     for cfg in engine.list_idps(realm_id)? {
         if !yaml_ids.contains(&cfg.id) {
-            engine.delete_idp(realm_id, &cfg.id)?;
-            info!(realm = %realm_name, idp = %cfg.name, "removed federation connector no longer in YAML");
+            engine.disable_idp(realm_id, &cfg.id)?;
+            info!(realm = %realm_name, idp = %cfg.name, "federation connector is no longer in hearth.yaml; switched off, the links of its users stay");
         }
     }
     Ok(())
@@ -139,13 +153,7 @@ fn build_idp_config(
         .scopes
         .clone()
         .or_else(|| preset.map(|p| p.default_scopes.iter().map(|s| (*s).to_string()).collect()))
-        .unwrap_or_else(|| {
-            vec![
-                "openid".to_string(),
-                "email".to_string(),
-                "profile".to_string(),
-            ]
-        });
+        .unwrap_or_else(|| ["openid", "email", "profile"].map(str::to_string).to_vec());
 
     let apple_cfg = if kind == IdpKind::Apple {
         build_apple_config(idp_name, provider)?
@@ -178,6 +186,7 @@ fn build_idp_config(
         leeway_seconds: cap_federation_leeway(provider.leeway_seconds),
         sign_authn_requests: false,
         portal_sign_in: false,
+        disabled: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
         apple: apple_cfg,
@@ -282,6 +291,7 @@ fn build_saml_idp_config(
         leeway_seconds: crate::identity::federation::IdpConfig::default_leeway_seconds(),
         sign_authn_requests: provider.sign_authn_requests.unwrap_or(false),
         portal_sign_in: provider.portal_sign_in.unwrap_or(false),
+        disabled: false,
         want_assertions_signed: provider.want_assertions_signed.unwrap_or(false),
         trust_asserted_email: provider.trust_asserted_email.unwrap_or(false),
         apple: None,
