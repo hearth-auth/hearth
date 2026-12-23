@@ -13,7 +13,8 @@ use super::super::{
     require_any_admin_permission, AppState,
 };
 use super::common::{reject_system_realm_write, require_group_in_realm, PaginationParams};
-use super::roles::{group_grant_ceiling_refusal, parse_user_id_path};
+use super::roles::parse_user_id_path;
+use crate::protocol::role_ceiling::Grant;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -296,7 +297,7 @@ pub(super) async fn admin_add_group_member(
                 .into_response();
         }
     };
-    if let Some(refusal) = group_grant_ceiling_refusal(&state, &auth, &group_id) {
+    if let Err(refusal) = auth.may_grant(&state, [Grant::Group(&group_id)]) {
         return refusal;
     }
     match state

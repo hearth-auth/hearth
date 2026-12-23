@@ -393,3 +393,101 @@ async fn cluster_admin_routes_require_hearth_admin_not_just_a_system_realm_ident
         );
     }
 }
+
+const MISSING_ID: &str = "00000000-0000-0000-0000-0000000000ff";
+
+fn role_routes() -> Vec<(&'static str, String, bool)> {
+    vec![
+        ("GET", "/admin/roles".to_string(), false),
+        ("POST", "/admin/roles".to_string(), true),
+        ("GET", format!("/admin/roles/{MISSING_ID}"), false),
+        ("PATCH", format!("/admin/roles/{MISSING_ID}"), true),
+        ("DELETE", format!("/admin/roles/{MISSING_ID}"), true),
+        ("GET", format!("/admin/users/{MISSING_ID}/roles"), false),
+        ("POST", format!("/admin/users/{MISSING_ID}/roles"), true),
+        ("DELETE", format!("/admin/assignments/{MISSING_ID}"), true),
+    ]
+}
+
+fn realm_mail_routes(realm: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("GET", format!("/admin/realms/{realm}/branding")),
+        ("PATCH", format!("/admin/realms/{realm}/branding")),
+        ("GET", format!("/admin/realms/{realm}/email-templates")),
+        (
+            "GET",
+            format!("/admin/realms/{realm}/email-templates/welcome"),
+        ),
+        (
+            "PUT",
+            format!("/admin/realms/{realm}/email-templates/welcome"),
+        ),
+        (
+            "DELETE",
+            format!("/admin/realms/{realm}/email-templates/welcome"),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn the_admin_check_answers_before_the_request_body_is_read() {
+    let f = admin_surface_fixture().await;
+    let mut routes: Vec<(&str, String)> = role_routes()
+        .into_iter()
+        .map(|(method, uri, _)| (method, uri))
+        .collect();
+    routes.extend(realm_mail_routes(&f.realm_id));
+
+    for (method, uri) in &routes {
+        for (token, expected) in [
+            ("not-a-token", StatusCode::UNAUTHORIZED),
+            (f.narrow_token.as_str(), StatusCode::FORBIDDEN),
+        ] {
+            let status =
+                admin_request_status(&f.state, method, uri, token, &f.realm_id, "{not json").await;
+            assert_eq!(status, expected, "{method} {uri}");
+        }
+        let status =
+            admin_request_status(&f.state, method, uri, &f.admin_token, &f.realm_id, "{}").await;
+        assert!(
+            status != StatusCode::UNAUTHORIZED && status != StatusCode::FORBIDDEN,
+            "{method} {uri} must admit the realm's administrator, got {status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn role_writes_are_refused_in_the_system_realm_and_reads_are_not() {
+    let f = admin_surface_fixture().await;
+    for (method, uri, writes) in role_routes() {
+        let status = admin_request_status(
+            &f.state,
+            method,
+            &uri,
+            &f.system_admin_token,
+            &f.system_realm_id,
+            "{}",
+        )
+        .await;
+        assert_eq!(
+            status == StatusCode::FORBIDDEN,
+            writes,
+            "{method} {uri} answered {status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_tenant_admin_reaches_the_mail_settings_of_its_own_realm_only() {
+    let f = admin_surface_fixture().await;
+    for (method, uri) in realm_mail_routes(MISSING_ID) {
+        let status =
+            admin_request_status(&f.state, method, &uri, &f.admin_token, &f.realm_id, "{}").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+    for (method, uri) in realm_mail_routes("not-a-realm") {
+        let status =
+            admin_request_status(&f.state, method, &uri, &f.admin_token, &f.realm_id, "{}").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri}");
+    }
+}
