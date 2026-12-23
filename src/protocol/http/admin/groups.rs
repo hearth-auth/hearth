@@ -170,6 +170,18 @@ pub(super) async fn admin_update_group(
         Ok(g) => g,
         Err(e) => return e.into_response(),
     };
+    if let Some(slug) = &body.slug {
+        let group = match state.rbac.get_group(&auth.realm_id, &group_id) {
+            Ok(group) => group,
+            Err(e) => return rbac_error_to_response(&e).into_response(),
+        };
+        if group.is_some_and(|group| group.slug != *slug) {
+            let to = Recipient::Group(&group_id);
+            if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [], to).await {
+                return refusal;
+            }
+        }
+    }
     match state.rbac.update_group(
         &auth.realm_id,
         &group_id,
