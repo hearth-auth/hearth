@@ -89,8 +89,8 @@ describe("TypeScript SDK: Auth Code Flow", () => {
       return new HearthClient({ issuerUrl: claims.issuer(), audience }).verifyToken(token);
     };
     expect((await verify(tokens.access_token)).subject()).toContain(bootstrap.user_id);
-    await expect(verify(tokens.refresh_token)).rejects.toThrow(/"typ"/);
-    await expect(verify(tokens.id_token)).rejects.toThrow(/"typ"/);
+    await expect(verify(tokens.refresh_token)).rejects.toThrow(/not an access token/);
+    await expect(verify(tokens.id_token)).rejects.toThrow(/not an access token/);
 
     // 6. Refresh — exchange the refresh token for new tokens
     const refreshed = await client.refreshTokens(oauthClient.client_id, tokens.refresh_token);
