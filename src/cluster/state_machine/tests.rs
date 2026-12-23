@@ -190,6 +190,87 @@ async fn write_batch_command_applies_puts_and_deletes_together() {
     assert_eq!(sm.engine.get(&realm, b"old").unwrap(), None);
 }
 
+#[derive(Default)]
+struct SeenRows(std::sync::Mutex<Vec<(Vec<u8>, bool)>>);
+
+impl crate::cluster::ReplicatedWriteObserver for SeenRows {
+    fn on_replicated_put(&self, _: &RealmId, key: &[u8], _: &[u8]) {
+        self.0.lock().unwrap().push((key.to_vec(), true));
+    }
+    fn on_replicated_delete(&self, _: &RealmId, key: &[u8]) {
+        self.0.lock().unwrap().push((key.to_vec(), false));
+    }
+    fn on_replicated_reset(
+        &self,
+        _: &dyn StorageEngine,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        Ok(())
+    }
+    fn on_leadership_acquired(&self) {}
+}
+
+#[tokio::test]
+async fn a_conditional_batch_is_decided_by_the_entries_before_it_in_the_log() {
+    let dir = tempdir().unwrap();
+    let mut sm = open_sm(dir.path().join("data").as_path());
+    let seen = Arc::new(SeenRows::default());
+    let observer: Arc<dyn crate::cluster::ReplicatedWriteObserver> = seen.clone();
+    assert!(sm.observer.set(observer).is_ok());
+    let realm = make_realm();
+    let extend_if_live = |index: u64| Entry {
+        log_id: make_log_id(index),
+        payload: EntryPayload::Normal(RaftCommand::WriteBatchIf {
+            leader_timestamp: 0,
+            realm: realm.clone(),
+            conditions: vec![
+                Precondition::unchanged(b"session".to_vec(), b"live".to_vec()),
+                Precondition::absent(format!("claim:{index}").into_bytes()),
+            ],
+            puts: vec![
+                (b"session".to_vec(), b"live".to_vec()),
+                (format!("claim:{index}").into_bytes(), b"1".to_vec()),
+            ],
+            deletes: vec![b"old".to_vec()],
+        }),
+    };
+    let put = |index, value: &[u8]| {
+        make_put_entry(index, realm.clone(), b"session".to_vec(), value.to_vec())
+    };
+
+    let responses = sm
+        .apply([
+            put(1, b"live"),
+            make_put_entry(2, realm.clone(), b"old".to_vec(), b"v".to_vec()),
+            extend_if_live(3),
+            put(4, b"revoked"),
+            extend_if_live(5),
+        ])
+        .await
+        .unwrap();
+
+    assert!(responses[2].success, "both conditions held at entry 3");
+    assert!(!responses[4].success, "entry 4 changed the session");
+    let read = |key: &[u8]| sm.engine.get(&realm, key).unwrap();
+    assert_eq!(read(b"session"), Some(b"revoked".to_vec()));
+    assert_eq!(read(b"claim:3"), Some(b"1".to_vec()));
+    assert_eq!(read(b"claim:5"), None);
+    assert_eq!(read(b"old"), None);
+    assert_eq!(
+        *seen.0.lock().unwrap(),
+        [
+            (b"session".to_vec(), true),
+            (b"old".to_vec(), true),
+            (b"session".to_vec(), true),
+            (b"claim:3".to_vec(), true),
+            (b"old".to_vec(), false),
+            (b"session".to_vec(), true),
+        ],
+        "a refused batch reaches no cache"
+    );
+    let (applied, _) = sm.applied_state().await.unwrap();
+    assert_eq!(applied, Some(make_log_id(5)), "a refused batch is applied");
+}
+
 #[tokio::test]
 async fn increment_command_returns_successive_values() {
     let dir = tempdir().unwrap();
@@ -1356,4 +1437,63 @@ async fn applied_revjti_put_reaches_follower_projection() {
         "a token revoked via a replicated write must be refused by the follower \
              without a restart (§4.16#5), got: {after:?}"
     );
+}
+
+#[tokio::test]
+async fn a_conditional_entry_keeps_the_stored_count_right() {
+    let dir = tempdir().unwrap();
+    let mut sm = open_sm(dir.path().join("data").as_path());
+    let realm = make_realm();
+    let prefix = crate::core::COUNTED_KEY_PREFIXES[0];
+    let row = |n: u8| ([prefix, &[n]].concat(), vec![n]);
+    let forged = (
+        [b"\xFFcount:", prefix].concat(),
+        99u64.to_le_bytes().to_vec(),
+    );
+    let entry = |index, puts, deletes| Entry {
+        log_id: make_log_id(index),
+        payload: EntryPayload::Normal(RaftCommand::WriteBatchIf {
+            leader_timestamp: 0,
+            realm: realm.clone(),
+            conditions: vec![Precondition::absent(b"other".to_vec())],
+            puts,
+            deletes,
+        }),
+    };
+
+    let answers = sm
+        .apply([
+            entry(1, vec![row(1), row(2), row(3), forged], Vec::new()),
+            entry(2, Vec::new(), vec![row(1).0]),
+        ])
+        .await
+        .unwrap();
+
+    assert!(answers.iter().all(|answer| answer.success));
+    assert_eq!(sm.engine.count_prefix(&realm, prefix, 1_000).unwrap(), 2);
+}
+
+#[tokio::test]
+async fn a_conditional_entry_applied_twice_gives_its_first_answer_twice() {
+    let dir = tempdir().unwrap();
+    let mut sm = open_sm(dir.path().join("data").as_path());
+    let realm = make_realm();
+    let claim = || Entry {
+        log_id: make_log_id(5),
+        payload: EntryPayload::Normal(RaftCommand::WriteBatchIf {
+            leader_timestamp: 0,
+            realm: realm.clone(),
+            conditions: vec![Precondition::absent(b"name".to_vec())],
+            puts: vec![(b"name".to_vec(), b"owner".to_vec())],
+            deletes: Vec::new(),
+        }),
+    };
+
+    for time in ["first", "second", "third"] {
+        let answers = sm.apply([claim()]).await.unwrap();
+
+        assert!(answers[0].success, "{time}");
+        let marker = sm.engine.get(&realm, &conditional_marker_key(5)).unwrap();
+        assert_eq!(marker, Some(Vec::new()), "{time}");
+    }
 }

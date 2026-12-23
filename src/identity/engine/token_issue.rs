@@ -261,6 +261,12 @@ impl TokenEngine for EmbeddedIdentityEngine {
                 resource,
                 scope,
             )
+            .map_err(|e| match e {
+                IdentityError::SessionNotFound => IdentityError::InvalidGrant {
+                    reason: "the session of this refresh token has ended".to_string(),
+                },
+                other => other,
+            })
         } else {
             tracing::info!(
                 realm_id = %realm_id,

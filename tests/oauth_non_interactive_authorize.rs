@@ -1345,7 +1345,7 @@ async fn json_authorize_refuses_a_user_with_a_pending_required_action() {
             &f.realm,
             &f.user,
             &UpdateUserRequest {
-                required_actions: Some(vec![RequiredAction::UpdatePassword]),
+                add_required_actions: vec![RequiredAction::UpdatePassword],
                 ..Default::default()
             },
         )

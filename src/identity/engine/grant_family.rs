@@ -109,7 +109,7 @@ impl EmbeddedIdentityEngine {
             session_id,
             &keys::encode_consumed_refresh(&presented_hash),
             crate::core::Timestamp::from_micros(claims.exp.saturating_mul(1_000_000)),
-            (family_key.clone(), updated),
+            &(family_key.clone(), updated),
         )?;
         if let refresh_commit::RotationCommit::AlreadyClaimed = commit {
             if self.grant_family_is_revoked(realm_id, &family)? {
@@ -216,7 +216,7 @@ impl EmbeddedIdentityEngine {
         let _row = row_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut session = self.refreshable_session_locked(realm_id, session_id)?;
+        let (mut session, _) = self.refreshable_session_locked(realm_id, session_id)?;
         session.refresh(self.clock.now(), self.config.session.ttl_micros);
         Ok(session)
     }

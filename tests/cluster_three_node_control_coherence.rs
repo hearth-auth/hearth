@@ -743,6 +743,7 @@ async fn assert_realm_suspension_binds(
         .update_realm(
             &seeded.realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: Some(RealmStatus::Suspended),
                 config: None,
@@ -1256,6 +1257,7 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
         .update_realm(
             &seeded.realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: Some(RealmStatus::Suspended),
                 config: None,

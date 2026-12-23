@@ -557,16 +557,17 @@ async fn inject_enroll_email_otp_if_needed(
 
     actions.push(RequiredAction::EnrollEmailOtp);
 
-    let mut persisted = user.required_actions().to_vec();
-    if !persisted.contains(&RequiredAction::EnrollEmailOtp) {
-        persisted.push(RequiredAction::EnrollEmailOtp);
+    if !user
+        .required_actions()
+        .contains(&RequiredAction::EnrollEmailOtp)
+    {
         if let Err(e) = state
             .identity
             .update_user(
                 realm,
                 user_id,
                 &UpdateUserRequest {
-                    required_actions: Some(persisted),
+                    add_required_actions: vec![RequiredAction::EnrollEmailOtp],
                     ..Default::default()
                 },
             )
@@ -693,7 +694,7 @@ pub async fn verify_email_page(
     };
 
     if user.email_verified() {
-        verify_email::auto_clear_verified_email(&state, &realm, &user_id, &user).await;
+        verify_email::auto_clear_verified_email(&state, &realm, &user_id).await;
         return advance_flow(
             &state,
             &realm,
@@ -872,19 +873,13 @@ async fn clear_persisted_action(
     if !user.required_actions().contains(&action) {
         return;
     }
-    let remaining: Vec<RequiredAction> = user
-        .required_actions()
-        .iter()
-        .copied()
-        .filter(|a| *a != action)
-        .collect();
     if let Err(e) = state
         .identity
         .update_user(
             realm,
             user_id,
             &UpdateUserRequest {
-                required_actions: Some(remaining),
+                remove_required_actions: vec![action],
                 ..Default::default()
             },
         )
