@@ -875,6 +875,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
             idp_id: &crate::core::IdpId,
+            issuer: &str,
             external_sub: &str,
         ) -> Result<(), IdentityError>;
         fn unlink_external_identity(

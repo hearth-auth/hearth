@@ -2068,7 +2068,7 @@ async fn restore_carries_identity_providers_and_their_federation_links() {
     };
     src.identity().register_idp(&idp).expect("register idp");
     src.identity()
-        .link_external_identity(&realm, user.id(), &idp_id, "upstream-sub-42")
+        .link_external_identity(&realm, user.id(), &idp_id, &idp.issuer, "upstream-sub-42")
         .expect("link external identity");
 
     let tmp = export_realm_to_file(&src, &realm, &ExportOptions::default());

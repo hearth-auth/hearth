@@ -12,6 +12,8 @@ use hearth::identity::{CreateRealmRequest, CreateUserRequest, IdentityError};
 
 use common::TestHarness;
 
+const ISSUER: &str = "https://idp.example";
+
 fn oidc_config(realm_id: &RealmId, idp_id: &IdpId, name: &str) -> IdpConfig {
     IdpConfig {
         id: idp_id.clone(),
@@ -19,7 +21,7 @@ fn oidc_config(realm_id: &RealmId, idp_id: &IdpId, name: &str) -> IdpConfig {
         name: name.to_string(),
         kind: IdpKind::Oidc,
         display_name: name.to_string(),
-        issuer: "https://idp.example".to_string(),
+        issuer: ISSUER.to_string(),
         authorization_endpoint: "https://idp.example/auth".to_string(),
         token_endpoint: "https://idp.example/token".to_string(),
         userinfo_endpoint: None,
@@ -156,7 +158,7 @@ async fn confirm_link_ticket_cannot_be_replayed() {
         user_id: user.id().clone(),
         identity: ExternalIdentity {
             idp_id: idp.clone(),
-            issuer: "https://idp.example".to_string(),
+            issuer: ISSUER.to_string(),
             external_sub: "s".to_string(),
             email: "a@x.c".to_string(),
             email_verified: true,
@@ -313,7 +315,7 @@ async fn expired_id_token_beyond_skew_is_rejected() {
 async fn userinfo_display_name_with_html_is_preserved_verbatim() {
     let id = ExternalIdentity {
         idp_id: IdpId::generate(),
-        issuer: "https://idp.example".to_string(),
+        issuer: ISSUER.to_string(),
         external_sub: "42".to_string(),
         email: String::new(),
         email_verified: false,
@@ -362,11 +364,11 @@ async fn link_external_identity_refuses_to_rehome_across_users() {
         )
         .unwrap();
     h.identity()
-        .link_external_identity(&realm, alice.id(), &idp, "shared")
+        .link_external_identity(&realm, alice.id(), &idp, ISSUER, "shared")
         .unwrap();
     let err = h
         .identity()
-        .link_external_identity(&realm, bob.id(), &idp, "shared")
+        .link_external_identity(&realm, bob.id(), &idp, ISSUER, "shared")
         .unwrap_err();
     assert!(matches!(err, IdentityError::FederationAlreadyLinked));
 }

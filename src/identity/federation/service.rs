@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::core::{IdpId, RealmId, Timestamp, UserId};
+use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::federation::apple::AppleConnector;
 use crate::identity::federation::connector::{AuthorizeUrl, IdpConnector};
 use crate::identity::federation::github::GithubConnector;
@@ -158,6 +158,7 @@ impl FederationService {
                             realm_id,
                             existing.id(),
                             &identity.idp_id,
+                            &identity.issuer,
                             &identity.external_sub,
                         )?;
                         return Ok(FederationOutcome::AutoLinked(existing.id().clone()));
@@ -178,17 +179,6 @@ impl FederationService {
         }
 
         Ok(FederationOutcome::JitProvision(identity))
-    }
-
-    pub fn after_jit_provision(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        idp_id: &IdpId,
-        external_sub: &str,
-    ) -> Result<(), IdentityError> {
-        self.engine
-            .link_external_identity(realm_id, user_id, idp_id, external_sub)
     }
 
     fn connector_for(&self, cfg: &IdpConfig) -> Result<Box<dyn IdpConnector>, IdentityError> {

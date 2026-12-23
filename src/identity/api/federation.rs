@@ -57,6 +57,7 @@ pub trait FederationEngine: Send + Sync {
         realm_id: &RealmId,
         user_id: &UserId,
         idp_id: &crate::core::IdpId,
+        issuer: &str,
         external_sub: &str,
     ) -> Result<(), IdentityError>;
 

@@ -10,6 +10,8 @@ use hearth::identity::{CreateRealmRequest, CreateUserRequest, IdentityError};
 
 use common::TestHarness;
 
+const ISSUER: &str = "https://idp.example";
+
 fn oidc_config(realm_id: &hearth::core::RealmId, idp_id: &IdpId, name: &str) -> IdpConfig {
     IdpConfig {
         id: idp_id.clone(),
@@ -17,7 +19,7 @@ fn oidc_config(realm_id: &hearth::core::RealmId, idp_id: &IdpId, name: &str) -> 
         name: name.to_string(),
         kind: IdpKind::Oidc,
         display_name: name.to_string(),
-        issuer: "https://idp.example".to_string(),
+        issuer: ISSUER.to_string(),
         authorization_endpoint: "https://idp.example/auth".to_string(),
         token_endpoint: "https://idp.example/token".to_string(),
         userinfo_endpoint: None,
@@ -174,7 +176,7 @@ async fn link_external_identity_roundtrip() {
         .unwrap();
 
     h.identity()
-        .link_external_identity(&realm, user.id(), &idp, "ext-sub-42")
+        .link_external_identity(&realm, user.id(), &idp, ISSUER, "ext-sub-42")
         .unwrap();
     let found = h
         .identity()
@@ -225,11 +227,11 @@ async fn link_refuses_to_rehome_to_different_user() {
         )
         .unwrap();
     h.identity()
-        .link_external_identity(&realm, alice.id(), &idp, "sub-x")
+        .link_external_identity(&realm, alice.id(), &idp, ISSUER, "sub-x")
         .unwrap();
     let err = h
         .identity()
-        .link_external_identity(&realm, bob.id(), &idp, "sub-x")
+        .link_external_identity(&realm, bob.id(), &idp, ISSUER, "sub-x")
         .unwrap_err();
     assert!(matches!(err, IdentityError::FederationAlreadyLinked));
 }
@@ -256,7 +258,7 @@ async fn unlink_is_idempotent_second_call_errors() {
         )
         .unwrap();
     h.identity()
-        .link_external_identity(&realm, user.id(), &idp, "s")
+        .link_external_identity(&realm, user.id(), &idp, ISSUER, "s")
         .unwrap();
     h.identity()
         .unlink_external_identity(&realm, user.id(), &idp)
@@ -295,7 +297,7 @@ async fn delete_user_cascades_both_federation_indexes() {
         )
         .unwrap();
     h.identity()
-        .link_external_identity(&realm, user.id(), &idp, "sub-del")
+        .link_external_identity(&realm, user.id(), &idp, ISSUER, "sub-del")
         .unwrap();
     h.identity().delete_user(&realm, user.id()).unwrap();
     assert!(h
@@ -340,10 +342,10 @@ async fn delete_idp_severs_all_links_but_leaves_users_intact() {
         )
         .unwrap();
     h.identity()
-        .link_external_identity(&realm, u1.id(), &idp, "sub-1")
+        .link_external_identity(&realm, u1.id(), &idp, ISSUER, "sub-1")
         .unwrap();
     h.identity()
-        .link_external_identity(&realm, u2.id(), &idp, "sub-2")
+        .link_external_identity(&realm, u2.id(), &idp, ISSUER, "sub-2")
         .unwrap();
     h.identity().delete_idp(&realm, &idp).unwrap();
     assert!(h.identity().get_user(&realm, u1.id()).unwrap().is_some());
@@ -388,7 +390,7 @@ async fn confirm_link_ticket_is_single_use() {
         user_id: user.id().clone(),
         identity: ExternalIdentity {
             idp_id: idp.clone(),
-            issuer: "https://idp.example".to_string(),
+            issuer: ISSUER.to_string(),
             external_sub: "s".to_string(),
             email: "a@x.c".to_string(),
             email_verified: true,
@@ -500,10 +502,10 @@ async fn two_oidc_providers_same_realm_links_are_isolated() {
         .unwrap();
 
     h.identity()
-        .link_external_identity(&realm, alice.id(), &idp1, "user-99")
+        .link_external_identity(&realm, alice.id(), &idp1, ISSUER, "user-99")
         .unwrap();
     h.identity()
-        .link_external_identity(&realm, bob.id(), &idp2, "user-99")
+        .link_external_identity(&realm, bob.id(), &idp2, ISSUER, "user-99")
         .unwrap();
 
     let found_idp1 = h
@@ -523,7 +525,7 @@ async fn two_oidc_providers_same_realm_links_are_isolated() {
 fn unverified_or_missing_email_identity_is_not_linkable_by_email() {
     let base = ExternalIdentity {
         idp_id: IdpId::generate(),
-        issuer: "https://idp.example".to_string(),
+        issuer: ISSUER.to_string(),
         external_sub: "sub-1".to_string(),
         email: "alice@example.com".to_string(),
         email_verified: true,
@@ -585,7 +587,7 @@ async fn one_account_holds_one_subject_of_a_connector() {
         attributes: BTreeMap::new(),
     };
     let alice = identity.create_user(&realm, &request).unwrap();
-    let link = |sub: &str| identity.link_external_identity(&realm, alice.id(), &idp, sub);
+    let link = |sub: &str| identity.link_external_identity(&realm, alice.id(), &idp, ISSUER, sub);
     let owner = |sub: &str| {
         identity
             .find_user_by_external_identity(&realm, &idp, sub)
@@ -626,7 +628,7 @@ async fn a_connector_name_with_another_issuer_starts_without_links() {
     };
     let alice = identity.create_user(&realm, &request).unwrap();
     identity
-        .link_external_identity(&realm, alice.id(), &idp, "1042")
+        .link_external_identity(&realm, alice.id(), &idp, ISSUER, "1042")
         .unwrap();
     let owner = || {
         identity
@@ -647,6 +649,6 @@ async fn a_connector_name_with_another_issuer_starts_without_links() {
         "the same number at another issuer is another person"
     );
     identity
-        .link_external_identity(&realm, alice.id(), &idp, "7")
+        .link_external_identity(&realm, alice.id(), &idp, &config.issuer, "7")
         .expect("no leftover on the user's side");
 }

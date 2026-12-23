@@ -445,6 +445,7 @@ async fn provision_jit_user_and_login(
             realm_id,
             new_user.id(),
             &identity.idp_id,
+            &identity.issuer,
             &identity.external_sub,
         )
         .await
@@ -799,6 +800,7 @@ async fn confirm_link_submit_impl(
             &realm_id,
             &ticket_rec.user_id,
             &ticket_rec.identity.idp_id,
+            &ticket_rec.identity.issuer,
             &ticket_rec.identity.external_sub,
         )
         .await
