@@ -5,11 +5,12 @@ use crate::identity::prelude::*;
 use crate::identity::types::{
     AgentOwner, CreateInvitationRequest, CreateOrganizationRequest, ExternalIdChange, Organization,
     OrganizationInvitation, OrganizationMembership, OrganizationRole, OrganizationStatus, Page,
-    UpdateOrganizationRequest, UpdateScimOrganizationRequest,
+    ScimMembersStored, UpdateOrganizationRequest, UpdateScimOrganizationRequest,
 };
 use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
+use super::memberships::MemberStep;
 use super::scim_ids::{LinkedRows, ScimSubject};
 use super::{audit_metadata, EmbeddedIdentityEngine, StoredSlugReservation};
 
@@ -260,10 +261,8 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             .get_organization(realm_id, org_id)?
             .ok_or(IdentityError::OrganizationNotFound)?;
 
-        self.delete_org_memberships(realm_id, org_id)?;
         self.delete_org_invitations(realm_id, org_id)?;
         self.release_org_slug(realm_id, &org)?;
-        self.delete_org_scim_link(realm_id, org_id)?;
         self.delete_org_agents(realm_id, org_id);
 
         self.rbac
@@ -272,10 +271,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 reason: format!("rbac cascade failed during delete_organization: {e}"),
             })?;
 
-        let id_key = keys::encode_org_id(org_id);
-        self.storage
-            .delete(realm_id, &id_key)
-            .map_err(Self::storage_err)?;
+        self.delete_org_row(realm_id, org_id)?;
 
         self.record_audit(
             realm_id,
@@ -333,9 +329,10 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         org_id: &OrganizationId,
         request: &UpdateScimOrganizationRequest,
-    ) -> Result<Organization, IdentityError> {
+    ) -> Result<ScimMembersStored, IdentityError> {
         self.require_active_realm(realm_id)?;
-        let (_, org) = self.modify_organization(
+        let mut step = MemberStep::default();
+        self.modify_organization(
             realm_id,
             org_id,
             |org| {
@@ -350,7 +347,21 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 }
                 Ok(())
             },
-            |_| self.external_id_rows(realm_id, ScimSubject::Group(org_id), &request.external_id),
+            |org| {
+                let mut rows = self.external_id_rows(
+                    realm_id,
+                    ScimSubject::Group(org_id),
+                    &request.external_id,
+                )?;
+                step = self.plan_member_changes(
+                    realm_id,
+                    org,
+                    &request.add_members,
+                    &request.remove_members,
+                    &mut rows,
+                )?;
+                Ok(rows)
+            },
         )?;
         self.record_audit(
             realm_id,
@@ -359,7 +370,12 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             "org",
             &org_id.as_uuid().to_string(),
         )?;
-        Ok(org)
+        self.finish_member_changes(realm_id, org_id, &step)?;
+        Ok(if step.complete {
+            ScimMembersStored::All
+        } else {
+            ScimMembersStored::Part
+        })
     }
 
     fn create_organization(
@@ -464,6 +480,31 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
+    fn delete_org_row(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+    ) -> Result<(), IdentityError> {
+        let id_key = keys::encode_org_id(org_id);
+        while let Some(row) = self
+            .storage
+            .get(realm_id, &id_key)
+            .map_err(Self::storage_err)?
+        {
+            self.delete_org_memberships(realm_id, org_id)?;
+            self.delete_org_scim_link(realm_id, org_id)?;
+            let unchanged = Precondition::unchanged(id_key.clone(), row);
+            if self
+                .storage
+                .write_batch_if(realm_id, &[unchanged], &[], std::slice::from_ref(&id_key))
+                .map_err(Self::storage_err)?
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn delete_org_memberships(
         &self,
         realm_id: &RealmId,

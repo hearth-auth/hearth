@@ -1,5 +1,5 @@
 use super::{CreateUserRequest, UpdateUserRequest, UserStatus};
-use crate::core::Timestamp;
+use crate::core::{Timestamp, UserId};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum ExternalIdChange {
@@ -29,4 +29,12 @@ pub struct UpdateScimOrganizationRequest {
     pub name: Option<String>,
     pub external_id: ExternalIdChange,
     pub expected_updated_at: Option<Timestamp>,
+    pub add_members: Vec<UserId>,
+    pub remove_members: Vec<UserId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScimMembersStored {
+    All,
+    Part,
 }

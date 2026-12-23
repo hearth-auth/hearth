@@ -101,11 +101,8 @@ fn iso8601(micros: i64) -> String {
 
 fn login_address(u: &ScimUser) -> Result<&str, ScimError> {
     let named = |email: &ScimEmail| email.value.eq_ignore_ascii_case(&u.user_name);
-    let agrees = match u.emails.iter().find(|e| e.primary == Some(true)) {
-        Some(primary) => named(primary),
-        None => u.emails.is_empty() || u.emails.iter().any(named),
-    };
-    if agrees {
+    let mut primaries = u.emails.iter().filter(|e| e.primary == Some(true));
+    if primaries.all(named) && (u.emails.is_empty() || u.emails.iter().any(named)) {
         Ok(&u.user_name)
     } else {
         Err(ScimError::invalid_value(ONE_ADDRESS))

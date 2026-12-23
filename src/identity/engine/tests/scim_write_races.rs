@@ -183,8 +183,8 @@ fn an_update_for_an_old_version_of_a_group_changes_nothing() {
         &org,
         &UpdateScimOrganizationRequest {
             name: Some("Renamed".to_string()),
-            external_id: ExternalIdChange::Keep,
             expected_updated_at: Some(version),
+            ..UpdateScimOrganizationRequest::default()
         },
     );
 
@@ -211,20 +211,23 @@ fn a_suspension_during_a_scim_rename_is_kept() {
             .expect("suspend");
     });
 
-    let updated = f
-        .engine
+    f.engine
         .update_scim_organization(
             &f.realm,
             &org,
             &UpdateScimOrganizationRequest {
                 name: Some("Renamed".to_string()),
-                external_id: ExternalIdChange::Keep,
-                expected_updated_at: None,
+                ..UpdateScimOrganizationRequest::default()
             },
         )
         .expect("rename");
 
     f.assert_hook_ran();
+    let updated = f
+        .engine
+        .get_organization(&f.realm, &org)
+        .expect("read")
+        .expect("group");
     assert_eq!(updated.name(), "Renamed");
     assert_eq!(updated.status(), OrganizationStatus::Suspended);
 }
@@ -281,4 +284,79 @@ fn a_role_change_does_not_bring_a_removed_member_back() {
         .get_membership(&f.realm, &org, &id)
         .expect("read")
         .is_none());
+}
+
+#[test]
+fn a_member_promoted_during_a_scim_change_is_not_removed() {
+    let f = Fixture::new();
+    let org = group(&f, "group");
+    let (lead, new) = (user(&f, "lead@example.com"), user(&f, "new@example.com"));
+    f.engine
+        .add_member(&f.realm, &org, &lead, OrganizationRole::Member)
+        .expect("add");
+    let (target, member) = (org.clone(), lead.clone());
+    f.after_reading(keys::encode_user_id(&new), move |engine, realm| {
+        engine
+            .update_member_role(realm, &target, &member, OrganizationRole::Admin)
+            .expect("promote");
+    });
+
+    let update = f.engine.update_scim_organization(
+        &f.realm,
+        &org,
+        &UpdateScimOrganizationRequest {
+            name: Some("Renamed".to_string()),
+            add_members: vec![new.clone()],
+            remove_members: vec![lead.clone()],
+            ..UpdateScimOrganizationRequest::default()
+        },
+    );
+
+    f.assert_hook_ran();
+    assert!(matches!(
+        update,
+        Err(IdentityError::OrganizationAdministrator { user_id }) if user_id == lead
+    ));
+    let members = f
+        .engine
+        .list_members(&f.realm, &org, None, 10)
+        .expect("members")
+        .items;
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].role(), OrganizationRole::Admin);
+    let stored = f.engine.get_organization(&f.realm, &org).expect("read");
+    assert_eq!(stored.expect("group").name(), "group");
+}
+
+#[test]
+fn a_member_added_during_a_group_delete_leaves_no_membership_behind() {
+    let f = Fixture::new();
+    let org = group(&f, "group");
+    let id = user(&f, "a@example.com");
+    let (target, member) = (org.clone(), id.clone());
+    f.after_reading(
+        keys::encode_scim_ext_group_fwd_key(&org),
+        move |engine, realm| {
+            engine
+                .add_member(realm, &target, &member, OrganizationRole::Member)
+                .expect("add");
+        },
+    );
+
+    f.engine
+        .delete_organization(&f.realm, &org)
+        .expect("delete");
+
+    f.assert_hook_ran();
+    assert!(f
+        .engine
+        .get_organization(&f.realm, &org)
+        .expect("read")
+        .is_none());
+    let left = f
+        .engine
+        .list_user_organizations(&f.realm, &id, None, 10)
+        .expect("memberships")
+        .items;
+    assert!(left.is_empty(), "{left:?}");
 }

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
@@ -16,6 +18,15 @@ use crate::storage::Precondition;
 use super::scim_ids::LinkedRows;
 use super::{audit_metadata, hex_encode, EmbeddedIdentityEngine};
 
+const MEMBERS_PER_WRITE: usize = 1_000;
+
+#[derive(Default)]
+pub(super) struct MemberStep {
+    joining: Vec<UserId>,
+    leaving: Vec<UserId>,
+    pub(super) complete: bool,
+}
+
 impl EmbeddedIdentityEngine {
     pub(super) fn insert_membership(
         &self,
@@ -32,12 +43,7 @@ impl EmbeddedIdentityEngine {
             self.clock.now(),
             None,
         );
-        let membership_bytes =
-            serde_json::to_vec(&membership).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
         let fwd_key = keys::encode_membership_by_org(org_id, user_id);
-        let rev_key = keys::encode_membership_by_user(user_id, org_id);
 
         self.modify_organization(realm_id, org_id, Self::require_active_organization, |org| {
             self.get_user(realm_id, user_id)?
@@ -62,14 +68,9 @@ impl EmbeddedIdentityEngine {
                     return Err(IdentityError::MemberLimitReached);
                 }
             }
-            Ok(LinkedRows {
-                conditions: vec![Precondition::absent(fwd_key.clone())],
-                puts: vec![
-                    (fwd_key.clone(), membership_bytes.clone()),
-                    (rev_key.clone(), membership_bytes.clone()),
-                ],
-                deletes: Vec::new(),
-            })
+            let mut rows = LinkedRows::default();
+            Self::push_joining_member(&mut rows, &membership)?;
+            Ok(rows)
         })?;
 
         self.record_audit(
@@ -125,6 +126,140 @@ impl EmbeddedIdentityEngine {
             &user_id.as_uuid().to_string(),
         )?;
 
+        Ok(())
+    }
+
+    fn push_joining_member(
+        rows: &mut LinkedRows,
+        membership: &OrganizationMembership,
+    ) -> Result<(), IdentityError> {
+        let (org_id, user_id) = (membership.org_id(), membership.user_id());
+        let fwd_key = keys::encode_membership_by_org(org_id, user_id);
+        let bytes = serde_json::to_vec(membership).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        rows.conditions.push(Precondition::absent(fwd_key.clone()));
+        rows.puts.push((fwd_key, bytes.clone()));
+        rows.puts
+            .push((keys::encode_membership_by_user(user_id, org_id), bytes));
+        Ok(())
+    }
+
+    pub(super) fn plan_member_changes(
+        &self,
+        realm_id: &RealmId,
+        org: &Organization,
+        add: &[UserId],
+        remove: &[UserId],
+        rows: &mut LinkedRows,
+    ) -> Result<MemberStep, IdentityError> {
+        let prefix = keys::membership_by_org_prefix(org.id());
+        let mut current = HashMap::new();
+        for entry in self
+            .storage
+            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+            .map_err(Self::storage_err)?
+        {
+            let member: OrganizationMembership =
+                serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            let unchanged = Precondition::unchanged(entry.key, entry.value);
+            current.insert(member.user_id().clone(), (member.role(), unchanged));
+        }
+        let mut joining: Vec<UserId> = Vec::new();
+        for user_id in add.iter().filter(|id| !current.contains_key(id)) {
+            if self.get_user(realm_id, user_id)?.is_none() {
+                return Err(IdentityError::InvalidInput {
+                    reason: format!("member {} is not a user of this realm", user_id.as_uuid()),
+                });
+            }
+            joining.push(user_id.clone());
+        }
+        let mut leaving: Vec<UserId> = Vec::new();
+        for user_id in remove {
+            match current.get(user_id) {
+                Some((OrganizationRole::Owner | OrganizationRole::Admin, _)) => {
+                    return Err(IdentityError::OrganizationAdministrator {
+                        user_id: user_id.clone(),
+                    })
+                }
+                Some(_) => leaving.push(user_id.clone()),
+                None => {}
+            }
+        }
+        if !joining.is_empty() {
+            if org.status() != OrganizationStatus::Active {
+                return Err(IdentityError::OrganizationSuspended);
+            }
+            let after = current.len() + joining.len() - leaving.len();
+            if org
+                .config()
+                .max_members
+                .is_some_and(|max| after > max as usize)
+            {
+                return Err(IdentityError::MemberLimitReached);
+            }
+        }
+
+        let complete = joining.len() + leaving.len() <= MEMBERS_PER_WRITE;
+        leaving.truncate(MEMBERS_PER_WRITE);
+        joining.truncate(MEMBERS_PER_WRITE - leaving.len());
+        for user_id in &leaving {
+            if let Some((_, unchanged)) = current.remove(user_id) {
+                rows.deletes.push(unchanged.key.clone());
+                rows.conditions.push(unchanged);
+            }
+            rows.deletes
+                .push(keys::encode_membership_by_user(user_id, org.id()));
+        }
+        for user_id in &joining {
+            let membership = OrganizationMembership::new(
+                org.id().clone(),
+                user_id.clone(),
+                OrganizationRole::Member,
+                self.clock.now(),
+                None,
+            );
+            Self::push_joining_member(rows, &membership)?;
+        }
+        Ok(MemberStep {
+            joining,
+            leaving,
+            complete,
+        })
+    }
+
+    pub(super) fn finish_member_changes(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        step: &MemberStep,
+    ) -> Result<(), IdentityError> {
+        for user_id in &step.leaving {
+            self.rbac
+                .purge_org_roles_for_user(realm_id, org_id, user_id)
+                .map_err(|e| IdentityError::Internal {
+                    reason: format!("rbac cascade failed during a SCIM member change: {e}"),
+                })?;
+        }
+        let removed = step
+            .leaving
+            .iter()
+            .map(|id| (AuditAction::GroupMemberRemoved, id));
+        let added = step
+            .joining
+            .iter()
+            .map(|id| (AuditAction::GroupMemberAdded, id));
+        for (action, user_id) in removed.chain(added) {
+            self.record_audit(
+                realm_id,
+                None,
+                action,
+                "org_membership",
+                &user_id.as_uuid().to_string(),
+            )?;
+        }
         Ok(())
     }
 

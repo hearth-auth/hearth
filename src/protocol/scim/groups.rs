@@ -13,7 +13,7 @@ use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{OrganizationId, PageRequest, RealmId, UserId, MAX_PAGE_LIMIT};
 use crate::identity::{
     CreateOrganizationRequest, ExternalIdChange, IdentityError, Organization,
-    OrganizationMembership, OrganizationRole, UpdateScimOrganizationRequest,
+    OrganizationMembership, ScimMembersStored, UpdateScimOrganizationRequest,
 };
 use crate::protocol::admin_auth::{check_org_admin_ceiling, check_users_admin_ceiling};
 use crate::protocol::http::AppState;
@@ -191,40 +191,11 @@ fn check_members_exist<'u>(
     Ok(())
 }
 
-struct MemberChange {
-    add: Vec<UserId>,
-    remove: Vec<UserId>,
-}
-
-async fn checked_member_change(
+async fn check_member_ceiling(
     state: &AppState,
     auth: &ScimAuth,
-    current: &[OrganizationMembership],
-    desired: &HashSet<UserId>,
-) -> Result<MemberChange, ScimError> {
-    let mut add = desired.clone();
-    let mut remove = Vec::new();
-    for membership in current {
-        let user_id = membership.user_id();
-        if add.remove(user_id) {
-            continue;
-        }
-        if matches!(
-            membership.role(),
-            OrganizationRole::Owner | OrganizationRole::Admin
-        ) {
-            return Err(ScimError::forbidden(format!(
-                "member {} is an owner or administrator of this organization and cannot be \
-                 removed through SCIM; change the role in Hearth first; nothing was changed",
-                user_id.as_uuid()
-            )));
-        }
-        remove.push(user_id.clone());
-    }
-    let add: Vec<UserId> = add.into_iter().collect();
-    check_members_exist(state, &auth.realm_id, &add)?;
-
-    let changed: Vec<&UserId> = add.iter().chain(&remove).collect();
+    changed: Vec<&UserId>,
+) -> Result<(), ScimError> {
     check_users_admin_ceiling(
         &state.identity,
         state.rbac.as_ref(),
@@ -238,82 +209,32 @@ async fn checked_member_change(
             e,
             "a member this change adds or removes holds admin permissions the caller lacks",
         )
-    })?;
-    Ok(MemberChange { add, remove })
+    })
 }
 
-async fn apply_member_change(
+async fn store_group(
     state: &AppState,
     realm_id: &RealmId,
     org_id: &OrganizationId,
-    change: &MemberChange,
-) -> Result<(), ScimError> {
-    apply_membership_diff(
-        &change.add,
-        &change.remove,
-        |id| async move {
-            state
-                .identity
-                .add_member(realm_id, org_id, &id, OrganizationRole::Member)
-                .await
-                .map(|_| ())
-        },
-        |id| async move { state.identity.remove_member(realm_id, org_id, &id).await },
-    )
-    .await
-}
-
-async fn apply_membership_diff<Add, Remove>(
-    to_add: &[UserId],
-    to_remove: &[UserId],
-    mut add: impl FnMut(UserId) -> Add,
-    mut remove: impl FnMut(UserId) -> Remove,
-) -> Result<(), ScimError>
-where
-    Add: std::future::Future<Output = Result<(), IdentityError>>,
-    Remove: std::future::Future<Output = Result<(), IdentityError>>,
-{
-    let failed = |step: &str, id: &UserId, e: &IdentityError, added: usize, removed: usize| {
-        let cause = from_identity_error(e);
-        let status = if cause.status.is_success() {
-            StatusCode::INTERNAL_SERVER_ERROR
-        } else {
-            cause.status
-        };
-        tracing::warn!(
-            error = %e,
-            step,
-            added,
-            removed,
-            "SCIM group membership update failed part-way"
-        );
-        ScimError::new(
-            status,
-            format!(
-                "membership update failed to {step} member {}: {}; applied {added} of {} \
-                 additions and {removed} of {} removals before the failure",
-                id.as_uuid(),
-                cause.detail,
-                to_add.len(),
-                to_remove.len(),
-            ),
-        )
-    };
-    let mut added = 0usize;
-    for id in to_add {
-        match add(id.clone()).await {
-            Ok(()) | Err(IdentityError::AlreadyMember) => added += 1,
-            Err(e) => return Err(failed("add", id, &e, added, 0)),
+    mut req: UpdateScimOrganizationRequest,
+) -> Result<(), (ScimError, &'static str)> {
+    let mut outcome = "nothing was changed";
+    loop {
+        match state
+            .identity
+            .update_scim_organization(realm_id, org_id, &req)
+            .await
+        {
+            Ok(ScimMembersStored::All) => return Ok(()),
+            Ok(ScimMembersStored::Part) => {
+                req.name = None;
+                req.external_id = ExternalIdChange::Keep;
+                req.expected_updated_at = None;
+                outcome = "a part of the member changes is stored; send the request again";
+            }
+            Err(e) => return Err((from_identity_error(&e), outcome)),
         }
     }
-    let mut removed = 0usize;
-    for id in to_remove {
-        match remove(id.clone()).await {
-            Ok(()) | Err(IdentityError::NotAMember) => removed += 1,
-            Err(e) => return Err(failed("remove", id, &e, added, removed)),
-        }
-    }
-    Ok(())
 }
 
 async fn written_group_response(
@@ -395,17 +316,24 @@ pub async fn create_group(
         Ok(ids) => ids,
         Err(e) => return e.into_response(),
     };
-    let change = match checked_member_change(&state, &auth, &[], &desired).await {
-        Ok(change) => change,
-        Err(e) => return e.into_response(),
-    };
+    let members: Vec<UserId> = desired.into_iter().collect();
+    if let Err(e) = check_members_exist(&state, &auth.realm_id, &members) {
+        return e.into_response();
+    }
+    if let Err(e) = check_member_ceiling(&state, &auth, members.iter().collect()).await {
+        return e.into_response();
+    }
 
     let org = match create_organization_named(&state, &auth.realm_id, &body).await {
         Ok(o) => o,
         Err(e) => return from_identity_error(&e).into_response(),
     };
 
-    if let Err(mut e) = apply_member_change(&state, &auth.realm_id, org.id(), &change).await {
+    let req = UpdateScimOrganizationRequest {
+        add_members: members,
+        ..UpdateScimOrganizationRequest::default()
+    };
+    if let Err((mut e, _)) = store_group(&state, &auth.realm_id, org.id(), req).await {
         let undone = state
             .identity
             .delete_organization(&auth.realm_id, org.id())
@@ -669,31 +597,32 @@ pub async fn replace_group(
             _ => ExternalIdChange::Clear,
         },
         expected_updated_at,
+        ..UpdateScimOrganizationRequest::default()
     };
-    update_group(&state, &auth, &org_id, &req, &members, &desired, &base).await
+    update_group(&state, &auth, &org_id, req, &members, desired, &base).await
 }
 
 async fn update_group(
     state: &AppState,
     auth: &ScimAuth,
     org_id: &OrganizationId,
-    req: &UpdateScimOrganizationRequest,
+    mut req: UpdateScimOrganizationRequest,
     current: &[OrganizationMembership],
-    desired: &HashSet<UserId>,
+    mut desired: HashSet<UserId>,
     base: &ScimBase,
 ) -> Response {
-    let change = match checked_member_change(state, auth, current, desired).await {
-        Ok(change) => change,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = state
-        .identity
-        .update_scim_organization(&auth.realm_id, org_id, req)
-        .await
-    {
-        return from_identity_error(&e).into_response();
+    for membership in current {
+        if !desired.remove(membership.user_id()) {
+            req.remove_members.push(membership.user_id().clone());
+        }
     }
-    if let Err(e) = apply_member_change(state, &auth.realm_id, org_id, &change).await {
+    req.add_members = desired.into_iter().collect();
+    let changed = req.add_members.iter().chain(&req.remove_members).collect();
+    if let Err(e) = check_member_ceiling(state, auth, changed).await {
+        return e.into_response();
+    }
+    if let Err((mut e, outcome)) = store_group(state, &auth.realm_id, org_id, req).await {
+        e.detail = format!("{}; {outcome}", e.detail);
         return e.into_response();
     }
     written_group_response(state, auth, org_id, AuditAction::ScimGroupUpdated, base).await
@@ -752,17 +681,9 @@ pub async fn patch_group(
         name: patch.display_name,
         external_id: patch.external_id,
         expected_updated_at,
+        ..UpdateScimOrganizationRequest::default()
     };
-    update_group(
-        &state,
-        &auth,
-        &org_id,
-        &req,
-        &members,
-        &patch.members,
-        &base,
-    )
-    .await
+    update_group(&state, &auth, &org_id, req, &members, patch.members, &base).await
 }
 
 pub async fn delete_group(
@@ -830,105 +751,5 @@ pub async fn delete_group(
             StatusCode::NO_CONTENT.into_response()
         }
         Err(e) => from_identity_error(&e).into_response(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn ids(n: usize) -> Vec<UserId> {
-        (0..n).map(|_| UserId::generate()).collect()
-    }
-
-    #[tokio::test]
-    async fn a_failed_removal_fails_the_request_and_reports_progress() {
-        let (add, remove) = (ids(1), ids(3));
-        let mut attempted = Vec::new();
-
-        let err = apply_membership_diff(
-            &add,
-            &remove,
-            |_| std::future::ready(Ok(())),
-            |id| {
-                attempted.push(id.clone());
-                std::future::ready(if id == remove[1] {
-                    Err(IdentityError::Internal {
-                        reason: "disk full".into(),
-                    })
-                } else {
-                    Ok(())
-                })
-            },
-        )
-        .await
-        .expect_err("a failed removal must fail the request");
-
-        assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(
-            err.detail.contains("failed to remove member")
-                && err.detail.contains(&remove[1].as_uuid().to_string())
-                && err
-                    .detail
-                    .contains("applied 1 of 1 additions and 1 of 3 removals"),
-            "{}",
-            err.detail
-        );
-        assert_eq!(
-            attempted,
-            remove[..2].to_vec(),
-            "the diff stops at the failure"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_failed_addition_stops_before_removals() {
-        let (add, remove) = (ids(2), ids(2));
-        let mut removals = 0usize;
-
-        let err = apply_membership_diff(
-            &add,
-            &remove,
-            |id| {
-                std::future::ready(if id == add[0] {
-                    Err(IdentityError::UserNotFound)
-                } else {
-                    Ok(())
-                })
-            },
-            |_| {
-                removals += 1;
-                std::future::ready(Ok(()))
-            },
-        )
-        .await
-        .expect_err("a failed addition must fail the request");
-
-        assert_eq!(err.status, StatusCode::NOT_FOUND);
-        assert!(
-            err.detail.contains("failed to add member"),
-            "{}",
-            err.detail
-        );
-        assert_eq!(removals, 0);
-    }
-
-    #[tokio::test]
-    async fn already_applied_steps_are_benign() {
-        let (add, remove) = (ids(1), ids(1));
-
-        let mut calls = 0usize;
-        apply_membership_diff(
-            &add,
-            &remove,
-            |_| {
-                calls += 1;
-                std::future::ready(Err(IdentityError::AlreadyMember))
-            },
-            |_| std::future::ready(Err(IdentityError::NotAMember)),
-        )
-        .await
-        .expect("steps a concurrent change already applied are benign");
-
-        assert_eq!(calls, 1, "the addition was attempted");
     }
 }

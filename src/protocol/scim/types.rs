@@ -9,7 +9,7 @@ pub const LIST_RESPONSE_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Li
 
 pub const PATCH_OP_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Meta {
     #[serde(rename = "resourceType")]
     pub resource_type: String,
@@ -77,7 +77,7 @@ pub struct ScimUser {
         skip_serializing_if = "Option::is_none"
     )]
     pub active: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Meta>,
 }
 
@@ -135,7 +135,7 @@ pub struct ScimGroup {
     pub display_name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<ScimMember>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Meta>,
 }
 

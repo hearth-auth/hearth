@@ -144,6 +144,7 @@ pub fn from_identity_error(err: &crate::identity::IdentityError) -> ScimError {
         IdentityError::MemberLimitReached
         | IdentityError::OrganizationSuspended
         | IdentityError::LastOwner
+        | IdentityError::OrganizationAdministrator { .. }
         | IdentityError::QuotaExceeded { .. } => ScimError::forbidden(err.to_string()),
         IdentityError::InvalidInput { reason } => ScimError::invalid_value(reason.clone()),
         IdentityError::RealmNotFound | IdentityError::RealmSuspended => {

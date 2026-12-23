@@ -89,9 +89,9 @@ Rate limit: 100 requests per minute per realm, applied to both the SCIM bearer-t
 
 Hearth carries out a request in full or answers a SCIM error (RFC 7644 §3.12) and changes nothing. The error names the reason in `scimType` and `detail`. This includes a body that is not valid JSON, an empty or misspelled `Operations` list (`400 invalidSyntax`), and a PATCH path that Hearth does not support (`400 invalidPath`).
 
-There is one exception: a group request with many members stores them one after the other. If the storage fails in between, the error says how many members were added and removed (see [Group provisioning](#group-provisioning)).
+There is one exception: a group request that adds and removes more than 1,000 members together is stored in steps of 1,000. If a later step fails, the error says that a part is stored. Send the same request again to finish it (see [Group provisioning](#group-provisioning)).
 
-`POST` and `PUT` ignore attributes that Hearth does not store, for example `title`, `phoneNumbers` or `password`.
+`POST` and `PUT` ignore attributes that Hearth does not store, for example `title`, `phoneNumbers` or `password`, and `meta`, which only Hearth writes.
 
 Attribute names are read in any letter case, with or without the schema URN in front, for example `urn:ietf:params:scim:schemas:core:2.0:User:active`. A request that names one attribute twice in different spellings answers `400 invalidSyntax`.
 
@@ -131,7 +131,7 @@ curl -X POST "$SCIM_BASE/Users" \
   }'
 ```
 
-A user has one address. `userName` and the primary email must be the same address; otherwise Hearth answers `400 invalidValue`. Other email addresses in a `POST` or `PUT` are not stored.
+A user has one address. `userName` and the primary email must be the same address; otherwise Hearth answers `400 invalidValue`. Hearth does not store other email addresses that stand next to the primary one.
 
 Without `displayName`, Hearth uses the first and last name, and then the address. Without `active`, a new user is active.
 
@@ -139,7 +139,7 @@ With the provisioning token, you can create a user again under the address of a 
 
 ### Replace a user (PUT)
 
-`PUT` sets the address, the names and `externalId`, and clears the names and the `externalId` that the request does not send. `active` is different: without it, the user keeps the current status, so a disabled user stays disabled.
+`PUT` sets the address, the names and `externalId`, and clears the first name, the last name and the `externalId` that the request does not send. `displayName` and `active` are different: without them, the user keeps the current display name and status, so a disabled user stays disabled.
 
 ### Update a user (PATCH)
 
@@ -156,7 +156,7 @@ A PATCH changes only the attributes it names. Hearth supports these paths:
 | `emails`, `emails[type eq "work"].value`, `emails[primary eq true].value` | Address of the user, the same one as `userName` |
 | `externalId` | External ID |
 
-The address can be changed but not removed. A PATCH that adds a second address answers `400 invalidValue`. An operation without `path` names the attributes in its `value` object.
+The address can be changed but not removed. A request with two different primary addresses, and a PATCH that adds a second address or lists several addresses without a primary one, answer `400 invalidValue`. An operation without `path` names the attributes in its `value` object.
 
 ```bash
 curl -X PATCH "$SCIM_BASE/Users/<id>" \
@@ -201,7 +201,7 @@ If you need to deprovision or demote an admin user via SCIM:
 
 SCIM Groups are Hearth organizations. An organization created through SCIM (`POST /Groups`) carries a durable "provisioned by SCIM" marker; no request field sets or clears it, and backups carry it. The realm's SCIM **bearer token** may read every organization but may replace, patch or delete **only** the ones SCIM created — an organization created through the admin API, the console or `hearth.yaml` answers `403` to the token's `PUT`, `PATCH` and `DELETE`. Admin-token callers on the fallback path keep their rights (they need `hearth.realm.admin`, see above).
 
-A group's `members` is always its full membership: `GET` lists every member, and `PUT` / `PATCH` reconcile against every member, however large the organization. A membership change is checked before anything is written — a member id that is not a user of the realm answers `400 invalidValue`, and adding or removing an out-ranking member answers `403` — and a write that still fails part-way fails the request (`500`, or the underlying error's status) with a `detail` naming the failed step and how many additions and removals were applied; it is never reported as success.
+A group's `members` is always its full membership: `GET` lists every member, and `PUT` / `PATCH` reconcile against every member, however large the organization. A membership change is checked before anything is written — a member id that is not a user of the realm answers `400 invalidValue`, and adding or removing an out-ranking member, adding a member to a suspended organization, and a member list over the organization's `max_members` answer `403`. The limit counts the members after the change, so a full group can exchange a member. The name, the `externalId` and up to 1,000 member changes are stored in one step.
 
 ### Change the members (PATCH)
 

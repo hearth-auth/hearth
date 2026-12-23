@@ -13,7 +13,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         org_id: &OrganizationId,
         change: impl Fn(&mut Organization) -> Result<(), IdentityError>,
-        linked: impl Fn(&Organization) -> Result<LinkedRows, IdentityError>,
+        mut linked: impl FnMut(&Organization) -> Result<LinkedRows, IdentityError>,
     ) -> Result<(Organization, Organization), IdentityError> {
         let key = keys::encode_org_id(org_id);
         loop {
@@ -28,7 +28,7 @@ impl EmbeddedIdentityEngine {
                 })?;
             let mut org = before.clone();
             change(&mut org)?;
-            org.set_updated_at(self.clock.now());
+            org.set_updated_at(self.clock.now().max(before.updated_at().add_micros(1)));
 
             let mut rows = linked(&org)?;
             let org_bytes = serde_json::to_vec(&org).map_err(|e| IdentityError::Serialization {

@@ -18,13 +18,13 @@ use super::{
     PushedAuthorizationRequest, PushedAuthorizationResponse, Realm, RealmId, RealmStatus,
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
-    RevocationExport, ScimMappingExport, Session, SessionContext, SessionId, SignInMethod,
-    SvDeltaResponse, SvSnapshotResponse, Timestamp, TokenClaims, TokenExchangeRequest,
-    TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
-    TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
-    UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest,
-    User, UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult, WebAuthnCredentialInfo,
-    Webhook, WebhookId,
+    RevocationExport, ScimMappingExport, ScimMembersStored, Session, SessionContext, SessionId,
+    SignInMethod, SvDeltaResponse, SvSnapshotResponse, Timestamp, TokenClaims,
+    TokenExchangeRequest, TokenIntrospectionRequest, TokenIssuanceContext, TokenPair,
+    TokenRevocationRequest, TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest,
+    UpdateRealmRequest, UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest,
+    UpdateWebhookRequest, User, UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult,
+    WebAuthnCredentialInfo, Webhook, WebhookId,
 };
 
 mod carried;
@@ -728,7 +728,7 @@ identity_facade! {
             realm_id: &RealmId,
             org_id: &OrganizationId,
             request: &UpdateScimOrganizationRequest,
-        ) -> Result<Organization, IdentityError>;
+        ) -> Result<ScimMembersStored, IdentityError>;
         fn create_organization(
             realm_id: &RealmId,
             request: &CreateOrganizationRequest,

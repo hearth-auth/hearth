@@ -200,26 +200,32 @@ fn patched_address(
     current: &str,
     emails: &[ScimEmail],
 ) -> Result<Option<String>, ScimError> {
-    let is_current = |email: &&ScimEmail| email.value.eq_ignore_ascii_case(current);
-    let primary = emails.iter().find(|email| email.primary == Some(true));
-    if let Some(primary) = primary {
-        return Ok(Some(primary.value.clone()));
-    }
-    if verb == Verb::Add {
-        return if emails.iter().all(|email| is_current(&email)) {
-            Ok(None)
-        } else {
-            Err(ScimError::invalid_value(
-                "Hearth keeps one email address per user; mark an address as primary to replace it",
-            ))
-        };
-    }
-    emails
+    let one_address = |named: &[&ScimEmail]| {
+        named
+            .windows(2)
+            .all(|pair| pair[0].value.eq_ignore_ascii_case(&pair[1].value))
+    };
+    let primary: Vec<&ScimEmail> = emails
         .iter()
-        .find(is_current)
-        .or_else(|| emails.first())
-        .map(|email| Some(email.value.clone()))
-        .ok_or_else(|| ScimError::invalid_value("the primary email cannot be removed"))
+        .filter(|email| email.primary == Some(true))
+        .collect();
+    let named: Vec<&ScimEmail> = emails.iter().collect();
+    match (primary.first(), named.first()) {
+        (Some(address), _) if one_address(&primary) => Ok(Some(address.value.clone())),
+        (None, Some(address))
+            if one_address(&named)
+                && (verb != Verb::Add || address.value.eq_ignore_ascii_case(current)) =>
+        {
+            Ok(Some(address.value.clone()))
+        }
+        (None, None) if verb == Verb::Add => Ok(None),
+        (None, None) => Err(ScimError::invalid_value(
+            "the primary email cannot be removed",
+        )),
+        _ => Err(ScimError::invalid_value(
+            "Hearth keeps one email address per user; mark one address as primary",
+        )),
+    }
 }
 
 fn unsupported_path(path: &str) -> ScimError {

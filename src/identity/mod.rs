@@ -121,10 +121,11 @@ pub use types::{
     PasswordEmail, PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest,
     PreTokenWebhookConfig, PreTokenWebhookErrorPolicy, RawCredential, Realm, RealmConfig,
     RealmQuotaConfig, RealmStatus, RegisterUserRequest, RegisterUserResponse, RegistrationPolicy,
-    RequiredAction, RestoredUserState, ScimMappingExport, ScimMappingKind, Session, SessionContext,
-    SessionLimitPolicy, SessionVersionConfig, SignInMethod, UpdateOrganizationRequest,
-    UpdateRealmRequest, UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest,
-    UpdateWebhookRequest, User, UserStatus, VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
+    RequiredAction, RestoredUserState, ScimMappingExport, ScimMappingKind, ScimMembersStored,
+    Session, SessionContext, SessionLimitPolicy, SessionVersionConfig, SignInMethod,
+    UpdateOrganizationRequest, UpdateRealmRequest, UpdateScimOrganizationRequest,
+    UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest, User, UserStatus,
+    VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
     AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentCredential,

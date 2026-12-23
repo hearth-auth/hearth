@@ -100,6 +100,12 @@ pub enum IdentityError {
     NotAMember,
     #[error("cannot remove the last owner of an organization")]
     LastOwner,
+    #[error(
+        "member {} is an owner or administrator of this organization and cannot be removed \
+         through SCIM; change the role in Hearth first",
+        .user_id.as_uuid()
+    )]
+    OrganizationAdministrator { user_id: crate::core::UserId },
     #[error("organization member limit reached")]
     MemberLimitReached,
     #[error("invalid or expired invitation")]

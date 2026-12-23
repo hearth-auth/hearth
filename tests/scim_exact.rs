@@ -6,8 +6,9 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use hearth::core::{OrganizationId, RealmId, UserId};
 use hearth::identity::{
-    CreateRealmRequest, CreateUserRequest, OrganizationRole, RealmConfig, SessionContext,
-    TokenIssuanceContext, UpdateRealmRequest, UpdateUserRequest, User, UserStatus,
+    CreateRealmRequest, CreateUserRequest, ImportUserRequest, OrganizationConfig, OrganizationRole,
+    OrganizationStatus, RealmConfig, SessionContext, TokenIssuanceContext,
+    UpdateOrganizationRequest, UpdateRealmRequest, UpdateUserRequest, User, UserStatus,
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
@@ -208,6 +209,26 @@ impl Directory {
                 },
             )
             .expect("set status");
+    }
+
+    fn change_group(&self, id: &str, request: &UpdateOrganizationRequest) {
+        self.h
+            .identity()
+            .update_organization(&self.realm, &org_id(id), request)
+            .expect("change the organization");
+    }
+
+    fn limit_members(&self, id: &str, max: u32) {
+        self.change_group(
+            id,
+            &UpdateOrganizationRequest {
+                config: Some(OrganizationConfig {
+                    max_members: Some(max),
+                    ..OrganizationConfig::default()
+                }),
+                ..UpdateOrganizationRequest::default()
+            },
+        );
     }
 
     fn make_realm_admin(&self, id: &str) {
@@ -415,6 +436,15 @@ async fn a_second_email_address_is_refused_and_the_login_address_stays() {
         json!([{"op": "add", "path": "emails", "value": [{"value": "a@home.example", "type": "home"}]}]),
         json!([{"op": "add", "value": {"emails": [{"value": "a@home.example"}]}}]),
         json!([{"op": "add", "path": "emails[type eq \"home\"].value", "value": "a@home.example"}]),
+        json!([{"op": "replace", "path": "emails", "value": [
+            {"value": "a@home.example"}, {"value": "b@home.example"}
+        ]}]),
+        json!([{"op": "replace", "path": "emails", "value": [
+            {"value": "alice@example.com"}, {"value": "b@home.example"}
+        ]}]),
+        json!([{"op": "replace", "path": "emails", "value": [
+            {"value": "a@home.example", "primary": true}, {"value": "b@home.example", "primary": true}
+        ]}]),
         json!([{"op": "remove", "path": "emails"}]),
         json!([{"op": "remove", "path": "userName"}]),
     ] {
@@ -830,4 +860,125 @@ async fn leaving_a_group_ends_the_access_it_gave() {
     d.h.identity()
         .refresh_tokens(&d.realm, tokens.refresh_token(), None, None)
         .expect_err("the refresh token for the group must stop working");
+}
+
+#[tokio::test]
+async fn a_group_over_its_member_limit_is_refused_before_anything_is_stored() {
+    let d = Directory::new().await;
+    let users = [
+        d.user("a@example.com").await,
+        d.user("b@example.com").await,
+        d.user("c@example.com").await,
+    ];
+    let [a, b, c] = &users;
+    let id = d.group("Team", &[a]).await;
+    let path = format!("/Groups/{id}");
+    d.limit_members(&id, 2);
+
+    d.call("PUT", &path, group("Renamed", &[a, b, c]))
+        .await
+        .refused(StatusCode::FORBIDDEN, None);
+    let after = d.get(&path).await;
+    assert_eq!(after.body["displayName"], "Team");
+    assert_eq!(after.members(), ids(&[a]));
+
+    d.call("PUT", &path, group("Team", &[a, b])).await.ok();
+    d.call("PUT", &path, group("Team", &[a, c])).await.ok();
+    assert_eq!(
+        d.get(&path).await.members(),
+        ids(&[a, c]),
+        "a member of a full group can be exchanged"
+    );
+}
+
+#[tokio::test]
+async fn a_suspended_group_takes_no_members_and_no_part_of_the_request() {
+    let d = Directory::new().await;
+    let (a, b) = (d.user("a@example.com").await, d.user("b@example.com").await);
+    let id = d.group("Team", &[&a]).await;
+    let path = format!("/Groups/{id}");
+    d.change_group(
+        &id,
+        &UpdateOrganizationRequest {
+            status: Some(OrganizationStatus::Suspended),
+            ..UpdateOrganizationRequest::default()
+        },
+    );
+
+    d.call("PUT", &path, group("Renamed", &[&b]))
+        .await
+        .refused(StatusCode::FORBIDDEN, None);
+    let after = d.get(&path).await;
+    assert_eq!(after.body["displayName"], "Team");
+    assert_eq!(after.members(), ids(&[&a]));
+}
+
+#[tokio::test]
+async fn meta_in_a_request_is_ignored() {
+    let d = Directory::new().await;
+    let mut body = json!({
+        "userName": "a@example.com",
+        "meta": {"resourceType": "User"}
+    });
+    let id = d.call("POST", "/Users", body.clone()).await.ok().id();
+    body["meta"] = json!({"version": 3});
+    d.call("PUT", &format!("/Users/{id}"), body).await.ok();
+
+    let mut body = group("Team", &[]);
+    body["meta"] = json!({"resourceType": "Group"});
+    let id = d.call("POST", "/Groups", body.clone()).await.ok().id();
+    d.call("PUT", &format!("/Groups/{id}"), body).await.ok();
+}
+
+#[tokio::test]
+async fn a_replace_without_display_name_keeps_it_and_two_primary_addresses_are_refused() {
+    let d = Directory::new().await;
+    let id = d.user("alice@example.com").await;
+    let path = format!("/Users/{id}");
+
+    d.call("PUT", &path, json!({"userName": "alice@example.com"}))
+        .await
+        .ok();
+    assert_eq!(d.stored(&id).display_name(), "Alice Example");
+
+    d.call(
+        "PUT",
+        &path,
+        json!({"userName": "alice@example.com", "emails": [
+            {"value": "alice@example.com", "primary": true},
+            {"value": "other@example.com", "primary": true}
+        ]}),
+    )
+    .await
+    .refused(StatusCode::BAD_REQUEST, Some("invalidValue"));
+}
+
+#[tokio::test]
+async fn a_group_change_larger_than_one_step_is_carried_out() {
+    let d = Directory::new().await;
+    let requests: Vec<ImportUserRequest> = (0..1_201)
+        .map(|n| ImportUserRequest {
+            id: None,
+            email: format!("user{n}@example.com"),
+            display_name: format!("User {n}"),
+            first_name: String::new(),
+            last_name: String::new(),
+            status: UserStatus::Active,
+            credential: None,
+            attributes: BTreeMap::new(),
+            restored: None,
+        })
+        .collect();
+    let users: Vec<String> =
+        d.h.identity()
+            .import_users(&d.realm, &requests)
+            .into_iter()
+            .map(|user| user.expect("import").id().as_uuid().to_string())
+            .collect();
+    let all: Vec<&str> = users.iter().map(String::as_str).collect();
+    let path = format!("/Groups/{}", d.group("Team", &all).await);
+    assert_eq!(d.get(&path).await.members(), ids(&all));
+
+    d.call("PUT", &path, group("Team", &all[..1])).await.ok();
+    assert_eq!(d.get(&path).await.members(), ids(&all[..1]));
 }
