@@ -43,6 +43,7 @@ struct Rig {
     identity: Arc<dyn IdentityEngine>,
     realm_id: RealmId,
     data_dir: std::path::PathBuf,
+    rbac: Arc<dyn RbacEngine>,
 }
 
 fn build_rig(with_realm: bool) -> Rig {
@@ -134,6 +135,7 @@ fn build_rig_with(with_realm: bool, tls: bool) -> Rig {
         identity,
         realm_id,
         data_dir,
+        rbac: authz,
     }
 }
 
@@ -701,6 +703,7 @@ async fn setup_and_reset_gets_do_not_spend_their_tokens() {
     let fresh = build_rig(false);
     let token = hearth::identity::onboarding::ensure_setup_token(
         fresh.identity.as_ref(),
+        fresh.rbac.as_ref(),
         &fresh.data_dir,
         None,
         None,
@@ -732,6 +735,7 @@ async fn setup_page_reads_the_stashed_token() {
     let rig = build_rig(false);
     let token = hearth::identity::onboarding::ensure_setup_token(
         rig.identity.as_ref(),
+        rig.rbac.as_ref(),
         &rig.data_dir,
         None,
         None,
@@ -778,6 +782,7 @@ async fn setup_says_that_a_password_is_leaked_and_accepts_the_next_one() {
     let dir = &rig.data_dir;
     let token = hearth::identity::onboarding::ensure_setup_token(
         rig.identity.as_ref(),
+        rig.rbac.as_ref(),
         dir,
         None,
         None,
