@@ -9,22 +9,29 @@ fn seeding_gives_a_built_in_role_back_what_an_earlier_file_took_from_it() {
         let role = engine.get_role_by_name(&realm, name).expect("read");
         role.expect("a built-in role")
     };
-    for name in ["realm.admin", "org.owner"] {
+    for (name, only_permissions) in [
+        ("realm.admin", false),
+        ("org.owner", false),
+        ("realm.admin", true),
+        ("org.owner", true),
+    ] {
         let before = stored(name);
         engine
             .modify_role(&realm, &before.id, |role| {
                 role.permissions = Vec::new();
-                role.parent_roles = Vec::new();
-                role.scope_kind = RoleScopeKind::Any;
-                role.status = RoleStatus::Archived;
                 role.yaml_managed = true;
+                if !only_permissions {
+                    role.parent_roles = Vec::new();
+                    role.scope_kind = RoleScopeKind::Any;
+                    role.status = RoleStatus::Archived;
+                }
                 Ok(())
             })
             .expect("what earlier versions did");
 
         engine.seed_realm(&realm).expect("the next start");
 
-        assert_eq!(stored(name), before);
+        assert_eq!(stored(name), before, "only permissions: {only_permissions}");
     }
 }
 
