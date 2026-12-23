@@ -104,11 +104,7 @@ echo "    Building the TypeScript SDK (sdks/typescript)"
 cd "$REPO_ROOT/examples/typescript-nextjs"
 npm ci --prefer-offline
 
-HEARTH_REDIRECT_URI=http://localhost:3000/api/auth/callback \
-SESSION_SECRET=local-smoke-not-for-production \
-NEXT_PUBLIC_HEARTH_BASE_URL="$HEARTH_BASE_URL" \
-NEXT_PUBLIC_HEARTH_REALM_ID="$HEARTH_REALM_ID" \
-    npx tsc --noEmit
+npx tsc --noEmit
 echo "    tsc: OK"
 
 node - <<'JSEOF'
@@ -151,8 +147,10 @@ go build ./...
 echo "    go build: OK"
 go vet ./...
 echo "    go vet: OK"
+go test ./...
+echo "    go test: OK"
 
-PORT="$GIN_PORT" go run . &
+HEARTH_ISSUER="$HEARTH_BASE_URL/realms/dev-realm" PORT="$GIN_PORT" go run . &
 GIN_PID=$!
 
 echo "    Waiting for gin server on port ${GIN_PORT}"

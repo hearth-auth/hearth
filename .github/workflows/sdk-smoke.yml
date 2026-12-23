@@ -133,11 +133,6 @@ jobs:
 
       - name: TypeScript type-check
         working-directory: examples/typescript-nextjs
-        env:
-          HEARTH_REDIRECT_URI: http://localhost:3000/api/auth/callback
-          SESSION_SECRET: ci-test-secret-not-for-production
-          NEXT_PUBLIC_HEARTH_BASE_URL: ${{ env.HEARTH_BASE_URL }}
-          NEXT_PUBLIC_HEARTH_REALM_ID: ${{ env.HEARTH_REALM_ID }}
         run: npx tsc --noEmit
 
       - name: SDK smoke — verify discovery and JWKS endpoints
@@ -209,10 +204,15 @@ jobs:
         working-directory: examples/go-gin
         run: go vet ./...
 
+      - name: Go test
+        working-directory: examples/go-gin
+        run: go test ./...
+
       - name: Start Go/Gin server
         working-directory: examples/go-gin
         env:
           PORT: "8081"
+          HEARTH_ISSUER: ${{ env.HEARTH_BASE_URL }}/realms/dev-realm
         run: |
           go run . &
           echo "GIN_PID=$!" >> $GITHUB_ENV

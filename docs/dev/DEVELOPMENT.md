@@ -185,7 +185,7 @@ Releases are automatic. Do not tag by hand.
   `workflow_dispatch`. Merge a PR with a user token (that push starts main CI), let CI pass, then
   re-run the release.
 - The `v*` tag triggers `release.yml` (signed binaries, SBOM, provenance), `docker.yml` and
-  `helm.yml`. The SDK tags (`sdk-ts-v*`, `sdks/go/v*`, `sdk-python-v*`, `sdk-php-v*`) trigger
+  `helm.yml`. The SDK tags (`sdk-ts-v*`, `sdks/go/v*`, `sdk-python-v*`) trigger
   their publish workflows.
 - When the GitHub Release is published, the `Open the release PR` job of `release.yml` runs
   `scripts/release-pr.sh`. It opens the PR `chore(release): vX.Y.Z` from the branch

@@ -15,6 +15,7 @@ import type {
   WebAuthnRegistrationCompleteResponse,
   WebAuthnAuthenticationBeginResponse,
   WebAuthnAuthenticationCompleteRequest,
+  WebAuthnAuthenticationCompleteResponse,
 } from "./types.js";
 
 /** Parameters for the PKCE authorization-code callback handler (spec §7). */
@@ -44,6 +45,16 @@ export class HearthError extends Error {
 export interface HearthApiClientConfig {
   baseUrl: string;
   realmId: string;
+  /** Time limit of each HTTP request in milliseconds. Default 10 000. */
+  httpTimeout?: number;
+}
+
+/** Time limit of each HTTP request when the caller sets none. */
+export const DEFAULT_HTTP_TIMEOUT_MS = 10_000;
+
+/** The error of a non-2xx response; a proxy's answer may not be JSON. */
+async function hearthError(resp: Response): Promise<HearthError> {
+  return new HearthError(resp.status, await resp.json().catch(() => null));
 }
 
 /**
@@ -56,18 +67,23 @@ export interface HearthApiClientConfig {
 export class HearthApiClient {
   private readonly baseUrl: string;
   private readonly realmId: string;
+  private readonly httpTimeout: number;
 
   constructor(config: HearthApiClientConfig) {
     this.baseUrl = config.baseUrl.replace(/\/$/, "");
     this.realmId = config.realmId;
+    this.httpTimeout = config.httpTimeout ?? DEFAULT_HTTP_TIMEOUT_MS;
   }
 
   /** POST /admin/bootstrap — create realm, admin user, tokens (dev mode only). */
   static async bootstrap(baseUrl: string): Promise<BootstrapResponse> {
     const url = `${baseUrl.replace(/\/$/, "")}/admin/bootstrap`;
-    const resp = await fetch(url, { method: "POST" });
+    const resp = await fetch(url, {
+      method: "POST",
+      signal: AbortSignal.timeout(DEFAULT_HTTP_TIMEOUT_MS),
+    });
     if (!resp.ok) {
-      throw new HearthError(resp.status, await resp.json());
+      throw await hearthError(resp);
     }
     return resp.json() as Promise<BootstrapResponse>;
   }
@@ -178,53 +194,53 @@ export class HearthApiClient {
    * reflects any role/group assignments made since the token was issued.
    */
   async permissions(accessToken: string): Promise<MePermissionsResponse> {
-    const resp = await fetch(`${this.baseUrl}/v1/me/permissions`, {
+    const resp = await this.send(`${this.baseUrl}/v1/me/permissions`, {
       headers: {
         "X-Realm-ID": this.realmId,
         Authorization: `Bearer ${accessToken}`,
       },
     });
     if (!resp.ok) {
-      throw new HearthError(resp.status, await resp.json());
+      throw await hearthError(resp);
     }
     return resp.json() as Promise<MePermissionsResponse>;
   }
 
   /** GET /userinfo — retrieve user claims using an access token. */
   async userinfo(accessToken: string): Promise<UserInfoResponse> {
-    const resp = await fetch(`${this.baseUrl}/userinfo`, {
+    const resp = await this.send(`${this.baseUrl}/userinfo`, {
       headers: {
         "X-Realm-ID": this.realmId,
         Authorization: `Bearer ${accessToken}`,
       },
     });
     if (!resp.ok) {
-      throw new HearthError(resp.status, await resp.json());
+      throw await hearthError(resp);
     }
     return resp.json() as Promise<UserInfoResponse>;
   }
 
   /** GET /jwks — retrieve the JWKS document. */
   async jwks(): Promise<JwksDocument> {
-    const resp = await fetch(`${this.baseUrl}/jwks`);
+    const resp = await this.send(`${this.baseUrl}/jwks`);
     if (!resp.ok) {
-      throw new HearthError(resp.status, await resp.json());
+      throw await hearthError(resp);
     }
     return resp.json() as Promise<JwksDocument>;
   }
 
   /** GET /.well-known/openid-configuration — OIDC discovery document. */
   async discovery(): Promise<Record<string, unknown>> {
-    const resp = await fetch(`${this.baseUrl}/.well-known/openid-configuration`);
+    const resp = await this.send(`${this.baseUrl}/.well-known/openid-configuration`);
     if (!resp.ok) {
-      throw new HearthError(resp.status, await resp.json());
+      throw await hearthError(resp);
     }
     return resp.json() as Promise<Record<string, unknown>>;
   }
 
   /** Creates an AdminClient using the given access token. */
   admin(accessToken: string): AdminClient {
-    return new AdminClient(this.baseUrl, this.realmId, accessToken);
+    return new AdminClient(this.baseUrl, this.realmId, accessToken, this.httpTimeout);
   }
 
   // ── WebAuthn / passkeys (C-21) ──────────────────────────────────────────
@@ -274,13 +290,17 @@ export class HearthApiClient {
 
   /**
    * Complete a WebAuthn passkey authentication ceremony. Send the assertion
-   * produced by `navigator.credentials.get()`. Returns a full token response on
-   * success.
+   * produced by `navigator.credentials.get()`. The answer names
+   * the user; it carries no token and starts no session.
    */
   async finishWebAuthnAuthentication(
     request: WebAuthnAuthenticationCompleteRequest,
-  ): Promise<TokenResponse> {
+  ): Promise<WebAuthnAuthenticationCompleteResponse> {
     return this.post("/webauthn/auth/complete", request);
+  }
+
+  private send(url: string, init?: RequestInit): Promise<Response> {
+    return fetch(url, { ...init, signal: AbortSignal.timeout(this.httpTimeout) });
   }
 
   private async post<T>(path: string, body: unknown, accessToken?: string): Promise<T> {
@@ -289,13 +309,13 @@ export class HearthApiClient {
       "X-Realm-ID": this.realmId,
     };
     if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
-    const resp = await fetch(`${this.baseUrl}${path}`, {
+    const resp = await this.send(`${this.baseUrl}${path}`, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
     });
     if (!resp.ok) {
-      throw new HearthError(resp.status, await resp.json());
+      throw await hearthError(resp);
     }
     return resp.json() as Promise<T>;
   }

@@ -66,6 +66,9 @@ func (c *Client) BeginLogin(ctx context.Context, redirectURI string, scopes ...s
 // CompleteLogin exchanges the authorization code from the callback URL for
 // tokens. codeVerifier must be the value returned by [Client.BeginLogin].
 func (c *Client) CompleteLogin(ctx context.Context, code, codeVerifier, redirectURI string) (*TokenResponse, error) {
+	if codeVerifier == "" {
+		return nil, &ConfigurationError{Field: "codeVerifier", Message: "the verifier from BeginLogin is required"}
+	}
 	return c.ExchangeCode(ctx, TokenRequest{
 		ClientID:     c.clientID,
 		GrantType:    "authorization_code",

@@ -388,6 +388,9 @@ later refreshes need the same key. To tie an authorization code to a key, send i
 `dpop_jkt` in the authorization request, or a `DPoP` proof with the pushed request (`/as/par`). The
 code is then redeemed only with a proof from that key.
 
+The Hearth SDKs do not check DPoP proofs yet and refuse a bound token with `401`. Turn this on
+only for a client whose tokens go to Hearth itself, or to an API that checks the proof on its own.
+
 ### Clients without the PKCE requirement (`require_pkce`)
 
 `POST /admin/applications`, `POST /clients` and `PATCH /admin/applications/{id}` accept

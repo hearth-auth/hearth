@@ -459,16 +459,17 @@ and a Swagger UI at `/docs`.
 
 ## Client SDKs
 
-Four first-party SDKs live under [`sdks/`](sdks): TypeScript (browser and Node.js, including
-Express, Fastify and Next.js helpers), Go, Python and PHP. The published versions can lag the
+Three first-party SDKs live under [`sdks/`](sdks): TypeScript (browser and Node.js, including
+Express, Fastify and Next.js helpers), Go and Python. The published versions can lag the
 source tree; check the registry for the current version.
 
 | SDK | Package | Registry |
 |---|---|---|
 | TypeScript | `@hearth-auth/sdk` | npm |
-| Go | `github.com/hearth-auth/hearth/sdks/go/v4` | Go module proxy, from v4.0.0 (`.../sdks/go/v3` holds the 3.x releases; the old path `.../sdks/go` stops at v1.6.11) |
+| Go | `github.com/hearth-auth/hearth/sdks/go/v5` | Go module proxy, from v5.0.0 (`.../sdks/go/v4` holds the 4.x releases and `.../sdks/go/v3` the 3.x releases; the old path `.../sdks/go` stops at v1.6.11) |
 | Python | `hearth-sdk` | PyPI |
-| PHP | `hearth-auth/php-sdk` | Packagist, **`dev-main` only** (no tagged release) |
+
+There is no supported PHP SDK: the code in `sdks/php` gets no releases.
 
 See [docs/guides/sdks/overview.md](docs/guides/sdks/overview.md) for per-SDK install notes.
 Two examples:
@@ -477,13 +478,13 @@ Two examples:
 
 ```ts
 import { HearthClient } from "@hearth-auth/sdk";
-const hearth = new HearthClient({ baseUrl: "https://auth.example.com", realmId });
+const hearth = new HearthClient({ issuerUrl: "https://auth.example.com/realms/<realm>" });
 ```
 
-**Go** — [`sdks/go/`](sdks/go) (module `github.com/hearth-auth/hearth/sdks/go/v4`)
+**Go** — [`sdks/go/`](sdks/go) (module `github.com/hearth-auth/hearth/sdks/go/v5`)
 
 ```go
-import "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+import "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 client := hearth.NewClient("https://auth.example.com", realmID)
 ```
 
