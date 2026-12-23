@@ -2,11 +2,16 @@ use hearth_test_support::common;
 
 use std::collections::BTreeMap;
 
-use hearth::audit::AuditRetentionConfig;
+use hearth::audit::{Actor, AuditContext, AuditRetentionConfig};
+use hearth::core::{IdpId, Timestamp};
+use hearth::identity::federation::ExternalIdentity;
+use hearth::identity::federation::{FederatedAddress, FederationSecret, IdpConfig, IdpKind};
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, IdentityError, RealmConfig,
-    RealmQuotaConfig, RegisterClientRequest, SessionContext, User,
+    CleartextPassword, CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest,
+    CreateScimUserRequest, CreateUserRequest, IdentityError, OrganizationRole, RealmConfig,
+    RealmQuotaConfig, RegisterClientRequest, RegisterUserRequest, RegistrationPolicy,
+    SessionContext, User, UserStatus,
 };
 
 fn unique_email(tag: &str) -> String {
@@ -109,6 +114,163 @@ fn audit_retention_legacy_missing_max_rows() {
     let cfg: AuditRetentionConfig = serde_json::from_str(legacy).expect("deserialize");
     assert_eq!(cfg.retention_days, 90);
     assert!(cfg.max_rows.is_none(), "max_rows must default to None");
+}
+
+fn full_realm_with_an_invitation(h: &common::TestHarness) -> (hearth::core::RealmId, String) {
+    let identity = h.identity();
+    let quota = |max_users| {
+        Some(RealmConfig {
+            quotas: Some(RealmQuotaConfig {
+                max_users: Some(max_users),
+                ..RealmQuotaConfig::default()
+            }),
+            registration_policy: Some(RegistrationPolicy::Open),
+            ..RealmConfig::default()
+        })
+    };
+    let request = CreateRealmRequest {
+        name: "full".to_string(),
+        config: quota(1),
+    };
+    let realm = identity.create_realm(&request).expect("realm").id().clone();
+    let owner = create_user(h, &realm, 1);
+    let request = CreateOrganizationRequest {
+        name: "Org".to_string(),
+        slug: "org".to_string(),
+        ..Default::default()
+    };
+    let org = identity.create_organization(&realm, &request).expect("org");
+    let request = CreateInvitationRequest {
+        org_id: org.id().clone(),
+        email: unique_email("invited"),
+        role: OrganizationRole::Member,
+        invited_by: owner.id().clone(),
+    };
+    let (_, token) = identity
+        .create_invitation(&realm, &request)
+        .expect("invitation");
+    (realm, token)
+}
+
+fn open_provider(h: &common::TestHarness, realm: &hearth::core::RealmId) -> IdpId {
+    let id = IdpId::generate();
+    h.identity()
+        .register_idp(&IdpConfig {
+            id: id.clone(),
+            realm_id: realm.clone(),
+            name: "corp".to_string(),
+            kind: IdpKind::Oidc,
+            display_name: "Corp".to_string(),
+            issuer: "https://idp.example".to_string(),
+            authorization_endpoint: "https://idp.example/auth".to_string(),
+            token_endpoint: "https://idp.example/token".to_string(),
+            userinfo_endpoint: None,
+            jwks_uri: Some("https://idp.example/jwks".to_string()),
+            scopes: vec!["openid".to_string()],
+            client_id: "client".to_string(),
+            client_secret: FederationSecret::new("secret".to_string()),
+            claim_mappings: BTreeMap::new(),
+            leeway_seconds: 60,
+            sign_authn_requests: false,
+            portal_sign_in: false,
+            want_assertions_signed: false,
+            trust_asserted_email: false,
+            allow_new_users: true,
+            apple: None,
+            created_at: Timestamp::from_micros(0),
+            updated_at: Timestamp::from_micros(0),
+        })
+        .expect("provider");
+    id
+}
+
+#[tokio::test]
+async fn a_full_realm_refuses_every_way_to_create_a_user() {
+    let h = common::TestHarness::in_process().await.expect("setup");
+    let (realm, invitation) = full_realm_with_an_invitation(&h);
+    let provider = open_provider(&h, &realm);
+    let identity = h.identity();
+    let password = || CleartextPassword::from_string("quiet harbour 2026".to_string());
+    let person = |tag: &str| CreateUserRequest {
+        email: unique_email(tag),
+        display_name: "Overflow".to_string(),
+        ..Default::default()
+    };
+    let admin = AuditContext {
+        actor: Actor::System,
+        metadata: None,
+    };
+    let scim = CreateScimUserRequest {
+        user: person("scim"),
+        status: UserStatus::Active,
+        external_id: None,
+        reuse_reserved_email: false,
+    };
+    let registration = RegisterUserRequest {
+        email: unique_email("registered"),
+        display_name: "Overflow".to_string(),
+        first_name: String::new(),
+        last_name: String::new(),
+        password: password(),
+        client_ip: None,
+        invitation_token: None,
+    };
+    let address = FederatedAddress::Verified;
+    let external = ExternalIdentity {
+        idp_id: provider,
+        issuer: "https://idp.example".to_string(),
+        external_sub: "subject".to_string(),
+        email: unique_email("external"),
+        email_verified: true,
+        display_name: "Overflow".to_string(),
+        first_name: String::new(),
+        last_name: String::new(),
+        picture_url: None,
+        session_until: None,
+    };
+    let from_idp = identity.provision_federated_user(&realm, &person("idp"), &external, address);
+    let accepted = identity.accept_invitation(&realm, &invitation, &common::new_member());
+
+    for (way, refused) in [
+        (
+            "admin API",
+            identity
+                .create_user_attributed(&realm, &person("api"), &admin)
+                .map(drop),
+        ),
+        (
+            "console",
+            identity
+                .create_user_with_password(
+                    &realm,
+                    &person("console"),
+                    &password(),
+                    UserStatus::Active,
+                )
+                .map(drop),
+        ),
+        (
+            "directory",
+            identity.create_scim_user(&realm, &scim).map(drop),
+        ),
+        ("provider", from_idp.map(drop)),
+        (
+            "registration",
+            identity.register_user(&realm, &registration).map(drop),
+        ),
+        ("invitation", accepted.map(drop)),
+    ] {
+        assert!(
+            matches!(
+                refused,
+                Err(IdentityError::QuotaExceeded {
+                    resource: "users",
+                    ..
+                })
+            ),
+            "{way}: {refused:?}"
+        );
+    }
 }
 
 #[tokio::test]

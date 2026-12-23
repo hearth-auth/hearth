@@ -1466,6 +1466,8 @@ realms:
 
 A registered account waits until the mailed link is opened. In the browser that registered, one click activates it. In any other browser the page asks for the password from the registration, or lets the person choose a new one. A new password removes the earlier password, second factors, passkeys, provider links and sessions, and ends every link mailed before (audited with the reason `registration_password_replaced`). A wrong password counts like a failed sign-in and does not use up the link. The link is valid for 24 hours.
 
+A password reset link or a magic link that is used also proves the address and activates a waiting account. If the address was never verified before, everything that was set up earlier is removed: the password, second factors, passkeys, provider links and sessions (audited with the reason `password_reset_link_used` or `magic_link_used`). After a magic link the account has no password until the user sets one; the account page says so and links to the page that mails a link to set one. An account that an administrator disabled stays disabled. An account that a magic link creates is active and its address is verified.
+
 > **Security note:** `open` registration is suitable for developer sandboxes or consumer apps. In B2B environments use `invite_only` (combined with SCIM provisioning) or `domain_restricted` to prevent account enumeration and unsanctioned sign-ups.
 
 #### `realms.<name>.auth.dcr`
@@ -1825,7 +1827,7 @@ Resource quotas cap the number of entities that can exist in a realm at once. Ev
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_users` | integer | unlimited | Maximum number of user records in the realm. |
+| `max_users` | integer | unlimited | Maximum number of user records in the realm. Checked for the admin API, the console, SCIM, an outside provider, registration and invitations. Users created at the same moment can pass the limit by as many as run together; the next one is refused. |
 | `max_orgs` | integer | unlimited | Maximum number of organizations in the realm. |
 | `max_clients` | integer | unlimited | Maximum number of OAuth/OIDC clients registered in the realm. |
 | `max_agents` | integer | unlimited | Maximum number of agents registered in the realm. |

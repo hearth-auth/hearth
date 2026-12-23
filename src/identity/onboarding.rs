@@ -8,8 +8,7 @@ use subtle::ConstantTimeEq;
 use crate::core::RealmId;
 use crate::identity::email::{EmailError, EmailService};
 use crate::identity::{
-    CleartextPassword, CreateUserRequest, IdentityEngine, IdentityError, UpdateUserRequest,
-    UserStatus,
+    CleartextPassword, CreateUserRequest, IdentityEngine, IdentityError, UserId, UserStatus,
 };
 use crate::rbac::RbacEngine;
 
@@ -85,6 +84,21 @@ pub(super) fn never_set_up(engine: &dyn IdentityEngine) -> Result<bool, Identity
     Ok(accounts.items.is_empty() && is_first_run(engine)?)
 }
 
+fn has_active_admin(engine: &dyn IdentityEngine) -> Result<bool, IdentityError> {
+    let realm_id = crate::identity::keys::system_realm_id();
+    let mut offset = 0;
+    loop {
+        let page = engine.list_users(&realm_id, &crate::core::PageRequest::new(offset, 100))?;
+        if page.items.iter().any(|u| u.status() == UserStatus::Active) {
+            return Ok(true);
+        }
+        if page.items.is_empty() {
+            return Ok(false);
+        }
+        offset += 100;
+    }
+}
+
 pub fn ensure_setup_token(
     engine: &dyn IdentityEngine,
     data_dir: &Path,
@@ -94,6 +108,11 @@ pub fn ensure_setup_token(
     dev_mode: bool,
 ) -> Result<Option<String>, OnboardingError> {
     let path = setup_token_path(data_dir);
+
+    if !dev_mode && has_active_admin(engine)? {
+        remove_setup_token(data_dir);
+        return Ok(None);
+    }
 
     if path.exists() {
         let token = read_setup_token_file(&path)?;
@@ -312,6 +331,9 @@ impl OnboardingService {
     }
 
     pub fn verify_setup_token(&self, supplied: &str) -> Result<(), OnboardingError> {
+        if !self.dev_mode && has_active_admin(self.identity.as_ref())? {
+            return Err(OnboardingError::AlreadyConfigured);
+        }
         consume_setup_token(self.identity.as_ref(), &self.data_dir, supplied)
     }
 
@@ -328,27 +350,7 @@ impl OnboardingService {
 
         let realm_id = crate::identity::keys::system_realm_id();
 
-        let user = self.identity.create_admin_user(&CreateUserRequest {
-            email: admin_email.to_string(),
-            display_name: admin_display_name.to_string(),
-            ..Default::default()
-        })?;
-        let user_id = user.id().clone();
-
-        self.identity.update_user(
-            &realm_id,
-            &user_id,
-            &UpdateUserRequest {
-                email: None,
-                display_name: None,
-                status: Some(UserStatus::PendingVerification),
-                ..Default::default()
-            },
-        )?;
-
-        self.identity
-            .set_password(&realm_id, &user_id, admin_password)?;
-
+        let user_id = self.waiting_admin(admin_email, admin_display_name, admin_password)?;
         super::host_operator::give_admin_role(self.rbac.as_ref(), &realm_id, &user_id)
             .map_err(|e| OnboardingError::Authz(e.to_string()))?;
 
@@ -377,16 +379,40 @@ impl OnboardingService {
             );
         }
 
-        remove_setup_token(&self.data_dir);
-
         self.email
             .send_verification_email(admin_email, &verification_url, None, None)?;
+        remove_setup_token(&self.data_dir);
 
         Ok(SetupOutcome {
             realm_id,
             admin_user_id: user_id,
             verification_url,
         })
+    }
+
+    fn waiting_admin(
+        &self,
+        email: &str,
+        display_name: &str,
+        password: &CleartextPassword,
+    ) -> Result<UserId, OnboardingError> {
+        let realm_id = crate::identity::keys::system_realm_id();
+        let waits = UserStatus::PendingVerification;
+        if let Some(user) = self.identity.get_user_by_email(&realm_id, email)? {
+            if user.status() == waits {
+                self.identity.set_password(&realm_id, user.id(), password)?;
+                return Ok(user.id().clone());
+            }
+        }
+        let request = CreateUserRequest {
+            email: email.to_string(),
+            display_name: display_name.to_string(),
+            ..Default::default()
+        };
+        let user = self
+            .identity
+            .create_user_with_password(&realm_id, &request, password, waits)?;
+        Ok(user.id().clone())
     }
 
     #[must_use]

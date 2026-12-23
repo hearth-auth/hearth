@@ -8,8 +8,8 @@ use hearth::identity::onboarding::{
     SETUP_TOKEN_FILENAME,
 };
 use hearth::identity::{
-    CleartextPassword, CreateRealmRequest, CredentialConfig, EmbeddedIdentityEngine,
-    IdentityConfig, IdentityEngine, Realm, UserStatus,
+    CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityError, Realm, UserStatus,
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -341,7 +341,7 @@ fn complete_setup_creates_admin_and_sends_email() {
     .expect("token");
     let _ignored = env.seed_realm("hearth-prod");
 
-    let pw = CleartextPassword::new(b"correct-horse-battery-staple".to_vec());
+    let pw = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
     let outcome = env
         .service
         .complete_setup(
@@ -567,6 +567,78 @@ fn complete_setup_refuses_when_setup_token_absent() {
 }
 
 #[test]
+fn a_refused_password_leaves_setup_open_for_the_same_address() {
+    let env = TestEnv::new();
+    ensure_setup_token(
+        env.identity.as_ref(),
+        env.data_dir(),
+        None,
+        None,
+        None,
+        false,
+    )
+    .expect("ensure");
+    let complete = |password: &str| {
+        let password = CleartextPassword::from_string(password.to_string());
+        let address = "admin@example.com";
+        env.service
+            .complete_setup(address, "Admin", &password, "http://localhost:8420")
+    };
+
+    let refused = complete("short");
+    assert!(
+        matches!(
+            refused,
+            Err(OnboardingError::Identity(
+                IdentityError::InvalidInput { .. }
+            ))
+        ),
+        "{refused:?}"
+    );
+    complete("quartz lantern 4717 meadow orbit").expect("the next try works");
+}
+
+#[test]
+fn setup_is_closed_once_an_administrator_is_active() {
+    let env = TestEnv::new();
+    let ensure = || {
+        ensure_setup_token(
+            env.identity.as_ref(),
+            env.data_dir(),
+            None,
+            None,
+            None,
+            false,
+        )
+        .expect("ensure")
+    };
+    let token = ensure().expect("token");
+    env.service.verify_setup_token(&token).expect("open");
+    let password = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
+    let system = hearth::core::RealmId::new(uuid::Uuid::nil());
+    env.identity
+        .create_user_with_password(
+            &system,
+            &CreateUserRequest {
+                email: "admin@example.com".to_string(),
+                display_name: "Admin".to_string(),
+                ..Default::default()
+            },
+            &password,
+            UserStatus::Active,
+        )
+        .expect("administrator");
+
+    let closed = env.service.verify_setup_token(&token);
+    assert!(
+        matches!(closed, Err(OnboardingError::AlreadyConfigured)),
+        "{closed:?}"
+    );
+    assert!(ensure().is_none(), "no new token at the next start");
+    assert!(!env.setup_token_path().exists());
+}
+
+#[test]
 fn complete_setup_succeeds_without_app_realms() {
     let env = TestEnv::new();
     let _ = ensure_setup_token(
@@ -580,7 +652,7 @@ fn complete_setup_succeeds_without_app_realms() {
     .expect("ensure")
     .expect("token");
 
-    let pw = CleartextPassword::new(b"correct-horse-battery-staple".to_vec());
+    let pw = CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
     let outcome = env
         .service
         .complete_setup("admin@example.com", "Admin", &pw, "http://localhost:8420")
@@ -660,9 +732,34 @@ fn complete_setup_surfaces_email_delivery_failure() {
         "expected Email(_), got {err:?}"
     );
     assert!(
-        !temp.path().join(SETUP_TOKEN_FILENAME).exists(),
-        "setup token must be removed even when email delivery fails"
+        temp.path().join(SETUP_TOKEN_FILENAME).exists(),
+        "the setup token stays until the mail is accepted, so that the form works again"
     );
+
+    let mails = Arc::new(RecordingEmailSender::default());
+    let working = EmailService::new(
+        Arc::clone(&mails) as hearth::identity::SharedEmailSender,
+        "Hearth".to_string(),
+        None,
+        EmailBranding::default(),
+        String::new(),
+        None,
+    );
+    let service = OnboardingService::new(
+        Arc::clone(&identity),
+        Arc::clone(&authz),
+        Arc::new(working.expect("email service")),
+        temp.path().to_path_buf(),
+    );
+    let pw = CleartextPassword::new(b"another-password-2".to_vec());
+    let outcome = service
+        .complete_setup("boom@example.com", "B", &pw, "http://localhost:8420")
+        .expect("the same address works after the mail settings are fixed");
+    assert_eq!(mails.count(), 1);
+    assert!(identity
+        .verify_password(&outcome.realm_id, &outcome.admin_user_id, &pw)
+        .expect("verify"));
+    assert!(!temp.path().join(SETUP_TOKEN_FILENAME).exists());
 }
 
 #[test]

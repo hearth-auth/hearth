@@ -722,6 +722,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /favicon.ico serve_favicon",
             "GET /favicon.svg serve_favicon",
             "GET /required-action/VERIFY_EMAIL/confirm verify_email_confirm",
+            "POST /required-action/VERIFY_EMAIL verify_email_send_again",
             "GET /required-action/UPDATE_PASSWORD update_password_page",
             "POST /required-action/ENROLL_EMAIL_OTP/send enroll_email_otp_send",
             "POST /required-action/enroll-mfa/passkey/begin passkey_begin",
