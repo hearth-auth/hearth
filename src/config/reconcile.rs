@@ -5,8 +5,7 @@ use uuid::Uuid;
 
 use crate::config::{
     ApplicationYamlConfig, AuthConfig, Config, ConfigDiff, ConfigSnapshot, DemoConfig,
-    OrganizationYamlConfig, RealmYamlConfig, SeedUserYamlConfig, SeedingYamlConfig,
-    ValidationIssue,
+    RealmYamlConfig, SeedUserYamlConfig, SeedingYamlConfig, ValidationIssue,
 };
 use crate::core::{ClientId, RealmId, Timestamp};
 use crate::identity::error::IdentityError;
@@ -24,13 +23,11 @@ use crate::storage::{StorageEngine, StorageError};
 
 mod applications;
 mod federation;
-mod organizations;
 mod rbac;
 
 use applications::DesiredApp;
 pub use federation::cap_federation_leeway;
 use federation::{check_provider, reconcile_federation_for_realm};
-use organizations::DesiredOrg;
 use rbac::reconcile_rbac_for_realm;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -135,7 +132,6 @@ pub struct ReconcileReport {
     pub unarchived: Vec<String>,
     pub wedged: Vec<String>,
     pub applications: Vec<AppReconcileEntry>,
-    pub organizations: Vec<OrgReconcileEntry>,
 }
 
 #[derive(Debug)]
@@ -152,21 +148,6 @@ pub enum AppReconcileAction {
     Archived,
     Restored,
     Refused { reason: String },
-}
-
-#[derive(Debug)]
-pub struct OrgReconcileEntry {
-    pub realm: String,
-    pub slug: String,
-    pub action: OrgReconcileAction,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum OrgReconcileAction {
-    Created,
-    Updated,
-    Archived,
-    Restored,
 }
 
 pub fn reconcile_realms(
@@ -279,26 +260,6 @@ pub(super) fn check_realm(name: &str, realm: &RealmYamlConfig) -> Vec<Validation
                 &DesiredApp::new(name, key, app).import_request(),
             ),
         );
-    }
-    let organizations = realm.organizations.as_ref();
-    for (slug, org) in organizations.into_iter().flatten() {
-        check(
-            format!("realms.{name}.organizations.{slug}"),
-            crate::identity::validate_organization(slug, &org.name).map(|_| ()),
-        );
-    }
-    let declared = organizations.map_or(0, |orgs| orgs.len() as u64);
-    if let Some(max) = realm.quotas.as_ref().and_then(|q| q.orgs) {
-        if declared > max {
-            check(
-                format!("realms.{name}.organizations"),
-                Err(IdentityError::InvalidInput {
-                    reason: format!(
-                        "{declared} organizations are more than quotas.max_orgs ({max})"
-                    ),
-                }),
-            );
-        }
     }
     for (idp, provider) in realm.federation.iter().flat_map(|f| &f.providers) {
         check(
@@ -711,10 +672,6 @@ fn reconcile_declared_realms(
             reconcile_applications(engine, &realm_id, name, apps, report)?;
         }
 
-        if let Some(orgs) = &yaml_cfg.organizations {
-            reconcile_organizations(engine, &realm_id, name, orgs, report)?;
-        }
-
         if let Some(fed) = &yaml_cfg.federation {
             reconcile_federation_for_realm(engine, &realm_id, name, fed, report)?;
         }
@@ -795,37 +752,6 @@ pub(crate) fn reconcile_applications(
     applications::archive_removed_applications(engine, realm_id, realm_name, apps, report)
 }
 
-pub(crate) fn reconcile_organizations(
-    engine: &dyn IdentityEngine,
-    realm_id: &RealmId,
-    realm_name: &str,
-    orgs: &HashMap<String, OrganizationYamlConfig>,
-    report: &mut ReconcileReport,
-) -> Result<(), IdentityError> {
-    for (slug, org_cfg) in orgs {
-        let (organization, created) = existing_or_created(
-            || engine.get_organization_by_slug(realm_id, slug),
-            || {
-                let desired = DesiredOrg::new(slug, org_cfg);
-                organizations::create_organization(engine, realm_id, realm_name, desired, report)
-            },
-        )?;
-        if !created {
-            let desired = DesiredOrg::new(slug, org_cfg);
-            organizations::update_existing_organization(
-                engine,
-                realm_id,
-                realm_name,
-                desired,
-                &organization,
-                report,
-            )?;
-        }
-    }
-
-    organizations::archive_removed_organizations(engine, realm_id, realm_name, orgs, report)
-}
-
 pub fn load_snapshot(storage: &dyn StorageEngine) -> Result<Option<ConfigSnapshot>, StorageError> {
     let sys = crate::identity::keys::system_realm_id();
     let key = config_snapshot_key();
@@ -874,21 +800,6 @@ pub fn apply_diff(
             | ConfigDiff::OidcIssuerChanged { .. }
             | ConfigDiff::StorageDataDirChanged { .. }
             | ConfigDiff::RealmSettingsChanged { .. } => log_informational_diff(diff),
-
-            ConfigDiff::OrgAdded { realm, slug } => {
-                info!(
-                    realm,
-                    slug, "config diff: org added; reconciling organizations"
-                );
-                apply_org_changes(config, engine, realm);
-            }
-            ConfigDiff::OrgRemoved { realm, slug } => {
-                info!(
-                    realm,
-                    slug, "config diff: org removed; archiving via org reconciliation"
-                );
-                apply_org_changes(config, engine, realm);
-            }
 
             ConfigDiff::ApplicationAdded { realm, key } => {
                 info!(
@@ -1001,9 +912,7 @@ fn log_informational_diff(diff: &ConfigDiff) {
             );
         }
 
-        ConfigDiff::OrgAdded { .. }
-        | ConfigDiff::OrgRemoved { .. }
-        | ConfigDiff::ApplicationAdded { .. }
+        ConfigDiff::ApplicationAdded { .. }
         | ConfigDiff::ApplicationRemoved { .. }
         | ConfigDiff::RoleAdded { .. }
         | ConfigDiff::RoleRemoved { .. }
@@ -1101,36 +1010,6 @@ fn apply_signing_key_rotation(
         warn!(realm = realm_name, error = %e, "config-driven signing key rotation: audit append failed");
     }
     Ok(())
-}
-
-fn apply_org_changes(config: &Config, engine: &dyn IdentityEngine, realm_name: &str) {
-    let Some(realm_yaml) = config.realms.as_ref().and_then(|r| r.get(realm_name)) else {
-        trace!(
-            realm = realm_name,
-            "apply_diff: org change for realm not in config; skipping"
-        );
-        return;
-    };
-    let realm = match engine.get_realm_by_name(realm_name) {
-        Ok(Some(r)) => r,
-        Ok(None) => {
-            trace!(
-                realm = realm_name,
-                "apply_diff: realm not yet in storage; reconcile_realms will handle"
-            );
-            return;
-        }
-        Err(e) => {
-            warn!(realm = realm_name, error = %e, "apply_diff: realm lookup failed during org reconciliation");
-            return;
-        }
-    };
-    let empty = HashMap::new();
-    let orgs = realm_yaml.organizations.as_ref().unwrap_or(&empty);
-    let mut report = ReconcileReport::default();
-    if let Err(e) = reconcile_organizations(engine, realm.id(), realm_name, orgs, &mut report) {
-        warn!(realm = realm_name, error = %e, "apply_diff: org reconciliation failed");
-    }
 }
 
 fn apply_app_changes(

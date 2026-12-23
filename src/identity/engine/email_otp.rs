@@ -106,7 +106,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         email_service
-            .send_otp_email(email, digits.as_str(), realm_branding)
+            .send_otp_email(email, digits.as_str(), expiry_secs, realm_branding)
             .map_err(|e| IdentityError::Internal {
                 reason: format!(
                     "email OTP delivery failed: {}",

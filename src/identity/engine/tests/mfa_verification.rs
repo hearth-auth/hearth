@@ -396,3 +396,150 @@ fn recovery_code_respects_mfa_rate_limit() {
         "expected RateLimited after MFA lockout, got: {err:?}"
     );
 }
+
+struct RoleRig {
+    engine: EmbeddedIdentityEngine,
+    realm_id: RealmId,
+    admins: crate::rbac::RoleId,
+    _dir: tempfile::TempDir,
+}
+
+impl RoleRig {
+    fn new() -> Self {
+        let (dir, engine, _clock) = setup_engine();
+        let config = RealmConfig {
+            mfa_required_roles: Some(vec!["admins".to_string()]),
+            ..RealmConfig::default()
+        };
+        let realm_id = engine
+            .create_realm(&CreateRealmRequest {
+                name: "role-mfa".to_string(),
+                config: Some(config),
+            })
+            .expect("create realm")
+            .id()
+            .clone();
+        let mut rig = Self {
+            engine,
+            realm_id,
+            admins: crate::rbac::RoleId::generate(),
+            _dir: dir,
+        };
+        rig.admins = rig.role("admins", vec![]);
+        rig
+    }
+
+    fn role(&self, name: &str, parent_roles: Vec<crate::rbac::RoleId>) -> crate::rbac::RoleId {
+        let request = crate::rbac::CreateRoleRequest {
+            name: name.to_string(),
+            parent_roles,
+            ..Default::default()
+        };
+        let role = self.engine.rbac.create_role(&self.realm_id, &request);
+        role.expect("create role").id
+    }
+
+    fn assign(
+        &self,
+        subject: crate::rbac::Subject,
+        role_id: &crate::rbac::RoleId,
+        scope: crate::rbac::Scope,
+    ) {
+        let request = crate::rbac::AssignRoleRequest {
+            subject,
+            role_id: role_id.clone(),
+            scope,
+            assigned_by: None,
+        };
+        self.engine
+            .rbac
+            .assign_role(&self.realm_id, &request)
+            .expect("assign role");
+    }
+
+    fn group(&self, slug: &str, member: &crate::rbac::GroupMember) -> crate::rbac::GroupId {
+        let request = crate::rbac::CreateGroupRequest {
+            name: slug.to_string(),
+            slug: slug.to_string(),
+            description: None,
+        };
+        let rbac = &self.engine.rbac;
+        let group = rbac.create_group(&self.realm_id, &request).expect("group");
+        rbac.add_group_member(&self.realm_id, &group.id, member)
+            .expect("add group member");
+        group.id
+    }
+
+    fn needs_mfa(&self, user: &User) -> bool {
+        self.engine
+            .effective_mfa_requirement(&self.realm_id, user.id(), None)
+            .expect("mfa")
+    }
+}
+
+#[test]
+fn mfa_required_roles_applies_to_a_role_held_through_a_group() {
+    let rig = RoleRig::new();
+    let direct = create_test_user(&rig.engine, &rig.realm_id);
+    let nested = create_test_user(&rig.engine, &rig.realm_id);
+    let staff = rig.group(
+        "staff",
+        &crate::rbac::GroupMember::User(direct.id().clone()),
+    );
+    let inner = rig.group(
+        "inner",
+        &crate::rbac::GroupMember::User(nested.id().clone()),
+    );
+    let outer = rig.group("outer", &crate::rbac::GroupMember::Group(inner));
+    assert!(!rig.needs_mfa(&direct) && !rig.needs_mfa(&nested));
+
+    for group in [staff, outer] {
+        let subject = crate::rbac::Subject::Group(group);
+        rig.assign(subject, &rig.admins, crate::rbac::Scope::Realm);
+    }
+    assert!(rig.needs_mfa(&direct), "through a group");
+    assert!(rig.needs_mfa(&nested), "through a group in a group");
+}
+
+#[test]
+fn mfa_required_roles_applies_to_a_role_held_through_a_parent_role() {
+    let rig = RoleRig::new();
+    let user = create_test_user(&rig.engine, &rig.realm_id);
+    let owner = rig.role("owner", vec![rig.admins.clone()]);
+    let subject = crate::rbac::Subject::User(user.id().clone());
+    assert!(!rig.needs_mfa(&user));
+    rig.assign(subject, &owner, crate::rbac::Scope::Realm);
+    assert!(rig.needs_mfa(&user));
+}
+
+#[test]
+fn mfa_required_roles_applies_to_a_role_held_in_an_organization() {
+    let rig = RoleRig::new();
+    let request = CreateOrganizationRequest {
+        name: "Acme".to_string(),
+        slug: "acme".to_string(),
+        ..CreateOrganizationRequest::default()
+    };
+    let org = rig.engine.create_organization(&rig.realm_id, &request);
+    let org_id = org.expect("create organization").id().clone();
+    let assigned = create_test_user(&rig.engine, &rig.realm_id);
+    let additional = create_test_user(&rig.engine, &rig.realm_id);
+    for user in [&assigned, &additional] {
+        rig.engine
+            .add_member(&rig.realm_id, &org_id, user.id(), OrganizationRole::Member)
+            .expect("add member");
+        assert!(!rig.needs_mfa(user));
+    }
+
+    let subject = crate::rbac::Subject::User(assigned.id().clone());
+    let scope = crate::rbac::Scope::Org {
+        org_id: org_id.clone(),
+    };
+    rig.assign(subject, &rig.admins, scope);
+    rig.engine
+        .rbac
+        .add_additional_role(&rig.realm_id, &org_id, additional.id(), "admins", None)
+        .expect("additional role");
+    assert!(rig.needs_mfa(&assigned), "assigned for the organization");
+    assert!(rig.needs_mfa(&additional), "additional role of the member");
+}

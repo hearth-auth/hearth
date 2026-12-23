@@ -455,10 +455,6 @@ fn admin_onboarding_and_operator_routes(routes: WebRouter) -> WebRouter {
             axum::routing::get(admin::admin_onboarding_get),
         )
         .route(
-            "/admin/onboarding/realm",
-            axum::routing::post(admin::admin_onboarding_realm_post),
-        )
-        .route(
             "/admin/onboarding/app",
             axum::routing::get(admin::admin_onboarding_app_get)
                 .post(admin::admin_onboarding_app_post),
@@ -891,20 +887,12 @@ fn admin_settings_routes(routes: WebRouter) -> WebRouter {
             axum::routing::post(admin::admin_config_editor_preview),
         )
         .route(
-            "/admin/settings/editor/apply",
-            axum::routing::post(admin::admin_config_editor_apply),
-        )
-        .route(
             "/admin/settings/editor/visual/preview",
             axum::routing::post(admin::admin_config_editor_visual_preview),
         )
         .route(
             "/admin/settings/editor/visual/validate",
             axum::routing::post(admin::admin_config_editor_visual_validate),
-        )
-        .route(
-            "/admin/settings/editor/visual/apply",
-            axum::routing::post(admin::admin_config_editor_visual_apply),
         )
         .route(
             "/admin/settings/editor/visual/export",

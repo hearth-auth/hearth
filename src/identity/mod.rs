@@ -133,9 +133,9 @@ pub use types::{
     CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest, CrossRealmTrustPolicy,
     DelegationGrantEntry, DeriveAatRequest, IssueAatRequest, ListAgentsQuery, PlaintextApiKey,
     ProtectedResource, ProtectedResourceReconcileReport, RegisterProtectedResourceRequest,
-    RegisterSpiffeIdRequest, RetiringSigningKeyExport, RevocationExport, Rfc8693Request,
-    Rfc8693Response, SpiffeIdentityMapping, StoredDelegationGrant, TransactionTokenClaims,
-    TransactionTokenResponse, UpdateAgentRequest, UpdateProtectedResourceRequest,
+    RetiringSigningKeyExport, RevocationExport, Rfc8693Request, Rfc8693Response,
+    StoredDelegationGrant, TransactionTokenClaims, TransactionTokenResponse, UpdateAgentRequest,
+    UpdateProtectedResourceRequest,
 };
 pub use user_create_gate::{
     init_user_create_gate, user_create_gate, UserCreateGate, UserCreateGateConfig,
@@ -143,7 +143,7 @@ pub use user_create_gate::{
     DEFAULT_USER_CREATE_MAX_QUEUE_WAIT_MS,
 };
 pub use validation::fuzz_validate_redirect_uri;
-pub(crate) use validation::{validate_organization, validate_realm_name, validate_realm_name_form};
+pub(crate) use validation::{validate_realm_name, validate_realm_name_form};
 pub use webauthn::{
     fuzz_parse_webauthn, AuthenticationOptions, ClientExtensionResults,
     CompleteAuthenticationParams, LargeBlobInputs, LargeBlobOutputs, PrfInputs,
