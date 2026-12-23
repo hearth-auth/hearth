@@ -25,3 +25,18 @@ Hearth SHALL apply the rest of the file when it does not take a role over, and S
 #### Scenario: A start with such a role
 - **WHEN** a single server starts with a file whose role `cashier` meets a different role made by hand
 - **THEN** the start stops with a message that names `roles.cashier`, and the other roles of the file are stored
+
+### Requirement: What the file builds on a role waits for that role
+Hearth SHALL apply a declared role only after every parent that the same file declares is applied in the same run, whatever their order in the file. A role that still waits at the end SHALL stay as it was and SHALL be reported as a failure that names the parent. Hearth SHALL NOT create a declared seed user while a role of that user that the file declares is not applied, and SHALL report the user.
+
+#### Scenario: A child of a role that is not taken over
+- **WHEN** the file declares `viewer` and `editor` with the parent `viewer`, and a different role `viewer` was made by hand
+- **THEN** `editor` keeps its earlier parents and permissions, and the start names `roles.viewer` and `roles.editor`
+
+#### Scenario: A child listed before its parent
+- **WHEN** the file lists a role before its parent
+- **THEN** both are applied in one run
+
+#### Scenario: A parent that the file does not declare
+- **WHEN** a declared role names a parent that exists but is not in the file
+- **THEN** the role inherits from that parent

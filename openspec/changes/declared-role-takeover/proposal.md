@@ -5,6 +5,7 @@ A role in `hearth.yaml` took over a role with the same name that somebody had ma
 ## What Changes
 
 - **BREAKING** A declared role takes over a role made by hand only when both grant the same permissions and have the same scope kind. Otherwise Hearth does not apply the role and names it as a failure, which stops the start of a single server.
+- A declared role whose parent, and a seed user whose role, is declared in the same file waits until that role is applied. Otherwise it is a named failure too.
 - A role that left the file and was then changed by hand counts as made by hand.
 
 ## Capabilities

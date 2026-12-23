@@ -1661,7 +1661,7 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `permissions[].description` | string | — | Optional longer explanation. |
 | `permissions[].category` | string | — | Optional tag for admin UI grouping. |
 | `roles` | array of role | `[]` | Role definitions. |
-| `roles[].name` | string | *required* | Role identifier, unique per realm. If a role with this name was made by hand, the file takes it over only when both grant the same permissions, parents included, and have the same `scope_kind`. Otherwise the start or reload names the role as a failure: declare it as it is, or leave it out of the file until you have renamed or deleted it. |
+| `roles[].name` | string | *required* | Role identifier, unique per realm. If a role with this name was made by hand, the file takes it over only when both grant the same permissions, parents included, and have the same `scope_kind`. Otherwise the start or reload names the role as a failure: declare it as it is, or leave it out of the file until you have renamed or deleted it. Roles of the file that have it as a parent, and new seed users that get it, wait and are named too. |
 | `roles[].scope_kind` | `realm` \| `organization` \| `any` | `realm` | Controls where this role may be assigned. Realm-kind roles cannot be assigned at org scope and vice versa; `any` accepts either. |
 | `roles[].permissions` | array of strings | `[]` | Permission names granted by this role. All must be declared in the realm's `permissions` list. |
 | `roles[].parents` | array of strings | `[]` | Parent role names. Resolution unions parent permissions (composition depth capped at 10, cycle-detected). |
