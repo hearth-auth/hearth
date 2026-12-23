@@ -32,6 +32,7 @@ use std::sync::Arc;
 mod refresh_races;
 
 mod aat_chain_links;
+mod aat_derive_expiry;
 mod act_chain_ceiling;
 mod approval_expiry;
 mod delegation_audit_required;
