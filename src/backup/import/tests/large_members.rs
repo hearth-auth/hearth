@@ -278,30 +278,31 @@ fn a_restore_shares_each_durable_write_among_many_records_of_every_large_member(
 }
 
 #[test]
-fn a_repeated_record_in_the_archive_is_overwritten_in_overwrite_mode() {
+fn a_repeated_record_in_the_archive_is_restored_once_in_every_mode() {
     let n: u32 = 20;
-    for member in LARGE_MEMBERS {
-        let rig = make_rig();
-        let lines = large_member_lines(member, n).repeat(2);
+    for mode in [
+        RestoreMode::Skip,
+        RestoreMode::Merge,
+        RestoreMode::Overwrite,
+    ] {
+        for member in LARGE_MEMBERS {
+            let rig = make_rig();
+            let lines = large_member_lines(member, n).repeat(2);
 
-        let (report, _) = restore_members(&rig, &[(member, &lines)], RestoreMode::Overwrite);
+            let (report, _) = restore_members(&rig, &[(member, &lines)], mode.clone());
 
-        let counts = member_counts(&report, member);
-        let expected = if *member == "revocations.ndjson" {
-            (u64::from(n), u64::from(n) * 2 / 5, u64::from(n) * 3 / 5, 0)
-        } else {
-            (u64::from(n), 0, u64::from(n), 0)
-        };
-        assert_eq!(
-            (
-                counts.created,
-                counts.skipped,
-                counts.overwritten,
-                counts.errored
-            ),
-            expected,
-            "{member}: created, skipped, overwritten, errored"
-        );
+            let counts = member_counts(&report, member);
+            assert_eq!(
+                (
+                    counts.created,
+                    counts.skipped,
+                    counts.overwritten,
+                    counts.errored
+                ),
+                (u64::from(n), u64::from(n), 0, 0),
+                "{mode:?} {member}: created, skipped, overwritten, errored"
+            );
+        }
     }
 }
 

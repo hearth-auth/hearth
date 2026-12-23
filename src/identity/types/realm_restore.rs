@@ -1,0 +1,39 @@
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::core::Timestamp;
+
+use super::realm::RealmStatus;
+
+pub const RESTORE_LEASE_MICROS: i64 = 120_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RestoreRunId(Uuid);
+
+impl RestoreRunId {
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningRestore {
+    pub run: RestoreRunId,
+    pub node: Option<u64>,
+    pub renewed_at: Timestamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnfinishedRestore {
+    pub status: RealmStatus,
+    pub archive: Option<String>,
+    pub running: Option<RunningRestore>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RealmRestoreStart {
+    pub run: RestoreRunId,
+    pub archive: String,
+    pub status: RealmStatus,
+}

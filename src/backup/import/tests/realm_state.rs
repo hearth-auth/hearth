@@ -34,6 +34,14 @@ fn archive_with_status(tmp: &TempDir, status: &str) -> std::path::PathBuf {
     )
 }
 
+fn start(archive: String) -> RealmRestoreStart {
+    RealmRestoreStart {
+        run: RestoreRunId::generate(),
+        archive,
+        status: RealmStatus::Active,
+    }
+}
+
 fn restore(
     rig: &TestRig,
     path: &std::path::Path,
@@ -130,10 +138,11 @@ fn a_realm_with_a_refused_second_factor_or_revocation_stays_closed() {
     assert_eq!(report.mfa_factors.errored, 1);
     assert_eq!(status_of(&rig), RealmStatus::Suspended);
 
-    let complete = make_test_archive(&tmp, SLUG, REALM);
+    let later = TempDir::new().expect("tmpdir");
+    let complete = make_test_archive(&later, SLUG, REALM);
     restore(&rig, &complete, RestoreMode::Overwrite, false).expect("continue the restore");
     assert_eq!(status_of(&rig), RealmStatus::Active);
-    let error = restore(&rig, &complete, RestoreMode::Overwrite, false).expect_err("live realm");
+    let error = restore(&rig, &refused, RestoreMode::Overwrite, false).expect_err("live realm");
     assert!(matches!(error, BackupError::RealmExists { .. }), "{error}");
 }
 
@@ -141,6 +150,7 @@ fn a_realm_with_a_refused_second_factor_or_revocation_stays_closed() {
 fn an_operator_who_sets_the_status_ends_the_restore_state() {
     for status in [RealmStatus::Active, RealmStatus::Suspended] {
         let rig = make_rig();
+        let start = start(String::new());
         rig.identity
             .import_realm(
                 &CreateRealmRequest {
@@ -149,7 +159,7 @@ fn an_operator_who_sets_the_status_ends_the_restore_state() {
                 },
                 Some(realm_id()),
                 None,
-                Some(RealmStatus::Active),
+                Some(&start),
             )
             .expect("begin");
         assert_eq!(status_of(&rig), RealmStatus::Suspended);
@@ -163,7 +173,7 @@ fn an_operator_who_sets_the_status_ends_the_restore_state() {
             )
             .expect("update");
         rig.identity
-            .finish_realm_restore(&realm_id())
+            .finish_realm_restore(&realm_id(), start.run)
             .expect("finish");
         assert_eq!(status_of(&rig), status);
     }
@@ -193,23 +203,24 @@ fn a_realm_that_is_being_deleted_is_not_a_restore_target() {
 
 #[test]
 fn second_factors_and_revocations_come_before_the_users_and_clients_they_limit() {
-    for mode in [RestoreMode::Skip, RestoreMode::Merge] {
-        let order = restore_order(&mode);
-        let position = |member| order.iter().position(|m| *m == member).expect("restored");
-        for first in [SECOND_FACTORS_MEMBER, "revocations.ndjson"] {
-            for second in ["users.ndjson", "clients.ndjson"] {
-                assert!(
-                    position(first) < position(second),
-                    "{first} before {second}"
-                );
-            }
+    let position = |member| {
+        RESTORE_ORDER
+            .iter()
+            .position(|m| *m == member)
+            .expect("restored")
+    };
+    for first in [SECOND_FACTORS_MEMBER, "revocations.ndjson"] {
+        for second in ["users.ndjson", "clients.ndjson"] {
+            assert!(
+                position(first) < position(second),
+                "{first} before {second}"
+            );
         }
-        assert_eq!(order.len(), RESTORE_ORDER.len());
     }
 }
 
 #[test]
-fn an_overwritten_user_keeps_the_second_factor_of_the_archive() {
+fn a_user_that_the_unfinished_restore_wrote_gets_the_second_factor_of_the_archive() {
     let factor = serde_json::json!({
         "kind": "totp",
         "user_id": "00000000-0000-0000-0000-000000000001",
@@ -229,6 +240,9 @@ fn an_overwritten_user_keeps_the_second_factor_of_the_archive() {
         &[("mfa_factors.ndjson", &factor.to_string())],
     );
     let rig = make_rig();
+    let start = start(archive_fingerprint(
+        &BackupArchive::open(&archive).expect("open"),
+    ));
     rig.identity
         .import_realm(
             &CreateRealmRequest {
@@ -237,7 +251,7 @@ fn an_overwritten_user_keeps_the_second_factor_of_the_archive() {
             },
             Some(realm_id()),
             None,
-            Some(RealmStatus::Active),
+            Some(&start),
         )
         .expect("begin");
     let user: ImportUserRequest = serde_json::from_str::<BackupUserLine>(&numbered_user_line(1))
@@ -248,15 +262,19 @@ fn an_overwritten_user_keeps_the_second_factor_of_the_archive() {
         .import_user(
             &realm_id(),
             &ImportUserRequest {
+                id: Some(UserId::new(uuid::Uuid::from_u128(1))),
                 email: "alice@example.com".to_string(),
                 ..user
             },
         )
         .expect("user of the unfinished restore");
+    rig.identity
+        .stop_realm_restore(&realm_id(), start.run)
+        .expect("stop");
 
     let report = restore(&rig, &archive, RestoreMode::Overwrite, false).expect("restore");
 
-    assert_eq!(report.users.overwritten, 1);
+    assert_eq!((report.users.created, report.users.skipped), (1, 1));
     assert_eq!(status_of(&rig), RealmStatus::Active);
     let alice = rig
         .identity

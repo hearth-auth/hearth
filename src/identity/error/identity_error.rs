@@ -8,6 +8,10 @@ pub enum IdentityError {
     RealmNotFound,
     #[error("realm is suspended")]
     RealmSuspended,
+    #[error("another restore of this realm is running")]
+    RealmRestoreRunning,
+    #[error("this restore no longer holds the realm: another one took it over")]
+    RealmRestoreLost,
     #[error("a realm with this name already exists")]
     DuplicateRealmName,
     #[error("user not found")]

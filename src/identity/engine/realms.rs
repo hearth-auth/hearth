@@ -10,7 +10,9 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::tokens::SigningKey;
-use crate::identity::types::{CreateRealmRequest, Realm, RealmStatus, UpdateRealmRequest};
+use crate::identity::types::{
+    CreateRealmRequest, Realm, RealmRestoreStart, RealmStatus, RestoreRunId, UpdateRealmRequest,
+};
 
 use super::realm_cascade::RunningDelete;
 use super::retired_keys::KeyFamily;
@@ -114,7 +116,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let restoring = self
             .get_realm(realm_id)?
-            .is_some_and(|realm| realm.restore_unfinished());
+            .is_some_and(|realm| realm.unfinished_restore().is_some());
         if restoring {
             return Ok(());
         }
@@ -670,7 +672,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
         request: &CreateRealmRequest,
         requested_id: Option<RealmId>,
         signing_key_pkcs8: Option<&[u8]>,
-        status_after_restore: Option<RealmStatus>,
+        restore: Option<&RealmRestoreStart>,
     ) -> Result<Realm, IdentityError> {
         if request.name == keys::SYSTEM_REALM_NAME {
             return Err(IdentityError::SystemRealmProtected {
@@ -708,21 +710,15 @@ impl RealmEngine for EmbeddedIdentityEngine {
         let mut realm = Realm::new(
             realm_id.clone(),
             request.name.clone(),
-            status_after_restore.unwrap_or(RealmStatus::Active),
+            RealmStatus::Active,
             config,
             now,
             now,
         );
-        if status_after_restore.is_some() {
-            realm = realm.restoring();
+        if let Some(start) = restore {
+            realm.begin_restore(self.claimed_restore(start));
         }
-        let key_plaintext = Zeroizing::new(realm_signing_key.pkcs8_bytes().to_vec());
-        let kek = self
-            .config
-            .key_encryption_key
-            .as_ref()
-            .map(crate::storage::kek::StorageKek::as_bytes);
-        let key_stored = crate::identity::key_encryption::wrap_key(&key_plaintext, kek)?;
+        let key_stored = self.wrapped_signing_key(&realm_signing_key)?;
 
         self.insert_realm(&realm, key_stored, false)?;
 
@@ -744,25 +740,46 @@ impl RealmEngine for EmbeddedIdentityEngine {
         Ok(realm)
     }
 
-    fn finish_realm_restore(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
-        let (before, realm) = self
-            .modify_realm(realm_id, |realm| {
-                if realm.status() == RealmStatus::DeletingInProgress {
-                    return Err(IdentityError::RealmSuspended);
-                }
-                realm.finish_restore();
-                Ok(())
-            })?
-            .ok_or(IdentityError::RealmNotFound)?;
-        if !before.restore_unfinished() {
-            return Ok(());
-        }
-        self.publish_control(Some(control::ControlOp::SetRealmStatus(
-            realm_id.clone(),
-            realm.status(),
-        )));
-        Ok(())
+    fn continue_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        restore: &RealmRestoreStart,
+    ) -> Result<(), IdentityError> {
+        self.continue_restore(realm_id, restore)
+    }
+
+    fn restart_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateRealmRequest,
+        signing_key_pkcs8: Option<&[u8]>,
+        restore: &RealmRestoreStart,
+    ) -> Result<(), IdentityError> {
+        self.restart_restore(realm_id, request, signing_key_pkcs8, restore)
+    }
+
+    fn renew_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        run: RestoreRunId,
+    ) -> Result<(), IdentityError> {
+        self.renew_restore(realm_id, run)
+    }
+
+    fn stop_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        run: RestoreRunId,
+    ) -> Result<(), IdentityError> {
+        self.stop_restore(realm_id, run)
+    }
+
+    fn finish_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        run: RestoreRunId,
+    ) -> Result<(), IdentityError> {
+        self.finish_restore(realm_id, run)
     }
 
     fn update_realm(

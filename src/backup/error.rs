@@ -95,6 +95,27 @@ pub enum BackupError {
     RealmBeingDeleted { name: String },
 
     #[error(
+        "another restore of realm '{name}' is running, on this node or on another one; wait \
+         until it ends. A restore that was killed on another node blocks the next one for two \
+         minutes."
+    )]
+    RestoreRunning { name: String },
+
+    #[error(
+        "realm '{name}' holds part of a restore of another archive that did not finish. Restore \
+         the same archive as before to finish it, or start over with this one with `--mode \
+         overwrite` (`mode=overwrite` over HTTP), which first clears what the unfinished restore \
+         wrote."
+    )]
+    UnfinishedRestoreOfAnotherArchive { name: String },
+
+    #[error(
+        "this restore lost realm '{name}': another restore took it over, or the realm was \
+         changed meanwhile. The realm stays closed until a restore completes."
+    )]
+    RestoreLost { name: String },
+
+    #[error(
         "refusing to restore: no backup verify key is configured, so the archive's origin \
          cannot be authenticated. Set `security.backup.verify_key` to the base64url Ed25519 \
          public key your archives are signed with (`hearth backup keygen` creates a pair; \

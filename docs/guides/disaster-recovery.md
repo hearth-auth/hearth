@@ -707,8 +707,9 @@ post-restore validation checklist appropriate for an incident.
    ```
 
    Exit code `0` means every record imported cleanly. Exit `1` means
-   partial success — read the report carefully; some realms/users may be
-   missing. Exit `2` means the archive is unreadable or was refused; try the
+   partial success: the report names each record that was not restored, and
+   the realm stays suspended until you restore the same archive again or
+   unsuspend it. Exit `2` means the archive is unreadable or was refused; try the
    previous backup.
 
    Restore authenticates the archive first: its manifest signature must verify

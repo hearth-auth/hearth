@@ -11,6 +11,7 @@ use crate::identity::email::EmailBranding;
 use crate::identity::federation::LinkMode;
 use crate::rbac::{Group, PermissionDefinition, ProtectedResource, Role, ScopeBundle};
 
+use super::realm_restore::UnfinishedRestore;
 use super::user::RequiredAction;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -409,7 +410,9 @@ pub struct Realm {
     created_at: Timestamp,
     updated_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    status_after_restore: Option<RealmStatus>,
+    unfinished_restore: Option<UnfinishedRestore>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restored_from: Option<String>,
 }
 
 impl Realm {
@@ -428,24 +431,41 @@ impl Realm {
             config,
             created_at,
             updated_at,
-            status_after_restore: None,
+            unfinished_restore: None,
+            restored_from: None,
         }
     }
 
-    pub(crate) fn restoring(mut self) -> Self {
-        self.status_after_restore = Some(self.status);
+    pub(crate) fn begin_restore(&mut self, restore: UnfinishedRestore) {
+        self.unfinished_restore = Some(restore);
+        self.restored_from = None;
         self.status = RealmStatus::Suspended;
+    }
+
+    pub(crate) fn finish_restore(&mut self) {
+        if let Some(restore) = self.unfinished_restore.take() {
+            self.status = restore.status;
+            self.restored_from = restore.archive;
+        }
+    }
+
+    pub(crate) fn unfinished_restore_mut(&mut self) -> Option<&mut UnfinishedRestore> {
+        self.unfinished_restore.as_mut()
+    }
+
+    pub fn unfinished_restore(&self) -> Option<&UnfinishedRestore> {
+        self.unfinished_restore.as_ref()
+    }
+
+    pub fn restored_from(&self) -> Option<&str> {
+        self.restored_from.as_deref()
+    }
+
+    #[must_use]
+    pub fn without_restore_state(mut self) -> Self {
+        self.unfinished_restore = None;
+        self.restored_from = None;
         self
-    }
-
-    pub(crate) fn finish_restore(&mut self) -> Option<RealmStatus> {
-        let status = self.status_after_restore.take()?;
-        self.status = status;
-        Some(status)
-    }
-
-    pub fn restore_unfinished(&self) -> bool {
-        self.status_after_restore.is_some()
     }
 
     pub fn id(&self) -> &RealmId {
@@ -478,7 +498,7 @@ impl Realm {
 
     pub(crate) fn set_status(&mut self, status: RealmStatus) {
         if matches!(status, RealmStatus::Active | RealmStatus::Suspended) {
-            self.status_after_restore = None;
+            self.unfinished_restore = None;
         }
         self.status = status;
     }

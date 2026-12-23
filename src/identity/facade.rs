@@ -909,9 +909,30 @@ identity_facade! {
             request: &CreateRealmRequest,
             requested_id: Option<RealmId>,
             signing_key_pkcs8: Option<&[u8]>,
-            status_after_restore: Option<RealmStatus>,
+            restore: Option<&types::RealmRestoreStart>,
         ) -> Result<Realm, IdentityError>;
-        fn finish_realm_restore(realm_id: &RealmId) -> Result<(), IdentityError>;
+        fn continue_realm_restore(
+            realm_id: &RealmId,
+            restore: &types::RealmRestoreStart,
+        ) -> Result<(), IdentityError>;
+        fn restart_realm_restore(
+            realm_id: &RealmId,
+            request: &CreateRealmRequest,
+            signing_key_pkcs8: Option<&[u8]>,
+            restore: &types::RealmRestoreStart,
+        ) -> Result<(), IdentityError>;
+        fn renew_realm_restore(
+            realm_id: &RealmId,
+            run: types::RestoreRunId,
+        ) -> Result<(), IdentityError>;
+        fn stop_realm_restore(
+            realm_id: &RealmId,
+            run: types::RestoreRunId,
+        ) -> Result<(), IdentityError>;
+        fn finish_realm_restore(
+            realm_id: &RealmId,
+            run: types::RestoreRunId,
+        ) -> Result<(), IdentityError>;
         fn import_user(
             realm_id: &RealmId,
             request: &ImportUserRequest,

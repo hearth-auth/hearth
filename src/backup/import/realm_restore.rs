@@ -7,165 +7,229 @@ use crate::core::RealmId;
 use crate::identity::{IdentityError, RealmStatus};
 
 use super::{
-    identity_to_backup_err, open_member, tally, BackupError, BackupImporter, Conflict,
-    ImportOptions, NdjsonRecords, RealmRestore, RestoreMode,
+    identity_to_backup_err, open_member, tally, ArchiveReader, BackupError, BackupImporter,
+    Conflict, ImportOptions, NdjsonRecords, RealmRestore, RestoreMode,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    New,
+    Live,
+    Unfinished,
+    StartOver,
+    Done,
+}
+
+pub(super) fn archive_fingerprint(reader: &ArchiveReader) -> String {
+    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    digest.update(&reader.manifest.created_at.as_micros().to_le_bytes());
+    for (path, checksum) in &reader.manifest.checksums {
+        digest.update(path.as_bytes());
+        digest.update(b"\0");
+        digest.update(checksum.as_bytes());
+        digest.update(b"\0");
+    }
+    hex::encode(digest.finish())
+}
 
 impl BackupImporter {
     pub(super) fn check_target_realm(
         &self,
         realm_id: &RealmId,
         name: &str,
+        archive: &str,
         opts: &ImportOptions,
-    ) -> Result<(), BackupError> {
+    ) -> Result<Target, BackupError> {
         if realm_id.as_uuid().is_nil() {
-            return Ok(());
+            return Ok(Target::Live);
         }
+        let overwrite = opts.mode == RestoreMode::Overwrite;
         let existing = self
             .identity
             .get_realm(realm_id)
             .map_err(|e| identity_to_backup_err(&e))?;
-        let Some(existing) = existing else {
-            let taken = self
-                .identity
-                .get_realm_by_name(name)
-                .map_err(|e| identity_to_backup_err(&e))?;
-            return match taken {
-                Some(other) => Err(BackupError::RealmNameTaken {
+        let target = match existing {
+            None => Target::New,
+            Some(realm) if realm.status() == RealmStatus::DeletingInProgress => {
+                return Err(BackupError::RealmBeingDeleted {
                     name: name.to_string(),
-                    realm_id: other.id().as_uuid().to_string(),
-                }),
-                None => Ok(()),
-            };
+                });
+            }
+            Some(realm) => match realm.unfinished_restore() {
+                Some(restore) if restore.archive.as_deref() == Some(archive) => Target::Unfinished,
+                Some(_) if overwrite => Target::StartOver,
+                Some(_) => {
+                    return Err(BackupError::UnfinishedRestoreOfAnotherArchive {
+                        name: name.to_string(),
+                    });
+                }
+                None if realm.restored_from() == Some(archive) && overwrite => Target::Done,
+                None if overwrite => {
+                    return Err(BackupError::RealmExists {
+                        slug: name.to_string(),
+                    });
+                }
+                None => Target::Live,
+            },
         };
-        if existing.status() == RealmStatus::DeletingInProgress {
-            return Err(BackupError::RealmBeingDeleted {
+        if matches!(target, Target::New | Target::StartOver) {
+            self.check_realm_name(realm_id, name)?;
+        }
+        Ok(target)
+    }
+
+    fn check_realm_name(&self, realm_id: &RealmId, name: &str) -> Result<(), BackupError> {
+        let holder = self
+            .identity
+            .get_realm_by_name(name)
+            .map_err(|e| identity_to_backup_err(&e))?;
+        match holder {
+            Some(other) if other.id() != realm_id => Err(BackupError::RealmNameTaken {
                 name: name.to_string(),
-            });
+                realm_id: other.id().as_uuid().to_string(),
+            }),
+            _ => Ok(()),
         }
-        if opts.mode == RestoreMode::Overwrite && !existing.restore_unfinished() {
-            return Err(BackupError::RealmExists {
-                slug: name.to_string(),
-            });
-        }
-        Ok(())
     }
 }
 
 impl RealmRestore<'_> {
-    fn create_realm_record(&mut self, realm_id: &RealmId) -> Result<(), BackupError> {
-        if realm_id.as_uuid().is_nil() {
-            return Ok(());
-        }
+    pub(super) fn claims_the_realm(&self) -> bool {
+        !self.opts.dry_run
+            && matches!(
+                self.target,
+                Target::New | Target::Unfinished | Target::StartOver
+            )
+    }
+
+    pub(super) fn claim_the_realm(&mut self) -> Result<(), BackupError> {
         let identity = &self.importer.identity;
-        let existing = identity
-            .get_realm(realm_id)
-            .map_err(|e| identity_to_backup_err(&e))?;
-        if let Some(existing) = existing {
-            let reason = if existing.restore_unfinished() {
-                "an earlier restore of this realm did not finish; this restore continues it"
-            } else {
-                "realm with this id already exists"
-            };
-            self.report.realms.skipped += 1;
-            self.report.conflicts.push(Conflict {
-                entity_type: "realm".to_string(),
-                identifier: self.create_req.name.clone(),
-                reason: reason.to_string(),
-            });
-            return Ok(());
-        }
-        if !self.opts.dry_run {
-            let status = match self.realm.status() {
-                RealmStatus::DeletingInProgress => RealmStatus::Archived,
-                status => status,
-            };
-            if let Err(e) = identity.import_realm(
+        let realm_id = self.realm.id();
+        let claimed = match self.target {
+            _ if self.opts.dry_run => Ok(()),
+            Target::New => identity
+                .import_realm(
+                    &self.create_req,
+                    Some(realm_id.clone()),
+                    self.signing_key_pkcs8,
+                    Some(&self.start),
+                )
+                .map(|_| ()),
+            Target::Unfinished => identity.continue_realm_restore(realm_id, &self.start),
+            Target::StartOver => identity.restart_realm_restore(
+                realm_id,
                 &self.create_req,
-                Some(realm_id.clone()),
                 self.signing_key_pkcs8,
-                Some(status),
-            ) {
-                self.report.realms.errored += 1;
-                return Err(identity_to_backup_err(&e));
-            }
+                &self.start,
+            ),
+            Target::Live | Target::Done => Ok(()),
+        };
+        if let Err(e) = claimed {
+            self.report.realms.errored += 1;
+            return Err(self.lost_or(&e));
         }
-        self.report.realms.created += 1;
-        Ok(())
+        if !realm_id.as_uuid().is_nil() {
+            self.report_the_target();
+        }
+        self.restore_id_token_key()
+    }
+
+    pub(super) fn lost_or(&self, e: &IdentityError) -> BackupError {
+        let name = self.create_req.name.clone();
+        match e {
+            IdentityError::RealmRestoreRunning | IdentityError::DuplicateRealmName => {
+                BackupError::RestoreRunning { name }
+            }
+            IdentityError::RealmRestoreLost => BackupError::RestoreLost { name },
+            e => identity_to_backup_err(e),
+        }
+    }
+
+    fn report_the_target(&mut self) {
+        let reason = match self.target {
+            Target::New => {
+                self.report.realms.created += 1;
+                return;
+            }
+            Target::StartOver => {
+                self.report.realms.overwritten += 1;
+                "a restore of another archive did not finish; what it wrote is cleared first"
+            }
+            Target::Unfinished => {
+                self.report.realms.skipped += 1;
+                "an earlier restore of this realm did not finish; this restore continues it"
+            }
+            Target::Live | Target::Done => {
+                self.report.realms.skipped += 1;
+                "realm with this id already exists"
+            }
+        };
+        self.report.conflicts.push(Conflict {
+            entity_type: "realm".to_string(),
+            identifier: self.create_req.name.clone(),
+            reason: reason.to_string(),
+        });
     }
 
     pub(super) fn open_the_realm(&mut self) -> Result<(), BackupError> {
-        let realm_id = self.restored_realm()?;
-        if self.opts.dry_run || realm_id.as_uuid().is_nil() {
+        if !self.claims_the_realm() {
             return Ok(());
         }
-        let refused = self.report.mfa_factors.errored + self.report.revocations.errored;
-        if refused == 0 {
+        let missing = self.report.errored();
+        if missing == 0 {
             return self
                 .importer
                 .identity
-                .finish_realm_restore(&realm_id)
-                .map_err(|e| identity_to_backup_err(&e));
+                .finish_realm_restore(self.realm.id(), self.start.run)
+                .map_err(|e| self.lost_or(&e));
         }
-        let unfinished = self
-            .importer
-            .identity
-            .get_realm(&realm_id)
-            .map_err(|e| identity_to_backup_err(&e))?
-            .is_some_and(|realm| realm.restore_unfinished());
-        if unfinished {
-            warn!(
-                realm = %self.realm_slug,
-                refused,
-                "second factors or revocations of this realm were not restored, so the realm \
-                 stays suspended: restore it again, or unsuspend it to open it without them"
-            );
-            self.report.conflicts.push(Conflict {
-                entity_type: "realm".to_string(),
-                identifier: self.create_req.name.clone(),
-                reason: format!(
-                    "{refused} second factors or revocations were not restored; the realm stays \
-                     suspended until you restore it again or unsuspend it"
-                ),
-            });
-        }
+        warn!(
+            realm = %self.realm_slug,
+            missing,
+            "not every record of this realm was restored, so the realm stays suspended: restore \
+             the same archive again, or unsuspend the realm to open it without them"
+        );
+        self.report.conflicts.push(Conflict {
+            entity_type: "realm".to_string(),
+            identifier: self.create_req.name.clone(),
+            reason: format!(
+                "{missing} records were not restored (listed here); the realm stays suspended \
+                 until you restore the same archive again or unsuspend it"
+            ),
+        });
+        self.stop_holding_the_realm();
         Ok(())
     }
 
-    fn restored_realm(&mut self) -> Result<RealmId, BackupError> {
-        if let Some(id) = &self.restored_realm_id {
-            return Ok(id.clone());
+    fn restore_id_token_key(&mut self) -> Result<(), BackupError> {
+        let Some(pkcs8) = self.id_token_rsa_pkcs8 else {
+            return Ok(());
+        };
+        if self.opts.dry_run {
+            self.report.id_token_signing_key.created += 1;
+            return Ok(());
         }
-        let importer = self.importer;
-        let opts = self.opts;
-        let realm_id = self.realm.id().clone();
-        self.create_realm_record(&realm_id)?;
-
-        if let Some(pkcs8) = self.id_token_rsa_pkcs8 {
-            if opts.dry_run {
-                self.report.id_token_signing_key.created += 1;
-            } else {
-                match importer.identity.import_realm_id_token_rsa_key(
-                    &realm_id,
-                    pkcs8,
-                    opts.mode == RestoreMode::Overwrite,
-                ) {
-                    Ok(outcome) => tally(&mut self.report.id_token_signing_key, outcome),
-                    Err(e @ IdentityError::SystemRealmProtected { .. }) => {
-                        warn!(realm = %self.realm_slug, err = %e, "RS256 ID-token key refused");
-                        self.report.id_token_signing_key.errored += 1;
-                        self.report.conflicts.push(Conflict {
-                            entity_type: "id_token_signing_key".to_string(),
-                            identifier: self.realm_slug.to_string(),
-                            reason: e.to_string(),
-                        });
-                    }
-                    Err(e) => return Err(BackupError::Engine(e.to_string())),
-                }
+        match self.importer.identity.import_realm_id_token_rsa_key(
+            self.realm.id(),
+            pkcs8,
+            self.opts.mode == RestoreMode::Overwrite,
+        ) {
+            Ok(outcome) => {
+                tally(&mut self.report.id_token_signing_key, outcome);
+                Ok(())
             }
+            Err(e @ IdentityError::SystemRealmProtected { .. }) => {
+                warn!(realm = %self.realm_slug, err = %e, "RS256 ID-token key refused");
+                self.report.id_token_signing_key.errored += 1;
+                self.report.conflicts.push(Conflict {
+                    entity_type: "id_token_signing_key".to_string(),
+                    identifier: self.realm_slug.to_string(),
+                    reason: e.to_string(),
+                });
+                Ok(())
+            }
+            Err(e) => Err(BackupError::Engine(e.to_string())),
         }
-        self.restored_realm_id = Some(realm_id.clone());
-        Ok(realm_id)
     }
 
     pub(super) fn member(
@@ -180,7 +244,7 @@ impl RealmRestore<'_> {
         if name == "audit.ndjson" {
             return self.audit_events(member);
         }
-        let realm_id = self.restored_realm()?;
+        let realm_id = self.realm.id().clone();
         let handled = self.restore_principal_member(name, path, member, &realm_id)?
             || self.restore_rbac_model_member(name, path, member, &realm_id)?
             || self.restore_rbac_grant_member(name, path, member, &realm_id)?
@@ -226,6 +290,7 @@ impl RealmRestore<'_> {
             (Err(e), None) => {
                 warn!(err = %e, "import audit events failed");
                 self.report.audit_events.errored += audit.events;
+                self.report.not_restored("audit_events", self.realm_slug, e);
                 Ok(())
             }
         }

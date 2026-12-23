@@ -83,6 +83,7 @@ mod login_rate_limit;
 mod mfa_verification;
 mod password_auth;
 mod realm_lifecycle;
+mod realm_restore;
 mod scim_external_ids;
 mod session_lifecycle;
 mod signing_key_cache;

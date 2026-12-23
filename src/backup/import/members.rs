@@ -49,6 +49,7 @@ impl RealmRestore<'_> {
         let progress = &mut self.progress;
         match name {
             "users.ndjson" => {
+                let factors = &self.operator_factors;
                 let mut batch = Vec::new();
                 let peppers = importer.identity.password_pepper_versions();
                 for line in NdjsonRecords::<BackupUserLine>::new(member) {
@@ -57,14 +58,23 @@ impl RealmRestore<'_> {
                     if pepper.is_some_and(|version| !peppers.contains(&version)) {
                         self.unknown_peppers += 1;
                     }
+                    if user
+                        .id
+                        .as_ref()
+                        .is_some_and(|id| self.refused_factors.contains(id))
+                    {
+                        report.users.errored += 1;
+                        report.not_restored("user", &user.email, "a second factor was refused");
+                        continue;
+                    }
                     batch.push(user);
                     if batch.len() == RESTORE_USER_BATCH {
-                        importer.import_user_batch(&batch, realm_id, opts, report)?;
+                        importer.import_user_batch(&batch, realm_id, opts, factors, report)?;
                         progress.add(batch.len() as u64);
                         batch.clear();
                     }
                 }
-                importer.import_user_batch(&batch, realm_id, opts, report)?;
+                importer.import_user_batch(&batch, realm_id, opts, factors, report)?;
                 progress.add(batch.len() as u64);
             }
             "mfa_factors.ndjson" => restore_records(
@@ -72,13 +82,21 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.mfa_factors,
+                (&mut report.mfa_factors, &mut report.conflicts),
                 |batch: &[MfaFactorExport]| {
-                    engine_results(importer.identity.import_records(
+                    let results = importer.identity.import_records(
                         realm_id,
                         ImportRecords::MfaFactors(batch),
                         overwrite,
-                    ))
+                    );
+                    for (result, factor) in results.iter().zip(batch) {
+                        if result.is_err() {
+                            self.refused_factors.insert(factor.user_id().clone());
+                        } else if overwrite && realm_id.as_uuid().is_nil() {
+                            self.operator_factors.push(factor.clone());
+                        }
+                    }
+                    engine_results(results)
                 },
             )?,
             "clients.ndjson" => {
@@ -110,7 +128,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.permissions,
+                (&mut report.permissions, &mut report.conflicts),
                 each(|record: &PermissionRecord| {
                     importer
                         .rbac
@@ -124,7 +142,7 @@ impl RealmRestore<'_> {
                     path,
                     opts,
                     progress,
-                    &mut report.roles,
+                    (&mut report.roles, &mut report.conflicts),
                     each(|role: &Role| {
                         importer
                             .rbac
@@ -138,7 +156,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.scopes,
+                (&mut report.scopes, &mut report.conflicts),
                 each(|scope: &ScopeExport| {
                     importer
                         .rbac
@@ -170,7 +188,7 @@ impl RealmRestore<'_> {
                     path,
                     opts,
                     progress,
-                    &mut report.groups,
+                    (&mut report.groups, &mut report.conflicts),
                     |batch: &[Group]| {
                         engine_results(importer.rbac.import_records(
                             realm_id,
@@ -185,7 +203,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.assignments,
+                (&mut report.assignments, &mut report.conflicts),
                 |batch: &[RoleAssignment]| {
                     engine_results(importer.rbac.import_records(
                         realm_id,
@@ -199,7 +217,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.group_memberships,
+                (&mut report.group_memberships, &mut report.conflicts),
                 |batch: &[GroupMembershipEdge]| {
                     engine_results(importer.rbac.import_records(
                         realm_id,
@@ -213,7 +231,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.user_permissions,
+                (&mut report.user_permissions, &mut report.conflicts),
                 |batch: &[UserPermissionGrant]| {
                     engine_results(importer.rbac.import_records(
                         realm_id,
@@ -222,27 +240,31 @@ impl RealmRestore<'_> {
                     ))
                 },
             )?,
-            ORGANIZATION_ROLES_MEMBER => restore_records(
-                member,
-                path,
-                opts,
-                progress,
-                &mut report.organization_roles,
-                |batch: &[OrganizationRoleGrant]| {
-                    let mut results = importer.rbac.import_records(
-                        realm_id,
-                        RbacImportRecords::OrganizationRoles(batch),
-                        overwrite,
-                    );
-                    for (result, grant) in results.iter_mut().zip(batch) {
-                        if matches!(result, Err(RbacError::RoleNotFound)) {
-                            report.conflicts.push(moved_role(grant));
-                            *result = Ok(ImportOutcome::Skipped);
+            ORGANIZATION_ROLES_MEMBER => {
+                let mut moved = Vec::new();
+                restore_records(
+                    member,
+                    path,
+                    opts,
+                    progress,
+                    (&mut report.organization_roles, &mut report.conflicts),
+                    |batch: &[OrganizationRoleGrant]| {
+                        let mut results = importer.rbac.import_records(
+                            realm_id,
+                            RbacImportRecords::OrganizationRoles(batch),
+                            overwrite,
+                        );
+                        for (result, grant) in results.iter_mut().zip(batch) {
+                            if matches!(result, Err(RbacError::RoleNotFound)) {
+                                moved.push(moved_role(grant));
+                                *result = Ok(ImportOutcome::Skipped);
+                            }
                         }
-                    }
-                    engine_results(results)
-                },
-            )?,
+                        engine_results(results)
+                    },
+                )?;
+                report.conflicts.append(&mut moved);
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -266,7 +288,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.organizations,
+                (&mut report.organizations, &mut report.conflicts),
                 |batch: &[Organization]| {
                     engine_results(importer.identity.import_records(
                         realm_id,
@@ -280,7 +302,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.organization_memberships,
+                (&mut report.organization_memberships, &mut report.conflicts),
                 |batch: &[OrganizationMembership]| {
                     engine_results(importer.identity.import_records(
                         realm_id,
@@ -294,7 +316,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.consents,
+                (&mut report.consents, &mut report.conflicts),
                 |batch: &[ConsentExport]| {
                     engine_results(importer.identity.import_records(
                         realm_id,
@@ -308,7 +330,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.agents,
+                (&mut report.agents, &mut report.conflicts),
                 |batch: &[AgentExport]| {
                     engine_results(importer.identity.import_records(
                         realm_id,
@@ -322,7 +344,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.invitations,
+                (&mut report.invitations, &mut report.conflicts),
                 |batch: &[OrganizationInvitation]| {
                     engine_results(importer.identity.import_records(
                         realm_id,
@@ -354,7 +376,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.identity_providers,
+                (&mut report.identity_providers, &mut report.conflicts),
                 each(|idp: &IdpConfig| {
                     importer
                         .identity
@@ -367,7 +389,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.federation_links,
+                (&mut report.federation_links, &mut report.conflicts),
                 |batch: &[FederationLinkExport]| {
                     engine_results(importer.identity.import_records(
                         realm_id,
@@ -381,7 +403,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.scim_mappings,
+                (&mut report.scim_mappings, &mut report.conflicts),
                 |batch: &[ScimMappingExport]| {
                     engine_results(importer.identity.import_records(
                         realm_id,
@@ -450,7 +472,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.webhook_subscriptions,
+                (&mut report.webhook_subscriptions, &mut report.conflicts),
                 each(|sub: &WebhookSubscription| {
                     importer
                         .webhooks
@@ -463,7 +485,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.revocations,
+                (&mut report.revocations, &mut report.conflicts),
                 |batch: &[RevocationExport]| {
                     engine_results(importer.identity.import_records(
                         realm_id,
@@ -477,7 +499,7 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.retiring_signing_keys,
+                (&mut report.retiring_signing_keys, &mut report.conflicts),
                 each(|key: &RetiringSigningKeyExport| {
                     importer
                         .identity
@@ -490,7 +512,10 @@ impl RealmRestore<'_> {
                 path,
                 opts,
                 progress,
-                &mut report.retiring_id_token_signing_keys,
+                (
+                    &mut report.retiring_id_token_signing_keys,
+                    &mut report.conflicts,
+                ),
                 each(|key: &RetiringSigningKeyExport| {
                     importer
                         .identity

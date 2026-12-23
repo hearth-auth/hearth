@@ -296,7 +296,10 @@ fn error_kind(e: &BackupError) -> RestoreRefusalKind {
         BackupError::RealmNotPermitted { .. } => RestoreRefusalKind::Forbidden,
         BackupError::RealmExists { .. }
         | BackupError::RealmNameTaken { .. }
-        | BackupError::RealmBeingDeleted { .. } => RestoreRefusalKind::Conflict,
+        | BackupError::RealmBeingDeleted { .. }
+        | BackupError::RestoreRunning { .. }
+        | BackupError::UnfinishedRestoreOfAnotherArchive { .. }
+        | BackupError::RestoreLost { .. } => RestoreRefusalKind::Conflict,
         _ => RestoreRefusalKind::BadRequest,
     }
 }

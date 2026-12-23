@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::{BufRead, Read};
 use std::sync::Arc;
 use std::time::Duration;
@@ -7,14 +8,14 @@ use serde::Deserialize;
 use tracing::{debug, warn};
 
 use crate::audit::{AuditEngine, AuditEvent, AuditImportPlan, ChainVerifier};
-use crate::core::{ClientId, ImportOutcome, RealmId};
+use crate::core::{ClientId, ImportOutcome, RealmId, UserId};
 use crate::identity::federation::IdpConfig;
 use crate::identity::{
     AccessTokenAuthorization, AgentExport, ApplicationStatus, ClientTrustLevel, ConsentExport,
     CreateRealmRequest, FederationLinkExport, IdentityEngine, IdentityError, ImportClientRequest,
     ImportUserRequest, MfaFactorExport, Organization, OrganizationInvitation,
-    OrganizationMembership, RawCredential, Realm, RestoredUserState, RetiringSigningKeyExport,
-    RevocationExport, ScimMappingExport, User,
+    OrganizationMembership, RawCredential, Realm, RealmRestoreStart, RealmStatus, RestoreRunId,
+    RestoredUserState, RetiringSigningKeyExport, RevocationExport, ScimMappingExport, User,
 };
 use crate::rbac::{
     Group, GroupMembershipEdge, OrganizationRoleGrant, PermissionRecord, RbacEngine, Role,
@@ -27,9 +28,13 @@ use zeroize::{Zeroize, Zeroizing};
 use super::progress::{RestoreProgress, RESTORE_PROGRESS_INTERVAL};
 use super::types::{ORGANIZATION_ROLES_MEMBER, USER_PERMISSIONS_MEMBER};
 use super::{decrypt_member, unwrap_dek, ArchiveReader, BackupError, DecryptReader};
+use realm_restore::{archive_fingerprint, Target};
+use record_names::RecordName;
 
 mod members;
 mod realm_restore;
+mod record_names;
+mod running;
 mod warnings;
 
 pub(crate) const RECOGNIZED_MEMBERS: &[&str] = &[
@@ -68,10 +73,10 @@ pub(crate) const RECOGNIZED_MEMBERS: &[&str] = &[
 const SECOND_FACTORS_MEMBER: &str = "mfa_factors.ndjson";
 
 const RESTORE_ORDER: &[&str] = &[
+    SECOND_FACTORS_MEMBER,
     "audit.ndjson",
     "revocations.ndjson",
     "users.ndjson",
-    SECOND_FACTORS_MEMBER,
     "clients.ndjson",
     "permissions.ndjson",
     "roles.ndjson",
@@ -95,15 +100,6 @@ const RESTORE_ORDER: &[&str] = &[
     "retiring_id_token_signing_keys.json",
     "scopes.ndjson",
 ];
-
-fn restore_order(mode: &RestoreMode) -> Vec<&'static str> {
-    let mut order = RESTORE_ORDER.to_vec();
-    if *mode != RestoreMode::Overwrite {
-        order.retain(|member| *member != SECOND_FACTORS_MEMBER);
-        order.insert(0, SECOND_FACTORS_MEMBER);
-    }
-    order
-}
 
 #[cfg(test)]
 const CHECKED_MEMBERS: &[&str] = &[
@@ -179,6 +175,56 @@ pub struct ImportReport {
     pub audit_events: EntityCounts,
     pub audit_chain_verified: bool,
     pub conflicts: Vec<Conflict>,
+}
+
+impl ImportReport {
+    pub fn errored(&self) -> u64 {
+        [
+            &self.realms,
+            &self.users,
+            &self.mfa_factors,
+            &self.clients,
+            &self.roles,
+            &self.permissions,
+            &self.groups,
+            &self.group_memberships,
+            &self.assignments,
+            &self.user_permissions,
+            &self.organization_roles,
+            &self.scopes,
+            &self.organizations,
+            &self.organization_memberships,
+            &self.consents,
+            &self.agents,
+            &self.identity_providers,
+            &self.federation_links,
+            &self.webhooks,
+            &self.webhook_subscriptions,
+            &self.scim_mappings,
+            &self.invitations,
+            &self.revocations,
+            &self.retiring_signing_keys,
+            &self.id_token_signing_key,
+            &self.retiring_id_token_signing_keys,
+            &self.audit_events,
+        ]
+        .iter()
+        .map(|counts| counts.errored)
+        .sum()
+    }
+
+    fn not_restored(
+        &mut self,
+        entity_type: &str,
+        identifier: &str,
+        reason: impl std::fmt::Display,
+    ) {
+        self.conflicts.push(Conflict {
+            entity_type: entity_type.to_string(),
+            identifier: identifier.to_string(),
+            reason: format!("not restored: {reason}"),
+        });
+    }
 }
 
 fn tally(counts: &mut EntityCounts, outcome: ImportOutcome) {
@@ -526,7 +572,27 @@ impl BackupImporter {
         }
 
         let target_name = opts.realm_target.as_deref().unwrap_or_else(|| realm.name());
-        self.check_target_realm(realm.id(), target_name, opts)?;
+        let archive = archive_fingerprint(reader);
+        let target = self.check_target_realm(realm.id(), target_name, &archive, opts)?;
+        if target == Target::Done {
+            report.realms.skipped += 1;
+            report.conflicts.push(Conflict {
+                entity_type: "realm".to_string(),
+                identifier: target_name.to_string(),
+                reason: "this archive already restored the realm completely; it is left as it is"
+                    .to_string(),
+            });
+            return Ok(report);
+        }
+        let filling_in = ImportOptions {
+            mode: RestoreMode::Skip,
+            ..opts.clone()
+        };
+        let opts = if target == Target::Live {
+            opts
+        } else {
+            &filling_in
+        };
         let mut restore = RealmRestore {
             importer: self,
             opts,
@@ -540,25 +606,37 @@ impl BackupImporter {
             signing_key_pkcs8: signing_key_pkcs8.map(|z| z.as_slice()),
             id_token_rsa_pkcs8: id_token_rsa_pkcs8.map(|z| z.as_slice()),
             audit: checked.audit,
-            restored_realm_id: None,
+            target,
+            start: RealmRestoreStart {
+                run: RestoreRunId::generate(),
+                archive,
+                status: match realm.status() {
+                    RealmStatus::DeletingInProgress => RealmStatus::Archived,
+                    status => status,
+                },
+            },
+            refused_factors: HashSet::new(),
+            operator_factors: Vec::new(),
             unknown_peppers: 0,
             report,
             progress: RestoreProgress::new("import", self.progress_interval),
         };
         restore.warn_about_an_older_archive(reader);
         let prefix = format!("realms/{realm_slug}/");
-        let paths: Vec<String> = restore_order(&opts.mode)
+        let paths: Vec<String> = RESTORE_ORDER
             .iter()
             .filter(|member| checked.present.contains(*member))
             .filter(|member| !(opts.dry_run && **member == "audit.ndjson"))
             .map(|member| format!("{prefix}{member}"))
             .collect();
-        reader.visit_members_in_order(&paths, &mut |path, raw| {
-            let name = path.strip_prefix(&prefix).unwrap_or(path);
-            restore.member(name, path, raw)
+        restore.while_holding_the_realm(|restore, held| {
+            reader.visit_members_in_order(&paths, &mut |path, raw| {
+                let name = path.strip_prefix(&prefix).unwrap_or(path);
+                restore.member(name, path, &mut held.reader(raw))
+            })?;
+            restore.warn_about_unknown_peppers();
+            restore.open_the_realm()
         })?;
-        restore.warn_about_unknown_peppers();
-        restore.open_the_realm()?;
         restore.progress.finish();
         Ok(restore.report)
     }
@@ -806,6 +884,7 @@ impl BackupImporter {
         requests: &[ImportUserRequest],
         realm_id: &RealmId,
         opts: &ImportOptions,
+        operator_factors: &[MfaFactorExport],
         report: &mut ImportReport,
     ) -> Result<(), BackupError> {
         if opts.dry_run {
@@ -815,7 +894,7 @@ impl BackupImporter {
         if realm_id.as_uuid().is_nil() {
             for req in requests {
                 let result = self.identity.import_admin_user(req);
-                self.settle_user_import(req, result, realm_id, opts, report)?;
+                self.settle_user_import(req, result, realm_id, opts, operator_factors, report)?;
             }
             return Ok(());
         }
@@ -831,7 +910,7 @@ impl BackupImporter {
             )));
         }
         for (req, result) in requests.iter().zip(results) {
-            self.settle_user_import(req, result, realm_id, opts, report)?;
+            self.settle_user_import(req, result, realm_id, opts, operator_factors, report)?;
         }
         Ok(())
     }
@@ -842,6 +921,7 @@ impl BackupImporter {
         result: Result<User, IdentityError>,
         realm_id: &RealmId,
         opts: &ImportOptions,
+        operator_factors: &[MfaFactorExport],
         report: &mut ImportReport,
     ) -> Result<(), BackupError> {
         match result {
@@ -861,21 +941,21 @@ impl BackupImporter {
                             self.identity
                                 .delete_user(realm_id, existing.id())
                                 .map_err(|e| identity_to_backup_err(&e))?;
-                            let again = if realm_id.as_uuid().is_nil() {
-                                self.identity.import_admin_user(req)
-                            } else {
-                                self.identity.import_user(realm_id, req)
-                            };
-                            again.map_err(|e| identity_to_backup_err(&e))?;
+                            self.import_factors_of(req, operator_factors)?;
+                            self.identity
+                                .import_admin_user(req)
+                                .map_err(|e| identity_to_backup_err(&e))?;
                             report.users.overwritten += 1;
                         }
                         Ok(None) => {
                             warn!(email = %crate::identity::email::mask_email_address(&req.email), "overwrite: user not found by email after DuplicateEmail");
                             report.users.errored += 1;
+                            report.not_restored("user", &req.email, "the address is taken");
                         }
                         Err(e) => {
                             warn!(email = %crate::identity::email::mask_email_address(&req.email), err = %e, "overwrite: could not look up existing user");
                             report.users.errored += 1;
+                            report.not_restored("user", &req.email, e);
                         }
                     }
                 }
@@ -883,6 +963,22 @@ impl BackupImporter {
             Err(e) => {
                 warn!(email = %crate::identity::email::mask_email_address(&req.email), err = %e, "import_user failed");
                 report.users.errored += 1;
+                report.not_restored("user", &req.email, e);
+            }
+        }
+        Ok(())
+    }
+
+    fn import_factors_of(
+        &self,
+        user: &ImportUserRequest,
+        operator_factors: &[MfaFactorExport],
+    ) -> Result<(), BackupError> {
+        for factor in operator_factors {
+            if Some(factor.user_id()) == user.id.as_ref() {
+                self.identity
+                    .import_mfa_factor(&RealmId::new(uuid::Uuid::nil()), factor, true)
+                    .map_err(|e| identity_to_backup_err(&e))?;
             }
         }
         Ok(())
@@ -978,16 +1074,26 @@ impl BackupImporter {
                 }
             } else {
                 report.clients.errored += 1;
+                report.not_restored(
+                    "client",
+                    &client_id_str,
+                    "the stored client was not replaced",
+                );
             }
         } else {
             report.clients.errored += 1;
+            report.not_restored(
+                "client",
+                &client_id_str,
+                "the archived client has no valid id",
+            );
         }
     }
 }
 
 #[derive(Default)]
 struct CheckedRealm {
-    present: std::collections::HashSet<&'static str>,
+    present: HashSet<&'static str>,
     realm_json: Option<Zeroizing<Vec<u8>>>,
     signing_key: Option<Zeroizing<Vec<u8>>>,
     id_token_key: Option<Zeroizing<Vec<u8>>>,
@@ -1058,7 +1164,10 @@ struct RealmRestore<'a> {
     signing_key_pkcs8: Option<&'a [u8]>,
     id_token_rsa_pkcs8: Option<&'a [u8]>,
     audit: Option<CheckedAudit>,
-    restored_realm_id: Option<RealmId>,
+    target: Target,
+    start: RealmRestoreStart,
+    refused_factors: HashSet<UserId>,
+    operator_factors: Vec<MfaFactorExport>,
     unknown_peppers: u64,
     report: ImportReport,
     progress: RestoreProgress,
@@ -1124,11 +1233,11 @@ fn restore_records<T, F>(
     path: &str,
     opts: &ImportOptions,
     progress: &mut RestoreProgress,
-    counts: &mut EntityCounts,
+    (counts, conflicts): (&mut EntityCounts, &mut Vec<Conflict>),
     mut import_batch: F,
 ) -> Result<(), BackupError>
 where
-    T: serde::de::DeserializeOwned,
+    T: serde::de::DeserializeOwned + RecordName,
     F: FnMut(&[T]) -> BatchResults,
 {
     let mut batch = Vec::new();
@@ -1136,7 +1245,13 @@ where
         let record = match record {
             Ok(record) => record,
             Err(e) => {
-                import_record_batch(&batch, path, counts, progress, &mut import_batch)?;
+                import_record_batch(
+                    &batch,
+                    path,
+                    (&mut *counts, &mut *conflicts),
+                    progress,
+                    &mut import_batch,
+                )?;
                 return Err(e);
             }
         };
@@ -1147,19 +1262,31 @@ where
         }
         batch.push(record);
         if batch.len() == RESTORE_RECORD_BATCH {
-            import_record_batch(&batch, path, counts, progress, &mut import_batch)?;
+            import_record_batch(
+                &batch,
+                path,
+                (&mut *counts, &mut *conflicts),
+                progress,
+                &mut import_batch,
+            )?;
             batch.clear();
         }
     }
-    import_record_batch(&batch, path, counts, progress, &mut import_batch)
+    import_record_batch(
+        &batch,
+        path,
+        (&mut *counts, &mut *conflicts),
+        progress,
+        &mut import_batch,
+    )
 }
 
 type BatchResults = Vec<Result<ImportOutcome, BackupError>>;
 
-fn import_record_batch<T>(
+fn import_record_batch<T: RecordName>(
     batch: &[T],
     path: &str,
-    counts: &mut EntityCounts,
+    (counts, conflicts): (&mut EntityCounts, &mut Vec<Conflict>),
     progress: &mut RestoreProgress,
     import_batch: &mut dyn FnMut(&[T]) -> BatchResults,
 ) -> Result<(), BackupError> {
@@ -1175,12 +1302,17 @@ fn import_record_batch<T>(
             batch.len()
         )));
     }
-    for result in results {
+    for (record, result) in batch.iter().zip(results) {
         match result {
             Ok(outcome) => tally(counts, outcome),
             Err(e) => {
                 warn!(member = path, err = %e, "import record failed");
                 counts.errored += 1;
+                conflicts.push(Conflict {
+                    entity_type: T::KIND.to_string(),
+                    identifier: record.record_name(),
+                    reason: format!("not restored: {e}"),
+                });
             }
         }
     }

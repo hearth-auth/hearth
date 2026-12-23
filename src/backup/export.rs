@@ -81,6 +81,18 @@ impl BackupExporter {
         dek: &[u8; 32],
         passphrase: &SecretString,
     ) -> Result<(String, DekWrappingParams), BackupError> {
+        Self::wrap_dek_at_cost(
+            dek,
+            passphrase,
+            (DEK_WRAP_M_COST, DEK_WRAP_T_COST, DEK_WRAP_P_COST),
+        )
+    }
+
+    pub(crate) fn wrap_dek_at_cost(
+        dek: &[u8; 32],
+        passphrase: &SecretString,
+        (m_cost, t_cost, p_cost): (u32, u32, u32),
+    ) -> Result<(String, DekWrappingParams), BackupError> {
         let rng = SystemRandom::new();
         let salt = generate::<[u8; 16]>(&rng)
             .map_err(|_| BackupError::Crypto("salt generation failed".into()))?
@@ -88,7 +100,13 @@ impl BackupExporter {
         let nonce_bytes = generate::<[u8; 12]>(&rng)
             .map_err(|_| BackupError::Crypto("nonce generation failed".into()))?
             .expose();
-        let mut wk = derive_dek_wrapping_key(passphrase.expose_secret().as_bytes(), &salt)?;
+        let mut wk = derive_dek_wrapping_key_with_params(
+            passphrase.expose_secret().as_bytes(),
+            &salt,
+            m_cost,
+            t_cost,
+            p_cost,
+        )?;
         let unbound = UnboundKey::new(&AES_256_GCM, &wk)
             .map_err(|_| BackupError::Crypto("AES key init failed".into()))?;
         wk.zeroize();
@@ -104,9 +122,9 @@ impl BackupExporter {
             BASE64.encode(full),
             DekWrappingParams {
                 salt_b64: BASE64.encode(salt),
-                m_cost: DEK_WRAP_M_COST,
-                t_cost: DEK_WRAP_T_COST,
-                p_cost: DEK_WRAP_P_COST,
+                m_cost,
+                t_cost,
+                p_cost,
             },
         ))
     }
@@ -250,7 +268,12 @@ impl BackupExporter {
         out: &mut MemberOutput<'_>,
     ) -> Result<(), BackupError> {
         if let Some(r) = realm {
-            out.bytes("realm.json", &Zeroizing::new(serde_json::to_vec_pretty(r)?))?;
+            out.bytes(
+                "realm.json",
+                &Zeroizing::new(serde_json::to_vec_pretty(
+                    &r.clone().without_restore_state(),
+                )?),
+            )?;
         }
 
         let pkcs8 = Zeroizing::new(
@@ -739,16 +762,6 @@ fn slugify(name: &str) -> String {
         }
     }
     slug.trim_end_matches('-').to_string()
-}
-
-fn derive_dek_wrapping_key(password: &[u8], salt: &[u8; 16]) -> Result<[u8; 32], BackupError> {
-    derive_dek_wrapping_key_with_params(
-        password,
-        salt,
-        DEK_WRAP_M_COST,
-        DEK_WRAP_T_COST,
-        DEK_WRAP_P_COST,
-    )
 }
 
 fn derive_dek_wrapping_key_with_params(

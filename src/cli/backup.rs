@@ -464,7 +464,7 @@ pub(crate) fn run_backup_restore(
     for slug in &slugs {
         let report = importer.import_realm(slug, &reader, &opts)?;
         print_import_report(slug, &report);
-        if import_report_had_errors(&report) {
+        if report.errored() > 0 {
             had_errors = true;
         }
         if system_slug.as_ref() == Some(slug) {
@@ -560,33 +560,6 @@ fn system_key_outcome(realms: &hearth::backup::EntityCounts, dry_run: bool) -> &
         (_, _, _, false) => "The archived system signing key replaced the live one",
         (_, _, _, true) => "The archived system signing key would replace the live one",
     }
-}
-
-fn import_report_had_errors(report: &hearth::backup::ImportReport) -> bool {
-    report.realms.errored > 0
-        || report.users.errored > 0
-        || report.mfa_factors.errored > 0
-        || report.clients.errored > 0
-        || report.roles.errored > 0
-        || report.permissions.errored > 0
-        || report.groups.errored > 0
-        || report.group_memberships.errored > 0
-        || report.assignments.errored > 0
-        || report.user_permissions.errored > 0
-        || report.organization_roles.errored > 0
-        || report.scopes.errored > 0
-        || report.organizations.errored > 0
-        || report.organization_memberships.errored > 0
-        || report.consents.errored > 0
-        || report.agents.errored > 0
-        || report.identity_providers.errored > 0
-        || report.federation_links.errored > 0
-        || report.webhook_subscriptions.errored > 0
-        || report.scim_mappings.errored > 0
-        || report.invitations.errored > 0
-        || report.revocations.errored > 0
-        || report.retiring_signing_keys.errored > 0
-        || report.audit_events.errored > 0
 }
 
 pub(crate) fn run_backup_verify(input: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {

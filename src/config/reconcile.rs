@@ -617,7 +617,7 @@ pub fn warn_about_unfinished_realms(engine: &dyn IdentityEngine) -> Result<(), I
                     "a delete of this realm did not finish and part of its data is still stored; \
                      finish it with DELETE /admin/realms/{realm_id} as a system-realm admin"
                 );
-            } else if realm.restore_unfinished() {
+            } else if realm.unfinished_restore().is_some() {
                 warn!(
                     realm = realm.name(),
                     %realm_id,
@@ -657,7 +657,7 @@ fn update_existing_realm(
 ) -> Result<(), IdentityError> {
     let needs_config_update = existing.config() != &realm_config;
     let needs_unarchive =
-        existing.status() == RealmStatus::Archived && !existing.restore_unfinished();
+        existing.status() == RealmStatus::Archived && existing.unfinished_restore().is_none();
     if !needs_config_update && !needs_unarchive {
         return Ok(());
     }

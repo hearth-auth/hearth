@@ -151,4 +151,5 @@ carried_by_value!(
     crate::identity::search::UserSortField,
     crate::identity::search::UserWalk,
     ra_token::OidcParams,
+    types::RestoreRunId,
 );

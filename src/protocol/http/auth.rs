@@ -540,7 +540,9 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::RealmNotFound | IdentityError::UserNotFound => {
             (StatusCode::NOT_FOUND, "not found")
         }
-        IdentityError::RealmSuspended => (StatusCode::FORBIDDEN, "realm suspended"),
+        IdentityError::RealmSuspended
+        | IdentityError::RealmRestoreRunning
+        | IdentityError::RealmRestoreLost => (StatusCode::FORBIDDEN, "realm suspended"),
         IdentityError::RealmNotArchived => (
             StatusCode::CONFLICT,
             "only archived realms can be permanently deleted",

@@ -130,7 +130,8 @@ the remaining row at the end of a run so it cannot be missed.
 each password, never the key. The target needs the same `security.password.pepper`
 as the original server, or users with peppered passwords cannot sign in. When
 its version is missing from the target's configuration, the restore warns and says
-how many users that concerns.
+how many users that concerns. That is a warning only: the exit code stays `0` and
+the realm opens, because the passwords work again as soon as you add the pepper.
 
 **An additional role of an organization member comes back only with its own role.**
 If the name now belongs to another role in the target realm, the restore skips the
@@ -516,7 +517,7 @@ hearth backup restore --input <archive> [OPTIONS]
 |---|---|---|
 | `--input`, `-i` | required | Path to the archive |
 | `--realm` | all realms | Restore only this realm (by archive slug) |
-| `--mode` | `skip` | Conflict resolution: `skip` keeps existing records. `overwrite` is **refused** when the target realm is already present — see below |
+| `--mode` | `skip` | Conflict resolution: `skip` keeps existing records. `overwrite` is **refused** when the target realm is already present, unless a restore of it did not finish — see below |
 | `--dry-run` | off | Parse and report without writing anything |
 | `--skip-verify` | off | Skip the integrity check restore runs before it writes. Only for a very large archive already verified out of band. **Refused whenever a verify key is configured** — usable only together with `--allow-unsigned` (see below) |
 | `--allow-missing-signing-key` | off | Restore anyway when the archive has no restorable signing key, accepting a freshly generated key (see below) |
@@ -594,7 +595,8 @@ hearth backup restore \
 > Restoring into a data directory where the realm is absent — the disaster-recovery case — is
 > unaffected and needs no `--mode` flag at all. To genuinely replace a live realm, delete it
 > explicitly, wait until `GET /admin/realms/{id}` answers `404`, then restore. A realm that is still
-> being deleted is refused as a restore target.
+> being deleted is refused as a restore target. A realm whose restore did not finish is not a live
+> realm: see "A restored realm stays suspended" below.
 >
 > **Fail-closed on unrecognized archive members (HEA-2160).** If the archive contains a member not recognized by the importer (for example, an archive produced by a newer or forked version of Hearth), restore aborts with exit `2` rather than silently skipping the unknown data. This prevents a partial restore from appearing successful while quietly discarding state. To recover, ensure the Hearth binary version matches or exceeds the version that produced the archive.
 
@@ -615,12 +617,26 @@ hearth backup restore \
 > untouched. A crash, a full disk or a refused record can still stop a restore halfway.
 >
 > **A restored realm stays suspended until its restore is complete.** Restore writes the realm as
-> suspended and gives it the status from the archive as its last step. When a restore stops
-> halfway, or when second factors or token revocations could not be restored, the realm stays
-> suspended, nobody can sign in to it, and `hearth serve` logs a warning for it at start-up. Run
-> the same restore again to continue it. To open the realm without the missing records, unsuspend
-> it. This covers realms that the restore creates: a `skip` or `merge` restore into a live realm
-> does not suspend it, and writes the second factors before the users they belong to.
+> suspended and gives it the status from the archive as its last step, and only when every record
+> was restored or skipped on purpose. Until then nobody can sign in to it: the sign-in pages answer
+> `503`, and `hearth serve` logs a warning for it at start-up. The report names each record that was
+> not restored, and the exit code is `1`. You have three ways on:
+>
+> - Restore **the same archive** again, in any mode. The restore continues and opens the realm when
+>   nothing is missing. In an archive with several realms, a realm that is already complete is left
+>   as it is.
+> - Restore **another archive** with `--mode overwrite` (`mode=overwrite` over HTTP). This first
+>   clears what the stopped restore wrote. Without `overwrite` another archive is refused, because
+>   the realm would be a mix of two backups.
+> - Unsuspend the realm, to open it without the missing records.
+>
+> Only one restore can work on a realm at a time, over all nodes of a cluster. A second one is
+> refused. When a node stops during a restore, another node can continue after two minutes; the same
+> node can continue at once.
+>
+> This covers realms that the restore creates. A `skip` or `merge` restore into a live realm does
+> not suspend it. In every realm, second factors are written before their users, and a user whose
+> second factor could not be restored is not written at all; the report names that user.
 >
 > **Suspended and archived realms come back as they were.** A realm that was being deleted when the
 > archive was made comes back archived.

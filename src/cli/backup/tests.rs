@@ -383,7 +383,7 @@ fn restore_exit_code_counts_every_entity_bucket() {
 
     let clean = ImportReport::default();
     assert!(
-        !import_report_had_errors(&clean),
+        clean.errored() == 0,
         "a report with no failures must not report errors"
     );
 
@@ -391,7 +391,7 @@ fn restore_exit_code_counts_every_entity_bucket() {
         let mut report = ImportReport::default();
         set(&mut report, errored.clone());
         assert!(
-            import_report_had_errors(&report),
+            report.errored() > 0,
             "a restore whose `{name}` bucket errored must set the partial \
              exit code; it was reported as a clean success"
         );

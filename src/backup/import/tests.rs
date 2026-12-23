@@ -46,11 +46,19 @@ fn make_rig_with(
     sync_mode: crate::storage::wal::SyncMode,
     identity_config: IdentityConfig,
 ) -> TestRig {
+    make_rig_over(sync_mode, identity_config, |storage| storage)
+}
+
+fn make_rig_over(
+    sync_mode: crate::storage::wal::SyncMode,
+    identity_config: IdentityConfig,
+    wrap: impl FnOnce(Arc<EmbeddedStorageEngine>) -> Arc<dyn StorageEngine>,
+) -> TestRig {
     let dir = TempDir::new().expect("tmpdir");
     let mut config = StorageConfig::dev(dir.path().to_path_buf());
     config.wal_config.sync_mode = sync_mode;
     let embedded = Arc::new(EmbeddedStorageEngine::open(config).expect("storage"));
-    let storage = Arc::clone(&embedded) as Arc<dyn StorageEngine>;
+    let storage = wrap(Arc::clone(&embedded));
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000_000))) as Arc<dyn Clock>;
     let audit = Arc::new(EmbeddedAuditEngine::new(
         Arc::clone(&storage),
