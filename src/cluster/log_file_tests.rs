@@ -232,16 +232,22 @@ async fn an_entry_that_was_moved_changed_or_put_in_clear_is_refused() {
 }
 
 #[tokio::test]
-async fn data_keys_that_no_entry_uses_are_dropped_at_the_start() {
+async fn data_keys_that_no_entry_uses_are_dropped_at_the_first_append() {
     let node = Node::new();
     for index in 1..=3 {
         node.open().append_for_test(&[put(index)]);
     }
     assert_eq!(node.data_keys(), [1, 2, 3]);
 
+    let before = std::fs::read(node.path()).unwrap();
+    assert_eq!(indexes(&mut node.open()).await, [1, 2, 3]);
+    assert_eq!(node.data_keys(), [1, 2, 3], "a start writes no data key");
+    assert_eq!(before.len(), std::fs::read(node.path()).unwrap().len());
+
     node.open().purge(log_id(2)).await.unwrap();
-    assert_eq!(indexes(&mut node.open()).await, [3]);
-    assert_eq!(node.data_keys(), [3, 5]);
+    node.open().append_for_test(&[put(4)]);
+    assert_eq!(indexes(&mut node.open()).await, [3, 4]);
+    assert_eq!(node.data_keys(), [3, 4]);
 }
 
 #[test]
@@ -281,4 +287,17 @@ fn only_the_owner_may_read_the_log() {
     std::fs::set_permissions(old.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
     drop(old.open());
     assert_eq!(mode(&old), 0o600);
+}
+
+#[tokio::test]
+async fn an_append_after_a_failed_one_makes_a_new_data_key() {
+    let node = Node::new();
+    let mut store = node.open();
+    store.append_for_test(&[put(1)]);
+    store.forget_data_key_for_test();
+    store.append_for_test(&[put(2)]);
+    assert_eq!(indexes(&mut store).await, [1, 2]);
+    drop(store);
+    assert_eq!(node.data_keys(), [1, 2]);
+    assert_eq!(indexes(&mut node.open()).await, [1, 2]);
 }

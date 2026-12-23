@@ -11,7 +11,7 @@ use redb::ReadableTable;
 use tokio::sync::Notify;
 use tracing::{debug, trace};
 
-use crate::cluster::log_file::{self, LogFile, LOG_TABLE, META_TABLE};
+use crate::cluster::log_file::{self, LogFile, DATA_KEY_TABLE, LOG_TABLE, META_TABLE};
 use crate::cluster::types::{ClusterId, HearthRaftConfig};
 use crate::storage::SealedFiles;
 
@@ -109,6 +109,17 @@ impl Inner {
         &mut self,
         entries: impl IntoIterator<Item = Entry<HearthRaftConfig>>,
     ) -> Result<(), StorageError<u64>> {
+        let written = self.write_entries(entries);
+        if written.is_err() {
+            self.seal.forget_current_key();
+        }
+        written
+    }
+
+    fn write_entries(
+        &mut self,
+        entries: impl IntoIterator<Item = Entry<HearthRaftConfig>>,
+    ) -> Result<(), StorageError<u64>> {
         let txn = self
             .db
             .begin_write()
@@ -117,6 +128,10 @@ impl Inner {
             let mut table = txn
                 .open_table(LOG_TABLE)
                 .map_err(|e| io_err(redb::Error::from(e)))?;
+            let mut keys = txn
+                .open_table(DATA_KEY_TABLE)
+                .map_err(|e| io_err(redb::Error::from(e)))?;
+            self.seal.begin(&table, &mut keys).map_err(io_err)?;
             for entry in entries {
                 let index = entry.log_id.index;
                 let plain = serde_json::to_vec(&entry).map_err(io_err)?;
@@ -182,6 +197,11 @@ impl HearthLogStore {
     #[cfg(test)]
     pub(crate) fn append_for_test(&self, entries: &[openraft::Entry<HearthRaftConfig>]) {
         self.inner.lock().unwrap().append(entries.to_vec()).unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_data_key_for_test(&self) {
+        self.inner.lock().unwrap().seal.forget_current_key();
     }
 
     pub fn cluster_identity(&self) -> Result<Arc<ClusterIdentity>, StorageError<u64>> {

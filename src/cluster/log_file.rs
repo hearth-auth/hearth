@@ -9,7 +9,8 @@ use crate::storage::{SealedFiles, StorageError};
 
 pub(super) const LOG_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("raft_log");
 pub(super) const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("raft_meta");
-const DATA_KEY_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("raft_data_keys");
+pub(super) const DATA_KEY_TABLE: TableDefinition<u64, &[u8]> =
+    TableDefinition::new("raft_data_keys");
 
 const KEY_LOG_FORMAT: &str = "log_format";
 const SEALED_LOG: &[u8] = &[1];
@@ -74,32 +75,47 @@ fn open_file(path: &Path, files: &SealedFiles) -> Result<LogFile, StorageError> 
     let db = Database::builder()
         .create_file(private_file(path)?)
         .map_err(db_err)?;
-    let txn = db.begin_write().map_err(db_err)?;
-    let seal = {
-        let log = txn.open_table(LOG_TABLE).map_err(db_err)?;
-        let mut meta = txn.open_table(META_TABLE).map_err(db_err)?;
-        let mut keys = txn.open_table(DATA_KEY_TABLE).map_err(db_err)?;
-        let format = meta
-            .get(KEY_LOG_FORMAT)
-            .map_err(db_err)?
-            .map(|format| format.value().to_vec());
-        let mut seal = LogSeal::start(files, &mut keys)?;
-        match format.as_deref() {
-            Some(SEALED_LOG) => {}
-            Some(_) => {
-                return Err(StorageError::DeserializationFailed {
-                    reason: "raft.db was written by a newer version of Hearth".to_string(),
-                });
-            }
-            None if log.is_empty().map_err(db_err)? && meta.is_empty().map_err(db_err)? => {
-                meta.insert(KEY_LOG_FORMAT, SEALED_LOG).map_err(db_err)?;
-            }
-            None => seal.reads_clear_rows = true,
-        }
-        seal.drop_unused_keys(&log, &mut keys)?;
-        seal
+    let read = db.begin_read().map_err(db_err)?;
+    let Some(meta) = existing(read.open_table(META_TABLE))? else {
+        return new_log(db, files);
     };
+    let log = existing(read.open_table(LOG_TABLE))?;
+    let keys = existing(read.open_table(DATA_KEY_TABLE))?;
+    let format = meta.get(KEY_LOG_FORMAT).map_err(db_err)?;
+    let clear = match format.as_ref().map(redb::AccessGuard::value) {
+        Some(SEALED_LOG) => false,
+        Some(_) => {
+            return Err(StorageError::DeserializationFailed {
+                reason: "raft.db was written by a newer version of Hearth".to_string(),
+            });
+        }
+        None => true,
+    };
+    let empty_log = log.map_or(Ok(true), |log| log.is_empty()).map_err(db_err)?;
+    if clear && empty_log && meta.is_empty().map_err(db_err)? {
+        return new_log(db, files);
+    }
+    let seal = LogSeal::load(files, keys.as_ref(), clear)?;
+    Ok(LogFile { db, seal })
+}
+
+fn existing<T>(table: Result<T, redb::TableError>) -> Result<Option<T>, StorageError> {
+    match table {
+        Ok(table) => Ok(Some(table)),
+        Err(redb::TableError::TableDoesNotExist(_)) => Ok(None),
+        Err(e) => Err(db_err(e)),
+    }
+}
+
+fn new_log(db: Database, files: &SealedFiles) -> Result<LogFile, StorageError> {
+    let txn = db.begin_write().map_err(db_err)?;
+    txn.open_table(LOG_TABLE).map_err(db_err)?;
+    txn.open_table(META_TABLE)
+        .map_err(db_err)?
+        .insert(KEY_LOG_FORMAT, SEALED_LOG)
+        .map_err(db_err)?;
     txn.commit().map_err(db_err)?;
+    let seal = LogSeal::load(files, None::<&redb::ReadOnlyTable<u64, &[u8]>>, false)?;
     Ok(LogFile { db, seal })
 }
 
@@ -113,6 +129,8 @@ fn sealed_copy(from: &LogFile, path: &Path, files: &SealedFiles) -> Result<LogFi
     {
         let mut log = write.open_table(LOG_TABLE).map_err(db_err)?;
         let old_log = read.open_table(LOG_TABLE).map_err(db_err)?;
+        let mut keys = write.open_table(DATA_KEY_TABLE).map_err(db_err)?;
+        to.seal.begin(&log, &mut keys)?;
         for row in old_log.iter().map_err(db_err)? {
             let (index, row) = row.map_err(db_err)?;
             let index = index.value();

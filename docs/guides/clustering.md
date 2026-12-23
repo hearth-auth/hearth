@@ -337,7 +337,7 @@ means every node must run the same build (a full-cluster restart, as the
 ### The Raft log on the disk
 
 `raft.db` holds the newest writes of the cluster until a snapshot covers them. Each log entry is
-encrypted with AES-256-GCM. Every start of a node makes a new data key, wrapped by the system KEK
+encrypted with AES-256-GCM. A node makes a new data key after every start, wrapped by the system KEK
 like the data keys of the other files. The node's vote, its log positions and the cluster ID, in the
 same file, are not encrypted. Only the user that runs Hearth can read the file (mode `0600`).
 
