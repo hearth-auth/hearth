@@ -13,8 +13,6 @@ use hearth::webhook::dispatcher::AuditEventReceiver;
 use hearth::webhook::NotifyingAuditEngine;
 
 use super::storage::NodeStorage;
-use crate::cli::config_cmd::build_permission_registry;
-use crate::cli::config_cmd::RegistrySwap;
 use crate::cli::engines::oidc_config_from;
 use crate::cli::engines::token_config_from;
 use crate::cli::keys::resolve_previous_kek;
@@ -27,7 +25,6 @@ pub(super) struct Engines<'a> {
     pub(super) cleanup_enabled: bool,
     pub(super) cleanup_interval_secs: u64,
     pub(super) window: StartUpWindow<'a>,
-    pub(super) permission_registry: RegistrySwap,
 }
 
 pub(super) async fn load_identity<'a>(
@@ -94,10 +91,6 @@ pub(super) async fn load_identity<'a>(
         &(Arc::clone(&raw_identity_engine) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>),
     );
 
-    let permission_registry: RegistrySwap = Arc::new(hearth::core::SwapCell::from_pointee(
-        build_permission_registry(config),
-    ));
-
     let engines = Engines {
         identity: raw_identity_engine,
         rbac: rbac_engine,
@@ -105,7 +98,6 @@ pub(super) async fn load_identity<'a>(
         cleanup_enabled,
         cleanup_interval_secs,
         window,
-        permission_registry,
     };
     Ok((engines, webhook_rx))
 }

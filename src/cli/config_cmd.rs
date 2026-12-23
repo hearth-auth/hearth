@@ -53,15 +53,11 @@ pub(crate) fn load_config(
     Ok(config)
 }
 
-pub(crate) type RegistrySwap =
-    Arc<hearth::core::SwapCell<hearth::rbac::registry::PermissionRegistry>>;
-
 pub(crate) struct Reloader {
     pub(crate) engine: Arc<dyn IdentityEngine>,
     pub(crate) rbac: Arc<dyn RbacEngine>,
     pub(crate) config_path: Option<PathBuf>,
     pub(crate) dev: bool,
-    pub(crate) registry: RegistrySwap,
     pub(crate) running: RestartSettings,
     pub(crate) cluster: Option<ClusterFile>,
 }
@@ -95,7 +91,7 @@ impl Reloader {
     fn apply(&self) -> bool {
         let path = self.config_path.as_deref();
         let (engine, rbac) = (self.engine.as_ref(), self.rbac.as_ref());
-        run_config_reconciliation(engine, rbac, path, self.dev, &self.registry)
+        run_config_reconciliation(engine, rbac, path, self.dev)
     }
 
     fn checked(&self) -> Option<Config> {
@@ -107,12 +103,7 @@ impl Reloader {
     }
 
     fn adopt(&self) -> bool {
-        let Some(config) = self.checked() else {
-            return false;
-        };
-        self.registry
-            .store(Arc::new(build_permission_registry(&config)));
-        true
+        self.checked().is_some()
     }
 }
 
@@ -121,7 +112,6 @@ fn run_config_reconciliation(
     rbac: &dyn RbacEngine,
     config_path: Option<&std::path::Path>,
     dev: bool,
-    registry: &hearth::core::SwapCell<hearth::rbac::registry::PermissionRegistry>,
 ) -> bool {
     let config = match load_config(dev, config_path) {
         Ok(cfg) => cfg,
@@ -176,49 +166,7 @@ fn run_config_reconciliation(
         }
     }
 
-    let new_registry = build_permission_registry(&config);
-    registry.store(Arc::new(new_registry));
-    info!("PermissionRegistry hot-swapped");
     true
-}
-
-pub(crate) fn build_permission_registry(
-    config: &Config,
-) -> hearth::rbac::registry::PermissionRegistry {
-    use hearth::rbac::registry::PermissionRegistry;
-
-    let mut registry = PermissionRegistry::default();
-    if let Some(realms) = &config.realms {
-        for (realm_name, realm_yaml) in realms {
-            match realm_yaml.to_realm_config(
-                realm_name,
-                &config.auth,
-                config.email.branding.as_ref(),
-            ) {
-                Ok(realm_config) => {
-                    let realm_registry = hearth::rbac::registry::RealmPermissionRegistry {
-                        permissions: realm_config.permissions,
-                        roles: realm_config.roles,
-                        scopes: realm_config.scopes,
-                        protected_resources: realm_config.protected_resources,
-                        claim_profile: realm_config.claim_profile,
-                    };
-                    let _ = realm_name;
-                    let realm_id = hearth::core::RealmId::new(uuid::Uuid::new_v5(
-                        &uuid::Uuid::NAMESPACE_URL,
-                        realm_name.as_bytes(),
-                    ));
-                    registry.realms.insert(realm_id, realm_registry);
-                }
-                Err(errs) => {
-                    for e in &errs {
-                        warn!(realm = %realm_name, error = %e, "registry validation error during hot-swap");
-                    }
-                }
-            }
-        }
-    }
-    registry
 }
 
 #[cfg(unix)]

@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::{ClaimMapping, ClaimProfile, ClaimSource, RealmId};
+use crate::core::{ClaimMapping, ClaimProfile, ClaimSource};
 
 use super::chain::chain_levels;
 use super::resolve::MAX_ROLE_DEPTH;
@@ -317,12 +317,6 @@ impl RealmPermissionRegistry {
             Err(errors)
         }
     }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PermissionRegistry {
-    #[serde(default)]
-    pub realms: BTreeMap<RealmId, RealmPermissionRegistry>,
 }
 
 pub fn classify_scope_string(scope: &str) -> Option<ScopeKind> {

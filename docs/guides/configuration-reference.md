@@ -1649,7 +1649,7 @@ configuration key 'security.tarpit' is no longer supported: the A-17 login tarpi
 
 Declarative role, permission, group, and scope setup for the realm's RBAC model. A role, permission or scope that leaves the file is switched off, also when its whole block leaves: it grants nothing in new tokens. The built-in roles and permissions stay. A group that leaves the file keeps its members and roles and can then be changed in the console. See [`openspec/specs/rbac-model/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/rbac-model/spec.md) for the semantic model and [`openspec/specs/custom-permissions/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/custom-permissions/spec.md) for the full registry, scope-bundle, and claim-profile surfaces.
 
-**Authoring model:** permissions, roles, and scope bundles are YAML-only. The admin UI displays them read-only. Runtime data (group memberships, user role assignments, user extras, OAuth consents) is admin-UI-managed. A YAML reload hot-swaps the registry via `ArcSwap`; dangling references are handled lazily (fail-closed at resolution).
+**Authoring model:** permissions, roles, and scope bundles are YAML-only. The admin UI displays them read-only. Runtime data (group memberships, user role assignments, user extras, OAuth consents) is admin-UI-managed. A reload applies them without a restart; a reference to something that is switched off grants nothing.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|

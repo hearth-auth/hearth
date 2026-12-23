@@ -210,7 +210,6 @@ fn reloader_for(
             .unwrap_or_default(),
         config_path: path,
         dev,
-        registry: Arc::clone(&engines.permission_registry),
         cluster,
     })
 }
