@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use hearth::core::RealmId;
-use hearth::identity::{CleartextPassword, CreateUserRequest, SessionContext};
+use hearth::identity::{CleartextPassword, CreateUserRequest, IdentityError, SessionContext};
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
@@ -1727,7 +1727,8 @@ async fn an_administrator_unlocks_an_account_through_the_admin_api() {
         .expect("password");
     let sign_in = |text: &str| id.verify_password(&realm, user.id(), &password(text));
     while sign_in("wrong-guess").is_ok() {}
-    assert!(sign_in(right).is_err(), "the account must be locked");
+    let locked = sign_in(right);
+    assert!(matches!(locked, Err(IdentityError::RateLimited)));
 
     let app = build_app(&h);
     for (body, unlocked) in [
