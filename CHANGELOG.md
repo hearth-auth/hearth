@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Security
+- **SAML sign-in reads the user's identity only from the signed part of the response.** What the
+  signature check verifies and what Hearth reads as the user are now the same bytes, and a
+  signature block with comments or unexpected elements is refused. Everyone who uses SAML sign-in
+  should upgrade (#1147).
+- The SAML reader caps the namespace declarations in a response (#1147).
+
+### Fixed
+- **SAML responses in the form that Okta and Keycloak send are accepted**: a `PrefixList` on
+  exclusive canonicalization, any prefix for the signature, and an attribute that occurs more than
+  once. An attribute that `attribute_map` maps to a user field must still occur once (#1147).
+- A SAML certificate whose BEGIN and END lines are out of order is refused as invalid. Before, it
+  caused a panic (#1147).
+
 ## [4.18.6] — 2026-12-18
 
 ### Fixed
