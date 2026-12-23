@@ -15,6 +15,7 @@ mod archive_checks;
 mod clients;
 mod large_members;
 mod modes;
+mod realm_state;
 mod round_trip;
 mod users;
 
@@ -45,11 +46,19 @@ fn make_rig_with(
     sync_mode: crate::storage::wal::SyncMode,
     identity_config: IdentityConfig,
 ) -> TestRig {
+    make_rig_over(sync_mode, identity_config, |storage| storage)
+}
+
+fn make_rig_over(
+    sync_mode: crate::storage::wal::SyncMode,
+    identity_config: IdentityConfig,
+    wrap: impl FnOnce(Arc<EmbeddedStorageEngine>) -> Arc<dyn StorageEngine>,
+) -> TestRig {
     let dir = TempDir::new().expect("tmpdir");
     let mut config = StorageConfig::dev(dir.path().to_path_buf());
     config.wal_config.sync_mode = sync_mode;
     let embedded = Arc::new(EmbeddedStorageEngine::open(config).expect("storage"));
-    let storage = Arc::clone(&embedded) as Arc<dyn StorageEngine>;
+    let storage = wrap(Arc::clone(&embedded));
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000_000))) as Arc<dyn Clock>;
     let audit = Arc::new(EmbeddedAuditEngine::new(
         Arc::clone(&storage),
@@ -164,8 +173,6 @@ fn make_archive(
     extra: &[(&str, &str)],
     raw: &[(&str, &[u8])],
 ) -> std::path::PathBuf {
-    let archive_path = tmp.path().join("test.hearth-backup");
-
     let realm_json = serde_json::json!({
         "id": realm_uuid,
         "name": slug,
@@ -174,8 +181,20 @@ fn make_archive(
         "created_at": 0,
         "updated_at": 0
     });
+    make_archive_of(tmp, slug, &realm_json, users_ndjson, extra, raw)
+}
 
-    let realm_bytes = serde_json::to_vec(&realm_json).expect("serialize realm");
+fn make_archive_of(
+    tmp: &TempDir,
+    slug: &str,
+    realm_json: &serde_json::Value,
+    users_ndjson: &str,
+    extra: &[(&str, &str)],
+    raw: &[(&str, &[u8])],
+) -> std::path::PathBuf {
+    let archive_path = tmp.path().join("test.hearth-backup");
+    let realm_uuid = realm_json["id"].as_str().expect("realm id");
+    let realm_bytes = serde_json::to_vec(realm_json).expect("serialize realm");
     let users_bytes = users_ndjson.as_bytes();
 
     let dek = BackupExporter::generate_dek().expect("generate DEK");
@@ -223,6 +242,7 @@ fn make_archive(
     for (member, plaintext) in extra {
         let path = format!("realms/{slug}/{member}");
         let encrypted = encrypt_member(&path, plaintext.as_bytes(), &dek).expect("encrypt member");
+        writer.forget_member(&path);
         writer.add_file(&path, &encrypted).expect("add member");
     }
     for (member, bytes) in raw {

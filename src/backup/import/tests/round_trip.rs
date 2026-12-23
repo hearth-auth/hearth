@@ -14,6 +14,9 @@ use crate::rbac::{
 };
 use crate::storage::wal::SyncMode;
 
+mod taken_names;
+mod unfinished;
+
 const SLUG: &str = "round-trip";
 const PASSWORD: &str = "correct horse battery staple";
 

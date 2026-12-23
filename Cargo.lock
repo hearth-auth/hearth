@@ -1398,6 +1398,7 @@ dependencies = [
  "hearth-test-support",
  "openraft",
  "proptest",
+ "secrecy",
  "serde_json",
  "tempfile",
  "tokio",

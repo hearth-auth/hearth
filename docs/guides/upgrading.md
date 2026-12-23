@@ -603,10 +603,8 @@ from a backup.
 > **Restore offline, before the new cluster first starts.** Realms come from `hearth.yaml`:
 > `POST /admin/realms` answers `405`, and at every start-up the server creates each declared realm
 > that is missing — with a **new** id and a **new** signing key. A restore into a cluster that has
-> already started therefore finds each realm's name taken, skips the archived realm record and its
-> signing key (reported as a conflict, not an error), and writes the realm's users and clients
-> under the archive's old realm id. The realms are then empty under their names, every token they
-> issued stops validating, and nothing fails. Restoring into an empty data directory before the
+> already started therefore finds each realm's name taken by another id, and refuses the realm
+> before it writes anything (exit code `2`). Restoring into an empty data directory before the
 > first start avoids this: start-up then finds each realm already there, under its archived id.
 
 **What the rebuild does not bring back.** Read this before you schedule the window:

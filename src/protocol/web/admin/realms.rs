@@ -242,7 +242,7 @@ pub async fn admin_realm_delete(
             Err(IdentityError::RealmNotFound) => {
                 super::handlers_common::not_found("Realm not found")
             }
-            Err(e @ IdentityError::RealmNotArchived) => {
+            Err(e @ (IdentityError::RealmNotArchived | IdentityError::RealmRestoreRunning)) => {
                 super::handlers_common::bad_request(&e.to_string())
             }
             Err(e) => {

@@ -1893,6 +1893,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description HEARTH_BACKUP_PASSPHRASE is not set on the server */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     adminBackupRestore: {
@@ -1908,8 +1915,29 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Restore complete */
+            /** @description The restore ran. counts holds the created, skipped, overwritten and errored records of each realm, records_not_restored the number that was refused, returned the users and rights that the live realm did not have, and errors the reasons. A realm with refused records stays suspended when this restore created it. */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A realm of the archive cannot be restored now: it is live, being deleted, already restored by this archive (mode=overwrite), or another restore of it runs. When a part of the archive was restored, the body holds the same fields as the 200 answer */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description HEARTH_BACKUP_PASSPHRASE is not set on the server */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The server has too little free space for the uploaded archive */
+            507: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3142,7 +3170,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED) */
+            /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED), or a backup restore works on it (HEARTH_REALM_RESTORE_RUNNING) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3185,7 +3213,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED) */
+            /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED), or a backup restore works on it (HEARTH_REALM_RESTORE_RUNNING) */
             409: {
                 headers: {
                     [name: string]: unknown;

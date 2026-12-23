@@ -120,12 +120,12 @@ pub use types::{
     ImportUserRequest, InvitationStatus, MfaFactorExport, MfaProof, MigrationReport, Organization,
     OrganizationConfig, OrganizationInvitation, OrganizationMembership, OrganizationRole,
     OrganizationStatus, Page, PasswordEmail, PasswordEmailKind, PasswordPolicy,
-    PendingAuthorizationRequest, RawCredential, Realm, RealmConfig, RealmQuotaConfig, RealmStatus,
-    RegisterUserRequest, RegisterUserResponse, RegistrationPolicy, RequiredAction,
-    RestoredUserState, ScimMappingExport, ScimMappingKind, Session, SessionContext,
-    SessionLimitPolicy, SignInMethod, UpdateOrganizationRequest, UpdateRealmRequest,
-    UpdateUserRequest, UpdateWebhookRequest, User, UserStatus, VerificationOrigin,
-    WebAuthnAttestationPolicy, Webhook,
+    PendingAuthorizationRequest, RawCredential, Realm, RealmConfig, RealmQuotaConfig,
+    RealmRestoreStart, RealmStatus, RegisterUserRequest, RegisterUserResponse, RegistrationPolicy,
+    RequiredAction, RestoreRunId, RestoredUserState, ScimMappingExport, ScimMappingKind, Session,
+    SessionContext, SessionLimitPolicy, SignInMethod, UpdateOrganizationRequest,
+    UpdateRealmRequest, UpdateUserRequest, UpdateWebhookRequest, User, UserStatus,
+    VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
     AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentCredential,

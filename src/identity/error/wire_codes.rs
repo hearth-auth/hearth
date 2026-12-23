@@ -62,6 +62,9 @@ impl IdentityError {
             Self::SessionNotFound => Some("HEARTH_SESSION_NOT_FOUND"),
 
             Self::RealmSuspended => Some("HEARTH_REALM_SUSPENDED"),
+            Self::RealmRestoreRunning | Self::RealmRestoreLost => {
+                Some("HEARTH_REALM_RESTORE_RUNNING")
+            }
 
             Self::InvalidInput { .. } | Self::InvalidAttribute { .. } => {
                 Some("HEARTH_INVALID_INPUT")

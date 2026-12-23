@@ -577,4 +577,11 @@ impl KeyEngine for EmbeddedIdentityEngine {
         }
         Ok(())
     }
+
+    fn check_realm_settings(
+        &self,
+        config: &crate::identity::RealmConfig,
+    ) -> Result<(), IdentityError> {
+        self.check_realm_argon2_floor(config)
+    }
 }

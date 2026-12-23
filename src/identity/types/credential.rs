@@ -28,6 +28,14 @@ pub enum MfaFactorExport {
     },
 }
 
+impl MfaFactorExport {
+    pub fn user_id(&self) -> &UserId {
+        match self {
+            Self::Totp { user_id, .. } | Self::Passkey { user_id, .. } => user_id,
+        }
+    }
+}
+
 impl std::fmt::Debug for MfaFactorExport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

@@ -5,6 +5,7 @@ use super::templates::Flash;
 #[derive(Template)]
 #[template(path = "ui/errors/not_found.html")]
 pub(crate) struct NotFoundTemplate {
+    pub(crate) title: &'static str,
     pub(crate) message: String,
     pub(crate) chrome: bool,
     pub(crate) active: &'static str,
@@ -21,7 +22,12 @@ pub(crate) struct NotFoundTemplate {
 
 impl NotFoundTemplate {
     pub(crate) fn new(message: String) -> Self {
+        Self::titled("Not Found", message)
+    }
+
+    pub(crate) fn titled(title: &'static str, message: String) -> Self {
         Self {
+            title,
             message,
             chrome: false,
             active: "",
@@ -145,6 +151,7 @@ pub(crate) fn not_found_authed(
 ) -> Response {
     render_status(
         &NotFoundTemplate {
+            title: "Not Found",
             message: msg.to_string(),
             chrome: true,
             active: "",

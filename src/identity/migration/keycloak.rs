@@ -130,7 +130,7 @@ impl KeycloakImporter {
         };
         let realm = self
             .identity
-            .import_realm(&realm_request, realm_id_hint, None)?;
+            .import_realm(&realm_request, realm_id_hint, None, None)?;
         let realm_id = realm.id().clone();
         report.realm_id = Some(realm_id.clone());
 

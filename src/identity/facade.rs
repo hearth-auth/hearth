@@ -15,15 +15,15 @@ use super::{
     OidcDiscoveryDocument, OidcTokenResponse, OperatorToken, OperatorTokenIssuer, Organization,
     OrganizationId, OrganizationInvitation, OrganizationMembership, OrganizationRole, Page,
     PageRequest, PagedResult, PasswordEmail, PasswordEmailKind, PendingAuthorizationRequest,
-    PushedAuthorizationRequest, PushedAuthorizationResponse, Realm, RealmId, RealmStatus,
-    RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
-    RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
-    RevocationExport, ScimMappingExport, SecondFactors, Session, SessionContext, SessionId,
-    SignInMethod, SignedIn, Timestamp, TokenClaims, TokenExchangeRequest,
-    TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
-    TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
-    UpdateUserRequest, UpdateWebhookRequest, User, UserId, UserInfoResponse, VerificationOrigin,
-    WebAuthnAuthResult, WebAuthnCredentialInfo, Webhook, WebhookId,
+    PushedAuthorizationRequest, PushedAuthorizationResponse, Realm, RealmConfig, RealmId,
+    RealmStatus, RefreshBindContext, RegisterClientRequest, RegisterUserRequest,
+    RegisterUserResponse, RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode,
+    RetiringSigningKeyExport, RevocationExport, ScimMappingExport, SecondFactors, Session,
+    SessionContext, SessionId, SignInMethod, SignedIn, Timestamp, TokenClaims,
+    TokenExchangeRequest, TokenIntrospectionRequest, TokenIssuanceContext, TokenPair,
+    TokenRevocationRequest, TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest,
+    UpdateRealmRequest, UpdateUserRequest, UpdateWebhookRequest, User, UserId, UserInfoResponse,
+    VerificationOrigin, WebAuthnAuthResult, WebAuthnCredentialInfo, Webhook, WebhookId,
 };
 
 mod carried;
@@ -964,7 +964,30 @@ identity_facade! {
             request: &CreateRealmRequest,
             requested_id: Option<RealmId>,
             signing_key_pkcs8: Option<&[u8]>,
+            restore: Option<&types::RealmRestoreStart>,
         ) -> Result<Realm, IdentityError>;
+        fn continue_realm_restore(
+            realm_id: &RealmId,
+            restore: &types::RealmRestoreStart,
+        ) -> Result<(), IdentityError>;
+        fn restart_realm_restore(
+            realm_id: &RealmId,
+            request: &CreateRealmRequest,
+            signing_key_pkcs8: Option<&[u8]>,
+            restore: &types::RealmRestoreStart,
+        ) -> Result<(), IdentityError>;
+        fn renew_realm_restore(
+            realm_id: &RealmId,
+            run: types::RestoreRunId,
+        ) -> Result<(), IdentityError>;
+        fn stop_realm_restore(
+            realm_id: &RealmId,
+            run: types::RestoreRunId,
+        ) -> Result<(), IdentityError>;
+        fn finish_realm_restore(
+            realm_id: &RealmId,
+            run: types::RestoreRunId,
+        ) -> Result<(), IdentityError>;
         fn import_user(
             realm_id: &RealmId,
             request: &ImportUserRequest,
@@ -983,6 +1006,7 @@ identity_facade! {
             signing_key_pkcs8: Option<&[u8]>,
             id_token_rsa_pkcs8: Option<&[u8]>,
         ) -> Result<(), IdentityError>;
+        fn check_realm_settings(config: &RealmConfig) -> Result<(), IdentityError>;
         fn import_client(
             realm_id: &RealmId,
             request: &ImportClientRequest,

@@ -378,7 +378,7 @@ impl CredentialEngine for EmbeddedIdentityEngine {
                 if let Some(days) = max_age_days {
                     let max_age_micros = i64::from(days) * 24 * 60 * 60 * 1_000_000;
                     let now = self.clock.now().as_micros();
-                    if now - cred.created_at > max_age_micros {
+                    if now.saturating_sub(cred.created_at) > max_age_micros {
                         return Err(IdentityError::PasswordExpired);
                     }
                 }

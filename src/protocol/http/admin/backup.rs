@@ -53,6 +53,14 @@ pub(super) async fn admin_backup_create(
         Err(e) => return e.into_response(),
     };
 
+    if let Err(missing) = crate::backup::passphrase::required_passphrase_from_env() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"error": missing})),
+        )
+            .into_response();
+    }
+
     if let Err(e) = check_export_rate_limit(&state, &auth.user_id) {
         return e.into_response();
     }
@@ -195,6 +203,14 @@ pub(super) async fn admin_backup_restore(
         }
     };
 
+    let announced = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|length| length.to_str().ok()?.parse().ok())
+        .unwrap_or(0);
+    if let Err(e) = crate::backup::check_room(announced) {
+        return no_room(&e);
+    }
+
     let file_found = match spool_restore_upload(&mut multipart, &mut async_tmp).await {
         Ok(found) => found,
         Err(response) => return response,
@@ -238,6 +254,14 @@ pub(super) async fn admin_backup_restore(
     restore_response(result, dry_run)
 }
 
+fn no_room(e: &std::io::Error) -> axum::response::Response {
+    (
+        StatusCode::INSUFFICIENT_STORAGE,
+        Json(serde_json::json!({"error": e.to_string()})),
+    )
+        .into_response()
+}
+
 async fn spool_restore_upload(
     multipart: &mut axum::extract::Multipart,
     async_tmp: &mut tokio::fs::File,
@@ -255,6 +279,9 @@ async fn spool_restore_upload(
         loop {
             match field.chunk().await {
                 Ok(Some(chunk)) => {
+                    if let Err(e) = crate::backup::check_room(chunk.len() as u64) {
+                        return Err(no_room(&e));
+                    }
                     if let Err(e) = async_tmp.write_all(&chunk).await {
                         return Err((
                             StatusCode::INTERNAL_SERVER_ERROR,
@@ -295,65 +322,54 @@ type RestoreResult = Result<
 
 fn restore_response(result: RestoreResult, dry_run: bool) -> axum::response::Response {
     match result {
-        Err(crate::backup::RestoreRefusal {
-            kind,
-            code: Some(code),
-            message,
-            ..
-        }) => (
-            restore_refusal_status(kind),
-            Json(serde_json::json!({"error": code, "error_description": message})),
-        )
-            .into_response(),
-        Err(crate::backup::RestoreRefusal {
-            kind,
-            code: None,
-            message,
-            ..
-        }) => (
-            restore_refusal_status(kind),
-            Json(serde_json::json!({"error": message})),
-        )
-            .into_response(),
-        Ok(reports) => restore_report_response(&reports, dry_run),
+        Err(refusal) => {
+            let mut body = if refusal.reports.is_empty() {
+                serde_json::json!({})
+            } else {
+                restore_report(&refusal.reports, dry_run)
+            };
+            if let Some(code) = refusal.code {
+                body["error"] = serde_json::json!(code);
+                body["error_description"] = serde_json::json!(refusal.message);
+            } else {
+                body["error"] = serde_json::json!(refusal.message);
+            }
+            (restore_refusal_status(refusal.kind), Json(body)).into_response()
+        }
+        Ok(reports) => Json(restore_report(&reports, dry_run)).into_response(),
     }
 }
 
-fn restore_report_response(
+fn restore_report(
     reports: &std::collections::HashMap<String, crate::backup::ImportReport>,
     dry_run: bool,
-) -> axum::response::Response {
+) -> serde_json::Value {
     let mut realms_restored = 0u64;
+    let mut not_restored = 0u64;
     let mut counts = serde_json::Map::new();
+    let mut returned: Vec<serde_json::Value> = Vec::new();
     let mut errors: Vec<serde_json::Value> = Vec::new();
 
     for (slug, report) in reports {
+        not_restored += report.errored();
         if report.realms.created > 0 || report.realms.overwritten > 0 {
             realms_restored += 1;
         }
         counts.insert(
             slug.clone(),
-            serde_json::json!({
-                "users": {
-                    "created": report.users.created,
-                    "skipped": report.users.skipped,
-                    "overwritten": report.users.overwritten,
-                    "errored": report.users.errored,
-                },
-                "mfa_factors": {
-                    "created": report.mfa_factors.created,
-                    "skipped": report.mfa_factors.skipped,
-                    "overwritten": report.mfa_factors.overwritten,
-                    "errored": report.mfa_factors.errored,
-                },
-                "clients": {
-                    "created": report.clients.created,
-                    "skipped": report.clients.skipped,
-                    "overwritten": report.clients.overwritten,
-                    "errored": report.clients.errored,
-                },
-            }),
+            report
+                .families()
+                .into_iter()
+                .map(|(family, counts)| (family, serde_json::json!(counts)))
+                .collect(),
         );
+        for record in report.returned.iter().flatten() {
+            returned.push(serde_json::json!({
+                "realm": slug,
+                "entity_type": record.entity_type,
+                "identifier": record.identifier,
+            }));
+        }
         for conflict in &report.conflicts {
             errors.push(serde_json::json!({
                 "realm": slug,
@@ -364,14 +380,12 @@ fn restore_report_response(
         }
     }
 
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "realms_restored": realms_restored,
-            "counts": counts,
-            "errors": errors,
-            "dry_run": dry_run,
-        })),
-    )
-        .into_response()
+    serde_json::json!({
+        "realms_restored": realms_restored,
+        "records_not_restored": not_restored,
+        "counts": counts,
+        "returned": returned,
+        "errors": errors,
+        "dry_run": dry_run,
+    })
 }

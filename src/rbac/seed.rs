@@ -91,6 +91,10 @@ struct SeedRoleSpec {
     scope_kind: RoleScopeKind,
 }
 
+pub(crate) fn is_seed_role(name: &str) -> bool {
+    SEED_ROLES.iter().any(|spec| spec.name == name)
+}
+
 const SEED_ROLES: &[SeedRoleSpec] = &[
     SeedRoleSpec {
         name: "realm.admin",

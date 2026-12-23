@@ -170,6 +170,9 @@ impl EmbeddedIdentityEngine {
                 keys::encode_user_id(user_id),
                 keys::encode_ra_generation(user_id),
             ]);
+            let (mut conditions, factors) = self.second_factor_rows(realm_id, user_id)?;
+            conditions.push(unchanged);
+            deletes.extend(factors);
             let (email_row, owner) = self.email_index_row(realm_id, user.email())?;
             if owner.as_ref() == Some(user_id) {
                 deletes.push(email_row.key);
@@ -183,8 +186,9 @@ impl EmbeddedIdentityEngine {
                     })?,
                 ));
             }
-            if self.write_if(realm_id, &[unchanged], &puts, &deletes)? {
+            if self.write_if(realm_id, &conditions, &puts, &deletes)? {
                 self.cascade_user_rows(realm_id, user_id)?;
+                self.delete_second_factors(realm_id, user_id)?;
                 return Ok(true);
             }
         }

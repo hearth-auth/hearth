@@ -179,6 +179,7 @@ fn identity_config(
         slug_cooldown_secs,
         max_act_chain_depth: config.security.max_act_chain_depth,
         key_encryption_key: storage_kek,
+        cluster_node_id: config.cluster.as_ref().map(|cluster| cluster.node_id),
         ..IdentityConfig::default()
     };
 

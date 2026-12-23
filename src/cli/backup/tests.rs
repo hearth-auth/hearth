@@ -383,7 +383,7 @@ fn restore_exit_code_counts_every_entity_bucket() {
 
     let clean = ImportReport::default();
     assert!(
-        !import_report_had_errors(&clean),
+        clean.errored() == 0,
         "a report with no failures must not report errors"
     );
 
@@ -391,7 +391,7 @@ fn restore_exit_code_counts_every_entity_bucket() {
         let mut report = ImportReport::default();
         set(&mut report, errored.clone());
         assert!(
-            import_report_had_errors(&report),
+            report.errored() > 0,
             "a restore whose `{name}` bucket errored must set the partial \
              exit code; it was reported as a clean success"
         );
@@ -694,8 +694,19 @@ fn the_cli_rejects_an_unknown_restore_mode() {
 #[test]
 fn restore_names_files_that_the_service_user_does_not_own() {
     let data_dir = std::path::Path::new("/var/lib/hearth/data");
-    assert_eq!(owner_warning(data_dir, &[999, 999], 999), None);
-    let warning = owner_warning(data_dir, &[999, 0], 999).expect("a file of another user");
+    for quiet in [
+        owner_warning(data_dir, &[999, 999], 999),
+        owner_warning(data_dir, &[999, 999], 0),
+        owner_warning(data_dir, &[0, 0], 0),
+    ] {
+        assert_eq!(quiet, None);
+    }
+    let created_by_root = owner_warning(data_dir, &[0, 0], 999).expect("a new directory of root");
+    assert!(
+        created_by_root.contains("chown -R 999 "),
+        "{created_by_root}"
+    );
+    let warning = owner_warning(data_dir, &[999, 0], 0).expect("a file of another user");
     assert!(
         warning.contains("chown -R 999 '/var/lib/hearth/data'"),
         "{warning}"
