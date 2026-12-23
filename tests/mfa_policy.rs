@@ -631,7 +631,7 @@ impl Drop for Server {
     }
 }
 
-fn mfa_off_warnings(log: &std::path::Path) -> Vec<serde_json::Value> {
+fn warnings_with(log: &std::path::Path, text: &str) -> Vec<serde_json::Value> {
     std::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
@@ -640,7 +640,7 @@ fn mfa_off_warnings(log: &std::path::Path) -> Vec<serde_json::Value> {
             event["level"] == "WARN"
                 && event["fields"]["message"]
                     .as_str()
-                    .is_some_and(|m| m.starts_with("MFA is NOT required"))
+                    .is_some_and(|m| m.contains(text))
         })
         .collect()
 }
@@ -683,7 +683,7 @@ fn serve_warns_at_startup_about_a_realm_with_mfa_off() {
     );
 
     let warnings = poll::blocking::eventually(Duration::from_secs(30), || {
-        let warnings = mfa_off_warnings(&log);
+        let warnings = warnings_with(&log, "MFA is NOT required");
         if warnings.is_empty() {
             Err(format!(
                 "no MFA-off startup warning; log:\n{}",
@@ -705,4 +705,87 @@ fn serve_warns_at_startup_about_a_realm_with_mfa_off() {
     let named: Vec<&str> = realms.split(", ").collect();
     assert!(named.contains(&"mfa-off"), "realms: {realms}");
     assert!(!named.contains(&"mfa-on"), "realms: {realms}");
+}
+
+#[cfg(feature = "dev-endpoints")]
+#[tokio::test]
+async fn a_reload_warns_about_a_requirement_that_the_shorter_list_cannot_meet() {
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind to port 0")
+        .local_addr()
+        .expect("local addr")
+        .port();
+    let config = dir.path().join("hearth.yaml");
+    let offer = |method: &str| {
+        let file = format!(
+            "storage:\n  data_dir: \"{}\"\n\
+             observability:\n  log_format: json\n\
+             realms:\n  dev-realm:\n    auth:\n      mfa_required: false\n      mfa_methods: [{method}]\n",
+            dir.path().join("data").display()
+        );
+        std::fs::write(&config, file).expect("write config");
+    };
+    offer("totp");
+    let log = dir.path().join("serve.log");
+    let log_file = std::fs::File::create(&log).expect("create log file");
+    let server = Server(
+        Command::new(env!("CARGO_BIN_EXE_hearth"))
+            .args(["serve", "--dev", "--port", &port.to_string(), "--config"])
+            .arg(&config)
+            .stdout(log_file.try_clone().expect("clone log file"))
+            .stderr(log_file)
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("spawn hearth serve"),
+    );
+    let base = format!("http://127.0.0.1:{port}");
+    let http = reqwest::Client::new();
+    let first: serde_json::Value = poll::eventually(Duration::from_secs(30), || async {
+        let answer = http.get(format!("{base}/dev/credentials")).send().await?;
+        answer.error_for_status()?.json().await
+    })
+    .await;
+    let token = first["access_token"].as_str().expect("token");
+    let realm = first["realm_id"].as_str().expect("realm_id");
+    for n in 0..23 {
+        let org = serde_json::json!({
+            "slug": format!("org-{n}"),
+            "display_name": format!("Org {n}"),
+            "mfa_required": true,
+        });
+        let answer = http
+            .post(format!("{base}/admin/organizations"))
+            .bearer_auth(token)
+            .header("X-Realm-ID", realm)
+            .json(&org)
+            .send()
+            .await
+            .expect("answer");
+        assert_eq!(answer.status(), 201);
+    }
+    let text = "nobody can meet the requirement";
+    assert!(warnings_with(&log, text).is_empty());
+
+    offer("email_otp");
+    let hup = Command::new("kill")
+        .args(["-HUP", &server.0.id().to_string()])
+        .status()
+        .expect("kill");
+    assert!(hup.success());
+    let warnings = poll::blocking::eventually(Duration::from_secs(30), || {
+        let warnings = warnings_with(&log, text);
+        if warnings.is_empty() {
+            return Err(std::fs::read_to_string(&log).unwrap_or_default());
+        }
+        Ok(warnings)
+    });
+    let named = warnings[0]["fields"]["organizations"]
+        .as_str()
+        .expect("names");
+    assert_eq!(named.matches("rg").count(), 20, "{named}");
+    assert!(named.ends_with(" and 3 more"), "{named}");
 }

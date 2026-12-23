@@ -34,7 +34,7 @@ use crate::report_startup_fatal;
 mod background;
 mod guards;
 mod identity;
-mod reconcile;
+pub(crate) mod reconcile;
 mod router;
 mod setup;
 mod storage;
