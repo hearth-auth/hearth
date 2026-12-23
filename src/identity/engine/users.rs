@@ -61,6 +61,23 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
+    pub(super) fn display_name_or_full_name(
+        display_name: &str,
+        first_name: &str,
+        last_name: &str,
+    ) -> Result<String, IdentityError> {
+        if !display_name.trim().is_empty() {
+            return validation::validate_display_name(display_name);
+        }
+        let full_name = format!("{first_name} {last_name}").trim().to_string();
+        if full_name.is_empty() {
+            return Err(IdentityError::InvalidInput {
+                reason: "Display name or first/last name is required".to_string(),
+            });
+        }
+        validation::validate_display_name(&full_name)
+    }
+
     pub(super) fn create_user_with_status(
         &self,
         realm_id: &RealmId,
@@ -81,17 +98,8 @@ impl EmbeddedIdentityEngine {
         let email = validation::validate_email(&request.email)?;
         let first_name = validation::validate_name_part(&request.first_name, "First name")?;
         let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
-        let display_name = if request.display_name.trim().is_empty() {
-            let synthesized = format!("{first_name} {last_name}").trim().to_string();
-            if synthesized.is_empty() {
-                return Err(IdentityError::InvalidInput {
-                    reason: "Display name or first/last name is required".to_string(),
-                });
-            }
-            validation::validate_display_name(&synthesized)?
-        } else {
-            validation::validate_display_name(&request.display_name)?
-        };
+        let display_name =
+            Self::display_name_or_full_name(&request.display_name, &first_name, &last_name)?;
 
         let user_id = UserId::generate();
         let now = self.clock.now();
@@ -289,7 +297,7 @@ impl EmbeddedIdentityEngine {
         linked: impl Fn() -> Result<RowChange, IdentityError>,
         audit_ctx: Option<&AuditContext>,
     ) -> Result<User, IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_active_or_importing_realm(realm_id)?;
 
         let actor = audit_ctx.map_or(Actor::System, |ctx| ctx.actor.clone());
         let (_, user) = self
@@ -740,7 +748,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         request: &UpdateUserRequest,
     ) -> Result<User, IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_active_or_importing_realm(realm_id)?;
         self.update_user_impl(realm_id, user_id, request, None, None)
     }
 

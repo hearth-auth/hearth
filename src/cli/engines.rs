@@ -3,9 +3,7 @@ use std::sync::Arc;
 use hearth::audit::EmbeddedAuditEngine;
 use hearth::config::{Config, StorageSection};
 use hearth::core::{Clock, SystemClock};
-use hearth::identity::{
-    CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, OidcConfig, TokenConfig,
-};
+use hearth::identity::{EmbeddedIdentityEngine, IdentityConfig, OidcConfig, TokenConfig};
 use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
@@ -90,11 +88,6 @@ pub(crate) fn token_config_from(config: &Config) -> TokenConfig {
     tc
 }
 
-type AdminEngines = (
-    Arc<dyn hearth::identity::IdentityEngine>,
-    Arc<dyn hearth::rbac::RbacEngine>,
-);
-
 pub(crate) type AllEngines = (
     Arc<dyn hearth::identity::IdentityEngine>,
     Arc<dyn hearth::audit::AuditEngine>,
@@ -147,39 +140,6 @@ pub(crate) fn build_all_engines_with(
     )?);
     let identity = raw_identity as Arc<dyn hearth::identity::IdentityEngine>;
     Ok((identity, Arc::clone(&audit), rbac))
-}
-
-pub(crate) fn build_engines(
-    storage: &Arc<dyn StorageEngine>,
-    dev_mode: bool,
-) -> Result<AdminEngines, Box<dyn std::error::Error>> {
-    let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
-    let identity_config = if dev_mode {
-        IdentityConfig {
-            credential: CredentialConfig::fast_for_testing(),
-            ..IdentityConfig::default()
-        }
-    } else {
-        IdentityConfig::default()
-    };
-    let raw_rbac = Arc::new(EmbeddedRbacEngine::new(
-        Arc::clone(storage),
-        Arc::clone(&clock),
-    ));
-    let rbac = Arc::clone(&raw_rbac) as Arc<dyn hearth::rbac::RbacEngine>;
-    let audit = Arc::new(EmbeddedAuditEngine::new(
-        Arc::clone(storage),
-        Arc::clone(&clock),
-    )) as Arc<dyn hearth::audit::AuditEngine>;
-    let raw_identity = Arc::new(EmbeddedIdentityEngine::with_rbac(
-        Arc::clone(storage),
-        clock,
-        identity_config,
-        Arc::clone(&rbac),
-        Arc::clone(&audit),
-    )?);
-    let identity = raw_identity as Arc<dyn hearth::identity::IdentityEngine>;
-    Ok((identity, rbac))
 }
 
 #[cfg(test)]

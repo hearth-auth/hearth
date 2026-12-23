@@ -5,8 +5,12 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use hearth::audit::{AuditAction, AuditQuery};
 use hearth::core::RealmId;
-use hearth::identity::{CleartextPassword, CreateUserRequest, IdentityError, SessionContext};
+use hearth::identity::{
+    AttributeDefinition, AttributeDefinitions, CleartextPassword, CreateUserRequest, IdentityError,
+    RealmQuotaConfig, RequiredAction, SessionContext,
+};
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
@@ -1851,4 +1855,127 @@ async fn every_answer_with_a_user_shows_the_attributes_as_they_were_written() {
     let cleared = send("PATCH", &id, clear).await;
     assert_eq!(cleared["id"], created["id"], "{cleared}");
     assert!(cleared["attributes"].is_null(), "cleared: {cleared}");
+}
+
+fn assert_import_is_audited(
+    h: &common::TestHarness,
+    realm: &RealmId,
+    user: &hearth::identity::User,
+) {
+    let created = h
+        .audit()
+        .query(&AuditQuery {
+            action: Some(AuditAction::UserCreated),
+            ..AuditQuery::for_realm(realm.clone())
+        })
+        .expect("audit");
+    let id = user.id().as_uuid().to_string();
+    let event = created.iter().find(|e| e.resource_id == id);
+    let event = event.expect("the import is audited");
+    assert_ne!(event.actor, "system", "the event names the administrator");
+    assert_eq!(
+        event.metadata,
+        Some(serde_json::json!({
+            "password": "imported", "source": "import", "via": "admin_api"
+        }))
+    );
+}
+
+#[tokio::test]
+async fn an_imported_user_follows_the_rules_of_the_realm_like_a_created_one() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let mut department: AttributeDefinition =
+        serde_json::from_value(serde_json::json!({"key": "department"})).expect("definition");
+    department.required = true;
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed roles");
+    let token = admin_token(&h, &realm);
+    let gone = h
+        .identity()
+        .create_user(
+            &realm,
+            &CreateUserRequest {
+                email: "reserved@example.com".to_string(),
+                display_name: "Gone".to_string(),
+                first_name: String::new(),
+                last_name: String::new(),
+                attributes: BTreeMap::new(),
+            },
+        )
+        .expect("create");
+    h.identity()
+        .delete_user(&realm, gone.id())
+        .expect("a deleted address is reserved");
+    let set = |quotas, attribute_definitions| {
+        let mut config = h
+            .identity()
+            .get_realm(&realm)
+            .expect("read")
+            .expect("realm")
+            .config()
+            .clone();
+        config.default_required_actions = vec![RequiredAction::VerifyEmail];
+        config.quotas = quotas;
+        config.attribute_definitions = attribute_definitions;
+        h.identity()
+            .update_realm(
+                &realm,
+                &hearth::identity::UpdateRealmRequest {
+                    config: Some(config),
+                    ..Default::default()
+                },
+            )
+            .expect("update realm");
+    };
+    set(
+        Some(RealmQuotaConfig {
+            max_users: Some(3),
+            ..RealmQuotaConfig::default()
+        }),
+        Some(AttributeDefinitions {
+            users: vec![department],
+            organizations: Vec::new(),
+        }),
+    );
+    let entry = |email: &str, attributes: serde_json::Value| serde_json::json!({"email": email, "display_name": "User", "attributes": attributes});
+    let ok = serde_json::json!({"department": "sales"});
+    let mut with_password = entry("one@example.com", ok.clone());
+    with_password["password_hash"] =
+        "$2b$04$abcdefghijklmnopqrstuuS8GxNXZYjLFxV1Xbqc2I44TmWcAb90a".into();
+    let payload = serde_json::json!({"users": [
+        entry("reserved@example.com", ok.clone()),
+        entry("missing@example.com", serde_json::json!({})),
+        entry("unknown@example.com", serde_json::json!({"department": "sales", "x": "y"})),
+        with_password,
+        entry("two@example.com", ok.clone()),
+        entry("over@example.com", ok),
+    ]});
+
+    let (status, text) = post_import(&h, &realm, &token, &payload).await;
+
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let body: serde_json::Value = serde_json::from_str(&text).expect("json");
+    let errors: Vec<&str> = body["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .map(|r| r["error"].as_str().unwrap_or(""))
+        .collect();
+    for (error, expected) in
+        errors
+            .iter()
+            .zip(["already exists", "department", "x", "", "", "quota"])
+    {
+        assert!(
+            error.contains(expected) && (error.is_empty() == expected.is_empty()),
+            "expected '{expected}': {errors:?}"
+        );
+    }
+    let one = h
+        .identity()
+        .get_user_by_email(&realm, "one@example.com")
+        .expect("read")
+        .expect("imported");
+    assert_eq!(one.required_actions(), [RequiredAction::VerifyEmail]);
+    assert_import_is_audited(&h, &realm, &one);
 }

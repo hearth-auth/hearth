@@ -7,6 +7,8 @@ use super::realm::RealmStatus;
 
 pub const RESTORE_LEASE_MICROS: i64 = 120_000_000;
 
+pub(crate) const IMPORT_MARK: &str = "hearth migrate";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RestoreRunId(Uuid);
 
