@@ -13,8 +13,8 @@ use qrcode::QrCode;
 use crate::core::FormSecret;
 use crate::identity::email::SignInChange;
 use crate::identity::{
-    is_totp_code, AuthenticationOptions, CleartextPassword, IdentityError, MfaProof,
-    RegistrationOptions, SessionContext, StepUpError,
+    is_totp_code, AuthenticationOptions, CleartextPassword, FactorEnrolment, IdentityError,
+    MfaProof, RegistrationOptions, RequiredAction, SessionContext, StepUpError,
 };
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 use crate::protocol::step_up::{step_up_error_response, StepUpProofBody};
@@ -576,7 +576,12 @@ pub async fn totp_activate(
             Redirect::to("/ui/account").into_response()
         }
         Err(IdentityError::InvalidMfaCode) => {
-            render_totp_error(&state, &session, "Invalid authentication code.").await
+            render_totp_error(
+                &state,
+                &session,
+                "Invalid authentication code. Wait for the next code in your app, then enter it.",
+            )
+            .await
         }
         Err(IdentityError::MfaNotEnabled) => Redirect::to("/ui/account/totp").into_response(),
         Err(IdentityError::MfaAlreadyEnabled) => Redirect::to("/ui/account").into_response(),
@@ -636,11 +641,61 @@ async fn check_confirming_code(
     }
 }
 
+enum Removal {
+    Remove,
+    Replace,
+    Refuse,
+}
+
+async fn what_removal_does(state: &Arc<WebState>, session: &UiSession) -> Result<Removal, ()> {
+    let (realm, user) = (&session.realm_id, &session.user_id);
+    let factors = state
+        .identity
+        .second_factors(realm, user)
+        .await
+        .map_err(|e| {
+            tracing::warn!(error = %e, "totp removal: factor lookup failed");
+        })?;
+    let required = factors.passkey_is_required()
+        || super::required_action::mfa_requirement_for(state, realm, user, None).await?;
+    Ok(if !required || factors.passkey() {
+        Removal::Remove
+    } else if factors.enrolment() == Some(FactorEnrolment::Totp) {
+        Removal::Replace
+    } else {
+        Removal::Refuse
+    })
+}
+
+async fn replace_totp(
+    state: &Arc<WebState>,
+    session: &UiSession,
+    headers: &HeaderMap,
+    peer_addr: std::net::SocketAddr,
+    proof: &'static str,
+) -> Response {
+    let (realm, user) = (&session.realm_id, &session.user_id);
+    if let Err(e) = state.identity.start_totp_replacement(realm, user).await {
+        tracing::warn!(error = %e, "start_totp_replacement failed");
+        return render_disable_error(state, session, "Unable to replace the app right now.");
+    }
+    if proof == "recovery_code" {
+        let change = SignInChange::TotpReplacementWithRecoveryCode;
+        mail_totp_change(state, session, change).await;
+    }
+    if let Err(e) = audit_mfa_event(state, session, "mfa_replace_start", Some(proof)) {
+        tracing::warn!(error = %e, "totp replacement audit append failed");
+    }
+    let set_up = Some(RequiredAction::EnrollMfa);
+    after_totp_removal(state, session, headers, peer_addr, set_up).await
+}
+
 async fn after_totp_removal(
     state: &Arc<WebState>,
     session: &UiSession,
     headers: &HeaderMap,
     peer_addr: std::net::SocketAddr,
+    set_up: Option<RequiredAction>,
 ) -> Response {
     let first = FirstFactor::of_sign_in(session.sign_in);
     let ctx = SessionContext {
@@ -660,7 +715,10 @@ async fn after_totp_removal(
         first,
         headers,
         state.clock.now(),
-        &super::required_action::ActionScope::default(),
+        &super::required_action::ActionScope {
+            set_up,
+            ..Default::default()
+        },
     )
     .await
     .unwrap_or_else(|| Redirect::to("/ui/account").into_response())
@@ -688,10 +746,22 @@ pub async fn totp_disable(
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
     }
+    let removal = match what_removal_does(&state, &session).await {
+        Ok(Removal::Refuse) => {
+            return render_disable_error(&state, &session, NEEDS_ANOTHER_FACTOR);
+        }
+        Ok(removal) => removal,
+        Err(()) => {
+            return render_disable_error(&state, &session, "Unable to disable MFA right now.");
+        }
+    };
     let proof = match check_confirming_code(&state, &session, &form.current_totp_code).await {
         Ok(proof) => proof,
         Err(page) => return page,
     };
+    if matches!(removal, Removal::Replace) {
+        return replace_totp(&state, &session, &headers, peer_addr, proof).await;
+    }
 
     match state
         .identity
@@ -708,7 +778,7 @@ pub async fn totp_disable(
             if let Err(e) = audit_mfa_event(&state, &session, "mfa_disable", Some(proof)) {
                 tracing::warn!(error = %e, "totp disable audit append failed");
             }
-            after_totp_removal(&state, &session, &headers, peer_addr).await
+            after_totp_removal(&state, &session, &headers, peer_addr, None).await
         }
         Err(e) => {
             tracing::warn!(error = %e, "disable_mfa failed");
@@ -816,6 +886,9 @@ pub async fn totp_regenerate_codes(
 
 pub(super) const LAST_WAY_IN: &str =
     "This is your last way to sign in. Add another way to sign in first.";
+
+const NEEDS_ANOTHER_FACTOR: &str =
+    "A second factor is required here. Add another second factor first, then remove this app.";
 
 const TOTP_PAGE: &str = "/ui/account/totp";
 

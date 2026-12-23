@@ -23,6 +23,8 @@ pub enum SignInChange {
     Totp,
     TotpRemoved,
     TotpRemovedWithRecoveryCode,
+    TotpReplacementWithRecoveryCode,
+    TotpReplaced,
     CodesReplacedWithRecoveryCode,
     Passkey,
     PasskeyRemoved,
@@ -40,6 +42,10 @@ impl SignInChange {
             Self::TotpRemovedWithRecoveryCode => {
                 "A recovery code was used to remove an authenticator app from"
             }
+            Self::TotpReplacementWithRecoveryCode => {
+                "A recovery code was used to start replacing the authenticator app of"
+            }
+            Self::TotpReplaced => "The authenticator app was replaced for",
             Self::CodesReplacedWithRecoveryCode => {
                 "A recovery code was used to make new recovery codes for"
             }

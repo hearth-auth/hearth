@@ -8,6 +8,7 @@ A few rules around sign-in methods had gaps. A page of the required-action flow 
 - Wrong e-mail codes at the set-up of e-mail codes count as failed second factors.
 - The user gets a mail when an authenticator app or a passkey is removed, and after a required password change.
 - A user can remove an authenticator app that the realm has withdrawn, with a code from it.
+- A recovery code stands in for a lost authenticator app on the account page. Where a second factor is required, the old app works until the new one is confirmed.
 - `POST /v1/{realm}/auth/magic-link` takes the name or the ID of the realm.
 
 ## Capabilities

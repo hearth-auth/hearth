@@ -32,7 +32,7 @@
       <h2 class="text-base font-semibold text-ht-content-primary">MFA is enabled</h2>
     </div>
 
-    <p class="mb-4 text-sm text-ht-content-secondary">Disabling MFA will allow password-only login. Reconsider before proceeding.</p>
+    <p class="mb-4 text-sm text-ht-content-secondary">Without a second factor, your password alone signs you in. Where a second factor is required, this sets up a new app instead, and the old one works until the new one does.</p>
 
     <form method="post" action="/ui/account/totp/disable" autocomplete="off">
       {% match csrf %}

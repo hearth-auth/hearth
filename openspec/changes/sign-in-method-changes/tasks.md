@@ -6,6 +6,7 @@
 - [x] 1.4 A withdrawn authenticator app can be removed with its code, and not with a wrong one
 - [x] 1.5 The magic-link endpoint by name, by ID, by a name that looks like an ID, and for realms that cannot be reached by name
 - [x] 1.6 A recovery code removes the app or replaces the codes once, and confirms nothing else
+- [x] 1.7 A replacement left half way changes nothing, a confirmed one ends the old app, codes and sessions, and one code works once for two requests at the same moment
 
 ## 2. Implementation
 
@@ -13,3 +14,4 @@
 - [x] 2.2 The mails, the withdrawn authenticator app, and the realm lookup
 - [x] 2.3 At most 100,000 passkey challenges wait at a time; a new one replaces the oldest
 - [x] 2.4 A recovery code on the account page for the app and the codes
+- [x] 2.5 The new app waits beside the old one until it is confirmed

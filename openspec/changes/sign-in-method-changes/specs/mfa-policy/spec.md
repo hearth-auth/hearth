@@ -32,9 +32,20 @@ A user SHALL be able to remove an authenticator app with a code from it, also wh
 On the account page, a recovery code SHALL confirm the removal of the authenticator app and the replacement of the recovery codes, as a code from the app does. The code SHALL be used up. Hearth SHALL name the recovery code as the proof in the audit event and in a mail to the user. New recovery codes SHALL replace all old ones. Entering a recovery code SHALL NOT confirm any other change of sign-in methods.
 
 #### Scenario: Lost phone
-- **WHEN** a signed-in user removes the authenticator app with an unused recovery code
+- **WHEN** a signed-in user, for whom no second factor is required, removes the authenticator app with an unused recovery code
 - **THEN** the app is removed, the mail and the audit event name the recovery code, and that code cannot be used again
 
-#### Scenario: Realm that requires a second factor
-- **WHEN** the realm requires a second factor and the user holds no other
-- **THEN** the removal leads straight to the set-up of a new one
+### Requirement: A required authenticator app stays until the new one works
+Where a second factor is required and the user holds no allowed passkey, removing the authenticator app on the account page SHALL start its replacement. The old app and the unused recovery codes SHALL stay valid until a code of the new app is confirmed. The confirmation SHALL replace the app and all recovery codes in one write, end every older session of the user, and mail the user. Only the browser that confirmed a code of the old app or a recovery code SHALL see or confirm the new app, and until then that browser SHALL reach only the set-up. Where the realm does not allow a new authenticator app, Hearth SHALL refuse the removal and SHALL NOT use the code up.
+
+#### Scenario: Set-up left half way
+- **WHEN** a user starts the replacement with a recovery code and closes the browser
+- **THEN** the next sign-in asks for the old app or another recovery code, and the password alone opens no set-up
+
+#### Scenario: New app confirmed
+- **WHEN** the user types a correct code of the new app
+- **THEN** codes of the old app and the old recovery codes are refused, and every older session is over
+
+#### Scenario: Two uses at the same moment
+- **WHEN** two requests use the same recovery code at the same moment
+- **THEN** exactly one of them succeeds
