@@ -39,12 +39,15 @@ impl WriteTrace {
         call()
     }
 
+    fn current() -> Option<Self> {
+        CALL.with_borrow(Clone::clone)
+            .or_else(|| REQUEST.try_with(Clone::clone).ok())
+    }
+
     pub(crate) fn note_write() {
-        CALL.with_borrow(|trace| {
-            if let Some(trace) = trace {
-                trace.0.store(true, Ordering::Relaxed);
-            }
-        });
+        if let Some(trace) = Self::current() {
+            trace.0.store(true, Ordering::Relaxed);
+        }
     }
 
     pub(crate) fn unavailable(cause: ClusterUnavailableCause, reason: String) -> StorageError {
@@ -57,11 +60,7 @@ impl WriteTrace {
     }
 
     pub(crate) fn has_written() -> bool {
-        CALL.with_borrow(|trace| {
-            trace
-                .as_ref()
-                .is_some_and(|trace| trace.0.load(Ordering::Relaxed))
-        })
+        Self::current().is_some_and(|trace| trace.0.load(Ordering::Relaxed))
     }
 }
 
@@ -88,6 +87,19 @@ mod tests {
             });
         });
         assert!(panicked.is_err_and(|_| !WriteTrace::has_written()));
+    }
+
+    #[tokio::test]
+    async fn a_handler_that_writes_without_a_call_is_part_of_its_request() {
+        WriteTrace::over_request(async {
+            assert!(!WriteTrace::has_written());
+            WriteTrace::note_write();
+            assert!(WriteTrace::has_written());
+            let later_call = WriteTrace::of_request();
+            assert!(later_call.during(WriteTrace::has_written));
+        })
+        .await;
+        WriteTrace::over_request(async { assert!(!WriteTrace::has_written()) }).await;
     }
 
     #[tokio::test]
