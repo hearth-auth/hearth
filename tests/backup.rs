@@ -1941,7 +1941,7 @@ fn restore_into(
 }
 
 #[tokio::test]
-async fn restore_carries_agents_whose_api_keys_still_authenticate() {
+async fn restore_carries_agents_whose_logins_still_work() {
     let src = common::TestHarness::in_process()
         .await
         .expect("src harness");
@@ -1952,9 +1952,9 @@ async fn restore_carries_agents_whose_api_keys_still_authenticate() {
         .expect("lookup")
         .expect("exists");
 
-    let agent = src
+    let created = src
         .identity()
-        .create_agent(
+        .create_agent_with_login(
             &realm,
             &hearth::identity::CreateAgentRequest {
                 display_name: "Nightly Reconciler".to_string(),
@@ -1964,27 +1964,20 @@ async fn restore_carries_agents_whose_api_keys_still_authenticate() {
                 max_delegation_depth: 2,
                 endpoint_url: None,
             },
+            &hearth::identity::AgentLoginRequest::default(),
             Some(owner.id()),
         )
         .expect("create agent");
-    let issued = src
-        .identity()
-        .create_agent_api_key(
-            &realm,
-            agent.id(),
-            &hearth::identity::CreateAgentApiKeyRequest {
-                label: "ci".to_string(),
-            },
-            Some(owner.id()),
+    let agent = created.agent;
+    let secret = created.client_secret.expect("generated secret");
+    let sign_in = |h: &common::TestHarness, realm: &hearth::core::RealmId| {
+        h.identity().authenticate_confidential_client(
+            realm,
+            created.login.client_id(),
+            Some(secret.expose()),
         )
-        .expect("create agent api key");
-    let plaintext = issued.plaintext_key.expose_once().to_string();
-    assert!(
-        src.identity()
-            .verify_agent_api_key(&realm, agent.id(), &plaintext)
-            .expect("verify at source"),
-        "precondition: the key must authenticate before the backup"
-    );
+    };
+    sign_in(&src, &realm).expect("precondition: the login works before the backup");
 
     let tmp = export_realm_to_file(&src, &realm, &ExportOptions::default());
     let slug = realm_slug(&src, &realm);
@@ -2001,13 +1994,13 @@ async fn restore_carries_agents_whose_api_keys_still_authenticate() {
     assert_eq!(restored_agent.display_name(), agent.display_name());
     assert_eq!(restored_agent.capabilities(), agent.capabilities());
 
-    assert!(
-        dst.identity()
-            .verify_agent_api_key(&restored_realm, agent.id(), &plaintext)
-            .expect("verify at destination"),
-        "the restored agent's API key must still authenticate — a credential \
-         record that came back but no longer verifies is the same outage"
-    );
+    sign_in(&dst, &restored_realm).expect("the restored login must still work");
+    let restored_login = dst
+        .identity()
+        .get_client(&restored_realm, created.login.client_id())
+        .expect("get login")
+        .expect("the login must survive the restore");
+    assert_eq!(restored_login, created.login);
 
     let listed = dst
         .identity()

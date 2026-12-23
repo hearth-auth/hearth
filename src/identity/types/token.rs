@@ -1,10 +1,8 @@
 use serde::{Deserialize, Serialize};
 
-use zeroize::Zeroize;
-
 use crate::core::{
-    AgentCredentialId, AgentId, ClaimValue, ClientId, CustomClaims, OrganizationId, RealmId,
-    ResourceServerId, Timestamp, UserId, WebhookId,
+    AgentId, ClaimValue, ClientId, CustomClaims, OrganizationId, RealmId, ResourceServerId,
+    Timestamp, UserId, WebhookId,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -101,7 +99,6 @@ pub fn canonicalize_scopes(mut scopes: Vec<String>) -> Vec<String> {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentExport {
     pub agent: Agent,
-    pub credentials: Vec<AgentCredential>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -446,108 +443,23 @@ pub struct ListAgentsQuery {
     pub capability: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AgentCredentialKind {
-    ApiKey,
-    Ed25519PublicKey,
-    MtlsCert,
+#[derive(Clone, Debug, Default)]
+pub struct AgentLoginRequest {
+    pub scopes: Vec<String>,
+    pub jwks: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentCredential {
-    id: AgentCredentialId,
-    agent_id: AgentId,
-    kind: AgentCredentialKind,
-    label: String,
-    credential_hash: String,
-    created_at: Timestamp,
-    revoked_at: Option<Timestamp>,
-}
-
-impl AgentCredential {
-    pub(crate) fn new(
-        id: AgentCredentialId,
-        agent_id: AgentId,
-        kind: AgentCredentialKind,
-        label: String,
-        credential_hash: String,
-        created_at: Timestamp,
-    ) -> Self {
-        Self {
-            id,
-            agent_id,
-            kind,
-            label,
-            credential_hash,
-            created_at,
-            revoked_at: None,
-        }
-    }
-
-    pub fn id(&self) -> &AgentCredentialId {
-        &self.id
-    }
-
-    pub fn agent_id(&self) -> &AgentId {
-        &self.agent_id
-    }
-
-    pub fn kind(&self) -> AgentCredentialKind {
-        self.kind
-    }
-
-    pub fn label(&self) -> &str {
-        &self.label
-    }
-
-    pub fn credential_hash(&self) -> &str {
-        &self.credential_hash
-    }
-
-    pub fn created_at(&self) -> Timestamp {
-        self.created_at
-    }
-
-    pub fn revoked_at(&self) -> Option<Timestamp> {
-        self.revoked_at
-    }
-
-    pub fn is_revoked(&self) -> bool {
-        self.revoked_at.is_some()
-    }
-
-    pub(crate) fn revoke(&mut self, at: Timestamp) {
-        self.revoked_at = Some(at);
-    }
+#[derive(Clone, Debug, Default)]
+pub struct UpdateAgentLoginRequest {
+    pub scopes: Option<Vec<String>>,
+    pub jwks: Option<String>,
 }
 
 #[derive(Clone, Debug)]
-pub struct CreateAgentApiKeyRequest {
-    pub label: String,
-}
-
-pub struct CreateAgentApiKeyResponse {
-    pub credential: AgentCredential,
-    pub plaintext_key: PlaintextApiKey,
-}
-
-pub struct PlaintextApiKey(String);
-
-impl PlaintextApiKey {
-    pub(crate) fn new(hex: String) -> Self {
-        Self(hex)
-    }
-
-    pub fn expose_once(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Drop for PlaintextApiKey {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
+pub struct CreatedAgent {
+    pub agent: Agent,
+    pub login: crate::identity::oidc::OAuthClient,
+    pub client_secret: Option<crate::identity::oidc::GeneratedClientSecret>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

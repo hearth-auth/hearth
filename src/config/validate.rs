@@ -263,6 +263,7 @@ impl Config {
         }
 
         self.validate_onboarding_and_security(&mut issues);
+        validate_agent_auth_all(&self.agent_auth, &mut issues);
 
         if !self.dev_mode {
             let mut env_issues = Vec::new();
@@ -1102,6 +1103,18 @@ fn validate_realm_web_configs_all(
                     reason: format!("{path}: {e}"),
                 });
             }
+        }
+    }
+}
+
+fn validate_agent_auth_all(agent_auth: &AgentAuthConfig, issues: &mut Vec<ValidationIssue>) {
+    let on = &agent_auth.capabilities;
+    for (name, enabled) in [("approval", on.approval), ("advanced", on.advanced)] {
+        if enabled && !on.identity {
+            issues.push(ValidationIssue {
+                field: format!("agent_auth.capabilities.{name}"),
+                reason: "requires agent_auth.capabilities.identity: true".to_string(),
+            });
         }
     }
 }

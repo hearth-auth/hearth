@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use crate::core::{RealmId, SessionId, UserId};
+use crate::core::{AgentId, RealmId, SessionId, UserId};
 
 use super::{advisory_lock, EmbeddedIdentityEngine};
 
@@ -77,5 +77,14 @@ impl EmbeddedIdentityEngine {
     ) -> advisory_lock::AdvisoryLock<'_> {
         let key = format!("{}:{}", realm_id.as_uuid(), txn_id);
         advisory_lock::AdvisoryLock::acquire(&self.txn_locks, &key)
+    }
+
+    pub(super) fn agent_lock(
+        &self,
+        realm_id: &RealmId,
+        agent_id: &AgentId,
+    ) -> advisory_lock::AdvisoryLock<'_> {
+        let key = format!("{}:{}", realm_id.as_uuid(), agent_id.as_uuid());
+        advisory_lock::AdvisoryLock::acquire(&self.agent_locks, &key)
     }
 }

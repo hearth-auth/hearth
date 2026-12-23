@@ -23,18 +23,8 @@ impl EmbeddedIdentityEngine {
 
         let used_key = keys::encode_txn_token_used(&request.txn_id);
 
-        let req_agent = self
-            .get_agent(realm_id, &request.requesting_agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-        if req_agent.status() != crate::identity::AgentStatus::Active {
-            return Err(IdentityError::AgentRevoked);
-        }
-        let tgt_agent = self
-            .get_agent(realm_id, &request.target_agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-        if tgt_agent.status() != crate::identity::AgentStatus::Active {
-            return Err(IdentityError::AgentRevoked);
-        }
+        self.serve_agent(realm_id, &request.requesting_agent_id)?;
+        self.require_active_agent(realm_id, &request.target_agent_id)?;
 
         let now = self.clock.now();
         let now_secs = now.as_micros() / 1_000_000;
@@ -111,6 +101,12 @@ impl EmbeddedIdentityEngine {
             .is_none()
         {
             return Err(IdentityError::InvalidToken);
+        }
+
+        if let Some(crate::core::TokenSubject::Agent(target)) =
+            crate::core::TokenSubject::parse(&claims.aud)
+        {
+            self.serve_agent(realm_id, &target)?;
         }
 
         if !self.claim_single_use(

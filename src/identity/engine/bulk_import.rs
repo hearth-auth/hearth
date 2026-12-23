@@ -317,6 +317,7 @@ impl EmbeddedIdentityEngine {
         client: &mut OAuthClient,
         request: &ImportClientRequest,
     ) -> Result<(), IdentityError> {
+        client.set_agent(request.agent);
         client.set_slug(
             request
                 .slug

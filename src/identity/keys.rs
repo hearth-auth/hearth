@@ -1,7 +1,7 @@
 pub(crate) use crate::core::encode_realm_id;
 use crate::core::{
-    AgentCredentialId, AgentId, ClientId, IdpId, InvitationId, OrganizationId, RealmId,
-    ResourceServerId, SessionId, UserId, WebhookId,
+    AgentId, ClientId, IdpId, InvitationId, OrganizationId, RealmId, ResourceServerId, SessionId,
+    UserId, WebhookId,
 };
 
 const SSV_SESSION_PREFIX: &str = "ssv:sid:";
@@ -963,15 +963,6 @@ pub(crate) fn agent_owner_scan_prefix(owner_tag: &str, owner_uuid: &str) -> Vec<
 }
 
 const AGENT_CRED_PREFIX: &str = "agt:cred:";
-
-pub(crate) fn encode_agent_credential(agent_id: &AgentId, cred_id: &AgentCredentialId) -> Vec<u8> {
-    format!(
-        "{AGENT_CRED_PREFIX}{}:{}",
-        agent_id.as_uuid(),
-        cred_id.as_uuid()
-    )
-    .into_bytes()
-}
 
 pub(crate) fn agent_credential_scan_prefix(agent_id: &AgentId) -> Vec<u8> {
     format!("{AGENT_CRED_PREFIX}{}:", agent_id.as_uuid()).into_bytes()

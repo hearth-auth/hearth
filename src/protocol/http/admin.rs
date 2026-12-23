@@ -67,8 +67,10 @@ use webhooks::{
     admin_list_webhooks, admin_update_webhook,
 };
 
+pub(super) use clients::deserialize_nullable_jwks;
 #[cfg(feature = "dev-endpoints")]
 pub(super) use dev::{dev_probe_user, dev_seed_password, dev_seed_session, dev_seed_token};
+pub(super) use gate::{Admin, AdminPermission};
 
 mod audit;
 mod backup;

@@ -252,10 +252,6 @@ name = "validate_token"
 harness = false
 
 [[bench]]
-name = "agent_credentials"
-harness = false
-
-[[bench]]
 name = "point_lookup"
 harness = false
 

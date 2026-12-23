@@ -445,8 +445,8 @@ async fn token_exchange_refuses_a_suspended_agent_actor() {
         .rfc8693_token_exchange(&realm, &make_req())
         .expect_err("a suspended agent must not perform token exchange");
     assert!(
-        matches!(err, IdentityError::TokenExchangeRejected { .. }),
-        "expected TokenExchangeRejected for a suspended actor, got {err:?}"
+        matches!(err, IdentityError::InvalidClient),
+        "expected InvalidClient for a suspended actor, got {err:?}"
     );
 
     identity

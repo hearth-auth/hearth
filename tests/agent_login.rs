@@ -1,0 +1,842 @@
+use hearth_test_support::common;
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use hearth::audit::{AuditAction, AuditQuery};
+use hearth::core::{AgentId, ClientId, RealmId, UserId};
+use hearth::identity::{
+    AgentLoginRequest, AgentOwner, AgentStatus, ClientCredentialsRequest, CreateAgentRequest,
+    CreateUserRequest, IdentityError, SessionContext, TokenIssuanceContext,
+};
+use hearth::rbac::{
+    AssignRoleRequest, CreateRoleRequest, Permission, RoleId, Scope, ScopeSpec, Subject,
+};
+use reqwest::{Method, StatusCode};
+use ring::signature::{Ed25519KeyPair, KeyPair as _};
+use serde_json::{json, Value};
+
+const EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
+const ACCESS: &str = "urn:ietf:params:oauth:token-type:access_token";
+
+struct Fixture {
+    h: common::TestHarness,
+    realm: RealmId,
+    realm_name: String,
+    admin: UserId,
+    admin_token: String,
+    http: reqwest::Client,
+}
+
+#[derive(Clone)]
+struct Login {
+    agent: AgentId,
+    id: String,
+    secret: String,
+}
+
+fn assign(h: &common::TestHarness, realm: &RealmId, user: &UserId, role: &RoleId) {
+    h.rbac()
+        .assign_role(
+            realm,
+            &AssignRoleRequest {
+                subject: Subject::User(user.clone()),
+                role_id: role.clone(),
+                scope: Scope::Realm,
+                assigned_by: None,
+            },
+        )
+        .unwrap();
+}
+
+fn make_admin(h: &common::TestHarness, realm: &RealmId, user: &UserId) {
+    let role = h
+        .rbac()
+        .get_role_by_name(realm, "realm.admin")
+        .unwrap()
+        .unwrap();
+    assign(h, realm, user, &role.id);
+}
+
+fn user(h: &common::TestHarness, realm: &RealmId) -> UserId {
+    h.identity()
+        .create_user(
+            realm,
+            &CreateUserRequest {
+                email: format!("{}@example.com", uuid::Uuid::new_v4()),
+                display_name: "User".into(),
+                ..CreateUserRequest::default()
+            },
+        )
+        .unwrap()
+        .id()
+        .clone()
+}
+
+async fn fixture() -> Fixture {
+    fixture_on(common::TestHarness::server_with_agent_auth().await.unwrap())
+}
+
+fn fixture_on(h: common::TestHarness) -> Fixture {
+    let realm = h.create_realm();
+    let realm_name = h
+        .identity()
+        .get_realm(&realm)
+        .unwrap()
+        .unwrap()
+        .name()
+        .to_string();
+    h.rbac().seed_realm(&realm).unwrap();
+    h.rbac()
+        .reconcile_scopes(
+            &realm,
+            &[
+                ScopeSpec {
+                    name: "docs:read".into(),
+                    permissions: Some(vec!["docs.view".into()]),
+                },
+                ScopeSpec {
+                    name: "operations".into(),
+                    permissions: Some(vec!["hearth.realm.admin".into()]),
+                },
+            ],
+        )
+        .unwrap();
+    let admin = user(&h, &realm);
+    make_admin(&h, &realm, &admin);
+    let admin_token = common::user_token_pair(h.identity(), &realm, &admin)
+        .access_token()
+        .to_string();
+    Fixture {
+        h,
+        realm,
+        realm_name,
+        admin,
+        admin_token,
+        http: reqwest::Client::new(),
+    }
+}
+
+impl Fixture {
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        token: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut request = self
+            .http
+            .request(method, format!("{}{path}", self.h.base_url().unwrap()))
+            .bearer_auth(token)
+            .header("X-Realm-ID", self.realm.as_uuid().to_string());
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or_default())
+    }
+
+    async fn admin(&self, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        self.call(method, path, &self.admin_token, body).await
+    }
+
+    async fn token(&self, form: &[(&str, &str)]) -> (StatusCode, Value) {
+        let response = self
+            .http
+            .post(format!(
+                "{}/realms/{}/token",
+                self.h.base_url().unwrap(),
+                self.realm_name
+            ))
+            .form(form)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or_default())
+    }
+
+    async fn sign_in(&self, login: &Login, scope: Option<&str>) -> (StatusCode, Value) {
+        let mut form = vec![
+            ("grant_type", "client_credentials"),
+            ("client_id", login.id.as_str()),
+            ("client_secret", login.secret.as_str()),
+        ];
+        form.extend(scope.map(|s| ("scope", s)));
+        self.token(&form).await
+    }
+
+    async fn exchange(&self, login: &Login, subject: &str) -> (StatusCode, Value) {
+        self.token(&[
+            ("grant_type", EXCHANGE),
+            ("client_id", &login.id),
+            ("client_secret", &login.secret),
+            ("subject_token", subject),
+            ("subject_token_type", ACCESS),
+        ])
+        .await
+    }
+
+    async fn create(&self, extra: Value) -> Value {
+        let mut body = json!({
+            "display_name": "Reader",
+            "owner_type": "user",
+            "owner_id": self.admin.as_uuid().to_string(),
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (status, body) = self.admin(Method::POST, "/v1/agents", Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body
+    }
+
+    async fn agent(&self, scopes: &[&str]) -> Login {
+        self.agent_with(json!({ "scopes": scopes })).await
+    }
+
+    async fn agent_with(&self, extra: Value) -> Login {
+        let body = self.create(extra).await;
+        Login {
+            agent: body["id"].as_str().unwrap().parse().unwrap(),
+            id: body["login"]["client_id"].as_str().unwrap().to_string(),
+            secret: body["login"]["client_secret"].as_str().unwrap().to_string(),
+        }
+    }
+
+    async fn transition(&self, login: &Login, action: &str) {
+        let path = format!("/v1/agents/{}/{action}", login.id);
+        let (status, body) = self.admin(Method::POST, &path, None).await;
+        assert_eq!(status, StatusCode::OK, "{action}: {body}");
+    }
+
+    fn accepted(&self, token: &str) -> bool {
+        match self.h.identity().validate_token(&self.realm, token) {
+            Ok(_) => true,
+            Err(IdentityError::InvalidToken) => false,
+            Err(e) => panic!("unexpected error {e:?}"),
+        }
+    }
+
+    fn subject_token(&self) -> String {
+        let user = user(&self.h, &self.realm);
+        let role = self
+            .h
+            .rbac()
+            .create_role(
+                &self.realm,
+                &CreateRoleRequest {
+                    name: format!("reader-{}", uuid::Uuid::new_v4()),
+                    permissions: vec![Permission::new("docs.view").unwrap()],
+                    ..CreateRoleRequest::default()
+                },
+            )
+            .unwrap();
+        assign(&self.h, &self.realm, &user, &role.id);
+        let identity = self.h.identity();
+        let session = identity
+            .create_session(&self.realm, &user, &SessionContext::default())
+            .unwrap();
+        identity
+            .issue_tokens_with_context(
+                &self.realm,
+                &user,
+                session.id(),
+                &TokenIssuanceContext {
+                    granted_scopes: std::iter::once("docs:read".to_string()).collect(),
+                    ..TokenIssuanceContext::default()
+                },
+            )
+            .unwrap()
+            .access_token()
+            .to_string()
+    }
+}
+
+fn access(body: &Value) -> &str {
+    body["access_token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{body}"))
+}
+
+fn claims(token: &str) -> Value {
+    let payload = token.split('.').nth(1).unwrap();
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap()
+}
+
+fn key() -> (Ed25519KeyPair, Value) {
+    let doc = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let pair = Ed25519KeyPair::from_pkcs8(doc.as_ref()).unwrap();
+    let x = URL_SAFE_NO_PAD.encode(pair.public_key().as_ref());
+    let jwks = json!({"keys": [{"kty": "OKP", "crv": "Ed25519", "kid": "k1", "x": x, "alg": "EdDSA", "use": "sig"}]});
+    (pair, jwks)
+}
+
+fn assertion(f: &Fixture, pair: &Ed25519KeyPair, client_id: &str) -> String {
+    let issuer =
+        f.h.identity()
+            .realm_oidc_discovery(&f.realm)
+            .unwrap()
+            .issuer;
+    let now = f.h.clock_arc().now().as_micros() / 1_000_000;
+    let input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(json!({"alg": "EdDSA", "typ": "JWT", "kid": "k1"}).to_string()),
+        URL_SAFE_NO_PAD.encode(
+            json!({
+                "iss": client_id, "sub": client_id, "aud": issuer,
+                "iat": now, "exp": now + 60, "jti": uuid::Uuid::new_v4().to_string(),
+            })
+            .to_string()
+        ),
+    );
+    let signature = URL_SAFE_NO_PAD.encode(pair.sign(input.as_bytes()).as_ref());
+    format!("{input}.{signature}")
+}
+
+async fn sign_in_with_key(
+    f: &Fixture,
+    pair: &Ed25519KeyPair,
+    client_id: &str,
+) -> (StatusCode, Value) {
+    let assertion = assertion(f, pair, client_id);
+    f.token(&[
+        ("grant_type", "client_credentials"),
+        ("client_id", client_id),
+        ("scope", "docs:read"),
+        (
+            "client_assertion_type",
+            "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+        ),
+        ("client_assertion", &assertion),
+    ])
+    .await
+}
+
+#[tokio::test]
+async fn an_agent_signs_in_with_the_secret_of_its_login() {
+    let f = fixture().await;
+    let login = f.agent(&["docs:read"]).await;
+    assert_eq!(login.id, login.agent.as_uuid().to_string());
+
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token = claims(access(&body));
+    assert_eq!(token["sub"], format!("client_{}", login.id));
+    assert_eq!(token["scope"], "docs:read");
+    assert!(f.accepted(access(&body)));
+
+    let path = format!("/v1/agents/{}/login", login.id);
+    let (status, body) = f.admin(Method::GET, &path, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({"client_id": login.id, "authentication": "client_secret", "scopes": ["docs:read"]})
+    );
+}
+
+#[tokio::test]
+async fn an_agent_gets_only_its_listed_scopes() {
+    let f = fixture().await;
+    let reader = f.agent(&["docs:read"]).await;
+    let nothing = f.agent(&[]).await;
+    for (login, scope) in [
+        (&reader, "operations"),
+        (&reader, "docs:read operations"),
+        (&reader, "openid"),
+        (&reader, "docs.view"),
+        (&nothing, "docs:read"),
+        (&nothing, "openid"),
+    ] {
+        let (status, body) = f.sign_in(login, Some(scope)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{scope}: {body}");
+        assert_eq!(body["error"], "invalid_scope", "{scope}: {body}");
+    }
+
+    let (status, body) = f.sign_in(&nothing, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token = claims(access(&body));
+    assert_eq!(token.get("scope").and_then(Value::as_str).unwrap_or(""), "");
+
+    let path = format!("/v1/agents/{}/login", nothing.id);
+    let (status, body) = f
+        .admin(Method::PATCH, &path, Some(json!({"scopes": ["docs:read"]})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = f.sign_in(&nothing, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn an_agents_own_token_never_carries_roles_or_permissions() {
+    let f = fixture().await;
+    let login = f.agent(&["operations"]).await;
+    make_admin(&f.h, &f.realm, &UserId::new(*login.agent.as_uuid()));
+
+    let (status, body) = f.sign_in(&login, Some("operations")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token = claims(access(&body));
+    for claim in ["roles", "permissions", "groups"] {
+        let value = token.get(claim).cloned().unwrap_or(json!([]));
+        assert_eq!(value, json!([]), "{claim}");
+    }
+    for path in ["/v1/agents", "/admin/users"] {
+        let (status, _) = f.call(Method::GET, path, access(&body), None).await;
+        assert!(
+            status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+            "{path}: {status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn suspend_and_revoke_stop_the_login_and_its_tokens() {
+    let f = fixture().await;
+    for action in ["suspend", "revoke"] {
+        let login = f.agent(&["docs:read"]).await;
+        let (_, body) = f.sign_in(&login, Some("docs:read")).await;
+        let token = access(&body).to_string();
+        assert!(f.accepted(&token), "control");
+
+        f.transition(&login, action).await;
+        let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{action}: {body}");
+        assert_eq!(body["error"], "invalid_client", "{action}: {body}");
+        assert!(!f.accepted(&token), "{action}");
+        let (status, body) = f.exchange(&login, &f.subject_token()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{action}: {body}");
+    }
+
+    let login = f.agent(&["docs:read"]).await;
+    f.transition(&login, "suspend").await;
+    f.transition(&login, "reactivate").await;
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn a_new_secret_ends_the_old_one_and_a_deleted_agent_has_no_login() {
+    let f = fixture().await;
+    let mut login = f.agent(&["docs:read"]).await;
+    let path = format!("/v1/agents/{}/login/secret", login.id);
+    let (status, body) = f.admin(Method::POST, &path, None).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        f.sign_in(&login, Some("docs:read")).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    login.secret = body["client_secret"].as_str().unwrap().to_string();
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _) = f
+        .admin(Method::DELETE, &format!("/v1/agents/{}", login.id), None)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        f.sign_in(&login, Some("docs:read")).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert!(!f.accepted(access(&body)));
+
+    let login = f.agent(&[]).await;
+    f.transition(&login, "revoke").await;
+    let path = format!("/v1/agents/{}/login/secret", login.id);
+    let (status, body) = f.admin(Method::POST, &path, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+#[tokio::test]
+async fn an_agent_without_a_login_gets_one_with_a_new_secret() {
+    let f = fixture().await;
+    let mut login = f.agent(&["docs:read"]).await;
+    f.h.storage()
+        .delete(&f.realm, format!("oauth:client:{}", login.id).as_bytes())
+        .unwrap();
+    assert!(
+        f.h.identity()
+            .get_client(&f.realm, &ClientId::new(*login.agent.as_uuid()))
+            .unwrap()
+            .is_none(),
+        "control: the login is gone"
+    );
+
+    let path = format!("/v1/agents/{}/login/secret", login.id);
+    let (status, body) = f.admin(Method::POST, &path, None).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["scopes"], json!([]));
+    login.secret = body["client_secret"].as_str().unwrap().to_string();
+    let (status, body) = f.sign_in(&login, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn an_agent_signs_in_with_a_key_instead_of_a_secret() {
+    let f = fixture().await;
+    let (pair, jwks) = key();
+    let body = f
+        .create(json!({"scopes": ["docs:read"], "jwks": jwks}))
+        .await;
+    assert_eq!(body["login"]["authentication"], "private_key_jwt");
+    assert!(body["login"].get("client_secret").is_none(), "{body}");
+    let id = body["login"]["client_id"].as_str().unwrap();
+    let (status, body) = sign_in_with_key(&f, &pair, id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let path = format!("/v1/agents/{id}/login/secret");
+    let (status, _) = f.admin(Method::POST, &path, None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, body) = sign_in_with_key(&f, &pair, id).await;
+    assert_ne!(status, StatusCode::OK, "the secret ends the key: {body}");
+
+    let login = f.agent(&["docs:read"]).await;
+    let (pair, jwks) = key();
+    let path = format!("/v1/agents/{}/login", login.id);
+    let (status, body) = f
+        .admin(Method::PATCH, &path, Some(json!({"jwks": jwks})))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "the key ends the secret");
+    let (status, body) = sign_in_with_key(&f, &pair, &login.id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn an_agents_depth_and_status_apply_to_an_exchange() {
+    let f = fixture().await;
+    let first = f.agent(&["docs:read"]).await;
+    let second = f.agent(&["docs:read"]).await;
+
+    let (status, body) = f.exchange(&first, &f.subject_token()).await;
+    assert_eq!(status, StatusCode::OK, "control: {body}");
+    let delegated = access(&body).to_string();
+    assert_eq!(claims(&delegated)["act"]["sub"], first.id);
+
+    let (status, body) = f.exchange(&second, &delegated).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "depth 1: {body}");
+
+    let deeper = f.agent_with(json!({"max_delegation_depth": 2})).await;
+    let app = f.agent_with(json!({"max_delegation_depth": 2})).await;
+    let (_, body) = f.exchange(&deeper, &f.subject_token()).await;
+    let chain = access(&body).to_string();
+    let (status, body) = f.exchange(&app, &chain).await;
+    assert_eq!(status, StatusCode::OK, "control: {body}");
+    f.transition(&deeper, "suspend").await;
+    let (status, body) = f.exchange(&app, &chain).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "suspended in chain: {body}"
+    );
+}
+
+#[tokio::test]
+async fn app_routes_do_not_change_an_agents_login() {
+    let f = fixture().await;
+    let login = f.agent(&["docs:read"]).await;
+    let path = format!("/admin/applications/{}", login.id);
+    let calls = [
+        (
+            Method::PATCH,
+            path.clone(),
+            Some(json!({"client_name": "Taken over"})),
+        ),
+        (Method::POST, format!("{path}/regenerate-secret"), None),
+        (Method::DELETE, path.clone(), None),
+    ];
+    for (method, path, body) in calls {
+        let (status, body) = f.admin(method.clone(), &path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {path}: {body}");
+    }
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = f.sign_in(&login, Some("operations")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn only_authenticated_requests_count_toward_automatic_suspension() {
+    let h = common::TestHarness::in_process().await.unwrap();
+    let realm = h.create_realm();
+    let owner = user(&h, &realm);
+    let created = h
+        .identity()
+        .create_agent_with_login(
+            &realm,
+            &CreateAgentRequest {
+                display_name: "Busy".into(),
+                description: None,
+                owner: AgentOwner::User(owner),
+                capabilities: vec![],
+                max_delegation_depth: 1,
+                endpoint_url: None,
+            },
+            &AgentLoginRequest::default(),
+            None,
+        )
+        .unwrap();
+    let request = |secret: &str| {
+        h.identity().client_credentials_token(
+            &realm,
+            &ClientCredentialsRequest {
+                client_id: created.login.client_id().clone(),
+                client_secret: Some(secret.to_string()),
+                scope: None,
+                resource: None,
+                dpop_jkt: None,
+                client_assertion: None,
+                client_assertion_type: None,
+            },
+        )
+    };
+    let status = || {
+        h.identity()
+            .get_agent(&realm, created.agent.id())
+            .unwrap()
+            .unwrap()
+            .status()
+    };
+    let secret = created.client_secret.as_ref().unwrap().expose();
+    for _ in 0..1_100 {
+        assert!(matches!(
+            request("wrong"),
+            Err(IdentityError::InvalidClientSecret)
+        ));
+    }
+    assert_eq!(status(), AgentStatus::Active);
+    for n in 0..1_000 {
+        request(secret).unwrap_or_else(|e| panic!("request {n}: {e:?}"));
+    }
+    assert!(matches!(
+        request(secret),
+        Err(IdentityError::AgentRateLimitExceeded)
+    ));
+    assert_eq!(status(), AgentStatus::Suspended);
+    assert_suspended_once_by_its_rate(&h, &realm, created.agent.id());
+    assert!(matches!(
+        request(secret),
+        Err(IdentityError::InvalidClientSecret)
+    ));
+}
+
+fn assert_suspended_once_by_its_rate(h: &common::TestHarness, realm: &RealmId, agent: &AgentId) {
+    let events = h
+        .audit()
+        .query(&AuditQuery {
+            action: Some(AuditAction::AgentSuspended),
+            ..AuditQuery::for_realm(realm.clone())
+        })
+        .unwrap();
+    assert_eq!(events.len(), 1, "one suspension, one event");
+    assert_eq!(events[0].resource_id, agent.as_uuid().to_string());
+    assert_eq!(events[0].actor, "system");
+    let signal = events[0].metadata.as_ref().and_then(|m| m.get("signal"));
+    assert_eq!(signal.and_then(Value::as_str), Some("agent_rate_limit"));
+}
+
+#[tokio::test]
+async fn too_many_tool_calls_suspend_an_agent_on_default_limits_until_an_admin_lifts_it() {
+    let f = fixture().await;
+    let login = f.agent(&["docs:read"]).await;
+    let (_, body) = f.sign_in(&login, Some("docs:read")).await;
+    let token = access(&body);
+    let call = |token: String| {
+        let f = &f;
+        async move {
+            f.call(
+                Method::POST,
+                "/v1/tools/invoke",
+                &token,
+                Some(json!({"tool": "docs.search"})),
+            )
+            .await
+        }
+    };
+
+    let mut calls = 0;
+    let mut shaped = 0;
+    let mut pace = tokio::time::interval(std::time::Duration::from_millis(9));
+    let refused = loop {
+        if calls > 150 {
+            pace.tick().await;
+        }
+        let (status, body) = call(token.to_string()).await;
+        if body["limiter"] == "shaper" {
+            shaped += 1;
+            continue;
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            break body;
+        }
+        assert_eq!(body["error"], "tool_access_denied", "{status}: {body}");
+        calls += 1;
+        assert!(calls <= 1_000, "the agent was never suspended");
+    };
+    assert_eq!(calls, 999, "the sign-in is the first of the 1,000 requests");
+    assert!(shaped > 0, "the request limiter refused some, uncounted");
+    assert_eq!(refused["error"], "agent_rate_limit_exceeded");
+    assert_suspended_once_by_its_rate(&f.h, &f.realm, &login.agent);
+
+    let (status, _) = call(token.to_string()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "its token ended");
+    let (status, _) = f.sign_in(&login, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_suspended_once_by_its_rate(&f.h, &f.realm, &login.agent);
+
+    f.transition(&login, "reactivate").await;
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn every_path_that_serves_an_agent_counts() {
+    use hearth::identity::{
+        CreateApprovalRequestInput, CreateTransactionTokenRequest, DeriveAatRequest,
+        IssueAatRequest,
+    };
+
+    let f = fixture().await;
+    let id = f.h.identity();
+    for path in [
+        "aat",
+        "derive",
+        "validate",
+        "approval",
+        "transaction",
+        "consume",
+    ] {
+        let agent = f.agent(&[]).await.agent;
+        let other = f.agent(&[]).await.agent;
+        let aat = || {
+            id.issue_aat(
+                &f.realm,
+                &IssueAatRequest {
+                    agent_id: agent.clone(),
+                    aud: None,
+                    tools: vec![],
+                    scope: vec![],
+                    expires_in_secs: None,
+                },
+            )
+        };
+        let transaction = |from: &AgentId, to: &AgentId| {
+            id.issue_transaction_token(
+                &f.realm,
+                &CreateTransactionTokenRequest {
+                    txn_id: uuid::Uuid::new_v4().to_string(),
+                    requesting_agent_id: from.clone(),
+                    target_agent_id: to.clone(),
+                    delegation_context: None,
+                },
+            )
+        };
+        let first = aat().unwrap().aat;
+        let request = || -> Result<(), IdentityError> {
+            match path {
+                "aat" => aat().map(drop),
+                "derive" => id
+                    .derive_aat(
+                        &f.realm,
+                        &DeriveAatRequest {
+                            parent_aat: first.clone(),
+                            aud: None,
+                            tools: vec![],
+                            scope: vec![],
+                            expires_in_secs: None,
+                        },
+                    )
+                    .map(drop),
+                "validate" => id.validate_aat(&f.realm, &first, None).map(drop),
+                "approval" => id
+                    .create_approval_request(
+                        &f.realm,
+                        &CreateApprovalRequestInput {
+                            agent_id: agent.clone(),
+                            tool: "t".into(),
+                            action: "a".into(),
+                            context: json!(null),
+                            delegation_chain: vec![],
+                            expires_in_secs: None,
+                        },
+                    )
+                    .map(drop),
+                "transaction" => transaction(&agent, &other).map(drop),
+                _ => {
+                    let token = transaction(&other, &agent)?.token;
+                    id.consume_transaction_token(&f.realm, &token).map(drop)
+                }
+            }
+        };
+        for n in 1..1_000 {
+            request().unwrap_or_else(|e| panic!("{path} {n}: {e:?}"));
+        }
+        assert!(
+            matches!(request(), Err(IdentityError::AgentRateLimitExceeded)),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn no_agent_signs_in_while_agents_are_switched_off() {
+    let f = fixture_on(
+        common::TestHarness::server_with_agents_switched_off()
+            .await
+            .unwrap(),
+    );
+    let owner = user(&f.h, &f.realm);
+    let created =
+        f.h.identity()
+            .create_agent_with_login(
+                &f.realm,
+                &CreateAgentRequest {
+                    display_name: "Switched off".into(),
+                    description: None,
+                    owner: AgentOwner::User(owner.clone()),
+                    capabilities: vec![],
+                    max_delegation_depth: 1,
+                    endpoint_url: None,
+                },
+                &AgentLoginRequest::default(),
+                None,
+            )
+            .unwrap();
+    let login = Login {
+        agent: created.agent.id().clone(),
+        id: created.agent.id().as_uuid().to_string(),
+        secret: created.client_secret.unwrap().expose().to_string(),
+    };
+    let refusals = || {
+        f.h.audit()
+            .query(&AuditQuery {
+                action: Some(AuditAction::LoginFailed),
+                ..AuditQuery::for_realm(f.realm.clone())
+            })
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.resource_id == login.id)
+            .count()
+    };
+    let subject = common::user_token_pair(f.h.identity(), &f.realm, &owner);
+
+    for answer in [
+        f.sign_in(&login, None).await,
+        f.exchange(&login, subject.access_token()).await,
+    ] {
+        assert_eq!(answer.0, StatusCode::UNAUTHORIZED, "{}", answer.1);
+        assert_eq!(answer.1["error"], "invalid_client");
+        assert!(!answer.1.to_string().contains("agent"), "{}", answer.1);
+    }
+    assert_eq!(refusals(), 2);
+
+    let wrong = Login {
+        secret: "wrong".into(),
+        ..login.clone()
+    };
+    let (_, wrong_answer) = f.sign_in(&wrong, None).await;
+    let (_, right_answer) = f.sign_in(&login, None).await;
+    assert_eq!(wrong_answer, right_answer, "the answer names no reason");
+    assert_eq!(refusals(), 3, "an unproven login writes no event");
+}

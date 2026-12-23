@@ -585,23 +585,25 @@ agent_auth:
     advanced: true   # /v1/aats, /v1/transaction-tokens
 ```
 
-### Agent CRUD + API keys
+### Agent CRUD + sign-in
 
-```go
-// Create an agent
-agentBody := map[string]interface{}{
-    "realm_id":     realmID,
-    "display_name": "my-agent",
-    "capabilities": []string{"urn:hearth:capability:docs:read"},
-}
-// POST /v1/agents with admin bearer token
-agent, err := hearthClient.Post(ctx, "/v1/agents", agentBody)
+Create the agent with an admin bearer token. The answer carries the agent's login once; the agent
+then signs in at the token endpoint as any confidential client does.
 
-// Issue an API key
-key, err := hearthClient.Post(ctx, fmt.Sprintf("/v1/agents/%s/credentials/keys", agentID),
-    map[string]string{"description": "prod key"})
-// key["api_key"] is the long-lived bearer credential
+```sh
+curl -X POST "$HEARTH/v1/agents" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Realm-ID: $REALM_ID" \
+  -H "Content-Type: application/json" \
+  -d '{"display_name": "my-agent", "owner_type": "user", "owner_id": "'"$OWNER_ID"'", "scopes": ["docs:read"]}'
+# → {"id": "…", …, "login": {"client_id": "…", "client_secret": "…", "scopes": ["docs:read"]}}
+
+curl -X POST "$HEARTH/realms/$REALM/token" \
+  -d grant_type=client_credentials -d scope=docs:read \
+  -d client_id="$CLIENT_ID" -d client_secret="$CLIENT_SECRET"
 ```
+
+On its own, an agent gets only the scopes that its login lists. `POST /v1/agents/{id}/login/secret`
+issues a new secret and ends the old one.
 
 ### DPoP-bound tokens (RFC 9449)
 

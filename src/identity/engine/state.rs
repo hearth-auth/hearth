@@ -68,6 +68,7 @@ pub struct EmbeddedIdentityEngine {
     pub(super) approval_locks: advisory_lock::AdvisoryLockMap,
     // INVARIANT: outer guard released in scoped block before inner per-txn lock is acquired.
     // INVARIANT: inner (per-txn) guard held only across the sync guard-read + sign + guard-write; no .await in scope.
+    pub(super) agent_locks: advisory_lock::AdvisoryLockMap,
     pub(super) txn_locks: advisory_lock::AdvisoryLockMap,
     // INVARIANT: guard held for the entire sync realm lifecycle operation; released when the method returns.
     pub(super) realm_ops_lock: Mutex<()>,

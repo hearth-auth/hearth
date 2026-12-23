@@ -10,6 +10,7 @@ use crate::identity::{CreateRealmRequest, EmbeddedIdentityEngine, IdentityConfig
 use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const NOT_ON_FACADE: &[&str] = &[
+    "create_agent",
     "export_all_consents",
     "export_all_credentials",
     "export_all_federation_links",
@@ -22,6 +23,7 @@ const NOT_ON_FACADE: &[&str] = &[
     "import_records",
     "read_snapshot",
     "read_view",
+    "remove_client_for_import",
 ];
 
 fn trait_methods() -> BTreeSet<String> {

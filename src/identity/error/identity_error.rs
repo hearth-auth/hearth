@@ -249,8 +249,6 @@ pub enum IdentityError {
     AgentRevoked,
     #[error("agent request rate limit exceeded; agent has been suspended")]
     AgentRateLimitExceeded,
-    #[error("agent credential not found")]
-    AgentCredentialNotFound,
     #[error("pre-token webhook failed: {reason}")]
     PreTokenWebhookFailed { reason: String },
     #[error(transparent)]

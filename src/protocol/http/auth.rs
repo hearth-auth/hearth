@@ -751,9 +751,6 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::AgentRateLimitExceeded => {
             (StatusCode::TOO_MANY_REQUESTS, "agent_rate_limit_exceeded")
         }
-        IdentityError::AgentCredentialNotFound => {
-            (StatusCode::NOT_FOUND, "agent credential not found")
-        }
         IdentityError::PreTokenWebhookFailed { .. } => {
             (StatusCode::BAD_GATEWAY, "pre_token_webhook_failed")
         }

@@ -79,8 +79,6 @@ define_id_type!(WebhookId, "wh_");
 
 define_id_type!(AgentId, "agt_");
 
-define_id_type!(AgentCredentialId, "acred_");
-
 define_id_type!(WebhookDeliveryId, "whd_");
 
 define_id_type!(ResourceServerId, "rs_");
@@ -245,7 +243,6 @@ mod tests {
         check(IdpId::new, "idp_");
         check(WebhookId::new, "wh_");
         check(AgentId::new, "agt_");
-        check(AgentCredentialId::new, "acred_");
         check(WebhookDeliveryId::new, "whd_");
         check(ResourceServerId::new, "rs_");
     }

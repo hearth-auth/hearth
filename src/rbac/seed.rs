@@ -28,7 +28,7 @@ pub(crate) const SEED_PERMISSIONS: &[(&str, &str)] = &[
     ),
     (
         "hearth.agents.admin",
-        "Manage agent identities, API keys, and credential lifecycle within the current realm.",
+        "Manage agents, their logins and their lifecycle within the current realm.",
     ),
     (
         "hearth.export",

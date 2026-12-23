@@ -129,7 +129,8 @@ AGENT_A=$(api POST /v1/agents -d "{
     \"owner_type\": \"user\",
     \"owner_id\": \"${ADMIN_USER_ID}\",
     \"description\": \"M5 smoke test — agent A\",
-    \"capabilities\": [\"urn:hearth:capability:smoke:read\"]
+    \"capabilities\": [\"urn:hearth:capability:smoke:read\"],
+    \"scopes\": [\"openid\"]
 }")
 AGENT_A_ID=$(echo "$AGENT_A" | jq -r .id)
 echo "    agent_a=${AGENT_A_ID}"
@@ -144,18 +145,29 @@ AGENT_B=$(api POST /v1/agents -d "{
 AGENT_B_ID=$(echo "$AGENT_B" | jq -r .id)
 echo "    agent_b=${AGENT_B_ID}"
 
-# ── 6. Issue API keys for both agents ─────────────────────────────────────────
+# ── 6. Sign in as both agents ─────────────────────────────────────────────────
+#
+# Creating an agent returns its login once. On its own, an agent gets only the
+# scopes that its login lists.
 
-echo "==> Issuing API keys"
-KEY_A=$(api POST "/v1/agents/${AGENT_A_ID}/credentials/keys" -d '{"label":"smoke-key-a"}')
-AGENT_A_KEY=$(echo "$KEY_A" | jq -r .key)
-[[ "${AGENT_A_KEY}" != "null" && -n "${AGENT_A_KEY}" ]] || die "no api_key in response for agent-a"
-echo "    agent_a key issued (prefix=${AGENT_A_KEY:0:12}…)"
+echo "==> Signing in as the agents"
+agent_token() {
+    local agent="$1"; shift
+    curl -sf -X POST "${BASE}/token" \
+        -H "X-Realm-ID: ${REALM_ID}" \
+        --data-urlencode "grant_type=client_credentials" \
+        --data-urlencode "client_id=$(echo "$agent" | jq -r .login.client_id)" \
+        --data-urlencode "client_secret=$(echo "$agent" | jq -r .login.client_secret)" \
+        "$@" | jq -r .access_token
+}
 
-KEY_B=$(api POST "/v1/agents/${AGENT_B_ID}/credentials/keys" -d '{"label":"smoke-key-b"}')
-AGENT_B_KEY=$(echo "$KEY_B" | jq -r .key)
-[[ "${AGENT_B_KEY}" != "null" && -n "${AGENT_B_KEY}" ]] || die "no api_key in response for agent-b"
-echo "    agent_b key issued"
+TOKEN_A=$(agent_token "$AGENT_A" --data-urlencode "scope=openid")
+[[ "${TOKEN_A}" != "null" && -n "${TOKEN_A}" ]] || die "agent-a could not sign in"
+echo "    agent_a signed in with the scope openid"
+
+TOKEN_B=$(agent_token "$AGENT_B")
+[[ "${TOKEN_B}" != "null" && -n "${TOKEN_B}" ]] || die "agent-b could not sign in"
+echo "    agent_b signed in without a scope"
 
 # ── 7. DPoP-bound token issuance (RFC 9449) ───────────────────────────────────
 #
@@ -466,7 +478,7 @@ check_pass "PRM served — resource=${PRM_RESOURCE}"
 
 echo ""
 echo "agent-auth smoke: PASS"
-echo "  ✓ Agent CRUD + API key issuance"
+echo "  ✓ Agent CRUD + agent sign-in"
 echo "  ✓ DPoP-bound token (RFC 9449) — cnf.jkt verified"
 echo "  ✓ RFC 8693 token exchange — act chain"
 echo "  ✓ AAT root issuance + child derivation (scope attenuation)"

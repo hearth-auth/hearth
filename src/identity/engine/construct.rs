@@ -121,6 +121,7 @@ impl EmbeddedIdentityEngine {
             token_redemption_locks: Mutex::new(HashMap::new()),
             approval_locks: Mutex::new(HashMap::new()),
             // INVARIANT: outer guard released in scoped block before inner per-txn lock is acquired.
+            agent_locks: Mutex::new(HashMap::new()),
             txn_locks: Mutex::new(HashMap::new()),
             // INVARIANT: outer guard released in scoped block before inner per-code lock is acquired.
             code_exchange_locks: Mutex::new(HashMap::new()),
@@ -219,6 +220,7 @@ impl EmbeddedIdentityEngine {
             token_redemption_locks: Mutex::new(HashMap::new()),
             approval_locks: Mutex::new(HashMap::new()),
             // INVARIANT: outer guard released in scoped block before inner per-txn lock is acquired.
+            agent_locks: Mutex::new(HashMap::new()),
             txn_locks: Mutex::new(HashMap::new()),
             // INVARIANT: outer guard released in scoped block before inner per-code lock is acquired.
             code_exchange_locks: Mutex::new(HashMap::new()),

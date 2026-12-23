@@ -311,11 +311,7 @@ fn body_cases(realm: &RealmId) -> Vec<(&'static str, String, &'static str)> {
             format!("/v1/agents/{id}"),
             r#""display_name":"bot""#,
         ),
-        (
-            "POST",
-            format!("/v1/agents/{id}/credentials/keys"),
-            r#""label":"k""#,
-        ),
+        ("PATCH", format!("/v1/agents/{id}/login"), r#""scopes":[]"#),
         ("POST", "/v1/approval-requests".to_string(), r#""tool":"t""#),
         (
             "POST",

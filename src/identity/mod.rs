@@ -126,16 +126,15 @@ pub use types::{
     UserStatus, VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
-    AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentCredential,
-    AgentCredentialKind, AgentExport, AgentOwner, AgentStatus, ApprovalRequest,
-    ApprovalRequestResponse, ApprovalRequestStatus, CapabilityTokenInfo, CreateAgentApiKeyRequest,
-    CreateAgentApiKeyResponse, CreateAgentRequest, CreateApprovalRequestInput,
-    CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest, CrossRealmTrustPolicy,
-    DelegationGrantEntry, DeriveAatRequest, IssueAatRequest, ListAgentsQuery, PlaintextApiKey,
-    ProtectedResource, ProtectedResourceReconcileReport, RegisterProtectedResourceRequest,
-    RetiringSigningKeyExport, RevocationExport, Rfc8693Request, Rfc8693Response,
-    StoredDelegationGrant, TransactionTokenClaims, TransactionTokenResponse, UpdateAgentRequest,
-    UpdateProtectedResourceRequest,
+    AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentExport,
+    AgentLoginRequest, AgentOwner, AgentStatus, ApprovalRequest, ApprovalRequestResponse,
+    ApprovalRequestStatus, CapabilityTokenInfo, CreateAgentRequest, CreateApprovalRequestInput,
+    CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest, CreatedAgent,
+    CrossRealmTrustPolicy, DelegationGrantEntry, DeriveAatRequest, IssueAatRequest,
+    ListAgentsQuery, ProtectedResource, ProtectedResourceReconcileReport,
+    RegisterProtectedResourceRequest, RetiringSigningKeyExport, RevocationExport, Rfc8693Request,
+    Rfc8693Response, StoredDelegationGrant, TransactionTokenClaims, TransactionTokenResponse,
+    UpdateAgentLoginRequest, UpdateAgentRequest, UpdateProtectedResourceRequest,
 };
 pub use user_create_gate::{
     init_user_create_gate, user_create_gate, UserCreateGate, UserCreateGateConfig,

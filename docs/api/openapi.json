@@ -4469,144 +4469,6 @@
         }
       }
     },
-    "/v1/agents/{agent_id}/credentials": {
-      "get": {
-        "operationId": "IdentityAdminService_ListAgentCredentials",
-        "tags": [
-          "IdentityAdminService"
-        ],
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/v1AgentCredentialPage"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "An unexpected error response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/rpcStatus"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/agents/{agent_id}/credentials/keys": {
-      "post": {
-        "operationId": "IdentityAdminService_CreateAgentApiKey",
-        "tags": [
-          "IdentityAdminService"
-        ],
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/IdentityAdminServiceCreateAgentApiKeyBody"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/v1CreateAgentApiKeyResponse"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "An unexpected error response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/rpcStatus"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/agents/{agent_id}/credentials/{credential_id}": {
-      "delete": {
-        "operationId": "IdentityAdminService_RevokeAgentCredential",
-        "tags": [
-          "IdentityAdminService"
-        ],
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "credential_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/v1Empty"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "An unexpected error response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/rpcStatus"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/agents/{id}": {
       "get": {
         "operationId": "IdentityAdminService_GetAgent",
@@ -4729,6 +4591,111 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/agents/{id}/login": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read an agent's login",
+        "description": "`POST /v1/agents` creates the login with the agent. Its body also takes `scopes` and `jwks`, and its answer carries `login`, with `client_secret` unless the body has `jwks`.",
+        "operationId": "getAgentLogin",
+        "tags": [
+          "Agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The client ID, the sign-in method and the listed scopes"
+          },
+          "404": {
+            "description": "The agent does not exist, or has no login"
+          }
+        }
+      },
+      "patch": {
+        "summary": "Change the scopes or the public keys of an agent's login",
+        "description": "`scopes` lists what the agent may ask for on its own; an empty list means none. `jwks` switches the login to `private_key_jwt` and ends its client secret.",
+        "operationId": "updateAgentLogin",
+        "tags": [
+          "Agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "scopes": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "jwks": {
+                    "type": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The changed login"
+          }
+        }
+      }
+    },
+    "/v1/agents/{id}/login/secret": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Issue a new client secret for an agent",
+        "description": "Ends the previous secret at once. Creates the login of an agent that has none.",
+        "operationId": "issueAgentSecret",
+        "tags": [
+          "Agents"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The login with `client_secret`, which is shown only here"
+          },
+          "403": {
+            "description": "The agent is revoked"
           }
         }
       }
