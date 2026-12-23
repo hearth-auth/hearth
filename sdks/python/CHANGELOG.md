@@ -17,6 +17,11 @@ All notable changes to `hearth-python` are documented here.
 - **`503` instead of `401` or `403`** when embedded mode cannot fetch the keys to verify a
   token.
 
+### Removed
+- **Breaking: the session-version feed**, together with the server feature —
+  `HearthClient.sv_snapshot()` and `sv_delta()`, `SvSnapshotResponse`, `SvDeltaResponse` and
+  `SvDeltaEntry`. To see a revoked session at once, use introspection or decision mode.
+
 ### Added
 - **Handlers get the checked claims**: `request.hearth_claims` (Django),
   `scope["state"]["hearth_claims"]` (ASGI) and `environ["hearth.claims"]` (WSGI).

@@ -30,8 +30,6 @@ from .types import (
     MePermissionsResponse,
     OAuthClient,
     RegisterClientRequest,
-    SvDeltaResponse,
-    SvSnapshotResponse,
     TokenResponse,
     UserInfoResponse,
 )
@@ -840,54 +838,6 @@ class HearthClient:
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return TokenResponse(**resp.json())
-
-    # ------------------------------------------------------------------
-    # Session-version feed (HEA-930)
-    # ------------------------------------------------------------------
-
-    def sv_snapshot(self, access_token: str) -> SvSnapshotResponse:
-        """Fetch the full session-version snapshot.
-
-        Requires ``hearth.sv_feed`` permission on *access_token*.
-
-        :param access_token: Bearer token with ``hearth.sv_feed`` permission.
-        :raises HearthError: on non-200 responses.
-        """
-        resp = self._http.get(
-            f"{self._base}/oauth/session-versions/snapshot",
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
-        if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
-        return SvSnapshotResponse(**resp.json())
-
-    def sv_delta(
-        self, access_token: str, since: int, limit: int | None = None
-    ) -> SvDeltaResponse | None:
-        """Fetch session-version deltas since sequence number *since*.
-
-        Returns ``None`` when there are no new deltas (HTTP 204).
-
-        :param access_token: Bearer token with ``hearth.sv_feed`` permission.
-        :param since: Only return events with seq > since.
-        :param limit: Maximum number of deltas (default: server-side default of 1000).
-        :raises HearthError: on error responses (including 400 when *since* is
-            older than the retention window).
-        """
-        params: dict[str, Any] = {"since": since}
-        if limit is not None:
-            params["limit"] = limit
-
-        resp = self._http.get(
-            f"{self._base}/oauth/session-versions",
-            params=params,
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
-        if resp.status_code == 204:
-            return None
-        if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
-        return SvDeltaResponse(**resp.json())
 
     def close(self):
         """Close the underlying HTTP client."""

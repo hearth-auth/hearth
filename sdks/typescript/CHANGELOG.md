@@ -10,6 +10,13 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   entry point no longer loads React, so it works in a service without React and in Next.js
   server code. Change the import path; nothing else changes.
 
+### Removed
+- **BREAKING: session-version tracking**, together with the server feature — the
+  `sessionVersions` option, `sessionVersionCacheAge()` and `stop()` of `createHearth`,
+  `HearthClient.svSnapshot()` and `svDelta()`, `SessionVersionCache`,
+  `SessionVersionRevokedError`, `SessionVersionCacheStaleError` and their types. To see a
+  revoked session at once, use introspection or decision mode.
+
 ### Security
 - **One token check behind every request helper** — `hearthMiddleware`, `hearthFastifyHook`,
   `withHearthAuth`, `hearthEdgeMiddleware` and `getHearthClaims` give the same answer for the

@@ -1,5 +1,5 @@
 """TDD tests for new Python SDK surface: PKCE, JWKS cache, verify_token,
-client_credentials, device_flow, magic_link, session_version.
+client_credentials, device_flow, magic_link.
 
 Written before implementation — run with:
   .venv/bin/pytest tests/test_new_surface.py -v
@@ -769,106 +769,6 @@ class TestMagicLink:
 
 
 # ---------------------------------------------------------------------------
-# Session-version endpoints
-# ---------------------------------------------------------------------------
-
-
-class TestSessionVersionEndpoints:
-    """Tests for sv_snapshot() and sv_delta() methods."""
-
-    def _client(self):
-        from hearth.client import HearthClient
-
-        return HearthClient("http://localhost:8420", realm_id="realm-1")
-
-    def test_sv_snapshot_returns_response(self, respx_mock):
-        respx_mock.get("http://localhost:8420/oauth/session-versions/snapshot").mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "realm": "realm-1",
-                    "current_seq": 42,
-                    "versions": {"session-abc": 3, "session-def": 1},
-                },
-            )
-        )
-        resp = self._client().sv_snapshot("tok")
-        assert resp.current_seq == 42
-        assert resp.versions["session-abc"] == 3
-
-    def test_sv_snapshot_sends_bearer_token(self, respx_mock):
-        captured = {}
-
-        def handler(request):
-            captured["auth"] = request.headers.get("authorization", "")
-            return httpx.Response(
-                200, json={"realm": "realm-1", "current_seq": 0, "versions": {}}
-            )
-
-        respx_mock.get("http://localhost:8420/oauth/session-versions/snapshot").mock(
-            side_effect=handler
-        )
-        self._client().sv_snapshot("my-service-token")
-        assert captured["auth"] == "Bearer my-service-token"
-
-    def test_sv_delta_returns_response_with_deltas(self, respx_mock):
-        respx_mock.get("http://localhost:8420/oauth/session-versions").mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "realm": "realm-1",
-                    "next_seq": 10,
-                    "deltas": [
-                        {
-                            "seq": 5,
-                            "session_id": "sess-1",
-                            "min_sv": 2,
-                            "bumped_at": 1700000000,
-                        },
-                    ],
-                },
-            )
-        )
-        resp = self._client().sv_delta("tok", since=4)
-        assert resp is not None
-        assert resp.next_seq == 10
-        assert len(resp.deltas) == 1
-        assert resp.deltas[0].session_id == "sess-1"
-
-    def test_sv_delta_returns_none_on_204(self, respx_mock):
-        respx_mock.get("http://localhost:8420/oauth/session-versions").mock(
-            return_value=httpx.Response(204)
-        )
-        resp = self._client().sv_delta("tok", since=42)
-        assert resp is None
-
-    def test_sv_delta_sends_since_param(self, respx_mock):
-        captured = {}
-
-        def handler(request):
-            captured["params"] = dict(request.url.params)
-            return httpx.Response(204)
-
-        respx_mock.get("http://localhost:8420/oauth/session-versions").mock(
-            side_effect=handler
-        )
-        self._client().sv_delta("tok", since=17)
-        assert captured["params"].get("since") == "17"
-
-    def test_sv_delta_raises_on_400(self, respx_mock):
-        from hearth.errors import HearthError
-
-        respx_mock.get("http://localhost:8420/oauth/session-versions").mock(
-            return_value=httpx.Response(
-                400, json={"error": "since is older than retention window"}
-            )
-        )
-        with pytest.raises(HearthError) as exc_info:
-            self._client().sv_delta("tok", since=0)
-        assert exc_info.value.status_code == 400
-
-
-# ---------------------------------------------------------------------------
 # New types exposed via hearth package
 # ---------------------------------------------------------------------------
 
@@ -893,14 +793,8 @@ class TestNewPublicTypes:
         )
         assert p.device_code == "d"
 
-    def test_sv_snapshot_response_importable(self):
-        from hearth import SvSnapshotResponse
+    def test_no_session_version_feed(self):
+        import hearth
 
-        r = SvSnapshotResponse(realm="r", current_seq=0, versions={})
-        assert r.current_seq == 0
-
-    def test_sv_delta_response_importable(self):
-        from hearth import SvDeltaResponse
-
-        r = SvDeltaResponse(realm="r", next_seq=1, deltas=[])
-        assert r.next_seq == 1
+        names = [*dir(hearth), *dir(hearth.HearthClient)]
+        assert [n for n in names if n.lower().startswith("sv")] == []
