@@ -5206,6 +5206,15 @@
   },
   "components": {
     "schemas": {
+      "IdentityAdminServiceCreateAgentApiKeyBody": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          }
+        },
+        "description": "Request to issue an API key for an agent."
+      },
       "RbacAdminServiceAddGroupMemberBody": {
         "type": "object",
         "properties": {
@@ -5366,6 +5375,56 @@
           }
         },
         "description": "An autonomous agent registered within a realm."
+      },
+      "v1AgentCredential": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "agent_id": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/v1AgentCredentialKind"
+          },
+          "label": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "revoked_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "description": "A stored agent credential record (no secret material)."
+      },
+      "v1AgentCredentialKind": {
+        "type": "string",
+        "enum": [
+          "AGENT_CREDENTIAL_KIND_UNSPECIFIED",
+          "AGENT_CREDENTIAL_KIND_API_KEY",
+          "AGENT_CREDENTIAL_KIND_ED25519_PUBLIC_KEY",
+          "AGENT_CREDENTIAL_KIND_MTLS_CERT"
+        ],
+        "default": "AGENT_CREDENTIAL_KIND_UNSPECIFIED",
+        "description": "Discriminates the type of credential stored for an agent."
+      },
+      "v1AgentCredentialPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "$ref": "#/components/schemas/v1AgentCredential"
+            }
+          }
+        },
+        "description": "A cursor-based page of agent credentials."
       },
       "v1AgentPage": {
         "type": "object",
@@ -5683,6 +5742,19 @@
             "format": "int64"
           }
         }
+      },
+      "v1CreateAgentApiKeyResponse": {
+        "type": "object",
+        "properties": {
+          "credential": {
+            "$ref": "#/components/schemas/v1AgentCredential"
+          },
+          "key": {
+            "type": "string",
+            "description": "The plaintext API key. Show to the user once and discard."
+          }
+        },
+        "description": "Response from creating an agent API key.\nThe `key` field is the raw plaintext key \u2014 shown exactly once."
       },
       "v1CreateAgentRequest": {
         "type": "object",

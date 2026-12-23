@@ -280,6 +280,59 @@ func (AgentStatus) EnumDescriptor() ([]byte, []int) {
 	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{4}
 }
 
+// Discriminates the type of credential stored for an agent.
+type AgentCredentialKind int32
+
+const (
+	AgentCredentialKind_AGENT_CREDENTIAL_KIND_UNSPECIFIED        AgentCredentialKind = 0
+	AgentCredentialKind_AGENT_CREDENTIAL_KIND_API_KEY            AgentCredentialKind = 1
+	AgentCredentialKind_AGENT_CREDENTIAL_KIND_ED25519_PUBLIC_KEY AgentCredentialKind = 2
+	AgentCredentialKind_AGENT_CREDENTIAL_KIND_MTLS_CERT          AgentCredentialKind = 3
+)
+
+// Enum value maps for AgentCredentialKind.
+var (
+	AgentCredentialKind_name = map[int32]string{
+		0: "AGENT_CREDENTIAL_KIND_UNSPECIFIED",
+		1: "AGENT_CREDENTIAL_KIND_API_KEY",
+		2: "AGENT_CREDENTIAL_KIND_ED25519_PUBLIC_KEY",
+		3: "AGENT_CREDENTIAL_KIND_MTLS_CERT",
+	}
+	AgentCredentialKind_value = map[string]int32{
+		"AGENT_CREDENTIAL_KIND_UNSPECIFIED":        0,
+		"AGENT_CREDENTIAL_KIND_API_KEY":            1,
+		"AGENT_CREDENTIAL_KIND_ED25519_PUBLIC_KEY": 2,
+		"AGENT_CREDENTIAL_KIND_MTLS_CERT":          3,
+	}
+)
+
+func (x AgentCredentialKind) Enum() *AgentCredentialKind {
+	p := new(AgentCredentialKind)
+	*p = x
+	return p
+}
+
+func (x AgentCredentialKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (AgentCredentialKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_hearth_identity_v1_identity_proto_enumTypes[5].Descriptor()
+}
+
+func (AgentCredentialKind) Type() protoreflect.EnumType {
+	return &file_hearth_identity_v1_identity_proto_enumTypes[5]
+}
+
+func (x AgentCredentialKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use AgentCredentialKind.Descriptor instead.
+func (AgentCredentialKind) EnumDescriptor() ([]byte, []int) {
+	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{5}
+}
+
 // A user record within a realm.
 type User struct {
 	state       protoimpl.MessageState `protogen:"open.v1"`
@@ -2385,6 +2438,91 @@ func (x *Agent) GetEndpointUrl() string {
 	return ""
 }
 
+// A stored agent credential record (no secret material).
+type AgentCredential struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	AgentId       string                 `protobuf:"bytes,2,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	Kind          AgentCredentialKind    `protobuf:"varint,3,opt,name=kind,proto3,enum=hearth.identity.v1.AgentCredentialKind" json:"kind,omitempty"`
+	Label         string                 `protobuf:"bytes,4,opt,name=label,proto3" json:"label,omitempty"`
+	CreatedAt     int64                  `protobuf:"varint,5,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	RevokedAt     *int64                 `protobuf:"varint,6,opt,name=revoked_at,json=revokedAt,proto3,oneof" json:"revoked_at,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentCredential) Reset() {
+	*x = AgentCredential{}
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[34]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentCredential) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentCredential) ProtoMessage() {}
+
+func (x *AgentCredential) ProtoReflect() protoreflect.Message {
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[34]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentCredential.ProtoReflect.Descriptor instead.
+func (*AgentCredential) Descriptor() ([]byte, []int) {
+	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{34}
+}
+
+func (x *AgentCredential) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *AgentCredential) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *AgentCredential) GetKind() AgentCredentialKind {
+	if x != nil {
+		return x.Kind
+	}
+	return AgentCredentialKind_AGENT_CREDENTIAL_KIND_UNSPECIFIED
+}
+
+func (x *AgentCredential) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+func (x *AgentCredential) GetCreatedAt() int64 {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return 0
+}
+
+func (x *AgentCredential) GetRevokedAt() int64 {
+	if x != nil && x.RevokedAt != nil {
+		return *x.RevokedAt
+	}
+	return 0
+}
+
 // A cursor-based page of agents.
 type AgentPage struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2396,7 +2534,7 @@ type AgentPage struct {
 
 func (x *AgentPage) Reset() {
 	*x = AgentPage{}
-	mi := &file_hearth_identity_v1_identity_proto_msgTypes[34]
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2408,7 +2546,7 @@ func (x *AgentPage) String() string {
 func (*AgentPage) ProtoMessage() {}
 
 func (x *AgentPage) ProtoReflect() protoreflect.Message {
-	mi := &file_hearth_identity_v1_identity_proto_msgTypes[34]
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2421,7 +2559,7 @@ func (x *AgentPage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentPage.ProtoReflect.Descriptor instead.
 func (*AgentPage) Descriptor() ([]byte, []int) {
-	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{34}
+	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *AgentPage) GetItems() []*Agent {
@@ -2438,6 +2576,51 @@ func (x *AgentPage) GetNextCursor() string {
 	return ""
 }
 
+// A cursor-based page of agent credentials.
+type AgentCredentialPage struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Items         []*AgentCredential     `protobuf:"bytes,1,rep,name=items,proto3" json:"items,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AgentCredentialPage) Reset() {
+	*x = AgentCredentialPage{}
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[36]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AgentCredentialPage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AgentCredentialPage) ProtoMessage() {}
+
+func (x *AgentCredentialPage) ProtoReflect() protoreflect.Message {
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[36]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AgentCredentialPage.ProtoReflect.Descriptor instead.
+func (*AgentCredentialPage) Descriptor() ([]byte, []int) {
+	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{36}
+}
+
+func (x *AgentCredentialPage) GetItems() []*AgentCredential {
+	if x != nil {
+		return x.Items
+	}
+	return nil
+}
+
 // Request to list agents in a realm.
 type ListAgentsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2452,7 +2635,7 @@ type ListAgentsRequest struct {
 
 func (x *ListAgentsRequest) Reset() {
 	*x = ListAgentsRequest{}
-	mi := &file_hearth_identity_v1_identity_proto_msgTypes[35]
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2464,7 +2647,7 @@ func (x *ListAgentsRequest) String() string {
 func (*ListAgentsRequest) ProtoMessage() {}
 
 func (x *ListAgentsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hearth_identity_v1_identity_proto_msgTypes[35]
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2477,7 +2660,7 @@ func (x *ListAgentsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAgentsRequest.ProtoReflect.Descriptor instead.
 func (*ListAgentsRequest) Descriptor() ([]byte, []int) {
-	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{35}
+	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *ListAgentsRequest) GetOwnerId() string {
@@ -2525,7 +2708,7 @@ type GetAgentRequest struct {
 
 func (x *GetAgentRequest) Reset() {
 	*x = GetAgentRequest{}
-	mi := &file_hearth_identity_v1_identity_proto_msgTypes[36]
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2537,7 +2720,7 @@ func (x *GetAgentRequest) String() string {
 func (*GetAgentRequest) ProtoMessage() {}
 
 func (x *GetAgentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hearth_identity_v1_identity_proto_msgTypes[36]
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2550,7 +2733,7 @@ func (x *GetAgentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetAgentRequest.ProtoReflect.Descriptor instead.
 func (*GetAgentRequest) Descriptor() ([]byte, []int) {
-	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{36}
+	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *GetAgentRequest) GetId() string {
@@ -2581,7 +2764,7 @@ type CreateAgentRequest struct {
 
 func (x *CreateAgentRequest) Reset() {
 	*x = CreateAgentRequest{}
-	mi := &file_hearth_identity_v1_identity_proto_msgTypes[37]
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2593,7 +2776,7 @@ func (x *CreateAgentRequest) String() string {
 func (*CreateAgentRequest) ProtoMessage() {}
 
 func (x *CreateAgentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hearth_identity_v1_identity_proto_msgTypes[37]
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2606,7 +2789,7 @@ func (x *CreateAgentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateAgentRequest.ProtoReflect.Descriptor instead.
 func (*CreateAgentRequest) Descriptor() ([]byte, []int) {
-	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{37}
+	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *CreateAgentRequest) GetDisplayName() string {
@@ -2673,7 +2856,7 @@ type UpdateAgentRequest struct {
 
 func (x *UpdateAgentRequest) Reset() {
 	*x = UpdateAgentRequest{}
-	mi := &file_hearth_identity_v1_identity_proto_msgTypes[38]
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2685,7 +2868,7 @@ func (x *UpdateAgentRequest) String() string {
 func (*UpdateAgentRequest) ProtoMessage() {}
 
 func (x *UpdateAgentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hearth_identity_v1_identity_proto_msgTypes[38]
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2698,7 +2881,7 @@ func (x *UpdateAgentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateAgentRequest.ProtoReflect.Descriptor instead.
 func (*UpdateAgentRequest) Descriptor() ([]byte, []int) {
-	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{38}
+	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *UpdateAgentRequest) GetDisplayName() string {
@@ -2747,7 +2930,7 @@ type UpdateAgentCall struct {
 
 func (x *UpdateAgentCall) Reset() {
 	*x = UpdateAgentCall{}
-	mi := &file_hearth_identity_v1_identity_proto_msgTypes[39]
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2759,7 +2942,7 @@ func (x *UpdateAgentCall) String() string {
 func (*UpdateAgentCall) ProtoMessage() {}
 
 func (x *UpdateAgentCall) ProtoReflect() protoreflect.Message {
-	mi := &file_hearth_identity_v1_identity_proto_msgTypes[39]
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2772,7 +2955,7 @@ func (x *UpdateAgentCall) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateAgentCall.ProtoReflect.Descriptor instead.
 func (*UpdateAgentCall) Descriptor() ([]byte, []int) {
-	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{39}
+	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *UpdateAgentCall) GetId() string {
@@ -2799,7 +2982,7 @@ type DeleteAgentRequest struct {
 
 func (x *DeleteAgentRequest) Reset() {
 	*x = DeleteAgentRequest{}
-	mi := &file_hearth_identity_v1_identity_proto_msgTypes[40]
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2811,7 +2994,7 @@ func (x *DeleteAgentRequest) String() string {
 func (*DeleteAgentRequest) ProtoMessage() {}
 
 func (x *DeleteAgentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hearth_identity_v1_identity_proto_msgTypes[40]
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2824,12 +3007,218 @@ func (x *DeleteAgentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteAgentRequest.ProtoReflect.Descriptor instead.
 func (*DeleteAgentRequest) Descriptor() ([]byte, []int) {
-	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{40}
+	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *DeleteAgentRequest) GetId() string {
 	if x != nil {
 		return x.Id
+	}
+	return ""
+}
+
+// Request to issue an API key for an agent.
+type CreateAgentApiKeyRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	Label         string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateAgentApiKeyRequest) Reset() {
+	*x = CreateAgentApiKeyRequest{}
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateAgentApiKeyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateAgentApiKeyRequest) ProtoMessage() {}
+
+func (x *CreateAgentApiKeyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateAgentApiKeyRequest.ProtoReflect.Descriptor instead.
+func (*CreateAgentApiKeyRequest) Descriptor() ([]byte, []int) {
+	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *CreateAgentApiKeyRequest) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *CreateAgentApiKeyRequest) GetLabel() string {
+	if x != nil {
+		return x.Label
+	}
+	return ""
+}
+
+// Response from creating an agent API key.
+// The `key` field is the raw plaintext key — shown exactly once.
+type CreateAgentApiKeyResponse struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	Credential *AgentCredential       `protobuf:"bytes,1,opt,name=credential,proto3" json:"credential,omitempty"`
+	// The plaintext API key. Show to the user once and discard.
+	Key           string `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CreateAgentApiKeyResponse) Reset() {
+	*x = CreateAgentApiKeyResponse{}
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CreateAgentApiKeyResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CreateAgentApiKeyResponse) ProtoMessage() {}
+
+func (x *CreateAgentApiKeyResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CreateAgentApiKeyResponse.ProtoReflect.Descriptor instead.
+func (*CreateAgentApiKeyResponse) Descriptor() ([]byte, []int) {
+	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *CreateAgentApiKeyResponse) GetCredential() *AgentCredential {
+	if x != nil {
+		return x.Credential
+	}
+	return nil
+}
+
+func (x *CreateAgentApiKeyResponse) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+// Request to list credentials for an agent.
+type ListAgentCredentialsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListAgentCredentialsRequest) Reset() {
+	*x = ListAgentCredentialsRequest{}
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListAgentCredentialsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListAgentCredentialsRequest) ProtoMessage() {}
+
+func (x *ListAgentCredentialsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListAgentCredentialsRequest.ProtoReflect.Descriptor instead.
+func (*ListAgentCredentialsRequest) Descriptor() ([]byte, []int) {
+	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{45}
+}
+
+func (x *ListAgentCredentialsRequest) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+// Request to revoke a single agent credential.
+type RevokeAgentCredentialRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	CredentialId  string                 `protobuf:"bytes,2,opt,name=credential_id,json=credentialId,proto3" json:"credential_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeAgentCredentialRequest) Reset() {
+	*x = RevokeAgentCredentialRequest{}
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeAgentCredentialRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeAgentCredentialRequest) ProtoMessage() {}
+
+func (x *RevokeAgentCredentialRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hearth_identity_v1_identity_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeAgentCredentialRequest.ProtoReflect.Descriptor instead.
+func (*RevokeAgentCredentialRequest) Descriptor() ([]byte, []int) {
+	return file_hearth_identity_v1_identity_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *RevokeAgentCredentialRequest) GetAgentId() string {
+	if x != nil {
+		return x.AgentId
+	}
+	return ""
+}
+
+func (x *RevokeAgentCredentialRequest) GetCredentialId() string {
+	if x != nil {
+		return x.CredentialId
 	}
 	return ""
 }
@@ -3051,12 +3440,24 @@ const file_hearth_identity_v1_identity_proto_rawDesc = "" +
 	"\n" +
 	"updated_at\x18\v \x01(\x03R\tupdatedAt\x12&\n" +
 	"\fendpoint_url\x18\f \x01(\tH\x00R\vendpointUrl\x88\x01\x01B\x0f\n" +
-	"\r_endpoint_url\"r\n" +
+	"\r_endpoint_url\"\xe1\x01\n" +
+	"\x0fAgentCredential\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x19\n" +
+	"\bagent_id\x18\x02 \x01(\tR\aagentId\x12;\n" +
+	"\x04kind\x18\x03 \x01(\x0e2'.hearth.identity.v1.AgentCredentialKindR\x04kind\x12\x14\n" +
+	"\x05label\x18\x04 \x01(\tR\x05label\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\x05 \x01(\x03R\tcreatedAt\x12\"\n" +
+	"\n" +
+	"revoked_at\x18\x06 \x01(\x03H\x00R\trevokedAt\x88\x01\x01B\r\n" +
+	"\v_revoked_at\"r\n" +
 	"\tAgentPage\x12/\n" +
 	"\x05items\x18\x01 \x03(\v2\x19.hearth.identity.v1.AgentR\x05items\x12$\n" +
 	"\vnext_cursor\x18\x02 \x01(\tH\x00R\n" +
 	"nextCursor\x88\x01\x01B\x0e\n" +
-	"\f_next_cursor\"\x8a\x02\n" +
+	"\f_next_cursor\"P\n" +
+	"\x13AgentCredentialPage\x129\n" +
+	"\x05items\x18\x01 \x03(\v2#.hearth.identity.v1.AgentCredentialR\x05items\"\x8a\x02\n" +
 	"\x11ListAgentsRequest\x12\x1e\n" +
 	"\bowner_id\x18\x01 \x01(\tH\x00R\aownerId\x88\x01\x01\x12<\n" +
 	"\x06status\x18\x02 \x01(\x0e2\x1f.hearth.identity.v1.AgentStatusH\x01R\x06status\x88\x01\x01\x12#\n" +
@@ -3097,7 +3498,20 @@ const file_hearth_identity_v1_identity_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12:\n" +
 	"\x04body\x18\x02 \x01(\v2&.hearth.identity.v1.UpdateAgentRequestR\x04body\"$\n" +
 	"\x12DeleteAgentRequest\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id*\x81\x01\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"K\n" +
+	"\x18CreateAgentApiKeyRequest\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x14\n" +
+	"\x05label\x18\x02 \x01(\tR\x05label\"r\n" +
+	"\x19CreateAgentApiKeyResponse\x12C\n" +
+	"\n" +
+	"credential\x18\x01 \x01(\v2#.hearth.identity.v1.AgentCredentialR\n" +
+	"credential\x12\x10\n" +
+	"\x03key\x18\x02 \x01(\tR\x03key\"8\n" +
+	"\x1bListAgentCredentialsRequest\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\"^\n" +
+	"\x1cRevokeAgentCredentialRequest\x12\x19\n" +
+	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12#\n" +
+	"\rcredential_id\x18\x02 \x01(\tR\fcredentialId*\x81\x01\n" +
 	"\n" +
 	"UserStatus\x12\x1b\n" +
 	"\x17USER_STATUS_UNSPECIFIED\x10\x00\x12\x16\n" +
@@ -3120,7 +3534,12 @@ const file_hearth_identity_v1_identity_proto_rawDesc = "" +
 	"\x18AGENT_STATUS_UNSPECIFIED\x10\x00\x12\x17\n" +
 	"\x13AGENT_STATUS_ACTIVE\x10\x01\x12\x1a\n" +
 	"\x16AGENT_STATUS_SUSPENDED\x10\x02\x12\x18\n" +
-	"\x14AGENT_STATUS_REVOKED\x10\x032\xd6\x13\n" +
+	"\x14AGENT_STATUS_REVOKED\x10\x03*\xb2\x01\n" +
+	"\x13AgentCredentialKind\x12%\n" +
+	"!AGENT_CREDENTIAL_KIND_UNSPECIFIED\x10\x00\x12!\n" +
+	"\x1dAGENT_CREDENTIAL_KIND_API_KEY\x10\x01\x12,\n" +
+	"(AGENT_CREDENTIAL_KIND_ED25519_PUBLIC_KEY\x10\x02\x12#\n" +
+	"\x1fAGENT_CREDENTIAL_KIND_MTLS_CERT\x10\x032\xbc\x17\n" +
 	"\x14IdentityAdminService\x12e\n" +
 	"\tListUsers\x12$.hearth.identity.v1.ListUsersRequest\x1a\x1c.hearth.identity.v1.UserPage\"\x14\x82\xd3\xe4\x93\x02\x0e\x12\f/admin/users\x12b\n" +
 	"\aGetUser\x12\".hearth.identity.v1.GetUserRequest\x1a\x18.hearth.identity.v1.User\"\x19\x82\xd3\xe4\x93\x02\x13\x12\x11/admin/users/{id}\x12f\n" +
@@ -3151,7 +3570,10 @@ const file_hearth_identity_v1_identity_proto_rawDesc = "" +
 	"\vCreateAgent\x12&.hearth.identity.v1.CreateAgentRequest\x1a\x19.hearth.identity.v1.Agent\"\x15\x82\xd3\xe4\x93\x02\x0f:\x01*\"\n" +
 	"/v1/agents\x12l\n" +
 	"\vUpdateAgent\x12#.hearth.identity.v1.UpdateAgentCall\x1a\x19.hearth.identity.v1.Agent\"\x1d\x82\xd3\xe4\x93\x02\x17:\x04body2\x0f/v1/agents/{id}\x12i\n" +
-	"\vDeleteAgent\x12&.hearth.identity.v1.DeleteAgentRequest\x1a\x19.hearth.identity.v1.Empty\"\x17\x82\xd3\xe4\x93\x02\x11*\x0f/v1/agents/{id}BEZCgithub.com/hearthdb/hearth/sdks/go/generated/identity/v1;identityv1b\x06proto3"
+	"\vDeleteAgent\x12&.hearth.identity.v1.DeleteAgentRequest\x1a\x19.hearth.identity.v1.Empty\"\x17\x82\xd3\xe4\x93\x02\x11*\x0f/v1/agents/{id}\x12\xa3\x01\n" +
+	"\x11CreateAgentApiKey\x12,.hearth.identity.v1.CreateAgentApiKeyRequest\x1a-.hearth.identity.v1.CreateAgentApiKeyResponse\"1\x82\xd3\xe4\x93\x02+:\x01*\"&/v1/agents/{agent_id}/credentials/keys\x12\x9b\x01\n" +
+	"\x14ListAgentCredentials\x12/.hearth.identity.v1.ListAgentCredentialsRequest\x1a'.hearth.identity.v1.AgentCredentialPage\")\x82\xd3\xe4\x93\x02#\x12!/v1/agents/{agent_id}/credentials\x12\x9f\x01\n" +
+	"\x15RevokeAgentCredential\x120.hearth.identity.v1.RevokeAgentCredentialRequest\x1a\x19.hearth.identity.v1.Empty\"9\x82\xd3\xe4\x93\x023*1/v1/agents/{agent_id}/credentials/{credential_id}BEZCgithub.com/hearthdb/hearth/sdks/go/generated/identity/v1;identityv1b\x06proto3"
 
 var (
 	file_hearth_identity_v1_identity_proto_rawDescOnce sync.Once
@@ -3165,140 +3587,156 @@ func file_hearth_identity_v1_identity_proto_rawDescGZIP() []byte {
 	return file_hearth_identity_v1_identity_proto_rawDescData
 }
 
-var file_hearth_identity_v1_identity_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_hearth_identity_v1_identity_proto_msgTypes = make([]protoimpl.MessageInfo, 46)
+var file_hearth_identity_v1_identity_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
+var file_hearth_identity_v1_identity_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
 var file_hearth_identity_v1_identity_proto_goTypes = []any{
-	(UserStatus)(0),                   // 0: hearth.identity.v1.UserStatus
-	(RealmStatus)(0),                  // 1: hearth.identity.v1.RealmStatus
-	(OrganizationStatus)(0),           // 2: hearth.identity.v1.OrganizationStatus
-	(PasswordEmailKind)(0),            // 3: hearth.identity.v1.PasswordEmailKind
-	(AgentStatus)(0),                  // 4: hearth.identity.v1.AgentStatus
-	(*User)(nil),                      // 5: hearth.identity.v1.User
-	(*Session)(nil),                   // 6: hearth.identity.v1.Session
-	(*RealmConfig)(nil),               // 7: hearth.identity.v1.RealmConfig
-	(*Realm)(nil),                     // 8: hearth.identity.v1.Realm
-	(*CreateUserRequest)(nil),         // 9: hearth.identity.v1.CreateUserRequest
-	(*UpdateUserRequest)(nil),         // 10: hearth.identity.v1.UpdateUserRequest
-	(*CreateRealmRequest)(nil),        // 11: hearth.identity.v1.CreateRealmRequest
-	(*UpdateRealmRequest)(nil),        // 12: hearth.identity.v1.UpdateRealmRequest
-	(*UserPage)(nil),                  // 13: hearth.identity.v1.UserPage
-	(*RealmPage)(nil),                 // 14: hearth.identity.v1.RealmPage
-	(*BulkResultEntry)(nil),           // 15: hearth.identity.v1.BulkResultEntry
-	(*BulkResult)(nil),                // 16: hearth.identity.v1.BulkResult
-	(*Organization)(nil),              // 17: hearth.identity.v1.Organization
-	(*CreateOrganizationRequest)(nil), // 18: hearth.identity.v1.CreateOrganizationRequest
-	(*UpdateOrganizationRequest)(nil), // 19: hearth.identity.v1.UpdateOrganizationRequest
-	(*OrganizationPage)(nil),          // 20: hearth.identity.v1.OrganizationPage
-	(*GetUserRequest)(nil),            // 21: hearth.identity.v1.GetUserRequest
-	(*DeleteUserRequest)(nil),         // 22: hearth.identity.v1.DeleteUserRequest
-	(*SendPasswordEmailRequest)(nil),  // 23: hearth.identity.v1.SendPasswordEmailRequest
-	(*SendPasswordEmailResponse)(nil), // 24: hearth.identity.v1.SendPasswordEmailResponse
-	(*ListUsersRequest)(nil),          // 25: hearth.identity.v1.ListUsersRequest
-	(*UpdateUserCall)(nil),            // 26: hearth.identity.v1.UpdateUserCall
-	(*ListRealmsRequest)(nil),         // 27: hearth.identity.v1.ListRealmsRequest
-	(*GetRealmRequest)(nil),           // 28: hearth.identity.v1.GetRealmRequest
-	(*DeleteRealmRequest)(nil),        // 29: hearth.identity.v1.DeleteRealmRequest
-	(*SuspendRealmRequest)(nil),       // 30: hearth.identity.v1.SuspendRealmRequest
-	(*UnsuspendRealmRequest)(nil),     // 31: hearth.identity.v1.UnsuspendRealmRequest
-	(*UpdateRealmCall)(nil),           // 32: hearth.identity.v1.UpdateRealmCall
-	(*ListOrganizationsRequest)(nil),  // 33: hearth.identity.v1.ListOrganizationsRequest
-	(*GetOrganizationRequest)(nil),    // 34: hearth.identity.v1.GetOrganizationRequest
-	(*DeleteOrganizationRequest)(nil), // 35: hearth.identity.v1.DeleteOrganizationRequest
-	(*UpdateOrganizationCall)(nil),    // 36: hearth.identity.v1.UpdateOrganizationCall
-	(*Empty)(nil),                     // 37: hearth.identity.v1.Empty
-	(*Agent)(nil),                     // 38: hearth.identity.v1.Agent
-	(*AgentPage)(nil),                 // 39: hearth.identity.v1.AgentPage
-	(*ListAgentsRequest)(nil),         // 40: hearth.identity.v1.ListAgentsRequest
-	(*GetAgentRequest)(nil),           // 41: hearth.identity.v1.GetAgentRequest
-	(*CreateAgentRequest)(nil),        // 42: hearth.identity.v1.CreateAgentRequest
-	(*UpdateAgentRequest)(nil),        // 43: hearth.identity.v1.UpdateAgentRequest
-	(*UpdateAgentCall)(nil),           // 44: hearth.identity.v1.UpdateAgentCall
-	(*DeleteAgentRequest)(nil),        // 45: hearth.identity.v1.DeleteAgentRequest
-	nil,                               // 46: hearth.identity.v1.CreateUserRequest.AttributesEntry
-	nil,                               // 47: hearth.identity.v1.UpdateUserRequest.AttributesEntry
-	nil,                               // 48: hearth.identity.v1.Organization.AttributesEntry
-	nil,                               // 49: hearth.identity.v1.CreateOrganizationRequest.AttributesEntry
-	nil,                               // 50: hearth.identity.v1.UpdateOrganizationRequest.AttributesEntry
+	(UserStatus)(0),                      // 0: hearth.identity.v1.UserStatus
+	(RealmStatus)(0),                     // 1: hearth.identity.v1.RealmStatus
+	(OrganizationStatus)(0),              // 2: hearth.identity.v1.OrganizationStatus
+	(PasswordEmailKind)(0),               // 3: hearth.identity.v1.PasswordEmailKind
+	(AgentStatus)(0),                     // 4: hearth.identity.v1.AgentStatus
+	(AgentCredentialKind)(0),             // 5: hearth.identity.v1.AgentCredentialKind
+	(*User)(nil),                         // 6: hearth.identity.v1.User
+	(*Session)(nil),                      // 7: hearth.identity.v1.Session
+	(*RealmConfig)(nil),                  // 8: hearth.identity.v1.RealmConfig
+	(*Realm)(nil),                        // 9: hearth.identity.v1.Realm
+	(*CreateUserRequest)(nil),            // 10: hearth.identity.v1.CreateUserRequest
+	(*UpdateUserRequest)(nil),            // 11: hearth.identity.v1.UpdateUserRequest
+	(*CreateRealmRequest)(nil),           // 12: hearth.identity.v1.CreateRealmRequest
+	(*UpdateRealmRequest)(nil),           // 13: hearth.identity.v1.UpdateRealmRequest
+	(*UserPage)(nil),                     // 14: hearth.identity.v1.UserPage
+	(*RealmPage)(nil),                    // 15: hearth.identity.v1.RealmPage
+	(*BulkResultEntry)(nil),              // 16: hearth.identity.v1.BulkResultEntry
+	(*BulkResult)(nil),                   // 17: hearth.identity.v1.BulkResult
+	(*Organization)(nil),                 // 18: hearth.identity.v1.Organization
+	(*CreateOrganizationRequest)(nil),    // 19: hearth.identity.v1.CreateOrganizationRequest
+	(*UpdateOrganizationRequest)(nil),    // 20: hearth.identity.v1.UpdateOrganizationRequest
+	(*OrganizationPage)(nil),             // 21: hearth.identity.v1.OrganizationPage
+	(*GetUserRequest)(nil),               // 22: hearth.identity.v1.GetUserRequest
+	(*DeleteUserRequest)(nil),            // 23: hearth.identity.v1.DeleteUserRequest
+	(*SendPasswordEmailRequest)(nil),     // 24: hearth.identity.v1.SendPasswordEmailRequest
+	(*SendPasswordEmailResponse)(nil),    // 25: hearth.identity.v1.SendPasswordEmailResponse
+	(*ListUsersRequest)(nil),             // 26: hearth.identity.v1.ListUsersRequest
+	(*UpdateUserCall)(nil),               // 27: hearth.identity.v1.UpdateUserCall
+	(*ListRealmsRequest)(nil),            // 28: hearth.identity.v1.ListRealmsRequest
+	(*GetRealmRequest)(nil),              // 29: hearth.identity.v1.GetRealmRequest
+	(*DeleteRealmRequest)(nil),           // 30: hearth.identity.v1.DeleteRealmRequest
+	(*SuspendRealmRequest)(nil),          // 31: hearth.identity.v1.SuspendRealmRequest
+	(*UnsuspendRealmRequest)(nil),        // 32: hearth.identity.v1.UnsuspendRealmRequest
+	(*UpdateRealmCall)(nil),              // 33: hearth.identity.v1.UpdateRealmCall
+	(*ListOrganizationsRequest)(nil),     // 34: hearth.identity.v1.ListOrganizationsRequest
+	(*GetOrganizationRequest)(nil),       // 35: hearth.identity.v1.GetOrganizationRequest
+	(*DeleteOrganizationRequest)(nil),    // 36: hearth.identity.v1.DeleteOrganizationRequest
+	(*UpdateOrganizationCall)(nil),       // 37: hearth.identity.v1.UpdateOrganizationCall
+	(*Empty)(nil),                        // 38: hearth.identity.v1.Empty
+	(*Agent)(nil),                        // 39: hearth.identity.v1.Agent
+	(*AgentCredential)(nil),              // 40: hearth.identity.v1.AgentCredential
+	(*AgentPage)(nil),                    // 41: hearth.identity.v1.AgentPage
+	(*AgentCredentialPage)(nil),          // 42: hearth.identity.v1.AgentCredentialPage
+	(*ListAgentsRequest)(nil),            // 43: hearth.identity.v1.ListAgentsRequest
+	(*GetAgentRequest)(nil),              // 44: hearth.identity.v1.GetAgentRequest
+	(*CreateAgentRequest)(nil),           // 45: hearth.identity.v1.CreateAgentRequest
+	(*UpdateAgentRequest)(nil),           // 46: hearth.identity.v1.UpdateAgentRequest
+	(*UpdateAgentCall)(nil),              // 47: hearth.identity.v1.UpdateAgentCall
+	(*DeleteAgentRequest)(nil),           // 48: hearth.identity.v1.DeleteAgentRequest
+	(*CreateAgentApiKeyRequest)(nil),     // 49: hearth.identity.v1.CreateAgentApiKeyRequest
+	(*CreateAgentApiKeyResponse)(nil),    // 50: hearth.identity.v1.CreateAgentApiKeyResponse
+	(*ListAgentCredentialsRequest)(nil),  // 51: hearth.identity.v1.ListAgentCredentialsRequest
+	(*RevokeAgentCredentialRequest)(nil), // 52: hearth.identity.v1.RevokeAgentCredentialRequest
+	nil,                                  // 53: hearth.identity.v1.CreateUserRequest.AttributesEntry
+	nil,                                  // 54: hearth.identity.v1.UpdateUserRequest.AttributesEntry
+	nil,                                  // 55: hearth.identity.v1.Organization.AttributesEntry
+	nil,                                  // 56: hearth.identity.v1.CreateOrganizationRequest.AttributesEntry
+	nil,                                  // 57: hearth.identity.v1.UpdateOrganizationRequest.AttributesEntry
 }
 var file_hearth_identity_v1_identity_proto_depIdxs = []int32{
 	0,  // 0: hearth.identity.v1.User.status:type_name -> hearth.identity.v1.UserStatus
 	1,  // 1: hearth.identity.v1.Realm.status:type_name -> hearth.identity.v1.RealmStatus
-	7,  // 2: hearth.identity.v1.Realm.config:type_name -> hearth.identity.v1.RealmConfig
-	46, // 3: hearth.identity.v1.CreateUserRequest.attributes:type_name -> hearth.identity.v1.CreateUserRequest.AttributesEntry
+	8,  // 2: hearth.identity.v1.Realm.config:type_name -> hearth.identity.v1.RealmConfig
+	53, // 3: hearth.identity.v1.CreateUserRequest.attributes:type_name -> hearth.identity.v1.CreateUserRequest.AttributesEntry
 	0,  // 4: hearth.identity.v1.UpdateUserRequest.status:type_name -> hearth.identity.v1.UserStatus
-	47, // 5: hearth.identity.v1.UpdateUserRequest.attributes:type_name -> hearth.identity.v1.UpdateUserRequest.AttributesEntry
-	7,  // 6: hearth.identity.v1.CreateRealmRequest.config:type_name -> hearth.identity.v1.RealmConfig
+	54, // 5: hearth.identity.v1.UpdateUserRequest.attributes:type_name -> hearth.identity.v1.UpdateUserRequest.AttributesEntry
+	8,  // 6: hearth.identity.v1.CreateRealmRequest.config:type_name -> hearth.identity.v1.RealmConfig
 	1,  // 7: hearth.identity.v1.UpdateRealmRequest.status:type_name -> hearth.identity.v1.RealmStatus
-	7,  // 8: hearth.identity.v1.UpdateRealmRequest.config:type_name -> hearth.identity.v1.RealmConfig
-	5,  // 9: hearth.identity.v1.UserPage.items:type_name -> hearth.identity.v1.User
-	8,  // 10: hearth.identity.v1.RealmPage.items:type_name -> hearth.identity.v1.Realm
-	5,  // 11: hearth.identity.v1.BulkResultEntry.user:type_name -> hearth.identity.v1.User
-	15, // 12: hearth.identity.v1.BulkResult.results:type_name -> hearth.identity.v1.BulkResultEntry
+	8,  // 8: hearth.identity.v1.UpdateRealmRequest.config:type_name -> hearth.identity.v1.RealmConfig
+	6,  // 9: hearth.identity.v1.UserPage.items:type_name -> hearth.identity.v1.User
+	9,  // 10: hearth.identity.v1.RealmPage.items:type_name -> hearth.identity.v1.Realm
+	6,  // 11: hearth.identity.v1.BulkResultEntry.user:type_name -> hearth.identity.v1.User
+	16, // 12: hearth.identity.v1.BulkResult.results:type_name -> hearth.identity.v1.BulkResultEntry
 	2,  // 13: hearth.identity.v1.Organization.status:type_name -> hearth.identity.v1.OrganizationStatus
-	48, // 14: hearth.identity.v1.Organization.attributes:type_name -> hearth.identity.v1.Organization.AttributesEntry
-	49, // 15: hearth.identity.v1.CreateOrganizationRequest.attributes:type_name -> hearth.identity.v1.CreateOrganizationRequest.AttributesEntry
+	55, // 14: hearth.identity.v1.Organization.attributes:type_name -> hearth.identity.v1.Organization.AttributesEntry
+	56, // 15: hearth.identity.v1.CreateOrganizationRequest.attributes:type_name -> hearth.identity.v1.CreateOrganizationRequest.AttributesEntry
 	2,  // 16: hearth.identity.v1.UpdateOrganizationRequest.status:type_name -> hearth.identity.v1.OrganizationStatus
-	50, // 17: hearth.identity.v1.UpdateOrganizationRequest.attributes:type_name -> hearth.identity.v1.UpdateOrganizationRequest.AttributesEntry
-	17, // 18: hearth.identity.v1.OrganizationPage.items:type_name -> hearth.identity.v1.Organization
+	57, // 17: hearth.identity.v1.UpdateOrganizationRequest.attributes:type_name -> hearth.identity.v1.UpdateOrganizationRequest.AttributesEntry
+	18, // 18: hearth.identity.v1.OrganizationPage.items:type_name -> hearth.identity.v1.Organization
 	3,  // 19: hearth.identity.v1.SendPasswordEmailResponse.kind:type_name -> hearth.identity.v1.PasswordEmailKind
-	10, // 20: hearth.identity.v1.UpdateUserCall.body:type_name -> hearth.identity.v1.UpdateUserRequest
-	12, // 21: hearth.identity.v1.UpdateRealmCall.body:type_name -> hearth.identity.v1.UpdateRealmRequest
-	19, // 22: hearth.identity.v1.UpdateOrganizationCall.body:type_name -> hearth.identity.v1.UpdateOrganizationRequest
+	11, // 20: hearth.identity.v1.UpdateUserCall.body:type_name -> hearth.identity.v1.UpdateUserRequest
+	13, // 21: hearth.identity.v1.UpdateRealmCall.body:type_name -> hearth.identity.v1.UpdateRealmRequest
+	20, // 22: hearth.identity.v1.UpdateOrganizationCall.body:type_name -> hearth.identity.v1.UpdateOrganizationRequest
 	4,  // 23: hearth.identity.v1.Agent.status:type_name -> hearth.identity.v1.AgentStatus
-	38, // 24: hearth.identity.v1.AgentPage.items:type_name -> hearth.identity.v1.Agent
-	4,  // 25: hearth.identity.v1.ListAgentsRequest.status:type_name -> hearth.identity.v1.AgentStatus
-	43, // 26: hearth.identity.v1.UpdateAgentCall.body:type_name -> hearth.identity.v1.UpdateAgentRequest
-	25, // 27: hearth.identity.v1.IdentityAdminService.ListUsers:input_type -> hearth.identity.v1.ListUsersRequest
-	21, // 28: hearth.identity.v1.IdentityAdminService.GetUser:input_type -> hearth.identity.v1.GetUserRequest
-	9,  // 29: hearth.identity.v1.IdentityAdminService.CreateUser:input_type -> hearth.identity.v1.CreateUserRequest
-	26, // 30: hearth.identity.v1.IdentityAdminService.UpdateUser:input_type -> hearth.identity.v1.UpdateUserCall
-	22, // 31: hearth.identity.v1.IdentityAdminService.DeleteUser:input_type -> hearth.identity.v1.DeleteUserRequest
-	23, // 32: hearth.identity.v1.IdentityAdminService.SendPasswordEmail:input_type -> hearth.identity.v1.SendPasswordEmailRequest
-	27, // 33: hearth.identity.v1.IdentityAdminService.ListRealms:input_type -> hearth.identity.v1.ListRealmsRequest
-	28, // 34: hearth.identity.v1.IdentityAdminService.GetRealm:input_type -> hearth.identity.v1.GetRealmRequest
-	11, // 35: hearth.identity.v1.IdentityAdminService.CreateRealm:input_type -> hearth.identity.v1.CreateRealmRequest
-	32, // 36: hearth.identity.v1.IdentityAdminService.UpdateRealm:input_type -> hearth.identity.v1.UpdateRealmCall
-	29, // 37: hearth.identity.v1.IdentityAdminService.DeleteRealm:input_type -> hearth.identity.v1.DeleteRealmRequest
-	30, // 38: hearth.identity.v1.IdentityAdminService.SuspendRealm:input_type -> hearth.identity.v1.SuspendRealmRequest
-	31, // 39: hearth.identity.v1.IdentityAdminService.UnsuspendRealm:input_type -> hearth.identity.v1.UnsuspendRealmRequest
-	33, // 40: hearth.identity.v1.IdentityAdminService.ListOrganizations:input_type -> hearth.identity.v1.ListOrganizationsRequest
-	34, // 41: hearth.identity.v1.IdentityAdminService.GetOrganization:input_type -> hearth.identity.v1.GetOrganizationRequest
-	18, // 42: hearth.identity.v1.IdentityAdminService.CreateOrganization:input_type -> hearth.identity.v1.CreateOrganizationRequest
-	36, // 43: hearth.identity.v1.IdentityAdminService.UpdateOrganization:input_type -> hearth.identity.v1.UpdateOrganizationCall
-	35, // 44: hearth.identity.v1.IdentityAdminService.DeleteOrganization:input_type -> hearth.identity.v1.DeleteOrganizationRequest
-	40, // 45: hearth.identity.v1.IdentityAdminService.ListAgents:input_type -> hearth.identity.v1.ListAgentsRequest
-	41, // 46: hearth.identity.v1.IdentityAdminService.GetAgent:input_type -> hearth.identity.v1.GetAgentRequest
-	42, // 47: hearth.identity.v1.IdentityAdminService.CreateAgent:input_type -> hearth.identity.v1.CreateAgentRequest
-	44, // 48: hearth.identity.v1.IdentityAdminService.UpdateAgent:input_type -> hearth.identity.v1.UpdateAgentCall
-	45, // 49: hearth.identity.v1.IdentityAdminService.DeleteAgent:input_type -> hearth.identity.v1.DeleteAgentRequest
-	13, // 50: hearth.identity.v1.IdentityAdminService.ListUsers:output_type -> hearth.identity.v1.UserPage
-	5,  // 51: hearth.identity.v1.IdentityAdminService.GetUser:output_type -> hearth.identity.v1.User
-	5,  // 52: hearth.identity.v1.IdentityAdminService.CreateUser:output_type -> hearth.identity.v1.User
-	5,  // 53: hearth.identity.v1.IdentityAdminService.UpdateUser:output_type -> hearth.identity.v1.User
-	37, // 54: hearth.identity.v1.IdentityAdminService.DeleteUser:output_type -> hearth.identity.v1.Empty
-	24, // 55: hearth.identity.v1.IdentityAdminService.SendPasswordEmail:output_type -> hearth.identity.v1.SendPasswordEmailResponse
-	14, // 56: hearth.identity.v1.IdentityAdminService.ListRealms:output_type -> hearth.identity.v1.RealmPage
-	8,  // 57: hearth.identity.v1.IdentityAdminService.GetRealm:output_type -> hearth.identity.v1.Realm
-	8,  // 58: hearth.identity.v1.IdentityAdminService.CreateRealm:output_type -> hearth.identity.v1.Realm
-	8,  // 59: hearth.identity.v1.IdentityAdminService.UpdateRealm:output_type -> hearth.identity.v1.Realm
-	37, // 60: hearth.identity.v1.IdentityAdminService.DeleteRealm:output_type -> hearth.identity.v1.Empty
-	8,  // 61: hearth.identity.v1.IdentityAdminService.SuspendRealm:output_type -> hearth.identity.v1.Realm
-	8,  // 62: hearth.identity.v1.IdentityAdminService.UnsuspendRealm:output_type -> hearth.identity.v1.Realm
-	20, // 63: hearth.identity.v1.IdentityAdminService.ListOrganizations:output_type -> hearth.identity.v1.OrganizationPage
-	17, // 64: hearth.identity.v1.IdentityAdminService.GetOrganization:output_type -> hearth.identity.v1.Organization
-	17, // 65: hearth.identity.v1.IdentityAdminService.CreateOrganization:output_type -> hearth.identity.v1.Organization
-	17, // 66: hearth.identity.v1.IdentityAdminService.UpdateOrganization:output_type -> hearth.identity.v1.Organization
-	37, // 67: hearth.identity.v1.IdentityAdminService.DeleteOrganization:output_type -> hearth.identity.v1.Empty
-	39, // 68: hearth.identity.v1.IdentityAdminService.ListAgents:output_type -> hearth.identity.v1.AgentPage
-	38, // 69: hearth.identity.v1.IdentityAdminService.GetAgent:output_type -> hearth.identity.v1.Agent
-	38, // 70: hearth.identity.v1.IdentityAdminService.CreateAgent:output_type -> hearth.identity.v1.Agent
-	38, // 71: hearth.identity.v1.IdentityAdminService.UpdateAgent:output_type -> hearth.identity.v1.Agent
-	37, // 72: hearth.identity.v1.IdentityAdminService.DeleteAgent:output_type -> hearth.identity.v1.Empty
-	50, // [50:73] is the sub-list for method output_type
-	27, // [27:50] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	5,  // 24: hearth.identity.v1.AgentCredential.kind:type_name -> hearth.identity.v1.AgentCredentialKind
+	39, // 25: hearth.identity.v1.AgentPage.items:type_name -> hearth.identity.v1.Agent
+	40, // 26: hearth.identity.v1.AgentCredentialPage.items:type_name -> hearth.identity.v1.AgentCredential
+	4,  // 27: hearth.identity.v1.ListAgentsRequest.status:type_name -> hearth.identity.v1.AgentStatus
+	46, // 28: hearth.identity.v1.UpdateAgentCall.body:type_name -> hearth.identity.v1.UpdateAgentRequest
+	40, // 29: hearth.identity.v1.CreateAgentApiKeyResponse.credential:type_name -> hearth.identity.v1.AgentCredential
+	26, // 30: hearth.identity.v1.IdentityAdminService.ListUsers:input_type -> hearth.identity.v1.ListUsersRequest
+	22, // 31: hearth.identity.v1.IdentityAdminService.GetUser:input_type -> hearth.identity.v1.GetUserRequest
+	10, // 32: hearth.identity.v1.IdentityAdminService.CreateUser:input_type -> hearth.identity.v1.CreateUserRequest
+	27, // 33: hearth.identity.v1.IdentityAdminService.UpdateUser:input_type -> hearth.identity.v1.UpdateUserCall
+	23, // 34: hearth.identity.v1.IdentityAdminService.DeleteUser:input_type -> hearth.identity.v1.DeleteUserRequest
+	24, // 35: hearth.identity.v1.IdentityAdminService.SendPasswordEmail:input_type -> hearth.identity.v1.SendPasswordEmailRequest
+	28, // 36: hearth.identity.v1.IdentityAdminService.ListRealms:input_type -> hearth.identity.v1.ListRealmsRequest
+	29, // 37: hearth.identity.v1.IdentityAdminService.GetRealm:input_type -> hearth.identity.v1.GetRealmRequest
+	12, // 38: hearth.identity.v1.IdentityAdminService.CreateRealm:input_type -> hearth.identity.v1.CreateRealmRequest
+	33, // 39: hearth.identity.v1.IdentityAdminService.UpdateRealm:input_type -> hearth.identity.v1.UpdateRealmCall
+	30, // 40: hearth.identity.v1.IdentityAdminService.DeleteRealm:input_type -> hearth.identity.v1.DeleteRealmRequest
+	31, // 41: hearth.identity.v1.IdentityAdminService.SuspendRealm:input_type -> hearth.identity.v1.SuspendRealmRequest
+	32, // 42: hearth.identity.v1.IdentityAdminService.UnsuspendRealm:input_type -> hearth.identity.v1.UnsuspendRealmRequest
+	34, // 43: hearth.identity.v1.IdentityAdminService.ListOrganizations:input_type -> hearth.identity.v1.ListOrganizationsRequest
+	35, // 44: hearth.identity.v1.IdentityAdminService.GetOrganization:input_type -> hearth.identity.v1.GetOrganizationRequest
+	19, // 45: hearth.identity.v1.IdentityAdminService.CreateOrganization:input_type -> hearth.identity.v1.CreateOrganizationRequest
+	37, // 46: hearth.identity.v1.IdentityAdminService.UpdateOrganization:input_type -> hearth.identity.v1.UpdateOrganizationCall
+	36, // 47: hearth.identity.v1.IdentityAdminService.DeleteOrganization:input_type -> hearth.identity.v1.DeleteOrganizationRequest
+	43, // 48: hearth.identity.v1.IdentityAdminService.ListAgents:input_type -> hearth.identity.v1.ListAgentsRequest
+	44, // 49: hearth.identity.v1.IdentityAdminService.GetAgent:input_type -> hearth.identity.v1.GetAgentRequest
+	45, // 50: hearth.identity.v1.IdentityAdminService.CreateAgent:input_type -> hearth.identity.v1.CreateAgentRequest
+	47, // 51: hearth.identity.v1.IdentityAdminService.UpdateAgent:input_type -> hearth.identity.v1.UpdateAgentCall
+	48, // 52: hearth.identity.v1.IdentityAdminService.DeleteAgent:input_type -> hearth.identity.v1.DeleteAgentRequest
+	49, // 53: hearth.identity.v1.IdentityAdminService.CreateAgentApiKey:input_type -> hearth.identity.v1.CreateAgentApiKeyRequest
+	51, // 54: hearth.identity.v1.IdentityAdminService.ListAgentCredentials:input_type -> hearth.identity.v1.ListAgentCredentialsRequest
+	52, // 55: hearth.identity.v1.IdentityAdminService.RevokeAgentCredential:input_type -> hearth.identity.v1.RevokeAgentCredentialRequest
+	14, // 56: hearth.identity.v1.IdentityAdminService.ListUsers:output_type -> hearth.identity.v1.UserPage
+	6,  // 57: hearth.identity.v1.IdentityAdminService.GetUser:output_type -> hearth.identity.v1.User
+	6,  // 58: hearth.identity.v1.IdentityAdminService.CreateUser:output_type -> hearth.identity.v1.User
+	6,  // 59: hearth.identity.v1.IdentityAdminService.UpdateUser:output_type -> hearth.identity.v1.User
+	38, // 60: hearth.identity.v1.IdentityAdminService.DeleteUser:output_type -> hearth.identity.v1.Empty
+	25, // 61: hearth.identity.v1.IdentityAdminService.SendPasswordEmail:output_type -> hearth.identity.v1.SendPasswordEmailResponse
+	15, // 62: hearth.identity.v1.IdentityAdminService.ListRealms:output_type -> hearth.identity.v1.RealmPage
+	9,  // 63: hearth.identity.v1.IdentityAdminService.GetRealm:output_type -> hearth.identity.v1.Realm
+	9,  // 64: hearth.identity.v1.IdentityAdminService.CreateRealm:output_type -> hearth.identity.v1.Realm
+	9,  // 65: hearth.identity.v1.IdentityAdminService.UpdateRealm:output_type -> hearth.identity.v1.Realm
+	38, // 66: hearth.identity.v1.IdentityAdminService.DeleteRealm:output_type -> hearth.identity.v1.Empty
+	9,  // 67: hearth.identity.v1.IdentityAdminService.SuspendRealm:output_type -> hearth.identity.v1.Realm
+	9,  // 68: hearth.identity.v1.IdentityAdminService.UnsuspendRealm:output_type -> hearth.identity.v1.Realm
+	21, // 69: hearth.identity.v1.IdentityAdminService.ListOrganizations:output_type -> hearth.identity.v1.OrganizationPage
+	18, // 70: hearth.identity.v1.IdentityAdminService.GetOrganization:output_type -> hearth.identity.v1.Organization
+	18, // 71: hearth.identity.v1.IdentityAdminService.CreateOrganization:output_type -> hearth.identity.v1.Organization
+	18, // 72: hearth.identity.v1.IdentityAdminService.UpdateOrganization:output_type -> hearth.identity.v1.Organization
+	38, // 73: hearth.identity.v1.IdentityAdminService.DeleteOrganization:output_type -> hearth.identity.v1.Empty
+	41, // 74: hearth.identity.v1.IdentityAdminService.ListAgents:output_type -> hearth.identity.v1.AgentPage
+	39, // 75: hearth.identity.v1.IdentityAdminService.GetAgent:output_type -> hearth.identity.v1.Agent
+	39, // 76: hearth.identity.v1.IdentityAdminService.CreateAgent:output_type -> hearth.identity.v1.Agent
+	39, // 77: hearth.identity.v1.IdentityAdminService.UpdateAgent:output_type -> hearth.identity.v1.Agent
+	38, // 78: hearth.identity.v1.IdentityAdminService.DeleteAgent:output_type -> hearth.identity.v1.Empty
+	50, // 79: hearth.identity.v1.IdentityAdminService.CreateAgentApiKey:output_type -> hearth.identity.v1.CreateAgentApiKeyResponse
+	42, // 80: hearth.identity.v1.IdentityAdminService.ListAgentCredentials:output_type -> hearth.identity.v1.AgentCredentialPage
+	38, // 81: hearth.identity.v1.IdentityAdminService.RevokeAgentCredential:output_type -> hearth.identity.v1.Empty
+	56, // [56:82] is the sub-list for method output_type
+	30, // [30:56] is the sub-list for method input_type
+	30, // [30:30] is the sub-list for extension type_name
+	30, // [30:30] is the sub-list for extension extendee
+	0,  // [0:30] is the sub-list for field type_name
 }
 
 func init() { file_hearth_identity_v1_identity_proto_init() }
@@ -3324,14 +3762,15 @@ func file_hearth_identity_v1_identity_proto_init() {
 	file_hearth_identity_v1_identity_proto_msgTypes[34].OneofWrappers = []any{}
 	file_hearth_identity_v1_identity_proto_msgTypes[35].OneofWrappers = []any{}
 	file_hearth_identity_v1_identity_proto_msgTypes[37].OneofWrappers = []any{}
-	file_hearth_identity_v1_identity_proto_msgTypes[38].OneofWrappers = []any{}
+	file_hearth_identity_v1_identity_proto_msgTypes[39].OneofWrappers = []any{}
+	file_hearth_identity_v1_identity_proto_msgTypes[40].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hearth_identity_v1_identity_proto_rawDesc), len(file_hearth_identity_v1_identity_proto_rawDesc)),
-			NumEnums:      5,
-			NumMessages:   46,
+			NumEnums:      6,
+			NumMessages:   52,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
