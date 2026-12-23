@@ -1031,8 +1031,12 @@ impl IncomingRpcDispatch for ClusterEngine {
         wire::encode(&outcome)
     }
 
-    async fn forward_audited_write(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
-        let outcome = self.serve_audited_write(payload).await;
+    async fn forward_audited_write(
+        &self,
+        payload: &[u8],
+        deadline: Option<ForwardDeadline>,
+    ) -> Result<Vec<u8>, String> {
+        let outcome = self.serve_audited_write(payload, deadline).await;
         wire::encode(&outcome)
     }
 

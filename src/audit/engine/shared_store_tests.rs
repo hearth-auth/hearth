@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::cluster::{AuditChainWriter, AuditedWrite};
+use crate::cluster::{AuditChainWriter, AuditedWrite, ChainedAnswer};
 use crate::core::SystemClock;
 use crate::storage::{ClusterUnavailableCause, EmbeddedStorageEngine, StorageConfig, StorageError};
 
@@ -170,10 +170,12 @@ async fn a_write_for_another_node_keeps_the_event_and_checks_the_condition() {
         rows: vec![(b"claimed".to_vec(), b"1".to_vec())],
     };
     let stored = Arc::clone(&nodes.first)
-        .write(write.clone())
+        .write(write.clone(), Arc::new(|| true))
         .await
-        .expect("write")
-        .expect("written");
+        .expect("write");
+    let ChainedAnswer::Written(stored) = stored else {
+        panic!("not written");
+    };
     let stored = decode_event(&stored).expect("event");
     assert_eq!(stored.resource_id, "forwarded");
     assert_eq!(stored.metadata, Some("note".into()));
@@ -181,9 +183,29 @@ async fn a_write_for_another_node_keeps_the_event_and_checks_the_condition() {
     assert_eq!(row.as_deref(), Some(b"1".as_slice()));
 
     let again = Arc::clone(&nodes.first)
-        .write(write)
+        .write(write.clone(), Arc::new(|| true))
         .await
         .expect("second write");
-    assert_eq!(again, None, "the condition no longer holds");
+    assert!(
+        matches!(again, ChainedAnswer::ConditionUnmet),
+        "the condition no longer holds"
+    );
+    nodes.assert_one_chain_of(1);
+
+    for event in [
+        write.event.clone(),
+        append::encode(&append::LeaderWork::Prune(Vec::new().into())).expect("encode"),
+    ] {
+        let late = AuditedWrite {
+            event,
+            conditions: Vec::new(),
+            ..write.clone()
+        };
+        let late = Arc::clone(&nodes.first).write(late, Arc::new(|| false));
+        assert!(
+            matches!(late.await.expect("answered"), ChainedAnswer::TooLate),
+            "its sender gave up"
+        );
+    }
     nodes.assert_one_chain_of(1);
 }

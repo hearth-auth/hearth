@@ -626,8 +626,11 @@ func (x *ForwardWriteResponse) GetPayload() []byte {
 // ForwardAuditedWrite RPC request.
 // Payload is CBOR-encoded hearth::cluster::AuditedWrite.
 type ForwardAuditedWriteRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Payload       []byte                 `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Payload []byte                 `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`
+	// The leader refuses a write without a deadline, or past it, and does not
+	// propose it.
+	Deadline      *ForwardDeadline `protobuf:"bytes,2,opt,name=deadline,proto3" json:"deadline,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -665,6 +668,13 @@ func (*ForwardAuditedWriteRequest) Descriptor() ([]byte, []int) {
 func (x *ForwardAuditedWriteRequest) GetPayload() []byte {
 	if x != nil {
 		return x.Payload
+	}
+	return nil
+}
+
+func (x *ForwardAuditedWriteRequest) GetDeadline() *ForwardDeadline {
+	if x != nil {
+		return x.Deadline
 	}
 	return nil
 }
@@ -974,9 +984,10 @@ const file_hearth_cluster_v1_raft_proto_rawDesc = "" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12>\n" +
 	"\bdeadline\x18\x02 \x01(\v2\".hearth.cluster.v1.ForwardDeadlineR\bdeadline\"0\n" +
 	"\x14ForwardWriteResponse\x12\x18\n" +
-	"\apayload\x18\x01 \x01(\fR\apayload\"6\n" +
+	"\apayload\x18\x01 \x01(\fR\apayload\"v\n" +
 	"\x1aForwardAuditedWriteRequest\x12\x18\n" +
-	"\apayload\x18\x01 \x01(\fR\apayload\"7\n" +
+	"\apayload\x18\x01 \x01(\fR\apayload\x12>\n" +
+	"\bdeadline\x18\x02 \x01(\v2\".hearth.cluster.v1.ForwardDeadlineR\bdeadline\"7\n" +
 	"\x1bForwardAuditedWriteResponse\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\"z\n" +
 	"\x1eForwardMembershipChangeRequest\x12\x18\n" +
@@ -1047,27 +1058,28 @@ var file_hearth_cluster_v1_raft_proto_depIdxs = []int32{
 	3,  // 2: hearth.cluster.v1.AppendEntriesResponse.follower_stamp:type_name -> hearth.cluster.v1.FollowerStamp
 	3,  // 3: hearth.cluster.v1.ForwardDeadline.leader_stamp:type_name -> hearth.cluster.v1.FollowerStamp
 	4,  // 4: hearth.cluster.v1.ForwardWriteRequest.deadline:type_name -> hearth.cluster.v1.ForwardDeadline
-	4,  // 5: hearth.cluster.v1.ForwardMembershipChangeRequest.deadline:type_name -> hearth.cluster.v1.ForwardDeadline
-	0,  // 6: hearth.cluster.v1.GetNodeInfoResponse.signing_key_check:type_name -> hearth.cluster.v1.SigningKeyCheck
-	1,  // 7: hearth.cluster.v1.RaftService.AppendEntries:input_type -> hearth.cluster.v1.AppendEntriesRequest
-	5,  // 8: hearth.cluster.v1.RaftService.Vote:input_type -> hearth.cluster.v1.VoteRequest
-	7,  // 9: hearth.cluster.v1.RaftService.InstallSnapshot:input_type -> hearth.cluster.v1.InstallSnapshotRequest
-	9,  // 10: hearth.cluster.v1.RaftService.ForwardWrite:input_type -> hearth.cluster.v1.ForwardWriteRequest
-	11, // 11: hearth.cluster.v1.RaftService.ForwardAuditedWrite:input_type -> hearth.cluster.v1.ForwardAuditedWriteRequest
-	15, // 12: hearth.cluster.v1.RaftService.GetNodeInfo:input_type -> hearth.cluster.v1.GetNodeInfoRequest
-	13, // 13: hearth.cluster.v1.RaftService.ForwardMembershipChange:input_type -> hearth.cluster.v1.ForwardMembershipChangeRequest
-	2,  // 14: hearth.cluster.v1.RaftService.AppendEntries:output_type -> hearth.cluster.v1.AppendEntriesResponse
-	6,  // 15: hearth.cluster.v1.RaftService.Vote:output_type -> hearth.cluster.v1.VoteResponse
-	8,  // 16: hearth.cluster.v1.RaftService.InstallSnapshot:output_type -> hearth.cluster.v1.InstallSnapshotResponse
-	10, // 17: hearth.cluster.v1.RaftService.ForwardWrite:output_type -> hearth.cluster.v1.ForwardWriteResponse
-	12, // 18: hearth.cluster.v1.RaftService.ForwardAuditedWrite:output_type -> hearth.cluster.v1.ForwardAuditedWriteResponse
-	16, // 19: hearth.cluster.v1.RaftService.GetNodeInfo:output_type -> hearth.cluster.v1.GetNodeInfoResponse
-	14, // 20: hearth.cluster.v1.RaftService.ForwardMembershipChange:output_type -> hearth.cluster.v1.ForwardMembershipChangeResponse
-	14, // [14:21] is the sub-list for method output_type
-	7,  // [7:14] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	4,  // 5: hearth.cluster.v1.ForwardAuditedWriteRequest.deadline:type_name -> hearth.cluster.v1.ForwardDeadline
+	4,  // 6: hearth.cluster.v1.ForwardMembershipChangeRequest.deadline:type_name -> hearth.cluster.v1.ForwardDeadline
+	0,  // 7: hearth.cluster.v1.GetNodeInfoResponse.signing_key_check:type_name -> hearth.cluster.v1.SigningKeyCheck
+	1,  // 8: hearth.cluster.v1.RaftService.AppendEntries:input_type -> hearth.cluster.v1.AppendEntriesRequest
+	5,  // 9: hearth.cluster.v1.RaftService.Vote:input_type -> hearth.cluster.v1.VoteRequest
+	7,  // 10: hearth.cluster.v1.RaftService.InstallSnapshot:input_type -> hearth.cluster.v1.InstallSnapshotRequest
+	9,  // 11: hearth.cluster.v1.RaftService.ForwardWrite:input_type -> hearth.cluster.v1.ForwardWriteRequest
+	11, // 12: hearth.cluster.v1.RaftService.ForwardAuditedWrite:input_type -> hearth.cluster.v1.ForwardAuditedWriteRequest
+	15, // 13: hearth.cluster.v1.RaftService.GetNodeInfo:input_type -> hearth.cluster.v1.GetNodeInfoRequest
+	13, // 14: hearth.cluster.v1.RaftService.ForwardMembershipChange:input_type -> hearth.cluster.v1.ForwardMembershipChangeRequest
+	2,  // 15: hearth.cluster.v1.RaftService.AppendEntries:output_type -> hearth.cluster.v1.AppendEntriesResponse
+	6,  // 16: hearth.cluster.v1.RaftService.Vote:output_type -> hearth.cluster.v1.VoteResponse
+	8,  // 17: hearth.cluster.v1.RaftService.InstallSnapshot:output_type -> hearth.cluster.v1.InstallSnapshotResponse
+	10, // 18: hearth.cluster.v1.RaftService.ForwardWrite:output_type -> hearth.cluster.v1.ForwardWriteResponse
+	12, // 19: hearth.cluster.v1.RaftService.ForwardAuditedWrite:output_type -> hearth.cluster.v1.ForwardAuditedWriteResponse
+	16, // 20: hearth.cluster.v1.RaftService.GetNodeInfo:output_type -> hearth.cluster.v1.GetNodeInfoResponse
+	14, // 21: hearth.cluster.v1.RaftService.ForwardMembershipChange:output_type -> hearth.cluster.v1.ForwardMembershipChangeResponse
+	15, // [15:22] is the sub-list for method output_type
+	8,  // [8:15] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_hearth_cluster_v1_raft_proto_init() }

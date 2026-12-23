@@ -6,6 +6,7 @@ use tokio::sync::oneshot;
 use crate::audit::error::AuditError;
 use crate::audit::keys;
 use crate::audit::types::{AuditEvent, CreateAuditEvent};
+use crate::cluster::InTime;
 use crate::core::{LockUnpoisoned, RealmId};
 use crate::storage::{Precondition, StorageError};
 
@@ -26,6 +27,7 @@ const ITEM_OVERHEAD: usize = 64;
 enum Answer {
     Written(AuditEvent),
     Refused,
+    TooLate,
     Alone,
     NoRealm,
     Failed(StorageError),
@@ -41,6 +43,7 @@ struct Waiting {
     request: CreateAuditEvent,
     conditions: Vec<Precondition>,
     rows: Vec<Row>,
+    in_time: Option<InTime>,
     reply: Option<oneshot::Sender<Message>>,
 }
 
@@ -87,6 +90,12 @@ fn entry_bytes(write: &Waiting) -> usize {
             .chain(read)
             .map(|len| len + ITEM_OVERHEAD)
             .sum::<usize>()
+}
+
+impl Waiting {
+    fn too_late(&self) -> bool {
+        self.in_time.as_ref().is_some_and(|in_time| !in_time())
+    }
 }
 
 struct Turn(Option<Arc<ChainQueue>>);
@@ -146,7 +155,7 @@ impl EmbeddedAuditEngine {
         conditions: &[Precondition],
         rows: &[Row],
     ) -> Result<AuditEvent, AuditError> {
-        let waiting = self.wait_for_turn(request, conditions, rows);
+        let waiting = self.wait_for_turn(request, conditions, rows, None);
         let answer = match tokio::task::block_in_place(|| waiting.blocking_recv()) {
             Ok(Message::Answered(answer)) => answer,
             Ok(Message::YourTurn(turn)) => self.write_waiting(turn, &request.realm_id),
@@ -160,11 +169,13 @@ impl EmbeddedAuditEngine {
         request: CreateAuditEvent,
         conditions: Vec<Precondition>,
         rows: Vec<Row>,
+        in_time: InTime,
     ) -> Result<AuditEvent, AuditError> {
-        let waiting = self.wait_for_turn(&request, &conditions, &rows);
+        let waiting = self.wait_for_turn(&request, &conditions, &rows, Some(in_time.clone()));
         let message = match waiting.await {
             Ok(Message::Answered(Answer::Written(event))) => return Ok(event),
             Ok(Message::Answered(Answer::Refused)) => return Err(AuditError::WriteRefused),
+            Ok(Message::Answered(Answer::TooLate)) => return Err(AuditError::TooLate),
             Ok(Message::Answered(Answer::NoRealm)) => return Err(AuditError::UnknownRealm),
             Ok(Message::Answered(Answer::Failed(e))) => return Err(AuditError::from(e)),
             Ok(message) => message,
@@ -177,6 +188,9 @@ impl EmbeddedAuditEngine {
                 Message::Answered(answer) => answer,
                 Message::YourTurn(turn) => engine.write_waiting(turn, &request.realm_id),
             };
+            if matches!(answer, Answer::Alone) && !in_time() {
+                return Err(AuditError::TooLate);
+            }
             engine.finish(answer, &request, &conditions, &rows)
         })
         .await
@@ -188,6 +202,7 @@ impl EmbeddedAuditEngine {
         request: &CreateAuditEvent,
         conditions: &[Precondition],
         rows: &[Row],
+        in_time: Option<InTime>,
     ) -> oneshot::Receiver<Message> {
         let queue = {
             let mut queues = self.chain_queues.lock_unpoisoned();
@@ -199,6 +214,7 @@ impl EmbeddedAuditEngine {
             request: request.clone(),
             conditions: conditions.to_vec(),
             rows: rows.to_vec(),
+            in_time,
             reply: None,
         })
     }
@@ -213,6 +229,7 @@ impl EmbeddedAuditEngine {
         match answer {
             Answer::Written(event) => Ok(event),
             Answer::Refused => Err(AuditError::WriteRefused),
+            Answer::TooLate => Err(AuditError::TooLate),
             Answer::NoRealm => Err(AuditError::UnknownRealm),
             Answer::Failed(e) => Err(AuditError::from(e)),
             Answer::Alone => self.settle(self.append_here(request, conditions, rows)?),
@@ -244,6 +261,9 @@ impl EmbeddedAuditEngine {
             }
         }
         if let [only] = batch {
+            if only.too_late() {
+                return vec![Answer::TooLate];
+            }
             let written = self
                 .append_here(&only.request, &only.conditions, &only.rows)
                 .and_then(|pending| self.settle(pending));
@@ -282,6 +302,10 @@ impl EmbeddedAuditEngine {
             let mut written = HashSet::new();
             let mut answers = Vec::with_capacity(batch.len());
             for write in batch {
+                if write.too_late() {
+                    answers.push(Answer::TooLate);
+                    continue;
+                }
                 if !self.joins(realm_id, write, &written)? {
                     answers.push(Answer::Alone);
                     continue;

@@ -5,7 +5,7 @@ use crate::audit::error::AuditError;
 use crate::audit::keys::{self, EventAddress};
 use crate::audit::types::{AuditAction, AuditEvent, CreateAuditEvent};
 use crate::audit::{AuditMetadata, AuditPendingWrite};
-use crate::cluster::{AuditChainWriter, AuditedWrite, ChainedWrite};
+use crate::cluster::{AuditChainWriter, AuditedWrite, ChainedAnswer, ChainedWrite, InTime};
 use crate::codec;
 use crate::core::{AuditEventId, LockUnpoisoned, RealmId, Timestamp};
 use crate::storage::{
@@ -96,11 +96,12 @@ impl ForwardedEvent {
 }
 
 impl AuditChainWriter for EmbeddedAuditEngine {
-    fn write(self: Arc<Self>, write: AuditedWrite) -> ChainedWrite {
+    fn write(self: Arc<Self>, write: AuditedWrite, in_time: InTime) -> ChainedWrite {
         Box::pin(async move {
-            match self.work_as_leader(write).await {
-                Ok(answer) => Ok(Some(answer)),
-                Err(AuditError::WriteRefused) => Ok(None),
+            match self.work_as_leader(write, in_time).await {
+                Ok(answer) => Ok(ChainedAnswer::Written(answer)),
+                Err(AuditError::WriteRefused) => Ok(ChainedAnswer::ConditionUnmet),
+                Err(AuditError::TooLate) => Ok(ChainedAnswer::TooLate),
                 Err(e) => Err(e.into_storage()),
             }
         })
@@ -108,34 +109,50 @@ impl AuditChainWriter for EmbeddedAuditEngine {
 }
 
 impl EmbeddedAuditEngine {
-    async fn work_as_leader(self: Arc<Self>, write: AuditedWrite) -> Result<Vec<u8>, AuditError> {
+    async fn work_as_leader(
+        self: Arc<Self>,
+        write: AuditedWrite,
+        in_time: InTime,
+    ) -> Result<Vec<u8>, AuditError> {
         let realm = write.realm;
         match decode(&write.event)? {
             LeaderWork::Event(event) => {
                 let request = event.into_request(realm)?;
-                let written = self.append_together_async(request, write.conditions, write.rows);
+                let written =
+                    self.append_together_async(request, write.conditions, write.rows, in_time);
                 encode_event(&written.await?)
             }
             LeaderWork::Prune(events) => {
-                self.in_a_peer_thread(move |engine| engine.prune_batch_here(&realm, &events))
-                    .await
+                self.in_a_peer_thread(in_time, move |engine| {
+                    engine.prune_batch_here(&realm, &events)
+                })
+                .await
             }
             LeaderWork::Import(chunk) => {
-                self.in_a_peer_thread(move |engine| engine.import_chunk_here(&realm, &chunk))
-                    .await
+                self.in_a_peer_thread(in_time, move |engine| {
+                    engine.import_chunk_here(&realm, &chunk)
+                })
+                .await
             }
         }
     }
 
     async fn in_a_peer_thread<T: serde::Serialize>(
         self: Arc<Self>,
+        in_time: InTime,
         work: impl FnOnce(&Self) -> Result<T, AuditError> + Send + 'static,
     ) -> Result<Vec<u8>, AuditError> {
         let _one_of_few = self.peer_writers.acquire().await;
         let engine = Arc::clone(&self);
-        tokio::task::spawn_blocking(move || encode(&work(&engine)?))
-            .await
-            .unwrap_or_else(|_| Err(AuditError::from(writer_stopped())))
+        tokio::task::spawn_blocking(move || {
+            if in_time() {
+                encode(&work(&engine)?)
+            } else {
+                Err(AuditError::TooLate)
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err(AuditError::from(writer_stopped())))
     }
 
     fn on_leader<T: serde::de::DeserializeOwned>(

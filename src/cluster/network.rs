@@ -732,7 +732,9 @@ impl LeaderForwarder {
                 answer.map(|sent| sent.map(|resp| resp.payload))
             }
             ForwardedCall::AuditedWrite => {
-                let request = self.local.request(leader_id, GrpcFaw { payload });
+                let deadline = Some(deadline.into());
+                let body = GrpcFaw { payload, deadline };
+                let request = self.local.request(leader_id, body);
                 let call = async move { client.forward_audited_write(request).await };
                 let answer = send_forward(faults, leader_id, timeout, call).await;
                 answer.map(|sent| sent.map(|resp| resp.payload))

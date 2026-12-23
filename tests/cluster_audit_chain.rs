@@ -90,6 +90,38 @@ async fn an_event_whose_answer_is_lost_is_in_the_chain_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_event_delivered_after_its_caller_gave_up_is_not_recorded() {
+    let cluster = ThreeNodes::start().await;
+    let realm = realm();
+    let on_leader = audit_that_serves_peers(cluster.leader());
+    let follower = cluster.followers()[0];
+    let audit = audit_that_serves_peers(follower);
+    follower.faults.hold_forwards(cluster.leader_id);
+
+    let request = event(&realm, "given-up");
+    let refused = blocking(move || audit.append(&request))
+        .await
+        .expect_err("the event is held on the wire");
+    assert_eq!(retry_class(&refused), Some(RetryClass::OutcomeUnknown));
+    let newer = event(&realm, "newer");
+    blocking(move || on_leader.append(&newer))
+        .await
+        .expect("an event of the leader");
+    let delivered = follower
+        .faults
+        .deliver_held_forwards(cluster.leader_id)
+        .await;
+    assert_eq!(delivered, 1);
+
+    cluster.converge().await;
+    for node in &cluster.nodes {
+        let times = times_recorded(node, &realm).await;
+        assert_eq!(times, BTreeMap::from([("newer".to_string(), 1)]));
+    }
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_follower_records_nothing_while_its_leader_cannot_chain() {
     let cluster = ThreeNodes::start().await;
     let realm = realm();

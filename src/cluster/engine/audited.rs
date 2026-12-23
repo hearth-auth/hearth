@@ -1,14 +1,25 @@
+use std::sync::Arc;
+
 use tracing::warn;
 
 use crate::cluster::network::{ForwardFailure, ForwardedCall};
-use crate::cluster::types::{AuditedWrite, ForwardDeadline, ForwardedAuditOutcome};
+use crate::cluster::types::{
+    AuditedWrite, ChainedAnswer, FollowerStamp, ForwardDeadline, ForwardedAuditOutcome,
+};
 use crate::cluster::wire;
 use crate::metrics::ForwardedWriteOutcomeLabel as Label;
 use crate::storage::{LeaderChain, StorageError};
 
+use super::forwarding::MAX_ROUTING_ROUNDS;
 use super::{ClusterEngine, ClusterError, FORWARD_GRACE};
 
 const MAX_LEADERS_TRIED: usize = 2;
+
+enum Sent {
+    Done(Result<LeaderChain, ClusterError>),
+    TooLate,
+    AskNext,
+}
 
 impl ClusterEngine {
     pub(super) async fn chain_on_leader(
@@ -21,7 +32,9 @@ impl ClusterEngine {
         let deadline = tokio::time::Instant::now() + self.write_timeout + FORWARD_GRACE;
         let mut payload: Option<Vec<u8>> = None;
         let mut refused_by = None;
-        for _ in 0..MAX_LEADERS_TRIED {
+        let mut stale: Option<FollowerStamp> = None;
+        let mut tried = 0;
+        for _ in 0..MAX_ROUTING_ROUNDS {
             let known = raft.metrics().borrow().current_leader;
             let leader = match known.filter(|l| Some(*l) != refused_by) {
                 Some(leader) => leader,
@@ -39,7 +52,7 @@ impl ClusterEngine {
                     })?)
                     .clone(),
             };
-            let Some(stamp) = forwarding.stamps.next(leader, None, deadline).await else {
+            let Some(stamp) = forwarding.stamps.next(leader, stale, deadline).await else {
                 continue;
             };
             let leader_addr = self.node_addr(leader);
@@ -56,8 +69,15 @@ impl ClusterEngine {
                 )
                 .await;
             match self.audited_outcome(raft, &leader_addr, answer).await {
-                Some(outcome) => return outcome,
-                None => refused_by = Some(leader),
+                Sent::Done(outcome) => return outcome,
+                Sent::TooLate => stale = Some(stamp),
+                Sent::AskNext => {
+                    refused_by = Some(leader);
+                    tried += 1;
+                    if tried == MAX_LEADERS_TRIED {
+                        break;
+                    }
+                }
             }
         }
         Err(ClusterError::NotLeader {
@@ -70,7 +90,7 @@ impl ClusterEngine {
         raft: &openraft::Raft<crate::cluster::types::HearthRaftConfig>,
         leader_addr: &str,
         answer: Result<Vec<u8>, ForwardFailure>,
-    ) -> Option<Result<LeaderChain, ClusterError>> {
+    ) -> Sent {
         use ForwardedAuditOutcome as Outcome;
         let leader_addr = leader_addr.to_string();
         let answer = match answer {
@@ -80,7 +100,7 @@ impl ClusterEngine {
             Err(ForwardFailure::NotSent(e)) => {
                 warn!(leader_addr, error = %e, "could not reach the leader with an audited write");
                 crate::metrics::metrics().record_forwarded_write(Label::Unreachable);
-                return None;
+                return Sent::AskNext;
             }
             Err(ForwardFailure::Unsupported(_)) => Outcome::NotReady,
             Err(ForwardFailure::Unknown(e)) => Outcome::Unknown {
@@ -108,8 +128,9 @@ impl ClusterEngine {
             ),
             Outcome::NotLeader => {
                 crate::metrics::metrics().record_forwarded_write(Label::NotLeader);
-                return None;
+                return Sent::AskNext;
             }
+            Outcome::TooLate => return Sent::TooLate,
             Outcome::Busy => (Label::Busy, Err(ClusterError::LeaderBusy { leader_addr })),
             Outcome::Rejected { reason } => (
                 Label::Rejected,
@@ -127,12 +148,20 @@ impl ClusterEngine {
             ),
         };
         crate::metrics::metrics().record_forwarded_write(label);
-        Some(outcome)
+        Sent::Done(outcome)
     }
 
-    pub(super) async fn serve_audited_write(&self, payload: &[u8]) -> ForwardedAuditOutcome {
+    pub(super) async fn serve_audited_write(
+        &self,
+        payload: &[u8],
+        deadline: Option<ForwardDeadline>,
+    ) -> ForwardedAuditOutcome {
         use ForwardedAuditOutcome as Outcome;
-        let (Some(raft), Some(forwarding)) = (self.raft.as_ref(), self.forwarding.as_ref()) else {
+        let (Some(raft), Some(forwarding), Some(gate)) = (
+            self.raft.as_ref(),
+            self.forwarding.as_ref(),
+            self.read_gate.clone(),
+        ) else {
             return Outcome::Rejected {
                 reason: "this node does not run in cluster mode".to_string(),
             };
@@ -155,8 +184,19 @@ impl ClusterEngine {
         let Some(writer) = forwarding.chain_writer.get().cloned() else {
             return Outcome::NotReady;
         };
-        let written = match writer.write(write).await {
-            Ok(written) => written,
+        let written = match writer
+            .write(write, Arc::new(move || gate.in_time(deadline)))
+            .await
+        {
+            Ok(ChainedAnswer::Written(event)) => Some(event),
+            Ok(ChainedAnswer::ConditionUnmet) => None,
+            Ok(ChainedAnswer::TooLate) => {
+                warn!(
+                    "a forwarded audited write arrived too late to be proposed; it was not written"
+                );
+                crate::metrics::metrics().record_forwarded_write(Label::TooLate);
+                return Outcome::TooLate;
+            }
             Err(StorageError::ClusterUnavailable { .. }) => return Outcome::NotLeader,
             Err(e @ StorageError::ClusterWriteOutcomeUnknown { .. }) => {
                 return Outcome::Unknown {

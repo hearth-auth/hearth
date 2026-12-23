@@ -155,6 +155,9 @@ message ForwardWriteResponse {
 // Payload is CBOR-encoded hearth::cluster::AuditedWrite.
 message ForwardAuditedWriteRequest {
   bytes payload = 1;
+  // The leader refuses a write without a deadline, or past it, and does not
+  // propose it.
+  ForwardDeadline deadline = 2;
 }
 
 // ForwardAuditedWrite RPC response.

@@ -25,6 +25,7 @@ fn claiming(realm: &RealmId, key: &str, resource: &str) -> Waiting {
         },
         conditions: vec![Precondition::absent(key.as_bytes().to_vec())],
         rows: vec![(key.as_bytes().to_vec(), resource.as_bytes().to_vec())],
+        in_time: None,
         reply: None,
     }
 }
@@ -116,8 +117,8 @@ fn a_writer_that_panics_in_its_turn_does_not_stop_the_chain() {
     let (_dir, engine, realm) = engine();
     let request = |resource: &str| claiming(&realm, "unused", resource).request;
     engine.append(&request("before")).expect("append");
-    let mut panics = engine.wait_for_turn(&request("lost"), &[], &[]);
-    let mut in_its_batch = engine.wait_for_turn(&request("lost too"), &[], &[]);
+    let mut panics = engine.wait_for_turn(&request("lost"), &[], &[], None);
+    let mut in_its_batch = engine.wait_for_turn(&request("lost too"), &[], &[], None);
     let Ok(Message::YourTurn(turn)) = panics.try_recv() else {
         panic!("the first writer has the turn");
     };
@@ -141,7 +142,7 @@ fn a_writer_that_panics_in_its_turn_does_not_stop_the_chain() {
         ),
         "an event of the stopped writer is answered, with an error"
     );
-    let mut next = engine.wait_for_turn(&request("next"), &[], &[]);
+    let mut next = engine.wait_for_turn(&request("next"), &[], &[], None);
     let Ok(Message::YourTurn(turn)) = next.try_recv() else {
         panic!("the turn was lost");
     };
@@ -196,9 +197,9 @@ fn an_event_that_waited_while_its_realm_was_deleted_is_not_written() {
         .append_together(&write.request, &write.conditions, &write.rows)
         .expect("event of a realm that exists");
 
-    let turn = engine.wait_for_turn(&write.request, &[], &[]);
+    let turn = engine.wait_for_turn(&write.request, &[], &[], None);
     let late = claiming(&realm, "b", "late");
-    let mut waiting = engine.wait_for_turn(&late.request, &late.conditions, &late.rows);
+    let mut waiting = engine.wait_for_turn(&late.request, &late.conditions, &late.rows, None);
     let rows = engine.storage.scan(&realm, &[], &[0xff; 8]).expect("scan");
     let keys: Vec<Vec<u8>> = rows.into_iter().map(|row| row.key).collect();
     engine

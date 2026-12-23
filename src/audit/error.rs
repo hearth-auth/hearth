@@ -8,7 +8,7 @@ pub enum AuditError {
     Serialization { reason: String },
     MergedAppendNotSupported,
     WriteRefused,
-
+    TooLate,
     UnknownRealm,
     InvalidQuery { reason: String },
 }
@@ -47,6 +47,7 @@ impl fmt::Display for AuditError {
                 write!(f, "merged append not supported by this audit engine")
             }
             Self::WriteRefused => write!(f, "a condition of the audited write does not hold"),
+            Self::TooLate => write!(f, "the audited write came after its sender gave up"),
             Self::UnknownRealm => write!(f, "audit event names a realm that does not exist"),
         }
     }
@@ -61,6 +62,7 @@ impl std::error::Error for AuditError {
             | Self::InvalidQuery { .. }
             | Self::MergedAppendNotSupported
             | Self::WriteRefused
+            | Self::TooLate
             | Self::UnknownRealm => None,
         }
     }

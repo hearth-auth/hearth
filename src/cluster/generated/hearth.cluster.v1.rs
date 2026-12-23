@@ -115,6 +115,10 @@ pub struct ForwardWriteResponse {
 pub struct ForwardAuditedWriteRequest {
     #[prost(bytes = "vec", tag = "1")]
     pub payload: ::prost::alloc::vec::Vec<u8>,
+    /// The leader refuses a write without a deadline, or past it, and does not
+    /// propose it.
+    #[prost(message, optional, tag = "2")]
+    pub deadline: ::core::option::Option<ForwardDeadline>,
 }
 /// ForwardAuditedWrite RPC response.
 /// Payload is CBOR-encoded hearth::cluster::ForwardedAuditOutcome.

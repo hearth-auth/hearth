@@ -251,10 +251,18 @@ pub struct AuditedWrite {
 
 pub type ChainedWrite = std::pin::Pin<
     Box<
-        dyn std::future::Future<Output = Result<Option<Vec<u8>>, crate::storage::StorageError>>
+        dyn std::future::Future<Output = Result<ChainedAnswer, crate::storage::StorageError>>
             + Send,
     >,
 >;
+
+pub enum ChainedAnswer {
+    Written(Vec<u8>),
+    ConditionUnmet,
+    TooLate,
+}
+
+pub type InTime = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ForwardedAuditOutcome {
@@ -267,6 +275,7 @@ pub enum ForwardedAuditOutcome {
         log_index: u64,
     },
     NotLeader,
+    TooLate,
     NotReady,
     Busy,
     Rejected {

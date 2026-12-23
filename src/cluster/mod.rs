@@ -41,7 +41,7 @@ pub trait MembershipAuditor: Send + Sync {
 }
 
 pub trait AuditChainWriter: Send + Sync {
-    fn write(self: std::sync::Arc<Self>, write: AuditedWrite) -> ChainedWrite;
+    fn write(self: std::sync::Arc<Self>, write: AuditedWrite, in_time: InTime) -> ChainedWrite;
 }
 
 pub use config::{is_wildcard_address, ClusterConfig, PeerConfig};
@@ -58,9 +58,9 @@ pub use server::{
 };
 pub use state_machine::HearthStateMachine;
 pub use types::{
-    AuditedWrite, ChainedWrite, ClusterId, FollowerStamp, ForwardDeadline, ForwardedAuditOutcome,
-    ForwardedWriteOutcome, HearthLogData, HearthLogResponse, HearthNode, HearthRaftConfig,
-    RaftCommand,
+    AuditedWrite, ChainedAnswer, ChainedWrite, ClusterId, FollowerStamp, ForwardDeadline,
+    ForwardedAuditOutcome, ForwardedWriteOutcome, HearthLogData, HearthLogResponse, HearthNode,
+    HearthRaftConfig, InTime, RaftCommand,
 };
 pub use wire::{
     APPEND_BATCH_BYTES, MAX_COMMAND_BYTES, MAX_PEER_MESSAGE_BYTES, SNAPSHOT_CHUNK_BYTES,

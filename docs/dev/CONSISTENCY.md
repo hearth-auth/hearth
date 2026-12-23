@@ -120,7 +120,8 @@ Evidence:
 - **W7.** The leader writes the audit events of all nodes, those that wait together in one entry
   (`src/audit/engine/together.rs`). Each entry holds only if the chain still ends where its writer
   read it (`head_to_extend`, `src/audit/engine/append.rs`), so an old and a new leader cannot both
-  continue it. Tests: `tests/cluster_audit_chain.rs` and
+  continue it. A change that a follower forwards with its event carries the same deadline as in W3;
+  the leader checks it when it takes the change into an entry, after any wait in the queue. Tests: `tests/cluster_audit_chain.rs` and
   `sign_ins_on_every_node_at_once_write_one_audit_chain`.
 - **W5.** The counter keeps a sidecar row with the index of the last entry that moved it
   (`increment_once`, `state_machine.rs:807`).

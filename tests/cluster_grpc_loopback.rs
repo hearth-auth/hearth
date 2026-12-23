@@ -5,15 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use hearth::audit::{AuditAction, AuditEngine, CreateAuditEvent, EmbeddedAuditEngine};
 use hearth::cluster::membership_plan::MembershipRequest;
 use hearth::cluster::{
-    serve, ClusterEngine, ClusterError, FollowerStamp, HearthNode, HearthRaftConfig,
-    IncomingRpcDispatch, PeerFaults,
+    serve, AuditChainWriter, ClusterEngine, ClusterError, ClusterStorageAdapter, FollowerStamp,
+    HearthNode, HearthRaftConfig, IncomingRpcDispatch, PeerFaults,
 };
 use hearth::config::ClusterConfig;
-use hearth::core::RealmId;
+use hearth::core::{RealmId, SystemClock};
 use hearth::metrics::ForwardedWriteOutcomeLabel;
-use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
+use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tempfile::TempDir;
 use uuid::Uuid;
 
@@ -853,6 +854,51 @@ async fn a_write_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
         .await
         .expect("join")
         .expect("the write goes through with the next stamp");
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_event_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
+    let (cluster, leader_id, _) = cluster_with_committed_baseline(None, 1).await;
+    let follower_id = cluster.peers_of(leader_id)[0];
+    let audit_on = |node| {
+        let engine = cluster.engine_for(node);
+        let storage: Arc<dyn StorageEngine> =
+            Arc::new(ClusterStorageAdapter::new(Arc::clone(engine)));
+        Arc::new(EmbeddedAuditEngine::new(storage, Arc::new(SystemClock)))
+    };
+    let on_leader: Arc<dyn AuditChainWriter> = audit_on(leader_id);
+    cluster
+        .engine_for(leader_id)
+        .set_audit_chain_writer(on_leader);
+    let audit = audit_on(follower_id);
+    let too_late =
+        || hearth::metrics::metrics().forwarded_writes(ForwardedWriteOutcomeLabel::TooLate);
+    let refused_before = too_late();
+    plant_a_stale_stamp(&cluster, leader_id, follower_id).await;
+
+    let event = CreateAuditEvent {
+        realm_id: baseline_realm(),
+        actor: "system".to_string(),
+        action: AuditAction::UserCreated,
+        resource_type: "user".to_string(),
+        resource_id: "u-1".to_string(),
+        metadata: None,
+    };
+    let append = tokio::spawn(async move { audit.append(&event) });
+    poll::eventually(Duration::from_secs(10), async || {
+        match too_late() - refused_before {
+            0 => Err("the leader has not refused the event yet"),
+            _ => Ok(()),
+        }
+    })
+    .await;
+    cluster.faults[cluster.pos_of(leader_id)].heal(follower_id);
+    let written = append
+        .await
+        .expect("join")
+        .expect("the event goes through with the next stamp");
+    assert_eq!(written.resource_id, "u-1");
     cluster.shutdown();
 }
 

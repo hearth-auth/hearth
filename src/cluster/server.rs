@@ -66,6 +66,7 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
     fn forward_audited_write(
         &self,
         payload: &[u8],
+        deadline: Option<ForwardDeadline>,
     ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
 
     fn node_info(&self) -> impl std::future::Future<Output = Result<NodeInfo, String>> + Send;
@@ -316,7 +317,10 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         self.admit(metadata, peer_certs, PeerRpc::ForwardAuditedWrite)?;
         debug!("received ForwardAuditedWrite from peer");
         self.dispatch
-            .forward_audited_write(&request.payload)
+            .forward_audited_write(
+                &request.payload,
+                ForwardDeadline::received(request.deadline),
+            )
             .await
             .map(|payload| ForwardAuditedWriteResponse { payload })
             .map_err(|e| {
@@ -587,7 +591,11 @@ impl IncomingRpcDispatch for NoopDispatch {
         Err("Raft engine not initialised".to_string())
     }
 
-    async fn forward_audited_write(&self, _payload: &[u8]) -> Result<Vec<u8>, String> {
+    async fn forward_audited_write(
+        &self,
+        _payload: &[u8],
+        _: Option<ForwardDeadline>,
+    ) -> Result<Vec<u8>, String> {
         Err("Raft engine not initialised".to_string())
     }
 
@@ -746,7 +754,11 @@ mod tests {
             self.serve()
         }
 
-        async fn forward_audited_write(&self, _: &[u8]) -> Result<Vec<u8>, String> {
+        async fn forward_audited_write(
+            &self,
+            _: &[u8],
+            _: Option<ForwardDeadline>,
+        ) -> Result<Vec<u8>, String> {
             self.serve()
         }
 
@@ -882,7 +894,10 @@ mod tests {
             .serve_forward_audited_write(
                 &md,
                 Some(&certs),
-                ForwardAuditedWriteRequest { payload: vec![] },
+                ForwardAuditedWriteRequest {
+                    payload: vec![],
+                    deadline: None,
+                },
             )
             .await;
         let node_info = handler
@@ -964,7 +979,10 @@ mod tests {
                         .serve_forward_audited_write(
                             md,
                             certs,
-                            ForwardAuditedWriteRequest { payload: vec![] },
+                            ForwardAuditedWriteRequest {
+                                payload: vec![],
+                                deadline: None,
+                            },
                         )
                         .await
                         .err(),

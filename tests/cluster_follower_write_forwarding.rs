@@ -826,8 +826,12 @@ impl IncomingRpcDispatch for HeldAdoption {
         IncomingRpcDispatch::forward_write(&*self.engine, payload, deadline).await
     }
 
-    async fn forward_audited_write(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
-        IncomingRpcDispatch::forward_audited_write(&*self.engine, payload).await
+    async fn forward_audited_write(
+        &self,
+        payload: &[u8],
+        deadline: Option<ForwardDeadline>,
+    ) -> Result<Vec<u8>, String> {
+        IncomingRpcDispatch::forward_audited_write(&*self.engine, payload, deadline).await
     }
 
     async fn node_info(&self) -> Result<NodeInfo, String> {

@@ -36,7 +36,7 @@ enum ForwardAttempt {
     TooLate,
     Failed(ClusterError),
 }
-const MAX_ROUTING_ROUNDS: usize = 4;
+pub(super) const MAX_ROUTING_ROUNDS: usize = 4;
 impl ClusterEngine {
     pub(super) async fn propose(&self, cmd: RaftCommand) -> Result<(), ClusterError> {
         self.propose_with_response(cmd).await.map(|_| ())
