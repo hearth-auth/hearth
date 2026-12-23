@@ -190,7 +190,7 @@ impl FederationService {
                 let administers = || self.engine.is_administrator(realm_id, existing.id());
                 let joins = match link_mode {
                     LinkMode::Disabled => return Ok(FederationOutcome::JitProvision(identity)),
-                    _ if existing.awaits_first_proof() => true,
+                    _ if self.engine.awaits_first_proof(realm_id, &existing)? => true,
                     LinkMode::Auto => !administers()?,
                     LinkMode::Confirm => false,
                 };

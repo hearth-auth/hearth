@@ -5,8 +5,9 @@ use crate::core::{IdpId, OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
-use crate::identity::types::{OrganizationRole, User};
+use crate::identity::types::{ExternalIdChange, OrganizationRole, User};
 
+use super::scim_ids::ScimSubject;
 use super::user_write::LinkedRows;
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
@@ -113,7 +114,7 @@ impl EmbeddedIdentityEngine {
         )?;
         let earlier = forward.expected.as_deref();
         let earlier = earlier.filter(|sub| *sub != external_sub.as_bytes());
-        if earlier.is_some() && !user.awaits_first_proof() {
+        if earlier.is_some() && !self.is_unproven(realm_id, user)? {
             return Err(IdentityError::FederationAlreadyLinked);
         }
         let deletes = earlier
@@ -537,7 +538,11 @@ impl FederationEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         external_id: &str,
     ) -> Result<(), IdentityError> {
-        self.store_scim_external_id(realm_id, user_id, external_id)
+        self.write_external_id(
+            realm_id,
+            ScimSubject::User(user_id),
+            &ExternalIdChange::Set(external_id.to_string()),
+        )
     }
 
     fn clear_scim_external_id(
@@ -545,7 +550,11 @@ impl FederationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
-        self.remove_scim_external_id(realm_id, user_id)
+        self.write_external_id(
+            realm_id,
+            ScimSubject::User(user_id),
+            &ExternalIdChange::Clear,
+        )
     }
 
     fn get_scim_external_id(
@@ -570,7 +579,11 @@ impl FederationEngine for EmbeddedIdentityEngine {
         org_id: &OrganizationId,
         external_id: &str,
     ) -> Result<(), IdentityError> {
-        self.store_scim_group_external_id(realm_id, org_id, external_id)
+        self.write_external_id(
+            realm_id,
+            ScimSubject::Group(org_id),
+            &ExternalIdChange::Set(external_id.to_string()),
+        )
     }
 
     fn clear_scim_group_external_id(
@@ -578,7 +591,11 @@ impl FederationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         org_id: &OrganizationId,
     ) -> Result<(), IdentityError> {
-        self.remove_scim_group_external_id(realm_id, org_id)
+        self.write_external_id(
+            realm_id,
+            ScimSubject::Group(org_id),
+            &ExternalIdChange::Clear,
+        )
     }
 
     fn get_scim_group_external_id(

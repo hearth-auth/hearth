@@ -2208,6 +2208,38 @@ fn a_first_sign_in_that_finds_its_waiting_account_asks_for_the_mail() {
 }
 
 #[test]
+fn only_an_account_that_was_never_active_is_joined_without_asking() {
+    use hearth::identity::{CreateScimUserRequest, UpdateUserRequest, UserStatus};
+    for (was_active, joined) in [(false, true), (true, false)] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        set_link_mode(&rig, LinkMode::Confirm);
+        let request = CreateScimUserRequest {
+            user: new_person("new@example.com"),
+            status: UserStatus::PendingVerification,
+            external_id: None,
+            reuse_reserved_email: false,
+        };
+        let user = rig.identity.create_scim_user(&rig.realm_id, &request);
+        let user = user.expect("a waiting account").id().clone();
+        let steps = [UserStatus::Active, UserStatus::PendingVerification];
+        for status in steps.into_iter().filter(|_| was_active) {
+            let request = UpdateUserRequest {
+                status: Some(status),
+                ..Default::default()
+            };
+            rig.identity
+                .update_user(&rig.realm_id, &user, &request)
+                .expect("status");
+        }
+
+        sign_in(&rig, &stub, "first", "new-1", "new@example.com");
+
+        assert_eq!(linked(&rig, "new-1").is_some(), joined, "{was_active}");
+    }
+}
+
+#[test]
 fn an_account_disabled_during_the_sign_in_gets_the_refusal_page() {
     let stub = Arc::new(StubFederationTransport::new());
     let rig = build_rig(Arc::clone(&stub));

@@ -187,10 +187,6 @@ impl User {
         self.email_verified
     }
 
-    pub(crate) fn awaits_first_proof(&self) -> bool {
-        self.status == UserStatus::PendingVerification && !self.email_verified
-    }
-
     pub(crate) fn set_email_verified(&mut self, verified: bool) {
         self.email_verified = verified;
     }

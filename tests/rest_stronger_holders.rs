@@ -295,7 +295,7 @@ async fn a_sub_admin_can_take_roles_from_an_ordinary_user_who_has_too_many() {
 }
 
 #[tokio::test]
-async fn a_user_admin_does_not_read_the_sessions_of_somebody_who_outranks_them() {
+async fn a_user_admin_does_not_read_sessions_or_consents_of_somebody_who_outranks_them() {
     let f = Fixture::new().await;
     let clerk = f.member("clerk");
     let role = f.h.rbac().get_role_by_name(&f.realm, "hearth.users.admin");
@@ -307,10 +307,12 @@ async fn a_user_admin_does_not_read_the_sessions_of_somebody_who_outranks_them()
         (&f.stronger, &f.full, StatusCode::OK),
     ] {
         f.token(user);
-        let uri = format!("/admin/users/{}/sessions", user.as_uuid());
-        let (status, answer) = f.call("GET", &uri, bearer, &Value::Null).await;
-        assert_eq!(status, expected, "{answer}");
-        assert_eq!(answer["items"].is_array(), status == StatusCode::OK);
+        for list in ["sessions", "consents"] {
+            let uri = format!("/admin/users/{}/{list}", user.as_uuid());
+            let (status, answer) = f.call("GET", &uri, bearer, &Value::Null).await;
+            assert_eq!(status, expected, "{uri}: {answer}");
+            assert_eq!(answer["items"].is_array(), status == StatusCode::OK);
+        }
     }
 }
 

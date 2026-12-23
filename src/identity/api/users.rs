@@ -2,8 +2,8 @@ use crate::audit::AuditContext;
 use crate::core::{PageRequest, PagedResult, RealmId, UserId};
 use crate::identity::federation::{ExternalIdentity, FederatedAddress};
 use crate::identity::{
-    BulkResult, CleartextPassword, CreateUserRequest, DemoSeedOutcome, DemoSeedSpec, IdentityError,
-    UpdateUserRequest, User,
+    BulkResult, CleartextPassword, CreateScimUserRequest, CreateUserRequest, DemoSeedOutcome,
+    DemoSeedSpec, IdentityError, UpdateScimUserRequest, UpdateUserRequest, User,
 };
 
 pub trait UserEngine: Send + Sync {
@@ -37,6 +37,33 @@ pub trait UserEngine: Send + Sync {
         realm_id: &RealmId,
         user_id: &UserId,
         request: &UpdateUserRequest,
+    ) -> Result<User, IdentityError>;
+
+    fn sign_in_methods(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Vec<&'static str>, IdentityError>;
+
+    fn awaits_first_proof(&self, realm_id: &RealmId, user: &User) -> Result<bool, IdentityError>;
+
+    fn unproven_sign_in_methods(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Vec<&'static str>, IdentityError>;
+
+    fn create_scim_user(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateScimUserRequest,
+    ) -> Result<User, IdentityError>;
+
+    fn update_scim_user(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        request: &UpdateScimUserRequest,
     ) -> Result<User, IdentityError>;
 
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
