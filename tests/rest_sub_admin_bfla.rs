@@ -474,3 +474,58 @@ async fn full_admin_can_add_a_role_with_permissions_it_does_not_list() {
     assert_eq!(status, StatusCode::OK, "{list}");
     assert_eq!(list["items"], json!(["billing"]), "{list}");
 }
+
+#[tokio::test]
+async fn renaming_roles_gives_nobody_a_role_the_caller_cannot_grant() {
+    for strong in ["hearth.users.admin", "realm.admin"] {
+        let f = Fixture::new().await;
+        let caller = f.admin("hearth.realm.admin");
+        let org = f.org("rename");
+        let member = f.user("member");
+        f.h.identity()
+            .add_member(&f.realm, &org, &member, OrganizationRole::Member)
+            .expect("add member");
+        let extra = format!(
+            "/admin/organizations/{}/members/{}/roles",
+            org.as_uuid(),
+            member.as_uuid()
+        );
+        let role_uri = |name: &str| {
+            let role = f.h.rbac().get_role_by_name(&f.realm, name);
+            let id = role.expect("lookup").expect("role").id;
+            format!("/admin/roles/{}", id.as_uuid())
+        };
+
+        let (status, _) = f.create_role(&caller, "helper").await;
+        assert_eq!(status, StatusCode::CREATED);
+        for (name, expected) in [
+            (strong, StatusCode::FORBIDDEN),
+            ("helper", StatusCode::NO_CONTENT),
+        ] {
+            let body = json!({"role_name": name});
+            let (status, _) = f.call("POST", &extra, &caller, Some(&body)).await;
+            assert_eq!(status, expected, "extra role {name}");
+        }
+        for (from, to) in [("helper", "helper2"), (strong, "helper")] {
+            let body = json!({"name": to});
+            let (status, answer) = f.call("PATCH", &role_uri(from), &caller, Some(&body)).await;
+            assert_eq!(status, StatusCode::OK, "{from} -> {to}: {answer}");
+        }
+
+        let held =
+            f.h.rbac()
+                .resolve_permissions(&member, &f.realm, Some(&org), None)
+                .expect("resolve");
+        assert!(
+            held.permissions.is_empty(),
+            "{strong}: {:?}",
+            held.permissions
+        );
+        let (_, list) = f.call("GET", &extra, &caller, None).await;
+        assert_eq!(
+            list["items"],
+            json!(["helper2"]),
+            "the member keeps its role"
+        );
+    }
+}

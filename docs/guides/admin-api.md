@@ -29,8 +29,7 @@ include those it holds only through an organization-scoped role or grant. The ru
   of the organization), and SCIM `PUT`/`PATCH /Groups/{id}` (every member the change
   removes). Leaving an organization strips the admin permissions a user holds only in it;
 - role definitions: `PATCH /admin/roles/{id}`, `DELETE /admin/roles/{id}`, when the change removes an admin permission from the role's effective set — by
-  replacing its permissions or parents, by deleting it, or by renaming it (an extra organization
-  role is stored by name). Every holder is checked: users assigned the role or a role that
+  replacing its permissions or parents, by deleting it, or by renaming it. Every holder is checked: users assigned the role or a role that
   inherits from it, members of groups assigned one, and users holding one as an extra
   organization role. An edit that removes no admin permission is not checked.
 
@@ -446,6 +445,8 @@ An organization member can hold extra roles that apply only inside that organiza
 | `GET /admin/organizations/{id}/members/{user_id}/roles` | Lists the member's extra role names (`{"items": [...]}`) |
 | `POST /admin/organizations/{id}/members/{user_id}/roles` | Adds one. Body: `{"role_name": "<name>"}` |
 | `DELETE /admin/organizations/{id}/members/{user_id}/roles/{role_name}` | Removes one |
+
+Renaming a role keeps its holders; the list then shows the new name.
 
 ---
 
