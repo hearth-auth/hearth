@@ -74,6 +74,11 @@ function sessionCookiePresent(res) {
   );
 }
 
+async function leadsToSecondFactor(res) {
+  const body = await res.clone().text();
+  return res.ok && !sessionCookiePresent(res) && body.includes('/ui/mfa-enroll-required');
+}
+
 /// Submits the realm-scoped login form with redirects disabled so the 303 and
 /// its Set-Cookie are directly observable.
 async function submitLogin(password) {
@@ -167,26 +172,27 @@ console.log('▸ step 4 — browser login as migrated user alice');
 let aliceLoggedIn = false;
 {
   // alice@acme-corp.test was imported with a bcrypt credential (TestMigration1!).
-  // UserStatus::Active — can log in immediately without a password reset.
+  // The imported realm requires MFA, so a correct password leads to the
+  // enrolment of a second factor, not to a session.
   const { res, error } = await submitLogin(ALICE_PASSWORD);
   if (error) {
     fail('alice login', error);
-  } else if (res.status !== 303 || !sessionCookiePresent(res)) {
+  } else if (!(await leadsToSecondFactor(res))) {
     const body = await res.text().catch(() => '');
-    fail('alice login', `expected 303 + session cookie, got HTTP ${res.status}`);
+    fail('alice login', `expected the second-factor step, got HTTP ${res.status}`);
     console.error('\n  NOTE: If the login failed with 401, the bcrypt hash in');
     console.error('  sample-bundle.json may not match the password "TestMigration1!".');
     console.error(`  See README.md § Troubleshooting for details. ${body.slice(0, 200)}\n`);
   } else {
     aliceLoggedIn = true;
-    pass('alice@acme-corp.test logged in successfully (migrated bcrypt hash verified)');
+    pass('alice@acme-corp.test: password accepted (migrated bcrypt hash verified), next step is the second factor');
   }
 
   // Negative control — without this, a server that accepted any password would
   // still pass every other check in this file.
   const bad = await submitLogin('definitely-not-the-password');
   assert(
-    !bad.error && bad.res.status !== 303 && !sessionCookiePresent(bad.res),
+    !bad.error && !(await leadsToSecondFactor(bad.res)) && !sessionCookiePresent(bad.res),
     'wrong password is rejected',
     `status ${bad.res?.status}`,
   );

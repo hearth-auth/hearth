@@ -671,9 +671,7 @@ realms:
       product_name: "New Tenant"
     copy_from: legacy-tenant                # `migrate_from: legacy-tenant` would MOVE instead
     migrate:
-      users: true
       orgs: true
-      applications: false
       on_conflict: skip                     # error | skip
     auth:
       registration: { mode: open }

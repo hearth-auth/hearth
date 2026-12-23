@@ -947,12 +947,20 @@ pub(crate) fn config_orphan_scan_prefix() -> Vec<u8> {
 
 const CONFIG_MIGRATION_PROGRESS_PREFIX: &str = "config:migration:progress:";
 
+pub(crate) fn config_migration_progress_prefix(source_slug: &str) -> Vec<u8> {
+    format!("{CONFIG_MIGRATION_PROGRESS_PREFIX}{source_slug}:").into_bytes()
+}
+
 pub(crate) fn config_migration_progress_key(source_slug: &str, user_id: &UserId) -> Vec<u8> {
     format!(
         "{CONFIG_MIGRATION_PROGRESS_PREFIX}{source_slug}:{}",
         user_id.as_uuid()
     )
     .into_bytes()
+}
+
+pub(crate) fn config_migration_destination_key(source_slug: &str) -> Vec<u8> {
+    format!("config:migration:destination:{source_slug}").into_bytes()
 }
 
 pub(crate) fn config_migration_completed_key(source_slug: &str) -> Vec<u8> {

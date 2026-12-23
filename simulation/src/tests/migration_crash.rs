@@ -151,7 +151,6 @@ fn simulation_crash_mid_migration_resumes_correctly() {
 
     let opts = CrossRealmMigrateOptions {
         move_semantics: true,
-        users: true,
         orgs: true,
         on_conflict: MigrateConflictPolicy::Error,
     };
@@ -247,7 +246,6 @@ fn simulation_resume_skips_user_by_progress_marker() {
 
     let opts = CrossRealmMigrateOptions {
         move_semantics: true,
-        users: true,
         orgs: true,
         on_conflict: MigrateConflictPolicy::Error,
     };
@@ -318,7 +316,6 @@ fn simulation_crash_mid_migration_record_intact() {
 
     let opts = CrossRealmMigrateOptions {
         move_semantics: true,
-        users: true,
         orgs: true,
         on_conflict: MigrateConflictPolicy::Error,
     };

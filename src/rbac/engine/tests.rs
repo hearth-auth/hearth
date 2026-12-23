@@ -281,6 +281,41 @@ fn resolution_cache_memoizes_and_invalidates_on_mutation() {
 }
 
 #[test]
+fn a_deleted_user_leaves_no_direct_permission() {
+    let (engine, storage, realm) = mk_counting_engine();
+    engine.seed_realm(&realm).expect("seed");
+    let (user, other) = (UserId::generate(), UserId::generate());
+    let org_id = crate::core::OrganizationId::generate();
+    for user_id in [&user, &other] {
+        for scope in [
+            Scope::Realm,
+            Scope::Org {
+                org_id: org_id.clone(),
+            },
+        ] {
+            let grant = UserPermissionGrant {
+                realm_id: realm.clone(),
+                user_id: user_id.clone(),
+                permission: perm("billing.read"),
+                scope,
+                granted_at: Timestamp::from_micros(1),
+                granted_by: None,
+            };
+            engine.grant_user_permission(&realm, &grant).expect("grant");
+        }
+    }
+
+    engine.purge_user_from_realm(&realm, &user).expect("purge");
+
+    let left = engine.list_user_permissions(&realm, &user).expect("list");
+    assert_eq!(left.len(), 0);
+    let left = engine.list_user_permissions(&realm, &other).expect("list");
+    assert_eq!(left.len(), 2);
+    let rows = storage.scan(&realm, b"rba:user_perm:", b"rba:user_perm;");
+    assert_eq!(rows.expect("scan").len(), 4, "two rows for each grant");
+}
+
+#[test]
 fn resolution_cache_invalidates_on_permission_revoke() {
     let (engine, _storage, realm) = mk_counting_engine();
     engine.seed_realm(&realm).expect("seed");

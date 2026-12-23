@@ -12,12 +12,12 @@ use std::time::{Duration, Instant};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::cluster::HearthLogStore;
-use hearth::core::{Clock, RealmId, SystemClock};
+use hearth::core::{Clock, PageRequest, RealmId, SystemClock};
 use hearth::identity::key_encryption::StorageKek;
 use hearth::identity::prelude::*;
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
-    IdentityConfig, OidcConfig, SessionContext, TokenConfig,
+    IdentityConfig, OidcConfig, RealmStatus, SessionContext, TokenConfig,
 };
 use hearth::rbac::{
     prelude::*, AssignRoleRequest, CreateRoleRequest, EmbeddedRbacEngine, Permission, Scope,
@@ -380,6 +380,41 @@ fn hearth() -> Command {
     cmd.env_remove("HEARTH_KEK")
         .env("HEARTH_MASTER_KEY", MASTER_KEY);
     cmd
+}
+
+fn open_store(dir: &Path) -> (Arc<dyn StorageEngine>, EmbeddedIdentityEngine) {
+    std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
+    let config =
+        StorageConfig::production(dir.to_path_buf(), 64 * 1024 * 1024, 4 * 1024 * 1024, 10_000);
+    let storage: Arc<dyn StorageEngine> =
+        Arc::new(EmbeddedStorageEngine::open(config).expect("open the store"));
+    let kek: [u8; 32] = hex::decode(KEK_HEX)
+        .expect("hex")
+        .try_into()
+        .expect("32 bytes");
+    let config = IdentityConfig {
+        credential: CredentialConfig::fast_for_testing(),
+        key_encryption_key: Some(StorageKek::new(kek)),
+        ..IdentityConfig::default()
+    };
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let audit = Arc::new(
+        EmbeddedAuditEngine::new(Arc::clone(&storage), Arc::clone(&clock)).with_kek(Some(kek)),
+    );
+    let engine = EmbeddedIdentityEngine::new(Arc::clone(&storage), clock, config, audit)
+        .expect("identity engine");
+    (storage, engine)
+}
+
+fn users_of(engine: &EmbeddedIdentityEngine, name: &str) -> u64 {
+    let realm = engine
+        .get_realm_by_name(name)
+        .expect("read realm")
+        .unwrap_or_else(|| panic!("realm {name}"));
+    engine
+        .list_users(realm.id(), &PageRequest::new(0, 1))
+        .expect("list users")
+        .total
 }
 
 async fn cluster_admin(
@@ -1882,4 +1917,136 @@ async fn a_leader_that_stopped_with_a_backlog_starts_again() {
     let _restarted = spawn_node(f.path(), &nodes[leader], &configs[leader]);
 
     await_readyz(&f.client, nodes[leader].port, (200, "\"ready\""), 40, logs).await;
+}
+
+fn assert_legacy_realm_untouched(engine: &EmbeddedIdentityEngine, users: u64) {
+    let legacy = engine.get_realm_by_name("legacy").expect("read");
+    let status = legacy.map(|realm| realm.status());
+    assert_eq!(status, Some(RealmStatus::Active), "people still sign in");
+    assert_eq!(users_of(engine, "legacy"), users);
+    let portal = engine.get_realm_by_name("portal").expect("read");
+    assert!(portal.is_none(), "nothing of the file was applied");
+}
+
+fn create_legacy_realm(seed: &Path, users: u64) {
+    let (_storage, engine) = open_store(seed);
+    let legacy = engine
+        .create_realm(&CreateRealmRequest {
+            name: "legacy".into(),
+            config: None,
+        })
+        .expect("create realm");
+    for n in 0..users {
+        engine
+            .create_user(
+                legacy.id(),
+                &CreateUserRequest {
+                    email: format!("user{n}@example.com"),
+                    display_name: "User".into(),
+                    ..Default::default()
+                },
+            )
+            .expect("create user");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cluster_moves_no_realm_and_one_server_alone_moves_all_users() {
+    const USERS: u64 = 60;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ca_pem = write_certs(dir.path());
+    let cluster: Vec<NodeSpec> = (1..=3)
+        .map(|id| NodeSpec {
+            id,
+            port: free_port_pair(),
+            peer_port: free_port(),
+        })
+        .collect();
+    let seed = dir.path().join("seed");
+    seed_operator(&seed);
+    create_legacy_realm(&seed, USERS);
+    let before = "realms:\n  legacy: {}\n";
+    let renamed = "realms:\n  portal:\n    migrate_from: legacy\n";
+    let configs: Vec<PathBuf> = cluster
+        .iter()
+        .map(|node| {
+            let path = write_config(dir.path(), node, &cluster);
+            let yaml = std::fs::read_to_string(&path).expect("read config");
+            std::fs::write(&path, format!("{yaml}{before}")).expect("write config");
+            path
+        })
+        .collect();
+    let client = reqwest::Client::builder()
+        .add_root_certificate(reqwest::Certificate::from_pem(ca_pem.as_bytes()).expect("ca"))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .expect("client");
+
+    let (mut servers, logs) = start_nodes(dir.path(), &seed, &cluster, &configs);
+    let log_of = |path: &PathBuf| std::fs::read_to_string(path).unwrap_or_default();
+    for (node, log) in cluster.iter().zip(&logs) {
+        await_readyz(&client, node.port, (200, ""), 60, || log_of(log)).await;
+    }
+
+    let told = "a cluster does not move or copy the users of a realm";
+    for config in &configs {
+        let yaml = std::fs::read_to_string(config).expect("read config");
+        std::fs::write(config, yaml.replace(before, renamed)).expect("write config");
+    }
+    for server in &servers {
+        ask_for_a_reload(server);
+    }
+    let is_told = || {
+        let logs: String = logs.iter().map(log_of).collect();
+        logs.contains(told).then_some(()).ok_or(logs)
+    };
+    poll::eventually(Duration::from_secs(60), async || is_told()).await;
+    servers.clear();
+
+    let restarted: Vec<_> = cluster
+        .iter()
+        .zip(&configs)
+        .map(|(node, config)| spawn_node(dir.path(), node, config))
+        .collect();
+    poll::eventually(Duration::from_secs(60), async || is_told()).await;
+    for (node, (_, log)) in cluster.iter().zip(&restarted) {
+        await_readyz(&client, node.port, (200, ""), 60, || log_of(log)).await;
+    }
+    drop(restarted);
+
+    for node in &cluster {
+        let (_storage, engine) = open_store(&dir.path().join(format!("data{}", node.id)));
+        assert_legacy_realm_untouched(&engine, USERS);
+    }
+
+    let alone = NodeSpec {
+        id: 4,
+        port: free_port_pair(),
+        peer_port: 0,
+    };
+    let path = write_config(dir.path(), &alone, &[]);
+    let yaml = std::fs::read_to_string(&path).expect("read config");
+    let (yaml, _) = yaml.split_once("cluster:\n").expect("cluster section");
+    std::fs::write(&path, format!("{yaml}{renamed}")).expect("write config");
+    let of_a_node = dir.path().join("data1");
+    for (store, moves) in [(&of_a_node, false), (&seed, true)] {
+        let (servers, logs) = start_nodes(
+            dir.path(),
+            store,
+            std::slice::from_ref(&alone),
+            std::slice::from_ref(&path),
+        );
+        await_readyz(&client, alone.port, (200, ""), 60, || log_of(&logs[0])).await;
+        drop(servers);
+
+        let data = dir.path().join("data4");
+        let (_storage, engine) = open_store(&data);
+        if moves {
+            assert_eq!(users_of(&engine, "legacy"), 0);
+            assert_eq!(users_of(&engine, "portal"), USERS);
+        } else {
+            assert_legacy_realm_untouched(&engine, USERS);
+        }
+        std::fs::remove_dir_all(&data).expect("remove the store");
+    }
 }

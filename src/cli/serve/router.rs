@@ -15,6 +15,7 @@ use hearth::identity::IdentityEngine;
 use hearth::protocol::http::AppState;
 use hearth::protocol::web::WebState;
 use hearth::protocol::{http, web};
+use hearth::storage::StorageEngine;
 
 use super::background::AuditChain;
 use super::guards::RequestGuards;
@@ -29,6 +30,7 @@ pub(super) struct Protocol {
     pub(super) reload_notify: Arc<Notify>,
     pub(super) config_status: Arc<ConfigStatus>,
     pub(super) reload_config_path: Option<PathBuf>,
+    pub(super) storage: Arc<dyn StorageEngine>,
 }
 
 pub(super) fn build_router(
@@ -155,6 +157,7 @@ pub(super) fn build_router(
         reload_notify,
         config_status: Arc::clone(&node.config_status),
         reload_config_path,
+        storage: Arc::clone(&node.storage),
     })
 }
 

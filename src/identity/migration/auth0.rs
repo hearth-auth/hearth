@@ -6,9 +6,13 @@ use serde::Deserialize;
 use crate::core::{ClientId, OrganizationId, RealmId, UserId};
 use crate::identity::migration::auth0_credentials::parse_auth0_credential;
 use crate::identity::migration::error::MigrationError;
+use crate::identity::migration::restrictions::{
+    first_party_note, imported_realm_config, realm_mfa_note, third_party_note,
+};
 use crate::identity::{
-    CreateOrganizationRequest, CreateRealmRequest, IdentityEngine, ImportClientRequest,
-    ImportUserRequest, MigrationReport, OrganizationRole, RawCredential, UserStatus,
+    ClientTrustLevel, CreateOrganizationRequest, CreateRealmRequest, IdentityEngine,
+    ImportClientRequest, ImportUserRequest, MigrationReport, OAuthClient, OrganizationRole,
+    RawCredential, RequiredAction, RestoredUserState, UserStatus,
 };
 use crate::rbac::{AssignRoleRequest, CreateRoleRequest, RbacEngine, RoleId, Scope, Subject};
 use std::collections::HashMap as StdHashMap;
@@ -80,6 +84,8 @@ pub struct Auth0Client {
     pub grant_types: Vec<String>,
     #[serde(default)]
     pub app_type: Option<String>,
+    #[serde(default)]
+    pub is_first_party: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,11 +116,6 @@ pub struct Auth0Role {
     pub assignments: Vec<String>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct Auth0ImportOptions {
-    pub dry_run: bool,
-}
-
 pub struct Auth0Importer {
     identity: Arc<dyn IdentityEngine>,
     rbac: Arc<dyn RbacEngine>,
@@ -133,7 +134,6 @@ impl Auth0Importer {
         &self,
         bundle: &Auth0Bundle,
         requested_realm: Option<RealmId>,
-        options: &Auth0ImportOptions,
     ) -> Result<MigrationReport, MigrationError> {
         let mut report = MigrationReport::default();
 
@@ -146,28 +146,16 @@ impl Auth0Importer {
                 .map(RealmId::new)
         });
 
-        if options.dry_run {
-            report.realm_id = realm_id_hint;
-            report.users_imported = bundle.users.len();
-            report.clients_imported = bundle.clients.len();
-            report.role_assignments_written =
-                bundle.roles.iter().map(|r| r.assignments.len()).sum();
-            report.warnings.push(format!(
-                "dry-run: no changes written to storage (tenant='{}')",
-                bundle.tenant.name
-            ));
-            return Ok(report);
-        }
-
         let realm_request = CreateRealmRequest {
             name: bundle.tenant.name.clone(),
-            config: None,
+            config: Some(imported_realm_config()),
         };
         let realm = self
             .identity
             .import_realm(&realm_request, realm_id_hint, None, None)?;
         let realm_id = realm.id().clone();
         report.realm_id = Some(realm_id.clone());
+        report.warnings.push(realm_mfa_note(&bundle.tenant.name));
 
         let mut user_map: HashMap<String, UserId> = HashMap::new();
         for (idx, au) in bundle.users.iter().enumerate() {
@@ -191,9 +179,17 @@ impl Auth0Importer {
             }
         }
 
+        let (mut first_party, mut third_party) = (Vec::new(), Vec::new());
         for (idx, ac) in bundle.clients.iter().enumerate() {
             match self.import_single_client(&realm_id, ac) {
-                Ok(()) => report.clients_imported += 1,
+                Ok(client) => {
+                    report.clients_imported += 1;
+                    let named = match client.trust_level() {
+                        ClientTrustLevel::FirstParty => &mut first_party,
+                        ClientTrustLevel::ThirdParty => &mut third_party,
+                    };
+                    named.push(client.client_name().to_string());
+                }
                 Err(e) => {
                     report.warnings.push(format!(
                         "failed to import client #{idx} ('{}'): {e}",
@@ -202,6 +198,9 @@ impl Auth0Importer {
                 }
             }
         }
+
+        report.warnings.extend(third_party_note(&third_party));
+        report.warnings.extend(first_party_note(&first_party));
 
         for (idx, ao) in bundle.organizations.iter().enumerate() {
             if let Err(e) = self.import_single_organization(&realm_id, ao, &user_map, &mut report) {
@@ -235,7 +234,11 @@ impl Auth0Importer {
         let (first_name, last_name, display_name) = resolve_names(au, &email);
 
         let id = parse_user_uuid(&au.user_id);
-        let status = auth0_user_status(au.blocked, au.email_verified);
+        let status = if au.blocked {
+            UserStatus::Disabled
+        } else {
+            UserStatus::Active
+        };
 
         let mut warnings = Vec::new();
         let mut credential_skipped = false;
@@ -274,7 +277,17 @@ impl Auth0Importer {
             status,
             credential,
             attributes: BTreeMap::new(),
-            restored: None,
+            restored: Some(RestoredUserState {
+                required_actions: if au.email_verified {
+                    Vec::new()
+                } else {
+                    vec![RequiredAction::VerifyEmail]
+                },
+                email_verified: au.email_verified,
+                email_otp_enabled: false,
+                created_at: None,
+                updated_at: None,
+            }),
         };
 
         let user = self.identity.import_user(realm_id, &request)?;
@@ -289,7 +302,7 @@ impl Auth0Importer {
         &self,
         realm_id: &RealmId,
         ac: &Auth0Client,
-    ) -> Result<(), MigrationError> {
+    ) -> Result<OAuthClient, MigrationError> {
         let id: Option<ClientId> = None;
 
         let client_name = ac
@@ -328,14 +341,17 @@ impl Auth0Importer {
             client_secret,
             grant_types,
             slug: None,
-            trust_level: crate::identity::ClientTrustLevel::FirstParty,
+            trust_level: if ac.is_first_party {
+                ClientTrustLevel::FirstParty
+            } else {
+                ClientTrustLevel::ThirdParty
+            },
             declared_scopes: Vec::new(),
             consent_spans_orgs: false,
             id_token_signed_response_alg: None,
             ..Default::default()
         };
-        self.identity.import_client(realm_id, &request)?;
-        Ok(())
+        Ok(self.identity.import_client(realm_id, &request)?)
     }
 
     fn import_single_organization(
@@ -519,16 +535,6 @@ fn split_name_fallback(name: Option<&str>) -> (String, String) {
     }
 }
 
-fn auth0_user_status(blocked: bool, email_verified: bool) -> UserStatus {
-    if blocked {
-        UserStatus::Disabled
-    } else if email_verified {
-        UserStatus::Active
-    } else {
-        UserStatus::PendingVerification
-    }
-}
-
 fn slugify(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut last_was_hyphen = true;
@@ -640,17 +646,6 @@ mod tests {
     fn parse_user_uuid_returns_none_for_opaque_suffix() {
         assert!(parse_user_uuid("auth0|abc123").is_none());
         assert!(parse_user_uuid("google-oauth2|117123456789").is_none());
-    }
-
-    #[test]
-    fn auth0_user_status_prioritises_blocked_over_verified() {
-        assert_eq!(auth0_user_status(true, true), UserStatus::Disabled);
-        assert_eq!(auth0_user_status(true, false), UserStatus::Disabled);
-        assert_eq!(auth0_user_status(false, true), UserStatus::Active);
-        assert_eq!(
-            auth0_user_status(false, false),
-            UserStatus::PendingVerification
-        );
     }
 
     #[test]
