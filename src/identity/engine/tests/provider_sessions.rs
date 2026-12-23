@@ -29,6 +29,7 @@ fn linked_connector(engine: &EmbeddedIdentityEngine, realm: &RealmId, user: &Use
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            allow_new_users: false,
             apple: None,
             created_at: Timestamp::from_micros(0),
             updated_at: Timestamp::from_micros(0),
@@ -145,4 +146,55 @@ fn a_session_ends_with_the_link_or_connector_it_began_through() {
         let suspended = name.ends_with("suspended");
         assert_eq!(kept.iter().all(lives), !suspended, "{name}: other sessions");
     }
+}
+
+#[test]
+fn a_refused_unlink_ends_no_session() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    let user = create_test_user(&engine, &realm);
+    let connector = linked_connector(&engine, &realm, user.id());
+    let session = engine
+        .create_session(&realm, user.id(), &through(&connector, None))
+        .expect("session");
+
+    let refused = engine.unlink_external_identity(&realm, user.id(), &connector);
+
+    assert!(
+        matches!(refused, Err(IdentityError::LastSignInMethod)),
+        "{refused:?}"
+    );
+    let kept = engine.get_session(&realm, session.id()).expect("get");
+    assert!(kept.is_some(), "the person stays signed in");
+}
+
+#[test]
+fn a_realm_without_provider_sign_ins_starts_no_session_for_one() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    let user = create_test_user(&engine, &realm);
+    let connector = linked_connector(&engine, &realm, user.id());
+    let request = UpdateRealmRequest {
+        config: Some(RealmConfig {
+            allowed_auth_methods: Some(vec!["password".to_string()]),
+            ..RealmConfig::default()
+        }),
+        ..UpdateRealmRequest::default()
+    };
+    engine.update_realm(&realm, &request).expect("methods");
+
+    let refused = engine.create_session(&realm, user.id(), &through(&connector, None));
+
+    assert!(
+        matches!(
+            refused,
+            Err(IdentityError::AuthMethodNotAllowed {
+                method: "federation"
+            })
+        ),
+        "{refused:?}"
+    );
+    engine
+        .create_session(&realm, user.id(), &SessionContext::default())
+        .expect("another way in still works");
 }

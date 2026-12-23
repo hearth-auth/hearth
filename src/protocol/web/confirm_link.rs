@@ -15,6 +15,8 @@ use crate::identity::federation::{
 use crate::identity::{IdentityError, UserStatus};
 use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
+use crate::identity::ProviderSignIn;
+
 use super::auth;
 use super::federation::{
     audit_federation_completed, audit_federation_linked, complete_login, cookie_secret_32,
@@ -403,7 +405,8 @@ async fn offered_ticket(
         &offered.ticket,
         mac,
     );
-    (genuine && connector.issuer == offered.identity.issuer)
+    let allowed = realm.config().allows_auth_method("federation");
+    (genuine && allowed && connector.issuer == offered.identity.issuer)
         .then(|| (realm.id().clone(), realm.name().to_string(), offered))
 }
 
@@ -501,6 +504,7 @@ async fn confirm_link_submit_impl(
         &ticket_rec.identity.idp_id,
         &ticket_rec.user_id,
         "confirm",
+        &ticket_rec.identity.external_sub,
     );
     audit_federation_completed(
         &state,
@@ -519,6 +523,10 @@ async fn confirm_link_submit_impl(
             peer_addr,
             &realm_id,
             &ticket_rec.user_id,
+            ProviderSignIn::new(
+                &ticket_rec.identity.idp_id,
+                ticket_rec.identity.session_until,
+            ),
             &ticket_rec.return_to,
         )
         .await,

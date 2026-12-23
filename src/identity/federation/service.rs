@@ -28,10 +28,7 @@ pub enum FederationOutcome {
     ExistingUser(UserId, ExternalIdentity),
     JitProvision(ExternalIdentity),
     ConfirmLinkRequired(ConfirmLinkTicket),
-    AutoLinked {
-        user_id: UserId,
-        external_sub: String,
-    },
+    AutoLinked(UserId, ExternalIdentity),
 }
 
 #[must_use]
@@ -173,10 +170,7 @@ impl FederationService {
             return Err(IdentityError::FederationInvalidState);
         }
 
-        let connector = self.engine.get_idp(realm_id, &identity.idp_id)?;
-        let connector = connector
-            .filter(|connector| connector.issuer == identity.issuer)
-            .ok_or(IdentityError::FederationInvalidState)?;
+        let connector = self.connector_of(realm_id, &identity)?;
         if identity.external_sub.trim().is_empty() {
             tracing::warn!(idp = %connector.name, "the provider's answer has an empty user ID");
             return Err(IdentityError::FederationInvalidState);
@@ -199,33 +193,9 @@ impl FederationService {
 
         if identity.is_linkable_by_email() {
             if let Some(existing) = holder {
-                let administers = || self.engine.is_administrator(realm_id, existing.id());
-                match link_mode {
-                    LinkMode::Disabled => {}
-                    LinkMode::Auto if !administers()? => {
-                        self.engine.link_external_identity(
-                            realm_id,
-                            existing.id(),
-                            &identity.idp_id,
-                            &identity.issuer,
-                            &identity.external_sub,
-                        )?;
-                        return Ok(FederationOutcome::AutoLinked {
-                            user_id: existing.id().clone(),
-                            external_sub: identity.external_sub,
-                        });
-                    }
-                    LinkMode::Auto | LinkMode::Confirm => {
-                        let ticket = ConfirmLinkTicket::issue(
-                            realm_id.clone(),
-                            existing.id().clone(),
-                            identity.clone(),
-                            return_to.to_string(),
-                            now,
-                        );
-                        self.engine.put_confirm_link_ticket(&ticket)?;
-                        return Ok(FederationOutcome::ConfirmLinkRequired(ticket));
-                    }
+                if existing.status() == UserStatus::Disabled {
+                    tracing::warn!(idp = %connector.name, "the address belongs to a disabled account");
+                    return Err(IdentityError::Unauthorized);
                 }
                 let administers = || self.engine.is_administrator(realm_id, existing.id());
                 let joins = match link_mode {

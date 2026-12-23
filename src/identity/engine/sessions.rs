@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata, CreateAuditEvent};
-use crate::core::{IdpId, PageRequest, RealmId, SessionId, UserId, MAX_PAGE_LIMIT};
+use crate::core::{IdpId, PageRequest, RealmId, SessionId, Timestamp, UserId, MAX_PAGE_LIMIT};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::StoredGrantFamily;
@@ -553,7 +553,18 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        if !derived {
+        if origin == SessionOrigin::SignIn {
+            if self.network_list_refuses(realm_id, context.ip_address.as_deref())? {
+                let method = context.sign_in.label().unwrap_or("session");
+                self.audit_network_refusal(
+                    realm_id,
+                    Account::Known(user_id),
+                    Step::First(method),
+                    None,
+                    context.ip_address.as_deref(),
+                );
+                return Err(IdentityError::Unauthorized);
+            }
             self.check_session_mfa_policy(realm_id, user_id, context)?;
         }
 
@@ -584,6 +595,7 @@ impl EmbeddedIdentityEngine {
     }
 
     fn end_session(&self, realm_id: &RealmId, session_id: &SessionId) -> Result<(), IdentityError> {
+        let was_live;
         let session = {
             let row_lock = self.session_row_lock(realm_id, session_id);
             // INVARIANT: guard held only across the sync load + revoke + persist; no .await in scope.
@@ -593,6 +605,7 @@ impl EmbeddedIdentityEngine {
             let mut session = self
                 .load_session_raw(realm_id, session_id)?
                 .ok_or(IdentityError::SessionNotFound)?;
+            was_live = !session.is_revoked();
             session.revoke();
             self.persist_session(realm_id, &session)?;
             session
@@ -646,6 +659,9 @@ impl EmbeddedIdentityEngine {
         )?;
 
         self.bump_control_epoch();
+        if was_live {
+            self.tell_clients_of_logout(realm_id, session_id, session.user_id());
+        }
 
         Ok(())
     }

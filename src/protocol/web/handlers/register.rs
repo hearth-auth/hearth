@@ -579,6 +579,29 @@ pub(in crate::protocol::web) fn send_verification_email_off_path(
     );
 }
 
+pub(in crate::protocol::web) fn send_address_not_accepted_off_path(
+    state: &Arc<WebState>,
+    realm: &Realm,
+    recipient: String,
+) {
+    let Some(email_service) = state.email.clone() else {
+        return;
+    };
+    email_service.send_address_not_accepted_off_request_path(
+        crate::identity::email::OutboundCheck {
+            guards: Arc::clone(&state.abuse_guards),
+            audit: Arc::clone(&state.audit),
+            realm_id: realm.id().clone(),
+        },
+        crate::identity::email::LinkEmail {
+            recipient,
+            url: String::new(),
+            branding: realm.config().email_branding.clone(),
+            stored: None,
+        },
+    );
+}
+
 pub async fn register_sent(State(state): State<Arc<WebState>>) -> Response {
     register_sent_impl(state, None).await
 }

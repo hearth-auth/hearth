@@ -248,13 +248,7 @@ async fn accept_saml_assertion(
         .unwrap_or_else(|| "/ui/account".to_string());
 
     let service = super::federation::build_service(state, realm_name);
-    let link_mode = match state.identity.get_realm(realm).await {
-        Ok(Some(r)) => r
-            .config()
-            .federation_link_mode
-            .unwrap_or(crate::identity::federation::LinkMode::Confirm),
-        _ => crate::identity::federation::LinkMode::Confirm,
-    };
+    let link_mode = super::federation::link_mode(state, realm).await;
     let external_sub = identity.external_sub.clone();
     let fed_outcome = match service.resolve_identity(realm, identity, link_mode, &return_to, now) {
         Ok(o) => o,
@@ -286,7 +280,6 @@ async fn accept_saml_assertion(
         realm,
         realm_name,
         &bag.idp_id,
-        assertion.session_until,
         fed_outcome,
         &return_to,
         secure,

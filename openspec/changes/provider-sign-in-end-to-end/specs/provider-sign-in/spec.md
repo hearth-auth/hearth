@@ -83,9 +83,20 @@ The server SHALL write a new account and its link to the provider in one step, o
 - **WHEN** a new person finishes two sign-ins at the same moment
 - **THEN** both end in one account
 
+#### Scenario: An account with the address appears during the sign-in
+- **WHEN** a directory creates an account with the address while the person signs in for the first time
+- **THEN** no second account is made, and the sign-in goes on as it does for an address that has an account
+
 #### Scenario: The first sign-in fails
 - **WHEN** the connector changes while the account is being made
 - **THEN** no account is made, and the next sign-in works
+
+### Requirement: Mail to an address that gets no account
+The server SHALL answer an unverified address that gets no account in the same way as one that does. The mail to it SHALL contain no link and SHALL say that the sign-in was not accepted.
+
+#### Scenario: The address has an account
+- **WHEN** a provider sends the address of an existing account and does not mark it as verified
+- **THEN** the person sees the "check your email" page, and the mail has no link
 
 ### Requirement: Answers that sign nobody in
 The server SHALL refuse a provider's answer with an empty user ID, also when the user ID comes from another claim or attribute. An answer whose address belongs to a disabled account SHALL make no other account, in every link mode; when the provider did not verify that address, it SHALL get the same page as every unverified address. An account disabled while its user signs in SHALL get no session. A refused answer, a disabled account and a suspended realm SHALL lead to the realm's login page with a message.
@@ -115,6 +126,10 @@ A session SHALL record the connector that it began through. When the link betwee
 #### Scenario: The user unlinks a provider
 - **WHEN** a user has one session through a provider and one through a password, and the link is removed
 - **THEN** the session through the provider ends and the other one stays
+
+#### Scenario: The unlinked provider began the user's own session
+- **WHEN** a user unlinks the provider that the current session began through
+- **THEN** the browser goes to the login page of the user's realm
 
 #### Scenario: The link goes during a sign-in
 - **WHEN** the link is removed while a session through it is being created

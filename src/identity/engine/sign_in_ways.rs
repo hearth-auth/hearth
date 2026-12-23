@@ -71,10 +71,8 @@ impl EmbeddedIdentityEngine {
                 .get(realm_id, row)
                 .map_err(Self::storage_err)?
                 .ok_or_else(&missing)?;
-            let mut deletes = also(&seen)?;
-            deletes.push(row.to_vec());
             let ways = self.sign_in_ways(realm_id, user_id)?;
-            let mut conditions = vec![Precondition::unchanged(row.to_vec(), seen)];
+            let mut conditions = vec![Precondition::unchanged(row.to_vec(), seen.clone())];
             if ways.iter().any(|way| way.key == row) {
                 let other = ways
                     .into_iter()
@@ -82,6 +80,8 @@ impl EmbeddedIdentityEngine {
                     .ok_or(IdentityError::LastSignInMethod)?;
                 conditions.push(Precondition::unchanged(other.key, other.value));
             }
+            let mut deletes = also(&seen)?;
+            deletes.push(row.to_vec());
             if self
                 .storage
                 .write_batch_if(realm_id, &conditions, &[], &deletes)

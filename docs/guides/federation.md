@@ -526,7 +526,8 @@ password, passkeys, second factor, sessions and provider links set before are re
 **An unverified address never opens or connects an account that exists.** When the provider does
 not say that the address is verified, and an account already has that address, or had it until it
 was deleted less than 90 days ago, Hearth creates nothing and shows the same "check your email"
-page as for a new account.
+page as for a new account. The mail to that address has no link: it says that the sign-in was not
+accepted and what the person can do.
 
 **A new account on an address the upstream did not verify waits for that address.** When a
 federated login provisions a user just in time, the upstream's email is taken as verified only

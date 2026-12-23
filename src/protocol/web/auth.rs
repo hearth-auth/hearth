@@ -12,7 +12,8 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::core::{IdpId, RealmId, SessionId, Timestamp, UserId};
-use crate::identity::{IdentityFacade, Session};
+use crate::identity::{IdentityError, IdentityFacade, Session};
+use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
 use super::handlers_common::ForbiddenTemplate;
 use super::templates::render_status;
@@ -74,7 +75,7 @@ impl std::fmt::Debug for CookieSecret {
 pub enum FirstFactor {
     Password,
     Passkey,
-    Federated(crate::identity::ProviderSignIn),
+    Federated(Option<crate::identity::ProviderSignIn>),
     Inbox,
     VerifiedPasskey,
 }
@@ -100,7 +101,7 @@ impl FirstFactor {
         match self {
             Self::VerifiedPasskey => crate::identity::MfaProof::ProvedWebAuthn,
             Self::Passkey => crate::identity::MfaProof::PasskeyPossession,
-            Self::Password | Self::Federated | Self::Inbox => crate::identity::MfaProof::None,
+            Self::Password | Self::Federated(_) | Self::Inbox => crate::identity::MfaProof::None,
         }
     }
 
@@ -111,7 +112,8 @@ impl FirstFactor {
             SignInMethod::Unknown | SignInMethod::Password => Self::Password,
             SignInMethod::Passkey => Self::Passkey,
             SignInMethod::Inbox => Self::Inbox,
-            SignInMethod::Federated => Self::Federated,
+            SignInMethod::Federated => Self::Federated(None),
+            SignInMethod::FederatedBy(provider) => Self::Federated(Some(provider)),
         }
     }
 
@@ -121,7 +123,8 @@ impl FirstFactor {
         match self {
             Self::Password => SignInMethod::Password,
             Self::Passkey | Self::VerifiedPasskey => SignInMethod::Passkey,
-            Self::Federated(provider) => SignInMethod::FederatedBy(provider),
+            Self::Federated(Some(provider)) => SignInMethod::FederatedBy(provider),
+            Self::Federated(None) => SignInMethod::Federated,
             Self::Inbox => SignInMethod::Inbox,
         }
     }
@@ -130,7 +133,8 @@ impl FirstFactor {
         match self {
             Self::Password => "p".to_string(),
             Self::Passkey => "k".to_string(),
-            Self::Federated(provider) => {
+            Self::Federated(None) => "f".to_string(),
+            Self::Federated(Some(provider)) => {
                 let connector = provider.connector();
                 let until = provider.until().map(|at| at.as_micros());
                 let until = until.map(|micros| micros.to_string()).unwrap_or_default();
@@ -146,6 +150,7 @@ impl FirstFactor {
             "p" => Some(Self::Password),
             "k" => Some(Self::Passkey),
             "i" => Some(Self::Inbox),
+            "f" => Some(Self::Federated(None)),
             "v" => Some(Self::VerifiedPasskey),
             provider => {
                 let (connector, until) = provider.strip_prefix("f~")?.split_once('~')?;
@@ -155,7 +160,7 @@ impl FirstFactor {
                     micros => Some(Timestamp::from_micros(micros.parse().ok()?)),
                 };
                 let provider = crate::identity::ProviderSignIn::new(&connector, until);
-                Some(Self::Federated(provider))
+                Some(Self::Federated(Some(provider)))
             }
         }
     }
@@ -245,7 +250,7 @@ pub(super) fn mfa_pending_cookie(
         &pending.realm_id,
         expires,
         &return_to_b64,
-        &nonce,
+        nonce,
         &first,
     );
     let value = format!(
@@ -1378,8 +1383,14 @@ mod tests {
     fn mfa_pending_cookie_keeps_the_provider_and_its_session_end() {
         let secret = CookieSecret::from_bytes([10u8; 32]);
         let (uid, tid) = (UserId::generate(), RealmId::generate());
-        for until in [None, Some(Timestamp::from_micros(1_900_000_000_000_000))] {
-            let provider = crate::identity::ProviderSignIn::new(&IdpId::generate(), until);
+        let from = |until| {
+            Some(crate::identity::ProviderSignIn::new(
+                &IdpId::generate(),
+                until,
+            ))
+        };
+        let end = Timestamp::from_micros(1_900_000_000_000_000);
+        for provider in [None, from(None), from(Some(end))] {
             let first = FirstFactor::Federated(provider);
             let now = SystemClock.now();
             let full = issue_mfa_pending_cookie_after(&secret, &tid, &uid, None, first, false, now);
@@ -1388,7 +1399,10 @@ mod tests {
             assert_eq!(parsed.first_factor, first);
             assert_eq!(
                 parsed.first_factor.sign_in_method(),
-                crate::identity::SignInMethod::FederatedBy(provider)
+                provider.map_or(
+                    crate::identity::SignInMethod::Federated,
+                    crate::identity::SignInMethod::FederatedBy
+                )
             );
         }
     }
