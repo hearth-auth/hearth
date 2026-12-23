@@ -21,7 +21,7 @@ use super::passkey::render_enroll_passkey_page;
 use super::{
     advance_flow, clear_persisted_action, client_context, mfa_requirement_for, ra_claims_user_id,
     ra_form_ok, ra_form_refused, ra_form_token, read_ra_cookie, skip_satisfied_action,
-    validated_ra_session_at,
+    unless_pending, validated_ra_session_at,
 };
 
 #[derive(Template)]
@@ -212,6 +212,9 @@ pub async fn enroll_mfa_page(
         return handlers_common::server_error();
     };
     let user_id = UserId::new(user_uuid);
+    if let Some(next) = unless_pending(&claims, RequiredAction::EnrollMfa) {
+        return next;
+    }
 
     let client = client_context(&state, &headers, peer_addr);
     if let Some(resp) = enroll_mfa_gate(
@@ -326,6 +329,9 @@ pub async fn enroll_mfa_submit(
         Ok(user_id) => user_id,
         Err(response) => return response,
     };
+    if let Some(next) = unless_pending(&claims, RequiredAction::EnrollMfa) {
+        return next;
+    }
     match enroll_mfa_status(&state, &realm, &user_id, &claims).await {
         Ok(EnrollMfaStatus::ProveOld(_)) => {
             return Redirect::to("/required-action/enroll-mfa").into_response();

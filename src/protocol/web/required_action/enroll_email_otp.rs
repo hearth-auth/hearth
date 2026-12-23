@@ -18,8 +18,8 @@ use super::super::WebState;
 use super::email_otp;
 use super::{
     advance_flow, client_context, email_otp_hmac_key_bytes, ra_claims_user_id, ra_form_ok,
-    ra_form_refused, ra_form_token, read_ra_cookie, skip_satisfied_action, validated_ra_session_at,
-    RaFormToken,
+    ra_form_refused, ra_form_token, read_ra_cookie, skip_satisfied_action, unless_pending,
+    validated_ra_session_at, RaFormToken,
 };
 
 #[derive(Template)]
@@ -92,6 +92,9 @@ pub async fn enroll_email_otp_page(
         return handlers_common::server_error();
     };
     let user_id = UserId::new(user_uuid);
+    if let Some(next) = unless_pending(&claims, RequiredAction::EnrollEmailOtp) {
+        return next;
+    }
     let Ok(Some(user)) = state.identity.get_user(&realm, &user_id) else {
         return handlers_common::server_error();
     };
@@ -150,6 +153,9 @@ pub async fn enroll_email_otp_send(
         return handlers_common::server_error();
     };
     let user_id = UserId::new(user_uuid);
+    if let Some(next) = unless_pending(&claims, RequiredAction::EnrollEmailOtp) {
+        return next;
+    }
 
     let email = match state.identity.get_user(&realm, &user_id) {
         Ok(Some(u)) => u.email().to_string(),
@@ -210,6 +216,9 @@ pub async fn enroll_email_otp_verify_submit(
         Ok(user_id) => user_id,
         Err(response) => return response,
     };
+    if let Some(next) = unless_pending(&claims, RequiredAction::EnrollEmailOtp) {
+        return next;
+    }
     let secure = state.is_secure_request(&headers);
 
     let email = match state.identity.get_user(&realm, &user_id) {

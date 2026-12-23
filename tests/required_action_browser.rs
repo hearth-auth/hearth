@@ -1304,3 +1304,133 @@ async fn an_email_otp_enrolled_after_a_password_login_proves_the_inbox() {
     );
     rig.outbox.wait_for("E-mail codes were turned on").await;
 }
+
+async fn change_password(browser: &mut Browser, page: &str) -> axum::response::Response {
+    let html = open(browser, page).await;
+    let new = "jar-new-password-2";
+    submit(
+        browser,
+        &html,
+        page,
+        &[
+            ("current_password", PASSWORD),
+            ("new_password", new),
+            ("confirm_password", new),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_new_password_and_a_first_totp_in_one_flow_end_at_the_app() {
+    let rig = build_rig(&["totp"]);
+    let (mut browser, user) = signed_in_browser_with(
+        &rig,
+        "jar-pw-totp@example.com",
+        vec![RequiredAction::UpdatePassword, RequiredAction::EnrollMfa],
+        hearth::identity::MfaProof::None,
+    );
+    let mut page = start_flow(&rig, &mut browser).await;
+    let mut resp = None;
+    for _ in 0..2 {
+        let done = if page == "/required-action/UPDATE_PASSWORD" {
+            change_password(&mut browser, &page).await
+        } else {
+            let html = open(&mut browser, &page).await;
+            let secret = rig
+                .identity
+                .load_pending_totp_secret(&rig.realm_id, &user, None)
+                .expect("load secret")
+                .expect("a pending enrolment");
+            submit(&mut browser, &html, &page, &[("code", &totp_now(&secret))]).await
+        };
+        page = location(&done).unwrap_or_default();
+        resp = Some(done);
+    }
+    assert_flow_finished(&resp.expect("both steps answered"));
+}
+
+#[tokio::test]
+async fn a_new_password_after_totp_was_added_elsewhere_does_not_end_in_an_error() {
+    let rig = build_rig(&["totp"]);
+    let (mut browser, user) = signed_in_browser_with(
+        &rig,
+        "jar-pw-added@example.com",
+        vec![RequiredAction::UpdatePassword],
+        hearth::identity::MfaProof::None,
+    );
+    enrol_totp(&rig, &user);
+    let mut next = browser.get(&authorize_uri(&rig)).await;
+    assert!(next.status().is_redirection(), "{}", next.status());
+    if location(&next).as_deref() == Some("/required-action/UPDATE_PASSWORD") {
+        next = change_password(&mut browser, "/required-action/UPDATE_PASSWORD").await;
+    }
+    assert!(
+        !next.status().is_server_error(),
+        "the user did what was asked and got {}",
+        next.status()
+    );
+}
+
+#[tokio::test]
+async fn a_step_that_the_flow_does_not_ask_for_cannot_be_done_in_it() {
+    let rig = build_rig(&[]);
+    let (mut browser, user) = signed_in_browser(
+        &rig,
+        "jar-other-step@example.com",
+        vec![RequiredAction::VerifyEmail],
+    );
+    let page = start_flow(&rig, &mut browser).await;
+    assert_eq!(page, "/required-action/VERIFY_EMAIL");
+    let session = browser
+        .cookie("hearth_ra_session")
+        .expect("required-action cookie");
+    let token =
+        web::required_action::ra_form_token_for(&CookieSecret::from_bytes(COOKIE_SECRET), &session);
+    for other in [
+        "/required-action/enroll-mfa",
+        "/required-action/ENROLL_EMAIL_OTP",
+        "/required-action/UPDATE_PASSWORD",
+    ] {
+        let resp = browser.get(other).await;
+        assert_eq!(
+            location(&resp).as_deref(),
+            Some(page.as_str()),
+            "GET {other}: {}",
+            resp.status()
+        );
+    }
+    let started = rig
+        .identity
+        .load_pending_totp_secret(&rig.realm_id, &user, None)
+        .expect("load secret");
+    assert!(started.is_none(), "no TOTP set-up may start in this flow");
+
+    let csrf = ("_csrf".to_string(), token);
+    let new = ("new_password".to_string(), "jar-new-password-2".to_string());
+    let again = ("confirm_password".to_string(), new.1.clone());
+    let current = ("current_password".to_string(), PASSWORD.to_string());
+    for (other, fields) in [
+        (
+            "/required-action/UPDATE_PASSWORD",
+            vec![csrf.clone(), current, new, again],
+        ),
+        ("/required-action/ENROLL_EMAIL_OTP/send", vec![csrf]),
+    ] {
+        let resp = browser.post_form(other, &fields).await;
+        assert_eq!(
+            location(&resp).as_deref(),
+            Some(page.as_str()),
+            "POST {other}: {}",
+            resp.status()
+        );
+    }
+    assert!(rig
+        .identity
+        .verify_password(
+            &rig.realm_id,
+            &user,
+            &CleartextPassword::from_string(PASSWORD.to_string())
+        )
+        .expect("the old password stays"));
+}

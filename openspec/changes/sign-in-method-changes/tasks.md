@@ -1,0 +1,13 @@
+## 1. Tests
+
+- [x] 1.1 A flow that asks for one step starts and finishes no other step
+- [x] 1.2 Wrong e-mail codes at set-up lock the second factor
+- [x] 1.3 Each removal and a required password change send the mail
+- [x] 1.4 A withdrawn authenticator app can be removed with its code, and not with a wrong one
+- [x] 1.5 The magic-link endpoint by name, by ID, by a name that looks like an ID, and for realms that cannot be reached by name
+
+## 2. Implementation
+
+- [x] 2.1 One check for all required-action pages
+- [x] 2.2 The mails, the withdrawn authenticator app, and the realm lookup
+- [x] 2.3 At most 100,000 passkey challenges wait at a time; a new one replaces the oldest
