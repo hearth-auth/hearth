@@ -566,9 +566,9 @@ email:
 ```
 
 > **Email OTP key.** Email OTP codes are HMAC'd under a key derived (domain-separated) from
-> the process's random cookie secret, so the key is always secret and no dedicated variable is
-> needed. An email OTP verifies only on the process that issued it — the same scope as the
-> login cookies it completes.
+> the server's random cookie secret, so the key is always secret and no dedicated variable is
+> needed. The server makes the cookie secret at its first start and stores it, sealed with the
+> storage key when one is set. It is the same after a restart and on every node of a cluster.
 
 ### `sms` (removed)
 

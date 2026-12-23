@@ -12,9 +12,10 @@ Hearth includes a partial Raft consensus implementation (`src/cluster/` via `ope
 
 **Single-node mode is the default and only production-supported configuration.** Omit the `cluster:` YAML section entirely. There is zero overhead — no extra port, no Raft log, no election timers.
 
-**State that is per node, not replicated** (GA audit 2026-09-28): the session-cookie secret and
-the DPoP nonce secret are generated per process when not configured, rate limiters and the KDF
-admission gate count per node, and MFA / IP attempt counters are node-local. Peer mTLS accepts a
+**State that is per node, not replicated**: rate limiters and the KDF admission gate count per
+node, and MFA / IP attempt counters are node-local. The secret that signs the browser cookies and
+the DPoP nonce secret are the same on every node: the first node that starts makes them and they
+are replicated. Peer mTLS accepts a
 certificate issued by the cluster CA only when it names the node ID its RPCs claim (URI SAN
 `urn:hearth:node:<id>`, see [Generating Certificates](#generating-certificates)).
 
@@ -603,8 +604,8 @@ the Jepsen `revocation-isolated` test (2026-10-06), the cut-off node accepted a 
 the whole 4 s it was watched.
 On a follower both the console login and the mint are writes that the follower forwards to the
 leader ([H-3](#h-3--writes-to-a-follower-forwarded-to-the-leader-fixed)), so they work there too.
-Keep the whole console session on one node, though: the session-cookie secret is per node unless
-you configure it (see the per-node state note at the top).
+A browser that signed in on one node is signed in on every node, because all nodes sign the
+session cookie with the same secret.
 
 **For a stopped node, use `hearth admin token`.** It mints on the host from a **stopped** node's
 data directory, and on a cluster node it is limited:

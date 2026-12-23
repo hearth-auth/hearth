@@ -345,6 +345,10 @@ pub(crate) fn encode_global_signing_key() -> Vec<u8> {
     b"sys:global:key".to_vec()
 }
 
+pub(crate) fn web_cookie_secret_key() -> Vec<u8> {
+    b"sys:web:cookie_secret".to_vec()
+}
+
 pub(crate) fn legacy_oidc_rsa_scan_prefix() -> Vec<u8> {
     b"sys:oidc:rsa:".to_vec()
 }
