@@ -930,6 +930,8 @@ impl EmbeddedIdentityEngine {
         amr: Vec<String>,
         dpop_jkt: Option<&str>,
     ) -> TokenClaims {
+        let mut custom = CustomClaims::new();
+        TokenClaims::insert_client_id(&mut custom, client_id);
         TokenClaims {
             sub: crate::core::TokenSubject::Client(client_id.clone()).to_string(),
             iss: self.realm_issuer_url(realm_id),
@@ -955,7 +957,7 @@ impl EmbeddedIdentityEngine {
             cnf: dpop_jkt.map(|jkt| crate::identity::tokens::CnfClaim {
                 jkt: jkt.to_string(),
             }),
-            custom: CustomClaims::new(),
+            custom,
         }
     }
 }
