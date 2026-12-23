@@ -50,7 +50,7 @@ fn make_bundle(name: &str, perms: &[&str]) -> ScopeBundle {
 fn minimal_mapping(claim: &str) -> ClaimMapping {
     ClaimMapping {
         claim: claim.to_string(),
-        source: ClaimSource::Omit {},
+        source: ClaimSource::Omit,
         include_in_access_token: true,
         include_in_id_token: false,
         include_in_userinfo: false,

@@ -19,7 +19,7 @@ mod email;
 mod realm_auth;
 
 use email::validate_email_all;
-use realm_auth::validate_realm_auth_configs_all;
+use realm_auth::{check_duration, validate_realm_auth_configs_all};
 
 #[derive(serde::Deserialize)]
 struct DevModeYaml {
@@ -247,6 +247,11 @@ impl Config {
                 });
             }
         }
+        check_duration(
+            "auth.session_ttl",
+            self.auth.session_ttl.as_ref(),
+            &mut issues,
+        );
         validate_realm_auth_configs_all(self.realms.as_ref(), &mut issues);
         validate_mfa_is_satisfiable(&self.auth, self.realms.as_ref(), &mut issues);
         validate_realm_applications_all(self.realms.as_ref(), &mut issues);
@@ -825,8 +830,41 @@ fn validate_realm_protected_resources_all(
     }
 }
 
+fn warn_about_reserved_realm_name(name: &str, config: &Config) {
+    let reserved = &config.security.reserved_slugs;
+    if crate::identity::validate_realm_name(name).is_err()
+        || reserved.iter().any(|slug| slug.eq_ignore_ascii_case(name))
+    {
+        tracing::warn!(
+            realm = name,
+            "this realm name is reserved: an existing realm keeps it, a new one is not created"
+        );
+    }
+}
+
 fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue>) {
     for (name, realm) in config.realms.iter().flatten() {
+        if name == "system" || realm.archive_drop.unwrap_or(false) {
+            continue;
+        }
+        match crate::identity::validate_realm_name_form(name) {
+            Err(e) => issues.push(ValidationIssue {
+                field: format!("realms.{name}"),
+                reason: e.to_string(),
+            }),
+            Ok(()) => warn_about_reserved_realm_name(name, config),
+        }
+        for issue in super::reconcile::check_realm(name, realm) {
+            let covered = issues.iter().any(|known| {
+                known
+                    .field
+                    .strip_prefix(&issue.field)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+            });
+            if !covered {
+                issues.push(issue);
+            }
+        }
         let converted = realm.to_realm_config(name, &config.auth, config.email.branding.as_ref());
         for error in converted.err().into_iter().flatten() {
             issues.push(ValidationIssue {

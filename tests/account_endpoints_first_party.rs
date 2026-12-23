@@ -44,7 +44,7 @@ async fn setup() -> Fixture {
                 claim_profile: Some(ClaimProfile {
                     mappings: vec![ClaimMapping {
                         claim: "permissions".into(),
-                        source: ClaimSource::EffectivePermissions {},
+                        source: ClaimSource::EffectivePermissions,
                         include_in_access_token: true,
                         include_in_id_token: false,
                         include_in_userinfo: false,

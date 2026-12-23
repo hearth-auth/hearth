@@ -498,7 +498,7 @@ const RESERVED_REALM_NAMES: &[&str] = &[
 
 const MAX_REALM_NAME_LENGTH: usize = 63;
 
-pub(crate) fn validate_realm_name(name: &str) -> Result<String, IdentityError> {
+pub(crate) fn validate_realm_name_form(name: &str) -> Result<(), IdentityError> {
     if name.is_empty() {
         return Err(IdentityError::InvalidInput {
             reason: "realm name must not be empty".to_string(),
@@ -518,6 +518,11 @@ pub(crate) fn validate_realm_name(name: &str) -> Result<String, IdentityError> {
                 .to_string(),
         });
     }
+    Ok(())
+}
+
+pub(crate) fn validate_realm_name(name: &str) -> Result<String, IdentityError> {
+    validate_realm_name_form(name)?;
     if RESERVED_REALM_NAMES.contains(&name) {
         return Err(IdentityError::InvalidInput {
             reason: format!(

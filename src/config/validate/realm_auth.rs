@@ -14,6 +14,24 @@ pub(super) fn validate_realm_auth_configs_all(
 ) {
     let Some(realms) = realms else { return };
     for (name, cfg) in realms {
+        let token = cfg.auth.as_ref().and_then(|auth| auth.token.as_ref());
+        for (key, ttl) in [
+            ("session_ttl", cfg.session_ttl.as_ref()),
+            (
+                "auth.token.magic_link_ttl",
+                token.and_then(|t| t.magic_link_ttl.as_ref()),
+            ),
+            (
+                "auth.token.set_password_token_ttl",
+                token.and_then(|t| t.set_password_token_ttl.as_ref()),
+            ),
+            (
+                "auth.token.device_code_ttl",
+                token.and_then(|t| t.device_code_ttl.as_ref()),
+            ),
+        ] {
+            check_duration(&format!("realms.{name}.{key}"), ttl, issues);
+        }
         if let Some(scim) = &cfg.scim {
             if let Some(token) = &scim.bearer_token {
                 if token.trim().is_empty() {
@@ -30,6 +48,19 @@ pub(super) fn validate_realm_auth_configs_all(
             validate_realm_token_ttls(name, token, issues);
         }
         validate_realm_lockout_and_registration(name, auth, issues);
+    }
+}
+
+pub(super) fn check_duration(
+    field: &str,
+    value: Option<&String>,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    if let Some(Err(reason)) = value.map(|text| parse_duration_to_micros(text)) {
+        issues.push(ValidationIssue {
+            field: field.to_string(),
+            reason,
+        });
     }
 }
 

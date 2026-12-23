@@ -84,7 +84,7 @@ realms:
 
 ## Example 29 — OAuth scope bundles
 
-**Audience:** operators who want clients to request coarse OAuth scopes (`billing`) while
+**Audience:** operators who want clients to request coarse OAuth scopes (`billing:manage`) while
 Hearth expands them into fine-grained permissions inside the JWT.
 
 ```yaml
@@ -108,14 +108,14 @@ realms:
         permissions:
           - invoice.read
 
-      - name: billing
+      - name: billing:manage
         display_name: "Billing (full access)"
         description: "Create, update, and approve invoices"
         permissions:
           - invoice.read
           - invoice.write
 
-      - name: analytics
+      - name: analytics:run
         display_name: "Analytics"
         permissions:
           - report.run
@@ -124,6 +124,7 @@ realms:
 - A client that requests `scope=billing:read openid` receives a token with
   `permissions: ["invoice.read"]` embedded at issuance time — no runtime permission check
   needed.
+- The name of a scope bundle contains at least one `:`.
 - Scope bundles do not enforce that the _user_ has the underlying permissions; they only gate
   which permissions flow into the token for that authorization request. Assign roles to users
   for enforcement.
@@ -186,8 +187,8 @@ realms:
         grant_types:
           - client_credentials
         declared_scopes:
-          - billing
-          - analytics
+          - billing:manage
+          - analytics:run
 ```
 
 - `client_credentials` tokens are not tied to a user session. They carry the scopes
