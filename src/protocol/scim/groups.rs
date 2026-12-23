@@ -416,7 +416,7 @@ pub async fn create_group(
     };
     let org = match state
         .identity
-        .create_scim_organization(&auth.realm_id, &req)
+        .create_scim_organization(&auth.realm_id, &req, None)
         .await
     {
         Ok(o) => o,

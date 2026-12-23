@@ -1,0 +1,32 @@
+use super::{CreateUserRequest, UpdateUserRequest, UserStatus};
+use crate::core::Timestamp;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ExternalIdChange {
+    #[default]
+    Keep,
+    Set(String),
+    Clear,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateScimUserRequest {
+    pub user: CreateUserRequest,
+    pub status: UserStatus,
+    pub external_id: Option<String>,
+    pub reuse_reserved_email: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateScimUserRequest {
+    pub user: UpdateUserRequest,
+    pub external_id: ExternalIdChange,
+    pub expected_updated_at: Option<Timestamp>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpdateScimOrganizationRequest {
+    pub name: Option<String>,
+    pub external_id: ExternalIdChange,
+    pub expected_updated_at: Option<Timestamp>,
+}

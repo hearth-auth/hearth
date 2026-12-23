@@ -172,6 +172,8 @@ pub enum IdentityError {
     FederationAlreadyLinked,
     #[error("SCIM externalId is already associated with another user")]
     DuplicateScimExternalId,
+    #[error("the resource changed since the version the request names")]
+    VersionMismatch,
     #[error("session limit exceeded: {active} active sessions, limit is {limit}")]
     SessionLimitExceeded { limit: u32, active: u32 },
     #[error("realm '{realm_name}' config is invalid ({} error(s)): {}", .errors.len(), display::join_registry_errors(.errors))]

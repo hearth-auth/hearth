@@ -5,6 +5,7 @@ use crate::identity::types::User;
 use crate::identity::user_index::index_writes;
 use crate::storage::Precondition;
 
+use super::scim_ids::LinkedRows;
 use super::{EmbeddedIdentityEngine, StoredEmailReservation};
 
 impl EmbeddedIdentityEngine {
@@ -45,18 +46,32 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         change: impl Fn(&mut User) -> Result<(), IdentityError>,
     ) -> Result<Option<(User, User)>, IdentityError> {
+        self.modify_user_and(realm_id, user_id, change, || Ok(LinkedRows::default()))
+    }
+
+    pub(super) fn modify_user_and(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        change: impl Fn(&mut User) -> Result<(), IdentityError>,
+        linked: impl Fn() -> Result<LinkedRows, IdentityError>,
+    ) -> Result<Option<(User, User)>, IdentityError> {
         loop {
             let Some((before, unchanged)) = self.load_user_row(realm_id, user_id)? else {
                 return Ok(None);
             };
             let mut user = before.clone();
             change(&mut user)?;
-            if user == before {
+            let linked = linked()?;
+            if user == before && linked.is_empty() {
                 return Ok(Some((before, user)));
             }
 
             let mut conditions = vec![unchanged];
             let (mut puts, mut deletes) = index_writes(Some(&before), Some(&user));
+            conditions.extend(linked.conditions);
+            puts.extend(linked.puts);
+            deletes.extend(linked.deletes);
             puts.push((keys::encode_user_id(user_id), Self::serialize_user(&user)?));
             if user.email() != before.email() {
                 let (new_row, owner) = self.email_index_row(realm_id, user.email())?;

@@ -678,6 +678,10 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::DuplicateScimExternalId => {
             (StatusCode::CONFLICT, "SCIM externalId already in use")
         }
+        IdentityError::VersionMismatch => (
+            StatusCode::PRECONDITION_FAILED,
+            "resource changed since the expected version",
+        ),
         IdentityError::Saml(ref e) => match e {
             crate::identity::federation::saml::SamlError::MetadataFetch { .. } => {
                 (StatusCode::BAD_GATEWAY, "SAML metadata fetch failed")

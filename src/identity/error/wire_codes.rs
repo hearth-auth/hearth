@@ -120,6 +120,7 @@ impl IdentityError {
             Self::FederationAlreadyLinked => Some("HEARTH_FEDERATION_ALREADY_LINKED"),
 
             Self::DuplicateScimExternalId => Some("HEARTH_DUPLICATE_SCIM_EXTERNAL_ID"),
+            Self::VersionMismatch => Some("HEARTH_VERSION_MISMATCH"),
 
             Self::Unauthorized => Some("HEARTH_FORBIDDEN"),
             Self::SystemRealmProtected { .. } => Some("HEARTH_SYSTEM_REALM_PROTECTED"),
