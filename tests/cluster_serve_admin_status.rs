@@ -1291,13 +1291,14 @@ async fn a_cluster_moves_no_realm_and_one_server_alone_moves_all_users() {
                 .expect("create user");
         }
     }
-    let realms = "realms:\n  portal:\n    migrate_from: legacy\n";
+    let before = "realms:\n  legacy: {}\n";
+    let renamed = "realms:\n  portal:\n    migrate_from: legacy\n";
     let configs: Vec<PathBuf> = cluster
         .iter()
         .map(|node| {
             let path = write_config(dir.path(), node, &cluster);
             let yaml = std::fs::read_to_string(&path).expect("read config");
-            std::fs::write(&path, format!("{yaml}{realms}")).expect("write config");
+            std::fs::write(&path, format!("{yaml}{before}")).expect("write config");
             path
         })
         .collect();
@@ -1307,20 +1308,26 @@ async fn a_cluster_moves_no_realm_and_one_server_alone_moves_all_users() {
         .build()
         .expect("client");
 
-    let (servers, logs) = start_nodes(dir.path(), &seed, &cluster, &configs);
+    let (mut servers, logs) = start_nodes(dir.path(), &seed, &cluster, &configs);
     let log_of = |path: &PathBuf| std::fs::read_to_string(path).unwrap_or_default();
     for (node, log) in cluster.iter().zip(&logs) {
         await_readyz(&client, node.port, (200, ""), 60, || log_of(log)).await;
     }
+
+    drop(servers.remove(0));
+    let yaml = std::fs::read_to_string(&configs[0]).expect("read config");
+    std::fs::write(&configs[0], yaml.replace(before, renamed)).expect("write config");
+    let (restarted, log) = spawn_node(dir.path(), &cluster[0], &configs[0]);
+    await_readyz(&client, cluster[0].port, (200, ""), 60, || log_of(&log)).await;
+    let text = log_of(&log);
+    assert!(
+        text.contains("a cluster does not move or copy the users of a realm"),
+        "{text}"
+    );
+    drop(restarted);
     drop(servers);
 
-    for (node, log) in cluster.iter().zip(&logs) {
-        let text = log_of(log);
-        assert!(
-            text.contains("a cluster does not move or copy the users of a realm"),
-            "node {} says it:\n{text}",
-            node.id
-        );
+    for node in &cluster {
         let (_storage, engine) = open_store(&dir.path().join(format!("data{}", node.id)));
         assert_legacy_realm_untouched(&engine, USERS);
     }
@@ -1333,7 +1340,7 @@ async fn a_cluster_moves_no_realm_and_one_server_alone_moves_all_users() {
     let path = write_config(dir.path(), &alone, &[]);
     let yaml = std::fs::read_to_string(&path).expect("read config");
     let (yaml, _) = yaml.split_once("cluster:\n").expect("cluster section");
-    std::fs::write(&path, format!("{yaml}{realms}")).expect("write config");
+    std::fs::write(&path, format!("{yaml}{renamed}")).expect("write config");
     let of_a_node = dir.path().join("data1");
     for (store, moves) in [(&of_a_node, false), (&seed, true)] {
         let (servers, logs) = start_nodes(
