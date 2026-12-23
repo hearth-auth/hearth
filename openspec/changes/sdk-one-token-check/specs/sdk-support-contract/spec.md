@@ -3,16 +3,20 @@
 ### Requirement: One token check for every adapter
 Within one SDK, every request adapter SHALL give the same answer for the same token, guards and authorization mode. The check SHALL work as follows:
 
-1. The token is verified locally (`verifyToken()`, including the configured audience) in every mode, before the mode's own step.
+1. The configured audience is checked in every mode, and a `required_action` token is refused. In embedded mode the token is verified locally (`verifyToken()`). In introspection and decision mode the SDK verifies it locally too, or uses its claims only after Hearth accepted that same token.
 2. In introspection mode, roles and permissions come from the introspection answer only. The answer counts as active only when `active` is the JSON boolean `true`, and is refused when `mode` is missing or is not `introspection`.
 3. In decision mode, every accepted request has asked `POST /oauth/authorize`. A guard that the endpoint cannot decide (a role), or a decision-mode setup without a permission, SHALL raise `ConfigurationError` at setup.
 4. A token that is sent SHALL be valid, also on a route where a token is optional. Only a request without a token is anonymous.
-5. When the discovery document or the JWKS cannot be fetched, the middleware SHALL answer `503 Service Unavailable` without `WWW-Authenticate`. The token was not checked, so the answer SHALL NOT say that it is invalid.
+5. When the token must be verified locally and the discovery document or the JWKS cannot be fetched, the middleware SHALL answer `503 Service Unavailable` without `WWW-Authenticate`. The token was not checked, so the answer SHALL NOT say that it is invalid.
 6. After a refusal, the framework SHALL NOT run the route handler, also when the application registers other hooks.
 
 #### Scenario: Role removed after issuance, introspection mode
 - **WHEN** the token's `roles` claim holds `editor`, the introspection answer lists no roles, and the route requires the role `editor`
 - **THEN** the middleware answers `403`
+
+#### Scenario: Token for another API, introspection mode
+- **WHEN** the client's audience is `https://api.example.com`, and Hearth reports a token active whose `aud` is only `hearth`
+- **THEN** the middleware answers `401`
 
 #### Scenario: Decision mode without a permission
 - **WHEN** an application sets up a middleware in decision mode without a required permission
@@ -23,7 +27,7 @@ Within one SDK, every request adapter SHALL give the same answer for the same to
 - **THEN** the middleware answers `401`
 
 #### Scenario: Issuer unreachable
-- **WHEN** a request carries a token, no keys are cached, and the issuer does not answer
+- **WHEN** a request in embedded mode carries a token, no keys are cached, and the issuer does not answer
 - **THEN** the middleware answers `503`, and the handler does not run
 
 #### Scenario: Fastify app with onSend hooks

@@ -1,3 +1,4 @@
+import { UnsecuredJWT } from "jose";
 /**
  * The token check that every request adapter shares: the mode decides which
  * answer counts, a bad token is never "anonymous", and an unreachable issuer
@@ -50,6 +51,9 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+
+/** A token whose signature only the server judges. */
+const payloadOnly = (aud = "hearth") => new UnsecuredJWT({ aud }).encode();
 
 describe("requiredRole follows the mode", () => {
   it("introspection: refuses a role that only the JWT still carries", async () => {
@@ -106,7 +110,7 @@ describe("introspection answers", () => {
     });
     const opts = { client: makeClient(), mode: "introspection" as const };
     expect(await authenticateRequest("Bearer t", opts)).toMatchObject({ ok: false, status: 401 });
-    expect(await requirePermission("docs.write", opts)("t")).toBe(false);
+    expect(await requirePermission("docs.write", opts)(payloadOnly())).toBe(false);
   });
 
   it("an answer without a mode is refused", async () => {
@@ -114,18 +118,19 @@ describe("introspection answers", () => {
     introspectsAs({ active: true, permissions: ["docs.write"] });
     const opts = { client: makeClient(), mode: "introspection" as const };
     expect(await authenticateRequest("Bearer t", opts)).toMatchObject({ ok: false, status: 403 });
-    await expect(requirePermission("docs.write", opts)("t")).rejects.toThrow("introspection");
+    await expect(requirePermission("docs.write", opts)(payloadOnly())).rejects.toThrow(
+      "introspection",
+    );
   });
 });
 
-describe("requirePermission verifies the token in every mode", () => {
+describe("requirePermission checks the audience in every mode", () => {
   it.each(["introspection", "decision"] as const)("%s", async (mode) => {
-    vi.spyOn(HearthClient.prototype, "verifyToken").mockRejectedValue(
-      new TokenInvalidError("wrong audience"),
-    );
     introspectsAs({ active: true, mode: "introspection", permissions: ["docs.write"] });
     vi.spyOn(HearthClient.prototype, "authorize").mockResolvedValue(true);
-    expect(await requirePermission("docs.write", { client: makeClient(), mode })("t")).toBe(false);
+    const check = requirePermission("docs.write", { client: makeClient(), mode });
+    expect(await check(payloadOnly())).toBe(true);
+    expect(await check(payloadOnly("https://other.example.com"))).toBe(false);
   });
 });
 

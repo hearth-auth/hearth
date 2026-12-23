@@ -5,7 +5,7 @@ import {
   JWKSFetchError,
   TokenVerificationError,
 } from "./errors.js";
-import type { Claims } from "./claims.js";
+import { Claims } from "./claims.js";
 import type { HearthClient } from "./hearth-client.js";
 import type { AccessTokenAuthorizationMode, AuthorizePermissionOptions } from "./types.js";
 
@@ -32,10 +32,11 @@ export type PermissionChecker = (token: string) => Promise<boolean>;
 /**
  * Returns a mode-aware permission checker for the given `permission`.
  *
- * Every mode first verifies the JWT with `client.verifyToken()` (EdDSA signature
- * against the realm's cached JWKS, plus `exp`, `nbf`, `iss` and `aud`) and returns
- * `false` when it does not verify. Then, by mode:
- * - **embedded** — checks the `permissions` claim. No per-request network traffic
+ * Every mode returns `false` for a token whose `aud` does not contain the client's
+ * `audience`, and for a `required_action` token. Then, by mode:
+ * - **embedded** — verifies the JWT with `client.verifyToken()` (EdDSA signature
+ *   against the realm's cached JWKS, plus `exp`, `nbf`, `iss` and `aud`), then
+ *   checks the `permissions` claim. No per-request network traffic
  *   once the JWKS is warm. DOES NOT fall back to network when the claim is absent
  *   (design constraint: absence of claims ≠ switch mode).
  * - **decision** — calls `client.authorize(token, permission, opts)` which
@@ -55,15 +56,17 @@ export function requirePermission(
   const { mode, client, organizationId, resource } = opts;
 
   return async (token: string): Promise<boolean> => {
-    // Verify BEFORE anything else. Decoding without verifying would let anyone
-    // mint `{"alg":"none"}` with any permission they liked, and the server's
-    // live answer does not say which API the token was issued for.
+    // Embedded mode reads permissions from the claims, so it must verify them.
+    // In the other modes the server judges the token, but its answer does not
+    // say which API the token was issued for: check that part here.
     let claims: Claims;
     try {
-      claims = await client.verifyToken(token);
+      claims = mode === "embedded" ? await client.verifyToken(token) : Claims.decode(token);
     } catch {
       return false;
     }
+    if (!claims.audiences().includes(client.audience)) return false;
+    if (claims.tokenType() === "required_action") return false;
 
     switch (mode) {
       case "embedded":

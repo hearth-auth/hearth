@@ -8,8 +8,8 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
 - **One token check behind every request helper** — `hearthMiddleware`, `hearthFastifyHook`,
   `withHearthAuth`, `hearthEdgeMiddleware` and `getHearthClaims` give the same answer for the
   same token and mode. `getHearthClaims` now follows the client's `expectedMode` and takes
-  guards as a third argument. `requirePermission` verifies the token, audience included, in
-  every mode.
+  guards as a third argument. `requirePermission` checks the token's audience in every
+  mode.
 - **`hearthFastifyHook` ends a refused request itself** — the route handler does not run after
   a refusal, whatever `onSend` hooks the app has.
 - **BREAKING: roles follow the mode** — `requiredRole` reads the live roles in introspection
