@@ -412,15 +412,8 @@ struct RecordScan {
     valid_len: usize,
 }
 
-const SURVIVOR_PROBE_RECORD_WINDOW: u64 = 32;
-
-fn probe_survivors(
-    region: &[u8],
-    from: usize,
-    next_record_num: u64,
-    dek: &DataEncryptionKey,
-) -> Option<usize> {
-    const MIN_FRAME: usize = 4 + 16 + 4;
+fn probe_survivors(region: &[u8], from: usize) -> Option<usize> {
+    const MIN_FRAME: usize = 4 + encryption::TAG_SIZE + 4;
 
     let mut off = from;
     while off + MIN_FRAME <= region.len() {
@@ -429,7 +422,7 @@ fn probe_survivors(
             Err(_) => return None,
         };
         let len = u32::from_le_bytes(len_bytes) as usize;
-        if len < 16 || off + 4 + len + 4 > region.len() {
+        if len < encryption::TAG_SIZE || off + 4 + len + 4 > region.len() {
             off += 1;
             continue;
         }
@@ -438,16 +431,8 @@ fn probe_survivors(
             Ok(b) => b,
             Err(_) => return None,
         };
-        if u32::from_le_bytes(crc_bytes) != crc32fast::hash(ciphertext) {
-            off += 1;
-            continue;
-        }
-        for record_num in next_record_num..next_record_num + SURVIVOR_PROBE_RECORD_WINDOW {
-            let nonce = counter_nonce(record_num);
-            let aad = record_num.to_le_bytes();
-            if encryption::decrypt_section(ciphertext, dek, &nonce, &aad).is_ok() {
-                return Some(off);
-            }
+        if u32::from_le_bytes(crc_bytes) == crc32fast::hash(ciphertext) {
+            return Some(off);
         }
         off += 1;
     }
@@ -458,9 +443,8 @@ fn refuse_if_survivors(
     region: &[u8],
     corrupt_start: usize,
     recovered_records: u64,
-    dek: &DataEncryptionKey,
 ) -> Result<(), StorageError> {
-    match probe_survivors(region, corrupt_start + 1, recovered_records + 1, dek) {
+    match probe_survivors(region, corrupt_start + 1) {
         Some(survivor_off) => Err(StorageError::WalMidSegmentCorruption {
             corrupt_offset: V1_RECORD_OFFSET + corrupt_start as u64,
             survivor_offset: V1_RECORD_OFFSET + survivor_off as u64,
@@ -486,8 +470,8 @@ fn scan_records(region: &[u8], dek: &DataEncryptionKey) -> Result<RecordScan, St
         let payload_len = u32::from_le_bytes(len_bytes) as usize;
         pos += 4;
 
-        if pos + payload_len + 4 > region.len() {
-            refuse_if_survivors(region, record_start, record_num, dek)?;
+        if payload_len < encryption::TAG_SIZE || pos + payload_len + 4 > region.len() {
+            refuse_if_survivors(region, record_start, record_num)?;
             break;
         }
 
@@ -503,7 +487,7 @@ fn scan_records(region: &[u8], dek: &DataEncryptionKey) -> Result<RecordScan, St
         pos += 4;
 
         if stored_crc != computed_crc {
-            refuse_if_survivors(region, record_start, record_num, dek)?;
+            refuse_if_survivors(region, record_start, record_num)?;
 
             if pos < region.len() {
                 tracing::warn!(
@@ -618,7 +602,7 @@ fn repair_partial_header(
     file: &mut dyn FsFile,
     file_size: u64,
 ) -> Result<u64, StorageError> {
-    if file_size == 0 || file_size >= V1_RECORD_OFFSET {
+    if file_size == 0 || file_size > V1_RECORD_OFFSET {
         return Ok(file_size);
     }
 
@@ -626,9 +610,11 @@ fn repair_partial_header(
     file.seek(SeekFrom::Start(0))?;
     file.read_to_end(&mut head)?;
 
-    let partial_v1 = head.starts_with(&WAL_MAGIC);
+    let short = head.len() < V1_RECORD_START;
+    let partial_v1 = short && head.starts_with(&WAL_MAGIC);
     let partial_v0 = !partial_v1 && head.len() < ENCRYPTION_HEADER_SIZE;
-    if !(partial_v1 || partial_v0) {
+    let never_written = head.iter().all(|byte| *byte == 0);
+    if !(partial_v1 || partial_v0 || never_written) {
         file.seek(SeekFrom::Start(0))?;
         return Ok(file_size);
     }
@@ -636,7 +622,7 @@ fn repair_partial_header(
     tracing::warn!(
         path = %path.display(),
         header_bytes = file_size,
-        "WAL recovery: header is shorter than one complete header (write fault \
+        "WAL recovery: header is incomplete (write fault or power loss \
          during segment creation or rotation) — re-initialising an empty \
          segment; no record can be lost because the record region starts at \
          byte 82"
@@ -784,6 +770,15 @@ impl Wal {
         self.fenced.load(Ordering::Acquire)
     }
 
+    pub(crate) fn refuse_if_fenced(&self) -> Result<(), StorageError> {
+        if self.is_fenced() {
+            return Err(StorageError::Io(std::io::Error::other(
+                "WAL fenced after write fault — all subsequent writes rejected",
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn enqueue_entry<A, F>(
         &self,
         entry: &WalEntry,
@@ -794,11 +789,7 @@ impl Wal {
         A: FnOnce() -> Result<(), StorageError>,
         F: FnOnce() -> Result<(), StorageError>,
     {
-        if self.fenced.load(Ordering::Acquire) {
-            return Err(StorageError::Io(std::io::Error::other(
-                "WAL fenced after write fault — all subsequent writes rejected",
-            )));
-        }
+        self.refuse_if_fenced()?;
 
         let plaintext = entry.serialize()?;
 
@@ -878,11 +869,7 @@ impl Wal {
         A: FnOnce() -> Result<(), StorageError>,
         F: FnOnce() -> Result<(), StorageError>,
     {
-        if self.fenced.load(Ordering::Acquire) {
-            return Err(StorageError::Io(std::io::Error::other(
-                "WAL fenced after write fault — all subsequent writes rejected",
-            )));
-        }
+        self.refuse_if_fenced()?;
 
         let plaintext = entry.serialize()?;
 
@@ -985,6 +972,7 @@ impl Wal {
             .file
             .lock()
             .map_err(|_| StorageError::Io(std::io::Error::other("WAL mutex poisoned")))?;
+        self.refuse_if_fenced()?;
 
         let file_size = file.seek(SeekFrom::End(0))?;
         let approx_record_size = 4 + plaintext.len() as u64 + encryption::TAG_SIZE as u64 + 4;
@@ -1128,6 +1116,7 @@ impl Wal {
                 .file
                 .lock()
                 .map_err(|_| StorageError::Io(std::io::Error::other("WAL file mutex poisoned")))?;
+            self.refuse_if_fenced()?;
 
             let file_size = file.seek(SeekFrom::End(0))?;
             let approx_total: u64 = batch
