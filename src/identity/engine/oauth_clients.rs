@@ -6,6 +6,7 @@ use crate::core::{ClientId, RealmId};
 use crate::identity::credentials;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::mfa_policy::{check_client_requirement, MfaSetting};
 use crate::identity::oidc::{
     ApplicationStatus, DeclaredClient, OAuthClient, RegisterClientRequest, UpdateClientRequest,
 };
@@ -158,6 +159,7 @@ impl EmbeddedIdentityEngine {
         client.set_dpop_bound_access_tokens(request.dpop_bound_access_tokens);
         if request.mfa_required.is_some() {
             client.set_mfa_required(request.mfa_required.into());
+            self.check_client_mfa(realm_id, MfaSetting::default(), client.mfa_required())?;
         }
         if !request.cors_origins.is_empty() {
             for origin in &request.cors_origins {
@@ -313,6 +315,18 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
+    fn check_client_mfa(
+        &self,
+        realm_id: &RealmId,
+        before: MfaSetting,
+        after: MfaSetting,
+    ) -> Result<(), IdentityError> {
+        let realm = self
+            .get_realm(realm_id)?
+            .ok_or(IdentityError::RealmNotFound)?;
+        check_client_requirement(realm.config(), before, after)
+    }
+
     pub(super) fn apply_client_update(
         &self,
         realm_id: &RealmId,
@@ -372,6 +386,9 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::YamlManagedResource {
                 kind: "application",
             });
+        }
+        if declared.is_none() {
+            self.check_client_mfa(realm_id, stored.mfa_required(), client.mfa_required())?;
         }
 
         let updated_bytes =

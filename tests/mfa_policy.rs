@@ -503,6 +503,125 @@ fn a_realm_requiring_mfa_must_offer_a_qualifying_method() {
     }
 }
 
+fn unmet(realm: &str) -> Vec<(String, String)> {
+    let yaml = format!("realms:\n  shop:\n    {realm}\n");
+    let config = hearth::config::Config::from_yaml_str_unchecked(&yaml).expect("parse");
+    config
+        .validate_all()
+        .into_iter()
+        .filter(|i| i.field.starts_with("realms.shop"))
+        .map(|i| (i.field, i.reason))
+        .collect()
+}
+
+#[test]
+fn a_setting_that_no_allowed_method_can_meet_is_refused() {
+    let app = "applications: {web: {name: Web, mfa_required: true, redirect_uris: ['https://a.example/cb']}}";
+    let methods = "realms.shop.auth.mfa_methods";
+    let on_app = "realms.shop.applications.web.mfa_required";
+    let auth = |fields: &str| format!("auth: {{mfa_required: false, {fields}}}");
+    for (realm, field, setting) in [
+        (
+            auth("webauthn_required: true, mfa_methods: [totp, email_otp]"),
+            methods,
+            "webauthn_required",
+        ),
+        (
+            auth("mfa_required_roles: [realm.admin], mfa_methods: [email_otp]"),
+            methods,
+            "mfa_required_roles",
+        ),
+        (
+            format!("{}\n    {app}", auth("mfa_methods: [email_otp]")),
+            on_app,
+            "mfa_methods",
+        ),
+    ] {
+        let issues = unmet(&realm);
+        assert_eq!(issues.len(), 1, "{realm}: {issues:?}");
+        assert_eq!(issues[0].0, field, "{realm}");
+        assert!(issues[0].1.contains(setting), "{realm}: {issues:?}");
+    }
+    for ok in [
+        auth("webauthn_required: true, mfa_methods: [webauthn]"),
+        auth("webauthn_required: true"),
+        auth("mfa_required_roles: [realm.admin], mfa_methods: [totp]"),
+        auth("mfa_required_roles: [], mfa_methods: [email_otp]"),
+        format!("{}\n    {app}", auth("mfa_methods: [webauthn, email_otp]")),
+        format!(
+            "{}\n    {}",
+            auth("mfa_methods: [email_otp]"),
+            app.replace("true", "false")
+        ),
+    ] {
+        assert_eq!(unmet(&ok), Vec::new(), "{ok}");
+    }
+    let inherited = "auth: {mfa_required: false, webauthn_required: true, mfa_methods: [totp]}\n\
+                     realms: {shop: {}}\n";
+    let issues = mfa_method_issues(inherited);
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].contains("inherited"), "{issues:?}");
+}
+
+fn email_only(h: &common::TestHarness, realm: &hearth::core::RealmId) {
+    h.identity()
+        .update_realm(
+            realm,
+            &hearth::identity::UpdateRealmRequest {
+                config: Some(RealmConfig {
+                    mfa_required: Some(false).into(),
+                    mfa_methods: Some(vec!["email_otp".to_string()]),
+                    ..RealmConfig::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("update realm");
+}
+
+#[tokio::test]
+async fn settings_from_before_the_shorter_list_are_named_for_the_startup_warning() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let named = || {
+        hearth::identity::settings_no_method_can_meet(h.identity())
+            .expect("list")
+            .into_iter()
+            .map(|r| (r.realm, r.organizations, r.applications))
+            .collect::<Vec<_>>()
+    };
+    let realm = realm_with_mfa(&h, "shorter-list", false);
+    org(&h, realm.id(), "strict", true);
+    org(&h, realm.id(), "lax", false);
+    let register = |name: &str, mfa_required: Option<bool>| {
+        let request = hearth::identity::RegisterClientRequest {
+            client_name: name.to_string(),
+            redirect_uris: vec!["https://a.example/cb".to_string()],
+            mfa_required,
+            ..Default::default()
+        };
+        h.identity().register_client(realm.id(), &request)
+    };
+    register("bank", Some(true)).expect("client");
+    register("blog", None).expect("client");
+    let quiet = realm_with_mfa(&h, "nothing-stored", false);
+    email_only(&h, quiet.id());
+    assert_eq!(named(), Vec::new(), "a realm that offers apps");
+    email_only(&h, realm.id());
+    let err = register("late", Some(true)).expect_err("nobody could sign in to it");
+    assert!(
+        matches!(err, hearth::identity::IdentityError::MfaCannotBeMet),
+        "{err:?}"
+    );
+    assert_eq!(
+        named(),
+        [(
+            "shorter-list".to_string(),
+            vec!["strict".to_string()],
+            vec!["bank".to_string()]
+        )]
+    );
+}
+
 struct Server(std::process::Child);
 
 impl Drop for Server {

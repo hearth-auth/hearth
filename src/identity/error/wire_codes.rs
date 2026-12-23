@@ -66,7 +66,7 @@ impl IdentityError {
                 Some("HEARTH_REALM_RESTORE_RUNNING")
             }
 
-            Self::InvalidInput { .. } | Self::InvalidAttribute { .. } => {
+            Self::InvalidInput { .. } | Self::InvalidAttribute { .. } | Self::MfaCannotBeMet => {
                 Some("HEARTH_INVALID_INPUT")
             }
 

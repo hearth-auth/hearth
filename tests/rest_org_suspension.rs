@@ -8,11 +8,12 @@ use axum::http::{Request, StatusCode};
 use hearth::core::{OrganizationId, RealmId, UserId};
 use hearth::identity::{
     CreateOrganizationRequest, CreateUserRequest, OrganizationConfig, OrganizationRole,
-    OrganizationStatus, UpdateOrganizationRequest,
+    OrganizationStatus, RealmConfig, RegisterClientRequest, UpdateOrganizationRequest,
+    UpdateRealmRequest,
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, Scope, Subject};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 struct Ctx {
@@ -222,4 +223,96 @@ async fn a_suspended_org_stops_granting_on_the_admin_resolver() {
         suspended.iter().any(|p| p == "docs.read"),
         "realm-scoped permissions must survive an org suspension; got {suspended:?}"
     );
+}
+
+async fn send(ctx: &Ctx, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("x-realm-id", ctx.realm.as_uuid().to_string())
+        .header("authorization", format!("Bearer {}", ctx.token))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    let resp = ctx.app.clone().oneshot(req).await.expect("oneshot");
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+fn offer(ctx: &Ctx, methods: &[&str]) {
+    let methods = methods.iter().map(|m| (*m).to_string()).collect();
+    ctx.h
+        .identity()
+        .update_realm(
+            &ctx.realm,
+            &UpdateRealmRequest {
+                config: Some(RealmConfig {
+                    mfa_required: Some(false).into(),
+                    mfa_methods: Some(methods),
+                    ..RealmConfig::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("update realm");
+}
+
+#[tokio::test]
+async fn mfa_is_not_required_where_no_allowed_method_can_meet_it() {
+    let ctx = ctx().await;
+    let client = ctx
+        .h
+        .identity()
+        .register_client(
+            &ctx.realm,
+            &RegisterClientRequest {
+                client_name: "app".to_string(),
+                redirect_uris: vec!["https://a.example/cb".to_string()],
+                ..Default::default()
+            },
+        )
+        .expect("client");
+    let org = format!("/admin/organizations/{}", ctx.org.as_uuid());
+    let app = format!("/admin/applications/{}", client.client_id().as_uuid());
+    let on = || json!({"mfa_required": true});
+    let new = |slug: &str| json!({"slug": slug, "display_name": "New", "mfa_required": true});
+    let refused = |(status, body): (StatusCode, Value)| {
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(error.contains("mfa_methods"), "{body}");
+    };
+
+    offer(&ctx, &["email_otp"]);
+    refused(send(&ctx, "PATCH", &org, on()).await);
+    refused(send(&ctx, "PATCH", &app, on()).await);
+    refused(send(&ctx, "POST", "/admin/organizations", new("new-one")).await);
+
+    offer(&ctx, &["webauthn", "email_otp"]);
+    for (method, path, body, want) in [
+        ("PATCH", org.as_str(), on(), StatusCode::OK),
+        ("PATCH", app.as_str(), on(), StatusCode::OK),
+        (
+            "POST",
+            "/admin/organizations",
+            new("new-one"),
+            StatusCode::CREATED,
+        ),
+    ] {
+        let (status, body) = send(&ctx, method, path, body).await;
+        assert_eq!(status, want, "{path}: {body}");
+    }
+
+    offer(&ctx, &["email_otp"]);
+    let rename = json!({"display_name": "Renamed", "mfa_required": true});
+    let (status, body) = send(&ctx, "PATCH", &org, rename).await;
+    assert_eq!(status, StatusCode::OK, "a value from before stays: {body}");
+    let (status, body) = send(&ctx, "PATCH", &app, on()).await;
+    assert_eq!(status, StatusCode::OK, "a value from before stays: {body}");
+    let (status, body) = send(&ctx, "PATCH", &org, json!({"mfa_required": false})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    refused(send(&ctx, "PATCH", &org, on()).await);
 }

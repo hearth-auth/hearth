@@ -305,3 +305,47 @@ fn an_app_asks_for_a_withdrawn_factor_before_set_up() {
     assert_eq!(step("totp", "webauthn", LINK), ASK_OLD_KEY);
     assert_eq!(step("email_otp", "webauthn", PASSWORD), NothingOffered);
 }
+
+#[test]
+fn a_sign_in_is_refused_only_where_no_offered_method_meets_the_requirement() {
+    for factors in all_factors() {
+        for mfa_required in [false, true] {
+            let offered = factors.offered;
+            let can_be_met = if factors.passkey_required {
+                offered.passkey
+            } else if mfa_required {
+                offered.totp || offered.passkey
+            } else {
+                offered.totp || offered.passkey || offered.email_otp || !factors.totp_enrolled
+            };
+            let meets = !factors.passkey_required && factors.totp()
+                || factors.passkey()
+                || !factors.passkey_required && !mfa_required && factors.email_otp();
+            for (sign_in, mut proof) in [PASSWORD, FEDERATED] {
+                let first = factors.next_step(sign_in, proof, mfa_required);
+                let mut end = first;
+                while let Prove(factor) = end {
+                    let Some(next) = proof_after(factor) else {
+                        break;
+                    };
+                    proof = next;
+                    end = factors.next_step(sign_in, proof, mfa_required);
+                }
+                let refused = match end {
+                    NothingOffered => true,
+                    Prove(SecondFactor::WithdrawnTotp) => factors
+                        .replacement_for_withdrawn_totp(mfa_required)
+                        .is_none(),
+                    Prove(SecondFactor::WithdrawnPasskey) => factors.enrolment().is_none(),
+                    _ => false,
+                };
+                let case = format!("{factors:?} {sign_in:?} required {mfa_required}: {end:?}");
+                assert_eq!(refused, !can_be_met, "{case}");
+                if meets {
+                    assert!(matches!(first, Prove(_)), "a held factor is used: {case}");
+                    assert_eq!(end, Done, "{case}");
+                }
+            }
+        }
+    }
+}

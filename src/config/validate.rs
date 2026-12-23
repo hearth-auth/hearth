@@ -14,6 +14,7 @@ use super::types::{
 use crate::cluster::ClusterConfig;
 use crate::identity::credentials::{CredentialConfig, PepperConfig, PepperKey};
 use crate::identity::email::transport::{EmailConfig, EmailTransport};
+use crate::identity::mfa_can_be_met;
 use crate::telemetry::ObservabilityConfig;
 
 mod config_checks;
@@ -1240,15 +1241,42 @@ fn validate_mfa_is_satisfiable(
                 global.mfa_methods.as_ref(),
             ),
         };
-        let Some(methods) = methods else { continue };
-        if required && !methods.iter().any(|m| m == "totp" || m == "webauthn") {
+        let methods = methods.map(Vec::as_slice);
+        let passkey_required = auth
+            .and_then(|a| a.webauthn_required)
+            .or(global.webauthn_required)
+            .unwrap_or(false);
+        let mut refuse = |field: String, why: &str, needed: &str| {
             issues.push(ValidationIssue {
-                field: format!("realms.{name}.auth.mfa_methods"),
-                reason: format!(
-                    "this realm requires MFA, so mfa_methods{source} must include totp or \
-                     webauthn: email OTP does not satisfy MFA"
-                ),
+                field: format!("realms.{name}.{field}"),
+                reason: format!("{why}, so mfa_methods{source} must include {needed}"),
             });
+        };
+        let on_list = || "auth.mfa_methods".to_string();
+        if passkey_required && !mfa_can_be_met(methods, true) {
+            refuse(on_list(), "webauthn_required is set", "webauthn");
+        }
+        if mfa_can_be_met(methods, false) {
+            continue;
+        }
+        let strong = "totp or webauthn: email OTP does not satisfy MFA";
+        if required {
+            refuse(on_list(), "this realm requires MFA", strong);
+            continue;
+        }
+        let roles = auth.and_then(|a| a.mfa_required_roles.as_ref());
+        if roles.is_some_and(|roles| !roles.is_empty()) {
+            refuse(
+                on_list(),
+                "mfa_required_roles names roles that need MFA",
+                strong,
+            );
+        }
+        for (key, app) in cfg.applications.iter().flatten() {
+            if app.mfa_required == Some(true) {
+                let field = format!("applications.{key}.mfa_required");
+                refuse(field, "this application requires MFA", strong);
+            }
         }
     }
 }

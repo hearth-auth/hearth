@@ -599,6 +599,14 @@ application changes nowhere else. Before the upgrade:
 4. If an application has a `grant_types` list without `refresh_token`, add it when the application
    needs refresh tokens. Hearth now enforces the list.
 
+### MFA that no allowed method can meet
+
+`hearth config validate` and the start now refuse `webauthn_required` where `mfa_methods` has no
+`webauthn`, and `mfa_required_roles` or an application with `mfa_required: true` where it has
+neither `totp` nor `webauthn`. Add the method to the list, or remove the requirement. Look also for
+the startup warning that names organizations and applications whose stored requirement nobody can
+meet.
+
 ### Realm names
 
 `hearth config validate` and the start now refuse a realm with a reserved name: a word of the admin

@@ -80,7 +80,10 @@ pub use kdf_gate::{
     KdfGateError, KdfPermit, DEFAULT_ADMIN_MAX_IN_FLIGHT, DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS,
 };
 pub use magic_link::{MagicLinkResponse, MagicLinkSignIn};
-pub use mfa_policy::{realm_requires_mfa, realms_with_mfa_off, MfaSetting, OrgMfaSetting};
+pub use mfa_policy::{
+    mfa_can_be_met, realm_requires_mfa, realms_with_mfa_off, settings_no_method_can_meet,
+    MfaSetting, OrgMfaSetting, UnmetMfaSettings,
+};
 pub use oidc::{
     fuzz_parse_token_exchange, AccessTokenAuthorization, ApplicationStatus, AuthorizationRequest,
     AuthorizationResponse, ClientCredentialsRequest, ClientCredentialsResponse, ClientTrustLevel,
