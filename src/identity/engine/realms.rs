@@ -11,7 +11,8 @@ use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::tokens::SigningKey;
 use crate::identity::types::{
-    CreateRealmRequest, Realm, RealmRestoreStart, RealmStatus, RestoreRunId, UpdateRealmRequest,
+    CreateRealmRequest, Realm, RealmRestoreStart, RealmStatus, RestoreRunId, SessionLimits,
+    UpdateRealmRequest,
 };
 
 use super::failed_sign_ins::{Account, Step};
@@ -221,6 +222,13 @@ impl EmbeddedIdentityEngine {
             let status = realm.status();
             self.publish_control(Some(control::ControlOp::SetRealmStatus(id, status)));
         }
+        let limits = SessionLimits::of(realm.config());
+        if limits != SessionLimits::of(before.config()) {
+            self.publish_control(Some(control::ControlOp::SetSessionLimits(
+                realm_id.clone(),
+                limits,
+            )));
+        }
 
         let attributed = audit_ctx.map(|ctx| {
             let mut metadata = ctx
@@ -311,6 +319,10 @@ impl RealmEngine for EmbeddedIdentityEngine {
 
         {
             let id = realm_id.clone();
+            self.publish_control(Some(control::ControlOp::SetSessionLimits(
+                id.clone(),
+                SessionLimits::of(realm.config()),
+            )));
             self.publish_control(Some(control::ControlOp::SetRealmStatus(
                 id,
                 RealmStatus::Active,
@@ -726,6 +738,10 @@ impl RealmEngine for EmbeddedIdentityEngine {
             let id = realm_id.clone();
             self.realm_signing_keys
                 .insert(&id, Arc::new(realm_signing_key));
+            self.publish_control(Some(control::ControlOp::SetSessionLimits(
+                id.clone(),
+                SessionLimits::of(realm.config()),
+            )));
             self.publish_control(Some(control::ControlOp::SetRealmStatus(id, realm.status())));
         }
 

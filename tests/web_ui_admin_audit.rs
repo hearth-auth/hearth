@@ -243,7 +243,7 @@ async fn a_user_change_in_the_console_names_the_admin() {
         .changes(
             "users/new",
             "email=new%40console.test&display_name=New&password=super-secret-password-12",
-            &["credential_set", "user_created", "user_updated"],
+            &["credential_set", "user_created"],
         )
         .await;
     let created = last_segment(&created);

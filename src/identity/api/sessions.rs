@@ -47,6 +47,12 @@ pub trait SessionEngine: Send + Sync {
         session_id: &SessionId,
     ) -> Result<Session, IdentityError>;
 
+    fn record_session_use(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<(), IdentityError>;
+
     fn list_sessions_by_user(
         &self,
         realm_id: &RealmId,

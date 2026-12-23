@@ -267,6 +267,15 @@ identity_facade! {
             user_id: &UserId,
             password: CleartextPassword,
         ) -> Result<bool, IdentityError>;
+        fn password_has_expired(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<bool, IdentityError>;
+        fn create_user_with_password(
+            realm_id: &RealmId,
+            request: &CreateUserRequest,
+            password: CleartextPassword,
+        ) -> Result<User, IdentityError>;
         fn has_password_credential(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -302,6 +311,10 @@ identity_facade! {
             realm_id: &RealmId,
             session_id: &SessionId,
         ) -> Result<Session, IdentityError>;
+        fn record_session_use(
+            realm_id: &RealmId,
+            session_id: &SessionId,
+        ) -> Result<(), IdentityError>;
         fn list_sessions_by_user(
             realm_id: &RealmId,
             user_id: &UserId,

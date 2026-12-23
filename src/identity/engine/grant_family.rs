@@ -215,7 +215,11 @@ impl EmbeddedIdentityEngine {
         // INVARIANT: guard held only across the sync load + check; no .await in scope.
         let _row = row_lock.hold();
         let (mut session, _) = self.refreshable_session_locked(realm_id, session_id)?;
-        session.refresh(self.clock.now(), self.config.session.ttl_micros);
+        session.refresh(
+            self.clock.now(),
+            self.session_limits(realm_id),
+            self.config.session.ttl_micros,
+        );
         Ok(session)
     }
 

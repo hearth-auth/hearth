@@ -242,6 +242,7 @@ async fn register_form_impl(
         };
     tmpl.csrf = Some(csrf_value);
     let mut resp = render(&tmpl);
+    super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
     if let Some(cookie) = fresh_cookie {
         append_cookie(&mut resp, &cookie);
     }
@@ -343,6 +344,7 @@ async fn register_pre_gate(
         tmpl.realm_theme_url.clone_from(&realm_theme);
         tmpl.inline_theme_css.clone_from(&inline_css);
         let mut resp = render_status(&tmpl, StatusCode::UNPROCESSABLE_ENTITY);
+        super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
         append_cookie(&mut resp, &csrf_cookie);
         return Err(resp);
     }
@@ -362,7 +364,9 @@ async fn register_pre_gate(
         tmpl.csrf = super::auth::csrf_cookie_value_from_headers(headers).map(str::to_string);
         tmpl.realm_theme_url.clone_from(&realm_theme);
         tmpl.inline_theme_css.clone_from(&inline_css);
-        return Err(render_status(&tmpl, StatusCode::BAD_REQUEST));
+        let mut resp = render_status(&tmpl, StatusCode::BAD_REQUEST);
+        super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
+        return Err(resp);
     }
 
     Ok(PreparedRegister {
@@ -464,7 +468,9 @@ async fn register_submit_impl(
         tmpl.csrf = super::auth::csrf_cookie_value_from_headers(&headers).map(str::to_string);
         tmpl.realm_theme_url.clone_from(&realm_theme);
         tmpl.inline_theme_css.clone_from(&inline_css);
-        render_status(&tmpl, StatusCode::BAD_REQUEST)
+        let mut resp = render_status(&tmpl, StatusCode::BAD_REQUEST);
+        super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
+        resp
     };
     let render_err = |msg: String, email: String| render_err_with_reload(msg, email, None);
 

@@ -323,7 +323,7 @@ pub fn ra_session_cookie(value: &str, secure: bool) -> String {
     let secure_attr = if secure { "; Secure" } else { "" };
     format!(
         "{RA_SESSION_COOKIE}={value}; HttpOnly; Path=/required-action; \
-         SameSite=Strict; Max-Age={RA_TOKEN_TTL_SECS}{secure_attr}"
+         SameSite=Lax; Max-Age={RA_TOKEN_TTL_SECS}{secure_attr}"
     )
 }
 
@@ -332,7 +332,7 @@ pub fn clear_ra_session_cookie(secure: bool) -> String {
     let secure_attr = if secure { "; Secure" } else { "" };
     format!(
         "{RA_SESSION_COOKIE}=; HttpOnly; Path=/required-action; \
-         SameSite=Strict; Max-Age=0{secure_attr}"
+         SameSite=Lax; Max-Age=0{secure_attr}"
     )
 }
 
@@ -501,7 +501,7 @@ mod tests {
         assert!(cookie.starts_with("hearth_ra_session=tok123;"));
         assert!(cookie.contains("HttpOnly"));
         assert!(cookie.contains("Path=/required-action"));
-        assert!(cookie.contains("SameSite=Strict"));
+        assert!(cookie.contains("SameSite=Lax"));
         assert!(cookie.contains("Max-Age=900"));
         assert!(cookie.contains("Secure"));
     }

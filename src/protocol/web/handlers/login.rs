@@ -521,6 +521,8 @@ struct PreparedLogin {
     captcha_pending: bool,
 }
 
+const REFUSED_SIGN_IN_STEP: std::time::Duration = std::time::Duration::from_millis(500);
+
 async fn login_submit_gated(
     state: Arc<WebState>,
     headers: HeaderMap,
@@ -528,6 +530,7 @@ async fn login_submit_gated(
     source: RealmSource,
     peer_addr: SocketAddr,
 ) -> Response {
+    let started = tokio::time::Instant::now();
     let prepared = match login_prepare(&state, &headers, &form, source, peer_addr).await {
         Ok(prepared) => prepared,
         Err(response) => return response,
@@ -555,12 +558,25 @@ async fn login_submit_gated(
         gate().admitted(finish).await
     };
     match gated {
-        Ok(response) => response,
+        Ok(response) => {
+            if response.status() == StatusCode::UNAUTHORIZED {
+                wait_for_the_next_step(started).await;
+            }
+            response
+        }
         Err(KdfGateError::Overloaded { retry_after }) => {
             kdf_shed_html_response(&shed_state, retry_after, Some(retry_url))
         }
         Err(KdfGateError::Join(_)) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+async fn wait_for_the_next_step(started: tokio::time::Instant) {
+    let mut answer_at = started + REFUSED_SIGN_IN_STEP;
+    while answer_at < tokio::time::Instant::now() {
+        answer_at += REFUSED_SIGN_IN_STEP;
+    }
+    tokio::time::sleep_until(answer_at).await;
 }
 
 async fn login_prepare(

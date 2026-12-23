@@ -186,7 +186,8 @@ impl EmbeddedIdentityEngine {
         now: crate::core::Timestamp,
     ) -> (i64, i64) {
         let (access, refresh) = self.effective_token_ttl_secs(realm_id);
-        (access.min(session.remaining_secs(now)), refresh)
+        let left = session.remaining_secs(now, self.session_limits(realm_id));
+        (access.min(left), refresh)
     }
 
     pub(super) fn effective_token_ttl_secs(&self, realm_id: &RealmId) -> (i64, i64) {
