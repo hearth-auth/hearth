@@ -81,13 +81,13 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &crate::identity::oidc::TokenRevocationRequest,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<bool, IdentityError> {
         let Ok(claims) = self.verify_realm_issued_id_token(realm_id, &request.token) else {
-            return Ok(());
+            return Ok(false);
         };
 
         if claims.tid.parse::<RealmId>().ok().as_ref() != Some(realm_id) {
-            return Ok(());
+            return Ok(false);
         }
 
         if let Some(revoking) = request.revoking_client_id.as_ref() {
@@ -96,21 +96,15 @@ impl EmbeddedIdentityEngine {
                     realm_id = %realm_id,
                     "revocation ignored: token was not issued to the revoking client"
                 );
-                return Ok(());
+                return Ok(false);
             }
         }
 
+        let mut session_ended = false;
         match claims.token_type.as_str() {
             "access" | "id_token" => {
                 if claims.sid != "none" && claims.act.is_none() {
-                    let sid_str = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
-                    if let Ok(uuid) = uuid::Uuid::parse_str(sid_str) {
-                        let session_id = SessionId::new(uuid);
-                        match self.revoke_session(realm_id, &session_id) {
-                            Ok(()) | Err(IdentityError::SessionNotFound) => {}
-                            Err(e) => return Err(e),
-                        }
-                    }
+                    session_ended = self.end_session_of(realm_id, &claims)?;
                 } else if let Some(ref jti) = claims.jti {
                     let jti_key = keys::encode_revoked_jti(jti);
                     self.storage
@@ -151,14 +145,7 @@ impl EmbeddedIdentityEngine {
                     }
                 }
                 if claims.sid != "none" {
-                    let sid_str = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
-                    if let Ok(uuid) = uuid::Uuid::parse_str(sid_str) {
-                        let session_id = SessionId::new(uuid);
-                        match self.revoke_session(realm_id, &session_id) {
-                            Ok(()) | Err(IdentityError::SessionNotFound) => {}
-                            Err(e) => return Err(e),
-                        }
-                    }
+                    session_ended = self.end_session_of(realm_id, &claims)?;
                 }
             }
             _ => {}
@@ -173,7 +160,25 @@ impl EmbeddedIdentityEngine {
             &token_ref,
         )?;
 
-        Ok(())
+        Ok(session_ended)
+    }
+
+    fn end_session_of(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+    ) -> Result<bool, IdentityError> {
+        let sid = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
+        let Ok(uuid) = uuid::Uuid::parse_str(sid) else {
+            return Ok(false);
+        };
+        let session_id = SessionId::new(uuid);
+        let was_live = matches!(self.get_session_arc(realm_id, &session_id), Ok(Some(_)));
+        match self.revoke_session(realm_id, &session_id) {
+            Ok(()) => Ok(was_live),
+            Err(IdentityError::SessionNotFound) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     pub(super) fn introspect_presented_token(
@@ -976,7 +981,7 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &crate::identity::oidc::TokenRevocationRequest,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<bool, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.revoke_presented_token(realm_id, request)
     }
