@@ -611,14 +611,14 @@ Updates a client. All fields are optional; omitted fields are unchanged.
 | Field | Description |
 |---|---|
 | `client_name` | New display name |
-| `redirect_uris` | Replacement redirect URI list |
-| `grant_types` | Replacement grant-type list |
+| `redirect_uris` | Replacement redirect URI list. An empty list is refused with `400`. |
+| `grant_types` | Replacement grant-type list. An empty list is refused with `400`. |
 | `backchannel_logout_uri` | Back-channel logout URI; `null` clears it |
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
 | `post_logout_redirect_uris` | Replacement post-logout redirect list |
 | `require_consent` | Whether to show the OAuth consent screen |
-| `access_token_authorization` | `"embedded"`, `"introspection"`, or `"decision"`. Refused with `409` for an application declared in `hearth.yaml` when the value differs from its current mode: set it in `hearth.yaml` instead. |
-| `trust_level` | `"first_party"` or `"third_party"`; any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
+| `access_token_authorization` | `"EMBEDDED"`, `"INTROSPECTION"`, or `"DECISION"` (lower case works too). Any other value is refused with `422`. Refused with `409` for an application declared in `hearth.yaml` when the value differs from its current mode: set it in `hearth.yaml` instead. |
+| `trust_level` | `"first_party"` or `"third_party"`, or the proto names `"CLIENT_TRUST_LEVEL_FIRST_PARTY"` and `"CLIENT_TRUST_LEVEL_THIRD_PARTY"`. Any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
 
 ```bash
 # Switch a client to decision mode
