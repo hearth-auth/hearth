@@ -59,7 +59,7 @@ await hearth.hasPermission("docs.write");
 
 ### Audience
 
-`verifyToken` always checks `aud` (RFC 9068 §4); the check cannot be turned off. The expected audience is the `audience` option, default `"hearth"` (exported as `DEFAULT_AUDIENCE`): the audience Hearth mints when a client names no resource. An API registered as a protected resource sets its resource URI. The client ID is not the audience: only ID tokens are checked against a client ID (OIDC Core). An empty `audience` throws `ConfigurationError`; a token whose `aud` does not contain the expected audience throws `TokenAudienceError`. `JwksClient` takes the same option, and `VerifyOptions.audience` overrides it for one `verify()` call.
+`verifyToken` always checks `aud` (RFC 9068 §4); the check cannot be turned off. The expected audience is the `audience` option, default `"hearth"` (exported as `DEFAULT_AUDIENCE`): the audience Hearth mints when a client names no resource. When `token.audience` is set in `hearth.yaml`, use that value. An API registered as a protected resource sets its resource URI. The client ID is not the audience: only ID tokens are checked against a client ID (OIDC Core). An empty `audience` throws `ConfigurationError`; a token whose `aud` does not contain the expected audience throws `TokenAudienceError`. `JwksClient` takes the same option, and `VerifyOptions.audience` overrides it for one `verify()` call.
 
 ---
 
@@ -681,7 +681,7 @@ const allowed2 = await check(accessToken);
 ### Introspection (live RBAC via /introspect)
 
 JWT carries only identity claims. The SDK calls `POST /introspect` and reads live RBAC from
-the response. Throws `AuthorizationModeMismatchError` when the server echoes a mode that
+the response. Throws `AuthorizationModeMismatchError` when the server echoes no mode, or one that
 differs from what the middleware expects.
 
 ```typescript
@@ -714,9 +714,10 @@ const allowed = await check(accessToken);
 |---|---|
 | `client` | The `HearthClient` to verify with. Create one per process so the JWKS cache is shared. |
 | `mode` | `"embedded"`, `"introspection"` or `"decision"`. Default: `client.expectedMode`, then `"embedded"`. |
-| `required` | Default `true`. When `false`, a request with no token or a token that does not verify goes through without claims. |
-| `requiredScope`, `requiredRole` | Checked against the verified JWT in every mode. |
-| `requiredPermission` | Checked per `mode` (see below). |
+| `required` | Default `true`. When `false`, a request with no token goes through without claims. A token that is sent must still be valid. Cannot be combined with a guard. |
+| `requiredScope` | Checked against the verified JWT in every mode. |
+| `requiredRole` | Embedded mode: checked against the verified JWT. Introspection mode: against the live roles. Not available in decision mode. |
+| `requiredPermission` | Checked per `mode` (see below). Decision mode needs it. |
 | `organizationId`, `resource` | Sent with the decision-mode `POST /oauth/authorize` call. |
 
 ```typescript
@@ -744,18 +745,19 @@ Responses:
 
 | Situation | Status |
 |---|---|
-| No bearer token (with `required`), or the token does not verify | 401 |
+| No bearer token (with `required`), or the token does not verify (also when `required` is `false`) | 401 |
 | `token_type` is `required_action` (even when `required` is `false`) | 401 |
 | Introspection mode: the token is no longer active | 401 |
-| Missing scope, role or permission; decision mode denied; introspection failed or echoed another mode | 403 |
+| Missing scope, role or permission; decision mode denied; introspection failed or echoed no mode or another one | 403 |
+| The issuer's keys cannot be fetched, so the token was not checked | 503 |
 
-Every 401 carries `WWW-Authenticate: Bearer realm="hearth"`. Bodies are JSON: `{ "error": "unauthorized" | "forbidden", "error_description": "..." }`.
+Every 401 carries `WWW-Authenticate: Bearer realm="hearth"`. Bodies are JSON: `{ "error": "unauthorized" | "forbidden" | "temporarily_unavailable", "error_description": "..." }`.
 
 How `requiredPermission` is checked:
 
 - **embedded** — from the `permissions` claim of the verified JWT. No network call. A token without the claim has no permissions; the middleware never falls back to another mode.
 - **introspection** — from the live `permissions` returned by `POST /introspect`. Needs `clientId` and `clientSecret` on the client.
-- **decision** — `POST /oauth/authorize` decides; the JWT claim is ignored. Needs `realmId` on the client.
+- **decision** — `POST /oauth/authorize` decides; the JWT claim is ignored. Needs `realmId` on the client and `requiredPermission` on the route.
 
 A client that cannot serve the mode makes the factory throw `ConfigurationError` at startup, not on the first request.
 
@@ -780,7 +782,7 @@ export default withHearthAuth(
 );
 ```
 
-`withHearthAuth` takes the same options as `hearthMiddleware`. On a 401 or 403 the handler is not called.
+`withHearthAuth` takes the same options as `hearthMiddleware`. On a 401, 403 or 503 the handler is not called.
 
 ### App Router Route Handlers
 
@@ -797,7 +799,7 @@ export async function GET(request: Request) {
 }
 ```
 
-`getHearthClaims` returns `null` when there is no bearer token, the token does not verify, or it is a `required_action` token.
+`getHearthClaims` runs the same check as `withHearthAuth`, in the client's `expectedMode`. It returns `null` when there is no bearer token, or the token is not valid or no longer active. When the issuer's keys cannot be fetched it throws, because the token may be good. A third argument takes the guards; decision mode needs one: `getHearthClaims(request, hearth, { requiredPermission: "docs.write" })`.
 
 ### `middleware.ts` (Edge Runtime)
 
@@ -819,7 +821,7 @@ export async function middleware(request: NextRequest) {
 export const config = { matcher: ["/api/:path*"] };
 ```
 
-The guard resolves to `undefined` when the request may proceed, or to a 401/403 JSON `Response`. It uses only `fetch` and Web Crypto, so it runs on the Edge Runtime. Create it at module scope so the discovery document and JWKS stay cached for the life of the isolate.
+The guard resolves to `undefined` when the request may proceed, or to a 401, 403 or 503 JSON `Response`. It uses only `fetch` and Web Crypto, so it runs on the Edge Runtime. Create it at module scope so the discovery document and JWKS stay cached for the life of the isolate.
 
 ---
 

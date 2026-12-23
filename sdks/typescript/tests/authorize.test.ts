@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from "vitest";
-import { generateKeyPair, exportJWK, SignJWT } from "jose";
+import { generateKeyPair, exportJWK, SignJWT, UnsecuredJWT } from "jose";
 import type { KeyLike } from "jose";
 import { HearthClient } from "../src/hearth-client.js";
 import { ConfigurationError, AuthorizationModeMismatchError } from "../src/errors.js";
@@ -195,7 +195,7 @@ describe("HearthClient.introspect()", () => {
     await expect(client.introspect("tok")).rejects.toThrow(AuthorizationModeMismatchError);
   });
 
-  it("skips mode validation when the response has no mode field", async () => {
+  it("throws AuthorizationModeMismatchError when an active answer has no mode", async () => {
     mockFetch(DISCOVERY_DOC);
     mockFetch({ active: true, sub: "user_1" });
     const client = new HearthClient({
@@ -204,8 +204,7 @@ describe("HearthClient.introspect()", () => {
       clientSecret: "csec",
       expectedMode: "introspection",
     });
-    const result = await client.introspect("tok");
-    expect(result.active).toBe(true);
+    await expect(client.introspect("tok")).rejects.toThrow(AuthorizationModeMismatchError);
   });
 });
 
@@ -306,12 +305,21 @@ describe("requirePermission() — embedded mode", () => {
 // requirePermission() — decision mode
 // ---------------------------------------------------------------------------
 
+/** A token that only the server can judge: the SDK reads its payload, not its signature. */
+const liveToken = (claims: Record<string, unknown> = {}) =>
+  new UnsecuredJWT({
+    aud: "hearth",
+    iss: "https://auth.example.com/realms/acme",
+    ...claims,
+  }).encode();
+
 describe("requirePermission() — decision mode", () => {
   beforeEach(() => {
     vi.stubGlobal("fetch", vi.fn());
   });
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("calls /oauth/authorize and returns true when allowed", async () => {
@@ -321,12 +329,25 @@ describe("requirePermission() — decision mode", () => {
       realmId: "realm_1",
     });
     const check = requirePermission("docs.write", { mode: "decision", client });
-    expect(await check("my-token")).toBe(true);
+    expect(await check(liveToken())).toBe(true);
     expect(vi.mocked(fetch)).toHaveBeenCalledWith(
       "https://auth.example.com/oauth/authorize",
       expect.anything(),
     );
   });
+
+  it.each([{ aud: "https://other.example.com" }, { token_type: "required_action" }])(
+    "returns false for %o without asking the server",
+    async (claims) => {
+      const client = new HearthClient({
+        issuerUrl: "https://auth.example.com",
+        realmId: "realm_1",
+      });
+      const check = requirePermission("docs.write", { mode: "decision", client });
+      expect(await check(liveToken(claims))).toBe(false);
+      expect(vi.mocked(fetch)).not.toHaveBeenCalled();
+    },
+  );
 
   it("returns false when /oauth/authorize returns allowed: false", async () => {
     mockFetch({ allowed: false });
@@ -335,7 +356,7 @@ describe("requirePermission() — decision mode", () => {
       realmId: "realm_1",
     });
     const check = requirePermission("docs.write", { mode: "decision", client });
-    expect(await check("tok")).toBe(false);
+    expect(await check(liveToken())).toBe(false);
   });
 
   it("is fail-closed on network error", async () => {
@@ -345,7 +366,7 @@ describe("requirePermission() — decision mode", () => {
       realmId: "realm_1",
     });
     const check = requirePermission("docs.write", { mode: "decision", client });
-    expect(await check("tok")).toBe(false);
+    expect(await check(liveToken())).toBe(false);
   });
 });
 
@@ -359,6 +380,7 @@ describe("requirePermission() — introspection mode", () => {
   });
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("calls /introspect and returns true when permission is in result", async () => {
@@ -377,7 +399,7 @@ describe("requirePermission() — introspection mode", () => {
       mode: "introspection",
       client,
     });
-    expect(await check("tok")).toBe(true);
+    expect(await check(liveToken())).toBe(true);
   });
 
   it("returns false when permission is absent from introspection result", async () => {
@@ -392,7 +414,7 @@ describe("requirePermission() — introspection mode", () => {
       mode: "introspection",
       client,
     });
-    expect(await check("tok")).toBe(false);
+    expect(await check(liveToken())).toBe(false);
   });
 
   it("returns false when token is inactive", async () => {
@@ -407,7 +429,7 @@ describe("requirePermission() — introspection mode", () => {
       mode: "introspection",
       client,
     });
-    expect(await check("tok")).toBe(false);
+    expect(await check(liveToken())).toBe(false);
   });
 
   it("throws AuthorizationModeMismatchError when server echoes wrong mode", async () => {
@@ -423,10 +445,10 @@ describe("requirePermission() — introspection mode", () => {
       mode: "introspection",
       client,
     });
-    await expect(check("tok")).rejects.toThrow(AuthorizationModeMismatchError);
+    await expect(check(liveToken())).rejects.toThrow(AuthorizationModeMismatchError);
   });
 
-  it("accepts result when mode field is absent (server may omit it)", async () => {
+  it("throws AuthorizationModeMismatchError when the answer has no mode", async () => {
     mockFetch(DISCOVERY_DOC);
     mockFetch({ active: true, permissions: ["docs.read"] });
     const client = new HearthClient({
@@ -438,6 +460,6 @@ describe("requirePermission() — introspection mode", () => {
       mode: "introspection",
       client,
     });
-    expect(await check("tok")).toBe(true);
+    await expect(check(liveToken())).rejects.toThrow(AuthorizationModeMismatchError);
   });
 });
