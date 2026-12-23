@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use hearth::identity::UNKNOWN_PEPPER_VERSION;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 use crate::cli::engines::build_engines;
@@ -160,7 +159,7 @@ pub(crate) fn run_migrate_rotate_pepper(
             realm_total += 1;
             total_credentials += 1;
 
-            if matches!(cred.pepper_version, None | Some(UNKNOWN_PEPPER_VERSION)) {
+            if cred.pepper_version.is_none() {
                 realm_pending += 1;
                 needs_rotation += 1;
             }

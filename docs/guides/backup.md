@@ -119,11 +119,11 @@ the remaining row at the end of a run so it cannot be missed.
   restore warns about it. Compare the permissions of the users with the original
   realm and grant what is missing, or take a new backup while the original server
   still runs.
-- **The pepper version of each password** (`security.password.pepper`). Passwords
-  still work when the target has the same pepper configured. At sign-in Hearth
-  tries the active pepper, the previous pepper and no pepper, and records the
-  right one after the first successful sign-in. Until then a wrong password for
-  such an account takes up to three times as long to refuse.
+- **The pepper version of each password** (`security.password.pepper`). Hearth
+  then treats every password as hashed without a pepper. A user whose password
+  was hashed with one cannot sign in with it and must reset it. When the target
+  has a pepper configured, the restore warns and says how many users have a
+  password.
 
 **A pepper is configuration, not data.** The archive names the pepper version of
 each password, never the key. The target needs the same `security.password.pepper`

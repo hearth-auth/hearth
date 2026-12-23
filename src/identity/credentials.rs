@@ -241,25 +241,6 @@ pub(crate) fn verify_password(
     verify_hash(password, &credential.hash)
 }
 
-pub const UNKNOWN_PEPPER_VERSION: u32 = u32::MAX;
-
-fn verify_with_unknown_pepper(
-    password: &CleartextPassword,
-    credential: &StoredCredential,
-    pepper: &PepperConfig,
-) -> Result<bool, IdentityError> {
-    for key in [Some(&pepper.active_key), pepper.previous_key.as_ref()]
-        .into_iter()
-        .flatten()
-    {
-        let peppered = CleartextPassword::new(apply_pepper(password.as_bytes(), key));
-        if verify_hash(&peppered, &credential.hash)? {
-            return Ok(true);
-        }
-    }
-    verify_hash(password, &credential.hash)
-}
-
 pub fn verify_password_with_pepper(
     password: &CleartextPassword,
     credential: &StoredCredential,
@@ -272,10 +253,6 @@ pub fn verify_password_with_pepper(
     };
 
     match credential.pepper_version {
-        Some(UNKNOWN_PEPPER_VERSION) => {
-            let matches = verify_with_unknown_pepper(password, credential, pepper_cfg)?;
-            Ok((matches, matches))
-        }
         Some(v) if v == pepper_cfg.active_version => {
             let peppered = apply_pepper(password.as_bytes(), &pepper_cfg.active_key);
             let pw_peppered = CleartextPassword::new(peppered);

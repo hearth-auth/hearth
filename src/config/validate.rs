@@ -396,21 +396,6 @@ impl SecurityYaml {
             return Ok(None);
         };
 
-        for (field, version) in [
-            ("security.password.pepper.version", Some(pepper.version)),
-            (
-                "security.password.pepper.previous_version",
-                pepper.previous_version,
-            ),
-        ] {
-            if version == Some(crate::identity::UNKNOWN_PEPPER_VERSION) {
-                return Err(invalid(
-                    field,
-                    "4294967295 is reserved; use a smaller number",
-                ));
-            }
-        }
-
         let active_key = decode_pepper_key("security.password.pepper.key_hex", &pepper.key_hex)?;
 
         let (previous_version, previous_key) =

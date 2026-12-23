@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::users::capture_info_logs;
 use super::*;
 use crate::backup::ExportOptions;
 use crate::core::UserId;
@@ -84,6 +85,15 @@ fn realm_with_user(rig: &TestRig) -> (RealmId, UserId) {
 }
 
 fn restored(source: &TestRig, realm: &RealmId, target: &TestRig) -> ImportReport {
+    restored_as(source, realm, target, RestoreMode::Skip)
+}
+
+fn restored_as(
+    source: &TestRig,
+    realm: &RealmId,
+    target: &TestRig,
+    mode: RestoreMode,
+) -> ImportReport {
     let dir = TempDir::new().expect("tmpdir");
     let path = dir.path().join("realm.hearth-backup");
     let dek = BackupExporter::generate_dek().expect("dek");
@@ -108,7 +118,14 @@ fn restored(source: &TestRig, realm: &RealmId, target: &TestRig) -> ImportReport
 
     let reader = BackupArchive::open(&path).expect("open");
     importer(target)
-        .import_realm(&slug, &reader, &opts_with_passphrase())
+        .import_realm(
+            &slug,
+            &reader,
+            &ImportOptions {
+                mode,
+                ..opts_with_passphrase()
+            },
+        )
         .expect("import")
 }
 
@@ -210,10 +227,6 @@ fn a_restore_brings_back_every_authorization_row() {
     }
     grant_in_an_organization(&source, &realm, &user);
 
-    let target = make_rig();
-    let report = restored(&source, &realm, &target);
-    assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
-
     let expected = authorization_rows(&source, &realm);
     let families: BTreeSet<&str> = expected
         .keys()
@@ -233,14 +246,20 @@ fn a_restore_brings_back_every_authorization_row() {
         ]),
         "the source realm must hold a row of every authorization family"
     );
-    let actual = authorization_rows(&target, &realm);
-    let missing: Vec<&String> = expected
-        .iter()
-        .filter(|(key, value)| actual.get(*key) != Some(value))
-        .map(|(key, _)| key)
-        .collect();
-    assert!(missing.is_empty(), "lost or changed rows: {missing:#?}");
-    assert_eq!(actual.len(), expected.len(), "the restore added rows");
+    for first in [RestoreMode::Skip, RestoreMode::Overwrite] {
+        let target = make_rig();
+        for mode in [first, RestoreMode::Merge, RestoreMode::Skip] {
+            restored_as(&source, &realm, &target, mode.clone());
+            let actual = authorization_rows(&target, &realm);
+            let lost: Vec<&String> = expected
+                .iter()
+                .filter(|(key, value)| actual.get(*key) != Some(value))
+                .map(|(key, _)| key)
+                .collect();
+            assert!(lost.is_empty(), "{mode:?}: lost or changed rows: {lost:#?}");
+            assert_eq!(actual.len(), expected.len(), "{mode:?} added rows");
+        }
+    }
 }
 
 #[test]
@@ -264,15 +283,10 @@ fn a_password_hashed_with_a_pepper_still_signs_in_after_a_restore() {
 }
 
 #[test]
-fn passwords_of_an_archive_without_pepper_versions_still_sign_in() {
-    let mut rotated = pepper(4);
-    rotated.previous_version = Some(3);
-    rotated.previous_key = Some(pepper(3).active_key);
-    let hashed_under = [None, Some(pepper(3)), Some(pepper(4))];
-
+fn an_archive_without_pepper_versions_warns_and_adds_no_password_check() {
     let mut lines = String::new();
-    for (i, hashing) in hashed_under.iter().enumerate() {
-        let hash = hash_password(&password(PASSWORD), &hashing_with(hashing.clone()), 0)
+    for (i, hashing) in [None, Some(pepper(3))].into_iter().enumerate() {
+        let hash = hash_password(&password(PASSWORD), &hashing_with(hashing), 0)
             .expect("hash")
             .hash;
         let id = format!("00000000-0000-0000-0000-00000000000{i}");
@@ -290,33 +304,65 @@ fn passwords_of_an_archive_without_pepper_versions_still_sign_in() {
         lines += &line.to_string();
         lines.push('\n');
     }
-
-    let target = rig_with_pepper(Some(rotated));
     let archive_dir = TempDir::new().expect("tmpdir");
     let realm_uuid = "00000000-0000-0000-0000-000000000920";
     let path = make_archive(&archive_dir, SLUG, realm_uuid, &lines, &[], &[]);
-    importer(&target)
-        .import_realm(
-            SLUG,
-            &BackupArchive::open(&path).expect("open"),
-            &opts_with_passphrase(),
-        )
-        .expect("import");
+    let restore = |target: &TestRig| {
+        capture_info_logs(|| {
+            let report = importer(target)
+                .import_realm(
+                    SLUG,
+                    &BackupArchive::open(&path).expect("open"),
+                    &opts_with_passphrase(),
+                )
+                .expect("import");
+            assert_eq!(report.users.created, 2);
+        })
+    };
+    let mentions_the_pepper = |log: &str| log.matches("which passwords use the pepper").count();
+
+    assert_eq!(mentions_the_pepper(&restore(&rig_with_pepper(None))), 0);
+    let target = rig_with_pepper(Some(pepper(3)));
+    let log = restore(&target);
+    assert_eq!(mentions_the_pepper(&log), 1, "{log}");
 
     let realm = RealmId::new(uuid::Uuid::parse_str(realm_uuid).expect("uuid"));
-    for i in 0..hashed_under.len() {
-        let user = target
-            .identity
-            .get_user_by_email(&realm, &format!("user{i}@example.com"))
-            .expect("get")
-            .expect("restored");
-        assert!(
-            !accepts(&target, &realm, user.id(), "wrong"),
-            "user {i}: a wrong password must fail"
-        );
-        assert!(
-            accepts(&target, &realm, user.id(), PASSWORD),
-            "user {i}: the right password must sign in"
-        );
+    let mut versions = Vec::new();
+    target
+        .identity
+        .export_all_credentials(&realm, &mut |credential| {
+            versions.push(credential.pepper_version);
+            std::ops::ControlFlow::Continue(())
+        })
+        .expect("credentials");
+    assert_eq!(
+        versions,
+        [None, None],
+        "a password must not need a second try"
+    );
+    let accepted: Vec<bool> = (0..2)
+        .map(|i| {
+            let user = UserId::new(uuid::Uuid::from_u128(i));
+            assert!(!accepts(&target, &realm, &user, "wrong"));
+            accepts(&target, &realm, &user, PASSWORD)
+        })
+        .collect();
+    assert_eq!(accepted, [true, false]);
+}
+
+#[test]
+fn a_restore_writes_the_roles_before_the_rows_that_name_them() {
+    let position = |member| {
+        RESTORE_ORDER
+            .iter()
+            .position(|m| *m == member)
+            .expect("restored")
+    };
+    for member in [
+        "assignments.ndjson",
+        USER_PERMISSIONS_MEMBER,
+        ORGANIZATION_ROLES_MEMBER,
+    ] {
+        assert!(position("roles.ndjson") < position(member), "{member}");
     }
 }

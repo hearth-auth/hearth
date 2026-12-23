@@ -14,7 +14,7 @@ use crate::identity::{
     CreateRealmRequest, FederationLinkExport, IdentityEngine, IdentityError, ImportClientRequest,
     ImportUserRequest, MfaFactorExport, Organization, OrganizationInvitation,
     OrganizationMembership, RawCredential, Realm, RestoredUserState, RetiringSigningKeyExport,
-    RevocationExport, ScimMappingExport, User, UNKNOWN_PEPPER_VERSION,
+    RevocationExport, ScimMappingExport, User,
 };
 use crate::rbac::{
     Group, GroupMembershipEdge, OrganizationRoleGrant, PermissionRecord, RbacEngine, Role,
@@ -217,17 +217,7 @@ struct BackupCredential {
     #[serde(default)]
     created_at_micros: Option<i64>,
     #[serde(default)]
-    pepper_version: ArchivedPepperVersion,
-}
-
-#[derive(Deserialize)]
-#[serde(transparent)]
-struct ArchivedPepperVersion(Option<u32>);
-
-impl Default for ArchivedPepperVersion {
-    fn default() -> Self {
-        Self(Some(UNKNOWN_PEPPER_VERSION))
-    }
+    pepper_version: Option<u32>,
 }
 
 impl BackupCredential {
@@ -246,7 +236,7 @@ impl BackupCredential {
         Ok(RawCredential {
             phc_string: self.phc_string,
             created_at_micros: self.created_at_micros,
-            pepper_version: self.pepper_version.0,
+            pepper_version: self.pepper_version,
         })
     }
 }
@@ -540,16 +530,7 @@ impl BackupImporter {
             report,
             progress: RestoreProgress::new("import", self.progress_interval),
         };
-        for member in [USER_PERMISSIONS_MEMBER, ORGANIZATION_ROLES_MEMBER] {
-            if !checked.present.contains(member) {
-                warn!(
-                    realm = realm_slug,
-                    member,
-                    "an older Hearth wrote this archive and left these grants out; compare the \
-                     users' permissions with the original realm and grant what is missing"
-                );
-            }
-        }
+        self.warn_about_an_older_archive(realm_slug, reader, &checked);
         let prefix = format!("realms/{realm_slug}/");
         let paths: Vec<String> = RESTORE_ORDER
             .iter()
@@ -564,6 +545,36 @@ impl BackupImporter {
         restore.restored_realm()?;
         restore.progress.finish();
         Ok(restore.report)
+    }
+
+    fn warn_about_an_older_archive(
+        &self,
+        realm_slug: &str,
+        reader: &ArchiveReader,
+        checked: &CheckedRealm,
+    ) {
+        if checked.present.contains(USER_PERMISSIONS_MEMBER) {
+            return;
+        }
+        warn!(
+            realm = realm_slug,
+            "an older Hearth wrote this archive and left out the permissions granted directly \
+             to a user and the additional roles of organization members; compare the users' \
+             permissions with the original realm and grant what is missing"
+        );
+        if self.identity.has_password_pepper() {
+            let users = reader
+                .realms()
+                .iter()
+                .find(|r| r.slug == realm_slug)
+                .map_or(0, |r| r.record_counts.credentials);
+            warn!(
+                realm = realm_slug,
+                users,
+                "an older Hearth wrote this archive and did not record which passwords use the \
+                 pepper; the users in this count whose password was hashed with it must reset it"
+            );
+        }
     }
 
     fn check_archived_signing_keys(

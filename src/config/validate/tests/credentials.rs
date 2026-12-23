@@ -190,20 +190,6 @@ fn resolve_pepper_rotation_pair_wires_both_keys() {
 }
 
 #[test]
-fn resolve_pepper_refuses_the_reserved_version() {
-    for (version, previous_version) in [(u32::MAX, None), (1, Some(u32::MAX))] {
-        let sec = security_with_pepper(Some(PepperYaml {
-            version,
-            key_hex: "11".repeat(32),
-            previous_version,
-            previous_key_hex: previous_version.map(|_| "22".repeat(32)),
-        }));
-        let err = sec.resolve_pepper().expect_err("reserved version");
-        assert!(err.to_string().contains("reserved"), "{err}");
-    }
-}
-
-#[test]
 fn resolve_pepper_rejects_zero_key() {
     let sec = security_with_pepper(Some(PepperYaml {
         version: 1,
