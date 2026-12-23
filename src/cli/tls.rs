@@ -14,8 +14,7 @@ use hearth::protocol::tls::{
 };
 use hearth::rbac::RbacEngine;
 
-use crate::cli::config_cmd::run_config_reconciliation;
-use crate::cli::serve::shutdown_requested;
+use crate::cli::serve::{reload_config, shutdown_requested};
 
 pub(crate) fn build_tls_acceptor(
     config: &Config,
@@ -120,13 +119,7 @@ pub(crate) async fn run_serve_tls(
                         error!(error = %e, "mTLS CRL reload failed, keeping previous CRLs");
                     }
                 }
-                run_config_reconciliation(
-                    engine.as_ref(),
-                    rbac.as_ref(),
-                    cfg_path.as_deref(),
-                    is_dev,
-                    &registry,
-                );
+                reload_config(&engine, &rbac, cfg_path.clone(), is_dev, &registry).await;
             }
         });
     }

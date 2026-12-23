@@ -1,10 +1,11 @@
 use hearth_test_support::common;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use hearth::audit::{AuditAction, AuditEngine, CreateAuditEvent};
-use hearth::core::{Clock, RealmId, SystemClock};
+use hearth::core::{Clock, RealmId, SystemClock, Timestamp};
 use hearth::identity::audit_prune::{run_audit_pruner, PruneSchedule};
 use hearth::identity::{CreateRealmRequest, Realm, RealmConfig, RealmQuotaConfig};
 
@@ -59,11 +60,18 @@ async fn wait_for_trim(
 }
 
 fn spawn_pruner(h: &common::TestHarness) -> tokio::task::JoinHandle<()> {
+    spawn_pruner_with(h, Arc::new(SystemClock))
+}
+
+fn spawn_pruner_with(
+    h: &common::TestHarness,
+    clock: Arc<dyn Clock>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(run_audit_pruner(
         h.audit_arc(),
         h.identity_arc(),
         h.storage_arc(),
-        Arc::new(SystemClock) as Arc<dyn Clock>,
+        clock,
         PruneSchedule::default(),
     ))
 }
@@ -110,4 +118,31 @@ async fn the_prune_repeats_daily() {
         waited > day.saturating_sub(FIRST_SWEEP_BOUND),
         "the second sweep ran {waited:?} after the first, not about a day"
     );
+}
+
+#[derive(Debug, Default)]
+struct PanicsOnce(AtomicBool);
+
+impl Clock for PanicsOnce {
+    fn now(&self) -> Timestamp {
+        assert!(
+            self.0.swap(true, Ordering::Relaxed),
+            "simulated panic in the first sweep"
+        );
+        SystemClock.now()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panic_in_one_sweep_does_not_stop_the_next_one() {
+    let h = common::TestHarness::in_process().await.expect("setup");
+    let realm = realm_with_row_limit(&h);
+    append_events(h.audit(), realm.id(), ROW_LIMIT + 5);
+
+    let pruner = spawn_pruner_with(&h, Arc::new(PanicsOnce::default()));
+    let two_sweeps = Duration::from_secs(24 * 60 * 60) + 2 * FIRST_SWEEP_BOUND;
+    let waited = wait_for_trim(h.audit(), realm.id(), two_sweeps).await;
+    pruner.abort();
+
+    assert!(waited.is_some(), "the sweep after the panic did not run");
 }

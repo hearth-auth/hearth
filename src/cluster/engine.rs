@@ -478,6 +478,9 @@ impl ClusterEngine {
         }
         let leader = self.raft.as_ref().and_then(|raft| {
             let metrics = raft.metrics();
+            if metrics.has_changed().is_err() {
+                return Some("raft_stopped");
+            }
             let m = metrics.borrow();
             if waits_as_learner(m.id, m.membership_config.membership(), self.join_existing) {
                 return Some("learner");
