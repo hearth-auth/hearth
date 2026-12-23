@@ -86,6 +86,8 @@ metadata:
     app.kubernetes.io/instance: hearth
     app.kubernetes.io/version: "4.18.6"
     app.kubernetes.io/managed-by: Helm
+  annotations:
+    helm.sh/resource-policy: keep
 spec:
   accessModes:
     - "ReadWriteOnce"
@@ -141,7 +143,7 @@ spec:
     metadata:
       annotations:
         # Force pod restart when config changes
-        checksum/config: b109bedee6648985af36bd743e4f88e081e934f6fc138d3281d0de73d0d2445c
+        checksum/config: 9b63539f2589dc2f58e43373e8a87584ab81b2c1c70b6b05963608644a7f4735
       labels:
         app.kubernetes.io/name: hearth
         app.kubernetes.io/instance: hearth
