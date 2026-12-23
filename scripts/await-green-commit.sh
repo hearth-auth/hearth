@@ -101,7 +101,7 @@ while :; do
         if [[ "$api_reached" -eq 0 ]]; then
             die "The GitHub API was never reached in ${TIMEOUT_SECONDS}s. Refusing to publish."
         fi
-        die "No verdict from '${CHECK_NAME}' within ${TIMEOUT_SECONDS}s. Refusing to publish."
+        die "No verdict from '${CHECK_NAME}' within ${TIMEOUT_SECONDS}s. Refusing to publish. For the release validation: is there a server tag on this commit?"
     fi
 
     sleep "$POLL_SECONDS"

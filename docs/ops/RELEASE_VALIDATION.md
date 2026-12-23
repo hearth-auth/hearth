@@ -283,7 +283,8 @@ Server release tags wait for the release-validation job by name. SDK tags point 
 commit on `main`, so they wait for `required-summary`, the repository's single required
 context. `semantic-release.yml` tags the server on the same commit, so npm and PyPI also
 wait for its release validation: an SDK does not appear when its server is refused. When
-you re-run a failed validation, re-run the SDK publish workflows after it.
+you re-run a failed validation, re-run the SDK publish workflows after it. An SDK tag on a
+commit without a server tag waits two hours and is then refused: tag them together.
 
 **The Go and PHP channels behave differently at level 2.** `proxy.golang.org` and
 Packagist publish from the git tag itself, not from a workflow step. If a tag exists,
