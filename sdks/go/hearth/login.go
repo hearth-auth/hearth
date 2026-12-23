@@ -20,6 +20,9 @@ import (
 //
 // scopes is the space-delimited scope string; defaults to "openid" when empty.
 func (c *Client) BeginLogin(ctx context.Context, redirectURI string, scopes ...string) (BeginLoginResult, error) {
+	if c.configErr != nil {
+		return BeginLoginResult{}, c.configErr
+	}
 	if c.clientID == "" {
 		return BeginLoginResult{}, &ConfigurationError{
 			Field:   "client_id",
@@ -42,9 +45,12 @@ func (c *Client) BeginLogin(ctx context.Context, redirectURI string, scopes ...s
 		scope = strings.Join(scopes, " ")
 	}
 
-	authURL, err := url.Parse(c.baseURL + "/authorize")
+	authURL, err := url.Parse(c.issuer + "/authorize")
 	if err != nil {
 		return BeginLoginResult{}, fmt.Errorf("invalid base_url: %w", err)
+	}
+	if err := requireSecureURL(authURL); err != nil {
+		return BeginLoginResult{}, err
 	}
 	q := authURL.Query()
 	q.Set("response_type", "code")

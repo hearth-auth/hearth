@@ -4,7 +4,21 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
 
 ## [Unreleased]
 
+### Added
+- The published package declares its license as `Apache-2.0`.
+
 ### Changed
+- **The realm is given by its name, and every call goes under the issuer.** `issuerUrl` may be
+  the realm issuer Hearth advertises (e.g. `https://hearth.example.com/realms/acme`) or the host
+  root with the realm name in `realmId`; discovery, the expected `iss` and every realm call are
+  derived from whichever you set, and no request carries an `X-Realm-ID` header. A `realmId` in
+  the form of a UUID is refused with `ConfigurationError` at construction (use the realm's name or
+  its address), as is a `realmId` that names a different realm than a `/realms/{name}` `issuerUrl`,
+  or an `issuerUrl` carrying a query or fragment.
+- **BREAKING: `HearthApiClient.admin(accessToken, realmId)` and `new AdminClient(baseUrl, realmId,
+  …)` take the realm's UUID.** The admin API addresses a realm by its UUID (`GET /admin/realms`,
+  or the realm page of the console), not by the name the main client uses; a name throws
+  `ConfigurationError`. `admin()` no longer derives the realm from the main client.
 - **BREAKING: `finishWebAuthnAuthentication` returns `WebAuthnAuthenticationCompleteResponse`**
   with `credential_id`, `user_id` and `sign_count`, as the server answers. It never returned
   tokens.
@@ -15,6 +29,15 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   `HearthContext`, `useHasPermission`, `useHasRole`, `useInGroup` and `useInOrg`. The main
   entry point no longer loads React, so it works in a service without React and in Next.js
   server code. Change the import path; nothing else changes.
+- **BREAKING: a plaintext `http` URL on a non-loopback host is refused.** `HearthClient`,
+  `HearthApiClient`, `AdminClient`, `IntrospectionClient`, `JwksClient` and
+  `HearthApiClient.bootstrap` throw `ConfigurationError` unless the configured URL is `https`;
+  plaintext `http` is allowed only for a loopback host such as `localhost`, and a non-`http(s)`
+  scheme or a URL with no host is also refused. If your backend uses an internal address such as
+  `http://hearth:8420`, set the public issuer URL instead.
+- **The decision check raises `ConfigurationError` on a `400`.** `authorize()` (decision mode)
+  returns `false` only for a real refusal or a network error; a `400` (a malformed request, e.g. a
+  misconfigured realm) now throws instead of hiding a setup mistake as a denial.
 
 ### Removed
 - **BREAKING: session-version tracking**, together with the server feature — the
@@ -23,7 +46,40 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   `SessionVersionRevokedError`, `SessionVersionCacheStaleError` and their types. To see a
   revoked session at once, use introspection or decision mode.
 
+### Fixed
+- `pollDeviceToken` accepts an optional `expiresInSeconds` (from `startDeviceFlow().expires_in`)
+  and stops with `TokenExpiredError` once it elapses, instead of polling indefinitely when the
+  server never approves or expires the code. A non-positive, non-finite or oversized
+  `intervalSeconds` is clamped to `[5 s, 300 s]`, so a `0`/`-1` interval no longer busy-loops and a
+  huge one no longer overflows the timer and fires at once.
+- The React hooks (`useHasPermission`, `useHasRole`, `useInGroup`, `useInOrg`) no longer show a
+  stale answer for a moment after their argument changes. When the checked permission, role,
+  group or org changes, the hook returns `false` until the new check resolves, instead of
+  keeping the previous subject's answer. Public hook signatures are unchanged.
+
 ### Security
+- The OIDC discovery and JWKS responses are read as a size-capped stream (1 MiB), cancelling the
+  body instead of trusting `Content-Length`, so a malfunctioning or hostile metadata endpoint
+  cannot exhaust memory (`DiscoveryError` / `JWKSFetchError` when exceeded).
+- `clientSecret` is no longer an enumerable property on `HearthClient` or `IntrospectionClient`,
+  so it is left out of `JSON.stringify` and `console.log` output while staying readable for the
+  token calls that need it.
+- Browser auth `handleCallback` now surfaces an OAuth error redirect (`?error=…`) as a thrown
+  error instead of attempting a doomed code exchange, and strips `code`, `state` and `error` from
+  the address bar after handling, so the authorization code no longer lingers in history,
+  bookmarks or the `Referer` of later requests.
+- The OIDC discovery document is rejected with `DiscoveryError` when its `issuer` does not equal
+  the configured `issuerUrl`, before its `jwks_uri` or `token_endpoint` is used. A misconfigured
+  or substituted discovery document can no longer point the client at another issuer's keys or
+  endpoints.
+- Every discovered endpoint (`jwks_uri`, `authorization_endpoint`, `token_endpoint`,
+  `device_authorization_endpoint`, `introspection_endpoint`, `userinfo_endpoint`) must share the
+  issuer's origin and use `https`; plaintext `http` is accepted only on a loopback address
+  (`localhost` and `127.0.0.1` are treated as one origin). A document that points an endpoint at
+  another host, or serves one over plaintext on a public host, is refused with `DiscoveryError`.
+- Every outbound request sets `redirect: "error"`, so the SDK refuses to follow an HTTP redirect:
+  a 3xx is an error, not a silent hop to another host that would resend the request body (a client
+  secret included) or take JWKS keys from there.
 - **Breaking: `verifyToken` accepts only access tokens.** A token whose header `typ` is not
   `at+jwt` (RFC 9068) is refused with `TokenInvalidError`, so a refresh token or an ID token never
   works as an access token. Hearth sends this header from v5.0.0; upgrade the server first.

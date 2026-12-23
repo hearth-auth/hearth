@@ -84,10 +84,14 @@ func RefusalResponse(err error) (status int, challenge string) {
 	var discovery *DiscoveryError
 	var jwks *JWKSFetchError
 	var invalid *TokenInvalidError
+	var cfg *ConfigurationError
 	switch {
 	case errors.Is(err, ErrNoToken):
 		return http.StatusUnauthorized, bearerChallenge
-	case errors.As(err, &discovery), errors.As(err, &jwks):
+	case errors.As(err, &discovery), errors.As(err, &jwks), errors.As(err, &cfg):
+		// A construction-time misconfiguration (a realm UUID, a realm that
+		// disagrees with the address) is the operator's fault, not the token's:
+		// answer 5xx so it is not read as an invalid token.
 		return http.StatusServiceUnavailable, ""
 	case errors.As(err, &invalid) && invalid.Reason == senderBoundReason:
 		return http.StatusUnauthorized, invalidTokenChallenge + `, error_description="` + senderBoundReason + `"`

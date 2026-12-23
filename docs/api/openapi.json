@@ -4810,6 +4810,7 @@
     "/webauthn/auth/begin": {
       "post": {
         "summary": "Begin WebAuthn authentication ceremony",
+        "description": "Also served under `/realms/{realm_name}/webauthn/auth/begin`, where the path names the realm and no `X-Realm-ID` header is needed.",
         "operationId": "webauthnAuthBegin",
         "tags": [
           "Auth"
@@ -4827,6 +4828,7 @@
     "/webauthn/auth/complete": {
       "post": {
         "summary": "Check a WebAuthn assertion and name its user",
+        "description": "Also served under `/realms/{realm_name}/webauthn/auth/complete`, where the path names the realm and no `X-Realm-ID` header is needed.",
         "operationId": "webauthnAuthComplete",
         "tags": [
           "Auth"
@@ -4917,7 +4919,7 @@
     "/webauthn/credentials": {
       "get": {
         "summary": "List the authenticated user's WebAuthn credentials",
-        "description": "First-party tokens only: a token issued to a third-party client is refused with 403.",
+        "description": "First-party tokens only: a token issued to a third-party client is refused with 403. Also served under `/realms/{realm_name}/webauthn/credentials`, where the path names the realm and no `X-Realm-ID` header is needed.",
         "operationId": "webauthnListCredentials",
         "tags": [
           "Auth"
@@ -4940,7 +4942,7 @@
     "/webauthn/credentials/{credential_id}": {
       "delete": {
         "summary": "Delete a WebAuthn credential",
-        "description": "First-party tokens only. The body MUST carry the same step-up proof as enrolment: a current TOTP code, or an assertion from an enrolled passkey that verified the user. Without one the answer is 403 step_up_required, unless the user proved a second factor at a sign-in within the last 5 minutes.",
+        "description": "First-party tokens only. The body MUST carry the same step-up proof as enrolment: a current TOTP code, or an assertion from an enrolled passkey that verified the user. Without one the answer is 403 step_up_required, unless the user proved a second factor at a sign-in within the last 5 minutes. Also served under `/realms/{realm_name}/webauthn/credentials/{credential_id}`, where the path names the realm and no `X-Realm-ID` header is needed.",
         "operationId": "webauthnDeleteCredential",
         "tags": [
           "Auth"
@@ -5028,7 +5030,7 @@
     "/webauthn/register/begin": {
       "post": {
         "summary": "Begin WebAuthn credential registration",
-        "description": "First-party tokens only: a token issued to a third-party client is refused with 403 `forbidden`. Requires a step-up proof. An access token alone is one factor, so enrolling with it would turn a stolen token into a permanent credential. An account that holds TOTP or a passkey supplies `totp_code`, or an `assertion` that verified the user; an account that holds only a password supplies `password`. An account that holds none of them, or whose user proved a second factor at sign-in, needs no field within 5 minutes of the sign-in.\n",
+        "description": "First-party tokens only: a token issued to a third-party client is refused with 403 `forbidden`. Requires a step-up proof. An access token alone is one factor, so enrolling with it would turn a stolen token into a permanent credential. An account that holds TOTP or a passkey supplies `totp_code`, or an `assertion` that verified the user; an account that holds only a password supplies `password`. An account that holds none of them, or whose user proved a second factor at sign-in, needs no field within 5 minutes of the sign-in.\n\nAlso served under `/realms/{realm_name}/webauthn/register/begin`, where the path names the realm and no `X-Realm-ID` header is needed.\n",
         "operationId": "webauthnRegisterBegin",
         "tags": [
           "Auth"
@@ -5119,7 +5121,7 @@
     "/webauthn/register/complete": {
       "post": {
         "summary": "Complete WebAuthn credential registration",
-        "description": "First-party tokens only: a token issued to a third-party client is refused with 403.",
+        "description": "First-party tokens only: a token issued to a third-party client is refused with 403. Also served under `/realms/{realm_name}/webauthn/register/complete`, where the path names the realm and no `X-Realm-ID` header is needed.",
         "operationId": "webauthnRegisterComplete",
         "tags": [
           "Auth"

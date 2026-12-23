@@ -19,7 +19,10 @@ PASSKEY_CALLS = {
 @pytest.mark.parametrize("secret", ["s3cret", None])
 def test_start_device_flow_sends_the_client_secret(respx_mock, secret):
     respx_mock.get(f"{BASE}/realms/r1/.well-known/openid-configuration").respond(
-        json={"device_authorization_endpoint": DEVICE_URL}
+        json={
+            "issuer": f"{BASE}/realms/r1",
+            "device_authorization_endpoint": DEVICE_URL,
+        }
     )
     route = respx_mock.post(DEVICE_URL).respond(
         json={
@@ -37,7 +40,7 @@ def test_start_device_flow_sends_the_client_secret(respx_mock, secret):
 
 @pytest.mark.parametrize("call", PASSKEY_CALLS)
 def test_passkey_registration_sends_the_user_token(respx_mock, call):
-    route = respx_mock.post(f"{BASE}/webauthn/register/{call}").mock(
+    route = respx_mock.post(f"{BASE}/realms/r1/webauthn/register/{call}").mock(
         return_value=httpx.Response(200, json={})
     )
     client = HearthClient(BASE, "r1", access_token="own")

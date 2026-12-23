@@ -154,6 +154,7 @@ pub(super) fn realm_routes(
         .route_layer(axum::middleware::map_response(allow_any_origin));
     let shared = endpoints()
         .merge(admin_routes)
+        .merge(super::mfa::webauthn_routes())
         .route_layer(axum::middleware::from_fn_with_state(
             Arc::clone(state),
             bind_path_realm,

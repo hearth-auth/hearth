@@ -27,7 +27,12 @@ class ConfigurationError(HearthSdkError):
 
 
 class DiscoveryError(HearthSdkError):
-    """Raised when the OIDC discovery document cannot be fetched or parsed."""
+    """Raised when the OIDC discovery document cannot be fetched or parsed.
+
+    This SDK reads the JWKS address from its configuration, so the token check
+    does not fetch a discovery document; a misconfigured issuer surfaces as
+    :class:`TokenIssuerError`, not here.
+    """
 
     def __init__(
         self, message: str, url: str | None = None, cause: Exception | None = None
@@ -73,7 +78,11 @@ class TokenInvalidError(HearthSdkError):
 
 
 class TokenIssuerError(HearthSdkError):
-    """Raised when the token's iss claim does not match the expected issuer."""
+    """Raised when the token's iss claim does not match the expected issuer.
+
+    Because this SDK reads the key address from its configuration and does no
+    discovery in the token check, a misconfigured issuer surfaces here.
+    """
 
     def __init__(self, expected: str, actual: str):
         self.expected = expected

@@ -16,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from .errors import HearthError
+from .errors import ConfigurationError, HearthError
 from .generated.admin import models as _gen
 from .generated.admin.api.admin import (
     admin_add_additional_role,
@@ -108,6 +108,14 @@ class AdminClient:
     def __init__(
         self, base_url: str, admin_token: str, realm_id: str, timeout: float = 30.0
     ):
+        from .client import _is_uuid, _require_secure_base
+
+        _require_secure_base(base_url.rstrip("/"))
+        if not _is_uuid(realm_id):
+            raise ConfigurationError(
+                "the admin client needs the realm's UUID (GET /admin/realms, or the "
+                "realm page of the console), not its name"
+            )
         self._realm = realm_id
         self._generated = _GeneratedClient(
             base_url=base_url.rstrip("/"),
@@ -118,6 +126,7 @@ class AdminClient:
             timeout=httpx.Timeout(timeout),
         )
         self._http = self._generated.get_httpx_client()
+        self._http.follow_redirects = False
 
     def _send(
         self, endpoint: ModuleType, ok: tuple[int, ...], **kwargs: Any
@@ -203,11 +212,14 @@ class AdminClient:
     # PATCH /admin/realms/{id} (HEA-2171, audit 2026-08-28 §25.4). Only read
     # paths and deletion are exposed.
 
-    def list_realms(self) -> list[Realm]:
-        """List all realms."""
-        resp = self._send(identity_admin_service_list_realms, _OK)
-        data = self._decode(_gen.V1RealmPage, resp)
-        return [Realm(**r) for r in data.get("items", data)]
+    def list_realms(
+        self, cursor: str | None = None, limit: int = 50
+    ) -> PageResponse[Realm]:
+        """List realms with cursor-based pagination."""
+        resp = self._send(
+            identity_admin_service_list_realms, _OK, **_page(cursor, limit)
+        )
+        return PageResponse[Realm](**self._decode(_gen.V1RealmPage, resp))
 
     def get_realm(self, realm_id: str) -> Realm:
         """Get a realm by ID."""

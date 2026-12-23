@@ -77,6 +77,18 @@ func TestHearthMiddlewareMissingTokenReturns401(t *testing.T) {
 	}
 }
 
+// A client built with a realm UUID instead of its name is misconfigured; the
+// middleware must answer 5xx, not send the user to reauthenticate with a 401.
+func TestHearthMiddlewareConfigErrorIs5xx(t *testing.T) {
+	ti := newTestIssuer(t)
+	client := hearth.NewClient(ti.server.URL, "11111111-1111-1111-1111-111111111111")
+	token := ti.sign(t, map[string]any{"sub": "user_1"})
+	rr := serve(newRouter(client), token)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a misconfigured client must answer 5xx, got %d", rr.Code)
+	}
+}
+
 func TestHearthMiddlewareStoresTokenInContext(t *testing.T) {
 	ti := newTestIssuer(t)
 	client := ti.client()

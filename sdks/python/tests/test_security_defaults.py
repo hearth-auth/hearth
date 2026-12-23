@@ -18,11 +18,11 @@ from hearth.errors import TokenAudienceError
 
 from .signing import install_test_key, sign_jwt, unsigned_jwt
 
-ISSUER = "http://localhost:8420"
+ISSUER = "http://localhost:8420/realms/realm-1"
 
 
 def _client(**kwargs) -> HearthClient:
-    return install_test_key(HearthClient(ISSUER, realm_id="r1", **kwargs))
+    return install_test_key(HearthClient(ISSUER, realm_id="realm-1", **kwargs))
 
 
 def _tamper(token: str, **changes) -> str:

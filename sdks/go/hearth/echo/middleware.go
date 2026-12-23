@@ -23,8 +23,11 @@
 package hearthecho
 
 import (
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 
 	hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 	"github.com/labstack/echo/v5"
@@ -128,11 +131,21 @@ func HearthMiddleware(client *hearth.Client, opts ...MiddlewareOption) echo.Midd
 	for _, opt := range opts {
 		opt(cfg)
 	}
+	var cfgLogOnce sync.Once
+	logMisconfig := func(err error) {
+		cfgLogOnce.Do(func() {
+			slog.Error("hearth: the middleware client is misconfigured; requests fail until it is fixed", "err", err)
+		})
+	}
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			token := cfg.tokenExtractor(c)
 			claims, err := client.AuthenticateToken(c.Request().Context(), token)
 			if err != nil {
+				var cfgErr *hearth.ConfigurationError
+				if errors.As(err, &cfgErr) {
+					logMisconfig(err)
+				}
 				return refuse(c, err, cfg.onUnauthorized)
 			}
 			c.Set(TokenContextKey, token)

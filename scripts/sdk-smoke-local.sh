@@ -111,12 +111,11 @@ node - <<'JSEOF'
 const { HearthClient, JwksClient } = require("@hearth-auth/sdk");
 
 (async () => {
-    // HearthClient takes issuerUrl (base URL) + optional realmId.
-    // clientCredentials/startDeviceFlow/pollDeviceToken resolve the realm from client_id;
-    // realmId is only required for requestMagicLink and decision-mode authorize().
+    // HearthClient takes issuerUrl (base URL); it addresses a realm by name, so
+    // a realmId must be the realm's name, never its UUID. discover() and JWKS
+    // need no realm, so none is passed here.
     const client = new HearthClient({
         issuerUrl: process.env.HEARTH_BASE_URL,
-        realmId: process.env.HEARTH_REALM_ID,
     });
 
     // discover() (not discovery()) is the spec-compliant method.

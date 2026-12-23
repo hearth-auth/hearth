@@ -53,10 +53,15 @@ app.secret_key = "your-secret-key"
 
 client = HearthClient(
     base_url="https://hearth.example.com",
-    realm_id="<realm_id>",
+    realm_id="<realm-name>",
     client_id="<client_id>",
     client_secret="<client_secret>",
 )
+
+# `realm_id` is the realm's name (e.g. "demo"), which the client places in the
+# request path (`{base_url}/realms/<name>/…`), not the realm UUID that
+# `/admin/bootstrap` returns; a UUID here is a configuration error. The admin
+# API (AdminClient, below) takes the realm UUID instead.
 
 @app.route("/login")
 def login():
@@ -95,7 +100,7 @@ app = FastAPI()
 app.add_middleware(SessionMiddleware, secret_key="your-secret-key")
 client = HearthClient(
     base_url="https://hearth.example.com",
-    realm_id="<realm_id>",
+    realm_id="<realm-name>",
     client_id="<client_id>",
     client_secret="<client_secret>",
 )
@@ -135,7 +140,7 @@ from hearth import HearthClient
 
 client = HearthClient(
     base_url="https://hearth.example.com",
-    realm_id="<realm_id>",
+    realm_id="<realm-name>",
     client_id="<client_id>",
     client_secret="<client_secret>",
 )
@@ -281,7 +286,7 @@ from hearth.middleware import WsgiPermissionMiddleware
 
 client = HearthClient(
     base_url="https://hearth.example.com",
-    realm_id="<realm-id>",
+    realm_id="<realm-name>",
 )
 
 app = Flask(__name__)
@@ -384,7 +389,7 @@ from hearth.middleware import RequirePermissionMiddleware
 
 client = HearthClient(
     base_url="https://hearth.example.com",
-    realm_id="<realm-id>",
+    realm_id="<realm-name>",
 )
 
 async def homepage(request):

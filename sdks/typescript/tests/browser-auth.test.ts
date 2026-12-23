@@ -214,6 +214,24 @@ describe("createHearthAuth — storage option", () => {
     await auth.startLogin();
     await expect(auth.handleCallback("code-1", "forged-state")).rejects.toThrow(/state/i);
   });
+
+  it("reports an OAuth error callback and strips the callback query from the URL", async () => {
+    const replaceState = vi.fn();
+    vi.stubGlobal("window", {
+      location: {
+        origin: "https://app.example.com",
+        href: "https://app.example.com/callback?error=access_denied&error_description=denied&code=c&state=s",
+      },
+      history: { state: null, replaceState },
+    });
+    const client = stubClient();
+    const auth = createHearthAuth(client, { ...CONFIG, storage: memoryStore() });
+    await expect(auth.handleCallback("c", "s")).rejects.toThrow(/access_denied/);
+    expect(client.handleCallback).not.toHaveBeenCalled();
+    expect(replaceState).toHaveBeenCalledOnce();
+    const cleaned = String(replaceState.mock.calls[0][2]);
+    expect(cleaned).not.toMatch(/error|code|state/);
+  });
 });
 
 describe("createHearthAuth — token getters live on the auth object", () => {

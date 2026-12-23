@@ -42,7 +42,7 @@ from hearth.middleware import (
 
 from .signing import _PRIVATE_KEY, _PUBLIC_KEY, TEST_KID, sign_jwt, unsigned_jwt
 
-BASE = "http://hearth.test"
+BASE = "https://hearth.test"
 ISSUER = f"{BASE}/realms/acme"
 JWKS = {"keys": [{**OKPAlgorithm.to_jwk(_PUBLIC_KEY, as_dict=True), "kid": TEST_KID}]}
 CREDS = {"client_id": "rs", "client_secret": "s"}
@@ -225,7 +225,9 @@ def test_introspection_answer_that_does_not_count(run, answer, status, hearth):
 @every_adapter
 @pytest.mark.parametrize("allowed", [True, False])
 def test_decision_mode_asks_hearth(run, allowed, hearth):
-    route = hearth.post(f"{BASE}/oauth/authorize").respond(json={"allowed": allowed})
+    route = hearth.post(f"{BASE}/realms/acme/oauth/authorize").respond(
+        json={"allowed": allowed}
+    )
     status, _, _ = run(
         HearthClient(BASE, "acme"), token(permissions=["docs.edit"]), mode="decision"
     )
@@ -236,7 +238,7 @@ def test_decision_mode_asks_hearth(run, allowed, hearth):
 @pytest.mark.parametrize("mode", ["introspection", "decision"])
 def test_audience_counts_in_the_network_modes(run, mode, hearth):
     introspection_answers(hearth, permissions=["docs.edit"])
-    hearth.post(f"{BASE}/oauth/authorize").respond(json={"allowed": True})
+    hearth.post(f"{BASE}/realms/acme/oauth/authorize").respond(json={"allowed": True})
     client = HearthClient(BASE, "acme", audience="https://api.test", **CREDS)
     opts = {"mode": mode, **({} if run is run_fastapi else CREDS)}
     status, challenge, _ = run(client, token(), **opts)
@@ -271,7 +273,9 @@ def test_unknown_mode_is_a_configuration_error(run):
 
 
 def test_fastapi_decision_dependency_needs_a_permission(hearth):
-    route = hearth.post(f"{BASE}/oauth/authorize").respond(json={"allowed": True})
+    route = hearth.post(f"{BASE}/realms/acme/oauth/authorize").respond(
+        json={"allowed": True}
+    )
     auth = HearthFastAPIDep(client=HearthClient(BASE, "acme"), mode="decision")
     with pytest.raises(ConfigurationError, match="permission"):
         auth(SimpleNamespace(headers={"authorization": f"Bearer {token()}"}))
@@ -444,7 +448,7 @@ def test_asgi_does_not_block_the_event_loop_while_it_fetches_keys(hearth):
 @pytest.mark.parametrize("mode", ["embedded", "introspection", "decision"])
 def test_a_dpop_bound_token_is_refused_with_the_reason(run, mode, hearth):
     introspection_answers(hearth, permissions=["docs.edit"])
-    hearth.post(f"{BASE}/oauth/authorize").respond(json={"allowed": True})
+    hearth.post(f"{BASE}/realms/acme/oauth/authorize").respond(json={"allowed": True})
     client = HearthClient(ISSUER if mode == "embedded" else BASE, "acme", **CREDS)
     opts = {"mode": mode, **({} if run is run_fastapi else CREDS)}
     bound = token(permissions=["docs.edit"], cnf={"jkt": "thumbprint"})
@@ -521,7 +525,9 @@ def test_an_empty_cnf_is_refused(hearth):
 @pytest.mark.parametrize("allowed", ["true", 1, None])
 @every_adapter
 def test_decision_mode_accepts_only_a_json_true(run, allowed, hearth):
-    hearth.post(f"{BASE}/oauth/authorize").respond(json={"allowed": allowed})
+    hearth.post(f"{BASE}/realms/acme/oauth/authorize").respond(
+        json={"allowed": allowed}
+    )
     status, _, seen = run(HearthClient(BASE, "acme"), token(), mode="decision")
     assert (status, seen) == (403, [])
 
