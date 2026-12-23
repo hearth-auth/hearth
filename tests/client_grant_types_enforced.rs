@@ -209,6 +209,7 @@ async fn device_grant_refuses_a_client_not_registered_for_it() {
         &DeviceAuthorizationRequest {
             client_id: client.client_id().clone(),
             scope: Some("openid".into()),
+            resource: None,
         },
     );
     assert!(
@@ -224,6 +225,7 @@ async fn device_grant_refuses_a_client_not_registered_for_it() {
             &DeviceAuthorizationRequest {
                 client_id: device.client_id().clone(),
                 scope: Some("openid".into()),
+                resource: None,
             },
         )
         .expect("control: a device client starts the flow");

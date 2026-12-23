@@ -1133,6 +1133,7 @@ async fn par_resource_reaches_the_access_token_audience() {
                 request: None,
                 response_mode: None,
                 prompt: None,
+                max_age: None,
             },
         )
         .await
@@ -1191,6 +1192,7 @@ async fn start_device_flow(rig: &LoginRig) -> (hearth::core::ClientId, String, S
             &hearth::identity::DeviceAuthorizationRequest {
                 client_id: client.client_id().clone(),
                 scope: Some("openid".to_string()),
+                resource: None,
             },
         )
         .await
@@ -1227,7 +1229,7 @@ async fn device_approved(
 ) -> bool {
     rig.state
         .identity
-        .poll_device_token(&rig.realm_id, device_code, client, None)
+        .poll_device_token(&rig.realm_id, device_code, client, None, None)
         .await
         .is_ok()
 }

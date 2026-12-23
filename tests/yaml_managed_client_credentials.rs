@@ -577,10 +577,16 @@ async fn a_patch_that_changes_nothing_records_nothing_and_an_unknown_value_is_re
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(events(), before);
 
-    for key in ["access_token_authorization", "trust_level"] {
+    for (key, refusal) in [
+        (
+            "access_token_authorization",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        ("trust_level", StatusCode::BAD_REQUEST),
+    ] {
         let body = serde_json::json!({ key: "bogus" });
         let (status, body) = patch(&h, &token, &realm, client.client_id(), body).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}: {body}");
+        assert_eq!(status, refusal, "{key}: {body}");
     }
 }
 

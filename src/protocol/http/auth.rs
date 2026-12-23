@@ -587,10 +587,6 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::CredentialNotFound => (StatusCode::NOT_FOUND, "credential not found"),
         IdentityError::InvalidCredential { .. } => (StatusCode::UNAUTHORIZED, "invalid credential"),
         IdentityError::SessionNotFound => (StatusCode::NOT_FOUND, "session not found"),
-        IdentityError::SessionVersionDisabled => (
-            StatusCode::NOT_FOUND,
-            "session versioning disabled for realm",
-        ),
         IdentityError::InvalidToken => (StatusCode::UNAUTHORIZED, "invalid token"),
         IdentityError::TokenExpired => (StatusCode::UNAUTHORIZED, "token expired"),
         IdentityError::InvalidClient => (StatusCode::UNAUTHORIZED, "invalid_client"),
@@ -777,9 +773,6 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         }
         IdentityError::AgentCredentialNotFound => {
             (StatusCode::NOT_FOUND, "agent credential not found")
-        }
-        IdentityError::PreTokenWebhookFailed { .. } => {
-            (StatusCode::BAD_GATEWAY, "pre_token_webhook_failed")
         }
         IdentityError::ProtectedResourceNotFound => {
             (StatusCode::NOT_FOUND, "protected_resource_not_found")
@@ -994,6 +987,7 @@ pub(crate) async fn extract_first_party_user_auth(
     htu: &str,
 ) -> Result<UserId, (StatusCode, Json<serde_json::Value>)> {
     let (user_id, claims) = user_auth_claims(headers, state, realm_id, htm, htu).await?;
+    refuse_delegated_token(&claims)?;
     if !crate::protocol::admin_auth::token_client_may_administer(&state.identity, realm_id, &claims)
         .await
         .map_err(|e| identity_error_to_response(&e))?
@@ -1001,6 +995,21 @@ pub(crate) async fn extract_first_party_user_auth(
         return Err(third_party_token_forbidden());
     }
     Ok(user_id)
+}
+
+pub(crate) fn refuse_delegated_token(
+    claims: &crate::identity::TokenClaims,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if claims.act.is_none() {
+        return Ok(());
+    }
+    Err((
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "error": "forbidden",
+            "error_description": "a delegated token cannot use this endpoint"
+        })),
+    ))
 }
 
 pub(crate) fn third_party_token_forbidden() -> (StatusCode, Json<serde_json::Value>) {
@@ -1076,17 +1085,42 @@ pub(crate) async fn validate_user_token_with_dpop(
     htm: &str,
     htu: &str,
 ) -> Result<std::sync::Arc<crate::identity::TokenClaims>, (StatusCode, Json<serde_json::Value>)> {
-    let claims = state
+    let validated = state.identity.validate_token(realm_id, token);
+    bound_claims(validated, headers, state, realm_id, token, htm, htu).await
+}
+
+pub(crate) async fn validate_resource_token_with_dpop(
+    headers: &HeaderMap,
+    state: &AppState,
+    realm_id: &RealmId,
+    token: &str,
+    htm: &str,
+    htu: &str,
+) -> Result<std::sync::Arc<crate::identity::TokenClaims>, (StatusCode, Json<serde_json::Value>)> {
+    let validated = state
         .identity
-        .validate_token(realm_id, token)
-        .map_err(|e| {
-            credential_unavailable_response(&e).unwrap_or_else(|| {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    Json(serde_json::json!({"error": "invalid_token"})),
-                )
-            })
-        })?;
+        .validate_resource_token(realm_id, token)
+        .await;
+    bound_claims(validated, headers, state, realm_id, token, htm, htu).await
+}
+
+async fn bound_claims(
+    validated: Result<std::sync::Arc<crate::identity::TokenClaims>, crate::identity::IdentityError>,
+    headers: &HeaderMap,
+    state: &AppState,
+    realm_id: &RealmId,
+    token: &str,
+    htm: &str,
+    htu: &str,
+) -> Result<std::sync::Arc<crate::identity::TokenClaims>, (StatusCode, Json<serde_json::Value>)> {
+    let claims = validated.map_err(|e| {
+        credential_unavailable_response(&e).unwrap_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({"error": "invalid_token"})),
+            )
+        })
+    })?;
 
     if let Some(ref cnf) = claims.cnf {
         let proof = headers.get("dpop").and_then(|v| v.to_str().ok());
@@ -1095,6 +1129,7 @@ pub(crate) async fn validate_user_token_with_dpop(
 
     Ok(claims)
 }
+
 pub(crate) fn extract_bearer_token(
     headers: &HeaderMap,
 ) -> Result<String, (StatusCode, Json<serde_json::Value>)> {

@@ -710,32 +710,13 @@ impl ClientEngine for EmbeddedIdentityEngine {
         client_id: &crate::core::ClientId,
         client_secret: Option<&str>,
     ) -> Result<(), IdentityError> {
-        let client = self.get_client(realm_id, client_id)?;
-
-        let archived = client
-            .as_ref()
-            .is_some_and(|c| Self::refuse_inactive_client(c).is_err());
-
-        let Some(secret) = client_secret else {
-            return match client.as_ref() {
-                Some(c) if c.is_public() && !archived => Ok(()),
-                _ => Err(IdentityError::InvalidClientSecret),
-            };
-        };
-
-        let stored_hash = client.as_ref().and_then(OAuthClient::client_secret_hash);
-        let is_public = client.as_ref().is_some_and(OAuthClient::is_public);
-        let matched = Self::verify_presented_client_secret(stored_hash, secret)?;
-        if archived {
-            return Err(IdentityError::InvalidClientSecret);
+        if client_secret.is_some() {
+            return self.authenticate_confidential_client(realm_id, client_id, client_secret);
         }
-        if is_public {
-            return Ok(());
+        match self.get_client(realm_id, client_id)? {
+            Some(c) if c.is_public() && Self::refuse_inactive_client(&c).is_ok() => Ok(()),
+            _ => Err(IdentityError::InvalidClientSecret),
         }
-        if !matched {
-            return Err(IdentityError::InvalidClientSecret);
-        }
-        Ok(())
     }
 
     fn authenticate_confidential_client(

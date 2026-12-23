@@ -138,4 +138,4 @@ Hearth does not offer a built-in mode that delivers `/token` responses as `HttpO
 |---|---|
 | First authenticated request (PKCE flow, SDK quickstart) | [Getting Started](getting-started.mdx) |
 | Roles, groups, and the permissions claim | [RBAC guide](rbac.md) |
-| Session revocation and silent refresh | [Session version revocation](session-version-revocation.md) |
+| When a revocation takes effect | [Permission delivery](permission-delivery.mdx#refresh-token-revocation-caveat) |

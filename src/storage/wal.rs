@@ -1,9 +1,10 @@
 use crate::core::{RealmId, Timestamp};
 use crate::storage::encryption::{
-    self, counter_nonce, DataEncryptionKey, EncryptionHeader, KekId, ENCRYPTION_HEADER_SIZE,
+    self, counter_nonce, DataEncryptionKey, KekId, ENCRYPTION_HEADER_SIZE,
 };
 use crate::storage::error::{u32_len, StorageError};
-use crate::storage::fs::{Fs, FsFile};
+use crate::storage::fs::{FileBacking, Fs, FsFile};
+use crate::storage::manifest::Manifest;
 use crate::storage::migrations::{self, WAL_MAGIC, WAL_VERSION_CURRENT, WAL_VERSION_HEADER_SIZE};
 use std::collections::VecDeque;
 use std::io::SeekFrom;
@@ -294,6 +295,7 @@ impl Default for WalConfig {
 
 struct RotationState {
     dek: DataEncryptionKey,
+    first: u64,
     record_counter: u64,
 }
 
@@ -386,6 +388,8 @@ pub struct CommitProfileSnapshot {
     pub signal_ns: u64,
 }
 
+type PreRotateFn = Arc<dyn Fn(&Wal) -> Result<(), StorageError> + Send + Sync>;
+
 pub struct Wal {
     file: Mutex<Box<dyn FsFile>>,
     path: PathBuf,
@@ -394,7 +398,9 @@ pub struct Wal {
     kek: encryption::KeyEncryptionKey,
     kek_id: KekId,
     record_start: u64,
-    pre_rotate_fn: Option<Arc<dyn Fn() -> Result<(), StorageError> + Send + Sync>>,
+    pre_rotate_fn: Option<PreRotateFn>,
+    manifest: Option<Arc<Mutex<Manifest>>>,
+    opened_at: u64,
     group: Mutex<GroupState>,
     commit_signal: (Mutex<CommitSignal>, Condvar),
     sync_count: AtomicU64,
@@ -407,20 +413,12 @@ pub struct Wal {
 }
 
 struct RecordScan {
-    entries: Vec<WalEntry>,
     count: u64,
     valid_len: usize,
 }
 
-const SURVIVOR_PROBE_RECORD_WINDOW: u64 = 32;
-
-fn probe_survivors(
-    region: &[u8],
-    from: usize,
-    next_record_num: u64,
-    dek: &DataEncryptionKey,
-) -> Option<usize> {
-    const MIN_FRAME: usize = 4 + 16 + 4;
+fn probe_survivors(region: &[u8], from: usize) -> Option<usize> {
+    const MIN_FRAME: usize = 4 + encryption::TAG_SIZE + 4;
 
     let mut off = from;
     while off + MIN_FRAME <= region.len() {
@@ -429,7 +427,7 @@ fn probe_survivors(
             Err(_) => return None,
         };
         let len = u32::from_le_bytes(len_bytes) as usize;
-        if len < 16 || off + 4 + len + 4 > region.len() {
+        if len < encryption::TAG_SIZE || off + 4 + len + 4 > region.len() {
             off += 1;
             continue;
         }
@@ -438,16 +436,8 @@ fn probe_survivors(
             Ok(b) => b,
             Err(_) => return None,
         };
-        if u32::from_le_bytes(crc_bytes) != crc32fast::hash(ciphertext) {
-            off += 1;
-            continue;
-        }
-        for record_num in next_record_num..next_record_num + SURVIVOR_PROBE_RECORD_WINDOW {
-            let nonce = counter_nonce(record_num);
-            let aad = record_num.to_le_bytes();
-            if encryption::decrypt_section(ciphertext, dek, &nonce, &aad).is_ok() {
-                return Some(off);
-            }
+        if u32::from_le_bytes(crc_bytes) == crc32fast::hash(ciphertext) {
+            return Some(off);
         }
         off += 1;
     }
@@ -458,9 +448,8 @@ fn refuse_if_survivors(
     region: &[u8],
     corrupt_start: usize,
     recovered_records: u64,
-    dek: &DataEncryptionKey,
 ) -> Result<(), StorageError> {
-    match probe_survivors(region, corrupt_start + 1, recovered_records + 1, dek) {
+    match probe_survivors(region, corrupt_start + 1) {
         Some(survivor_off) => Err(StorageError::WalMidSegmentCorruption {
             corrupt_offset: V1_RECORD_OFFSET + corrupt_start as u64,
             survivor_offset: V1_RECORD_OFFSET + survivor_off as u64,
@@ -470,8 +459,14 @@ fn refuse_if_survivors(
     }
 }
 
-fn scan_records(region: &[u8], dek: &DataEncryptionKey) -> Result<RecordScan, StorageError> {
-    let mut entries = Vec::new();
+type RecordVisitor<'a> = dyn FnMut(u64, &[u8], WalEntry) -> Result<(), StorageError> + 'a;
+
+fn scan_records(
+    region: &[u8],
+    dek: &DataEncryptionKey,
+    skip: u64,
+    visit: &mut RecordVisitor<'_>,
+) -> Result<RecordScan, StorageError> {
     let mut pos: usize = 0;
     let mut valid_len: usize = 0;
     let mut record_num: u64 = 0;
@@ -486,8 +481,8 @@ fn scan_records(region: &[u8], dek: &DataEncryptionKey) -> Result<RecordScan, St
         let payload_len = u32::from_le_bytes(len_bytes) as usize;
         pos += 4;
 
-        if pos + payload_len + 4 > region.len() {
-            refuse_if_survivors(region, record_start, record_num, dek)?;
+        if payload_len < encryption::TAG_SIZE || pos + payload_len + 4 > region.len() {
+            refuse_if_survivors(region, record_start, record_num)?;
             break;
         }
 
@@ -503,7 +498,7 @@ fn scan_records(region: &[u8], dek: &DataEncryptionKey) -> Result<RecordScan, St
         pos += 4;
 
         if stored_crc != computed_crc {
-            refuse_if_survivors(region, record_start, record_num, dek)?;
+            refuse_if_survivors(region, record_start, record_num)?;
 
             if pos < region.len() {
                 tracing::warn!(
@@ -516,22 +511,21 @@ fn scan_records(region: &[u8], dek: &DataEncryptionKey) -> Result<RecordScan, St
             break;
         }
 
-        let nonce = counter_nonce(record_num);
-        let aad = record_num.to_le_bytes();
-        let plaintext = encryption::decrypt_section(ciphertext, dek, &nonce, &aad)?;
-
-        match WalEntry::deserialize(&plaintext) {
-            Ok(entry) => entries.push(entry),
-            Err(e) => {
-                return Err(StorageError::DeserializationFailed {
+        if record_num >= skip {
+            let nonce = counter_nonce(record_num);
+            let aad = record_num.to_le_bytes();
+            let plaintext = encryption::decrypt_section(ciphertext, dek, &nonce, &aad)?;
+            let entry = WalEntry::deserialize(&plaintext).map_err(|e| {
+                StorageError::DeserializationFailed {
                     reason: format!(
                         "WAL record {record_num} at offset {} authenticated but does not \
                          decode ({e}); refusing to open rather than discard it and every \
                          record after it — was this segment written by a newer binary?",
                         V1_RECORD_OFFSET + record_start as u64
                     ),
-                });
-            }
+                }
+            })?;
+            visit(record_num, &plaintext, entry)?;
         }
 
         record_num += 1;
@@ -539,78 +533,9 @@ fn scan_records(region: &[u8], dek: &DataEncryptionKey) -> Result<RecordScan, St
     }
 
     Ok(RecordScan {
-        entries,
         count: record_num,
         valid_len,
     })
-}
-
-fn rebuild_truncated_segment(
-    path: &Path,
-    fs: &dyn Fs,
-    kek: &encryption::KeyEncryptionKey,
-    kek_id: KekId,
-    entries: &[WalEntry],
-    size_hint: usize,
-) -> Result<DataEncryptionKey, StorageError> {
-    let new_dek = encryption::generate_dek()?;
-    let new_header = encryption::wrap_dek(&new_dek, kek, kek_id)?;
-
-    let mut rebuilt = Vec::with_capacity(size_hint);
-    rebuilt.extend_from_slice(&WAL_MAGIC);
-    rebuilt.extend_from_slice(&WAL_VERSION_CURRENT.to_le_bytes());
-    rebuilt.extend_from_slice(&new_header.to_bytes());
-
-    for (i, entry) in entries.iter().enumerate() {
-        let record_num = u64::try_from(i).map_err(|_| StorageError::Crypto {
-            reason: "WAL record count exceeds u64".to_string(),
-        })?;
-        let plaintext = entry.serialize()?;
-        let nonce = counter_nonce(record_num);
-        let aad = record_num.to_le_bytes();
-        let ciphertext = encryption::encrypt_section(&plaintext, &new_dek, &nonce, &aad)?;
-        let payload_len = u32_len(ciphertext.len())?;
-        rebuilt.extend_from_slice(&payload_len.to_le_bytes());
-        rebuilt.extend_from_slice(&ciphertext);
-        rebuilt.extend_from_slice(&crc32fast::hash(&ciphertext).to_le_bytes());
-    }
-
-    let staging = path.with_extension("wal-recovering");
-    {
-        let mut staged = fs.create(&staging)?;
-        staged.write_all(&rebuilt)?;
-        staged.sync_all()?;
-    }
-    fs.rename(&staging, path)?;
-    if let Some(parent) = path.parent() {
-        fs.sync_dir(parent)?;
-    }
-
-    Ok(new_dek)
-}
-
-fn write_fresh_header(
-    path: &Path,
-    file: &mut dyn FsFile,
-    fs: &dyn Fs,
-    kek: &encryption::KeyEncryptionKey,
-    kek_id: KekId,
-) -> Result<DataEncryptionKey, StorageError> {
-    let dek = encryption::generate_dek()?;
-    let enc_header = encryption::wrap_dek(&dek, kek, kek_id)?;
-
-    let mut header = Vec::with_capacity(V1_RECORD_START);
-    header.extend_from_slice(&WAL_MAGIC);
-    header.extend_from_slice(&WAL_VERSION_CURRENT.to_le_bytes());
-    header.extend_from_slice(&enc_header.to_bytes());
-    file.write_all(&header)?;
-    file.sync_all()?;
-
-    if let Some(parent) = path.parent() {
-        fs.sync_dir(parent)?;
-    }
-
-    Ok(dek)
 }
 
 fn repair_partial_header(
@@ -618,7 +543,7 @@ fn repair_partial_header(
     file: &mut dyn FsFile,
     file_size: u64,
 ) -> Result<u64, StorageError> {
-    if file_size == 0 || file_size >= V1_RECORD_OFFSET {
+    if file_size == 0 || file_size > V1_RECORD_OFFSET {
         return Ok(file_size);
     }
 
@@ -626,9 +551,11 @@ fn repair_partial_header(
     file.seek(SeekFrom::Start(0))?;
     file.read_to_end(&mut head)?;
 
-    let partial_v1 = head.starts_with(&WAL_MAGIC);
+    let short = head.len() < V1_RECORD_START;
+    let partial_v1 = short && head.starts_with(&WAL_MAGIC);
     let partial_v0 = !partial_v1 && head.len() < ENCRYPTION_HEADER_SIZE;
-    if !(partial_v1 || partial_v0) {
+    let never_written = head.iter().all(|byte| *byte == 0);
+    if !(partial_v1 || partial_v0 || never_written) {
         file.seek(SeekFrom::Start(0))?;
         return Ok(file_size);
     }
@@ -636,7 +563,7 @@ fn repair_partial_header(
     tracing::warn!(
         path = %path.display(),
         header_bytes = file_size,
-        "WAL recovery: header is shorter than one complete header (write fault \
+        "WAL recovery: header is incomplete (write fault or power loss \
          during segment creation or rotation) — re-initialising an empty \
          segment; no record can be lost because the record region starts at \
          byte 82"
@@ -654,96 +581,86 @@ impl Wal {
         kek: &encryption::KeyEncryptionKey,
         kek_id: KekId,
     ) -> Result<Self, StorageError> {
+        Self::open_listed(path, config, fs, kek, kek_id, None)
+    }
+
+    pub(crate) fn open_listed(
+        path: &Path,
+        config: WalConfig,
+        fs: &dyn Fs,
+        kek: &encryption::KeyEncryptionKey,
+        kek_id: KekId,
+        manifest: Option<Arc<Mutex<Manifest>>>,
+    ) -> Result<Self, StorageError> {
+        let listed = manifest.as_deref();
+        let first = segment::first_record(path, fs, listed)?;
         let mut file = fs.open_append(path)?;
         let file_size = file.seek(SeekFrom::End(0))?;
 
         let file_size = repair_partial_header(path, &mut *file, file_size)?;
 
-        let (dek, record_count) = if file_size == 0 {
-            let dek = write_fresh_header(path, &mut *file, fs, kek, kek_id)?;
-            (dek, 0u64)
+        let (segment, count) = if file_size == 0 {
+            let fresh = NewSegment::generate(kek, kek_id)?;
+            segment::announce(listed, &fresh, first)?;
+            file.write_all(&fresh.header_bytes())?;
+            file.sync_all()?;
+            segment::sync_parent(path, fs)?;
+            (fresh, 0)
         } else {
-            let mut all_data = Vec::new();
-            file.seek(SeekFrom::Start(0))?;
-            file.read_to_end(&mut all_data)?;
-
-            let (all_data, persist_migration) = if all_data.starts_with(&WAL_MAGIC) {
-                if all_data.len() < WAL_VERSION_HEADER_SIZE {
-                    return Err(StorageError::Crypto {
-                        reason: "WAL version header is truncated".to_string(),
-                    });
-                }
-                let version = u16::from_le_bytes([all_data[4], all_data[5]]);
-                if version > WAL_VERSION_CURRENT {
-                    return Err(StorageError::UnsupportedWalVersion { found: version });
-                }
-                (all_data, false)
-            } else {
-                let migrated = migrations::apply_migrations(&all_data, 0, WAL_VERSION_CURRENT)?;
-                (migrated, true)
-            };
-
-            let enc_start = WAL_VERSION_HEADER_SIZE;
-            let enc_end = enc_start + ENCRYPTION_HEADER_SIZE;
-
-            if all_data.len() < enc_end {
-                return Err(StorageError::Crypto {
-                    reason: format!("WAL file too small for headers: {} bytes", all_data.len()),
-                });
+            let mut data = fs.map_readonly(path)?;
+            let migrate = !data.starts_with(&WAL_MAGIC);
+            if migrate {
+                data =
+                    FileBacking::Heap(migrations::apply_migrations(&data, 0, WAL_VERSION_CURRENT)?);
             }
+            let current = NewSegment::read(&data, kek)?;
 
-            let header_arr: [u8; ENCRYPTION_HEADER_SIZE] = all_data[enc_start..enc_end]
-                .try_into()
-                .map_err(|_| StorageError::Crypto {
-                    reason: "failed to read WAL encryption header".to_string(),
-                })?;
-
-            let enc_header = EncryptionHeader::from_bytes(&header_arr);
-            let dek = encryption::unwrap_dek(&enc_header, kek)?;
-
-            let record_data = &all_data[enc_end..];
-            let scan = scan_records(record_data, &dek)?;
+            let record_data = &data[V1_RECORD_START..];
+            let scan = scan_records(record_data, &current.dek, 0, &mut |_, _, _| Ok(()))?;
 
             if scan.valid_len == record_data.len() {
-                if persist_migration {
+                if migrate {
                     file.set_len(0)?;
                     file.seek(SeekFrom::Start(0))?;
-                    file.write_all(&all_data)?;
+                    file.write_all(&data)?;
                     file.sync_all()?;
                 }
-                file.seek(SeekFrom::End(0))?;
-                (dek, scan.count)
+                (current, scan.count)
             } else {
                 tracing::warn!(
                     discarded_bytes = record_data.len() - scan.valid_len,
                     recovered_records = scan.count,
                     "WAL recovery: truncating corrupt tail and re-keying segment"
                 );
-
-                let new_dek = rebuild_truncated_segment(
+                let fresh = NewSegment::generate(kek, kek_id)?;
+                segment::announce(listed, &fresh, first)?;
+                segment::rebuild(
                     path,
                     fs,
-                    kek,
-                    kek_id,
-                    &scan.entries,
-                    enc_end + scan.valid_len,
+                    &fresh,
+                    &record_data[..scan.valid_len],
+                    &current.dek,
                 )?;
-
                 file = fs.open_append(path)?;
-                file.seek(SeekFrom::End(0))?;
-                (new_dek, scan.count)
+                (fresh, scan.count)
             }
         };
+        file.seek(SeekFrom::End(0))?;
+        let first = segment::first_after_restart(listed, first, count)?;
+        segment::settle(listed, &segment, first)?;
 
         Ok(Self {
             file: Mutex::new(file),
             path: path.to_path_buf(),
             config,
             rotation: Mutex::new(RotationState {
-                dek,
-                record_counter: record_count,
+                dek: segment.dek,
+                first,
+                record_counter: count,
             }),
             pre_rotate_fn: None,
+            manifest,
+            opened_at: first + count,
             kek: kek.clone_key(),
             kek_id,
             record_start: V1_RECORD_OFFSET,
@@ -761,6 +678,54 @@ impl Wal {
             #[cfg(feature = "test-hooks")]
             commit_barrier: None,
         })
+    }
+
+    pub(crate) fn replay(
+        &self,
+        fs: &dyn Fs,
+        flushed: u64,
+        visit: &mut dyn FnMut(u64, &WalEntry) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let (dek, first) = {
+            let rot = self.lock_rotation()?;
+            (rot.dek.clone_key(), rot.first)
+        };
+        let data = fs.map_readonly(&self.path)?;
+        scan_records(
+            &data[V1_RECORD_START..],
+            &dek,
+            flushed.saturating_sub(first),
+            &mut |record_num, _, entry| visit(first + record_num, &entry),
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn covered_by<R>(
+        &self,
+        take_rows: impl FnOnce() -> Result<R, StorageError>,
+    ) -> Result<(u64, R), StorageError> {
+        if self.config.sync_mode == SyncMode::EveryWrite {
+            let gs = self
+                .group
+                .lock()
+                .map_err(|_| StorageError::Io(std::io::Error::other("WAL group mutex poisoned")))?;
+            return Ok((self.position_of(gs.next_ticket), take_rows()?));
+        }
+        let written = {
+            let rot = self.lock_rotation()?;
+            rot.first + rot.record_counter
+        };
+        Ok((written, take_rows()?))
+    }
+
+    fn position_of(&self, ticket: u64) -> u64 {
+        self.opened_at + ticket - 1
+    }
+
+    fn lock_rotation(&self) -> Result<std::sync::MutexGuard<'_, RotationState>, StorageError> {
+        self.rotation
+            .lock()
+            .map_err(|_| StorageError::Io(std::io::Error::other("rotation mutex poisoned")))
     }
 
     pub fn append(&self, entry: &WalEntry) -> Result<(), StorageError> {
@@ -784,6 +749,15 @@ impl Wal {
         self.fenced.load(Ordering::Acquire)
     }
 
+    pub(crate) fn refuse_if_fenced(&self) -> Result<(), StorageError> {
+        if self.is_fenced() {
+            return Err(StorageError::Io(std::io::Error::other(
+                "WAL fenced after write fault — all subsequent writes rejected",
+            )));
+        }
+        Ok(())
+    }
+
     pub(crate) fn enqueue_entry<A, F>(
         &self,
         entry: &WalEntry,
@@ -794,11 +768,7 @@ impl Wal {
         A: FnOnce() -> Result<(), StorageError>,
         F: FnOnce() -> Result<(), StorageError>,
     {
-        if self.fenced.load(Ordering::Acquire) {
-            return Err(StorageError::Io(std::io::Error::other(
-                "WAL fenced after write fault — all subsequent writes rejected",
-            )));
-        }
+        self.refuse_if_fenced()?;
 
         let plaintext = entry.serialize()?;
 
@@ -878,11 +848,7 @@ impl Wal {
         A: FnOnce() -> Result<(), StorageError>,
         F: FnOnce() -> Result<(), StorageError>,
     {
-        if self.fenced.load(Ordering::Acquire) {
-            return Err(StorageError::Io(std::io::Error::other(
-                "WAL fenced after write fault — all subsequent writes rejected",
-            )));
-        }
+        self.refuse_if_fenced()?;
 
         let plaintext = entry.serialize()?;
 
@@ -985,13 +951,18 @@ impl Wal {
             .file
             .lock()
             .map_err(|_| StorageError::Io(std::io::Error::other("WAL mutex poisoned")))?;
+        self.refuse_if_fenced()?;
 
         let file_size = file.seek(SeekFrom::End(0))?;
         let approx_record_size = 4 + plaintext.len() as u64 + encryption::TAG_SIZE as u64 + 4;
         let rotated =
             if self.config.max_size > 0 && file_size + approx_record_size > self.config.max_size {
                 pre_rotate()?;
-                self.rotate_locked(&mut **file)?;
+                let next = {
+                    let rot = self.lock_rotation()?;
+                    rot.first + rot.record_counter
+                };
+                self.rotate_locked(&mut **file, next)?;
                 true
             } else {
                 false
@@ -1009,26 +980,16 @@ impl Wal {
 
         // INVARIANT: every mutation of `rotation.record_counter` — here, in
         // `commit_batch`, and in `rotate_locked` — happens while this same file
-        // mutex is held.  No other writer can take a record number between the
-        // reservation below and the rollback, so releasing it is race-free.
-        let (record_num, nonce, aad, dek) = {
-            let mut rot = self
-                .rotation
-                .lock()
-                .map_err(|_| StorageError::Io(std::io::Error::other("rotation mutex poisoned")))?;
-            let record_num = rot.record_counter;
-            rot.record_counter += 1;
-            let nonce = counter_nonce(record_num);
-            let aad = record_num.to_le_bytes();
-            let mut dek_bytes = [0u8; 32];
-            dek_bytes.copy_from_slice(rot.dek.as_bytes());
-            (
-                record_num,
-                nonce,
-                aad,
-                DataEncryptionKey::from_bytes(dek_bytes),
-            )
+        // mutex is held, so no other writer can take this record number. The
+        // counter moves only after the record is in the file: `covered_by`
+        // reads it without the file mutex, and a flush must not list a record
+        // number as covered that a later record can still get.
+        let (record_num, dek) = {
+            let rot = self.lock_rotation()?;
+            (rot.record_counter, rot.dek.clone_key())
         };
+        let nonce = counter_nonce(record_num);
+        let aad = record_num.to_le_bytes();
 
         let write_result: Result<(), StorageError> = (|| {
             let ciphertext = encryption::encrypt_section(plaintext, &dek, &nonce, &aad)?;
@@ -1046,11 +1007,6 @@ impl Wal {
         if let Err(err) = write_result {
             match file.set_len(base_len) {
                 Ok(()) => {
-                    if let Ok(mut rot) = self.rotation.lock() {
-                        rot.record_counter = record_num;
-                    } else {
-                        self.engage_fence("record_counter_unreleasable");
-                    }
                     file.seek(SeekFrom::End(0))?;
                 }
                 Err(truncate_err) => {
@@ -1065,6 +1021,7 @@ impl Wal {
             }
             return Err(err);
         }
+        self.lock_rotation()?.record_counter = record_num + 1;
 
         Ok(())
     }
@@ -1128,6 +1085,7 @@ impl Wal {
                 .file
                 .lock()
                 .map_err(|_| StorageError::Io(std::io::Error::other("WAL file mutex poisoned")))?;
+            self.refuse_if_fenced()?;
 
             let file_size = file.seek(SeekFrom::End(0))?;
             let approx_total: u64 = batch
@@ -1140,7 +1098,7 @@ impl Wal {
                 if let Some(f) = pre_rotate {
                     f()?;
                 }
-                self.rotate_locked(&mut **file)?;
+                self.rotate_locked(&mut **file, self.position_of(batch[0].ticket))?;
                 segment_start = self.record_start;
             }
             self.segment_len
@@ -1148,14 +1106,10 @@ impl Wal {
 
             let t_encrypt = Instant::now();
             let (first_record_num, dek) = {
-                let mut rot = self.rotation.lock().map_err(|_| {
-                    StorageError::Io(std::io::Error::other("rotation mutex poisoned"))
-                })?;
+                let mut rot = self.lock_rotation()?;
                 let first = rot.record_counter;
                 rot.record_counter += batch.len() as u64;
-                let mut dek_bytes = [0u8; 32];
-                dek_bytes.copy_from_slice(rot.dek.as_bytes());
-                (first, DataEncryptionKey::from_bytes(dek_bytes))
+                (first, rot.dek.clone_key())
             };
 
             let cipher = encryption::SectionCipher::new(&dek)?;
@@ -1232,15 +1186,7 @@ impl Wal {
             .lock()
             .map_err(|_| StorageError::Io(std::io::Error::other("WAL mutex poisoned")))?;
 
-        let dek = {
-            let rot = self
-                .rotation
-                .lock()
-                .map_err(|_| StorageError::Io(std::io::Error::other("rotation mutex poisoned")))?;
-            let mut bytes = [0u8; 32];
-            bytes.copy_from_slice(rot.dek.as_bytes());
-            DataEncryptionKey::from_bytes(bytes)
-        };
+        let dek = self.lock_rotation()?.dek.clone_key();
 
         let file_size = file.seek(SeekFrom::End(0))?;
         if file_size <= self.record_start {
@@ -1251,7 +1197,12 @@ impl Wal {
         file.seek(SeekFrom::Start(self.record_start))?;
         file.read_to_end(&mut all_data)?;
 
-        Ok(scan_records(&all_data, &dek)?.entries)
+        let mut entries = Vec::new();
+        scan_records(&all_data, &dek, 0, &mut |_, _, entry| {
+            entries.push(entry);
+            Ok(())
+        })?;
+        Ok(entries)
     }
 
     pub fn sync(&self) -> Result<(), StorageError> {
@@ -1292,7 +1243,7 @@ impl Wal {
 
     pub(crate) fn set_pre_rotate_fn(
         &mut self,
-        f: impl Fn() -> Result<(), StorageError> + Send + Sync + 'static,
+        f: impl Fn(&Self) -> Result<(), StorageError> + Send + Sync + 'static,
     ) {
         self.pre_rotate_fn = Some(Arc::new(f));
     }
@@ -1300,37 +1251,29 @@ impl Wal {
     #[cfg(test)]
     pub(crate) fn run_pre_rotate_fn(&self) -> Result<(), StorageError> {
         match self.pre_rotate_fn {
-            Some(ref flush) => flush(),
+            Some(ref flush) => flush(self),
             None => Ok(()),
         }
     }
 
-    fn rotate_locked(&self, file: &mut dyn FsFile) -> Result<(), StorageError> {
-        let new_dek = encryption::generate_dek()?;
-        let mut kek_bytes = [0u8; 32];
-        kek_bytes.copy_from_slice(self.kek.as_bytes());
-        let kek = encryption::KeyEncryptionKey::from_bytes(kek_bytes);
-        let new_enc_header = encryption::wrap_dek(&new_dek, &kek, self.kek_id)?;
+    fn rotate_locked(&self, file: &mut dyn FsFile, next: u64) -> Result<(), StorageError> {
+        let fresh = NewSegment::generate(&self.kek, self.kek_id)?;
 
         if let Some(ref flush) = self.pre_rotate_fn {
-            flush()?;
+            flush(self)?;
         }
+        let listed = self.manifest.as_deref();
+        segment::announce(listed, &fresh, next)?;
         self.early_flush_claimed.store(false, Ordering::Release);
 
         let rotate_result: Result<(), StorageError> = (|| {
             file.set_len(0)?;
             file.seek(SeekFrom::Start(0))?;
-
-            let mut header = Vec::with_capacity(V1_RECORD_START);
-            header.extend_from_slice(&WAL_MAGIC);
-            header.extend_from_slice(&WAL_VERSION_CURRENT.to_le_bytes());
-            header.extend_from_slice(&new_enc_header.to_bytes());
-            file.write_all(&header)?;
-
-            if self.config.sync_mode == SyncMode::EveryWrite {
+            file.write_all(&fresh.header_bytes())?;
+            if listed.is_some() || self.config.sync_mode == SyncMode::EveryWrite {
                 file.sync_all()?;
             }
-            Ok(())
+            segment::settle(listed, &fresh, next)
         })();
 
         if let Err(err) = rotate_result {
@@ -1343,15 +1286,10 @@ impl Wal {
             return Err(err);
         }
 
-        {
-            let mut rot = self
-                .rotation
-                .lock()
-                .map_err(|_| StorageError::Io(std::io::Error::other("rotation mutex poisoned")))?;
-            rot.dek = new_dek;
-            rot.record_counter = 0;
-        }
-
+        let mut rot = self.lock_rotation()?;
+        rot.dek = fresh.dek;
+        rot.first = next;
+        rot.record_counter = 0;
         Ok(())
     }
 }
@@ -1366,6 +1304,10 @@ impl std::fmt::Debug for Wal {
             .finish_non_exhaustive()
     }
 }
+
+pub(crate) mod segment;
+
+use segment::NewSegment;
 
 #[cfg(test)]
 mod tests;
