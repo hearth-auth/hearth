@@ -1548,7 +1548,7 @@ struct UserReadFault {
     realm_armed: Arc<AtomicBool>,
     one_shot: Arc<Mutex<Option<Vec<u8>>>>,
     client_seen: AtomicBool,
-    one_shot_live: AtomicBool,
+    one_shot_live: Arc<AtomicBool>,
     one_shot_fired: Arc<AtomicBool>,
 }
 
@@ -1644,6 +1644,7 @@ struct FaultRig {
     realm_armed: Arc<AtomicBool>,
     rbac: Arc<dyn RbacEngine>,
     one_shot: Arc<Mutex<Option<Vec<u8>>>>,
+    one_shot_live: Arc<AtomicBool>,
     one_shot_fired: Arc<AtomicBool>,
 }
 
@@ -1661,6 +1662,7 @@ fn fault_rig_with(config: Option<RealmConfig>, pending: Vec<RequiredAction>) -> 
     let arm_on_client_read = Arc::new(AtomicBool::new(false));
     let realm_armed = Arc::new(AtomicBool::new(false));
     let one_shot = Arc::new(Mutex::new(None));
+    let one_shot_live = Arc::new(AtomicBool::new(false));
     let one_shot_fired = Arc::new(AtomicBool::new(false));
     let storage: Arc<dyn StorageEngine> = Arc::new(UserReadFault {
         inner,
@@ -1669,7 +1671,7 @@ fn fault_rig_with(config: Option<RealmConfig>, pending: Vec<RequiredAction>) -> 
         realm_armed: Arc::clone(&realm_armed),
         one_shot: Arc::clone(&one_shot),
         client_seen: AtomicBool::new(false),
-        one_shot_live: AtomicBool::new(false),
+        one_shot_live: Arc::clone(&one_shot_live),
         one_shot_fired: Arc::clone(&one_shot_fired),
     });
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
@@ -1743,6 +1745,7 @@ fn fault_rig_with(config: Option<RealmConfig>, pending: Vec<RequiredAction>) -> 
         realm_armed,
         rbac,
         one_shot,
+        one_shot_live,
         one_shot_fired,
     }
 }
@@ -1900,6 +1903,7 @@ async fn authorize_fails_closed_when_the_role_mfa_lookup_errors() {
     {
         *rig.one_shot.lock().unwrap() = Some(RBAC_USER_ASSIGNMENT_PREFIX.to_vec());
     }
+    rig.one_shot_live.store(true, Ordering::SeqCst);
     let resp = fault_get(&rig, &plain_uri(&client, ""), &cookies).await;
     assert!(
         rig.one_shot_fired.load(Ordering::SeqCst),
