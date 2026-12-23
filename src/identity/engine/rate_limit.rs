@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{RealmId, UserId};
+use crate::core::{LockUnpoisoned, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -129,7 +129,7 @@ impl EmbeddedIdentityEngine {
         self.restore_tracker_rows(
             realm_id,
             &keys::attempt_tracker_scan_prefix(),
-            &mut self.attempt_trackers.lock().expect("tracker lock"),
+            &mut self.attempt_trackers.lock_unpoisoned(),
             (max_attempts, lockout_micros, now),
             user_key(Self::tracker_key),
         );
@@ -138,10 +138,7 @@ impl EmbeddedIdentityEngine {
         self.restore_tracker_rows(
             realm_id,
             &keys::ip_login_tracker_scan_prefix(),
-            &mut self
-                .ip_login_rate_trackers
-                .lock()
-                .expect("ip login tracker lock"),
+            &mut self.ip_login_rate_trackers.lock_unpoisoned(),
             (rate_limit.ip_max_attempts, rate_limit.ip_window_micros, now),
             |ip| Some(Self::ip_login_tracker_key(realm_id, ip)),
         );
@@ -149,7 +146,7 @@ impl EmbeddedIdentityEngine {
         self.restore_tracker_rows(
             realm_id,
             &keys::mfa_tracker_scan_prefix(),
-            &mut self.mfa_attempt_trackers.lock().expect("mfa tracker lock"),
+            &mut self.mfa_attempt_trackers.lock_unpoisoned(),
             (Self::MFA_MAX_ATTEMPTS, Self::MFA_LOCKOUT_MICROS, now),
             user_key(Self::mfa_tracker_key),
         );
@@ -157,10 +154,7 @@ impl EmbeddedIdentityEngine {
         self.restore_tracker_rows(
             realm_id,
             &keys::magic_link_rl_scan_prefix(),
-            &mut self
-                .magic_link_rate_trackers
-                .lock()
-                .expect("magic link tracker lock"),
+            &mut self.magic_link_rate_trackers.lock_unpoisoned(),
             (
                 Self::MAGIC_LINK_MAX_REQUESTS,
                 Self::MAGIC_LINK_RATE_WINDOW_MICROS,
@@ -172,10 +166,7 @@ impl EmbeddedIdentityEngine {
         self.restore_tracker_rows(
             realm_id,
             &keys::password_reset_rl_scan_prefix(),
-            &mut self
-                .password_reset_rate_trackers
-                .lock()
-                .expect("password reset tracker lock"),
+            &mut self.password_reset_rate_trackers.lock_unpoisoned(),
             (
                 Self::PASSWORD_RESET_MAX_REQUESTS,
                 Self::PASSWORD_RESET_RATE_WINDOW_MICROS,
@@ -191,10 +182,7 @@ impl EmbeddedIdentityEngine {
         self.restore_tracker_rows(
             realm_id,
             &keys::registration_email_rl_scan_prefix(),
-            &mut self
-                .registration_email_rate_trackers
-                .lock()
-                .expect("registration email tracker lock"),
+            &mut self.registration_email_rate_trackers.lock_unpoisoned(),
             (
                 Self::REGISTRATION_EMAIL_MAX_REQUESTS,
                 Self::REGISTRATION_RATE_WINDOW_MICROS,
@@ -257,7 +245,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
         let key = Self::tracker_key(realm_id, user_id);
-        let trackers = self.attempt_trackers.lock().expect("tracker lock");
+        let trackers = self.attempt_trackers.lock_unpoisoned();
         if let Some(tracker) = trackers.get(&key) {
             if tracker.failed_count >= max_attempts {
                 let now = self.clock.now().as_micros();
@@ -273,7 +261,7 @@ impl EmbeddedIdentityEngine {
     pub(super) fn record_failed_attempt(&self, realm_id: &RealmId, user_id: &UserId) -> u32 {
         let key = Self::tracker_key(realm_id, user_id);
         let now = self.clock.now().as_micros();
-        let mut trackers = self.attempt_trackers.lock().expect("tracker lock");
+        let mut trackers = self.attempt_trackers.lock_unpoisoned();
         let tracker = trackers.entry(key).or_insert(AttemptTracker {
             failed_count: 0,
             last_failure_micros: now,
@@ -300,7 +288,7 @@ impl EmbeddedIdentityEngine {
 
     pub(super) fn clear_attempts(&self, realm_id: &RealmId, user_id: &UserId) {
         let key = Self::tracker_key(realm_id, user_id);
-        let mut trackers = self.attempt_trackers.lock().expect("tracker lock");
+        let mut trackers = self.attempt_trackers.lock_unpoisoned();
         trackers.remove(&key);
         drop(trackers);
 
@@ -341,10 +329,7 @@ impl EmbeddedIdentityEngine {
             return 0;
         }
         let key = Self::ip_login_tracker_key(realm_id, ip);
-        let trackers = self
-            .ip_login_rate_trackers
-            .lock()
-            .expect("ip login tracker lock");
+        let trackers = self.ip_login_rate_trackers.lock_unpoisoned();
         if let Some(tracker) = trackers.get(&key) {
             if tracker.failed_count >= self.config.rate_limit.ip_max_attempts {
                 let now = self.clock.now().as_micros();
@@ -367,10 +352,7 @@ impl EmbeddedIdentityEngine {
             return Ok(());
         }
         let key = Self::ip_login_tracker_key(realm_id, ip);
-        let trackers = self
-            .ip_login_rate_trackers
-            .lock()
-            .expect("ip login tracker lock");
+        let trackers = self.ip_login_rate_trackers.lock_unpoisoned();
         if let Some(tracker) = trackers.get(&key) {
             if tracker.failed_count >= self.config.rate_limit.ip_max_attempts {
                 let now = self.clock.now().as_micros();
@@ -390,10 +372,7 @@ impl EmbeddedIdentityEngine {
         let key = Self::ip_login_tracker_key(realm_id, ip);
         let now = self.clock.now().as_micros();
         let new_count = {
-            let mut trackers = self
-                .ip_login_rate_trackers
-                .lock()
-                .expect("ip login tracker lock");
+            let mut trackers = self.ip_login_rate_trackers.lock_unpoisoned();
             let tracker = trackers.entry(key).or_insert(AttemptTracker {
                 failed_count: 0,
                 last_failure_micros: now,

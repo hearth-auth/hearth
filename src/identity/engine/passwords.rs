@@ -1,7 +1,7 @@
 use secrecy::ExposeSecret;
 
 use crate::audit::AuditAction;
-use crate::core::{RealmId, Timestamp, UserId};
+use crate::core::{LockUnpoisoned, RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, CleartextPassword, CredentialConfig, StoredCredential};
 use crate::identity::error::IdentityError;
 use crate::identity::prelude::*;
@@ -295,7 +295,7 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
     ) -> Option<std::time::Duration> {
         let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
-        let trackers = self.attempt_trackers.lock().expect("tracker lock");
+        let trackers = self.attempt_trackers.lock_unpoisoned();
         let tracker = trackers.get(&Self::tracker_key(realm_id, user_id))?;
         remaining_lockout(
             tracker,
@@ -444,7 +444,7 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         let token_hash = hex::encode(sha2::Sha256::digest(ra_session_token.as_bytes()));
         let marker = keys::encode_consumed_ra_password(&token_hash);
         let lock = self.token_redemption_lock(&format!("ra-password:{token_hash}"));
-        let _guard = lock.lock().expect("token_redemption_lock poisoned");
+        let _guard = lock.lock();
         if !self.claim_single_use(realm_id, &marker, ra_expires_at)? {
             return Err(IdentityError::InvalidToken);
         }

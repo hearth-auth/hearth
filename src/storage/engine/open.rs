@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use fs2::FileExt as _;
 
-use crate::core::{EpochCell, RealmId};
+use crate::core::{EpochCell, LockUnpoisoned, RealmId};
 use crate::storage::block_cache::BlockCache;
 use crate::storage::encryption::{self, KekId, KeyEncryptionKey};
 use crate::storage::error::StorageError;
@@ -26,7 +26,7 @@ pub(super) fn lock_data_dir(
         .canonicalize()
         .unwrap_or_else(|_| data_dir.to_path_buf());
     {
-        let mut dirs = OPEN_DIRS.lock().expect("OPEN_DIRS mutex poisoned");
+        let mut dirs = OPEN_DIRS.lock_unpoisoned();
         if !dirs.insert(canonical_dir.clone()) {
             return Err(StorageError::AlreadyLocked {
                 data_dir: data_dir.to_path_buf(),

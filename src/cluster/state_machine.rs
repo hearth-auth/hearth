@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::io::{BufReader, Read};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Instant;
 
 use openraft::storage::RaftSnapshotBuilder;
@@ -219,6 +219,7 @@ pub struct HearthStateMachine {
     observer: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
     read_gate: Option<Arc<ReadGate>>,
     retired: Arc<RetiredNodes>,
+    alive: Arc<()>,
 }
 
 impl HearthStateMachine {
@@ -245,6 +246,7 @@ impl HearthStateMachine {
             observer,
             read_gate: None,
             retired: Arc::new(RetiredNodes::new(retired)),
+            alive: Arc::new(()),
         })
     }
 
@@ -265,6 +267,10 @@ impl HearthStateMachine {
     #[must_use]
     pub fn retired_nodes(&self) -> Arc<RetiredNodes> {
         Arc::clone(&self.retired)
+    }
+
+    pub(crate) fn alive(&self) -> Weak<()> {
+        Arc::downgrade(&self.alive)
     }
 
     #[must_use]

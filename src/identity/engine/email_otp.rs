@@ -1,4 +1,4 @@
-use crate::core::RealmId;
+use crate::core::{LockUnpoisoned, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -129,9 +129,7 @@ impl EmbeddedIdentityEngine {
         let redemption_lock =
             self.otp_redemption_lock(&Self::pending_otp_lock_key(realm_id, "email", nonce));
         // INVARIANT: sync window only — no `.await` between here and return.
-        let _redemption_guard = redemption_lock
-            .lock()
-            .expect("otp redemption lock poisoned");
+        let _redemption_guard = redemption_lock.lock_unpoisoned();
 
         let bytes = self
             .storage

@@ -79,6 +79,7 @@ mod clients;
 mod delegation;
 mod dpop_replay;
 mod email_links;
+mod locks_after_a_panic;
 mod login_rate_limit;
 mod mfa_verification;
 mod password_auth;

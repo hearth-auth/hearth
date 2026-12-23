@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{ClientId, CustomClaims, RealmId, SessionId, UserId};
+use crate::core::{ClientId, CustomClaims, LockUnpoisoned, RealmId, SessionId, UserId};
 use crate::identity::claims_config::ClaimTarget;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
@@ -380,7 +380,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
 
         let jti_key = keys::encode_dpop_jti(jti);
         let lock = self.jwt_bearer_jti_lock(realm_id);
-        let _guard = lock.lock().expect("jti lock poisoned");
+        let _guard = lock.lock();
 
         let expires_at = now_secs.saturating_add(DPOP_MAX_AGE_SECS);
         if self
@@ -396,10 +396,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
 
     fn get_realm_dpop_nonce_secret(&self, realm_id: &RealmId) -> Result<[u8; 32], IdentityError> {
         {
-            let cache = self
-                .dpop_nonce_cache
-                .lock()
-                .expect("dpop_nonce_cache poisoned");
+            let cache = self.dpop_nonce_cache.lock_unpoisoned();
             if let Some(secret) = cache.get(realm_id) {
                 return Ok(*secret);
             }
@@ -444,10 +441,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
             bytes
         };
 
-        let mut cache = self
-            .dpop_nonce_cache
-            .lock()
-            .expect("dpop_nonce_cache poisoned");
+        let mut cache = self.dpop_nonce_cache.lock_unpoisoned();
         cache.insert(realm_id.clone(), secret);
         Ok(secret)
     }

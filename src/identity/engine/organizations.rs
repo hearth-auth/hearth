@@ -1,5 +1,5 @@
 use crate::audit::{AuditAction, AuditContext, AuditMetadata};
-use crate::core::{AgentId, InvitationId, OrganizationId, RealmId, UserId};
+use crate::core::{AgentId, InvitationId, LockUnpoisoned, OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::prelude::*;
 use crate::identity::types::{
@@ -40,7 +40,7 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::ReservedSlug { slug: slug.clone() });
         }
 
-        let _slug_guard = self.org_write_lock.lock().expect("org write lock");
+        let _slug_guard = self.org_write_lock.lock_unpoisoned();
         let slug_key = keys::encode_org_slug(&slug);
         if self
             .storage

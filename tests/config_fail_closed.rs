@@ -266,3 +266,28 @@ fn a_lifetime_that_cannot_be_applied_is_refused() {
         assert!(!message.contains(field), "{field}: 10m: {message:?}");
     }
 }
+
+#[test]
+fn a_timeout_that_no_timer_can_hold_is_refused() {
+    for key in [
+        "request_timeout_secs",
+        "shutdown_timeout_secs",
+        "header_read_timeout_secs",
+        "tls_handshake_timeout_secs",
+        "http2_keepalive_interval_secs",
+    ] {
+        let issues_for = |seconds: u64| {
+            let tail = format!("operational:\n  {key}: {seconds}\n");
+            Config::from_yaml_str(&prod_yaml("", "", &tail))
+                .map_or_else(|e| e.to_string(), |_| String::new())
+        };
+        let field = format!("operational.{key}");
+        let hundred_years = 36_500 * 86_400;
+        for seconds in [hundred_years + 1, 9_223_372_036_854_775_807] {
+            let message = issues_for(seconds);
+            assert!(message.contains(&field), "{field}: {seconds}: {message:?}");
+        }
+        let message = issues_for(hundred_years);
+        assert!(!message.contains(&field), "{field}: {message:?}");
+    }
+}

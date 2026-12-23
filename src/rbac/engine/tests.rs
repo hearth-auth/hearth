@@ -1129,3 +1129,15 @@ fn a_bump_reaches_the_bumper_while_it_lives() {
     engine.bump_sv_for_user(&realm, &UserId::generate());
     assert_eq!(counts.0.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
+
+#[test]
+fn a_panic_under_the_assignment_lock_does_not_stop_later_assignments() {
+    let (engine, realm) = mk_engine();
+    let role = mk_role(&engine, &realm, "reader", "docs.read");
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = engine.assign_write_lock.lock().expect("lock");
+        panic!("a request panics while it holds the lock");
+    }));
+    assert!(panicked.is_err_and(|_| engine.assign_write_lock.is_poisoned()));
+    assign(&engine, &realm, &UserId::generate(), &role);
+}

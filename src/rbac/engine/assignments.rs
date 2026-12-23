@@ -1,4 +1,4 @@
-use crate::core::{OrganizationId, RealmId, UserId};
+use crate::core::{LockUnpoisoned, OrganizationId, RealmId, UserId};
 
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
@@ -31,10 +31,7 @@ impl AssignmentEngine for EmbeddedRbacEngine {
         }
 
         let assignment = {
-            let _guard = self
-                .assign_write_lock
-                .lock()
-                .expect("assign write lock poisoned");
+            let _guard = self.assign_write_lock.lock_unpoisoned();
 
             let existing = self
                 .subject_assignments(realm_id, &req.subject)?

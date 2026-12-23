@@ -2,7 +2,7 @@ use ring::rand::SecureRandom;
 use zeroize::Zeroizing;
 
 use crate::audit::{Actor, AuditAction, AuditContext};
-use crate::core::{RealmId, UserId};
+use crate::core::{LockUnpoisoned, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -101,7 +101,7 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
         let key = Self::mfa_tracker_key(realm_id, user_id);
-        let trackers = self.mfa_attempt_trackers.lock().expect("mfa tracker lock");
+        let trackers = self.mfa_attempt_trackers.lock_unpoisoned();
         if let Some(tracker) = trackers.get(&key) {
             if tracker.failed_count >= Self::MFA_MAX_ATTEMPTS {
                 let now = self.clock.now().as_micros();
@@ -118,7 +118,7 @@ impl EmbeddedIdentityEngine {
         let key = Self::mfa_tracker_key(realm_id, user_id);
         let now = self.clock.now().as_micros();
         let new_count = {
-            let mut trackers = self.mfa_attempt_trackers.lock().expect("mfa tracker lock");
+            let mut trackers = self.mfa_attempt_trackers.lock_unpoisoned();
             let tracker = trackers.entry(key).or_insert(AttemptTracker {
                 failed_count: 0,
                 last_failure_micros: now,
@@ -141,7 +141,7 @@ impl EmbeddedIdentityEngine {
 
     pub(super) fn clear_mfa_attempts(&self, realm_id: &RealmId, user_id: &UserId) {
         let key = Self::mfa_tracker_key(realm_id, user_id);
-        let mut trackers = self.mfa_attempt_trackers.lock().expect("mfa tracker lock");
+        let mut trackers = self.mfa_attempt_trackers.lock_unpoisoned();
         trackers.remove(&key);
         drop(trackers);
         let wal_key = keys::encode_mfa_tracker(user_id);
@@ -155,7 +155,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
     ) -> Result<[u8; 32], IdentityError> {
         {
-            let cache = self.mfa_dek_cache.lock().expect("mfa_dek_cache poisoned");
+            let cache = self.mfa_dek_cache.lock_unpoisoned();
             if let Some(k) = cache.get(realm_id) {
                 return Ok(*k);
             }
@@ -208,7 +208,7 @@ impl EmbeddedIdentityEngine {
             key
         };
 
-        let mut cache = self.mfa_dek_cache.lock().expect("mfa_dek_cache poisoned");
+        let mut cache = self.mfa_dek_cache.lock_unpoisoned();
         cache.insert(realm_id.clone(), key_bytes);
         Ok(key_bytes)
     }
@@ -335,9 +335,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         let redemption_lock =
             self.otp_redemption_lock(&Self::mfa_state_lock_key(realm_id, user_id));
         // INVARIANT: sync window only — no `.await` between here and return.
-        let _redemption_guard = redemption_lock
-            .lock()
-            .expect("otp redemption lock poisoned");
+        let _redemption_guard = redemption_lock.lock_unpoisoned();
 
         let mut state = self
             .load_mfa_state(realm_id, user_id)?
@@ -405,9 +403,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         let redemption_lock =
             self.otp_redemption_lock(&Self::mfa_state_lock_key(realm_id, user_id));
         // INVARIANT: sync window only — no `.await` between here and return.
-        let _redemption_guard = redemption_lock
-            .lock()
-            .expect("otp redemption lock poisoned");
+        let _redemption_guard = redemption_lock.lock_unpoisoned();
 
         let mut state = self
             .load_mfa_state(realm_id, user_id)?
@@ -466,9 +462,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         let redemption_lock =
             self.otp_redemption_lock(&Self::mfa_state_lock_key(realm_id, user_id));
         // INVARIANT: sync window only — no `.await` between here and return.
-        let _redemption_guard = redemption_lock
-            .lock()
-            .expect("otp redemption lock poisoned");
+        let _redemption_guard = redemption_lock.lock_unpoisoned();
 
         let mut state = self
             .load_mfa_state(realm_id, user_id)?
@@ -581,7 +575,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         exp_secs: u64,
     ) -> Result<bool, IdentityError> {
         let lock = self.token_redemption_lock(nonce);
-        let _guard = lock.lock().expect("token_redemption_lock poisoned");
+        let _guard = lock.lock();
         let key = keys::encode_mfa_nonce_key(nonce);
         self.storage
             .put_if_absent(realm_id, &key, &exp_secs.to_le_bytes())
@@ -646,7 +640,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
     fn mfa_lockout_remaining(&self, realm_id: &RealmId, user_id: &UserId) -> std::time::Duration {
         let now = self.clock.now().as_micros();
         let tracker = {
-            let trackers = self.mfa_attempt_trackers.lock().expect("mfa tracker lock");
+            let trackers = self.mfa_attempt_trackers.lock_unpoisoned();
             trackers
                 .get(&Self::mfa_tracker_key(realm_id, user_id))
                 .and_then(|t| {

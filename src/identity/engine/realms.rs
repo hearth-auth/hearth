@@ -5,7 +5,7 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::audit::{AuditAction, AuditContext, AuditMetadata};
-use crate::core::{ClientId, RealmId, UserId};
+use crate::core::{ClientId, LockUnpoisoned, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -163,7 +163,7 @@ impl EmbeddedIdentityEngine {
         if let Some(ref new_name) = request.name {
             super::validation::validate_realm_name(new_name)?;
         }
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
         let mut realm = self
             .get_realm(realm_id)?
             .ok_or(IdentityError::RealmNotFound)?;
@@ -280,7 +280,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             });
         }
 
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
 
         if self.get_realm_by_name(&request.name)?.is_some() {
             return Err(IdentityError::DuplicateRealmName);
@@ -431,7 +431,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
     }
 
     fn apply_system_realm_mfa_required(&self, required: bool) -> Result<bool, IdentityError> {
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
         let sys_realm = keys::system_realm_id();
         let mut realm = self
             .get_realm(&sys_realm)?
@@ -489,7 +489,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             });
         }
 
-        let ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let ops_guard = self.realm_ops_lock.lock_unpoisoned();
 
         let existing_realm = self.get_realm(realm_id)?;
         let realm_exists = existing_realm.is_some();
@@ -736,7 +736,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
                 });
             }
         }
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
 
         let realm_id = requested_id.unwrap_or_else(RealmId::generate);
 

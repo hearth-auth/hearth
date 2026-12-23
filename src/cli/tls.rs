@@ -111,13 +111,20 @@ pub(crate) async fn run_serve_tls(
                         info!("programmatic reload triggered, reloading configuration");
                     }
                 }
-                if let Err(e) = reloadable_clone.reload() {
-                    error!(error = %e, "TLS certificate reload failed, keeping old cert");
-                }
-                if let Some(verifier) = &client_verifier {
-                    if let Err(e) = verifier.reload() {
-                        error!(error = %e, "mTLS CRL reload failed, keeping previous CRLs");
+                let reloadable = Arc::clone(&reloadable_clone);
+                let verifier = client_verifier.clone();
+                let reload = tokio::task::spawn_blocking(move || {
+                    if let Err(e) = reloadable.reload() {
+                        error!(error = %e, "TLS certificate reload failed, keeping old cert");
                     }
+                    if let Some(verifier) = verifier {
+                        if let Err(e) = verifier.reload() {
+                            error!(error = %e, "mTLS CRL reload failed, keeping previous CRLs");
+                        }
+                    }
+                });
+                if let Err(e) = reload.await {
+                    error!(error = %e, "TLS certificate reload stopped before it finished");
                 }
                 reload_config(&engine, &rbac, cfg_path.clone(), is_dev, &registry).await;
             }

@@ -3,7 +3,7 @@ use base64::Engine as _;
 use ring::rand::SecureRandom;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{InvitationId, OrganizationId, RealmId, UserId};
+use crate::core::{InvitationId, LockUnpoisoned, OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::prelude::*;
 use crate::identity::types::{
@@ -462,7 +462,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<OrganizationMembership, IdentityError> {
         self.require_active_realm(realm_id)?;
 
-        let _inv_guard = self.org_write_lock.lock().expect("org write lock");
+        let _inv_guard = self.org_write_lock.lock_unpoisoned();
 
         let token_hash = {
             use ring::digest;

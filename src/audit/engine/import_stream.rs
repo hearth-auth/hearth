@@ -5,7 +5,7 @@ use crate::audit::error::AuditError;
 use crate::audit::keys;
 use crate::audit::types::AuditEvent;
 use crate::audit::AuditImportOutcome;
-use crate::core::{AuditEventId, RealmId, Timestamp};
+use crate::core::{AuditEventId, LockUnpoisoned, RealmId, Timestamp};
 use crate::storage::StorageDurabilityHandle;
 
 use super::{encode_event, restore_marked_metadata, ChainHead, EmbeddedAuditEngine};
@@ -38,7 +38,7 @@ impl ImportRun<'_> {
         chunk: &[AuditEvent],
     ) -> Result<Option<WrittenChunk>, AuditError> {
         let chain_lock = self.chain_lock;
-        let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
+        let mut cached = chain_lock.lock_or_reset(|cached| *cached = None);
         let mut head = match cached.as_ref() {
             Some(h) => h.clone(),
             None => self

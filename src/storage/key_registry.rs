@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
-use crate::core::RealmId;
+use crate::core::{LockUnpoisoned, RealmId};
 use crate::storage::encryption::{
     decrypt_kek, encrypt_kek, generate_host_key, generate_kek, HostKey, KekId, KeyEncryptionKey,
     KEK_ID_SIZE,
@@ -123,9 +123,7 @@ impl KeyRegistry {
         realm_id: &RealmId,
     ) -> Result<KeyEncryptionKey, StorageError> {
         {
-            let keks = self.keks.lock().map_err(|_| StorageError::Crypto {
-                reason: "KEK map mutex poisoned".to_string(),
-            })?;
+            let keks = self.keks.lock_unpoisoned();
             if let Some(kek) = keks.get(realm_id) {
                 return Ok(kek.clone_key());
             }
@@ -138,9 +136,7 @@ impl KeyRegistry {
         self.append_kek_entry(realm_id, &encrypted)?;
 
         {
-            let mut keks = self.keks.lock().map_err(|_| StorageError::Crypto {
-                reason: "KEK map mutex poisoned".to_string(),
-            })?;
+            let mut keks = self.keks.lock_unpoisoned();
             keks.insert(realm_id.clone(), new_kek.clone_key());
         }
 
@@ -153,9 +149,7 @@ impl KeyRegistry {
         realm_id: &RealmId,
     ) -> Result<(KeyEncryptionKey, KeyEncryptionKey), StorageError> {
         let old_kek = {
-            let keks = self.keks.lock().map_err(|_| StorageError::Crypto {
-                reason: "KEK map mutex poisoned".to_string(),
-            })?;
+            let keks = self.keks.lock_unpoisoned();
             keks.get(realm_id)
                 .map(super::encryption::KeyEncryptionKey::clone_key)
                 .ok_or_else(|| StorageError::Crypto {
@@ -170,9 +164,7 @@ impl KeyRegistry {
         self.append_kek_entry(realm_id, &encrypted)?;
 
         {
-            let mut keks = self.keks.lock().map_err(|_| StorageError::Crypto {
-                reason: "KEK map mutex poisoned".to_string(),
-            })?;
+            let mut keks = self.keks.lock_unpoisoned();
             keks.insert(realm_id.clone(), new_kek.clone_key());
         }
 

@@ -720,7 +720,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         let key = keys::encode_par_request(request_uri_id);
         let lock = self.code_exchange_lock(&format!("par:{request_uri_id}"));
         // INVARIANT: guard held only across the sync read-check-claim below; no .await in scope.
-        let _consume_guard = lock.lock().expect("code_exchange_lock poisoned");
+        let _consume_guard = lock.lock();
         let raw = self
             .storage
             .get(realm_id, &key)

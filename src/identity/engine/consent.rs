@@ -195,9 +195,7 @@ impl EmbeddedIdentityEngine {
             }
             let lock = self.grant_family_lock(realm_id, &listed.family_id);
             // INVARIANT: guard held only across the sync re-read + revoke-write; no .await in scope.
-            let _guard = lock.lock().map_err(|_| IdentityError::Internal {
-                reason: "grant family lock poisoned".to_string(),
-            })?;
+            let _guard = lock.lock();
             let Some(bytes) = self
                 .storage
                 .get(realm_id, &entry.key)

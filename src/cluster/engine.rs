@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use openraft::error::RaftError;
@@ -186,6 +186,7 @@ pub struct ClusterEngine {
     clock: Arc<dyn Clock>,
     cluster_identity: Option<Arc<ClusterIdentity>>,
     retired: Option<Arc<RetiredNodes>>,
+    state_machine_alive: Option<Weak<()>>,
     membership: Option<membership::MembershipOps>,
     preflight: Option<preflight::Preflight>,
     removal: Option<Arc<Removal>>,
@@ -211,6 +212,7 @@ impl ClusterEngine {
             clock_offset: ClockOffsetMonitor::default(),
             cluster_identity: None,
             retired: None,
+            state_machine_alive: None,
             membership: None,
             preflight: None,
             removal: None,
@@ -298,6 +300,7 @@ impl ClusterEngine {
         .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
         .with_read_gate(Arc::clone(&read_gate));
         let retired = state_machine.retired_nodes();
+        let state_machine_alive = state_machine.alive();
         if state_machine.has_no_applied_state() {
             refuse_restart_without_applied_state(last_purged)?;
         }
@@ -369,6 +372,7 @@ impl ClusterEngine {
             clock_offset: ClockOffsetMonitor::default(),
             cluster_identity: Some(cluster_identity),
             retired: Some(retired),
+            state_machine_alive: Some(state_machine_alive),
             membership: Some(membership),
             preflight: Some(preflight),
             removal: Some(removal),
@@ -478,7 +482,11 @@ impl ClusterEngine {
         }
         let leader = self.raft.as_ref().and_then(|raft| {
             let metrics = raft.metrics();
-            if metrics.has_changed().is_err() {
+            let state_machine_gone = self
+                .state_machine_alive
+                .as_ref()
+                .is_some_and(|alive| alive.strong_count() == 0);
+            if state_machine_gone || metrics.has_changed().is_err() {
                 return Some("raft_stopped");
             }
             let m = metrics.borrow();

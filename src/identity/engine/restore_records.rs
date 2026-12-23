@@ -539,7 +539,6 @@ impl EmbeddedIdentityEngine {
             Err(std::sync::TryLockError::WouldBlock) => {
                 pipeline.settle();
                 lock.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
             }
         };
         let key = keys::encode_ra_generation(&user_id);
