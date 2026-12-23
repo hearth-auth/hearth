@@ -689,7 +689,6 @@ async fn login_finish(
     };
     let session_ctx = SessionContext {
         sign_in: crate::identity::SignInMethod::Password,
-        access_generation: Some(access_generation),
         ..session_ctx
     };
 
@@ -729,6 +728,7 @@ async fn login_finish(
         user.id(),
         return_to.as_deref(),
         &session_ctx,
+        access_generation,
         super::auth::FirstFactor::Password,
         &headers,
         now,
@@ -745,6 +745,7 @@ async fn login_finish(
         &state,
         &realm,
         &user,
+        access_generation,
         &session_ctx,
         &render_ctx,
         &email,
@@ -911,6 +912,7 @@ async fn start_login_session(
     state: &WebState,
     realm: &Realm,
     user: &crate::identity::User,
+    access_generation: uuid::Uuid,
     session_ctx: &SessionContext,
     render_ctx: &LoginRenderCtx,
     email: &str,
@@ -918,7 +920,7 @@ async fn start_login_session(
 ) -> Response {
     match state
         .identity
-        .create_session(realm.id(), user.id(), session_ctx)
+        .start_session(realm.id(), user.id(), access_generation, session_ctx)
         .await
     {
         Ok(session) => {

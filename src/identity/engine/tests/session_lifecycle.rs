@@ -77,7 +77,6 @@ fn session_with_full_context_persists_metadata() {
         device_label: Some("Chrome, Mac OSX".to_string()),
         mfa_proof: crate::identity::types::MfaProof::None,
         sign_in: crate::identity::types::SignInMethod::Unknown,
-        access_generation: None,
     };
 
     let session = engine

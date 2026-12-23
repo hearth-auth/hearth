@@ -546,9 +546,9 @@ impl EmbeddedIdentityEngine {
         self.create_session_gated(
             realm_id,
             user_id,
+            access_generation,
             &SessionContext {
                 mfa_proof,
-                access_generation: Some(access_generation),
                 ..SessionContext::default()
             },
             true,
@@ -565,6 +565,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        proved_under: uuid::Uuid,
         context: &SessionContext,
         derived: bool,
     ) -> Result<Session, IdentityError> {
@@ -590,10 +591,7 @@ impl EmbeddedIdentityEngine {
                 self.check_session_mfa_policy(realm_id, user_id, context)?;
             }
 
-            if context
-                .access_generation
-                .is_some_and(|proved| proved != generation)
-            {
+            if proved_under != generation {
                 return Err(IdentityError::Unauthorized);
             }
             let (user, user_row) = self
@@ -1022,7 +1020,18 @@ impl SessionEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         context: &SessionContext,
     ) -> Result<Session, IdentityError> {
-        self.create_session_gated(realm_id, user_id, context, false)
+        let access_generation = self.access_generation(realm_id, user_id)?;
+        self.start_session(realm_id, user_id, access_generation, context)
+    }
+
+    fn start_session(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        access_generation: uuid::Uuid,
+        context: &SessionContext,
+    ) -> Result<Session, IdentityError> {
+        self.create_session_gated(realm_id, user_id, access_generation, context, false)
     }
 
     fn access_generation(

@@ -10,3 +10,6 @@
 - [x] 2.3 `check_token_alive` in `src/identity/engine/token_validation.rs`, used for every token.
 - [x] 2.4 Archiving or deleting an app and withdrawing consent end the app's codes, families and sessions.
 - [x] 2.5 `docs/guides/admin-api.md`: what deleting an application stops.
+- [x] 2.6 `IdentityFacade::start_session` takes the access generation that the sign-in was proved under; a required-action flow carries it to its end.
+- [x] 2.7 A code or device approval is spent only while its row is unchanged; a password link is bound to the user's access generation; sign-ins without a pause do not hold off a cut-off.
+- [x] 2.8 A role in an organization is assigned only to a member.

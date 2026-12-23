@@ -9,6 +9,7 @@ use crate::identity::keys;
 use crate::identity::oidc::{OAuthClient, OidcTokenResponse, StoredDeviceCode};
 use crate::identity::prelude::*;
 use crate::identity::tokens::{issued_client_id, Audience, TokenClaims};
+use crate::storage::Precondition;
 
 use super::EmbeddedIdentityEngine;
 
@@ -154,6 +155,7 @@ impl EmbeddedIdentityEngine {
         polling_client: &OAuthClient,
         stored: &StoredDeviceCode,
         dc_hash: &str,
+        code_row: Precondition,
         user_id: &UserId,
         poll_guard: std::sync::MutexGuard<'_, ()>,
         now: crate::core::Timestamp,
@@ -167,19 +169,31 @@ impl EmbeddedIdentityEngine {
         )? {
             return Err(IdentityError::DeviceCodeExpired);
         }
-        self.storage
-            .delete(realm_id, &keys::encode_device_code(dc_hash))
-            .map_err(Self::storage_err)?;
-        let uc_key = keys::encode_user_code(&stored.user_code);
-        if let Err(e) = self.storage.delete(realm_id, &uc_key) {
-            tracing::warn!(
-                error = %e,
-                "device code consumed but its user-code index entry was not removed"
-            );
-        }
         drop(poll_guard);
 
-        self.device_token_response(realm_id, client_id, dpop_jkt, stored, user_id, now)
+        self.device_token_response(
+            realm_id, client_id, dpop_jkt, stored, code_row, user_id, now,
+        )
+    }
+
+    fn spend_device_code(
+        &self,
+        realm_id: &RealmId,
+        user_code: &str,
+        code_row: Precondition,
+        session_id: &SessionId,
+    ) -> Result<(), IdentityError> {
+        let spent = [code_row.key.clone(), keys::encode_user_code(user_code)];
+        let written = self.write_if(realm_id, &[code_row], &[], &spent);
+        if !matches!(written, Ok(true)) {
+            tracing::info!(realm_id = %realm_id, "device code not spent; its session is ended");
+            self.revoke_session(realm_id, session_id)?;
+        }
+        if written? {
+            Ok(())
+        } else {
+            Err(IdentityError::DeviceCodeExpired)
+        }
     }
 
     fn device_token_response(
@@ -188,6 +202,7 @@ impl EmbeddedIdentityEngine {
         client_id: &ClientId,
         dpop_jkt: Option<&str>,
         stored: &StoredDeviceCode,
+        code_row: Precondition,
         user_id: &UserId,
         now: crate::core::Timestamp,
     ) -> Result<OidcTokenResponse, IdentityError> {
@@ -226,6 +241,8 @@ impl EmbeddedIdentityEngine {
                 ..Default::default()
             },
         )?;
+
+        self.spend_device_code(realm_id, &stored.user_code, code_row, session.id())?;
 
         let iat = now.as_micros() / 1_000_000;
         let id_token_claims = TokenClaims {
@@ -524,6 +541,10 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
                 &polling_client,
                 &stored,
                 &dc_hash,
+                Precondition {
+                    key: dc_key,
+                    expected: Some(dc_bytes),
+                },
                 user_id,
                 poll_guard,
                 now,

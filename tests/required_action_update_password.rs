@@ -609,6 +609,7 @@ async fn post_expired_ra_token_redirects_to_root() {
                 browser_session_revoked: false,
                 resource: None,
             },
+            uuid::Uuid::nil(),
             None,
             past,
         )

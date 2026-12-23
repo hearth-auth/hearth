@@ -429,13 +429,13 @@ async fn passkey_complete_for_user(
     let mut session_ctx = session_ctx.clone();
     session_ctx.mfa_proof = mfa_proof;
     session_ctx.sign_in = crate::identity::SignInMethod::Passkey;
-    session_ctx.access_generation = Some(auth_result.access_generation());
     if let Some(ra) = super::required_action::required_action_check_browser(
         state,
         realm.id(),
         auth_result.user_id(),
         return_to,
         &session_ctx,
+        auth_result.access_generation(),
         super::auth::FirstFactor::Passkey,
         headers,
         now,
@@ -447,10 +447,25 @@ async fn passkey_complete_for_user(
     }
 
     revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
+    start_passkey_session(state, realm, &auth_result, &session_ctx, return_to, secure).await
+}
 
+async fn start_passkey_session(
+    state: &WebState,
+    realm: &Realm,
+    auth_result: &crate::identity::WebAuthnAuthResult,
+    session_ctx: &SessionContext,
+    return_to: Option<&str>,
+    secure: bool,
+) -> Response {
     match state
         .identity
-        .create_session(realm.id(), auth_result.user_id(), &session_ctx)
+        .start_session(
+            realm.id(),
+            auth_result.user_id(),
+            auth_result.access_generation(),
+            session_ctx,
+        )
         .await
     {
         Ok(session) => {

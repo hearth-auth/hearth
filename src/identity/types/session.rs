@@ -83,7 +83,6 @@ pub struct SessionContext {
     pub device_label: Option<String>,
     pub mfa_proof: MfaProof,
     pub sign_in: SignInMethod,
-    pub access_generation: Option<uuid::Uuid>,
 }
 
 impl SessionContext {

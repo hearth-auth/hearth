@@ -9,6 +9,14 @@ pub trait SessionEngine: Send + Sync {
         context: &SessionContext,
     ) -> Result<Session, IdentityError>;
 
+    fn start_session(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        access_generation: uuid::Uuid,
+        context: &SessionContext,
+    ) -> Result<Session, IdentityError>;
+
     fn access_generation(
         &self,
         realm_id: &RealmId,

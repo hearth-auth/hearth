@@ -782,9 +782,9 @@ async fn complete_login(
         Some(return_to),
         &SessionContext {
             sign_in: crate::identity::SignInMethod::Federated,
-            access_generation: Some(access_generation),
             ..build_session_context(headers, peer_addr, &state.trusted_proxies)
         },
+        access_generation,
         auth::FirstFactor::Federated,
         headers,
         now,
@@ -798,11 +798,14 @@ async fn complete_login(
 
     let ctx = SessionContext {
         sign_in: crate::identity::SignInMethod::Federated,
-        access_generation: Some(access_generation),
         ..build_session_context(headers, peer_addr, &state.trusted_proxies)
     };
     auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
-    let session = match state.identity.create_session(realm_id, user_id, &ctx).await {
+    let session = match state
+        .identity
+        .start_session(realm_id, user_id, access_generation, &ctx)
+        .await
+    {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!(error = %e, "create_session after federation failed");

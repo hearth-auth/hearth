@@ -347,9 +347,9 @@ async fn finish_mfa_sign_in(
         &SessionContext {
             mfa_proof: MfaProof::Proved,
             sign_in: pending.first_factor.sign_in_method(),
-            access_generation: Some(pending.access_generation),
             ..session_ctx.clone()
         },
+        pending.access_generation,
         pending.first_factor,
         headers,
         now_ra,
@@ -365,13 +365,17 @@ async fn finish_mfa_sign_in(
     let session_ctx = SessionContext {
         mfa_proof: MfaProof::Proved,
         sign_in: pending.first_factor.sign_in_method(),
-        access_generation: Some(pending.access_generation),
         ..session_ctx
     };
 
     let session = state
         .identity
-        .create_session(&pending.realm_id, &pending.user_id, &session_ctx)
+        .start_session(
+            &pending.realm_id,
+            &pending.user_id,
+            pending.access_generation,
+            &session_ctx,
+        )
         .await?;
     let secure = state.is_secure_request(headers);
     let IssuedCookies {

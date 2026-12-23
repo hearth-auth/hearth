@@ -146,12 +146,13 @@ fn a_new_user_of_a_sign_in_link_signs_in_after_the_realm_was_suspended_once() {
             },
         )
         .expect("activate");
-    let context = SessionContext {
-        access_generation: Some(sign_in.access_generation),
-        ..SessionContext::default()
-    };
     engine
-        .create_session(&realm, &sign_in.user_id, &context)
+        .start_session(
+            &realm,
+            &sign_in.user_id,
+            sign_in.access_generation,
+            &SessionContext::default(),
+        )
         .expect("the first sign-in opens a session");
 }
 

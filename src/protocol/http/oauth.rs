@@ -247,14 +247,14 @@ async fn exchange_magic_link(
     }
     let session = state
         .identity
-        .create_session(
+        .start_session(
             realm_id,
             &user_id,
+            access_generation,
             &crate::identity::SessionContext {
                 ip_address: client_ip.map(str::to_string),
                 user_agent_raw: user_agent.map(str::to_string),
                 sign_in: crate::identity::SignInMethod::Inbox,
-                access_generation: Some(access_generation),
                 ..crate::identity::SessionContext::default()
             },
         )

@@ -13,6 +13,7 @@ use super::failed_sign_ins::{Account, Step};
 use super::{remaining_lockout, AuditGap, EmbeddedIdentityEngine};
 
 pub(super) struct PasswordRows {
+    access: [Precondition; 2],
     user: Precondition,
     credential: Precondition,
     history: Precondition,
@@ -220,8 +221,14 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        proved_under: Option<uuid::Uuid>,
     ) -> Result<PasswordRows, IdentityError> {
+        let (generation, access) = self.access_generation_rows(realm_id, user_id)?;
+        if proved_under.is_some_and(|proved| proved != generation) {
+            return Err(IdentityError::InvalidToken);
+        }
         Ok(PasswordRows {
+            access,
             user: self.row_as_seen(realm_id, keys::encode_user_id(user_id))?,
             credential: self.row_as_seen(realm_id, keys::encode_credential_key(user_id))?,
             history: self.row_as_seen(realm_id, keys::encode_credential_history_key(user_id))?,
@@ -237,7 +244,7 @@ impl EmbeddedIdentityEngine {
         password: &CleartextPassword,
         history_depth: usize,
         seen: PasswordRows,
-    ) -> Result<bool, IdentityError> {
+    ) -> Result<Option<uuid::Uuid>, IdentityError> {
         let now = self.clock.now().as_micros();
         let credential_cfg = self.credential_config_for_realm(realm_id)?;
         let cred = credentials::hash_password(password, &credential_cfg, now)?;
@@ -269,12 +276,10 @@ impl EmbeddedIdentityEngine {
             change.puts.push((seen.watermark.key.clone(), watermark));
         }
         change.conditions = vec![seen.user, seen.credential, seen.history, seen.watermark];
-        if self
-            .write_and_end_access(realm_id, user_id, None, change)?
-            .is_none()
-        {
-            return Ok(false);
-        }
+        change.conditions.extend(seen.access);
+        let Some(ended) = self.write_and_end_access(realm_id, user_id, None, &change)? else {
+            return Ok(None);
+        };
 
         self.record_audit(
             realm_id,
@@ -283,7 +288,57 @@ impl EmbeddedIdentityEngine {
             "credential",
             &user_id.as_uuid().to_string(),
         )?;
-        Ok(true)
+        Ok(Some(ended.access_generation))
+    }
+
+    fn replace_password(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        old_password: &CleartextPassword,
+        new_password: &CleartextPassword,
+        proved_under: Option<uuid::Uuid>,
+    ) -> Result<uuid::Uuid, IdentityError> {
+        let access_generation = loop {
+            let seen = self.password_rows(realm_id, user_id, proved_under)?;
+            if !self.verify_password(realm_id, user_id, old_password)? {
+                return Err(IdentityError::InvalidCredential {
+                    reason: "old password does not match".to_string(),
+                });
+            }
+            let history_depth = self.vet_new_password(realm_id, user_id, new_password)?;
+            if let Some(generation) =
+                self.store_vetted_password(realm_id, user_id, new_password, history_depth, seen)?
+            {
+                break generation;
+            }
+        };
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::CredentialChanged,
+            "credential",
+            &user_id.as_uuid().to_string(),
+        )?;
+        Ok(access_generation)
+    }
+
+    fn write_password(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+        proved_under: Option<uuid::Uuid>,
+    ) -> Result<uuid::Uuid, IdentityError> {
+        loop {
+            let seen = self.password_rows(realm_id, user_id, proved_under)?;
+            let history_depth = self.vet_new_password(realm_id, user_id, password)?;
+            if let Some(generation) =
+                self.store_vetted_password(realm_id, user_id, password, history_depth, seen)?
+            {
+                return Ok(generation);
+            }
+        }
     }
 }
 
@@ -432,26 +487,8 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         old_password: &CleartextPassword,
         new_password: &CleartextPassword,
     ) -> Result<(), IdentityError> {
-        loop {
-            let seen = self.password_rows(realm_id, user_id)?;
-            if !self.verify_password(realm_id, user_id, old_password)? {
-                return Err(IdentityError::InvalidCredential {
-                    reason: "old password does not match".to_string(),
-                });
-            }
-            let history_depth = self.vet_new_password(realm_id, user_id, new_password)?;
-            if self.store_vetted_password(realm_id, user_id, new_password, history_depth, seen)? {
-                break;
-            }
-        }
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::CredentialChanged,
-            "credential",
-            &user_id.as_uuid().to_string(),
-        )?;
-        Ok(())
+        self.replace_password(realm_id, user_id, old_password, new_password, None)
+            .map(|_| ())
     }
 
     fn complete_required_password_update(
@@ -460,9 +497,10 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         ra_session_token: &str,
         ra_expires_at: Timestamp,
+        access_generation: uuid::Uuid,
         current_password: &CleartextPassword,
         new_password: &CleartextPassword,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<uuid::Uuid, IdentityError> {
         use sha2::Digest as _;
         let token_hash = hex::encode(sha2::Sha256::digest(ra_session_token.as_bytes()));
         let marker = keys::encode_consumed_ra_password(&token_hash);
@@ -471,9 +509,15 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         if !self.claim_single_use(realm_id, &marker, ra_expires_at)? {
             return Err(IdentityError::InvalidToken);
         }
-        let result = match self.change_password(realm_id, user_id, current_password, new_password) {
+        let result = match self.replace_password(
+            realm_id,
+            user_id,
+            current_password,
+            new_password,
+            Some(access_generation),
+        ) {
             Err(IdentityError::CredentialNotFound) => {
-                self.set_password(realm_id, user_id, new_password)
+                self.write_password(realm_id, user_id, new_password, Some(access_generation))
             }
             other => other,
         };
@@ -491,13 +535,8 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         password: &CleartextPassword,
     ) -> Result<(), IdentityError> {
-        loop {
-            let seen = self.password_rows(realm_id, user_id)?;
-            let history_depth = self.vet_new_password(realm_id, user_id, password)?;
-            if self.store_vetted_password(realm_id, user_id, password, history_depth, seen)? {
-                return Ok(());
-            }
-        }
+        self.write_password(realm_id, user_id, password, None)
+            .map(|_| ())
     }
 
     fn dummy_verify_password(&self, password: &CleartextPassword) {

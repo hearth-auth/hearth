@@ -40,6 +40,7 @@ struct Held {
     code: String,
     device_code: String,
     magic_link: String,
+    access_generation: uuid::Uuid,
     session_context: SessionContext,
 }
 
@@ -258,13 +259,12 @@ impl Rig {
                 .expect("magic link")
                 .token()
                 .to_string(),
+            access_generation: self
+                .id()
+                .access_generation(&self.realm, &self.user)
+                .expect("access generation"),
             session_context: SessionContext {
                 mfa_proof: MfaProof::Proved,
-                access_generation: Some(
-                    self.id()
-                        .access_generation(&self.realm, &self.user)
-                        .expect("access generation"),
-                ),
                 ..SessionContext::default()
             },
         }
@@ -308,7 +308,12 @@ impl Rig {
                 .validate_magic_link(&self.realm, &held.magic_link)
                 .is_ok(),
             Way::HalfFinishedSignIn => id
-                .create_session(&self.realm, &self.user, &held.session_context)
+                .start_session(
+                    &self.realm,
+                    &self.user,
+                    held.access_generation,
+                    &held.session_context,
+                )
                 .is_ok(),
         }
     }

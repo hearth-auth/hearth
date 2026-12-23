@@ -40,6 +40,8 @@ pub(crate) struct StoredPasswordReset {
     pub used: bool,
     #[serde(default)]
     pub purpose: PasswordLinkPurpose,
+    #[serde(default)]
+    pub access_generation: uuid::Uuid,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

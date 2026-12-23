@@ -198,16 +198,13 @@ async fn magic_link_redeem_impl(
         }
     }
 
-    let session_ctx = SessionContext {
-        access_generation: Some(access_generation),
-        ..session_ctx
-    };
     if let Some(ra_response) = super::required_action::required_action_check_browser(
         &state,
         realm.id(),
         &user_id,
         None,
         &session_ctx,
+        access_generation,
         first,
         headers,
         state.clock.now(),
@@ -220,7 +217,16 @@ async fn magic_link_redeem_impl(
 
     revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
 
-    match start_magic_link_session(&state, &realm, &user_id, &session_ctx, secure).await {
+    match start_magic_link_session(
+        &state,
+        &realm,
+        &user_id,
+        access_generation,
+        &session_ctx,
+        secure,
+    )
+    .await
+    {
         Ok(response) => response,
         Err(e) => {
             tracing::warn!(error = %e, "magic_link: create_session failed");
@@ -233,12 +239,13 @@ async fn start_magic_link_session(
     state: &WebState,
     realm: &Realm,
     user_id: &UserId,
+    access_generation: uuid::Uuid,
     session_ctx: &SessionContext,
     secure: bool,
 ) -> Result<Response, IdentityError> {
     let session = state
         .identity
-        .create_session(realm.id(), user_id, session_ctx)
+        .start_session(realm.id(), user_id, access_generation, session_ctx)
         .await?;
 
     let IssuedCookies {

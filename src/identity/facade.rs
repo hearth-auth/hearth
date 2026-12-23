@@ -239,6 +239,7 @@ identity_facade! {
             user_id: &UserId,
             pending_actions: Vec<RequiredAction>,
             oidc_params: ra_token::OidcParams,
+            access_generation: uuid::Uuid,
             flow: Option<&str>,
             now: Timestamp,
         ) -> Result<String, IdentityError>;
@@ -250,6 +251,7 @@ identity_facade! {
             mfa_proof: MfaProof,
             inbox_first_factor: bool,
             sign_in: SignInMethod,
+            access_generation: uuid::Uuid,
             flow: Option<&str>,
             now: Timestamp,
         ) -> Result<String, IdentityError>;
@@ -319,12 +321,14 @@ identity_facade! {
             user_id: &UserId,
             ra_session_token: &str,
             ra_expires_at: Timestamp,
+            access_generation: uuid::Uuid,
             current_password: CleartextPassword,
             new_password: CleartextPassword,
-        ) -> Result<(), IdentityError>;
-        fn create_session(
+        ) -> Result<uuid::Uuid, IdentityError>;
+        fn start_session(
             realm_id: &RealmId,
             user_id: &UserId,
+            access_generation: uuid::Uuid,
             context: &SessionContext,
         ) -> Result<Session, IdentityError>;
         fn revoke_session(realm_id: &RealmId, session_id: &SessionId) -> Result<(), IdentityError>;

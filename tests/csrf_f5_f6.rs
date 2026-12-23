@@ -157,16 +157,19 @@ async fn make_session_cookie_header(state: &WebState) -> String {
 
     let session = state
         .identity
-        .create_session(
+        .start_session(
             realm.id(),
             user.id(),
+            state
+                .identity
+                .access_generation(realm.id(), user.id())
+                .expect("access generation"),
             &SessionContext {
                 ip_address: None,
                 user_agent_raw: None,
                 device_label: None,
                 mfa_proof: hearth::identity::MfaProof::None,
                 sign_in: hearth::identity::SignInMethod::Unknown,
-                access_generation: None,
             },
         )
         .await

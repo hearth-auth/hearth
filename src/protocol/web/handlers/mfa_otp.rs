@@ -359,9 +359,9 @@ pub async fn mfa_otp_challenge_submit(
         &SessionContext {
             mfa_proof: pending.first_factor.proof_after_email_otp(),
             sign_in: pending.first_factor.sign_in_method(),
-            access_generation: Some(pending.access_generation),
             ..session_ctx.clone()
         },
+        pending.access_generation,
         pending.first_factor,
         &headers,
         now_ra,
@@ -480,13 +480,17 @@ async fn finish_otp_login(
     let session_ctx = SessionContext {
         mfa_proof: pending.first_factor.proof_after_email_otp(),
         sign_in: pending.first_factor.sign_in_method(),
-        access_generation: Some(pending.access_generation),
         ..session_ctx
     };
 
     match state
         .identity
-        .create_session(&pending.realm_id, &pending.user_id, &session_ctx)
+        .start_session(
+            &pending.realm_id,
+            &pending.user_id,
+            pending.access_generation,
+            &session_ctx,
+        )
         .await
     {
         Ok(session) => {

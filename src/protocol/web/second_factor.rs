@@ -403,7 +403,6 @@ pub async fn mfa_passkey_challenge_complete(
             MfaProof::Proved
         },
         sign_in: pending.first_factor.sign_in_method(),
-        access_generation: Some(pending.access_generation),
         ..client
     };
     if let Some(ra) = super::required_action::required_action_check_browser(
@@ -412,6 +411,7 @@ pub async fn mfa_passkey_challenge_complete(
         user.id(),
         pending.return_to.as_deref(),
         &session_ctx,
+        pending.access_generation,
         pending.first_factor,
         &headers,
         now,
@@ -483,7 +483,12 @@ async fn start_passkey_mfa_session(
 ) -> Response {
     match state
         .identity
-        .create_session(realm.id(), user.id(), session_ctx)
+        .start_session(
+            realm.id(),
+            user.id(),
+            pending.access_generation,
+            session_ctx,
+        )
         .await
     {
         Ok(session) => {

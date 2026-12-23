@@ -22,7 +22,7 @@ pub(super) async fn change_required_password(
     claims: &RaClaims,
     form: &UpdatePasswordForm,
     csrf_echo: Option<String>,
-) -> Result<(), Response> {
+) -> Result<uuid::Uuid, Response> {
     let current = CleartextPassword::new(form.current_password.as_bytes().to_vec());
     let new_pw = CleartextPassword::new(form.new_password.as_bytes().to_vec());
     let identity = state.identity.clone();
@@ -36,6 +36,7 @@ pub(super) async fn change_required_password(
             &user_for_kdf,
             &ra_session_token,
             ra_expires_at,
+            claims.access_generation,
             current,
             new_pw,
         ))
@@ -63,7 +64,7 @@ pub(super) async fn change_required_password(
     };
 
     match change_result {
-        Ok(()) => Ok(()),
+        Ok(access_generation) => Ok(access_generation),
         Err(IdentityError::InvalidToken) => Err(handlers_common::bad_request(
             "This required-action session was already used. Sign in again.",
         )),

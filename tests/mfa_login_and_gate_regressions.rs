@@ -677,9 +677,13 @@ async fn ui_session_cookie(rig: &LoginRig, user_id: &UserId) -> String {
     let session = rig
         .state
         .identity
-        .create_session(
+        .start_session(
             &rig.realm_id,
             user_id,
+            rig.state
+                .identity
+                .access_generation(&rig.realm_id, user_id)
+                .expect("access generation"),
             &SessionContext {
                 mfa_proof: hearth::identity::MfaProof::Proved,
                 ..SessionContext::default()

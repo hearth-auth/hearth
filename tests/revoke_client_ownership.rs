@@ -7,8 +7,8 @@ use hearth::core::{Clock, SystemClock};
 use hearth::identity::tokens::{Audience, JwtAssertionClaims};
 use hearth::identity::{
     AccessTokenAuthorization, ClientCredentialsRequest, ClientTrustLevel, CreateRealmRequest,
-    CreateUserRequest, DeviceAuthorizationRequest, RegisterClientRequest, Rfc8693Request,
-    SessionContext, SigningKey, TokenIntrospectionRequest, TokenIssuanceContext,
+    CreateUserRequest, DeviceAuthorizationRequest, IdentityError, RegisterClientRequest,
+    Rfc8693Request, SessionContext, SigningKey, TokenIntrospectionRequest, TokenIssuanceContext,
     UpdateClientRequest,
 };
 
@@ -707,6 +707,59 @@ async fn an_exchanged_token_with_an_actor_token_belongs_to_the_actor() {
         !is_active(&env.h, &env.realm_id, &exchanged),
         "the actor the delegated token was issued to revokes it"
     );
+}
+
+#[tokio::test]
+async fn an_actor_token_that_was_revoked_cannot_act() {
+    let env = server_env().await;
+    let subject_client = register(&env.h, &env.realm_id, None);
+    let actor = register_scoped(&env.h, &env.realm_id, "read");
+    let actor_token = env
+        .h
+        .identity()
+        .client_credentials_token(
+            &env.realm_id,
+            &ClientCredentialsRequest {
+                client_id: actor.clone(),
+                client_secret: Some(SECRET.to_string()),
+                scope: Some("read".to_string()),
+                dpop_jkt: None,
+                client_assertion_type: None,
+                client_assertion: None,
+                resource: None,
+            },
+        )
+        .expect("mint actor token")
+        .access_token()
+        .to_string();
+    assert_eq!(
+        revoke_realm(&env, &actor_token, &actor, Some(SECRET)).await,
+        200
+    );
+
+    let refused = env.h.identity().rfc8693_token_exchange(
+        &env.realm_id,
+        &Rfc8693Request {
+            client_id: actor,
+            subject_token: scoped_user_access(&env.h, &env.realm_id, &subject_client),
+            subject_token_type: "urn:ietf:params:oauth:token-type:access_token".to_string(),
+            actor_token: Some(actor_token),
+            actor_token_type: Some("urn:ietf:params:oauth:token-type:jwt".to_string()),
+            requested_token_type: None,
+            scope: None,
+            resource: None,
+            audience: None,
+            dpop_jkt: None,
+            dpop_jti: None,
+        },
+    );
+    assert!(matches!(
+        refused,
+        Err(IdentityError::TokenExchangeRejected {
+            oauth_error: "invalid_grant",
+            ..
+        })
+    ));
 }
 
 const CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
