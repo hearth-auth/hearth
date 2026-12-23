@@ -4,8 +4,10 @@ use crate::identity::prelude::*;
 use crate::identity::tokens::{parse_issued_client_id, TokenClaims};
 use crate::identity::types::{AuthorizationScopes, ConsentKey, User};
 use crate::identity::{ClientTrustLevel, IdentityError};
+use crate::rbac::tool_permissions::{remove_denied_tools, ToolGroupMap};
 use crate::rbac::{Permission, RbacError, ResolvedPermissions, ScopeMode, ScopeRequest};
 
+use super::oauth_endpoints::resolution_error;
 use super::EmbeddedIdentityEngine;
 
 pub(super) struct ScopeGrant<'a> {
@@ -25,6 +27,25 @@ pub(super) fn scope_list(scope: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+pub(super) fn parse_org_claim(org: &str) -> Option<OrganizationId> {
+    uuid::Uuid::parse_str(org.strip_prefix("org_").unwrap_or(org))
+        .ok()
+        .map(OrganizationId::new)
+}
+
+fn add_denies(
+    permissions: &mut Vec<Permission>,
+    others: Vec<Permission>,
+    tool_groups: &ToolGroupMap,
+) {
+    for deny in others.into_iter().filter(Permission::is_tool_deny) {
+        if !permissions.contains(&deny) {
+            permissions.push(deny);
+        }
+    }
+    remove_denied_tools(permissions, tool_groups);
+}
+
 impl EmbeddedIdentityEngine {
     pub(super) fn grant_scopes(
         &self,
@@ -36,6 +57,7 @@ impl EmbeddedIdentityEngine {
             .map_or((ClientTrustLevel::FirstParty, &[][..]), |c| {
                 (c.trust_level(), c.declared_scopes())
             });
+        let tool_groups = self.tool_groups(realm_id)?;
         let resolved = self
             .rbac
             .resolve_with_scopes(
@@ -49,6 +71,7 @@ impl EmbeddedIdentityEngine {
                     resource: grant.resource,
                     mode: grant.mode,
                     narrowed: grant.narrowed,
+                    tool_groups: &tool_groups,
                 },
             )
             .map_err(|e| match e {
@@ -92,6 +115,13 @@ impl EmbeddedIdentityEngine {
             })?;
         }
         Ok(resolved)
+    }
+
+    pub(super) fn tool_groups(&self, realm_id: &RealmId) -> Result<ToolGroupMap, IdentityError> {
+        Ok(self
+            .get_realm(realm_id)?
+            .map(|realm| realm.config().tool_groups.clone())
+            .unwrap_or_default())
     }
 }
 
@@ -238,10 +268,45 @@ impl EmbeddedIdentityEngine {
                 issuing: true,
             },
         ) {
-            Ok(resolved) => Ok(Some((user, client, resolved))),
+            Ok(mut resolved) => {
+                if org_id.is_none() {
+                    let left = claims.oid.as_deref().and_then(parse_org_claim);
+                    self.remove_what_denies_cover(
+                        realm_id,
+                        &user_id,
+                        left.as_ref(),
+                        &mut resolved,
+                    )?;
+                }
+                Ok(Some((user, client, resolved)))
+            }
             Err(IdentityError::InvalidGrant { .. }) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    pub(super) fn remove_what_denies_cover(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        other_org: Option<&OrganizationId>,
+        resolved: &mut ResolvedPermissions,
+    ) -> Result<(), IdentityError> {
+        let denies = match other_org {
+            Some(org_id) => {
+                self.rbac
+                    .resolve_permissions(user_id, realm_id, Some(org_id), None)
+                    .map_err(resolution_error)?
+                    .permissions
+            }
+            None => Vec::new(),
+        };
+        add_denies(
+            &mut resolved.permissions,
+            denies,
+            &self.tool_groups(realm_id)?,
+        );
+        Ok(())
     }
 
     pub(super) fn permissions_within_token(

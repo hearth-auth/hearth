@@ -425,6 +425,7 @@ fn rbac_grants_bundle(
             resource: Some(&uri),
             mode: hearth::rbac::ScopeMode::Request,
             narrowed: false,
+            tool_groups: &hearth::rbac::tool_permissions::ToolGroupMap::default(),
         },
     ) {
         Ok(resolved) => {

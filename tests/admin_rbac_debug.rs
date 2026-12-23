@@ -9,10 +9,14 @@ use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, UpdateUserRequest, UserStatus,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, UpdateUserRequest,
+    UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
-use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Subject};
+use hearth::rbac::{
+    AssignRoleRequest, CreateRoleRequest, EmbeddedRbacEngine, Permission, RbacEngine, Scope,
+    Subject,
+};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tower::ServiceExt;
 
@@ -39,6 +43,7 @@ struct Rig {
     tenant_realm_name: String,
     tenant_realm_id: RealmId,
     identity: Arc<dyn IdentityEngine>,
+    rbac: Arc<dyn RbacEngine>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -126,7 +131,10 @@ fn build_rig() -> Rig {
     let tenant = identity
         .create_realm(&CreateRealmRequest {
             name: "rbac-debug-co".to_string(),
-            config: None,
+            config: Some(RealmConfig {
+                tool_groups: [("mail".to_string(), vec!["send".to_string()])].into(),
+                ..RealmConfig::default()
+            }),
         })
         .expect("realm");
     rbac.seed_realm(tenant.id()).expect("seed tenant");
@@ -156,6 +164,7 @@ fn build_rig() -> Rig {
         tenant_realm_name: "rbac-debug-co".to_string(),
         tenant_realm_id: tenant.id().clone(),
         identity: Arc::clone(&identity),
+        rbac,
     }
 }
 
@@ -445,4 +454,68 @@ async fn debug_invalid_org_id_shows_error() {
         !html.contains("Resolved for:"),
         "resolution should not run when org_id is invalid"
     );
+}
+
+#[tokio::test]
+async fn the_console_shows_no_tool_that_a_group_deny_takes_away() {
+    let rig = build_rig();
+    let user = rig
+        .identity
+        .create_user(
+            &rig.tenant_realm_id,
+            &CreateUserRequest {
+                email: "denied@example.com".to_string(),
+                display_name: "Denied".to_string(),
+                ..CreateUserRequest::default()
+            },
+        )
+        .unwrap();
+    let permissions = [
+        "tool.send.invoke",
+        "tool.read.invoke",
+        "toolgroup.mail.deny",
+    ]
+    .map(|p| Permission::new(p).unwrap());
+    let role = rig
+        .rbac
+        .create_role(
+            &rig.tenant_realm_id,
+            &CreateRoleRequest {
+                name: "tools".to_string(),
+                permissions: permissions.to_vec(),
+                ..CreateRoleRequest::default()
+            },
+        )
+        .unwrap();
+    rig.rbac
+        .assign_role(
+            &rig.tenant_realm_id,
+            &AssignRoleRequest {
+                subject: Subject::User(user.id().clone()),
+                role_id: role.id,
+                scope: Scope::Realm,
+                assigned_by: None,
+            },
+        )
+        .unwrap();
+    let id = user.id().as_uuid();
+    let realm = &rig.tenant_realm_name;
+    for (page, end) in [
+        (format!("rbac/debug?user_id={id}"), ""),
+        (format!("rbac/token-preview?user_id={id}"), ""),
+        (format!("users/{id}"), "</code>"),
+    ] {
+        let request = Request::builder()
+            .uri(format!("/ui/admin/realms/{realm}/{page}"))
+            .header(header::COOKIE, admin_cookie(&rig, "csrf-deny"))
+            .body(Body::empty())
+            .unwrap();
+        let response = rig.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{page}");
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        let shown = |tool: &str| body.contains(&format!("tool.{tool}.invoke{end}"));
+        assert!(shown("read"), "{page}");
+        assert!(!shown("send"), "{page}");
+    }
 }

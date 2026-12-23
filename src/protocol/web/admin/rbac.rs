@@ -111,11 +111,8 @@ pub async fn admin_rbac_debug(
                             has_result = true;
                             roles = resolved.roles;
                             groups = resolved.groups;
-                            permissions = resolved
-                                .permissions
-                                .into_iter()
-                                .map(crate::rbac::Permission::into_string)
-                                .collect();
+                            permissions =
+                                permission_names_after_denies(&target.0, resolved.permissions);
                             if let Ok(Some(user)) = state.identity.get_user(target.id(), &user_id) {
                                 resolved_user = Some((
                                     user.display_name().to_string(),
@@ -194,11 +191,8 @@ pub async fn admin_rbac_token_preview(
                     to_string_pretty(&v).unwrap_or_default()
                 }
                 Ok(resolved) => {
-                    let permissions: Vec<String> = resolved
-                        .permissions
-                        .into_iter()
-                        .map(crate::rbac::Permission::into_string)
-                        .collect();
+                    let permissions: Vec<String> =
+                        permission_names_after_denies(&target.0, resolved.permissions);
                     let v = json!({
                         "sub": u.to_string(),
                         "oid": null,

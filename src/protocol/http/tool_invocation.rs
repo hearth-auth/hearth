@@ -2,12 +2,14 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::identity::tool_permissions::{evaluate_tool_access, ToolAccessDecision};
+use crate::core::RealmId;
+use crate::identity::tokens::TokenClaims;
+use crate::rbac::tool_permissions::{evaluate_tool_access, ToolAccessDecision};
 
 use super::{auth::extract_realm_id, identity_error_to_response, AppState};
 
@@ -43,39 +45,10 @@ async fn invoke_tool(
         Ok(id) => id,
         Err(e) => return e.into_response(),
     };
-    let raw_token = match super::auth::extract_bearer_token(&headers) {
-        Ok(t) => t,
-        Err(e) => return e.into_response(),
+    let claims = match tool_caller(&state, &headers, &realm_id).await {
+        Ok(claims) => claims,
+        Err(resp) => return resp,
     };
-    let claims = match state
-        .identity
-        .validate_resource_token(&realm_id, &raw_token)
-        .await
-    {
-        Ok(c) => c,
-        Err(e) => {
-            if let Some(unavailable) = super::auth::credential_unavailable_response(&e) {
-                return unavailable.into_response();
-            }
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error": "invalid_token"})),
-            )
-                .into_response();
-        }
-    };
-
-    if let Some(cnf) = &claims.cnf {
-        if let Err(resp) =
-            validate_dpop_if_bound(&state, &headers, &realm_id, &cnf.jkt, raw_token.as_str()).await
-        {
-            return resp;
-        }
-    }
-
-    if let Err(e) = state.identity.serve_token_agent(&realm_id, &claims).await {
-        return identity_error_to_response(&e).into_response();
-    }
 
     let tool_groups = match state.identity.get_realm(&realm_id).await {
         Ok(Some(realm)) => realm.config().tool_groups.clone(),
@@ -143,6 +116,43 @@ async fn invoke_tool(
             check_capability_token(&state, &realm_id, &headers, &body, &claims.sub).await
         }
     }
+}
+
+async fn tool_caller(
+    state: &AppState,
+    headers: &HeaderMap,
+    realm_id: &RealmId,
+) -> Result<Arc<TokenClaims>, Response> {
+    let raw_token = match super::auth::extract_bearer_token(headers) {
+        Ok(t) => t,
+        Err(e) => return Err(e.into_response()),
+    };
+    let claims = match state
+        .identity
+        .validate_resource_token(realm_id, &raw_token)
+        .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            if let Some(unavailable) = super::auth::credential_unavailable_response(&e) {
+                return Err(unavailable.into_response());
+            }
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({"error": "invalid_token"})),
+            )
+                .into_response());
+        }
+    };
+
+    if let Some(cnf) = &claims.cnf {
+        validate_dpop_if_bound(state, headers, realm_id, &cnf.jkt, raw_token.as_str()).await?;
+    }
+
+    if let Err(e) = state.identity.serve_token_agent(realm_id, &claims).await {
+        return Err(identity_error_to_response(&e).into_response());
+    }
+    Ok(claims)
 }
 
 async fn validate_dpop_if_bound(

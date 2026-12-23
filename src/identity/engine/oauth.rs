@@ -72,6 +72,7 @@ impl EmbeddedIdentityEngine {
                         resource: None,
                         mode: ScopeMode::Reissue,
                         narrowed: false,
+                        tool_groups: &config.tool_groups,
                     },
                 )
                 .map_err(|e| IdentityError::Internal {

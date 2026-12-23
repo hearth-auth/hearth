@@ -1,6 +1,6 @@
 use hearth_test_support::common;
 
-use hearth::identity::tool_permissions::{
+use hearth::rbac::tool_permissions::{
     evaluate_tool_access, parse_tool_permission, ToolAccessDecision, ToolGroupMap,
     ToolPermissionKind,
 };

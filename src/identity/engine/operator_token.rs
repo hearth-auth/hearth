@@ -126,12 +126,13 @@ impl EmbeddedIdentityEngine {
             UserStatus::Disabled => return Err(IdentityError::Unauthorized),
         }
 
-        let resolved = self
+        let mut resolved = self
             .rbac
             .resolve_permissions(user_id, realm_id, None, None)
             .map_err(|e| IdentityError::Internal {
                 reason: format!("rbac resolve failed: {e}"),
             })?;
+        self.remove_what_denies_cover(realm_id, user_id, None, &mut resolved)?;
         let sentinel_client =
             OAuthClient::new(ClientId::generate(), "session".to_string(), Vec::new(), now);
         let (roles, groups, permissions, custom) = self.apply_claim_profile(

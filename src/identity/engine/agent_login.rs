@@ -8,6 +8,7 @@ use crate::identity::prelude::*;
 use crate::identity::tokens::TokenClaims;
 use crate::identity::types::{Agent, AgentLoginRequest, AgentStatus, UpdateAgentLoginRequest};
 use crate::identity::{validation, ClientTrustLevel};
+use crate::rbac::tool_permissions::ToolGroupMap;
 use crate::rbac::{RbacError, ScopeMode, ScopeRequest};
 
 use super::{audit_metadata, EmbeddedIdentityEngine};
@@ -212,6 +213,7 @@ impl EmbeddedIdentityEngine {
                     resource: None,
                     mode: ScopeMode::Request,
                     narrowed: false,
+                    tool_groups: &ToolGroupMap::default(),
                 },
             );
             match known {
