@@ -161,6 +161,9 @@ impl EmbeddedIdentityEngine {
         session: Option<&SessionId>,
         address: Option<&str>,
     ) {
+        if session.is_none() {
+            crate::metrics::metrics().count_sign_in(realm_id, "failure");
+        }
         let now = self.clock.now().as_micros();
         if let Some(left_out) = self.network_refusals.admit(realm_id, now) {
             let refusal = Refusal {
