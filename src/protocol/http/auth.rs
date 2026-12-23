@@ -929,7 +929,10 @@ fn coerce_string_ints(v: serde_json::Value) -> serde_json::Value {
         }
         serde_json::Value::Object(map) => serde_json::Value::Object(
             map.into_iter()
-                .map(|(k, v)| (k, coerce_string_ints(v)))
+                .map(|(k, v)| match k.as_str() {
+                    "attributes" => (k, v),
+                    _ => (k, coerce_string_ints(v)),
+                })
                 .collect(),
         ),
         serde_json::Value::Array(arr) => {

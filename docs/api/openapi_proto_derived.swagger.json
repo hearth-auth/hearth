@@ -3933,6 +3933,13 @@
             "type": "string"
           },
           "description": "Actions the user must complete before full access is granted.\nValues: \"VERIFY_EMAIL\", \"UPDATE_PASSWORD\"."
+        },
+        "attributes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Custom attributes. Left out of the JSON when the user has none."
         }
       },
       "description": "A user record within a realm."

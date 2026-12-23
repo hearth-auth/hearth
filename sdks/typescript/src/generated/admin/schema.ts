@@ -1590,6 +1590,10 @@ export interface components {
              *     Values: "VERIFY_EMAIL", "UPDATE_PASSWORD".
              */
             required_actions?: string[];
+            /** @description Custom attributes. Left out of the JSON when the user has none. */
+            attributes?: {
+                [key: string]: string;
+            };
         };
         /** @description A cursor-based page of users. */
         v1UserPage: {
