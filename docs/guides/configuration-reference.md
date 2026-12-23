@@ -824,8 +824,16 @@ gives it back cleared. The store keeps at most `max_in_flight + admin_max_in_fli
 buffers, and they stay resident once that many runs were in flight at the same time:
 with the defaults on a 4-core host, 6 × 19 MiB (114 MiB). A hash with other parameters
 (a realm's own `password_memory_cost`, an imported or older hash) allocates its memory
-for each run. The startup log line `argon2id memory pool sized from the kdf gates`
-gives the size.
+for each run, beside the buffers in the store. The same holds for a run that finds no
+free buffer; it never waits for one. The startup log line `argon2id memory pool sized
+from the kdf gates` gives the size.
+
+Resident memory of a small server (24 users, sign-ins from 12 clients at once):
+
+| | After the start | Under load | One minute later |
+|---|---|---|---|
+| 2 cores | 62 MiB | 102 MiB | 93 MiB |
+| 4 cores | 61 MiB | 146 MiB | 136 MiB |
 
 Observability: the gate exports `hearth_kdf_in_flight`, `hearth_kdf_permits`,
 `hearth_kdf_admin_permits`, `hearth_kdf_queue_wait_seconds`,
