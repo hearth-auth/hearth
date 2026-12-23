@@ -290,10 +290,13 @@ impl ClusterEngine {
             .read_lag_threshold_ms
             .unwrap_or(ClusterConfig::DEFAULT_READ_LAG_THRESHOLD_MS);
         let read_gate = Arc::new(ReadGate::new(threshold));
-        let last_purged = openraft::storage::RaftLogStorage::get_log_state(&mut log_store)
+        let log_state = openraft::storage::RaftLogStorage::get_log_state(&mut log_store)
             .await
-            .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?
-            .last_purged_log_id;
+            .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
+        let last_purged = log_state.last_purged_log_id;
+        let vote = openraft::storage::RaftLogStorage::read_vote(&mut log_store)
+            .await
+            .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
         let slot = Arc::clone(&observer_slot);
         let state_machine = tokio::task::spawn_blocking(move || {
             HearthStateMachine::open(sm_engine, slot, last_purged)
@@ -305,6 +308,8 @@ impl ClusterEngine {
         let retired = state_machine.retired_nodes();
         if state_machine.has_no_applied_state() {
             refuse_restart_without_applied_state(last_purged)?;
+        } else if log_state.last_log_id.is_none() && vote.is_none() {
+            return Err(refuse_restart_without_raft_log(&raft_db_path));
         }
 
         let cluster_identity = log_store
@@ -379,12 +384,12 @@ impl ClusterEngine {
             removal: Some(removal),
             join_existing: config.join_existing,
             peers_drift: Some(peers_drift),
+            stepping_down: tokio::sync::watch::Sender::new(false),
         })
     }
 
     async fn self_initialise_if_designated(
         raft: &openraft::Raft<HearthRaftConfig>,
-            stepping_down: tokio::sync::watch::Sender::new(false),
         cluster_identity: &ClusterIdentity,
         config: &ClusterConfig,
         initial_members: &BTreeMap<u64, HearthNode>,
@@ -1051,6 +1056,19 @@ fn refuse_restart_without_applied_state(
             purged.index
         ))),
     }
+}
+
+fn refuse_restart_without_raft_log(raft_db: &std::path::Path) -> ClusterBuildError {
+    ClusterBuildError::RaftInit(format!(
+        "this node's store holds the state of a cluster, but its Raft log '{}' is missing or \
+         empty. That file held the node's vote, and a node that forgets its vote can help elect a \
+         second leader in one term, so this node must not rejoin under its old node ID. Put the \
+         file back if it was only moved. Otherwise replace the node: start it with an empty data \
+         directory, a new node ID and `cluster.join_existing: true`, and run \
+         `hearth cluster members replace` on a running member (docs/guides/clustering.md, \
+         \"Replace a dead voter\")",
+        raft_db.display()
+    ))
 }
 
 fn write_timeout_of(config: &ClusterConfig) -> Duration {

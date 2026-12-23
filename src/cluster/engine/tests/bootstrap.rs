@@ -22,6 +22,18 @@ async fn clustered_node_with(
     peers: &[u64],
     join_existing: bool,
 ) -> ClusterEngine {
+    try_clustered_node(ca, dir, node_id, peers, join_existing)
+        .await
+        .unwrap()
+}
+
+async fn try_clustered_node(
+    ca: &TestCa,
+    dir: &std::path::Path,
+    node_id: u64,
+    peers: &[u64],
+    join_existing: bool,
+) -> Result<ClusterEngine, ClusterBuildError> {
     use crate::cluster::PeerConfig;
 
     let leaf = ca.leaf_for_node(node_id);
@@ -53,9 +65,7 @@ async fn clustered_node_with(
         experimental_opt_in: true,
         join_existing,
     };
-    ClusterEngine::build_clustered(inner, &config, &storage_cfg)
-        .await
-        .unwrap()
+    ClusterEngine::build_clustered(inner, &config, &storage_cfg).await
 }
 
 fn persisted_cluster_id(engine: &ClusterEngine) -> Option<ClusterId> {
@@ -88,6 +98,28 @@ async fn bootstrap_on_an_initialised_node_writes_no_cluster_id() {
     );
     assert_eq!(engine.cluster_id(), None);
     assert_eq!(persisted_cluster_id(&engine), None);
+}
+
+#[tokio::test]
+async fn a_store_with_cluster_state_does_not_start_without_its_raft_log() {
+    let dir = tempdir().unwrap();
+    let ca = TestCa::new();
+    let engine = clustered_node_of(&ca, dir.path(), 1, &[]).await;
+    let members = engine.initial_members().cloned().unwrap();
+    engine.initialize_cluster(members).await.unwrap();
+    engine.put(&make_realm(), b"key", b"value").await.unwrap();
+    engine.shutdown().await;
+    drop(engine);
+    let raft_db = dir.path().join("data").join("raft.db");
+    std::fs::remove_file(&raft_db).unwrap();
+
+    for start in ["raft.db is gone", "the refused start left an empty raft.db"] {
+        let refused = try_clustered_node(&ca, dir.path(), 1, &[], false).await;
+        let message = refused.err().expect(start).to_string();
+        for part in ["raft.db", "vote", "new node ID", "members replace"] {
+            assert!(message.contains(part), "{start}: {message}");
+        }
+    }
 }
 
 #[tokio::test]
