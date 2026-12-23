@@ -50,6 +50,9 @@ All notable changes to `hearth-python` are documented here.
 - `client_id` and `client_secret` for introspection default to the `HearthClient`'s own.
 
 ### Fixed
+- **`@require_permission` (Django) now supports `async def` views.** The decorator detects a
+  coroutine view and returns an async wrapper (running the permission check off the event loop),
+  so an async view no longer returns an un-awaited coroutine and 500s.
 - **`complete_login` refuses an empty code verifier** with `ConfigurationError`, before any request.
 - **The `Authorization` scheme may be written `bearer`** — its case does not count (RFC 9110 §11.1).
 - **A public client can sign in** — `complete_login`, `exchange_code` and `refresh_tokens` work
