@@ -254,7 +254,7 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 | WebAuthn | `POST` | `/webauthn/register/begin` | Start passkey registration ceremony |
 | WebAuthn | `POST` | `/webauthn/register/complete` | Complete passkey registration |
 | WebAuthn | `POST` | `/webauthn/auth/begin` | Start passkey authentication ceremony |
-| WebAuthn | `POST` | `/webauthn/auth/complete` | Complete passkey authentication |
+| WebAuthn | `POST` | `/webauthn/auth/complete` | Check a passkey assertion and name its user (issues no token) |
 | WebAuthn | `GET` | `/webauthn/credentials` | List the caller's registered credentials |
 | WebAuthn | `DELETE` | `/webauthn/credentials/{credential_id}` | Remove a passkey credential |
 | SCIM 2.0 | `GET` | `/realms/{realm_name}/scim/v2/ServiceProviderConfig` | SCIM capability advertisement |
@@ -764,7 +764,9 @@ Content-Type: application/json
 }
 ```
 
-On success, issue a Hearth session or token using the returned `user_id`.
+The answer tells your server which user holds the passkey. It carries no token and starts no Hearth
+session. To sign a user in to Hearth with a passkey, send the browser through the authorization code
+flow: the hosted sign-in page accepts passkeys.
 
 **Common error responses:**
 
