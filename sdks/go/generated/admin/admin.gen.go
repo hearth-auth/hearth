@@ -1424,7 +1424,7 @@ type ClientInterface interface {
 
 	// AdminClusterStatus Raft cluster status
 	//
-	// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters.
+	// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters. config_not_applied lists the realms and parts of hearth.yaml that could not be applied; it is empty when the file is applied. config_differs is null, or says what to do when this node's file is not the one that the cluster applied.
 	//
 	// Corresponds with GET /admin/cluster/status (the `AdminClusterStatus` operationId).
 	AdminClusterStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -2256,7 +2256,7 @@ func (c *Client) AdminClusterReplaceMember(ctx context.Context, nodeId int64, bo
 
 // AdminClusterStatus Raft cluster status
 //
-// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters.
+// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters. config_not_applied lists the realms and parts of hearth.yaml that could not be applied; it is empty when the file is applied. config_differs is null, or says what to do when this node's file is not the one that the cluster applied.
 //
 // Corresponds with GET /admin/cluster/status (the `AdminClusterStatus` operationId).
 func (c *Client) AdminClusterStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -7045,7 +7045,7 @@ type ClientWithResponsesInterface interface {
 
 	// AdminClusterStatusWithResponse Raft cluster status
 	//
-	// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters.
+	// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters. config_not_applied lists the realms and parts of hearth.yaml that could not be applied; it is empty when the file is applied. config_differs is null, or says what to do when this node's file is not the one that the cluster applied.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -11196,7 +11196,7 @@ func (c *ClientWithResponses) AdminClusterReplaceMemberWithResponse(ctx context.
 
 // AdminClusterStatusWithResponse Raft cluster status
 //
-// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters.
+// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters. config_not_applied lists the realms and parts of hearth.yaml that could not be applied; it is empty when the file is applied. config_differs is null, or says what to do when this node's file is not the one that the cluster applied.
 //
 // Returns a wrapper object for the known response body format(s).
 //
