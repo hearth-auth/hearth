@@ -62,6 +62,14 @@ function signedResponse(request: string, email: string): string {
  * page: whoever is sent to it comes back signed in as `email`.
  */
 export async function playProvider(page: Page, email: string): Promise<void> {
+  // Playwright does not reliably intercept the target of a redirect, so a page goes there.
+  await page.route('**/federation/begin**', async (route) => {
+    const { location, 'set-cookie': cookie } = (await route.fetch({ maxRedirects: 0 })).headers();
+    await route.fulfill({
+      headers: { 'content-type': 'text/html', 'set-cookie': cookie },
+      body: `<!doctype html><title>To the provider</title><script>location.replace(${JSON.stringify(location)})</script>`,
+    });
+  });
   await page.route(`${SSO_URL}**`, async (route) => {
     const query = new URL(route.request().url()).searchParams;
     const request = inflateRawSync(Buffer.from(query.get('SAMLRequest') ?? '', 'base64')).toString();
