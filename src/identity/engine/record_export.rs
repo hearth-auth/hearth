@@ -569,9 +569,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
                 return ControlFlow::Continue(());
             };
             let user_id = UserId::new(uuid);
-            let factor = self
-                .load_mfa_state(realm_id, &user_id)
-                .map(|state| state.map(|state| MfaFactorExport::Totp { user_id, state }));
+            let factor = self.export_totp_factor(realm_id, &user_id);
             match factor {
                 Ok(None) => ControlFlow::Continue(()),
                 Ok(Some(factor)) => {
@@ -617,6 +615,18 @@ impl RecordEngine for EmbeddedIdentityEngine {
             })
         })?;
         failure.map_or(Ok(()), Err)
+    }
+
+    fn export_totp_factor(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Option<crate::identity::MfaFactorExport>, IdentityError> {
+        let state = self.load_mfa_state(realm_id, user_id)?;
+        Ok(state.map(|state| crate::identity::MfaFactorExport::Totp {
+            user_id: user_id.clone(),
+            state,
+        }))
     }
 
     fn import_mfa_factor(

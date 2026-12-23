@@ -39,9 +39,16 @@ impl Default for CrossRealmMigrateOptions {
 pub struct CrossRealmMigrationReport {
     pub migrated: u64,
     pub skipped: u64,
+    pub failed: u64,
     pub conflicts: Vec<String>,
     pub role_assignments_translated: u64,
     pub role_assignments_skipped: u64,
+}
+
+impl CrossRealmMigrationReport {
+    pub fn left_in_source(&self) -> u64 {
+        self.skipped + self.failed
+    }
 }
 
 #[derive(Debug)]
@@ -145,7 +152,14 @@ pub fn execute_cross_realm_migration(
         );
     }
 
-    if let Err(e) = storage.put(&sys, &completed_key, b"done") {
+    if report.failed > 0 {
+        warn!(
+            src_slug,
+            failed = report.failed,
+            "migration: some users were not migrated and stay in the source realm; \
+             the next start tries them again"
+        );
+    } else if let Err(e) = storage.put(&sys, &completed_key, b"done") {
         warn!(
             error = %e,
             src_slug,
@@ -253,6 +267,7 @@ fn migrate_user(
         Ok(None) => return,
         Err(e) => {
             warn!(error = %e, user_uuid = %user_id.as_uuid(), "failed to load user; skipping");
+            report.failed += 1;
             return;
         }
     };
@@ -277,6 +292,7 @@ fn migrate_user(
         Ok(b) => b,
         Err(e) => {
             warn!(error = %e, user_uuid = %user_id.as_uuid(), "failed to build migration batch; skipping");
+            report.failed += 1;
             return;
         }
     };
@@ -294,8 +310,15 @@ fn migrate_user(
         return;
     }
 
+    if let Err(e) = copy_totp_factor(engine, src_realm_id, dst_realm_id, user_id) {
+        warn!(error = %e, user_uuid = %user_id.as_uuid(), "failed to carry the authenticator app to the destination; skipping");
+        report.failed += 1;
+        return;
+    }
+
     if let Err(e) = storage.put_batch(dst_realm_id, &batch) {
         warn!(error = %e, user_uuid = %user_id.as_uuid(), "failed to write user batch to destination; skipping");
+        report.failed += 1;
         return;
     }
 
@@ -330,6 +353,18 @@ fn migrate_user(
     );
 }
 
+fn copy_totp_factor(
+    engine: &dyn IdentityEngine,
+    src_realm_id: &RealmId,
+    dst_realm_id: &RealmId,
+    user_id: &UserId,
+) -> Result<(), IdentityError> {
+    if let Some(factor) = engine.export_totp_factor(src_realm_id, user_id)? {
+        engine.import_mfa_factor(dst_realm_id, &factor, true)?;
+    }
+    Ok(())
+}
+
 type KvPair = (Vec<u8>, Vec<u8>);
 
 fn build_user_batch(
@@ -345,7 +380,6 @@ fn build_user_batch(
         keys::encode_user_email(email),
         keys::encode_credential_key(user_id),
         keys::encode_credential_history_key(user_id),
-        keys::encode_mfa_totp_key(user_id),
     ];
 
     for key in scalar_keys {

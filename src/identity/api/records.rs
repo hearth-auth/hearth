@@ -1,4 +1,4 @@
-use crate::core::{ImportOutcome, RealmId};
+use crate::core::{ImportOutcome, RealmId, UserId};
 use crate::identity::{
     AgentExport, ConsentExport, CredentialExport, FederationLinkExport, IdentityError,
     ImportClientRequest, ImportRecords, ImportUserRequest, MfaFactorExport, OAuthClient,
@@ -63,6 +63,12 @@ pub trait RecordEngine: Send + Sync {
         realm_id: &RealmId,
         visit: &mut crate::core::ExportVisitor<'_, MfaFactorExport>,
     ) -> Result<(), IdentityError>;
+
+    fn export_totp_factor(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Option<MfaFactorExport>, IdentityError>;
 
     fn import_mfa_factor(
         &self,

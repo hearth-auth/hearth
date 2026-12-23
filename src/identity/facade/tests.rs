@@ -19,6 +19,7 @@ const NOT_ON_FACADE: &[&str] = &[
     "export_all_scim_mappings",
     "export_all_users",
     "export_revocations",
+    "export_totp_factor",
     "import_records",
     "read_snapshot",
     "read_view",

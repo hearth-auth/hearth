@@ -2,10 +2,13 @@ use hearth_test_support::common;
 use std::collections::BTreeMap;
 
 use hearth::config::MigrateConflictPolicy;
+use hearth::core::{Clock as _, SystemClock};
 use hearth::identity::migration::cross_realm::{
     execute_cross_realm_migration, CrossRealmMigrateOptions,
 };
-use hearth::identity::{CleartextPassword, CreateRealmRequest, CreateUserRequest, IdentityEngine};
+use hearth::identity::{
+    CleartextPassword, CreateRealmRequest, CreateUserRequest, IdentityEngine, IdentityError,
+};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, RoleScopeKind, Scope, Subject};
 
 fn seed_password(user_id: &hearth::core::UserId) -> String {
@@ -537,4 +540,83 @@ async fn a_move_takes_the_user_out_of_the_source_search_index() {
         1,
         "the moved user is not in the destination search index"
     );
+}
+
+fn totp_code(secret: &[u8], unix_secs: u64) -> String {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret);
+    let tag = ring::hmac::sign(&key, &(unix_secs / 30).to_be_bytes());
+    let hash = tag.as_ref();
+    let offset = (hash[hash.len() - 1] & 0x0f) as usize;
+    let binary = u32::from_be_bytes([
+        hash[offset] & 0x7f,
+        hash[offset + 1],
+        hash[offset + 2],
+        hash[offset + 3],
+    ]);
+    format!("{:06}", binary % 1_000_000)
+}
+
+fn unix_now() -> u64 {
+    u64::try_from(SystemClock.now().as_secs()).expect("after 1970")
+}
+
+#[tokio::test]
+async fn an_authenticator_app_keeps_working_in_the_destination_realm() {
+    for move_semantics in [true, false] {
+        let h = common::TestHarness::in_process().await.expect("harness");
+        let identity = h.identity();
+        let src = make_realm(identity, "totp-src");
+        let dst = make_realm(identity, "totp-dst");
+        let user = make_user(identity, &src, "alice@example.com");
+        let enrollment = identity.enroll_totp(&src, user.id()).expect("enroll");
+        let secret = data_encoding::BASE32_NOPAD
+            .decode(enrollment.secret_base32.as_bytes())
+            .expect("base32");
+        let now = unix_now();
+        identity
+            .verify_totp_enrollment(&src, user.id(), &totp_code(&secret, now))
+            .expect("confirm");
+        let codes = enrollment.recovery_codes.as_slice();
+        identity
+            .verify_recovery_code(&src, user.id(), &codes[0])
+            .expect("use one recovery code in the source realm");
+
+        let report = execute_cross_realm_migration(
+            identity,
+            h.rbac(),
+            h.storage(),
+            &src,
+            &dst,
+            "totp-src",
+            &default_opts(move_semantics),
+        )
+        .expect("migrate");
+
+        assert_eq!(report.migrated, 1);
+        assert!(identity.mfa_enabled(&dst, user.id()).expect("status"));
+        assert!(
+            matches!(
+                identity.verify_recovery_code(&dst, user.id(), &codes[0]),
+                Err(IdentityError::InvalidMfaCode)
+            ),
+            "a recovery code used in the source stays used"
+        );
+        assert!(
+            matches!(
+                identity.verify_totp(&dst, user.id(), &totp_code(&secret, now)),
+                Err(IdentityError::InvalidMfaCode)
+            ),
+            "a code used in the source stays used"
+        );
+        identity
+            .verify_recovery_code(&dst, user.id(), &codes[1])
+            .expect("an unused recovery code works");
+        identity
+            .verify_totp(&dst, user.id(), &totp_code(&secret, now + 30))
+            .expect("a code of the same app works");
+        assert_eq!(
+            identity.mfa_enabled(&src, user.id()).expect("source"),
+            !move_semantics
+        );
+    }
 }

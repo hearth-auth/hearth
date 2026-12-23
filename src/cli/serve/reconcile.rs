@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use tracing::{error, info, warn};
 
-use hearth::config::reconcile::{MigrationHistoryRecord, OrphanRecord};
+use hearth::config::reconcile::{MigrationHistoryRecord, MigrationHistoryStatus, OrphanRecord};
 use hearth::config::{Config, RealmYamlConfig};
 
 use super::identity::Engines;
@@ -252,13 +252,14 @@ fn run_realm_migrations(config: &Config, node: &NodeStorage, engines: &Engines<'
                         dst_realm = %dst_slug,
                         migrated = report.migrated,
                         skipped = report.skipped,
+                        failed = report.failed,
                         role_assignments_translated = report.role_assignments_translated,
-                        "cross-realm migration complete"
+                        "cross-realm migration finished"
                     );
-                    let status = if report.skipped > 0 {
-                        hearth::config::reconcile::MigrationHistoryStatus::CompletedWithSkips
+                    let status = if report.left_in_source() > 0 {
+                        MigrationHistoryStatus::CompletedWithSkips
                     } else {
-                        hearth::config::reconcile::MigrationHistoryStatus::Completed
+                        MigrationHistoryStatus::Completed
                     };
                     hearth::config::reconcile::write_migration_history(
                         node.storage.as_ref(),
@@ -267,7 +268,7 @@ fn run_realm_migrations(config: &Config, node: &NodeStorage, engines: &Engines<'
                             destination_slug: dst_slug.clone(),
                             move_semantics,
                             users_migrated: report.migrated,
-                            users_skipped: report.skipped,
+                            users_skipped: report.left_in_source(),
                             role_assignments_translated: report.role_assignments_translated,
                             completed_at: now,
                             status,
@@ -287,7 +288,7 @@ fn run_realm_migrations(config: &Config, node: &NodeStorage, engines: &Engines<'
                             users_skipped: 0,
                             role_assignments_translated: 0,
                             completed_at: now,
-                            status: hearth::config::reconcile::MigrationHistoryStatus::Failed,
+                            status: MigrationHistoryStatus::Failed,
                             conflict_emails: conflict_err.emails.clone(),
                         },
                     );
