@@ -389,15 +389,19 @@ fn reconcile_seed_user(
             engine.create_declared_user(realm_id, &declared, &give_roles)
         },
     );
+    let started = started.take();
     let user = match created {
-        Ok((user, true)) => user,
-        Ok((_, false)) => {
-            take_seed_roles_back(rbac, realm_id, started.take());
+        Ok((user, created)) if created || started.as_ref() == Some(user.id()) => user,
+        Ok(_) => {
+            take_seed_roles_back(rbac, realm_id, started);
             trace!(realm = realm_name, %email, "seed user already exists; skipping");
             return Ok(());
         }
         Err(e) => {
-            take_seed_roles_back(rbac, realm_id, started.take());
+            let may_be_written = matches!(e, IdentityError::Storage(_));
+            if !may_be_written {
+                take_seed_roles_back(rbac, realm_id, started);
+            }
             let why = match e {
                 IdentityError::EmailReserved => {
                     "a user with this address was deleted, and the address stays reserved for a \
