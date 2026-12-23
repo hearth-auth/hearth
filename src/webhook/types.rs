@@ -1,4 +1,4 @@
-use crate::audit::AuditAction;
+use crate::audit::{AuditAction, AuditEvent};
 use crate::core::{AuditEventId, RealmId, Timestamp, WebhookDeliveryId, WebhookId};
 use serde::{Deserialize, Serialize};
 
@@ -102,6 +102,14 @@ pub struct WebhookDelivery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
     pub attempted_at: Timestamp,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PendingDelivery {
+    pub webhook_id: WebhookId,
+    pub event: AuditEvent,
+    pub next_attempt: u32,
+    pub due_at: Timestamp,
 }
 
 #[derive(Clone, Debug)]
