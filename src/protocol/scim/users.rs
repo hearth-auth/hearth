@@ -16,7 +16,7 @@ use crate::identity::{
     CreateScimUserRequest, CreateUserRequest, ExternalIdChange, UpdateScimUserRequest,
     UpdateUserRequest, User, UserStatus,
 };
-use crate::protocol::admin_auth::check_user_admin_ceiling;
+use crate::protocol::admin_auth::{check_user_admin_ceiling, is_own_operator_account, OWN_ADMIN};
 use crate::protocol::http::AppState;
 use crate::protocol::scim::auth::{authenticate, ScimAuth, ScimResource};
 use crate::protocol::scim::body::ScimBody;
@@ -155,6 +155,17 @@ fn audit(
             metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
         },
     );
+}
+
+fn refuse_own_account(auth: &ScimAuth, user_id: &UserId) -> Result<(), Response> {
+    let own = auth
+        .actor
+        .parse()
+        .is_ok_and(|actor| is_own_operator_account(&auth.realm_id, &UserId::new(actor), user_id));
+    if own {
+        return Err(ScimError::new(StatusCode::CONFLICT, OWN_ADMIN).into_response());
+    }
+    Ok(())
 }
 
 async fn admin_principal_guard(
@@ -536,6 +547,12 @@ pub async fn replace_user(
         return resp;
     }
 
+    if body.active == Some(false) {
+        if let Err(resp) = refuse_own_account(&auth, &user_id) {
+            return resp;
+        }
+    }
+
     let address = match login_address(&body) {
         Ok(address) => address.to_string(),
         Err(e) => return e.into_response(),
@@ -616,6 +633,12 @@ pub async fn patch_user(
         Ok(patch) => patch,
         Err(e) => return e.into_response(),
     };
+    if patch.active == Some(false) {
+        if let Err(resp) = refuse_own_account(&auth, &user_id) {
+            return resp;
+        }
+    }
+
     let user = match patched_user_update(&patch, &existing) {
         Ok(user) => user,
         Err(e) => return e.into_response(),
@@ -711,6 +734,9 @@ pub async fn delete_user(
         return resp;
     }
 
+    if let Err(resp) = refuse_own_account(&auth, &user_id) {
+        return resp;
+    }
     match state.identity.delete_user(&auth.realm_id, &user_id).await {
         Ok(()) => {
             audit(

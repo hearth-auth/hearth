@@ -30,7 +30,7 @@ include those it holds only through an organization-scoped role or grant. The ru
   The `error_description` is `"this changes what a stronger administrator holds; an administrator
   with hearth.admin has to make this change"`;
 - sessions and consents: `GET /admin/users/{id}/sessions`, `DELETE /admin/sessions/{id}`,
-  `DELETE /admin/users/{id}/consents/{client_id}`;
+  `GET /admin/users/{id}/consents`, `DELETE /admin/users/{id}/consents/{client_id}`;
 - organizations: `DELETE /admin/organizations/{id}` and SCIM `DELETE /Groups/{id}` (every member
   of the organization), and SCIM `POST /Groups`, `PUT`/`PATCH /Groups/{id}` (every member the
   change adds or removes). Leaving an organization strips the admin permissions a user holds only in it;
@@ -68,6 +68,18 @@ the walk. The web
 console admits only `hearth.admin`, so the rule holds there by construction. `hearth.yaml`
 reconciliation (`roles:`) is operator-authoritative and is not subject to it. When a reload takes
 holders of a changed role over a token limit, the log says how many users get no tokens, and the limit.
+
+**Your own operator account.** An operator, a user with `hearth.admin` in the system realm, cannot
+delete or disable their own account, and cannot take away their own `hearth.admin`, for example by
+deleting the group it comes from. `PATCH`/`DELETE /admin/users/{id}` and the `disable` operation of
+`POST /admin/users/bulk` answer `409 own_account`, SCIM answers `409`; the console shows the reason.
+Let another operator make the change. This is one check before the change. Two operators who remove
+each other at the same moment can both succeed, and so can one operator who sends two removals of
+their own rights at the same moment. Keep at least two operators.
+
+The limits on the size of a token (100 permissions, 50 roles, 50 groups) do not close the console to an
+operator, but an operator over one of them gets no access token. An operator in more than 1,000 groups
+is locked out of the console too, until another operator takes them out of some.
 
 ### List users
 
