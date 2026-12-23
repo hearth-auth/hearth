@@ -231,7 +231,7 @@ impl EmbeddedIdentityEngine {
             request.status,
             Some(RealmStatus::Suspended | RealmStatus::Archived | RealmStatus::DeletingInProgress)
         ) {
-            self.bulk_revoke_sessions(realm_id);
+            self.bulk_revoke_sessions(realm_id)?;
         }
 
         Ok((previous_status, realm))

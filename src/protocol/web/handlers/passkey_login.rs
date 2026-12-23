@@ -268,11 +268,12 @@ async fn passkey_login_complete_with_realm(
 async fn passkey_second_factor_gate(
     state: &Arc<WebState>,
     realm: &Realm,
-    user_id: &crate::core::UserId,
-    user_verified: bool,
+    auth_result: &crate::identity::WebAuthnAuthResult,
     secure: bool,
     return_to: Option<&str>,
 ) -> Option<Response> {
+    let user_id = auth_result.user_id();
+    let user_verified = auth_result.user_verified();
     let require_mfa_after_passkey = realm.config().passkey_requires_mfa.unwrap_or(false);
 
     if user_verified && !require_mfa_after_passkey {
@@ -325,6 +326,7 @@ async fn passkey_second_factor_gate(
             user_id,
             step,
             first,
+            auth_result.access_generation(),
             return_to,
             secure,
         );
@@ -408,9 +410,8 @@ async fn passkey_complete_for_user(
 
     let user_verified = auth_result.user_verified();
 
-    let user = auth_result.user_id();
     if let Some(response) =
-        passkey_second_factor_gate(state, realm, user, user_verified, secure, return_to).await
+        passkey_second_factor_gate(state, realm, &auth_result, secure, return_to).await
     {
         return response;
     }
@@ -425,6 +426,7 @@ async fn passkey_complete_for_user(
     let mut session_ctx = session_ctx.clone();
     session_ctx.mfa_proof = mfa_proof;
     session_ctx.sign_in = crate::identity::SignInMethod::Passkey;
+    session_ctx.access_generation = Some(auth_result.access_generation());
     if let Some(ra) = super::required_action::required_action_check_browser(
         state,
         realm.id(),

@@ -255,6 +255,12 @@ pub async fn required_action_check_browser(
         }
     };
 
+    if let Some(proved) = ctx.access_generation {
+        if !matches!(state.identity.access_generation(realm, user_id), Ok(now) if now == proved) {
+            return Some(Redirect::to("/ui/login").into_response());
+        }
+    }
+
     super::auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
 
     let cookie = ra_token::ra_session_cookie(&token, secure);
@@ -311,11 +317,21 @@ async fn owed_factor_or_refusal(
     ) else {
         return handlers_common::server_error();
     };
+    let Ok(access_generation) = state.identity.access_generation(realm, user_id) else {
+        return handlers_common::server_error();
+    };
     let first = super::auth::FirstFactor::Inbox;
     match super::second_factor::second_factor_step(state, &realm_record, &user, first).await {
         Ok(Some(step @ super::second_factor::SecondFactorStep::Passkey)) => {
             super::second_factor::redirect_to_second_factor(
-                state, realm, user_id, step, first, return_to, secure,
+                state,
+                realm,
+                user_id,
+                step,
+                first,
+                access_generation,
+                return_to,
+                secure,
             )
         }
         Ok(_) => forbidden_page(),

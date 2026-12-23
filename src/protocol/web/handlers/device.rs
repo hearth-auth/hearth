@@ -9,9 +9,10 @@ use serde::Deserialize;
 
 use crate::abuse::device_approval::{DeviceApprovalDecision, DeviceApprovalGuard};
 use crate::core::RealmId;
-use crate::identity::{IdentityError, MfaProof, SessionContext};
+use crate::identity::{IdentityError, SessionContext};
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
+use super::super::auth::UiSession;
 use super::super::templates::render;
 use super::super::WebState;
 use super::dashboard::is_admin;
@@ -164,30 +165,22 @@ pub async fn device_approve_submit(
     {
         return ra_response;
     }
-    finish_device_approval(
-        &state,
-        &session.realm_id,
-        &session.user_id,
-        &code,
-        session.mfa_proof,
-    )
-    .await
+    finish_device_approval(&state, &session, &code).await
 }
 
 pub(in crate::protocol::web) async fn finish_device_approval(
     state: &Arc<WebState>,
-    realm: &RealmId,
-    user_id: &crate::core::UserId,
+    session: &UiSession,
     code: &str,
-    mfa_proof: MfaProof,
 ) -> Response {
+    let (realm, user_id) = (&session.realm_id, &session.user_id);
     let guard_key = format!("{}:{}", realm.as_uuid(), user_id.as_uuid());
     if let Err(resp) = record_device_consent(state, realm, user_id, code).await {
         return resp;
     }
     match state
         .identity
-        .approve_device_from_session(realm, code, user_id, mfa_proof)
+        .approve_device_from_session(realm, code, user_id, &session.session_id)
         .await
     {
         Ok(()) => {

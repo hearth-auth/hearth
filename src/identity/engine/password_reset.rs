@@ -22,15 +22,22 @@ impl EmbeddedIdentityEngine {
         if at_micros <= current {
             return Ok(());
         }
-        let key = keys::encode_password_reset_watermark(user_id);
+        let (key, bytes) = Self::password_reset_watermark_row(user_id, at_micros)?;
+        self.storage
+            .put(realm_id, &key, &bytes)
+            .map_err(Self::storage_err)
+    }
+
+    pub(super) fn password_reset_watermark_row(
+        user_id: &UserId,
+        at_micros: i64,
+    ) -> Result<(Vec<u8>, Vec<u8>), IdentityError> {
         let bytes = serde_json::to_vec(&PasswordResetWatermark { at_micros }).map_err(|e| {
             IdentityError::Serialization {
                 reason: e.to_string(),
             }
         })?;
-        self.storage
-            .put(realm_id, &key, &bytes)
-            .map_err(Self::storage_err)
+        Ok((keys::encode_password_reset_watermark(user_id), bytes))
     }
 
     pub(super) fn password_reset_watermark(
@@ -346,32 +353,6 @@ impl EmbeddedIdentityEngine {
         self.storage
             .put(realm_id, &key, &updated_bytes)
             .map_err(Self::storage_err)?;
-
-        {
-            let mut offset = 0u64;
-            let batch = crate::core::MAX_PAGE_LIMIT;
-            loop {
-                let page = self.list_sessions_by_user(
-                    realm_id,
-                    &user_id,
-                    &crate::core::PageRequest::new(offset, batch),
-                )?;
-                let n = page.items.len() as u64;
-                for session in &page.items {
-                    if let Err(e) = self.revoke_session(realm_id, session.id()) {
-                        tracing::warn!(
-                            session_id = %session.id(),
-                            error = %e,
-                            "reset_password: failed to revoke session"
-                        );
-                    }
-                }
-                if n == 0 || offset + n >= page.total {
-                    break;
-                }
-                offset += n;
-            }
-        }
 
         self.record_audit(
             realm_id,

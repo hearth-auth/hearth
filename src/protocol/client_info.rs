@@ -132,6 +132,7 @@ pub fn build_session_context(
         device_label,
         mfa_proof: crate::identity::MfaProof::None,
         sign_in: crate::identity::SignInMethod::Unknown,
+        access_generation: None,
     }
 }
 

@@ -231,7 +231,6 @@ impl EmbeddedIdentityEngine {
                 self.apply_user_update(realm_id, user, request)
             })?
             .ok_or(IdentityError::UserNotFound)?;
-        let status_disabled = request.status == Some(UserStatus::Disabled);
 
         self.record_audit(
             realm_id,
@@ -240,22 +239,6 @@ impl EmbeddedIdentityEngine {
             "user",
             &user_id.as_uuid().to_string(),
         )?;
-
-        self.end_sessions_of_changed_address(realm_id, user_id)?;
-
-        if status_disabled {
-            let _revoked = self
-                .revoke_all_user_sessions(realm_id, user_id, None)
-                .map_err(|e| {
-                    tracing::error!(
-                        user_id = %user_id.as_uuid(),
-                        error = %e,
-                        "revoke_all_user_sessions failed on user disable; \
-                         reporting the disable as failed"
-                    );
-                    e
-                })?;
-        }
 
         Ok(user)
     }
@@ -379,7 +362,7 @@ impl EmbeddedIdentityEngine {
         for key in [
             keys::encode_credential_history_key(user_id),
             keys::encode_password_reset_watermark(user_id),
-            keys::encode_address_change_sessions(user_id),
+            keys::encode_access_generation(user_id),
             keys::encode_latest_session(user_id),
         ] {
             if self

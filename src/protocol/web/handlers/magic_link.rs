@@ -151,8 +151,11 @@ async fn magic_link_redeem_impl(
         return expired(&state);
     };
 
-    let user_id = match state.identity.validate_magic_link(realm.id(), &token).await {
-        Ok(id) => id,
+    let crate::identity::MagicLinkSignIn {
+        user_id,
+        access_generation,
+    } = match state.identity.redeem_magic_link(realm.id(), &token).await {
+        Ok(sign_in) => sign_in,
         Err(e) => {
             tracing::info!(error = %e, "magic_link: redemption rejected");
             return expired(&state);
@@ -178,6 +181,7 @@ async fn magic_link_redeem_impl(
                 &user_id,
                 step,
                 first,
+                access_generation,
                 None,
                 secure,
             );
@@ -189,19 +193,20 @@ async fn magic_link_redeem_impl(
         }
     }
 
-    let now = state.clock.now();
+    let session_ctx = SessionContext {
+        sign_in: crate::identity::SignInMethod::Inbox,
+        access_generation: Some(access_generation),
+        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+    };
     if let Some(ra_response) = super::required_action::required_action_check_browser(
         &state,
         realm.id(),
         &user_id,
         None,
-        &SessionContext {
-            sign_in: crate::identity::SignInMethod::Inbox,
-            ..build_session_context(headers, peer_addr, &state.trusted_proxies)
-        },
-        super::auth::FirstFactor::Inbox,
+        &session_ctx,
+        first,
         headers,
-        now,
+        state.clock.now(),
     )
     .await
     {
@@ -211,10 +216,6 @@ async fn magic_link_redeem_impl(
 
     revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
 
-    let session_ctx = SessionContext {
-        sign_in: crate::identity::SignInMethod::Inbox,
-        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
-    };
     let session = match state
         .identity
         .create_session(realm.id(), &user_id, &session_ctx)

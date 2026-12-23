@@ -1,7 +1,6 @@
-use crate::core::{RealmId, UserId};
+use crate::core::{RealmId, SessionId, UserId};
 use crate::identity::{
-    oidc, DeviceAuthorizationRequest, DeviceAuthorizationResponse, IdentityError, MfaProof,
-    OidcTokenResponse,
+    oidc, DeviceAuthorizationRequest, DeviceAuthorizationResponse, IdentityError, OidcTokenResponse,
 };
 
 pub trait DeviceFlowEngine: Send + Sync {
@@ -23,7 +22,7 @@ pub trait DeviceFlowEngine: Send + Sync {
         realm_id: &RealmId,
         user_code: &str,
         user_id: &UserId,
-        mfa_proof: MfaProof,
+        session_id: &SessionId,
     ) -> Result<(), IdentityError>;
 
     fn pending_device_authorization(

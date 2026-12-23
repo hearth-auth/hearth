@@ -183,6 +183,10 @@ identity_facade! {
             realm_id: &RealmId,
             email: &str,
         ) -> Result<Option<User>, IdentityError>;
+        fn access_generation(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<uuid::Uuid, IdentityError>;
         fn get_session(
             realm_id: &RealmId,
             session_id: &SessionId,
@@ -428,7 +432,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_code: &str,
             user_id: &UserId,
-            mfa_proof: MfaProof,
+            session_id: &SessionId,
         ) -> Result<(), IdentityError>;
         fn pending_device_authorization(
             realm_id: &RealmId,
@@ -581,7 +585,10 @@ identity_facade! {
             realm_id: &RealmId,
             email: &str,
         ) -> Result<MagicLinkResponse, IdentityError>;
-        fn validate_magic_link(realm_id: &RealmId, token: &str) -> Result<UserId, IdentityError>;
+        fn redeem_magic_link(
+            realm_id: &RealmId,
+            token: &str,
+        ) -> Result<crate::identity::MagicLinkSignIn, IdentityError>;
         fn register_user(
             realm_id: &RealmId,
             request: RegisterUserRequest,
@@ -1340,6 +1347,7 @@ identity_facade! {
         ) -> Vec<Result<User, IdentityError>>;
         fn active_org_context(
             realm_id: &RealmId,
+            user_id: &UserId,
             org_id: Option<OrganizationId>,
         ) -> Option<OrganizationId>;
         fn flush_approval_webhook_outbox(realm_id: &RealmId) -> (u64, u64);

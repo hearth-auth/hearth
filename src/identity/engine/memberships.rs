@@ -30,18 +30,7 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::OrganizationSuspended);
         }
 
-        self.get_user(realm_id, user_id)?
-            .ok_or(IdentityError::UserNotFound)?;
-
         let fwd_key = keys::encode_membership_by_org(org_id, user_id);
-        if self
-            .storage
-            .get(realm_id, &fwd_key)
-            .map_err(Self::storage_err)?
-            .is_some()
-        {
-            return Err(IdentityError::AlreadyMember);
-        }
 
         if let Some(max) = org.config().max_members {
             let member_prefix = keys::membership_by_org_prefix(org_id);
@@ -65,14 +54,29 @@ impl EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        self.storage
-            .put(realm_id, &fwd_key, &membership_bytes)
-            .map_err(Self::storage_err)?;
-
-        let rev_key = keys::encode_membership_by_user(user_id, org_id);
-        self.storage
-            .put(realm_id, &rev_key, &membership_bytes)
-            .map_err(Self::storage_err)?;
+        let rows = [
+            (fwd_key.clone(), membership_bytes.clone()),
+            (
+                keys::encode_membership_by_user(user_id, org_id),
+                membership_bytes,
+            ),
+        ];
+        loop {
+            let (_, user_row) = self
+                .load_user_row(realm_id, user_id)?
+                .ok_or(IdentityError::UserNotFound)?;
+            let member_row = self.row_as_read(realm_id, fwd_key.clone())?;
+            if member_row.expected.is_some() {
+                return Err(IdentityError::AlreadyMember);
+            }
+            if self
+                .storage
+                .write_batch_if(realm_id, &[user_row, member_row], &rows, &[])
+                .map_err(Self::storage_err)?
+            {
+                break;
+            }
+        }
 
         self.record_audit(
             realm_id,

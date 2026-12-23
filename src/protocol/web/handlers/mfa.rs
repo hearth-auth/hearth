@@ -11,8 +11,8 @@ use crate::identity::{gate, IdentityError, KdfGateError, MfaProof, SessionContex
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::super::auth::{
-    clear_mfa_pending_cookie, cookie_value_from_headers, issue_auth_cookies,
-    parse_mfa_pending_cookie, revoke_prior_session_cookie, IssuedCookies, MFA_PENDING_COOKIE,
+    clear_mfa_pending_cookie, cookie_value_from_headers, issue_auth_cookies, live_pending_sign_in,
+    revoke_prior_session_cookie, IssuedCookies, MFA_PENDING_COOKIE,
 };
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
@@ -135,8 +135,7 @@ pub async fn mfa_challenge_form(
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
         return Redirect::to("/ui/login").into_response();
     };
-    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now())
-    else {
+    let Some(pending) = live_pending_sign_in(&state, raw) else {
         return Redirect::to("/ui/login").into_response();
     };
 
@@ -174,8 +173,7 @@ pub async fn mfa_challenge_submit(
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
         return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
     };
-    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now())
-    else {
+    let Some(pending) = live_pending_sign_in(&state, raw) else {
         return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
     };
 
@@ -325,6 +323,7 @@ async fn finish_mfa_sign_in(
         &SessionContext {
             mfa_proof: MfaProof::Proved,
             sign_in: pending.first_factor.sign_in_method(),
+            access_generation: Some(pending.access_generation),
             ..session_ctx.clone()
         },
         pending.first_factor,
@@ -342,6 +341,7 @@ async fn finish_mfa_sign_in(
     let session_ctx = SessionContext {
         mfa_proof: MfaProof::Proved,
         sign_in: pending.first_factor.sign_in_method(),
+        access_generation: Some(pending.access_generation),
         ..session_ctx
     };
 
@@ -414,8 +414,7 @@ pub async fn mfa_enroll_required_form(
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
         return Redirect::to("/ui/login").into_response();
     };
-    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now())
-    else {
+    let Some(pending) = live_pending_sign_in(&state, raw) else {
         return Redirect::to("/ui/login").into_response();
     };
     if let Some(refusal) = forced_enrolment_refusal(&state, &pending).await {
@@ -491,8 +490,7 @@ pub async fn mfa_enroll_required_submit(
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
         return Redirect::to("/ui/login").into_response();
     };
-    let Some(pending) = parse_mfa_pending_cookie(&state.cookie_secret, raw, state.clock.now())
-    else {
+    let Some(pending) = live_pending_sign_in(&state, raw) else {
         return Redirect::to("/ui/login").into_response();
     };
 

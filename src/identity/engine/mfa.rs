@@ -13,6 +13,7 @@ use crate::identity::webauthn::{
 };
 use crate::storage::Precondition;
 
+use super::access_cut::RowChange;
 use super::{remaining_lockout, AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -566,9 +567,17 @@ impl MfaEngine for EmbeddedIdentityEngine {
         match state {
             Some(s) if s.enabled => {
                 let key = keys::encode_mfa_totp_key(user_id);
-                self.storage
-                    .delete(realm_id, &key)
-                    .map_err(Self::storage_err)?;
+                self.end_access_with(realm_id, user_id, None, || {
+                    let state = self.row_as_read(realm_id, key.clone())?;
+                    if state.expected.is_none() {
+                        return Err(IdentityError::MfaNotEnabled);
+                    }
+                    Ok(RowChange {
+                        conditions: vec![state],
+                        deletes: vec![key.clone()],
+                        ..RowChange::default()
+                    })
+                })?;
                 self.clear_mfa_attempts(realm_id, user_id);
                 self.record_audit(
                     realm_id,
@@ -580,13 +589,6 @@ impl MfaEngine for EmbeddedIdentityEngine {
                     "credential",
                     &user_id.as_uuid().to_string(),
                 )?;
-                if let Err(e) = self.revoke_all_user_sessions(realm_id, user_id, None) {
-                    tracing::warn!(
-                        user_id = %user_id.as_uuid(),
-                        error = %e,
-                        "revoke_all_user_sessions failed on disable_mfa"
-                    );
-                }
                 Ok(())
             }
             _ => Err(IdentityError::MfaNotEnabled),

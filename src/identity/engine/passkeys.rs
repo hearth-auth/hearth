@@ -241,6 +241,7 @@ impl EmbeddedIdentityEngine {
             UserId::new(uuid)
         };
 
+        let access_generation = self.access_generation(realm_id, &owner_user_id)?;
         let require_uv = self.realm_requires_user_verification(realm_id);
         self.modify_passkey(realm_id, &owner_user_id, &cred_id_b64, |stored| {
             let result = webauthn::complete_authentication(
@@ -268,7 +269,7 @@ impl EmbeddedIdentityEngine {
             }
 
             stored.sign_count = result.sign_count();
-            Ok(result)
+            Ok(result.with_access_generation(access_generation))
         })
     }
 
@@ -315,17 +316,9 @@ impl EmbeddedIdentityEngine {
         self.require_active_realm(realm_id)?;
         let cred_id_b64 = URL_SAFE_NO_PAD.encode(credential_id);
 
-        let cred_key = keys::encode_webauthn_credential(user_id, &cred_id_b64);
-        if self
-            .storage
-            .get(realm_id, &cred_key)
-            .map_err(Self::storage_err)?
-            .is_none()
-        {
-            return Err(IdentityError::WebAuthnCredentialNotFound);
-        }
-
-        self.delete_passkey_rows(realm_id, user_id, &cred_id_b64)?;
+        self.end_access_with(realm_id, user_id, None, || {
+            self.passkey_removal(realm_id, user_id, &cred_id_b64)
+        })?;
 
         self.record_audit(
             realm_id,

@@ -2,19 +2,22 @@ use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{ClientId, RealmId, Uri, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::oidc::{ApplicationStatus, OAuthClient, StoredGrantFamily};
+use crate::identity::oidc::{
+    ApplicationStatus, DeviceCodeStatus, OAuthClient, StoredAuthorizationCode, StoredDeviceCode,
+    StoredGrantFamily,
+};
 use crate::identity::prelude::*;
 use crate::identity::tokens::Audience;
 use crate::identity::types::{
-    BulkResult, CreateUserRequest, DelegationGrantEntry, StoredDelegationGrant, UpdateUserRequest,
-    User, UserStatus,
+    BulkResult, CreateUserRequest, DelegationGrantEntry, Session, StoredDelegationGrant,
+    UpdateUserRequest, User, UserStatus,
 };
 use crate::rbac::error::RbacError;
 
 use super::AuditGap;
 use super::EmbeddedIdentityEngine;
-use super::CLIENT_TOKEN_CUTOFF_PREFIX;
 use super::{audience_cutoff_hash_hex, AUDIENCE_CUTOFF_HASH_HEX_LEN, AUDIENCE_TOKEN_CUTOFF_PREFIX};
+use super::{CLIENT_CUTOFF_KEPT_SECS, CLIENT_TOKEN_CUTOFF_PREFIX};
 
 impl EmbeddedIdentityEngine {
     pub(super) fn purge_legacy_oidc_rsa_keys(&self) {
@@ -235,20 +238,19 @@ impl EmbeddedIdentityEngine {
         client_id: &crate::core::ClientId,
     ) -> Result<(), IdentityError> {
         let now_secs = self.clock.now().as_micros() / 1_000_000;
-        let cutoff_exp = now_secs.saturating_add(self.config.token.access_token_ttl_secs);
+        let kept_until = now_secs.saturating_add(CLIENT_CUTOFF_KEPT_SECS);
         let cutoff_id = Self::client_token_cutoff_id(client_id);
         self.storage
             .put(
                 realm_id,
                 &keys::encode_revoked_jti(&cutoff_id),
-                &cutoff_exp.to_le_bytes(),
+                &kept_until.to_le_bytes(),
             )
             .map_err(Self::storage_err)?;
-        self.insert_revoked_jti_cache(realm_id, &cutoff_id, cutoff_exp);
+        self.insert_revoked_jti_cache(realm_id, &cutoff_id, kept_until);
 
-        self.revoke_grant_families_where(realm_id, |family| {
-            family.client_id.as_ref() == Some(client_id)
-        })
+        self.end_client_grants(realm_id, None, Some(client_id))?;
+        Ok(())
     }
 
     pub(super) fn revoke_grant_families_where(
@@ -270,34 +272,120 @@ impl EmbeddedIdentityEngine {
             if !matches(&listed) {
                 continue;
             }
-            let lock = self.grant_family_lock(realm_id, &listed.family_id);
-            // INVARIANT: guard held only across the sync re-read + revoke-write window; no .await in scope.
-            let _guard = lock.lock().expect("grant family lock poisoned");
-            let Some(bytes) = self
-                .storage
-                .get(realm_id, &entry.key)
-                .map_err(Self::storage_err)?
-            else {
-                continue;
-            };
-            let mut family: StoredGrantFamily =
-                serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            if self.grant_family_is_revoked(realm_id, &family)? {
-                continue;
-            }
-            self.mark_grant_family_revoked(realm_id, &family)?;
-            family.revoked = true;
-            let updated =
-                serde_json::to_vec(&family).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            self.storage
-                .put(realm_id, &entry.key, &updated)
-                .map_err(Self::storage_err)?;
+            self.revoke_family_row(realm_id, &entry.key, &listed.family_id)?;
         }
         Ok(())
+    }
+
+    pub(super) fn end_client_grants(
+        &self,
+        realm_id: &RealmId,
+        user_id: Option<&UserId>,
+        client_id: Option<&crate::core::ClientId>,
+    ) -> Result<usize, IdentityError> {
+        self.drop_unused_codes(realm_id, user_id, client_id)?;
+
+        let prefix = keys::grant_family_scan_prefix();
+        let mut ended = 0usize;
+        for entry in self
+            .storage
+            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+            .map_err(Self::storage_err)?
+        {
+            let family: StoredGrantFamily = stored_row(&entry.value)?;
+            let Some(family_client) = family.client_id.as_ref() else {
+                continue;
+            };
+            if client_id.is_some_and(|wanted| family_client != wanted) {
+                continue;
+            }
+            let session = self.load_session_raw(realm_id, &family.session_id)?;
+            if let Some(user_id) = user_id {
+                if session.as_ref().map(Session::user_id) != Some(user_id) {
+                    continue;
+                }
+            }
+            if self.revoke_family_row(realm_id, &entry.key, &family.family_id)? {
+                ended += 1;
+            }
+            if session.is_some_and(|s| !s.is_revoked()) {
+                self.revoke_session(realm_id, &family.session_id)?;
+            }
+        }
+        Ok(ended)
+    }
+
+    fn drop_unused_codes(
+        &self,
+        realm_id: &RealmId,
+        user_id: Option<&UserId>,
+        client_id: Option<&crate::core::ClientId>,
+    ) -> Result<(), IdentityError> {
+        let of_client = |client: &crate::core::ClientId| client_id.is_none_or(|c| c == client);
+        let mut doomed = Vec::new();
+
+        let prefix = keys::oauth_code_scan_prefix();
+        for entry in self
+            .storage
+            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+            .map_err(Self::storage_err)?
+        {
+            let code: StoredAuthorizationCode = stored_row(&entry.value)?;
+            if code.issued_session_id.is_none()
+                && of_client(&code.client_id)
+                && user_id.is_none_or(|u| *u == code.user_id)
+            {
+                doomed.push(entry.key);
+            }
+        }
+
+        let prefix = keys::device_code_scan_prefix();
+        for entry in self
+            .storage
+            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+            .map_err(Self::storage_err)?
+        {
+            let code: StoredDeviceCode = stored_row(&entry.value)?;
+            let approved_by = match &code.status {
+                DeviceCodeStatus::Approved { user_id } => Some(user_id),
+                _ => None,
+            };
+            if of_client(&code.client_id) && (user_id.is_none() || approved_by == user_id) {
+                doomed.push(entry.key);
+            }
+        }
+        self.storage
+            .write_batch(realm_id, &[], &doomed)
+            .map_err(Self::storage_err)
+    }
+
+    fn revoke_family_row(
+        &self,
+        realm_id: &RealmId,
+        key: &[u8],
+        family_id: &str,
+    ) -> Result<bool, IdentityError> {
+        let lock = self.grant_family_lock(realm_id, family_id);
+        // INVARIANT: guard held only across the sync re-read + revoke-write window; no .await in scope.
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(bytes) = self.storage.get(realm_id, key).map_err(Self::storage_err)? else {
+            return Ok(false);
+        };
+        let mut family: StoredGrantFamily = stored_row(&bytes)?;
+        if self.grant_family_is_revoked(realm_id, &family)? {
+            return Ok(false);
+        }
+        self.mark_grant_family_revoked(realm_id, &family)?;
+        family.revoked = true;
+        let updated = serde_json::to_vec(&family).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        self.storage
+            .put(realm_id, key, &updated)
+            .map_err(Self::storage_err)?;
+        Ok(true)
     }
 
     pub(super) fn audience_token_cutoff_id(aud: &str) -> String {
@@ -611,4 +699,10 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?
             .is_some())
     }
+}
+
+fn stored_row<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, IdentityError> {
+    serde_json::from_slice(bytes).map_err(|e| IdentityError::Serialization {
+        reason: e.to_string(),
+    })
 }

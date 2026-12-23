@@ -1,15 +1,15 @@
 use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::prelude::*;
-use crate::identity::types::User;
+use crate::identity::types::{User, UserStatus};
 use crate::identity::user_index::index_writes;
 use crate::storage::Precondition;
 
+use super::access_cut::RowChange;
 use super::{EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
 
 impl EmbeddedIdentityEngine {
-    fn load_user_row(
+    pub(super) fn load_user_row(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -91,31 +91,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn end_sessions_of_changed_address(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<(), IdentityError> {
-        let key = keys::encode_address_change_sessions(user_id);
-        let Some(pending) = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
-        else {
-            return Ok(());
-        };
-        self.revoke_all_user_sessions(realm_id, user_id, None)?;
-        self.storage
-            .write_batch_if(
-                realm_id,
-                &[Precondition::unchanged(key.clone(), pending)],
-                &[],
-                &[key],
-            )
-            .map_err(Self::storage_err)?;
-        Ok(())
-    }
-
     pub(super) fn modify_user(
         &self,
         realm_id: &RealmId,
@@ -132,33 +107,39 @@ impl EmbeddedIdentityEngine {
                 return Ok(Some((before, user)));
             }
 
-            let mut conditions = vec![unchanged];
-            let (mut puts, mut deletes) = index_writes(Some(&before), Some(&user));
-            puts.push((keys::encode_user_id(user_id), Self::serialize_user(&user)?));
+            let mut write = RowChange::default();
+            write.conditions.push(unchanged);
+            (write.puts, write.deletes) = index_writes(Some(&before), Some(&user));
+            write
+                .puts
+                .push((keys::encode_user_id(user_id), Self::serialize_user(&user)?));
             if user.email() != before.email() {
                 let (new_row, owner) = self.email_index_row(realm_id, user.email())?;
                 if new_row.expected.is_some() && owner.as_ref() != Some(user_id) {
                     return Err(IdentityError::DuplicateEmail);
                 }
-                puts.push((new_row.key.clone(), keys::encode_user_id_value(user_id)));
-                conditions.push(new_row);
+                write
+                    .puts
+                    .push((new_row.key.clone(), keys::encode_user_id_value(user_id)));
+                write.conditions.push(new_row);
                 let reservation = self.unreserved_email(realm_id, user.email())?;
-                deletes.push(reservation.key.clone());
-                conditions.push(reservation);
-                puts.push((
-                    keys::encode_address_change_sessions(user_id),
-                    uuid::Uuid::new_v4().as_bytes().to_vec(),
-                ));
+                write.deletes.push(reservation.key.clone());
+                write.conditions.push(reservation);
                 let (old_row, owner) = self.email_index_row(realm_id, before.email())?;
                 if owner.as_ref() == Some(user_id) {
-                    deletes.push(old_row.key);
+                    write.deletes.push(old_row.key);
                 }
             }
-            if self
-                .storage
-                .write_batch_if(realm_id, &conditions, &puts, &deletes)
-                .map_err(Self::storage_err)?
-            {
+            let ends_access = user.email() != before.email() || user.status() != UserStatus::Active;
+            let written = if ends_access {
+                self.write_and_end_access(realm_id, user_id, None, write)?
+                    .is_some()
+            } else {
+                self.storage
+                    .write_batch_if(realm_id, &write.conditions, &write.puts, &write.deletes)
+                    .map_err(Self::storage_err)?
+            };
+            if written {
                 return Ok(Some((before, user)));
             }
         }
@@ -179,6 +160,7 @@ impl EmbeddedIdentityEngine {
             deletes.extend([
                 keys::encode_user_id(user_id),
                 keys::encode_ra_generation(user_id),
+                keys::encode_access_generation(user_id),
             ]);
             let (email_row, owner) = self.email_index_row(realm_id, user.email())?;
             if owner.as_ref() == Some(user_id) {
@@ -198,6 +180,7 @@ impl EmbeddedIdentityEngine {
                 .write_batch_if(realm_id, &[unchanged], &puts, &deletes)
                 .map_err(Self::storage_err)?
             {
+                self.cascade_user_rows(realm_id, user_id)?;
                 return Ok(true);
             }
         }

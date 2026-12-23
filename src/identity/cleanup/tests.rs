@@ -32,6 +32,7 @@ fn sweep_auth_codes_deletes_expired() {
         authorizing_session_id: None,
         issued_session_id: None,
         auth_time: None,
+        access_generation: uuid::Uuid::nil(),
         code_hash: "hash1".into(),
         client_id: crate::core::ClientId::generate(),
         user_id: crate::core::UserId::generate(),
@@ -68,6 +69,7 @@ fn sweep_auth_codes_keeps_valid() {
         authorizing_session_id: None,
         issued_session_id: None,
         auth_time: None,
+        access_generation: uuid::Uuid::nil(),
         code_hash: "hash2".into(),
         client_id: crate::core::ClientId::generate(),
         user_id: crate::core::UserId::generate(),
@@ -111,6 +113,8 @@ fn sweep_device_codes_deletes_expired() {
         interval: 5,
         last_polled_at: None,
         mfa_proof: crate::identity::MfaProof::None,
+        access_generation: uuid::Uuid::nil(),
+        approved_in: None,
     };
 
     let dc_key = keys::encode_device_code("dch1");
@@ -148,6 +152,8 @@ fn sweep_device_codes_keeps_valid() {
         interval: 5,
         last_polled_at: None,
         mfa_proof: crate::identity::MfaProof::None,
+        access_generation: uuid::Uuid::nil(),
+        approved_in: None,
     };
 
     let dc_key = keys::encode_device_code("dch2");
@@ -373,6 +379,7 @@ fn sweep_respects_max_per_type() {
             authorizing_session_id: None,
             issued_session_id: None,
             auth_time: None,
+            access_generation: uuid::Uuid::nil(),
             code_hash: format!("expired_hash_{i}"),
             client_id: crate::core::ClientId::generate(),
             user_id: crate::core::UserId::generate(),

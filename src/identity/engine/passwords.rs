@@ -8,6 +8,7 @@ use crate::identity::prelude::*;
 use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
+use super::access_cut::RowChange;
 use super::{remaining_lockout, AuditGap, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
@@ -220,50 +221,35 @@ impl EmbeddedIdentityEngine {
         let cred_bytes = Self::serialize_credential(&cred)?;
         let cred_key = keys::encode_credential_key(user_id);
 
-        loop {
-            let mut conditions = Vec::new();
-            let mut rows = vec![(cred_key.clone(), cred_bytes.clone())];
+        self.end_access_with(realm_id, user_id, None, || {
+            let mut change = RowChange::default();
+            change.puts.push((cred_key.clone(), cred_bytes.clone()));
+            if now > self.password_reset_watermark(realm_id, user_id)? {
+                change
+                    .puts
+                    .push(Self::password_reset_watermark_row(user_id, now)?);
+            }
             if history_depth > 0 {
-                let old_bytes = self
-                    .storage
-                    .get(realm_id, &cred_key)
-                    .map_err(Self::storage_err)?;
-                if let Some(old_cred) = &old_bytes {
-                    let hist_key = keys::encode_credential_history_key(user_id);
-                    let hist_bytes = self
-                        .storage
-                        .get(realm_id, &hist_key)
-                        .map_err(Self::storage_err)?;
-                    let mut history = match &hist_bytes {
+                let current = self.row_as_read(realm_id, cred_key.clone())?;
+                if let Some(old_cred) = &current.expected {
+                    let past =
+                        self.row_as_read(realm_id, keys::encode_credential_history_key(user_id))?;
+                    let mut history = match &past.expected {
                         Some(b) => Self::deserialize_credential_history(b)?,
                         None => Vec::new(),
                     };
                     history.insert(0, Self::deserialize_credential(old_cred)?);
                     history.truncate(history_depth);
-                    rows.push((
-                        hist_key.clone(),
+                    change.puts.push((
+                        past.key.clone(),
                         Self::serialize_credential_history(&history)?,
                     ));
-                    conditions.push(Precondition {
-                        key: hist_key,
-                        expected: hist_bytes,
-                    });
+                    change.conditions.push(past);
                 }
-                conditions.push(Precondition {
-                    key: cred_key.clone(),
-                    expected: old_bytes,
-                });
+                change.conditions.push(current);
             }
-            if self
-                .storage
-                .write_batch_if(realm_id, &conditions, &rows, &[])
-                .map_err(Self::storage_err)?
-            {
-                break;
-            }
-        }
-
-        self.set_password_reset_watermark(realm_id, user_id, now)?;
+            Ok(change)
+        })?;
 
         self.record_audit(
             realm_id,
@@ -272,15 +258,6 @@ impl EmbeddedIdentityEngine {
             "credential",
             &user_id.as_uuid().to_string(),
         )?;
-
-        if let Err(e) = self.revoke_all_user_sessions(realm_id, user_id, None) {
-            tracing::warn!(
-                user_id = %user_id.as_uuid(),
-                error = %e,
-                "revoke_all_user_sessions failed on set_password"
-            );
-        }
-
         Ok(())
     }
 }

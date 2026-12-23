@@ -131,7 +131,7 @@ pub(super) async fn me_permissions(
 
     let org_id = match state
         .identity
-        .active_org_context(&realm_id, requested)
+        .active_org_context(&realm_id, &user_id, requested)
         .await
     {
         Ok(org_id) => org_id,

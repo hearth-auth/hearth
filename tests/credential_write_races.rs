@@ -10,8 +10,8 @@ use hearth::identity::{
     AuthenticationOptions, CleartextPassword, ClientExtensionResults, CompleteAuthenticationParams,
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmailBranding, EmailError,
     EmailMessage, EmailSender, EmailService, EmbeddedIdentityEngine, IdentityConfig, IdentityError,
-    ImportUserRequest, PasswordPolicy, RawCredential, RealmConfig, RegistrationOptions,
-    UpdateRealmRequest, UserStatus,
+    ImportUserRequest, MfaProof, PasswordPolicy, RawCredential, RealmConfig, RegistrationOptions,
+    SessionContext, UpdateRealmRequest, UserStatus,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use hearth_test_support::hooked_storage::HookedStorage;
@@ -408,6 +408,34 @@ fn removing_a_passkey_or_its_user_keeps_the_index_row_of_another_owner() {
 
         assert_eq!(f.storage.get(&f.realm, &disc_key).unwrap(), Some(owner));
     }
+}
+
+#[test]
+fn removing_a_passkey_ends_the_sessions_of_its_user() {
+    let f = Fixture::new();
+    let key = TestAuthenticator::new(RP_ID);
+    f.enroll_passkey(&f.user, &key).unwrap();
+    let session = f
+        .engine
+        .create_session(
+            &f.realm,
+            &f.user,
+            &SessionContext {
+                mfa_proof: MfaProof::Proved,
+                ..SessionContext::default()
+            },
+        )
+        .unwrap();
+
+    f.engine
+        .revoke_webauthn_credential(&f.realm, &f.user, &key.credential_id)
+        .unwrap();
+
+    assert!(f
+        .engine
+        .get_session(&f.realm, session.id())
+        .unwrap()
+        .is_none());
 }
 
 #[test]

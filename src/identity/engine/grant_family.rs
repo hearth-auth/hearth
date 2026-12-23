@@ -9,7 +9,7 @@ use crate::identity::oidc::{
 };
 use crate::identity::prelude::*;
 use crate::identity::tokens::{Audience, TokenClaims, TokenPair};
-use crate::identity::types::ConsentKey;
+use crate::identity::types::{ConsentKey, UserStatus};
 
 use super::{refresh_commit, scope_grant, validate_claim_payload, EmbeddedIdentityEngine};
 
@@ -193,6 +193,11 @@ impl EmbeddedIdentityEngine {
         let user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
+        if user.status() != UserStatus::Active || !user.required_actions().is_empty() {
+            return Err(IdentityError::InvalidGrant {
+                reason: "the user has to sign in again first".to_string(),
+            });
+        }
         self.require_grant_resource(realm_id, resource, family.resources.first())?;
 
         let resolved_client = if let Some(ref cid) = family.client_id {

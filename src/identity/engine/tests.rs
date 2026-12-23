@@ -41,6 +41,7 @@ mod epoch_sync_debounce;
 mod join_window;
 mod read_fence;
 
+mod access_cut_races;
 mod authorize_resource_consent;
 mod bulk_import;
 mod client_assertion_audience;

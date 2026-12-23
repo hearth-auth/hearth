@@ -4,6 +4,7 @@ use crate::identity::keys;
 use crate::identity::webauthn::StoredWebAuthnCredential;
 use crate::storage::Precondition;
 
+use super::access_cut::RowChange;
 use super::EmbeddedIdentityEngine;
 
 fn index_owner(user_id: &UserId) -> Vec<u8> {
@@ -71,6 +72,30 @@ impl EmbeddedIdentityEngine {
                 return Ok(outcome);
             }
         }
+    }
+
+    pub(super) fn passkey_removal(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        cred_id_b64: &str,
+    ) -> Result<RowChange, IdentityError> {
+        let mut rows = vec![self.row_as_read(
+            realm_id,
+            keys::encode_webauthn_credential(user_id, cred_id_b64),
+        )?];
+        if rows[0].expected.is_none() {
+            return Err(IdentityError::WebAuthnCredentialNotFound);
+        }
+        let index = self.row_as_read(realm_id, keys::encode_webauthn_discoverable(cred_id_b64))?;
+        if index.expected.as_ref() == Some(&index_owner(user_id)) {
+            rows.push(index);
+        }
+        Ok(RowChange {
+            deletes: rows.iter().map(|row| row.key.clone()).collect(),
+            conditions: rows,
+            ..RowChange::default()
+        })
     }
 
     pub(super) fn delete_passkey_rows(

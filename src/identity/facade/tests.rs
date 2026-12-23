@@ -22,6 +22,7 @@ const NOT_ON_FACADE: &[&str] = &[
     "import_records",
     "read_snapshot",
     "read_view",
+    "validate_magic_link",
 ];
 
 fn trait_methods() -> BTreeSet<String> {

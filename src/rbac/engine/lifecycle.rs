@@ -9,7 +9,7 @@ use crate::rbac::registry::{classify_scope_string, ScopeKind};
 use crate::rbac::seed;
 use crate::rbac::types::{
     AssignmentId, Group, GroupId, GroupMember, Permission, PermissionRecord, PermissionStatus,
-    ProtectedResource, Role, RoleId, RoleSpec, RoleStatus, ScopeSpec,
+    ProtectedResource, Role, RoleId, RoleSpec, RoleStatus, Scope, ScopeSpec,
 };
 
 use super::EmbeddedRbacEngine;
@@ -21,8 +21,22 @@ impl LifecycleEngine for EmbeddedRbacEngine {
         org_id: &OrganizationId,
         user_id: &UserId,
     ) -> Result<usize, RbacError> {
+        let of_org = |scope: &Scope| matches!(scope, Scope::Org { org_id: held } if held == org_id);
+        let mut removed = 0usize;
+        for assignment in self.list_user_assignments(realm_id, user_id)? {
+            if of_org(&assignment.scope) {
+                self.unassign_role(realm_id, &assignment.id)?;
+                removed += 1;
+            }
+        }
+        for grant in self.load_user_permissions(realm_id, user_id)? {
+            if of_org(&grant.scope) {
+                self.revoke_user_permission(realm_id, user_id, &grant.permission, &grant.scope)?;
+                removed += 1;
+            }
+        }
         let prefix = keys::org_extra_role_scan_prefix(realm_id, org_id, user_id);
-        self.purge_org_role_rows(realm_id, &prefix, None)
+        Ok(removed + self.purge_org_role_rows(realm_id, &prefix, None)?)
     }
 
     fn purge_org_roles_for_org(
@@ -60,6 +74,10 @@ impl LifecycleEngine for EmbeddedRbacEngine {
 
         let org_role_prefix = keys::org_extra_role_realm_scan_prefix(realm_id);
         self.purge_org_role_rows(realm_id, &org_role_prefix, Some(user_id))?;
+
+        for grant in self.load_user_permissions(realm_id, user_id)? {
+            self.revoke_user_permission(realm_id, user_id, &grant.permission, &grant.scope)?;
+        }
 
         Ok(())
     }

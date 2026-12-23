@@ -3,7 +3,7 @@ use base64::Engine as _;
 use ring::rand::SecureRandom;
 
 use crate::audit::{Actor, AuditAction, AuditContext};
-use crate::core::{ClientId, CustomClaims, RealmId, UserId};
+use crate::core::{ClientId, CustomClaims, RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{OAuthClient, OidcTokenResponse, StoredDeviceCode};
@@ -19,6 +19,8 @@ impl EmbeddedIdentityEngine {
         user_code: &str,
         user_id: &UserId,
         mfa_proof: crate::identity::MfaProof,
+        access_generation: uuid::Uuid,
+        approved_in: Option<&SessionId>,
     ) -> Result<(), IdentityError> {
         use crate::identity::oidc::DeviceCodeStatus;
 
@@ -71,6 +73,8 @@ impl EmbeddedIdentityEngine {
             user_id: user_id.clone(),
         };
         stored.mfa_proof = mfa_proof;
+        stored.access_generation = access_generation;
+        stored.approved_in = approved_in.cloned();
         let updated_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
@@ -199,7 +203,13 @@ impl EmbeddedIdentityEngine {
             self.get_or_load_realm_signing_key(realm_id)?,
         )?;
 
-        let session = self.create_derived_session(realm_id, user_id, stored.mfa_proof)?;
+        let session = self.create_derived_session(
+            realm_id,
+            user_id,
+            stored.mfa_proof,
+            stored.access_generation,
+            stored.approved_in.as_ref(),
+        )?;
         let token_pair = self.issue_tokens_with_context(
             realm_id,
             user_id,
@@ -337,6 +347,8 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             interval,
             last_polled_at: None,
             mfa_proof: crate::identity::MfaProof::None,
+            access_generation: uuid::Uuid::nil(),
+            approved_in: None,
         };
         let stored_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -521,6 +533,8 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             user_code,
             user_id,
             crate::identity::MfaProof::None,
+            self.access_generation(realm_id, user_id)?,
+            None,
         )
     }
 
@@ -529,8 +543,20 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_code: &str,
         user_id: &UserId,
-        mfa_proof: crate::identity::MfaProof,
+        session_id: &SessionId,
     ) -> Result<(), IdentityError> {
-        self.approve_device_code(realm_id, user_code, user_id, mfa_proof)
+        let access_generation = self.access_generation(realm_id, user_id)?;
+        let session = self
+            .get_session(realm_id, session_id)?
+            .filter(|s| s.user_id() == user_id)
+            .ok_or(IdentityError::SessionNotFound)?;
+        self.approve_device_code(
+            realm_id,
+            user_code,
+            user_id,
+            session.mfa_proof(),
+            access_generation,
+            Some(session_id),
+        )
     }
 }

@@ -179,9 +179,19 @@ pub struct WebAuthnAuthResult {
     user_id: UserId,
     sign_count: u32,
     user_verified: bool,
+    access_generation: uuid::Uuid,
 }
 
 impl WebAuthnAuthResult {
+    pub fn access_generation(&self) -> uuid::Uuid {
+        self.access_generation
+    }
+
+    pub(crate) fn with_access_generation(mut self, access_generation: uuid::Uuid) -> Self {
+        self.access_generation = access_generation;
+        self
+    }
+
     pub fn credential_id(&self) -> &[u8] {
         &self.credential_id
     }
@@ -918,6 +928,7 @@ pub(crate) fn complete_authentication(
         user_id,
         sign_count: auth_data.sign_count,
         user_verified: auth_data.flags & 0x04 != 0,
+        access_generation: uuid::Uuid::nil(),
     })
 }
 

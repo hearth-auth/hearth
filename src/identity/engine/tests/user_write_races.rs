@@ -8,10 +8,10 @@ use crate::storage::{Precondition, ScanEntry, StorageDurabilityHandle, StorageEr
 
 type AfterRead = (Vec<u8>, Box<dyn FnOnce() + Send>);
 
-struct HookedStorage {
+pub(super) struct HookedStorage {
     inner: Arc<dyn StorageEngine>,
     after_read: Mutex<Option<AfterRead>>,
-    fail_batch: AtomicBool,
+    pub(super) fail_batch: AtomicBool,
     lose_answer: AtomicBool,
 }
 
@@ -119,18 +119,18 @@ impl StorageEngine for HookedStorage {
     }
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
-    storage: Arc<HookedStorage>,
-    engine: Arc<EmbeddedIdentityEngine>,
-    realm: RealmId,
+    pub(super) storage: Arc<HookedStorage>,
+    pub(super) engine: Arc<EmbeddedIdentityEngine>,
+    pub(super) realm: RealmId,
 }
 
 const OLD: &str = "old@example.com";
 const NEW: &str = "new@example.com";
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let storage = Arc::new(HookedStorage {
             inner: Arc::new(
@@ -169,7 +169,7 @@ impl Fixture {
         }
     }
 
-    fn after_reading(
+    pub(super) fn after_reading(
         &self,
         key: Vec<u8>,
         act: impl FnOnce(&EmbeddedIdentityEngine, &RealmId) + Send + 'static,
@@ -179,7 +179,7 @@ impl Fixture {
             Some((key, Box::new(move || act(&engine, &realm))));
     }
 
-    fn assert_hook_ran(&self) {
+    pub(super) fn assert_hook_ran(&self) {
         assert!(
             self.storage
                 .after_read
@@ -190,7 +190,7 @@ impl Fixture {
         );
     }
 
-    fn create(&self, email: &str) -> Result<User, IdentityError> {
+    pub(super) fn create(&self, email: &str) -> Result<User, IdentityError> {
         create_with_email(&self.engine, &self.realm, email)
     }
 
@@ -232,7 +232,7 @@ fn new_email(email: &str) -> UpdateUserRequest {
     }
 }
 
-fn disable(engine: &EmbeddedIdentityEngine, realm: &RealmId, user: &UserId) {
+pub(super) fn disable(engine: &EmbeddedIdentityEngine, realm: &RealmId, user: &UserId) {
     engine
         .update_user(
             realm,

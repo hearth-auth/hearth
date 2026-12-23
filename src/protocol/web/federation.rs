@@ -801,6 +801,9 @@ async fn complete_login(
         return handlers_common::server_error();
     };
 
+    let Ok(access_generation) = state.identity.access_generation(realm_id, user_id) else {
+        return handlers_common::server_error();
+    };
     let first = auth::FirstFactor::Federated;
     match super::second_factor::second_factor_step(state, &realm, &user, first).await {
         Ok(Some(step)) => {
@@ -810,6 +813,7 @@ async fn complete_login(
                 user_id,
                 step,
                 first,
+                access_generation,
                 Some(return_to),
                 secure,
             );
@@ -831,6 +835,7 @@ async fn complete_login(
         Some(return_to),
         &SessionContext {
             sign_in: crate::identity::SignInMethod::Federated,
+            access_generation: Some(access_generation),
             ..build_session_context(headers, peer_addr, &state.trusted_proxies)
         },
         auth::FirstFactor::Federated,
@@ -846,6 +851,7 @@ async fn complete_login(
 
     let ctx = SessionContext {
         sign_in: crate::identity::SignInMethod::Federated,
+        access_generation: Some(access_generation),
         ..build_session_context(headers, peer_addr, &state.trusted_proxies)
     };
     auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
