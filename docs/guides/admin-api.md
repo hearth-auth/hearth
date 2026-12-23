@@ -76,6 +76,7 @@ deleting the group it comes from. `PATCH`/`DELETE /admin/users/{id}` and the `di
 Let another operator make the change. When two operators remove each other at the same moment, one of
 them stays and the other request gets `403`; in a cluster this holds once every node runs a version
 that has it. Keep at least two operators, so that one can help when the other loses their access.
+If no operator can sign in, [create a new one on the host](./disaster-recovery.md#no-administrator-can-sign-in).
 
 The limits on the size of a token (100 permissions, 50 roles, 50 groups) do not close the console to an
 operator, but an operator over one of them gets no access token. An operator in more than 1,000 groups

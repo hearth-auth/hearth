@@ -198,6 +198,10 @@ const CLI_NON_ISSUING: &[(&str, &str)] = &[
         "AppAction::Create",
         "registers a client; tokens for it come only from /token",
     ),
+    (
+        "AdminAction::Create",
+        "creates an account and a link that sets its password; a session comes only from a sign-in",
+    ),
     ("ClusterAction::Members", "group"),
     (
         "MembersAction::List",

@@ -1,3 +1,4 @@
+pub(crate) mod admin_create;
 pub(crate) mod admin_token;
 pub(crate) mod alloc;
 pub(crate) mod args;
@@ -7,6 +8,7 @@ pub(crate) mod email;
 pub(crate) mod engines;
 pub(crate) mod keys;
 pub(crate) mod migrate;
+pub(crate) mod offline_store;
 pub(crate) mod rbac;
 pub(crate) mod restore_marker;
 pub(crate) mod serve;
