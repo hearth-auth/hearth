@@ -1939,110 +1939,6 @@
         ]
       }
     },
-    "/v1/agents/{agent_id}/credentials": {
-      "get": {
-        "operationId": "IdentityAdminService_ListAgentCredentials",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/v1AgentCredentialPage"
-            }
-          },
-          "default": {
-            "description": "An unexpected error response.",
-            "schema": {
-              "$ref": "#/definitions/rpcStatus"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "type": "string"
-          }
-        ],
-        "tags": [
-          "IdentityAdminService"
-        ]
-      }
-    },
-    "/v1/agents/{agent_id}/credentials/keys": {
-      "post": {
-        "operationId": "IdentityAdminService_CreateAgentApiKey",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/v1CreateAgentApiKeyResponse"
-            }
-          },
-          "default": {
-            "description": "An unexpected error response.",
-            "schema": {
-              "$ref": "#/definitions/rpcStatus"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "type": "string"
-          },
-          {
-            "name": "body",
-            "in": "body",
-            "required": true,
-            "schema": {
-              "$ref": "#/definitions/IdentityAdminServiceCreateAgentApiKeyBody"
-            }
-          }
-        ],
-        "tags": [
-          "IdentityAdminService"
-        ]
-      }
-    },
-    "/v1/agents/{agent_id}/credentials/{credential_id}": {
-      "delete": {
-        "operationId": "IdentityAdminService_RevokeAgentCredential",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/v1Empty"
-            }
-          },
-          "default": {
-            "description": "An unexpected error response.",
-            "schema": {
-              "$ref": "#/definitions/rpcStatus"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "type": "string"
-          },
-          {
-            "name": "credential_id",
-            "in": "path",
-            "required": true,
-            "type": "string"
-          }
-        ],
-        "tags": [
-          "IdentityAdminService"
-        ]
-      }
-    },
     "/v1/agents/{id}": {
       "get": {
         "operationId": "IdentityAdminService_GetAgent",
@@ -2139,15 +2035,6 @@
     }
   },
   "definitions": {
-    "IdentityAdminServiceCreateAgentApiKeyBody": {
-      "type": "object",
-      "properties": {
-        "label": {
-          "type": "string"
-        }
-      },
-      "description": "Request to issue an API key for an agent."
-    },
     "RbacAdminServiceAddGroupMemberBody": {
       "type": "object",
       "properties": {
@@ -2308,56 +2195,6 @@
         }
       },
       "description": "An autonomous agent registered within a realm."
-    },
-    "v1AgentCredential": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "agent_id": {
-          "type": "string"
-        },
-        "kind": {
-          "$ref": "#/definitions/v1AgentCredentialKind"
-        },
-        "label": {
-          "type": "string"
-        },
-        "created_at": {
-          "type": "string",
-          "format": "int64"
-        },
-        "revoked_at": {
-          "type": "string",
-          "format": "int64"
-        }
-      },
-      "description": "A stored agent credential record (no secret material)."
-    },
-    "v1AgentCredentialKind": {
-      "type": "string",
-      "enum": [
-        "AGENT_CREDENTIAL_KIND_UNSPECIFIED",
-        "AGENT_CREDENTIAL_KIND_API_KEY",
-        "AGENT_CREDENTIAL_KIND_ED25519_PUBLIC_KEY",
-        "AGENT_CREDENTIAL_KIND_MTLS_CERT"
-      ],
-      "default": "AGENT_CREDENTIAL_KIND_UNSPECIFIED",
-      "description": "Discriminates the type of credential stored for an agent."
-    },
-    "v1AgentCredentialPage": {
-      "type": "object",
-      "properties": {
-        "items": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "$ref": "#/definitions/v1AgentCredential"
-          }
-        }
-      },
-      "description": "A cursor-based page of agent credentials."
     },
     "v1AgentPage": {
       "type": "object",
@@ -2675,19 +2512,6 @@
           "format": "int64"
         }
       }
-    },
-    "v1CreateAgentApiKeyResponse": {
-      "type": "object",
-      "properties": {
-        "credential": {
-          "$ref": "#/definitions/v1AgentCredential"
-        },
-        "key": {
-          "type": "string",
-          "description": "The plaintext API key. Show to the user once and discard."
-        }
-      },
-      "description": "Response from creating an agent API key.\nThe `key` field is the raw plaintext key — shown exactly once."
     },
     "v1CreateAgentRequest": {
       "type": "object",

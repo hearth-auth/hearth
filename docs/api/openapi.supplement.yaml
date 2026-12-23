@@ -37,10 +37,6 @@ x-hearth-omit-operations:
   - RbacAdminService_AddGroupMember
   - RbacAdminService_ListUserAssignments
   - RbacAdminService_AssignUserRole
-  # An agent signs in with its login; the API keys are gone.
-  - IdentityAdminService_CreateAgentApiKey
-  - IdentityAdminService_ListAgentCredentials
-  - IdentityAdminService_RevokeAgentCredential
 
 # Proto-derived operations that answer `201 Created`. protoc-gen-openapiv2
 # documents every success as `200`; `scripts/merge_openapi.py` renames it.
