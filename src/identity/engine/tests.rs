@@ -36,6 +36,7 @@ mod aat_chain_links;
 mod aat_derive_expiry;
 mod act_chain_ceiling;
 mod approval_expiry;
+mod delegated_checks;
 mod delegation_audit_required;
 mod delegation_revoke_race;
 
