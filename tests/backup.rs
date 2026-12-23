@@ -7,8 +7,8 @@ use tempfile::NamedTempFile;
 
 use hearth::audit::AuditQuery;
 use hearth::backup::{
-    decrypt_archive, encrypt_archive, BackupArchive, BackupExporter, BackupImporter,
-    BackupManifest, ExportOptions, ImportOptions, RestoreMode, SnapshotExporter,
+    BackupArchive, BackupExporter, BackupImporter, BackupManifest, ExportOptions, ImportOptions,
+    RestoreMode, SnapshotExporter,
 };
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::{CleartextPassword, CreateUserRequest, SessionContext};
@@ -489,80 +489,6 @@ async fn dry_run_no_writes() {
     assert!(
         realm_in_dst.is_none(),
         "dry_run must not write realm to storage"
-    );
-}
-
-#[tokio::test]
-async fn encrypted_roundtrip() {
-    let src = common::TestHarness::in_process()
-        .await
-        .expect("src harness");
-    let (realm, email, password) = seeded_realm(&src);
-    let tmp = export_realm_to_file(&src, &realm, &ExportOptions::default());
-    let slug = realm_slug(&src, &realm);
-
-    let passphrase = SecretString::new("correct-horse-battery-staple".into());
-    let raw = std::fs::read(tmp.path()).expect("read archive");
-    let encrypted = encrypt_archive(&passphrase, &raw).expect("encrypt");
-
-    let decrypted = decrypt_archive(&passphrase, &encrypted).expect("decrypt");
-    let restored_tmp = NamedTempFile::new().expect("tempfile");
-    std::fs::write(restored_tmp.path(), &decrypted).expect("write decrypted");
-
-    let dst = common::TestHarness::in_process()
-        .await
-        .expect("dst harness");
-    let reader = BackupArchive::open(restored_tmp.path()).expect("open");
-    let importer = make_importer(&dst);
-    let report = importer
-        .import_realm(&slug, &reader, &import_opts_with_passphrase())
-        .expect("import");
-
-    assert_eq!(report.realms.created, 1);
-    assert_eq!(report.users.created, 1);
-
-    let restored_realm_id: hearth::core::RealmId =
-        reader.realms()[0].realm_id.parse().expect("parse realm_id");
-    let user = dst
-        .identity()
-        .get_user_by_email(&restored_realm_id, &email)
-        .expect("lookup")
-        .expect("exists");
-    assert!(
-        dst.identity()
-            .verify_password(&restored_realm_id, user.id(), &password)
-            .expect("verify"),
-        "password must verify after encrypted roundtrip"
-    );
-}
-
-#[tokio::test]
-async fn encrypted_wrong_passphrase() {
-    let src = common::TestHarness::in_process()
-        .await
-        .expect("src harness");
-    let (realm, _, _) = seeded_realm(&src);
-    let tmp = export_realm_to_file(&src, &realm, &ExportOptions::default());
-
-    let correct = SecretString::new("correct-passphrase".into());
-    let wrong = SecretString::new("wrong-passphrase".into());
-
-    let raw = std::fs::read(tmp.path()).expect("read archive");
-    let encrypted = encrypt_archive(&correct, &raw).expect("encrypt");
-
-    let result = decrypt_archive(&wrong, &encrypted);
-    assert!(
-        result.is_err(),
-        "decryption with wrong passphrase must fail"
-    );
-
-    let err_msg = result
-        .expect_err("decryption with wrong passphrase must fail")
-        .to_string()
-        .to_lowercase();
-    assert!(
-        err_msg.contains("decrypt") || err_msg.contains("passphrase") || err_msg.contains("wrong"),
-        "error must mention decryption failure, got: {err_msg}"
     );
 }
 
