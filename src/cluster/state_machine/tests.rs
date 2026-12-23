@@ -1438,3 +1438,37 @@ async fn applied_revjti_put_reaches_follower_projection() {
              without a restart (§4.16#5), got: {after:?}"
     );
 }
+
+#[tokio::test]
+async fn a_conditional_entry_keeps_the_stored_count_right() {
+    let dir = tempdir().unwrap();
+    let mut sm = open_sm(dir.path().join("data").as_path());
+    let realm = make_realm();
+    let prefix = crate::core::COUNTED_KEY_PREFIXES[0];
+    let row = |n: u8| ([prefix, &[n]].concat(), vec![n]);
+    let forged = (
+        [b"\xFFcount:", prefix].concat(),
+        99u64.to_le_bytes().to_vec(),
+    );
+    let entry = |index, puts, deletes| Entry {
+        log_id: make_log_id(index),
+        payload: EntryPayload::Normal(RaftCommand::WriteBatchIf {
+            leader_timestamp: 0,
+            realm: realm.clone(),
+            conditions: vec![Precondition::absent(b"other".to_vec())],
+            puts,
+            deletes,
+        }),
+    };
+
+    let answers = sm
+        .apply([
+            entry(1, vec![row(1), row(2), row(3), forged], Vec::new()),
+            entry(2, Vec::new(), vec![row(1).0]),
+        ])
+        .await
+        .unwrap();
+
+    assert!(answers.iter().all(|answer| answer.success));
+    assert_eq!(sm.engine.count_prefix(&realm, prefix, 1_000).unwrap(), 2);
+}

@@ -106,6 +106,18 @@ pub trait StorageEngine: Send + Sync {
         ))
     }
 
+    fn enqueue_write_batch(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<StorageDurabilityHandle, StorageError> {
+        self.write_batch(realm_id, puts, deletes)?;
+        Ok(StorageDurabilityHandle(
+            StorageDurabilityHandleKind::Immediate,
+        ))
+    }
+
     fn enqueue_audit_batch(
         &self,
         realm_id: &RealmId,

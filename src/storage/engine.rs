@@ -995,12 +995,21 @@ impl StorageEngine for EmbeddedStorageEngine {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<StorageDurabilityHandle, StorageError> {
-        if entries.is_empty() {
+        self.enqueue_write_batch(realm_id, entries, &[])
+    }
+
+    fn enqueue_write_batch(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<StorageDurabilityHandle, StorageError> {
+        if puts.is_empty() && deletes.is_empty() {
             return Ok(StorageDurabilityHandle(
                 StorageDurabilityHandleKind::Immediate,
             ));
         }
-        self.enqueue_applying(realm_id, entries, &[], || Ok(()))
+        self.enqueue_applying(realm_id, puts, deletes, || Ok(()))
     }
 
     fn await_batch_durable(&self, handle: StorageDurabilityHandle) -> Result<(), StorageError> {

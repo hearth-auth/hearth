@@ -3,12 +3,12 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine};
-use hearth::core::{Clock, RealmId, SystemClock};
+use hearth::core::{Clock, RealmId, SystemClock, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
-    IdentityConfig, IdentityEngine, RealmConfig,
+    CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -21,6 +21,7 @@ struct Rig {
     app: axum::Router,
     audit: Arc<dyn AuditEngine>,
     realm_id: RealmId,
+    user_id: UserId,
 }
 
 fn null_email_service() -> Arc<EmailService> {
@@ -75,7 +76,7 @@ fn build_rig() -> Rig {
         .expect("create realm");
     let realm_id = realm.id().clone();
 
-    identity
+    let user = identity
         .create_user(
             &realm_id,
             &CreateUserRequest {
@@ -85,6 +86,13 @@ fn build_rig() -> Rig {
             },
         )
         .expect("create user");
+    identity
+        .set_password(
+            &realm_id,
+            user.id(),
+            &CleartextPassword::new(b"correct-horse-battery-12".to_vec()),
+        )
+        .expect("set password");
 
     let onboarding = Arc::new(OnboardingService::new(
         Arc::clone(&identity),
@@ -107,6 +115,7 @@ fn build_rig() -> Rig {
         app: web::router(state),
         audit,
         realm_id,
+        user_id: user.id().clone(),
     }
 }
 
@@ -202,4 +211,50 @@ async fn repeated_unknown_address_attempts_each_leave_a_record() {
         3,
         "a stuffing run must be countable from the audit log alone"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_known_and_an_unknown_account_get_one_answer_and_an_event_with_the_address() {
+    let rig = build_rig();
+    let known = post_login(&rig.app, "email=real@example.com&password=hunter2hunter2").await;
+    let unknown = post_login(&rig.app, "email=nobody@example.com&password=hunter2hunter2").await;
+    assert_eq!(known, StatusCode::UNAUTHORIZED);
+    assert_eq!(known, unknown);
+
+    let events = login_failures(&rig);
+    assert_eq!(events.len(), 2, "got: {events:?}");
+    for event in &events {
+        assert_eq!(event["method"], "password", "got: {event}");
+        assert!(event["ip"].is_string(), "got: {event}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_passkey_is_audited_with_the_address() {
+    let rig = build_rig();
+    let known = rig.user_id.as_uuid().to_string();
+    let unknown = uuid::Uuid::new_v4().to_string();
+    for (n, handle) in [known, unknown].into_iter().enumerate() {
+        let handle = data_encoding::BASE64URL_NOPAD.encode(handle.as_bytes());
+        let response = rig
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ui/login/passkey-complete")
+                .header("content-type", "application/json")
+                .body(Body::from(format!(
+                    r#"{{"credential_id":"aWQ","client_data_json":"e30","authenticator_data":"","signature":"","user_handle":"{handle}"}}"#
+                )))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let events = login_failures(&rig);
+        assert_eq!(events.len(), n + 1, "got: {events:?}");
+        assert_eq!(events[n]["method"], "passkey");
+        assert!(events[n]["ip"].is_string(), "got: {}", events[n]);
+    }
 }
