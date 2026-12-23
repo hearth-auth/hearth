@@ -11,6 +11,9 @@ All notable changes to `hearth-go` are documented here.
   `http` is accepted only on a loopback address (`localhost` and `127.0.0.1` are treated as one
   origin). A discovery document that points the token, JWKS or another endpoint at a different
   host, or serves one over plaintext on a public host, is refused with `*DiscoveryError`.
+- The discovery document's `issuer` must equal the configured issuer (RFC 8414 §3.3), ignoring one
+  trailing slash. A document whose `issuer` differs, or that omits it, is refused with a
+  `*DiscoveryError` that names both values; set the public issuer URL so they agree.
 - The client refuses to follow HTTP redirects on every call to Hearth: a 3xx response is an
   error, not a silent hop to another host that would resend the request body (a client secret
   included) or take JWKS keys from there. A caller-supplied `*http.Client` is copied, not

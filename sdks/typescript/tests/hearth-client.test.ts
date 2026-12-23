@@ -153,7 +153,14 @@ describe("HearthClient — OIDC discovery", () => {
   });
 
   it("throws DiscoveryError when the discovery issuer does not match issuerUrl", async () => {
-    mockFetch({ issuer: "https://evil.example.com", jwks_uri: "https://evil.example.com/jwks" });
+    // Endpoints are on the right origin, so only the issuer comparison can reject this.
+    mockFetch({ issuer: "https://auth.example.com/other", jwks_uri: "https://auth.example.com/jwks" });
+    const client = new HearthClient({ issuerUrl: "https://auth.example.com" });
+    await expect(client.discover()).rejects.toThrow(DiscoveryError);
+  });
+
+  it("throws DiscoveryError when the discovery document has no issuer", async () => {
+    mockFetch({ jwks_uri: "https://auth.example.com/jwks" });
     const client = new HearthClient({ issuerUrl: "https://auth.example.com" });
     await expect(client.discover()).rejects.toThrow(DiscoveryError);
   });

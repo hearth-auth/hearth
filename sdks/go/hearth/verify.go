@@ -165,6 +165,21 @@ func (c *Client) fetchDiscovery(ctx context.Context) error {
 			Cause: fmt.Errorf("the discovery document names no endpoints"),
 		}
 	}
+	// RFC 8414 section 3.3: the document's issuer MUST be identical to the
+	// address it was fetched for, or the data MUST NOT be used.
+	if strings.TrimSuffix(doc.Issuer, "/") != c.issuer {
+		got := doc.Issuer
+		if got == "" {
+			got = "(absent)"
+		}
+		return &DiscoveryError{
+			URL: discURL,
+			Cause: fmt.Errorf(
+				"discovery issuer mismatch: expected %q, got %s; set the public issuer URL",
+				c.issuer, got,
+			),
+		}
+	}
 	if err := validateDiscoveryEndpoints(&doc, c.baseURL); err != nil {
 		return &DiscoveryError{URL: discURL, Cause: err}
 	}

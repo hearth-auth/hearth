@@ -117,6 +117,9 @@ All notable changes to `hearth-python` are documented here.
   accepted only on a loopback address (`localhost` and `127.0.0.1` are treated as one origin). A
   realm discovery document that points the token, JWKS or another endpoint at a different host, or
   serves one over plaintext on a public host, is refused with `DiscoveryError`.
+- The discovery document's `issuer` must equal the configured issuer (RFC 8414 §3.3), ignoring one
+  trailing slash. A document whose `issuer` differs, or that omits it, is refused with a
+  `DiscoveryError` that names both values; set the public issuer URL so they agree.
 - The HTTP clients refuse to follow redirects (`follow_redirects=False`), so a 3xx response cannot
   silently resend a request (a client secret included) to another host or take JWKS keys from there.
 - `OAuthClient.secret` is kept out of the model's `repr`, so a freshly generated client secret is

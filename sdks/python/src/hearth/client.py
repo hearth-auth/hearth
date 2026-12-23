@@ -346,6 +346,21 @@ class HearthClient:
                     resp.close()
                 data = json.loads(body)
                 _validate_discovery_endpoints(data, self._base, url)
+                # RFC 8414 section 3.3: the issuer MUST equal the address the
+                # document was fetched for, or the data MUST NOT be used.
+                doc_issuer = data.get("issuer")
+                normalized = (
+                    doc_issuer[:-1]
+                    if isinstance(doc_issuer, str) and doc_issuer.endswith("/")
+                    else doc_issuer
+                )
+                if normalized != self._issuer:
+                    got = f'"{doc_issuer}"' if isinstance(doc_issuer, str) else "(absent)"
+                    raise DiscoveryError(
+                        f'discovery issuer mismatch: expected "{self._issuer}", got {got}; '
+                        "set the public issuer URL",
+                        url=url,
+                    )
                 self._realm_metadata = data
             except DiscoveryError:
                 raise

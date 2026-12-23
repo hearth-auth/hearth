@@ -19,7 +19,10 @@ PASSKEY_CALLS = {
 @pytest.mark.parametrize("secret", ["s3cret", None])
 def test_start_device_flow_sends_the_client_secret(respx_mock, secret):
     respx_mock.get(f"{BASE}/realms/r1/.well-known/openid-configuration").respond(
-        json={"device_authorization_endpoint": DEVICE_URL}
+        json={
+            "issuer": f"{BASE}/realms/r1",
+            "device_authorization_endpoint": DEVICE_URL,
+        }
     )
     route = respx_mock.post(DEVICE_URL).respond(
         json={

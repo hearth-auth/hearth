@@ -291,6 +291,17 @@ export class HearthClient {
       throw new DiscoveryError("OIDC discovery document is missing required field: jwks_uri");
     }
 
+    // RFC 8414 section 3.3: the document's `issuer` MUST be identical to the
+    // address it was fetched for, or the data MUST NOT be used.
+    const docIssuer = typeof doc.issuer === "string" ? doc.issuer.replace(/\/$/, "") : undefined;
+    if (docIssuer !== this.issuer) {
+      throw new DiscoveryError(
+        `OIDC discovery issuer mismatch: expected "${this.issuer}", got ${
+          doc.issuer === undefined ? "(absent)" : `"${doc.issuer}"`
+        }; set the public issuer URL`,
+      );
+    }
+
     this.validateDiscoveryEndpoints(doc);
 
     this._discovery = doc;

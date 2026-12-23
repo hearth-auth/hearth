@@ -521,6 +521,7 @@ class TestClientCredentials:
 
 
 DISCOVERY_URL = "http://localhost:8420/realms/realm-1/.well-known/openid-configuration"
+DISCOVERY_ISSUER = "http://localhost:8420/realms/realm-1"
 # The path the server serves (`/realms/{realm}/device_authorization`).
 DEVICE_URL = "http://localhost:8420/realms/realm-1/device_authorization"
 DEVICE_OK = {
@@ -545,7 +546,11 @@ class TestDeviceFlow:
 
     @staticmethod
     def _discovery(respx_mock, doc=None):
-        doc = {"device_authorization_endpoint": DEVICE_URL} if doc is None else doc
+        doc = (
+            {"issuer": DISCOVERY_ISSUER, "device_authorization_endpoint": DEVICE_URL}
+            if doc is None
+            else doc
+        )
         return respx_mock.get(DISCOVERY_URL).mock(
             return_value=httpx.Response(200, json=doc)
         )
@@ -593,7 +598,10 @@ class TestDeviceFlow:
     def test_start_device_flow_posts_to_the_discovered_endpoint(self, respx_mock):
         """The endpoint comes from discovery, not from a path the SDK builds (#634)."""
         elsewhere = "http://localhost:8420/realms/realm-1/somewhere/else"
-        self._discovery(respx_mock, {"device_authorization_endpoint": elsewhere})
+        self._discovery(
+            respx_mock,
+            {"issuer": DISCOVERY_ISSUER, "device_authorization_endpoint": elsewhere},
+        )
         route = respx_mock.post(elsewhere).mock(
             return_value=httpx.Response(200, json=DEVICE_OK)
         )
@@ -622,6 +630,27 @@ class TestDeviceFlow:
         from hearth.errors import DiscoveryError
 
         respx_mock.get(DISCOVERY_URL).mock(return_value=httpx.Response(503))
+        with pytest.raises(DiscoveryError):
+            self._client().start_device_flow()
+
+    def test_discovery_with_a_mismatched_issuer_is_refused(self, respx_mock):
+        """RFC 8414 §3.3: the issuer must equal the address it was fetched for."""
+        from hearth.errors import DiscoveryError
+
+        self._discovery(
+            respx_mock,
+            {
+                "issuer": "http://localhost:8420/realms/other",
+                "device_authorization_endpoint": DEVICE_URL,
+            },
+        )
+        with pytest.raises(DiscoveryError):
+            self._client().start_device_flow()
+
+    def test_discovery_with_no_issuer_is_refused(self, respx_mock):
+        from hearth.errors import DiscoveryError
+
+        self._discovery(respx_mock, {"device_authorization_endpoint": DEVICE_URL})
         with pytest.raises(DiscoveryError):
             self._client().start_device_flow()
 

@@ -19,9 +19,6 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   …)` take the realm's UUID.** The admin API addresses a realm by its UUID (`GET /admin/realms`,
   or the realm page of the console), not by the name the main client uses; a name throws
   `ConfigurationError`. `admin()` no longer derives the realm from the main client.
-- **The OIDC discovery document's `iss` field is no longer compared at discovery time** — only a
-  token's own `iss` is checked, which matches the Go and Python SDKs. (A discovered endpoint must
-  still share the issuer's origin and use `https`.)
 - **BREAKING: `finishWebAuthnAuthentication` returns `WebAuthnAuthenticationCompleteResponse`**
   with `credential_id`, `user_id` and `sign_count`, as the server answers. It never returned
   tokens.

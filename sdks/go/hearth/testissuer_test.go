@@ -53,10 +53,17 @@ func newTestIssuer(t *testing.T) *testIssuer {
 			}},
 		})
 	})
-	discovery := func(w http.ResponseWriter, _ *http.Request) {
+	discovery := func(w http.ResponseWriter, r *http.Request) {
+		// Advertise the issuer for the host the request reached us on, so a
+		// client that addresses us as localhost sees a localhost issuer (the
+		// endpoints stay on the server URL; loopback hosts are one origin).
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer":                 ti.server.URL + "/realms/r1",
+			"issuer":                 scheme + "://" + r.Host + "/realms/r1",
 			"jwks_uri":               ti.server.URL + "/.well-known/jwks.json",
 			"introspection_endpoint": ti.server.URL + "/introspect",
 		})

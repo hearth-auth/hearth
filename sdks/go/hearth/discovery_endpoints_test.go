@@ -39,22 +39,51 @@ func oauthDiscovery(issuer string) map[string]any {
 	}
 }
 
-// newOAuthServer starts a stub Hearth whose discovery document advertises its
-// endpoints at the server's root, as Hearth's global discovery does. Every
-// other request goes to h.
+// newOAuthServer starts a stub Hearth whose discovery document advertises the
+// issuer the request was made for (its endpoints hang off it), as Hearth's realm
+// discovery does, so the document's issuer matches whatever issuer the client is
+// built with. Every other request goes to h.
 func newOAuthServer(t *testing.T, h http.Handler) *httptest.Server {
 	t.Helper()
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
 			w.Header().Set("Content-Type", "application/json")
-			writeJSON(t, w, oauthDiscovery(srv.URL))
+			writeJSON(t, w, oauthDiscovery(issuerForRequest(r)))
 			return
 		}
-		h.ServeHTTP(w, r)
+		// Discovery advertises realm-path endpoints; strip the /realms/{name}
+		// prefix so h, which matches root paths like /token, still handles them.
+		h.ServeHTTP(w, stripRealmPrefix(r))
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// stripRealmPrefix removes a leading /realms/{name} segment from the request
+// path, so a handler written against the root path serves a realm-path request.
+func stripRealmPrefix(r *http.Request) *http.Request {
+	if !strings.HasPrefix(r.URL.Path, "/realms/") {
+		return r
+	}
+	rest := strings.TrimPrefix(r.URL.Path, "/realms/")
+	i := strings.IndexByte(rest, '/')
+	if i < 0 {
+		return r
+	}
+	c := r.Clone(r.Context())
+	c.URL.Path = rest[i:]
+	return c
+}
+
+// issuerForRequest returns the issuer a discovery request was made for: the
+// request's own scheme and host, plus the path up to /.well-known. A stub that
+// advertises this always matches the issuer the client expects.
+func issuerForRequest(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host + strings.TrimSuffix(r.URL.Path, "/.well-known/openid-configuration")
 }
 
 // recordedRequest is one request a realmStub received.
@@ -332,7 +361,7 @@ func TestTokenRequest_RealmHeader(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				if strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
 					writeJSON(t, w, map[string]any{
-						"issuer":         srv.URL,
+						"issuer":         issuerForRequest(r),
 						"token_endpoint": srv.URL + tc.tokenPath,
 					})
 					return
@@ -379,6 +408,44 @@ func TestDiscovery_FetchedOncePerClient(t *testing.T) {
 	}
 }
 
+// RFC 8414 section 3.3: the document's issuer MUST equal the address it was
+// fetched for. A mismatched or absent issuer is a *DiscoveryError, even though
+// every endpoint sits on the right origin.
+func TestDiscovery_IssuerMustMatch(t *testing.T) {
+	cases := []struct {
+		name   string
+		issuer func(srvURL string) any
+	}{
+		{"wrong issuer", func(srvURL string) any { return srvURL + "/realms/other" }},
+		{"absent issuer", func(string) any { return nil }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
+					http.NotFound(w, r)
+					return
+				}
+				doc := map[string]any{"jwks_uri": srv.URL + "/.well-known/jwks.json"}
+				if iss := tc.issuer(srv.URL); iss != nil {
+					doc["issuer"] = iss
+				}
+				w.Header().Set("Content-Type", "application/json")
+				writeJSON(t, w, doc)
+			}))
+			defer srv.Close()
+
+			c := NewClient(srv.URL, "realm-1", WithClientCredentials("svc", "s3cret"))
+			_, err := c.ClientCredentials(t.Context())
+			var discErr *DiscoveryError
+			if !errors.As(err, &discErr) {
+				t.Fatalf("expected *DiscoveryError, got %T: %v", err, err)
+			}
+		})
+	}
+}
+
 // A discovery document that names no jwks_uri is not a usable document: it must
 // not be cached, so a later call refetches once the server serves a full one.
 func TestDiscovery_IncompleteDocIsNotCached(t *testing.T) {
@@ -396,10 +463,10 @@ func TestDiscovery_IncompleteDocIsNotCached(t *testing.T) {
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			if first {
-				writeJSON(t, w, map[string]any{"issuer": srv.URL})
+				writeJSON(t, w, map[string]any{"issuer": issuerForRequest(r)})
 			} else {
 				writeJSON(t, w, map[string]any{
-					"issuer":   srv.URL,
+					"issuer":   issuerForRequest(r),
 					"jwks_uri": srv.URL + "/.well-known/jwks.json",
 				})
 			}
