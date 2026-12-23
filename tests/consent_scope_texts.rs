@@ -18,7 +18,7 @@ use hearth_test_support::common::TestHarness;
 
 const REALM: &str = "acme";
 const MCP: &str = "https://mcp.acme.com";
-const FOR_RESOURCE: &str = ">for Acme &lt;Tools&gt;<";
+const FOR_RESOURCE: &str = ">for <bdi>Acme &lt;Tools&gt;</bdi><";
 const EMAIL_TEXT: &str = "Your email address";
 const READ_DOCS: [&str; 3] = [
     "read:docs",
@@ -37,7 +37,7 @@ const BUNDLE: &str = r#"
         description: "Titles & text, <b>not</b> the history"
         permissions: [docs.read]"#;
 
-fn yaml(bundle: &str) -> String {
+fn yaml(bundle: &str, app: &str) -> String {
     format!(
         r#"
 auth:
@@ -61,7 +61,7 @@ realms:
             permissions: [docs.read]
     oauth_clients:
       notes:
-        name: Acme Notes
+        name: "{app}"
         redirect_uris: ["https://app.example.com/cb"]
         grant_types: [authorization_code, "urn:ietf:params:oauth:grant-type:device_code"]
         trust_level: third_party
@@ -77,15 +77,15 @@ struct Rig {
     browser: Browser,
 }
 
-fn reconcile(h: &TestHarness, bundle: &str) {
-    let mut config = Config::from_yaml_str_unchecked(&yaml(bundle)).expect("yaml");
+fn reconcile(h: &TestHarness, bundle: &str, app: &str) {
+    let mut config = Config::from_yaml_str_unchecked(&yaml(bundle, app)).expect("yaml");
     config.dev_mode = true;
     reconcile_realms(h.identity(), h.authz(), &config).expect("reconcile");
 }
 
 async fn rig() -> Rig {
     let h = TestHarness::in_process().await.expect("harness");
-    reconcile(&h, BUNDLE);
+    reconcile(&h, BUNDLE, "Acme Notes");
     let id = h.identity();
     let realm = id.get_realm_by_name(REALM).expect("read").expect("realm");
     let realm = realm.id().clone();
@@ -261,8 +261,35 @@ async fn the_lists_of_applications_say_what_each_scope_means() {
         assert_shows(&page, path, &[">email<", EMAIL_TEXT]);
     }
 
-    reconcile(&rig.h, "");
+    reconcile(&rig.h, "", "Acme Notes");
     let page = rig.page("/ui/account/applications").await;
     assert_shows(&page, "a scope no longer declared", &[">read:docs<"]);
     assert!(!page.contains(READ_DOCS[1]));
+}
+
+#[tokio::test]
+async fn text_from_outside_cannot_turn_the_text_beside_it_around() {
+    let mut rig = rig().await;
+    let app = "Acme \u{202e}setoN";
+    let turned = BUNDLE
+        .replace("Read your", "Read \u{202e}your")
+        .replace("Titles", "\u{202e}Titles");
+    reconcile(&rig.h, &turned, app);
+    let app = format!("<bdi>{app}</bdi>");
+    let texts = [
+        "<bdi>Read \u{202e}your documents</bdi>",
+        "<bdi>\u{202e}Titles &amp; text",
+        ">read:docs</code>",
+        &app,
+    ];
+
+    let page = rig.consent_page("read:docs", "").await;
+    assert_shows(&page, "consent page", &texts);
+    let page = rig.device_page("read:docs", None).await;
+    assert_shows(&page, "device page", &texts);
+    rig.consent("read:docs", None);
+    for path in ["/ui/account/applications", "/ui/account/consents"] {
+        let page = rig.page(path).await;
+        assert_shows(&page, path, &texts);
+    }
 }

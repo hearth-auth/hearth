@@ -40,9 +40,9 @@
         </svg>
       </div>
       {% endmatch %}
-      <div class="flex-1">
+      <div class="min-w-0 flex-1 break-words">
         <div class="flex items-center justify-between gap-3">
-          <h3 class="text-sm font-semibold text-ht-content-primary">{{ c.client_name }}</h3>
+          <h3 class="min-w-0 text-sm font-semibold text-ht-content-primary"><bdi>{{ c.client_name }}</bdi></h3>
           <form method="post" action="/ui/account/applications/{{ c.client_id }}/revoke" data-testid="revoke-consent-form">
             {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
             <button type="submit"
