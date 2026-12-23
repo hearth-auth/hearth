@@ -12,6 +12,7 @@ use crate::identity::prelude::*;
 use crate::identity::types::{Session, SessionContext, SessionLimitPolicy, UserStatus};
 use crate::storage::{Precondition, StorageError};
 
+use super::failed_sign_ins::{Account, Step};
 use super::{advisory_lock, audit_metadata, EmbeddedIdentityEngine};
 
 pub(super) type SessionRows = Vec<(Vec<u8>, Vec<u8>)>;
@@ -510,11 +511,13 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         mfa_proof: crate::identity::MfaProof,
         signed_in_at: Option<Timestamp>,
+        ip_address: Option<String>,
     ) -> Result<Session, IdentityError> {
         self.create_session_gated(
             realm_id,
             user_id,
             &SessionContext {
+                ip_address,
                 mfa_proof,
                 ..SessionContext::default()
             },
@@ -531,9 +534,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Session, IdentityError> {
         self.require_active_realm(realm_id)?;
 
-        self.check_realm_network_policy(realm_id, context.ip_address.as_deref())
-            .inspect_err(|_| self.audit_network_refusal(realm_id, user_id, context))?;
-
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(quotas) = &realm.config().quotas {
                 if let Some(max) = quotas.max_sessions {
@@ -544,6 +544,17 @@ impl EmbeddedIdentityEngine {
         }
 
         if origin == SessionOrigin::SignIn {
+            if self.network_list_refuses(realm_id, context.ip_address.as_deref())? {
+                let method = context.sign_in.label().unwrap_or("session");
+                self.audit_network_refusal(
+                    realm_id,
+                    Account::Known(user_id),
+                    Step::First(method),
+                    None,
+                    context.ip_address.as_deref(),
+                );
+                return Err(IdentityError::Unauthorized);
+            }
             self.check_session_mfa_policy(realm_id, user_id, context)?;
         }
 

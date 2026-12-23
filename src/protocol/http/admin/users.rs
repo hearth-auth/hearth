@@ -1,7 +1,8 @@
+use crate::protocol::admin_auth::{is_own_operator_account, OWN_ADMIN};
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -404,6 +405,14 @@ pub(super) async fn admin_get_user(
     }
 }
 
+fn own_account_refusal() -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(serde_json::json!({"error": "own_account", "error_description": OWN_ADMIN})),
+    )
+        .into_response()
+}
+
 pub(super) async fn admin_update_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -444,6 +453,13 @@ pub(super) async fn admin_update_user(
     if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid).await {
         return e.into_response();
     }
+    if request
+        .status
+        .is_some_and(|s| s != crate::identity::UserStatus::Active)
+        && is_own_operator_account(&auth.realm_id, &auth.user_id, &uid)
+    {
+        return own_account_refusal();
+    }
     let audit_ctx = AuditContext {
         actor: Actor::User(auth.user_id.clone()),
         metadata: Some(crate::audit::AuditMetadata::of(
@@ -451,16 +467,42 @@ pub(super) async fn admin_update_user(
         )),
     };
 
+    let unproven = if request.status.is_some() {
+        match state
+            .identity
+            .unproven_sign_in_methods(&auth.realm_id, &uid)
+            .await
+        {
+            Ok(methods) => methods,
+            Err(e) => return identity_error_to_response(&e).into_response(),
+        }
+    } else {
+        Vec::new()
+    };
+
     match state
         .identity
         .update_user_attributed(&auth.realm_id, &uid, &request, &audit_ctx)
         .await
     {
-        Ok(user) => (
-            StatusCode::OK,
-            Json(proto_to_rest_json(&pb::User::from(&user))),
-        )
-            .into_response(),
+        Ok(user) => {
+            let mut response = (
+                StatusCode::OK,
+                Json(proto_to_rest_json(&pb::User::from(&user))),
+            )
+                .into_response();
+            let waits = user.status() == crate::identity::UserStatus::PendingVerification;
+            if let (false, false, Ok(removed)) = (
+                waits,
+                unproven.is_empty(),
+                HeaderValue::from_str(&unproven.join(", ")),
+            ) {
+                response
+                    .headers_mut()
+                    .insert("hearth-removed-sign-in-methods", removed);
+            }
+            response
+        }
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
@@ -564,6 +606,9 @@ pub(super) async fn admin_delete_user(
     let uid = UserId::new(user_uuid);
     if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid).await {
         return e.into_response();
+    }
+    if is_own_operator_account(&auth.realm_id, &auth.user_id, &uid) {
+        return own_account_refusal();
     }
     let audit_ctx = AuditContext {
         actor: Actor::User(auth.user_id.clone()),
@@ -689,6 +734,12 @@ async fn bulk_disable_users_response(
         }
     }
 
+    if user_ids
+        .iter()
+        .any(|uid| is_own_operator_account(&auth.realm_id, &auth.user_id, uid))
+    {
+        return own_account_refusal();
+    }
     for uid in &user_ids {
         if let Err(e) = require_user_admin_ceiling(state, auth, &auth.realm_id, uid).await {
             return e.into_response();

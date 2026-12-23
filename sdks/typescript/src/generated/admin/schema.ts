@@ -181,7 +181,7 @@ export interface paths {
         put?: never;
         /**
          * Bootstrap the Raft cluster
-         * @description Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409.
+         * @description Accepted only on the lowest node ID of cluster.peers, while the node is not initialised. Any other node, an initialised node and a node with cluster.join_existing answer 409. So does a node that holds data while a peer is not confirmed to hold the same data.
          */
         post: operations["adminClusterBootstrap"];
         delete?: never;
@@ -2347,7 +2347,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description This node is not the leader */
+            /** @description This node is not the leader, or it is already stepping down */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -2648,7 +2648,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The role holds permissions the caller lacks */
+            /** @description The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -2860,7 +2860,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The role holds permissions the caller lacks */
+            /** @description The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3384,6 +3384,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The role would hold permissions the caller lacks, or the change takes an admin permission from somebody who outranks the caller, or takes such a holder over a token limit */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description No such role in the realm */
             404: {
                 headers: {
@@ -3715,7 +3722,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The caller does not hold the permission */
+            /** @description The caller does not hold the permission, or the user holds admin permissions the caller lacks */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -3814,7 +3821,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminRoleAssignment"];
                 };
             };
-            /** @description The role holds permissions the caller lacks */
+            /** @description The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks */
             403: {
                 headers: {
                     [name: string]: unknown;

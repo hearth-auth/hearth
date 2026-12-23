@@ -146,6 +146,7 @@ impl EmbeddedIdentityEngine {
             created_at_micros: now,
             used: false,
             purpose,
+            link_mark: self.link_mark(realm_id, user_id)?,
         };
         let stored_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -189,7 +190,9 @@ impl EmbeddedIdentityEngine {
             return Ok(false);
         };
         let user_id = UserId::new(uuid);
-        if stored.created_at_micros < self.password_reset_watermark(realm_id, &user_id)? {
+        if stored.created_at_micros < self.password_reset_watermark(realm_id, &user_id)?
+            || self.link_mark(realm_id, &user_id)? != stored.link_mark
+        {
             return Ok(false);
         }
         let Some(user) = self.get_user(realm_id, &user_id)? else {
@@ -323,7 +326,9 @@ impl EmbeddedIdentityEngine {
         stored: &StoredPasswordReset,
         key: &[u8],
     ) -> Result<Timestamp, IdentityError> {
-        if stored.created_at_micros < self.password_reset_watermark(realm_id, user_id)? {
+        if stored.created_at_micros < self.password_reset_watermark(realm_id, user_id)?
+            || self.link_mark(realm_id, user_id)? != stored.link_mark
+        {
             return Err(IdentityError::PasswordResetTokenInvalid);
         }
 

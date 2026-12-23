@@ -286,7 +286,7 @@ When present, Hearth starts a Raft engine and participates in peer-to-peer log r
 |-------|------|---------|-------------|
 | `node_id` | integer | — | **Required.** This node's numeric ID. Must be unique across the cluster. Typically `1`, `2`, `3`, … |
 | `experimental_opt_in` | bool | `false` | **Required as `true`.** Cluster mode is experimental, and startup refuses a `cluster:` section without `experimental_opt_in: true`. A node cut off from the leader can serve revoked sessions, lockout counts are per node, and the audit chain can fork ([CONSISTENCY.md](../dev/CONSISTENCY.md) G1–G9). The supported deployment is one node. |
-| `peer_address` | string | `"127.0.0.1:8421"` | IP address and port this node listens on for inbound Raft RPCs from peers, for example `10.0.0.1:8421` or `[fd00::1]:8421`. The node binds it, so a host name is refused. Use a routable address in production (not loopback). |
+| `peer_address` | string | `"127.0.0.1:8421"` | IP address and port this node listens on for inbound Raft RPCs from peers, for example `10.0.0.1:8421` or `[fd00::1]:8421`. The node binds it, so a host name is refused. The node with the lowest ID also stores it as the address that the other nodes dial, so a wildcard (`0.0.0.0`, `[::]`) is refused there, and in `peers[].address` on every node. Use a routable address in production (not loopback). |
 | `peers` | list | `[]` | Known cluster peers. Each entry has `id` (integer) and `address` (string `host:port`). List all voters except this one. It seeds the cluster's first membership only: after that a node takes the membership from `raft.db`, and warns when this list names other voters (see the drift note below). |
 | `join_existing` | bool | `false` | Set `true` on a new node that joins a running cluster. It never initialises a cluster, also with the lowest node ID, does not read `peers`, answers `409` to `POST /admin/cluster/bootstrap`, and waits for a member to add it with no start-up deadline, logging the `hearth cluster members add` command every 30 s. `config validate` warns when `peers` is set too. No effect once the node has joined. See [Joining a running cluster](../guides/clustering.md#joining-a-running-cluster-clusterjoin_existing). |
 | `tls_cert_path` | path | — | **Required.** Path to this node's PEM certificate (presented to peers during mTLS). Its SAN must name the address peers dial and the URI `urn:hearth:node:<node_id>`; peers refuse a certificate without this node's ID. See [Generating Certificates](../guides/clustering.md#generating-certificates). |
@@ -1262,8 +1262,40 @@ Per-realm security policy.
 
 #### `realms.<name>.security.cidr_policy` (A-9)
 
-Tenant-managed network allow/deny lists, consulted on the login form before any
-password hashing. Evaluation is deny first, then allow: a `deny` match refuses
+Tenant-managed network allow/deny lists. These answer `403` to a refused address before
+they change anything:
+
+- every sign-in, sign-up and recovery page, and every pending second-factor or
+  required-action page
+- sign-in through an outside provider (OIDC and SAML), before an account is created or linked
+- the passkey and magic-link sign-in API
+- every page that needs a web session, the account and device pages, the authorization
+  endpoint and the admin console included. The session ends, and the user signs in again
+  from an allowed address. This also happens after a single request from a refused or
+  unreadable address, and when somebody else uses a copied cookie from one. A silent
+  authorization request (`prompt=none`) answers `login_required` to the app instead,
+  except a request that is signed or pushed: Hearth answers that with the `403` page.
+
+The list checks the address of the browser, never of an app's server: the code exchange,
+`client_credentials`, token exchange, SCIM and the admin API with a token are not checked by
+the caller's address. An app or device session keeps the address of the browser that approved
+it. Each refresh checks that address against the current list, so a stricter list ends the
+session at its next refresh (`invalid_grant`). An access token that is already issued works
+until a refused refresh ends its session, or until it expires. A session that holds no address
+ends too when the realm has a list.
+
+Behind a reverse proxy, list the proxy in `server.trusted_proxies` and let it send
+`X-Forwarded-For`. Without the first, every user has the proxy's address. A request from a
+trusted proxy with no client address, or with one that cannot be read, is refused in a realm
+with a list.
+
+A refusal writes a `login_failed` audit event with `metadata.reason` `network_policy` and the
+address in `metadata.ip`.
+
+**If you locked yourself out:** the list lives in `hearth.yaml`, so no sign-in is needed to
+change it. Edit `cidr_policy` on the server and restart Hearth or send `SIGHUP`.
+
+Evaluation is deny first, then allow: a `deny` match refuses
 outright; otherwise a non-empty `allow` list refuses every address it does not
 contain. Both lists empty means no network restriction. (Both lists are empty by
 default.) A `deny` entry inside an allowed range therefore carves an exception
@@ -1299,8 +1331,8 @@ realms:
           - "198.51.100.0/24"
 ```
 
-> A refused login renders the same generic page as any other failure, so the
-> policy is not an account-enumeration oracle.
+> The check runs before any account is looked up, and the `403` is the same with or
+> without an account, so the policy is not an account-enumeration oracle.
 
 ### `realms.<name>.web`
 
@@ -1387,7 +1419,7 @@ realms:
 
 #### `realms.<name>.auth.registration`
 
-Controls who may self-register a user account via the public sign-up UI. When this block is absent, self-registration defaults to `disabled` — only admins may create users.
+Controls who may self-register a user account via the public sign-up UI. When this block is absent, self-registration defaults to `disabled` — only admins may create users. The same policy decides whether a magic link or a first sign-in through an external provider may create an account; a provider with `allow_new_users: true` (see [`federation.providers`](#realmsnamefederationprovidersidp)) is exempt.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1531,6 +1563,7 @@ Each entry under `providers` declares one external identity provider. The `type`
 | `client_id` | string | — | OAuth client ID registered at the upstream IdP. |
 | `client_secret` | string | — | OAuth client secret. Use `${ENV_VAR}` substitution — never commit plaintext. |
 | `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets (use to pin to a specific Azure AD tenant). |
+| `allow_new_users` | bool | `false` | Whether somebody without an account here gets one at their first sign-in through this provider. With `true`, this provider admits every user it signs in, whatever `auth.registration` says. With `false`, `auth.registration` decides: `open` admits everybody, `domain_restricted` admits addresses in `allowed_domains`, and `invite_only` and `disabled` (the default) admit nobody. A user who already has an account linked to this provider signs in either way. |
 | `scopes` | list | preset default | OAuth scopes to request. Defaults to `["openid", "email", "profile"]` for OIDC types. |
 | `claim_mappings` | map | — | Per-claim renames for IdPs that use non-standard claim names. Maps a Hearth field name (e.g. `"email"`) to the upstream claim name the IdP sends (e.g. `"upn"`). Useful for Azure AD (`"email": "upn"`) and custom Okta apps. |
 | `leeway_seconds` | integer | `60` | Clock-skew allowance in seconds applied to OIDC ID-token `exp` and `nbf` checks. The default (60 s) follows standard OIDC RP tolerance. Raise only for enterprise IdPs with known clock drift; **maximum 300 s**. |
@@ -1661,7 +1694,7 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `permissions[].description` | string | — | Optional longer explanation. |
 | `permissions[].category` | string | — | Optional tag for admin UI grouping. |
 | `roles` | array of role | `[]` | Role definitions. |
-| `roles[].name` | string | *required* | Role identifier, unique per realm. |
+| `roles[].name` | string | *required* | Role identifier, unique per realm. If a role with this name was made by hand, the file takes it over only when both grant the same permissions, parents included, and have the same `scope_kind`. Otherwise the start or reload names the role as a failure: declare it as it is, or leave it out of the file until you have renamed or deleted it. Roles of the file that have it as a parent, and new seed users that get it, wait and are named too. |
 | `roles[].scope_kind` | `realm` \| `organization` \| `any` | `realm` | Controls where this role may be assigned. Realm-kind roles cannot be assigned at org scope and vice versa; `any` accepts either. |
 | `roles[].permissions` | array of strings | `[]` | Permission names granted by this role. All must be declared in the realm's `permissions` list. |
 | `roles[].parents` | array of strings | `[]` | Parent role names. Resolution unions parent permissions (composition depth capped at 10, cycle-detected). |

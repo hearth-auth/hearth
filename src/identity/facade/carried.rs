@@ -146,6 +146,7 @@ carried_by_value!(
     SignInMethod,
     Vec<RequiredAction>,
     VerificationOrigin,
+    crate::identity::federation::FederatedAddress,
     crate::identity::search::SessionStatusFilter,
     crate::identity::search::SortDir,
     crate::identity::search::UserSortField,

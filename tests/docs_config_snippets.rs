@@ -162,6 +162,26 @@ fn with_secrets_filled_in(body: &str, apple_key: &str) -> String {
     filled
 }
 
+fn offers_passkeys_nobody_can_register(config: &Config) -> bool {
+    let lists = |list: &Option<Vec<String>>, method: &str| {
+        list.as_ref()
+            .map(|methods| methods.iter().any(|m| m == method))
+    };
+    config
+        .realms
+        .iter()
+        .flat_map(|realms| realms.values())
+        .filter_map(|realm| realm.auth.as_ref())
+        .any(|auth| {
+            let mfa_methods = auth
+                .mfa_methods
+                .as_ref()
+                .or(config.auth.mfa_methods.as_ref());
+            lists(&auth.allowed_auth_methods, "passkey") == Some(true)
+                && lists(&mfa_methods.cloned(), "webauthn") == Some(false)
+        })
+}
+
 #[test]
 fn every_example_in_the_guides_passes_the_check() {
     let dir = repo_root().join("docs/guides/hearth-yaml-examples");
@@ -185,6 +205,9 @@ fn every_example_in_the_guides_passes_the_check() {
                     config.server.bind_address = "127.0.0.1".to_string();
                     for issue in config.validate_all() {
                         failures.push(format!("{at}: {}: {}", issue.field, issue.reason));
+                    }
+                    if offers_passkeys_nobody_can_register(&config) {
+                        failures.push(format!("{at}: mfa_methods has no webauthn"));
                     }
                 }
             }

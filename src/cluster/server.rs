@@ -699,6 +699,7 @@ mod tests {
                 cluster_id: self.identity.get(),
                 build_version: crate::cluster::BUILD_VERSION.to_string(),
                 signing_key: crate::cluster::SigningKeyCheck::Unwrapped,
+                store_digest: None,
             })
         }
 
@@ -987,6 +988,7 @@ mod tests {
                 cluster_id: Some(A),
                 build_version: crate::cluster::BUILD_VERSION.to_string(),
                 signing_key: crate::cluster::SigningKeyCheck::Unwrapped,
+                store_digest: None,
             })
         );
 

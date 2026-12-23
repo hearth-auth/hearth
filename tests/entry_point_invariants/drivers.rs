@@ -765,6 +765,7 @@ fn register_upstream(fx: &Fx, kind: IdpKind, trust_asserted_email: bool) -> IdpI
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email,
+            allow_new_users: true,
             apple: None,
             created_at: Timestamp::from_micros(0),
             updated_at: Timestamp::from_micros(0),
@@ -1209,8 +1210,14 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                 proof: MfaProof::None,
                 sign_in: hearth::identity::SignInMethod::Unknown,
             };
-            id.approve_device_from_session(&fx.realm, &started.user_code, fx.uid(), signed_in)
-                .expect("approve device");
+            id.approve_device_from_session(
+                &fx.realm,
+                &started.user_code,
+                fx.uid(),
+                signed_in,
+                None,
+            )
+            .expect("approve device");
             (
                 Some(fx.app_id()),
                 serde_json::json!({

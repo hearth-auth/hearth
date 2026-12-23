@@ -644,6 +644,9 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::AlreadyMember => (StatusCode::CONFLICT, "already a member"),
         IdentityError::NotAMember => (StatusCode::NOT_FOUND, "not a member"),
         IdentityError::LastOwner => (StatusCode::CONFLICT, "cannot remove last owner"),
+        IdentityError::OrganizationAdministrator { .. } => {
+            (StatusCode::FORBIDDEN, "member is an owner or administrator")
+        }
         IdentityError::MemberLimitReached => {
             (StatusCode::UNPROCESSABLE_ENTITY, "member limit reached")
         }
@@ -702,6 +705,10 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::DuplicateScimExternalId => {
             (StatusCode::CONFLICT, "SCIM externalId already in use")
         }
+        IdentityError::VersionMismatch => (
+            StatusCode::PRECONDITION_FAILED,
+            "resource changed since the expected version",
+        ),
         IdentityError::Saml(ref e) => match e {
             crate::identity::federation::saml::SamlError::MetadataFetch { .. } => {
                 (StatusCode::BAD_GATEWAY, "SAML metadata fetch failed")
@@ -881,7 +888,9 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
         }
         RbacError::RoleArchived => (StatusCode::CONFLICT, "role_archived"),
         RbacError::RoleInUse { .. } => (StatusCode::CONFLICT, "role_in_use"),
-        RbacError::YamlManaged { .. } => (StatusCode::CONFLICT, "yaml_managed"),
+        RbacError::YamlManaged { .. } | RbacError::RoleMadeByHand { .. } => {
+            (StatusCode::CONFLICT, "yaml_managed")
+        }
         RbacError::ReservedNamespace { .. } => (StatusCode::FORBIDDEN, "reserved_namespace"),
         RbacError::InvalidScope { .. } => (StatusCode::BAD_REQUEST, "invalid_scope"),
         RbacError::Storage(_) | RbacError::Serialization { .. } => {
@@ -1217,11 +1226,7 @@ pub(crate) async fn resolve_realm_by_name(
             .into_response()),
         Err(e) => {
             tracing::warn!(error = %e, realm_name = %name, "realm lookup failed");
-            Err((
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "internal_error"})),
-            )
-                .into_response())
+            Err(identity_error_to_response(&e).into_response())
         }
     }
 }

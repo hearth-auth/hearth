@@ -1,5 +1,5 @@
 use crate::audit::AuditContext;
-use crate::core::{ClientId, PageRequest, PagedResult, RealmId, UserId};
+use crate::core::{ClientId, PageRequest, PagedResult, RealmId, SessionId, UserId};
 use crate::identity::{
     types, CreateRealmRequest, IdentityError, Realm, RealmStatus, UpdateRealmRequest,
 };
@@ -38,6 +38,13 @@ pub trait RealmEngine: Send + Sync {
     fn check_realm_network_policy(
         &self,
         realm_id: &RealmId,
+        client_ip: Option<&str>,
+    ) -> Result<(), IdentityError>;
+
+    fn check_session_network(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
         client_ip: Option<&str>,
     ) -> Result<(), IdentityError>;
 

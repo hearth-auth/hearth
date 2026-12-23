@@ -49,6 +49,12 @@ impl ClusterConfig {
     }
 }
 
+#[must_use]
+pub fn is_wildcard_address(addr: &str) -> bool {
+    addr.parse::<std::net::SocketAddr>()
+        .is_ok_and(|a| a.ip().to_canonical().is_unspecified())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
