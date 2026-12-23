@@ -13,7 +13,8 @@ use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CleartextPassword, ClientTrustLevel, CreateRealmRequest, CreateUserRequest, CredentialConfig,
     EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, OAuthClient, RealmConfig,
-    RegisterClientRequest, RequiredAction, SessionContext, UpdateUserRequest, UserStatus,
+    RegisterClientRequest, RegistrationPolicy, RequiredAction, SessionContext, UpdateUserRequest,
+    UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -51,6 +52,18 @@ impl Outbox {
         tokio::time::timeout(std::time::Duration::from_secs(10), arrived)
             .await
             .unwrap_or_else(|_| panic!("no mail says {needle:?}"));
+    }
+
+    async fn wait_for_count(&self, count: usize) {
+        let arrived = async {
+            while self.mail.lock().unwrap().len() < count {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), arrived)
+            .await
+            .unwrap_or_else(|_| panic!("{count} mails never arrived"));
+        assert_eq!(self.mail.lock().unwrap().len(), count);
     }
 
     fn last_mail(&self) -> String {
@@ -125,6 +138,7 @@ fn build_rig_with(mfa_methods: &[&str], webauthn_required: bool) -> Rig {
                 mfa_methods: (!mfa_methods.is_empty())
                     .then(|| mfa_methods.iter().map(|m| (*m).to_string()).collect()),
                 webauthn_required: webauthn_required.then_some(true),
+                registration_policy: Some(RegistrationPolicy::Open),
                 ..Default::default()
             }),
         })
@@ -539,6 +553,7 @@ async fn email_verification_completes_in_a_real_browser() {
     let page = start_flow(&rig, &mut browser).await;
     assert_eq!(page, "/required-action/VERIFY_EMAIL");
     open(&mut browser, &page).await;
+    rig.outbox.wait_for_count(1).await;
     let mail = rig.outbox.last_mail();
     let start = mail
         .find("/required-action/VERIFY_EMAIL/confirm?token=")
@@ -553,6 +568,113 @@ async fn email_verification_completes_in_a_real_browser() {
     let html = open(&mut browser, &confirm).await;
     let resp = submit(&mut browser, &html, &confirm, &[]).await;
     assert_flow_finished(&resp);
+}
+
+const VERIFY_PAGE: &str = "/required-action/VERIFY_EMAIL";
+
+#[tokio::test]
+async fn the_verification_page_mails_once_and_again_only_on_the_button() {
+    let rig = build_rig(&[]);
+    let (mut browser, _user) = signed_in_browser(
+        &rig,
+        "jar-again@example.com",
+        vec![RequiredAction::VerifyEmail],
+    );
+    start_flow(&rig, &mut browser).await;
+    open(&mut browser, VERIFY_PAGE).await;
+    open(&mut browser, VERIFY_PAGE).await;
+    let html = open(&mut browser, VERIFY_PAGE).await;
+    rig.outbox.wait_for_count(1).await;
+
+    assert_refused(&submit_forged(&mut browser, &html, VERIFY_PAGE, &[]).await);
+    for sent in [2, 3] {
+        let again = submit(&mut browser, &html, VERIFY_PAGE, &[]).await;
+        assert!(body_text(again).await.contains("We sent a new link"));
+        rig.outbox.wait_for_count(sent).await;
+    }
+    let limited = submit(&mut browser, &html, VERIFY_PAGE, &[]).await;
+    assert!(body_text(limited).await.contains("try again in an hour"));
+    rig.outbox.wait_for_count(3).await;
+}
+
+fn link_in(mail: &str, path: &str) -> String {
+    let start = mail
+        .find(path)
+        .unwrap_or_else(|| panic!("no {path} in {mail}"));
+    mail[start..]
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '<')
+        .collect()
+}
+
+async fn register(rig: &Rig, email: &str) -> String {
+    let mut browser = Browser::new(rig.app.clone());
+    let action = format!("/ui/realms/{}/register", rig.realm_name);
+    let html = open(&mut browser, &action).await;
+    let typed = [
+        ("email", email),
+        ("display_name", "Jar User"),
+        ("first_name", "Jar"),
+        ("last_name", "User"),
+        ("password", PASSWORD),
+        ("password_confirm", PASSWORD),
+    ];
+    let answer = submit(&mut browser, &html, &action, &typed).await;
+    location(&answer).expect("the registration goes to the next page")
+}
+
+async fn sign_in(rig: &Rig, email: &str, password: &str) -> StatusCode {
+    let mut browser = Browser::new(rig.app.clone());
+    let action = format!("/ui/realms/{}/login", rig.realm_name);
+    let html = open(&mut browser, &action).await;
+    let typed = [("email", email), ("password", password)];
+    submit(&mut browser, &html, &action, &typed).await.status()
+}
+
+#[tokio::test]
+async fn a_waiting_user_gets_a_working_link_by_registering_again_or_signing_in() {
+    let rig = build_rig(&[]);
+    let next = register(&rig, "waiting@example.com").await;
+    rig.outbox.wait_for_count(1).await;
+
+    assert_eq!(register(&rig, "waiting@example.com").await, next);
+    rig.outbox.wait_for_count(2).await;
+    let from_registration = rig.outbox.last_mail();
+
+    let wrong = sign_in(&rig, "waiting@example.com", "not-the-password-1").await;
+    assert_eq!(wrong, StatusCode::UNAUTHORIZED);
+    for _ in 0..2 {
+        let waiting = sign_in(&rig, "waiting@example.com", PASSWORD).await;
+        assert_eq!(waiting, StatusCode::FORBIDDEN);
+    }
+    rig.outbox.wait_for_count(3).await;
+    let from_sign_in = rig.outbox.last_mail();
+
+    let token_in = |mail: &str| {
+        let link = link_in(mail, "/verify-email?token=");
+        link.split_once('=').expect("token").1.to_string()
+    };
+    let (first, second) = (token_in(&from_registration), token_in(&from_sign_in));
+    assert_ne!(first, second);
+    let user = rig.identity.verify_email_token(&rig.realm_id, &first);
+    let user = user.expect("the link of the second registration works");
+    let user = rig.identity.get_user(&rig.realm_id, &user).expect("read");
+    assert_eq!(user.expect("user").status(), UserStatus::Active);
+}
+
+#[tokio::test]
+async fn registering_the_address_of_an_active_account_mails_its_owner_the_sign_in_page() {
+    let rig = build_rig(&[]);
+    signed_in_browser(&rig, "taken@example.com", vec![]);
+    let new = register(&rig, "new@example.com").await;
+    rig.outbox.wait_for_count(1).await;
+
+    assert_eq!(register(&rig, "taken@example.com").await, new, "same page");
+    rig.outbox.wait_for_count(2).await;
+    let mail = rig.outbox.last_mail();
+    assert!(mail.contains("You already have"), "{mail}");
+    assert!(!mail.contains("token="), "{mail}");
+    link_in(&mail, &format!("/ui/realms/{}/login", rig.realm_name));
 }
 
 #[tokio::test]

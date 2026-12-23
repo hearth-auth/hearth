@@ -1012,7 +1012,8 @@ fn required_action_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRoute
         )
         .route(
             "/required-action/VERIFY_EMAIL",
-            axum::routing::get(required_action::verify_email_page),
+            axum::routing::get(required_action::verify_email_page)
+                .post(required_action::verify_email_send_again),
         )
         .route(
             "/required-action/UPDATE_PASSWORD",

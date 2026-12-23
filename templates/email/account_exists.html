@@ -1,0 +1,11 @@
+{% extends "email/base.html" %}
+{% block title %}You already have a {{ product_name }} account{% endblock %}
+{% block content %}
+<p>Somebody tried to register a {{ product_name }} account with this address. You already have one, so nothing was created or changed.</p>
+<p>If this was you, sign in. If you forgot your password, choose a new one from the sign-in page.</p>
+<div class="btn-wrapper">
+  <a href="{{ login_url }}" class="btn">Sign in</a>
+</div>
+<p class="url-fallback">If the button doesn't work, copy and paste this URL into your browser:<br>{{ login_url }}</p>
+<p>If this was not you, ignore this email.</p>
+{% endblock %}

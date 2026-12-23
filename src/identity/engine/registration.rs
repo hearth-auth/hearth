@@ -67,6 +67,15 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
+    pub(super) fn registration_mail_was_recent(&self, realm_id: &RealmId, counted: &str) -> bool {
+        let now = self.clock.now().as_micros();
+        self.registration_email_rate_trackers
+            .lock()
+            .expect("registration email tracker lock")
+            .get(&Self::registration_email_tracker_key(realm_id, counted))
+            .is_some_and(|t| now - t.last_failure_micros < Self::REGISTRATION_RATE_WINDOW_MICROS)
+    }
+
     pub(super) fn record_registration_attempt(
         &self,
         realm_id: &RealmId,
@@ -198,6 +207,7 @@ impl EmbeddedIdentityEngine {
             return Ok(RegisterUserResponse {
                 user_id: membership.user_id().clone(),
                 verification_token: None,
+                already_registered: false,
             });
         }
 
@@ -215,10 +225,18 @@ impl EmbeddedIdentityEngine {
                 self.clock.now().as_micros(),
             );
             drop(discarded);
-            let fake = magic_link::generate_magic_link_token()?;
+            let owner = self.get_user_by_email(realm_id, &email)?;
+            let waiting = owner.filter(|u| u.status() == UserStatus::PendingVerification);
+            let token = match &waiting {
+                Some(user) => self.store_verification_token(realm_id, user, None)?,
+                None => magic_link::generate_magic_link_token()?
+                    .as_str()
+                    .to_string(),
+            };
             return Ok(RegisterUserResponse {
                 user_id: UserId::generate(),
-                verification_token: Some(fake.as_str().to_string()),
+                verification_token: Some(token),
+                already_registered: waiting.is_none(),
             });
         }
 
@@ -256,6 +274,7 @@ impl EmbeddedIdentityEngine {
         Ok(RegisterUserResponse {
             user_id: new_user_id,
             verification_token: Some(verification_token),
+            already_registered: false,
         })
     }
 

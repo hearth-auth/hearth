@@ -278,6 +278,7 @@ pub struct RegisterUserRequest {
 pub struct RegisterUserResponse {
     pub user_id: UserId,
     pub verification_token: Option<String>,
+    pub already_registered: bool,
 }
 
 #[derive(Clone, Debug, Default)]

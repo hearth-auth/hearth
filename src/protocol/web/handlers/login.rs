@@ -11,10 +11,10 @@ use serde::Deserialize;
 use crate::abuse::runtime::PreAuthVerdict;
 use crate::audit::Actor;
 use crate::core::FormSecret;
-use crate::identity::Realm;
 use crate::identity::{
     admin_gate, gate, CleartextPassword, IdentityError, KdfGateError, SessionContext,
 };
+use crate::identity::{Realm, User};
 use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
@@ -64,7 +64,6 @@ pub(super) struct LoginTemplate {
     show_totp: bool,
     totp_action: String,
     recovery_code_url: String,
-    resend_verification_url: Option<String>,
     pub(super) new_magic_link_url: Option<String>,
     reload_url: Option<String>,
     federation_buttons: Vec<FederationButton>,
@@ -121,7 +120,6 @@ impl LoginTemplate {
             show_totp: false,
             totp_action: "/ui/mfa-challenge".to_string(),
             recovery_code_url: "/ui/mfa-recovery".to_string(),
-            resend_verification_url: None,
             new_magic_link_url: None,
             reload_url: None,
             federation_buttons: Vec::new(),
@@ -467,6 +465,29 @@ impl LoginRenderCtx {
     }
 }
 
+async fn send_new_verification_link(
+    state: &Arc<WebState>,
+    realm: &Realm,
+    user: &User,
+    action_prefix: &str,
+) {
+    match state
+        .identity
+        .request_verification_link(realm.id(), user.id(), false)
+        .await
+    {
+        Ok(Some(token)) => super::register::send_verification_email_off_path(
+            state,
+            realm,
+            user.email().to_string(),
+            &token,
+            &format!("{action_prefix}/verify-email"),
+        ),
+        Ok(None) | Err(IdentityError::RateLimited) => {}
+        Err(e) => tracing::warn!(error = %e, "login: no verification mail sent"),
+    }
+}
+
 struct PreparedLogin {
     realm: Realm,
     render_ctx: LoginRenderCtx,
@@ -685,9 +706,10 @@ async fn login_finish(
     }
 
     if user.status() == crate::identity::UserStatus::PendingVerification {
+        send_new_verification_link(&state, &realm, &user, &render_ctx.action_prefix).await;
         return render_ctx.error_page(
-            "Your email is not verified yet. Check your inbox (or the server \
-             logs) for the verification link and click it before signing in.",
+            "Your email is not verified yet. Open the link in our latest mail, then sign in. \
+             We send a new link with your sign-in, at most once an hour.",
             StatusCode::FORBIDDEN,
             Some(&email),
         );

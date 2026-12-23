@@ -162,19 +162,26 @@ async fn signup_duplicate_email_returns_generic_success() {
         .identity()
         .register_user(&realm, &default_request(&email))
         .expect("second register must not error");
-    assert_ne!(second.verification_token.as_deref(), Some(""));
-    let verify_fake = harness
-        .identity()
-        .verify_email_token(&realm, second.verification_token.as_deref().expect("token"));
-    assert!(
-        matches!(verify_fake, Err(IdentityError::VerificationTokenInvalid)),
-        "fake token from duplicate signup must not verify, got: {verify_fake:?}"
-    );
+    assert!(!second.already_registered, "the account still waits");
+    assert_ne!(second.user_id, first.user_id, "the answer names nobody");
     let verified = harness
         .identity()
-        .verify_email_token(&realm, first.verification_token.as_deref().expect("token"))
-        .expect("first token must verify");
+        .verify_email_token(&realm, second.verification_token.as_deref().expect("token"))
+        .expect("the link of the second registration works");
     assert_eq!(verified, first.user_id);
+
+    let third = harness
+        .identity()
+        .register_user(&realm, &default_request(&email))
+        .expect("third register must not error");
+    assert!(third.already_registered);
+    let made_up = harness
+        .identity()
+        .verify_email_token(&realm, third.verification_token.as_deref().expect("token"));
+    assert!(
+        matches!(made_up, Err(IdentityError::VerificationTokenInvalid)),
+        "an active account gets no working token, got: {made_up:?}"
+    );
 }
 
 #[tokio::test]

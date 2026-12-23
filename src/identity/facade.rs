@@ -696,6 +696,11 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<String, IdentityError>;
+        fn request_verification_link(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            asked: bool,
+        ) -> Result<Option<String>, IdentityError>;
         fn issue_provider_verification_token(
             realm_id: &RealmId,
             user: &User,

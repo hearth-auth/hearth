@@ -22,6 +22,7 @@ pub(crate) enum EmailFlow {
     MagicLink,
     PasswordEmail,
     ProviderLink,
+    AccountExists,
 }
 
 impl EmailFlow {
@@ -32,6 +33,7 @@ impl EmailFlow {
             Self::MagicLink => "magic_link",
             Self::PasswordEmail => "password_email",
             Self::ProviderLink => "provider_link",
+            Self::AccountExists => "account_exists",
         }
     }
 }

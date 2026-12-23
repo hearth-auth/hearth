@@ -9,6 +9,7 @@ use axum::Form;
 use serde::Deserialize;
 
 use crate::core::FormSecret;
+use crate::identity::email::{LinkEmail, OutboundCheck};
 use crate::identity::Realm;
 use crate::identity::{gate, CleartextPassword, IdentityError, KdfGateError};
 use crate::protocol::client_info::PeerAddr;
@@ -518,13 +519,21 @@ async fn register_submit_impl(
     let Some(verification_token) = response.verification_token else {
         return Redirect::to(&format!("{action_prefix}/login")).into_response();
     };
-    send_verification_email_off_path(
-        &state,
-        &realm,
-        form.email.clone(),
-        &verification_token,
-        &action_prefix,
-    );
+    if response.already_registered {
+        if let Some(email_service) = state.email.clone() {
+            let url = format!("{}{action_prefix}/login", state.public_base_url());
+            let (check, email) = realm_mail(&state, &realm, form.email.clone(), url, None);
+            email_service.send_account_exists_off_request_path(check, email);
+        }
+    } else {
+        send_verification_email_off_path(
+            &state,
+            &realm,
+            form.email.clone(),
+            &verification_token,
+            &format!("{action_prefix}/verify-email"),
+        );
+    }
 
     Redirect::to(&sent_url).into_response()
 }
@@ -534,7 +543,7 @@ pub(in crate::protocol::web) fn send_verification_email_off_path(
     realm: &Realm,
     recipient: String,
     token: &str,
-    action_prefix: &str,
+    link_path: &str,
 ) {
     let Some(email_service) = state.email.clone() else {
         tracing::warn!(
@@ -543,22 +552,31 @@ pub(in crate::protocol::web) fn send_verification_email_off_path(
         return;
     };
     let base = state.public_base_url();
-    let verify_url = format!("{base}{action_prefix}/verify-email?token={token}");
-    let branding = realm.config().email_branding.clone();
-    let stored_verification = realm.config().email_templates.get("verification").cloned();
-    email_service.send_verification_off_request_path(
-        crate::identity::email::OutboundCheck {
-            guards: Arc::clone(&state.abuse_guards),
-            audit: Arc::clone(&state.audit),
-            realm_id: realm.id().clone(),
-        },
-        crate::identity::email::LinkEmail {
-            recipient,
-            url: verify_url,
-            branding,
-            stored: stored_verification,
-        },
-    );
+    let verify_url = format!("{base}{link_path}?token={token}");
+    let stored = realm.config().email_templates.get("verification").cloned();
+    let (check, email) = realm_mail(state, realm, recipient, verify_url, stored);
+    email_service.send_verification_off_request_path(check, email);
+}
+
+fn realm_mail(
+    state: &WebState,
+    realm: &Realm,
+    recipient: String,
+    url: String,
+    stored: Option<crate::identity::email::LocalizedEmailTemplate>,
+) -> (OutboundCheck, LinkEmail) {
+    let check = OutboundCheck {
+        guards: Arc::clone(&state.abuse_guards),
+        audit: Arc::clone(&state.audit),
+        realm_id: realm.id().clone(),
+    };
+    let email = LinkEmail {
+        recipient,
+        url,
+        branding: realm.config().email_branding.clone(),
+        stored,
+    };
+    (check, email)
 }
 
 pub async fn register_sent(State(state): State<Arc<WebState>>) -> Response {

@@ -306,6 +306,25 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         self.store_verification_token(realm_id, &user, None)
     }
 
+    fn request_verification_link(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        asked: bool,
+    ) -> Result<Option<String>, IdentityError> {
+        let user = self
+            .get_user(realm_id, user_id)?
+            .ok_or(IdentityError::UserNotFound)?;
+        let counted = format!("verify|{}", user.email());
+        if !asked && self.registration_mail_was_recent(realm_id, &counted) {
+            return Ok(None);
+        }
+        self.check_registration_rate_limit(realm_id, &counted, None)?;
+        self.record_registration_attempt(realm_id, &counted, None);
+        self.store_verification_token(realm_id, &user, None)
+            .map(Some)
+    }
+
     fn issue_provider_verification_token(
         &self,
         realm_id: &RealmId,
