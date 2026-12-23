@@ -15,7 +15,7 @@ import (
 // token a gate should accept.
 func forgeJWT(t *testing.T, claims map[string]any) string {
 	t.Helper()
-	header := map[string]string{"alg": "EdDSA", "typ": "JWT"}
+	header := map[string]string{"alg": "EdDSA", "typ": "at+jwt"}
 	hb, err := json.Marshal(header)
 	if err != nil {
 		t.Fatalf("marshal header: %v", err)

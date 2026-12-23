@@ -2,7 +2,15 @@
 
 from typing import Any, Generic, Literal, TypeVar
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_serializer
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    field_serializer,
+    field_validator,
+)
 
 T = TypeVar("T")
 
@@ -247,10 +255,10 @@ class CreateClientRequest(BaseModel):
 class UpdateClientRequest(BaseModel):
     """Body of ``PATCH /admin/applications/{id}``.
 
-    ``name`` is sent as ``client_name``. The route ignores unknown keys, so a
-    ``name`` key would answer ``200`` and rename nothing. ``trust_level``
-    (``first_party`` / ``third_party``) is sent as the proto enum name, the
-    spelling the spec documents; the route accepts both.
+    ``name`` is sent as ``client_name``. ``trust_level`` (``first_party`` /
+    ``third_party``) and ``access_token_authorization`` (``embedded`` /
+    ``introspection`` / ``decision``) also accept their proto enum names, and
+    are sent as the words this route reads.
     """
 
     model_config = ConfigDict(populate_by_name=True)
@@ -260,11 +268,17 @@ class UpdateClientRequest(BaseModel):
     )
     redirect_uris: list[str] | None = None
     grant_types: list[str] | None = None
-    trust_level: str | None = None
+    trust_level: Literal["first_party", "third_party"] | None = None
+    access_token_authorization: (
+        Literal["embedded", "introspection", "decision"] | None
+    ) = None
 
-    @field_serializer("trust_level")
-    def _serialize_trust_level(self, value: str | None) -> str | None:
-        return _proto_trust_level(value)
+    @field_validator("trust_level", "access_token_authorization", mode="before")
+    @classmethod
+    def _word_of_proto_name(cls, value: Any) -> Any:
+        if isinstance(value, str) and value.isupper():
+            return value.removeprefix("CLIENT_TRUST_LEVEL_").lower()
+        return value
 
 
 class Role(BaseModel):
@@ -418,7 +432,7 @@ class IntrospectResponse(BaseModel):
     configured ``expected_mode``.
     """
 
-    active: bool
+    active: StrictBool
     sub: str | None = None
     client_id: str | None = None
     scope: str | None = None
@@ -426,7 +440,7 @@ class IntrospectResponse(BaseModel):
     iat: int | None = None
     token_type: str | None = None
     iss: str | None = None
-    #: Access-token authorization mode echoed from the issuing client.
+    #: Access-token authorization mode of the client that asked.
     mode: str | None = None
     #: Live-resolved permission set (introspection/decision modes only).
     permissions: list[str] | None = None
@@ -445,7 +459,7 @@ class CheckPermissionRequest(BaseModel):
 class CheckPermissionResponse(BaseModel):
     """Response from POST /oauth/authorize."""
 
-    allowed: bool
+    allowed: StrictBool
     sub: str | None = None
     permission: str | None = None
 
@@ -476,33 +490,3 @@ class DeviceAuthorizationResponse(BaseModel):
     expires_in: int
     interval: int = 5
     verification_uri_complete: str | None = None
-
-
-# ---------------------------------------------------------------------------
-# Session-version feed (HEA-930)
-# ---------------------------------------------------------------------------
-
-
-class SvDeltaEntry(BaseModel):
-    """A single session-version bump event."""
-
-    seq: int
-    session_id: str
-    min_sv: int
-    bumped_at: int | None = None
-
-
-class SvDeltaResponse(BaseModel):
-    """Response from GET /oauth/session-versions?since=<seq>."""
-
-    realm: str
-    next_seq: int
-    deltas: list[SvDeltaEntry]
-
-
-class SvSnapshotResponse(BaseModel):
-    """Response from GET /oauth/session-versions/snapshot."""
-
-    realm: str
-    current_seq: int
-    versions: Any  # dict[session_id → min_sv]

@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	hearth "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+	hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 )
 
 func TestRefusalStatusAndChallenge(t *testing.T) {
@@ -31,5 +31,16 @@ func TestRefusalStatusAndChallenge(t *testing.T) {
 		if rr.Code != tc.status || rr.Header().Get("WWW-Authenticate") != tc.challenge {
 			t.Errorf("%s: got %d %q, want %d %q", name, rr.Code, rr.Header().Get("WWW-Authenticate"), tc.status, tc.challenge)
 		}
+	}
+}
+
+func TestBearerSchemeIgnoresCase(t *testing.T) {
+	ti := newTestIssuer(t)
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req.Header.Set("Authorization", "bearer "+ti.sign(t, nil))
+	rr := httptest.NewRecorder()
+	newEcho(ti.client()).ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("got %d, want 200", rr.Code)
 	}
 }
