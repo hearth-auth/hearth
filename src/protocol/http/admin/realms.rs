@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, RawQuery, State};
@@ -16,6 +15,7 @@ use super::super::{
     AppState,
 };
 use super::common::{parse_realm_id, require_realm, scoped_realm, PaginationParams};
+use super::gate::{Admin, PathRealm, RealmAdmin};
 
 pub(super) async fn admin_list_realms(
     State(state): State<Arc<AppState>>,
@@ -68,25 +68,7 @@ async fn realm_route_disabled(state: &AppState, headers: &HeaderMap) -> Response
     crate::protocol::admin_auth::realms_are_yaml_managed()
 }
 
-pub(super) async fn admin_refuse_realm_setting(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(params): Path<HashMap<String, String>>,
-) -> Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    let realm_id = match parse_realm_id(params.get("id").map_or("", String::as_str)) {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
-    if let Err(resp) = scoped_realm(&state, &auth, realm_id).await {
-        return resp;
-    }
+pub(super) async fn admin_refuse_realm_setting(_admin: Admin<RealmAdmin, PathRealm>) -> Response {
     crate::protocol::admin_auth::realms_are_yaml_managed()
 }
 

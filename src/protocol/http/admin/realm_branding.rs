@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 use serde::Serialize;
@@ -10,8 +10,9 @@ use crate::core::RealmId;
 use crate::identity::email::EmailBranding;
 use crate::identity::RealmConfig;
 
-use super::super::{extract_admin_auth, require_admin_permission, AppState};
-use super::common::{parse_realm_id, require_realm, scoped_realm};
+use super::super::AppState;
+use super::common::require_realm;
+use super::gate::{Admin, PathRealm, RealmAdmin};
 
 #[derive(Debug, Serialize)]
 struct RealmBrandingResponse {
@@ -28,25 +29,9 @@ fn served_logo_url(realm_id: &RealmId, config: &RealmConfig) -> Option<String> {
 }
 
 pub(super) async fn admin_get_realm_branding(
+    Admin { realm_id, .. }: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    let realm_id = match parse_realm_id(&id) {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
     let realm = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
@@ -64,25 +49,9 @@ pub(super) async fn admin_get_realm_branding(
 }
 
 pub(super) async fn admin_list_realm_email_templates(
+    Admin { realm_id, .. }: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    let realm_id = match parse_realm_id(&id) {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
     let realm = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,
@@ -91,25 +60,10 @@ pub(super) async fn admin_list_realm_email_templates(
 }
 
 pub(super) async fn admin_get_realm_email_template(
+    Admin { realm_id, .. }: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path((id, kind)): Path<(String, String)>,
+    Path((_, kind)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    let realm_id = match parse_realm_id(&id) {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
     let realm = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,

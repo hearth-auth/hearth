@@ -1,3 +1,4 @@
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use crate::core::{ImportOutcome, OrganizationId, RealmId, UserId};
@@ -50,6 +51,16 @@ impl RbacStore {
         self.storage.scan_keys(realm_id, start, end)
     }
 
+    pub(super) fn visit_keys(
+        &self,
+        realm_id: &RealmId,
+        start: &[u8],
+        end: &[u8],
+        visit: &mut dyn FnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<(), StorageError> {
+        self.storage.visit_keys(realm_id, start, end, visit)
+    }
+
     pub(super) fn visit_entries(
         &self,
         realm_id: &RealmId,
@@ -82,11 +93,12 @@ impl RbacStore {
         realm_id: &RealmId,
         (row_key, row): (Vec<u8>, Vec<u8>),
         (name_key, id): (Vec<u8>, Vec<u8>),
+        stale: &[Vec<u8>],
     ) -> Result<bool, StorageError> {
         let unused = [Precondition::absent(name_key.clone())];
         let rows = [(row_key, row), (name_key, id)];
         self.write_then_invalidate(realm_id, || {
-            self.storage.write_batch_if(realm_id, &unused, &rows, &[])
+            self.storage.write_batch_if(realm_id, &unused, &rows, stale)
         })
     }
 

@@ -43,7 +43,8 @@ impl EmbeddedRbacEngine {
             keys::encode_role_name(realm_id, &role.name),
             Self::ser(&role.id)?,
         );
-        if self.store.create_named(realm_id, row, name)? {
+        let stale = self.org_rows_named(realm_id, &role.name)?;
+        if self.store.create_named(realm_id, row, name, &stale)? {
             Ok(role.id)
         } else {
             Err(RbacError::DuplicateRoleName)
@@ -69,7 +70,7 @@ impl EmbeddedRbacEngine {
             keys::encode_group_slug(realm_id, &group.slug),
             Self::ser(&group.id)?,
         );
-        if self.store.create_named(realm_id, row, slug)? {
+        if self.store.create_named(realm_id, row, slug, &[])? {
             Ok(group.id)
         } else {
             Err(RbacError::DuplicateGroupSlug)
@@ -217,6 +218,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
 
     fn reconcile_roles(&self, realm_id: &RealmId, specs: &[RoleSpec]) -> Result<(), RbacError> {
         let now = self.clock.now();
+        let _guard = self.lock_writes();
 
         for spec in specs {
             Self::validate_role_name(&spec.name)?;

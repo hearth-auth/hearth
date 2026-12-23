@@ -115,6 +115,8 @@ await fetch('https://hearth.example.com/admin/users/<user-id>/roles', {
 
 The same body assigns a role to a group through `POST /admin/groups/<group-id>/roles`. The `org_id` value is the organization ID, with or without the `org_` prefix (e.g., `org_550e8400-e29b-41d4-a716-446655440000`). The organization must exist.
 
+Admin roles work in the whole realm only. A role that grants a `hearth.*` permission, such as `hearth.users.admin`, cannot be assigned for one organization: the request is refused with `400`. Assign it without `org_id`.
+
 ### Inspect org-scoped permissions for a user
 
 The `GET /v1/me/permissions` endpoint resolves the bearer token's effective roles, groups, and permissions. The organization context is the token's `oid` claim, so a token issued for an organization includes that organization's assignments. An `org_id` query parameter may name the organization explicitly. The caller must be a member of it, or the request is refused with `403`:
