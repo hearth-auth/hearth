@@ -169,7 +169,7 @@ pub(super) async fn verify_with_password(
     match gate().admitted(work).await {
         Ok(verified) => verified.map_err(Refusal::from),
         Err(KdfGateError::Overloaded { retry_after }) => Err(Refusal::Page(
-            super::kdf_shed_html_response(state, headers, retry_after, None, None, None),
+            super::kdf_shed_html_response(state, retry_after, None),
         )),
         Err(KdfGateError::Join(_)) => Err(Refusal::Page(
             StatusCode::INTERNAL_SERVER_ERROR.into_response(),

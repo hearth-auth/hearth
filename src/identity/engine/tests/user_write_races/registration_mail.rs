@@ -197,6 +197,33 @@ fn of_two_browsers_at_once_only_one_uses_the_link() {
 }
 
 #[test]
+fn a_link_for_an_address_that_is_verified_already_works_once_too() {
+    let w = Waiting::new();
+    let (engine, realm) = (&w.f.engine, &w.f.realm);
+    w.open(&mail(&w)).expect("the address is verified");
+    let token = mail(&w);
+    let link = engine.open_verification_link(realm, &token).expect("link");
+    let first = token.clone();
+    w.f.after_reading(
+        keys::encode_links_ended(w.user.id()),
+        move |engine, realm| {
+            engine
+                .verify_email_token(realm, &first)
+                .expect("the first browser");
+        },
+    );
+
+    let opened = Proof::Opened(VerificationOrigin::SameBrowser);
+    let second = engine.activate_through_link(realm, link, &opened);
+
+    w.f.assert_hook_ran();
+    assert!(matches!(
+        second,
+        Err(IdentityError::VerificationTokenInvalid)
+    ));
+}
+
+#[test]
 fn a_link_ended_while_it_is_opened_activates_nothing() {
     let w = Waiting::new();
     let token = mail(&w);
@@ -206,7 +233,7 @@ fn a_link_ended_while_it_is_opened_activates_nothing() {
             .expect("link");
     let (clock, user) = (Arc::clone(&w.f.clock), w.user.id().clone());
     w.f.after_reading(
-        keys::encode_links_ended(w.user.id()),
+        keys::encode_credential_key(w.user.id()),
         move |engine, realm| {
             clock.advance(1);
             engine.end_earlier_links(realm, &user).expect("end links");

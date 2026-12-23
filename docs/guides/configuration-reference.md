@@ -1442,6 +1442,8 @@ realms:
           - "corp.example.com"
 ```
 
+A registered account waits until the mailed link is opened. In the browser that registered, one click activates it. In any other browser the page asks for the password from the registration, or lets the person choose a new one. A new password removes the earlier password, second factors, passkeys, provider links and sessions, and ends every link mailed before (audited with the reason `registration_password_replaced`). A wrong password counts like a failed sign-in and does not use up the link. The link is valid for 24 hours.
+
 > **Security note:** `open` registration is suitable for developer sandboxes or consumer apps. In B2B environments use `invite_only` (combined with SCIM provisioning) or `domain_restricted` to prevent account enumeration and unsanctioned sign-ups.
 
 #### `realms.<name>.auth.dcr`

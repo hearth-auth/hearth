@@ -7,4 +7,4 @@
 
 - [x] 2.1 `engine/address_proof.rs`: the link, the proof and the activation in one conditional write.
 - [x] 2.2 The page and the cookie at registration.
-- [ ] 2.3 Guide, and the page checked with `make ui-test-smoke` and `make ui-test-accessibility`.
+- [x] 2.3 Guide, and the page checked with `make ui-test-smoke` and `make ui-test-accessibility`.
