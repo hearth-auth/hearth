@@ -91,11 +91,26 @@ struct ConsentTemplate {
 
 pub async fn authorize_get(
     State(state): State<Arc<WebState>>,
-    session: UiSession,
+    session: Result<UiSession, Response>,
     headers: axum::http::HeaderMap,
     axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
+    let session = match session {
+        Ok(session) => session,
+        Err(to_sign_in) => {
+            let realm = match realm_of_session_cookie(&state, &headers).await {
+                Some(realm) => realm,
+                None => match super::realm_resolver::resolve(&state, None).await {
+                    Ok(realm) => realm,
+                    Err(_) => return to_sign_in,
+                },
+            };
+            return refuse_silent_without_session(&state, realm.name(), &q)
+                .await
+                .unwrap_or(to_sign_in);
+        }
+    };
     let realm = session.realm_id.clone();
     authorize_get_impl(&state, &session, &realm, &q, raw_query.as_deref(), &headers).await
 }
@@ -131,6 +146,15 @@ pub async fn authorize_get_scoped(
         &headers,
     )
     .await
+}
+
+async fn realm_of_session_cookie(
+    state: &WebState,
+    headers: &axum::http::HeaderMap,
+) -> Option<crate::identity::Realm> {
+    let cookie = super::auth::cookie_value_from_headers(headers, super::auth::SESSION_COOKIE)?;
+    let (_, realm) = super::auth::parse_session_cookie(&state.cookie_secret, cookie)?;
+    state.identity.get_realm(&realm).await.ok().flatten()
 }
 
 async fn refuse_silent_without_session(
@@ -181,6 +205,7 @@ async fn authorize_get_impl(
     params.mfa_proof = session.mfa_proof;
     params.sign_in = session.sign_in;
     params.session_id = Some(session.session_id.clone());
+    params.browser_address.clone_from(&session.client_ip);
     let Ok(freshness) =
         super::reauthentication::SignInFreshness::parse(&params.prompt, max_age.as_deref())
     else {
@@ -188,6 +213,9 @@ async fn authorize_get_impl(
     };
     let single_use = (q.request.is_some() || q.request_uri.is_some())
         .then(|| super::reauthentication::plain_query(&params, max_age.as_deref()));
+    if q.request_uri.is_none() {
+        params.resume = single_use.clone().or(raw_query.map(str::to_string));
+    }
     if let Some(resp) = super::reauthentication::reauthentication_gate(
         state,
         realm,
@@ -201,7 +229,8 @@ async fn authorize_get_impl(
     {
         return resp;
     }
-    if let Some(refusal) = super::authorize_gate::mfa_use_gate(state, realm, session, &params).await
+    if let Some(refusal) =
+        super::authorize_gate::mfa_use_gate(state, realm, &session.user_id, &params).await
     {
         return refusal;
     }
@@ -349,6 +378,8 @@ async fn plain_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        resume: None,
+        browser_address: None,
     })
 }
 
@@ -407,6 +438,8 @@ async fn par_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        resume: None,
+        browser_address: None,
     };
     Ok((params, max_age))
 }
@@ -664,6 +697,8 @@ async fn approve_consent(
         mfa_proof: session.mfa_proof,
         sign_in: session.sign_in,
         session_id: Some(session.session_id.clone()),
+        resume: None,
+        browser_address: session.client_ip.clone(),
     };
     let refusal = consent_gate_refusal(state, session, headers, &params).await;
     if let Some(mut refusal) = refusal {
@@ -707,7 +742,9 @@ async fn consent_gate_refusal(
     headers: &axum::http::HeaderMap,
     params: &AuthorizeParams,
 ) -> Option<Response> {
-    match super::authorize_gate::mfa_use_gate(state, &session.realm_id, session, params).await {
+    match super::authorize_gate::mfa_use_gate(state, &session.realm_id, &session.user_id, params)
+        .await
+    {
         Some(refusal) => Some(refusal),
         None => {
             super::required_action::required_action_intercept(
@@ -896,6 +933,8 @@ async fn jar_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        resume: None,
+        browser_address: None,
     };
     Ok((params, max_age.map(|secs| secs.to_string())))
 }

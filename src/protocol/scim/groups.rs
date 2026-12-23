@@ -153,7 +153,7 @@ fn audit(
             realm_id: realm_id.clone(),
             actor: actor.to_string(),
             action,
-            resource_type: "organization".to_string(),
+            resource_type: "org".to_string(),
             resource_id: org_id.as_uuid().to_string(),
             metadata: Some(crate::audit::AuditMetadata::of(
                 &json!({"via": "scim", "external_id": external_id}),
@@ -215,6 +215,27 @@ fn stale_members(
         .collect()
 }
 
+async fn check_members_ceiling<'u>(
+    state: &AppState,
+    auth: &ScimAuth,
+    changed: impl IntoIterator<Item = &'u UserId>,
+) -> Result<(), ScimError> {
+    check_users_admin_ceiling(
+        &state.identity,
+        state.rbac.as_ref(),
+        &auth.realm_id,
+        changed,
+        &auth.actor_permissions,
+    )
+    .await
+    .map_err(|e| {
+        from_ceiling_error(
+            e,
+            "a member this change adds or removes holds admin permissions the caller lacks",
+        )
+    })
+}
+
 async fn check_member_change(
     state: &AppState,
     auth: &ScimAuth,
@@ -227,26 +248,14 @@ async fn check_member_change(
         .map(crate::identity::OrganizationMembership::user_id)
         .collect();
     let desired_ids = desired_member_ids(desired)?;
-    check_members_exist(
-        state,
-        &auth.realm_id,
-        desired_ids.iter().filter(|id| !current_ids.contains(id)),
-    )?;
-    let removed = stale_members(&current, &desired_ids);
-    check_users_admin_ceiling(
-        &state.identity,
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &removed,
-        &auth.actor_permissions,
-    )
-    .await
-    .map_err(|e| {
-        from_ceiling_error(
-            e,
-            "a member this change removes holds admin permissions the caller lacks",
-        )
-    })
+    let mut changed: Vec<UserId> = desired_ids
+        .iter()
+        .filter(|id| !current_ids.contains(id))
+        .cloned()
+        .collect();
+    check_members_exist(state, &auth.realm_id, &changed)?;
+    changed.extend(stale_members(&current, &desired_ids));
+    check_members_ceiling(state, auth, &changed).await
 }
 
 async fn reconcile_members(
@@ -386,9 +395,14 @@ pub async fn create_group(
         }
     }
 
-    let validated = desired_member_ids(&body.members)
-        .and_then(|ids| check_members_exist(&state, &auth.realm_id, &ids));
-    if let Err(e) = validated {
+    let members = match desired_member_ids(&body.members) {
+        Ok(ids) => ids,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = check_members_exist(&state, &auth.realm_id, &members) {
+        return e.into_response();
+    }
+    if let Err(e) = check_members_ceiling(&state, &auth, &members).await {
         return e.into_response();
     }
 

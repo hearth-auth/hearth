@@ -1987,6 +1987,7 @@ async fn restore_carries_identity_providers_and_their_federation_links() {
         portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
+        allow_new_users: false,
         apple: None,
         created_at: hearth::core::Timestamp::from_micros(1),
         updated_at: hearth::core::Timestamp::from_micros(1),
@@ -3313,6 +3314,7 @@ fn mint_update_ra_token(
             hearth::identity::MfaProof::None,
             false,
             hearth::identity::SignInMethod::Password,
+            false,
             None,
             now,
         )

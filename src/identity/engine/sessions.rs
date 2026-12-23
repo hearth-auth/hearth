@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata, CreateAuditEvent};
-use crate::core::{RealmId, SessionId, UserId};
+use crate::core::{RealmId, SessionId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::StoredGrantFamily;
@@ -12,6 +12,7 @@ use crate::identity::prelude::*;
 use crate::identity::types::{Session, SessionContext, SessionLimitPolicy, UserStatus};
 use crate::storage::{Precondition, StorageError};
 
+use super::failed_sign_ins::{Account, Step};
 use super::{advisory_lock, audit_metadata, EmbeddedIdentityEngine};
 
 pub(super) type SessionRows = Vec<(Vec<u8>, Vec<u8>)>;
@@ -27,6 +28,12 @@ pub(super) struct CreatedIndexWalk {
 }
 
 pub(super) const SESSION_CACHE_MAX: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SessionOrigin {
+    SignIn,
+    Grant { signed_in_at: Option<Timestamp> },
+}
 
 impl EmbeddedIdentityEngine {
     pub(super) fn serialize_session(session: &Session) -> Result<Vec<u8>, IdentityError> {
@@ -503,15 +510,18 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         mfa_proof: crate::identity::MfaProof,
+        signed_in_at: Option<Timestamp>,
+        ip_address: Option<String>,
     ) -> Result<Session, IdentityError> {
         self.create_session_gated(
             realm_id,
             user_id,
             &SessionContext {
+                ip_address,
                 mfa_proof,
                 ..SessionContext::default()
             },
-            true,
+            SessionOrigin::Grant { signed_in_at },
         )
     }
 
@@ -520,12 +530,9 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         context: &SessionContext,
-        derived: bool,
+        origin: SessionOrigin,
     ) -> Result<Session, IdentityError> {
         self.require_active_realm(realm_id)?;
-
-        self.check_realm_network_policy(realm_id, context.ip_address.as_deref())
-            .inspect_err(|_| self.audit_network_refusal(realm_id, user_id, context))?;
 
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(quotas) = &realm.config().quotas {
@@ -536,7 +543,18 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        if !derived {
+        if origin == SessionOrigin::SignIn {
+            if self.network_list_refuses(realm_id, context.ip_address.as_deref())? {
+                let method = context.sign_in.label().unwrap_or("session");
+                self.audit_network_refusal(
+                    realm_id,
+                    Account::Known(user_id),
+                    Step::First(method),
+                    None,
+                    context.ip_address.as_deref(),
+                );
+                return Err(IdentityError::Unauthorized);
+            }
             self.check_session_mfa_policy(realm_id, user_id, context)?;
         }
 
@@ -549,13 +567,16 @@ impl EmbeddedIdentityEngine {
             UserStatus::Disabled => return Err(IdentityError::Unauthorized),
         }
 
-        if !derived {
+        if origin == SessionOrigin::SignIn {
             self.check_held_second_factors(realm_id, user_id, context)?;
         }
 
         loop {
             let admission = self.enforce_session_limit(realm_id, user_id)?;
-            let session = self.new_session(realm_id, user_id, context);
+            let mut session = self.new_session(realm_id, user_id, context);
+            if let SessionOrigin::Grant { signed_in_at } = origin {
+                session = session.with_sign_in_time(signed_in_at);
+            }
             if self.persist_new_session(realm_id, user_id, context, &session, admission.as_ref())? {
                 return Ok(session);
             }
@@ -590,29 +611,11 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         context: &SessionContext,
     ) -> Result<(), IdentityError> {
-        match context.mfa_proof {
-            crate::identity::MfaProof::Proved | crate::identity::MfaProof::ProvedWebAuthn => {}
-            crate::identity::MfaProof::None => {
-                if self.held_second_factors(realm_id, user_id)?.any() {
-                    return Err(IdentityError::MfaRequired);
-                }
-            }
-            crate::identity::MfaProof::EmailOtp => {
-                if self
-                    .held_second_factors(realm_id, user_id)?
-                    .any_besides_email_otp()
-                {
-                    return Err(IdentityError::MfaRequired);
-                }
-            }
-            crate::identity::MfaProof::PasskeyPossession => {
-                if self
-                    .held_second_factors(realm_id, user_id)?
-                    .any_besides_webauthn()
-                {
-                    return Err(IdentityError::MfaRequired);
-                }
-            }
+        let owed =
+            self.second_factors(realm_id, user_id)?
+                .owed(context.sign_in, context.mfa_proof, false);
+        if owed.is_some() {
+            return Err(IdentityError::MfaRequired);
         }
         Ok(())
     }
@@ -876,7 +879,7 @@ impl SessionEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         context: &SessionContext,
     ) -> Result<Session, IdentityError> {
-        self.create_session_gated(realm_id, user_id, context, false)
+        self.create_session_gated(realm_id, user_id, context, SessionOrigin::SignIn)
     }
 
     fn get_session(
