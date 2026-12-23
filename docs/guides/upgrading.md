@@ -515,6 +515,19 @@ The check alone cannot tell a split from tampering. So for each realm:
 
 ---
 
+### Callback addresses of sign-in providers
+
+The callback address of each OIDC, Google, GitHub, Microsoft or Apple provider now ends in its key:
+`/ui/realms/{realm}/federation/callback/{provider key}`. The older addresses answer `404`. SAML
+providers are not affected.
+
+1. Before the upgrade, add the new address at each provider and leave the old one in place.
+2. Upgrade, and sign in once with each provider.
+3. Remove the old address at each provider.
+
+If a provider takes only one address, change it right after the upgrade. Sign-in through that
+provider may not work between the two steps.
+
 ## Cluster upgrades
 
 Cluster mode is experimental. A release that changes the Raft log format or the peer transport

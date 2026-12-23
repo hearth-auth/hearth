@@ -22,7 +22,7 @@ pub use oidc::{
     JwksDoc,
 };
 pub use presets::{lookup as preset_lookup, Preset};
-pub use service::{FederationOutcome, FederationService};
+pub use service::{connector_callback_url, FederationOutcome, FederationService};
 pub use state::{
     compute_confirm_ticket_mac, compute_federation_state_mac, generate_nonce,
     generate_pkce_verifier, generate_state_token, pkce_s256_challenge, verify_confirm_ticket_mac,
