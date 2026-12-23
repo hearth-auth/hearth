@@ -207,6 +207,9 @@ pub(super) async fn register_client(
         Ok(r) => r,
         Err(resp) => return resp,
     };
+    if let Err(e) = super::require_app_admin(&auth, request.trust_level) {
+        return e.into_response();
+    }
 
     match state
         .identity

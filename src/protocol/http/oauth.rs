@@ -25,7 +25,7 @@ mod userinfo;
 
 use token_grants::{realm_token_exchange, token_exchange};
 
-use super::{auth, extract_admin_auth, require_admin_permission};
+use super::{auth, extract_admin_auth, require_admin_permission, require_app_admin};
 use authorize::{
     authorize, authorize_browser_redirect, pushed_authorization_request, realm_authorize,
     realm_authorize_browser_redirect, realm_pushed_authorization_request,

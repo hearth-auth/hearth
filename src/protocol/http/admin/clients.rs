@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
@@ -13,9 +13,23 @@ use crate::protocol::proto::identity::v1 as pb;
 
 use super::super::{
     extract_admin_auth, identity_error_to_response, proto_to_rest_json, require_admin_permission,
-    AppState,
+    require_app_admin, AdminAuth, AppState,
 };
 use super::common::PaginationParams;
+
+async fn require_admin_of_app(
+    state: &AppState,
+    auth: &AdminAuth,
+    client_id: &ClientId,
+) -> Result<(), Response> {
+    match state.identity.get_client(&auth.realm_id, client_id).await {
+        Ok(Some(client)) => {
+            require_app_admin(auth, client.trust_level()).map_err(IntoResponse::into_response)
+        }
+        Ok(None) => Ok(()),
+        Err(e) => Err(identity_error_to_response(&e).into_response()),
+    }
+}
 
 pub(super) async fn admin_list_clients(
     State(state): State<Arc<AppState>>,
@@ -61,6 +75,9 @@ pub(super) async fn admin_register_client(
         Ok(r) => r,
         Err(resp) => return resp,
     };
+    if let Err(e) = require_app_admin(&auth, request.trust_level) {
+        return e.into_response();
+    }
 
     match state
         .identity
@@ -110,12 +127,16 @@ pub(super) async fn admin_regenerate_client_secret(
         )
             .into_response();
     };
+    let client_id = ClientId::new(client_uuid);
+    if let Err(e) = require_admin_of_app(&state, &auth, &client_id).await {
+        return e;
+    }
     match crate::protocol::client_admin::regenerate_client_secret(
         &state.identity,
         state.audit.as_ref(),
         &auth.realm_id,
         &auth.user_id,
-        &ClientId::new(client_uuid),
+        &client_id,
         "admin_api",
     )
     .await
@@ -253,6 +274,13 @@ pub(super) async fn admin_update_client(
         "first_party" => ClientTrustLevel::FirstParty,
         _ => ClientTrustLevel::ThirdParty,
     });
+    let client_id = ClientId::new(client_uuid);
+    if let Err(e) = require_admin_of_app(&state, &auth, &client_id).await {
+        return e;
+    }
+    if let Some(Err(e)) = trust_level.map(|level| require_app_admin(&auth, level)) {
+        return e.into_response();
+    }
     let request = crate::identity::UpdateClientRequest {
         client_name: body.client_name,
         redirect_uris: if body.redirect_uris.is_empty() {
@@ -283,7 +311,7 @@ pub(super) async fn admin_update_client(
 
     match state
         .identity
-        .update_client(&auth.realm_id, &ClientId::new(client_uuid), &request)
+        .update_client(&auth.realm_id, &client_id, &request)
         .await
     {
         Ok(client) => {
@@ -334,9 +362,14 @@ pub(super) async fn admin_delete_client(
         }
     };
 
+    let client_id = ClientId::new(client_uuid);
+    if let Err(e) = require_admin_of_app(&state, &auth, &client_id).await {
+        return e;
+    }
+
     match state
         .identity
-        .delete_client(&auth.realm_id, &ClientId::new(client_uuid))
+        .delete_client(&auth.realm_id, &client_id)
         .await
     {
         Ok(()) => {

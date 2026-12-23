@@ -571,7 +571,9 @@ Creates a new OAuth client. Body fields:
 
 The `access_token_authorization` field controls how resource servers resolve permissions for tokens issued to this client. See [Token Authorization Modes](rbac.md#token-authorization-modes) for semantics.
 
-> **Security note:** Dynamic Client Registration (`POST /register`) ignores any `trust_level` supplied by the caller and always stores `"third_party"`. Only an admin token can grant `"first_party"` trust via this endpoint.
+> **Security note:** Dynamic Client Registration (`POST /register`) ignores any `trust_level` supplied by the caller and always stores `"third_party"`. Only a caller with `hearth.admin` can grant `"first_party"` trust via this endpoint.
+
+**First-party apps need `hearth.admin`.** A first-party app gets the full permissions of everyone who signs in to it, without a consent screen. So creating one, making an app first-party, and changing, deleting or regenerating the secret of one need `hearth.admin`; other callers get `403`. `hearth.clients.admin` is enough to manage third-party apps and to read all apps.
 
 ```bash
 curl -X POST https://auth.example.com/admin/applications \
