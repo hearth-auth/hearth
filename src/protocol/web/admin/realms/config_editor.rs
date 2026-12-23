@@ -25,6 +25,7 @@ struct DiffPreviewTemplate {
     diff: String,
     diff_lines: Vec<String>,
     error: Option<String>,
+    archives: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -148,6 +149,7 @@ pub async fn admin_config_editor_visual_preview(
                 diff: String::new(),
                 diff_lines: Vec::new(),
                 error: Some(e),
+                archives: String::new(),
             });
         }
     };
@@ -156,6 +158,13 @@ pub async fn admin_config_editor_visual_preview(
 }
 
 async fn render_diff(state: &Arc<WebState>, new_yaml: &str) -> Response {
+    let archives = match realms_that_leave(state, new_yaml).await {
+        Ok(names) => names.join(", "),
+        Err(e) => {
+            tracing::warn!(error = %e, "config preview: the realms cannot be read");
+            return super::handlers_common::server_error();
+        }
+    };
     let on_disk = read_config_file(state).await.unwrap_or_default();
     let issues = check_edited(new_yaml, &on_disk);
     let error = (!issues.is_empty()).then(|| {
@@ -176,7 +185,39 @@ async fn render_diff(state: &Arc<WebState>, new_yaml: &str) -> Response {
         diff,
         diff_lines,
         error,
+        archives,
     })
+}
+
+async fn realms_that_leave(
+    state: &Arc<WebState>,
+    new_yaml: &str,
+) -> Result<Vec<String>, crate::identity::IdentityError> {
+    let Some(declared) = crate::config::declared_realm_names(new_yaml) else {
+        return Ok(Vec::new());
+    };
+    let mut leaving = Vec::new();
+    let mut offset = 0u64;
+    loop {
+        let page = state
+            .identity
+            .list_realms(&crate::core::PageRequest::new(
+                offset,
+                crate::core::MAX_PAGE_LIMIT,
+            ))
+            .await?;
+        let read = page.items.len() as u64;
+        leaving.extend(
+            page.items
+                .iter()
+                .filter(|r| r.status() != RealmStatus::Archived && !declared.contains(r.name()))
+                .map(|r| r.name().to_string()),
+        );
+        offset += read;
+        if read == 0 || offset >= page.total {
+            return Ok(leaving);
+        }
+    }
 }
 
 pub async fn admin_config_editor_visual_validate(
@@ -199,10 +240,18 @@ pub async fn admin_config_editor_visual_validate(
     let on_disk = read_config_file(&state).await.unwrap_or_default();
     let issues = check_edited(&new_yaml, &on_disk);
     let valid = issues.is_empty();
+    let archives = match realms_that_leave(&state, &new_yaml).await {
+        Ok(names) => names,
+        Err(e) => {
+            tracing::warn!(error = %e, "config check: the realms cannot be read");
+            return super::handlers_common::server_error();
+        }
+    };
 
     axum::response::Json(serde_json::json!({
         "valid": valid,
         "errors": issues,
+        "archives": archives,
     }))
     .into_response()
 }

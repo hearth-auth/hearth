@@ -330,6 +330,34 @@ async fn a_check_never_answers_with_a_value_from_the_environment() {
     );
 }
 
+#[tokio::test]
+async fn a_check_names_the_realms_that_the_file_would_archive() {
+    let rig = build_rig();
+    let archives = |body: &str| {
+        let json: serde_json::Value = serde_json::from_str(body).expect("json");
+        json["archives"].clone()
+    };
+    for (document, expected) in [
+        (r#"{"realms":{"alpha":{}}}"#, serde_json::json!(["bravo"])),
+        (
+            r#"{"realms":{"alpha":{},"bravo":{}}}"#,
+            serde_json::json!([]),
+        ),
+        (r#"{"server":{"port":9000}}"#, serde_json::json!([])),
+    ] {
+        let (_, body) = send(&rig, "POST", "/visual/validate", JSON, document.into()).await;
+        assert_eq!(archives(&body), expected, "{document}: {body}");
+        for (path, kind, body) in [
+            ("/preview", FORM, form(document)),
+            ("/visual/preview", JSON, document.to_string()),
+        ] {
+            let (_, page) = send(&rig, "POST", path, kind, body).await;
+            let warned = page.contains("<strong>bravo</strong>");
+            assert_eq!(warned, expected == serde_json::json!(["bravo"]), "{page}");
+        }
+    }
+}
+
 #[test]
 fn every_field_of_the_visual_editor_is_a_key_of_the_file() {
     let page = include_str!("../templates/ui/admin/settings/_editor_sections.html");

@@ -22,7 +22,7 @@ pub use crate::telemetry::{ObservabilityConfig, OtlpConfig, OtlpProtocol};
 pub use abuse::{build_abuse_guards, build_device_approval_guard};
 pub use custom_css::{load_custom_css, CustomCssError, MAX_CUSTOM_CSS_BYTES};
 pub use diff::{compute_diff, ConfigDiff, ConfigSnapshot};
-pub use editor::{check_edited, hide_secrets};
+pub use editor::{check_edited, declared_realm_names, hide_secrets};
 pub use env::{EnvVarWarning, EnvVarWarningKind};
 pub use error::ConfigError;
 pub use logo::{load_logo_file, MAX_LOGO_BYTES};

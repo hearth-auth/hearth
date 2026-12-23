@@ -103,8 +103,9 @@ A referenced variable that is **not set** is a **startup error** — there is no
 
 The editor (**Settings → Config Editor**) opens a copy of `hearth.yaml`. You can edit it, check it, compare it with the file on the server and download it. The console does not write the file. Put the downloaded file on the server, then reload (`hearth config reload`) or restart.
 
-- A secret that is written into the file as a literal value shows as `<hidden-secret>`, on the page and in the download. Put your value back before you use the file: Hearth refuses a file that still holds `<hidden-secret>`. A `${VAR}` reference shows as it is written.
+- A secret that is written into the file as a literal value shows as `<hidden-secret>`, on the page and in the download. So do the values of `observability.otlp.headers` and the user part of a URL (`https://user:password@host`). Put your value back before you use the file: Hearth refuses a file that still holds `<hidden-secret>`. A `${VAR}` reference shows as it is written.
 - The check uses the server's environment variables, but its answer never holds their values. When a value from the environment is not valid, the answer names the key only. Run `hearth config validate` on the server for the details.
+- If the edited file does not declare a realm that exists, the check names it. Hearth archives such a realm when you apply the file, and its users are signed out.
 
 ## Strict Key Validation
 
@@ -1228,7 +1229,7 @@ Each realm entry supports:
 | `branding.custom_footer_text` | string | Override the email footer text. |
 | `templates.<kind>` | object | Your own text for one kind of mail: `verification`, `password_reset`, `welcome` or `invitation`. |
 
-Each template has a `default` and, per language tag, an entry under `locales`. Each of these holds `subject`, `html_body` and `text_body`. A part that you leave out keeps the built-in text.
+Each template holds `subject`, `html_body` and `text_body`. A part that you leave out keeps the built-in text.
 
 | Kind | Placeholders | A body must contain |
 |------|--------------|---------------------|
@@ -1245,12 +1246,8 @@ realms:
     email:
       templates:
         verification:
-          default:
-            subject: "Confirm your e-mail address"
-            text_body: "Confirm: {{verification_url}}"
-          locales:
-            fr:
-              subject: "Confirmez votre adresse"
+          subject: "Confirm your e-mail address"
+          text_body: "Confirm: {{verification_url}}"
 ```
 
 ### `realms.<name>.audit`
@@ -1324,7 +1321,7 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `mfa_required` | bool | inherits `auth.mfa_required`; `true` when both are unset | Whether MFA is required for all users in this realm. The realm value wins over the global value. MFA is required by default; set `false` to opt out. The YAML loader records `mfa_required: true` on a realm when both values are absent. This holds under `serve --dev` too. When it is `false`, startup logs one `WARN` that names the realm, and the realm page in the admin console shows "MFA is disabled for this realm". The system realm always requires MFA. Only a user-verified passkey, a TOTP code or a recovery code satisfies MFA. Email OTP and magic links do not. After a password and email OTP, the user must enrol a passkey or TOTP (`ENROLL_MFA`). |
-| `mfa_required_roles` | list | — | Names of roles whose holders must use MFA, also when `mfa_required` is `false`. A role that no one holds has no effect, so check the spelling. |
+| `mfa_required_roles` | list | — | Names of roles whose holders must use MFA, also when `mfa_required` is `false`. It does not matter how a user holds the role: directly, through a group, through a parent role, or in an organization. A role that no one holds has no effect, so check the spelling. |
 | `default_required_actions` | list | `[]` | Actions that every new user must complete at the first sign-in: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`. Existing users do not change. |
 | `email_code.ttl` | duration | `"10m"` | How long a sign-in code sent by e-mail is valid. From `"1s"` to `"1h"`. |
 | `email_code.max_attempts` | integer | `5` | Wrong tries before an e-mail code stops working. From 1 to 10. |

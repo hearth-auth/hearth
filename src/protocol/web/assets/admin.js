@@ -448,6 +448,7 @@ class ConfigEditor {
     this.originalConfig = '{}';
     this.csrf = '';
     this.errors = {};
+    this.archives = [];
     this.validating = false;
     this.validationPassed = false;
     this.showingExport = false;
@@ -851,6 +852,9 @@ class ConfigEditor {
     const errorKeys = Object.keys(this.errors);
 
     successEl?.classList.toggle('hidden', !this.validationPassed);
+    document.getElementById('validation-archives')?.classList.toggle('hidden', this.archives.length === 0);
+    const namesEl = document.getElementById('archive-names');
+    if (namesEl) namesEl.textContent = this.archives.join(', ');
 
     if (errorKeys.length > 0) {
       errorsEl?.classList.remove('hidden');
@@ -983,6 +987,7 @@ class ConfigEditor {
         for (const e of result.errors) newErrors[e.field] = e.reason;
       }
       this.errors = newErrors;
+      this.archives = result.archives || [];
       if (result.valid) {
         this.validationPassed = true;
         setTimeout(() => { this.validationPassed = false; this._updateValidationUI(); }, 4000);
@@ -999,6 +1004,7 @@ class ConfigEditor {
   reset() {
     this.config = JSON.parse(this.originalConfig);
     this.errors = {};
+    this.archives = [];
     const diff = document.getElementById('diff-output');
     if (diff) diff.innerHTML = '';
     this._switchSection(this.activeSection, this.activeRealm);

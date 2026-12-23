@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use serde_norway::Value;
 
@@ -29,6 +30,8 @@ pub(super) const SECRET_NAMES: &[&str] = &[
     "verify_key",
 ];
 
+const SECRET_MAPS: &[&str] = &["headers"];
+
 const SHORTEST_SECRET_TO_SEARCH: usize = 8;
 
 #[must_use]
@@ -37,8 +40,8 @@ pub fn hide_secrets(yaml: &str) -> String {
         return UNREADABLE.to_string();
     };
     let mut hidden = Vec::new();
-    hide_in_tree(&mut tree, &mut hidden);
-    let text = hide_in_text(yaml);
+    hide_in_tree(&mut tree, false, &mut hidden);
+    let text = hide_url_users(&hide_in_text(yaml), &mut hidden);
     let same = serde_norway::from_str::<Value>(&text).is_ok_and(|parsed| parsed == tree);
     let mut text = if same {
         text
@@ -87,6 +90,14 @@ pub fn check_edited(document: &str, on_disk: &str) -> Vec<ValidationIssue> {
             }
         })
         .collect()
+}
+
+#[must_use]
+pub fn declared_realm_names(yaml: &str) -> Option<HashSet<String>> {
+    let tree = serde_norway::from_str::<Value>(&env::substitute_env_vars(yaml).0).ok()?;
+    let realms = tree.get("realms")?.as_mapping()?;
+    let names = realms.keys().filter_map(Value::as_str);
+    Some(names.map(str::to_string).collect())
 }
 
 pub(super) fn hidden_secret_issue(yaml: &str) -> Option<ConfigError> {
@@ -168,53 +179,99 @@ fn literal(value: &Value) -> Option<String> {
     (!text.is_empty() && !is_reference(&text)).then_some(text)
 }
 
-fn hide_in_tree(node: &mut Value, hidden: &mut Vec<String>) {
+fn hide_in_tree(node: &mut Value, all_secret: bool, hidden: &mut Vec<String>) {
     match node {
         Value::Mapping(map) => {
             for (key, value) in map.iter_mut() {
+                let name = key.as_str().unwrap_or_default();
                 match literal(value) {
-                    Some(text) if key.as_str().is_some_and(is_secret_name) => {
+                    Some(text) if all_secret || is_secret_name(name) => {
                         hidden.push(text);
                         *value = Value::String(HIDDEN_SECRET.to_string());
                     }
-                    _ => hide_in_tree(value, hidden),
+                    _ => hide_in_tree(value, all_secret || SECRET_MAPS.contains(&name), hidden),
                 }
             }
         }
-        Value::Sequence(items) => items.iter_mut().for_each(|i| hide_in_tree(i, hidden)),
-        Value::Tagged(tagged) => hide_in_tree(&mut tagged.value, hidden),
+        Value::Sequence(items) => items
+            .iter_mut()
+            .for_each(|i| hide_in_tree(i, all_secret, hidden)),
+        Value::Tagged(tagged) => hide_in_tree(&mut tagged.value, all_secret, hidden),
+        Value::String(text) => *text = hide_url_users(text, hidden),
         _ => {}
     }
+}
+
+fn hide_url_users(text: &str, hidden: &mut Vec<String>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("://") {
+        out.push_str(before);
+        out.push_str("://");
+        let end = after
+            .find(|c: char| c.is_whitespace() || "/?#\"'<>,".contains(c))
+            .unwrap_or(after.len());
+        rest = after;
+        if let Some((user, _)) = after[..end].rsplit_once('@') {
+            if !user
+                .split(':')
+                .all(|part| part.is_empty() || is_reference(part))
+            {
+                hidden.push(user.to_string());
+                out.push_str(HIDDEN_SECRET);
+                rest = &after[user.len()..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn hide_in_text(yaml: &str) -> String {
     let mut out = String::with_capacity(yaml.len());
     let mut block_of: Option<usize> = None;
+    let mut secrets_under: Option<usize> = None;
     for line in yaml.split_inclusive('\n') {
-        let indent = line.len() - line.trim_start_matches(' ').len();
+        let body = line.trim_start_matches([' ', '#', '-']);
+        let lead = &line[..line.len() - body.len()];
+        let commented = lead.contains('#');
+        let indent = if commented {
+            lead.len()
+        } else {
+            line.len() - line.trim_start_matches(' ').len()
+        };
         if let Some(parent) = block_of {
             if line.trim().is_empty() || indent > parent {
                 continue;
             }
             block_of = None;
         }
-        let body = line.trim_start_matches([' ', '#', '-']);
-        let lead = &line[..line.len() - body.len()];
-        match body.split_once(':') {
-            Some((name, value))
-                if is_secret_name(name.trim_matches(['"', '\''])) && is_literal_text(value) =>
-            {
-                if !lead.contains('#') && value.trim_start().starts_with(['|', '>']) {
-                    block_of = Some(lead.len());
-                }
-                out.push_str(lead);
-                out.push_str(name);
-                out.push_str(": \"");
-                out.push_str(HIDDEN_SECRET);
-                out.push_str("\"\n");
-            }
-            _ => out.push_str(line),
+        if !body.trim().is_empty() && secrets_under.is_some_and(|parent| lead.len() <= parent) {
+            secrets_under = None;
         }
+        let Some((name, value)) = body.split_once(':') else {
+            out.push_str(line);
+            continue;
+        };
+        let plain_name = name.trim_matches(['"', '\'']);
+        let secret_map = SECRET_MAPS.contains(&plain_name);
+        if (secret_map || secrets_under.is_some() || is_secret_name(plain_name))
+            && is_literal_text(value)
+        {
+            if value.trim_start().starts_with(['|', '>']) {
+                block_of = Some(lead.len());
+            }
+            out.push_str(lead);
+            out.push_str(name);
+            out.push_str(": \"");
+            out.push_str(HIDDEN_SECRET);
+            out.push_str("\"\n");
+            continue;
+        }
+        if secret_map {
+            secrets_under = Some(lead.len());
+        }
+        out.push_str(line);
     }
     out
 }
@@ -243,16 +300,8 @@ fn restore_in_tree(node: &mut Value, source: &Value, restored: &mut Vec<String>)
     match (node, source) {
         (Value::Mapping(map), Value::Mapping(source)) => {
             for (key, value) in map.iter_mut() {
-                let Some(original) = source.get(key) else {
-                    continue;
-                };
-                let hidden = value.as_str() == Some(HIDDEN_SECRET);
-                match literal(original) {
-                    Some(text) if hidden && key.as_str().is_some_and(is_secret_name) => {
-                        restored.push(text);
-                        *value = original.clone();
-                    }
-                    _ => restore_in_tree(value, original, restored),
+                if let Some(original) = source.get(key) {
+                    restore_in_tree(value, original, restored);
                 }
             }
         }
@@ -261,7 +310,17 @@ fn restore_in_tree(node: &mut Value, source: &Value, restored: &mut Vec<String>)
                 restore_in_tree(item, original, restored);
             }
         }
-        _ => {}
+        (value, original) => {
+            let (Some(shown), Some(text)) = (value.as_str(), literal(original)) else {
+                return;
+            };
+            let same_url =
+                shown.contains(HIDDEN_SECRET) && hide_url_users(&text, &mut Vec::new()) == shown;
+            if shown == HIDDEN_SECRET || same_url {
+                restored.push(text);
+                *value = original.clone();
+            }
+        }
     }
 }
 
@@ -274,7 +333,7 @@ fn path_of_hidden(node: &Value) -> Option<String> {
         }
     };
     match node {
-        Value::String(s) if s == HIDDEN_SECRET => Some(String::new()),
+        Value::String(s) if s.contains(HIDDEN_SECRET) => Some(String::new()),
         Value::Mapping(map) => map.iter().find_map(|(key, value)| {
             path_of_hidden(value).map(|rest| join(key.as_str().unwrap_or("?").to_string(), rest))
         }),

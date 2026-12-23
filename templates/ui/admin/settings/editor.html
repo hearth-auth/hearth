@@ -110,6 +110,12 @@
       <p class="text-xs font-medium text-success-fg">Configuration is valid. Ready to download.</p>
     </div>
 
+    {# Realms that the edited file does not declare #}
+    <div id="validation-archives" role="status"
+         class="hidden mt-4 rounded-md bg-warning/[0.12] px-4 py-2.5 text-xs font-medium text-warning-fg">
+      This file does not declare these realms: <strong id="archive-names"></strong>. If you apply it, Hearth archives them and signs their users out.
+    </div>
+
     {# Validation errors banner #}
     <div id="validation-errors"
          class="hidden mt-4 rounded-md bg-danger/[0.08] px-4 py-2.5 ring-1 ring-danger/20">
