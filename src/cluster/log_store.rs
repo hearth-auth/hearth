@@ -11,6 +11,7 @@ use tokio::sync::Notify;
 use tracing::{debug, trace};
 
 use crate::cluster::types::{ClusterId, HearthRaftConfig, StoreDigest};
+use crate::storage::{Fs, RealFs};
 
 const LOG_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("raft_log");
 const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("raft_meta");
@@ -20,6 +21,7 @@ const KEY_LAST_PURGED: &str = "last_purged";
 const KEY_COMMITTED: &str = "committed";
 const KEY_CLUSTER_ID: &str = "cluster_id";
 const KEY_FORMED_FROM: &str = "formed_from";
+const KEY_NO_CLUSTER: &str = "started_beside_no_cluster";
 const KEY_REMOVED: &str = "removed";
 
 fn io_err(e: impl std::error::Error + Send + Sync + 'static) -> StorageError<u64> {
@@ -40,6 +42,21 @@ struct Inner {
 
 impl Inner {
     fn open(path: &Path) -> Result<Self, redb::DatabaseError> {
+        if !path.try_exists()? {
+            let unfinished = path.with_extension("db.new");
+            match std::fs::remove_file(&unfinished) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => drop(Self::open_or_create(&unfinished)?),
+            }
+            RealFs.rename(&unfinished, path)?;
+            if let Some(dir) = path.parent() {
+                RealFs.sync_dir(dir)?;
+            }
+        }
+        Self::open_or_create(path)
+    }
+
+    fn open_or_create(path: &Path) -> Result<Self, redb::DatabaseError> {
         let db = Database::create(path)?;
         let txn = db.begin_write().map_err(|e| {
             redb::DatabaseError::Storage(redb::StorageError::Io(std::io::Error::other(
@@ -252,6 +269,34 @@ impl ClusterIdentity {
             .get()
             .filter(|(_, empty)| !empty)
             .map(|(digest, _)| *digest)
+    }
+
+    pub(crate) async fn started_beside_no_cluster(&self) -> Result<bool, StorageError<u64>> {
+        self.on_store(|inner| Ok(inner.read_meta(KEY_NO_CLUSTER)?.is_some()))
+            .await
+    }
+
+    pub(crate) async fn note_no_cluster(&self) -> Result<(), StorageError<u64>> {
+        self.on_store(|inner| inner.write_meta(KEY_NO_CLUSTER, &[1]).map(|()| true))
+            .await
+            .map(|_| ())
+    }
+
+    async fn on_store(
+        &self,
+        run: impl FnOnce(&Inner) -> Result<bool, StorageError<u64>> + Send + 'static,
+    ) -> Result<bool, StorageError<u64>> {
+        let Some(store) = self.store.clone() else {
+            return Ok(false);
+        };
+        tokio::task::spawn_blocking(move || {
+            let inner = store
+                .lock()
+                .map_err(|e| io_err(std::io::Error::other(e.to_string())))?;
+            run(&inner)
+        })
+        .await
+        .map_err(|e| io_err(std::io::Error::other(e.to_string())))?
     }
 
     fn persisted_store(&self) -> Result<Option<StoreDigest>, StorageError<u64>> {
@@ -646,6 +691,19 @@ mod tests {
         assert_eq!(got[0].log_id.index, 1);
         assert_eq!(got[1].log_id.index, 2);
         assert_eq!(got[2].log_id.index, 3);
+    }
+
+    #[test]
+    fn a_store_whose_creation_was_cut_off_is_created_again() {
+        let dir = tempdir().unwrap();
+        let (path, unfinished) = (dir.path().join("raft.db"), dir.path().join("raft.db.new"));
+        std::fs::write(&unfinished, [0; 4096]).unwrap();
+
+        drop(open_store(&path));
+
+        assert!(path.exists());
+        assert!(!unfinished.exists(), "the unfinished file was replaced");
+        drop(open_store(&path));
     }
 
     #[test]

@@ -413,19 +413,21 @@ impl ClusterEngine {
         config: &ClusterConfig,
         initial_members: &BTreeMap<u64, HearthNode>,
     ) -> Result<(), ClusterBuildError> {
-        let designated_initialiser = initial_members.keys().copied().min();
-        if !config.join_existing
-            && !config.peers.is_empty()
-            && designated_initialiser == Some(config.node_id)
-        {
+        if config.join_existing || config.peers.is_empty() {
+            return Ok(());
+        }
+        let node_id = config.node_id;
+        forming::refuse_beside_a_cluster(raft, cluster_identity, forming, node_id, initial_members)
+            .await?;
+        if initial_members.keys().copied().min() == Some(node_id) {
             forming::self_initialise(
                 raft,
                 cluster_identity,
                 forming,
-                config.node_id,
+                node_id,
                 initial_members.clone(),
             )
-            .await?;
+            .await;
         }
         Ok(())
     }

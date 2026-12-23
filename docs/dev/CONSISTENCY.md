@@ -342,10 +342,11 @@ the 512 MiB budget.
 What this does not cover:
 
 - A node restarted by hand under its old, still-member ID on an empty data directory has
-  forgotten its Raft vote, and the checks above do not detect it: it has the right certificate
-  and adopts the cluster ID. Raft's safety proof assumes a node never forgets its vote. The
-  guides forbid it: a replacement always gets a new ID. Fencing it is left to a later change
-  (the change's design, Open Question 1).
+  forgotten its Raft vote. Raft's safety proof assumes a node never forgets its vote. The node
+  does not start when a peer answers that it belongs to a cluster. Nothing detects it when no
+  peer answers at that start, or when it starts on a copy of the data the cluster was formed
+  from: it has the right certificate and adopts the cluster ID. The guides forbid it: a
+  replacement always gets a new ID.
 - Since #988, a holder of a cluster-CA certificate for a node ID that is not retired, who also
   knows the cluster ID, can send `AppendEntries`, `InstallSnapshot` and `Vote`. openraft 0.9.25
   has no PreVote, so a forged `Vote` with a higher term can force a step-down. The owner
@@ -392,7 +393,7 @@ Closed:
 | **G1** | R2, V2 | OpenSpec change `cluster-read-fencing` (2026-11): the read gate's contact check, the leader's quorum-ack age on each `AppendEntries`, the apply wait, and the credential checks that ask the gate before any cache. Before it, the gate measured only the unapplied backlog, and a partitioned follower or a deposed leader served reads and accepted revoked sessions with no time limit. |
 | **G2** | R3, R4 | The same change: a snapshot install holds the gate closed from before its delete phase until a contact after the cache rebuild. Before it, reads during an install saw a partly installed store. |
 | **G5** | Section 6 | OpenSpec change `cluster-membership-changes` (#942; PRs #955 to #995, 2026-11 and 2026-12): the `/admin/cluster/members` routes and the `hearth cluster members` CLI add, promote, remove and replace members on a running cluster, through joint consensus, one change at a time (section 6, W6). Before it, no code called `add_learner` or `change_membership`: a dead voter stayed a voter, and a 3-node cluster with one dead node tolerated no further failure. |
-| **G9** | Section 6 | The same change: a replacement joins as a learner under a node ID never used before, a removed ID is retired for the life of the cluster, and peers check each other's node ID and cluster ID. A wiped node that initialises a cluster of its own gets a new cluster ID, and the real cluster refuses its RPCs. Before it, the documented replacement restarted a node under its old ID on an empty data directory, which discards its saved vote; in a Jepsen `replace` run (2026-10-07) a node replicating to the wiped node aborted on an integer underflow in openraft's progress tracking. Restarting a live member's ID on an empty data directory is detected only for the lowest ID in `cluster.peers`, which then does not start when a peer answers that it belongs to a cluster; for any other ID it is still not detected (section 6), and stays forbidden. |
+| **G9** | Section 6 | The same change: a replacement joins as a learner under a node ID never used before, a removed ID is retired for the life of the cluster, and peers check each other's node ID and cluster ID. A wiped node that initialises a cluster of its own gets a new cluster ID, and the real cluster refuses its RPCs. Before it, the documented replacement restarted a node under its old ID on an empty data directory, which discards its saved vote; in a Jepsen `replace` run (2026-10-07) a node replicating to the wiped node aborted on an integer underflow in openraft's progress tracking. Restarting a live member's ID on an empty data directory is refused when a peer answers that it belongs to a cluster. It is not detected when no peer answers at that start, or when the directory holds a copy of the data the cluster was formed from (section 6), and stays forbidden. |
 
 ---
 

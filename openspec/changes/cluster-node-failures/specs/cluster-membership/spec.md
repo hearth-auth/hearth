@@ -42,10 +42,14 @@ A cluster SHALL keep the digest of the data it was formed from beside its cluste
 - **AND** the other two nodes stay ready
 
 ### Requirement: An empty node does not start beside a running cluster
-The lowest node ID of `cluster.peers` SHALL NOT start when its store is empty, it has no cluster ID, `cluster.join_existing` is not set, and a peer answers that it belongs to a cluster. It SHALL name the peer and how to join or replace the node.
+A node whose store is empty, that has no cluster ID, no Raft log and no vote, and whose `cluster.join_existing` is not set, SHALL ask each of its `cluster.peers` once, before it answers any peer, and SHALL NOT start when one answers that it belongs to a cluster. It SHALL name the peer and how to join or replace the node. Otherwise it SHALL record in `raft.db` that it asked, before it answers any peer, and SHALL NOT ask again on a later start.
 
-#### Scenario: The lowest node lost its store
-- **WHEN** a member with the lowest node ID loses its data directory and starts again while its cluster runs
+#### Scenario: A node stops while its new cluster forms
+- **WHEN** an empty node stops after it answered its peers and before its first vote, and the cluster forms without it
+- **THEN** it starts again and joins under its node ID
+
+#### Scenario: A member lost its store
+- **WHEN** a member loses its data directory and starts again while its cluster runs
 - **THEN** its process ends with a failure status and names a peer that belongs to a cluster
 - **AND** the other two nodes stay ready
 

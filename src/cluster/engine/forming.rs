@@ -121,27 +121,49 @@ impl Forming {
     }
 }
 
+pub(super) async fn refuse_beside_a_cluster(
+    raft: &openraft::Raft<HearthRaftConfig>,
+    identity: &ClusterIdentity,
+    forming: &Forming,
+    node_id: u64,
+    members: &BTreeMap<u64, HearthNode>,
+) -> Result<(), ClusterBuildError> {
+    let log_store = |e: openraft::StorageError<u64>| ClusterBuildError::LogStore(e.to_string());
+    if forming.holds_data()
+        || identity.get().is_some()
+        || raft
+            .is_initialized()
+            .await
+            .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
+        || identity
+            .started_beside_no_cluster()
+            .await
+            .map_err(log_store)?
+    {
+        return Ok(());
+    }
+    if let Some(peer) = forming.peer_in_a_cluster(node_id, members).await {
+        return Err(ClusterBuildError::PeersHaveACluster { node_id, peer });
+    }
+    identity.note_no_cluster().await.map_err(log_store)
+}
+
 pub(super) async fn self_initialise(
     raft: &openraft::Raft<HearthRaftConfig>,
     identity: &Arc<ClusterIdentity>,
     forming: &Arc<Forming>,
     node_id: u64,
     members: BTreeMap<u64, HearthNode>,
-) -> Result<(), ClusterBuildError> {
+) {
     match raft.is_initialized().await {
         Ok(false) => {}
-        Ok(true) => return Ok(()),
+        Ok(true) => return,
         Err(e) => {
             warn!(
                 error = %e,
                 "could not read Raft initialisation state; skipping self-initialisation"
             );
-            return Ok(());
-        }
-    }
-    if !forming.holds_data() && identity.get().is_none() {
-        if let Some(peer) = forming.peer_in_a_cluster(node_id, &members).await {
-            return Err(ClusterBuildError::PeersHaveACluster { node_id, peer });
+            return;
         }
     }
     let (raft, identity) = (raft.clone(), Arc::clone(identity));
@@ -149,7 +171,6 @@ pub(super) async fn self_initialise(
     tokio::spawn(async move {
         initialise_when_peers_match(&raft, &identity, &forming, node_id, members).await;
     });
-    Ok(())
 }
 
 async fn initialise_when_peers_match(

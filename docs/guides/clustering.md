@@ -95,14 +95,16 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   To keep the data of the cluster, start the refusing node on an empty data
   directory. So a single server grows into a cluster safely: whichever ID the
   new, empty machines have, no cluster forms until they hold a copy of its data.
-* **An empty lowest-ID node does not start beside a cluster.** When a peer
-  answers that it already belongs to a cluster, the node ends with an error that
-  names the peer. If it was a member and lost its store,
-  [replace it by a new node ID](#replace-a-dead-voter); if it is new, set
-  `cluster.join_existing`. The check is made once, at start-up: it does not see a
-  cluster whose nodes do not answer at that moment. A member with any other ID
-  that starts on an empty data directory is not detected: it follows the leader
-  and gets the data again, but it has forgotten its votes, so never do it.
+* **An empty node does not start beside a cluster.** A node that starts for the
+  first time asks its `cluster.peers`. When a peer answers that it already
+  belongs to a cluster, the node ends with an error that names the peer. If it
+  was a member and lost its store, it has forgotten its votes:
+  [replace it by a new node ID](#replace-a-dead-voter). If it is new, set
+  `cluster.join_existing`. A node asks only once: a restart, and a node with
+  `cluster.join_existing`, do not ask. Not detected: a wiped member whose peers
+  all stay silent at its first start, and one that starts on a copy of the data
+  the cluster was formed from. So never start a member's ID without its own data
+  directory.
 * **`/readyz` in cluster mode** answers `503` with `"cluster": "no_leader"`
   while the node knows no leader, and with `"cluster": "no_quorum"` while it
   leads but no quorum has acknowledged it for over 3 s. A node restarted on
@@ -197,7 +199,7 @@ joint change that the next leader finishes) and
 **What did not change.** Editing `cluster.peers` and restarting still changes
 nothing. Never restart a member's node ID on an empty data directory: the node
 has forgotten its Raft vote, which Raft's safety proof does not allow for, and
-the peer checks catch it only for the lowest ID in `cluster.peers` ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9).
+the peer checks do not catch every case ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9).
 Replace the node by a new node ID instead
 ([Replace a dead voter](#replace-a-dead-voter)). A node keeps its address for
 life: to move a node, replace it. Every change is an operator action; Hearth
@@ -573,8 +575,8 @@ first add can answer `503` `HEARTH_CLUSTER_UNAVAILABLE` until the leader's
 snapshot is built (about 44 s for 1M users) and adds nothing: retry the add
 (the `hearth cluster members add` CLI retries it).
 
-Without the key, a new node whose ID is the lowest in its `peers` does not
-start when a peer answers that it belongs to a cluster. Once the node has joined, the key has no effect: remove it,
+Without the key, a new node does not start when one of its `peers` answers that
+it belongs to a cluster. Once the node has joined, the key has no effect: remove it,
 and set `cluster.peers` to the cluster's other voters (see below).
 
 #### `cluster.peers` after a membership change

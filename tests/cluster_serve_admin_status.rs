@@ -1212,6 +1212,8 @@ async fn a_leader_that_stopped_with_a_backlog_starts_again() {
 }
 
 const FORMED: &str = "Raft membership initialised";
+const REFUSED: &str = "this node holds no data, and node";
+const PEERS_CAN_ASK_IT: &str = "ClusterEngine initialised in cluster mode";
 
 struct ThreeOfFour {
     all: FourNodes,
@@ -1240,6 +1242,33 @@ impl ThreeOfFour {
     fn start_seeded(&self, id: usize) -> Server {
         copy_dir(&self.all.seed, &self.all.path().join(format!("data{id}")));
         self.start(id)
+    }
+
+    async fn logs_one_of(&self, id: usize, words: &[&str]) {
+        poll::eventually(Duration::from_secs(30), async || {
+            let log = self.all.log_of(id as u64);
+            if words.iter().any(|word| log.contains(word)) {
+                Ok(())
+            } else {
+                Err(Diagnosis(move || format!("no {words:?} in:\n{log}")))
+            }
+        })
+        .await;
+    }
+
+    async fn ends_beside_its_cluster(&self, id: usize, node: &mut Server) {
+        let status = poll::eventually(Duration::from_secs(30), || {
+            let ended = node.0.try_wait().expect("try_wait");
+            let all = &self.all;
+            async move { ended.ok_or(Diagnosis(move || all.logs())) }
+        })
+        .await;
+        assert!(!status.success(), "{status}");
+        let log = self.all.log_of(id as u64);
+        for word in [REFUSED, "members replace", "join_existing", "new node ID"] {
+            assert!(log.contains(word), "{word}:\n{log}");
+        }
+        assert!(!log.contains(FORMED), "{log}");
     }
 
     async fn node_1_logs(&self, words: &[&str]) {
@@ -1368,22 +1397,99 @@ async fn a_lowest_node_that_lost_its_store_does_not_start_beside_its_cluster() {
     drop(first);
     std::fs::remove_dir_all(f.all.path().join("data1")).expect("lose the store");
     let mut wiped = f.start(1);
-    let status = poll::eventually(Duration::from_secs(30), || {
-        let ended = wiped.0.try_wait().expect("try_wait");
-        let all = &f.all;
-        async move { ended.ok_or(Diagnosis(move || all.logs())) }
-    })
-    .await;
-
-    assert!(!status.success(), "{status}");
-    let log = f.all.log_of(1);
-    for word in [
-        "already belongs to a cluster",
-        "join_existing",
-        "new node ID",
-    ] {
-        assert!(log.contains(word), "{word}:\n{log}");
-    }
-    assert!(!log.contains(FORMED), "{log}");
+    f.ends_beside_its_cluster(1, &mut wiped).await;
     f.ready(&[2, 3]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_lost_its_store_does_not_start_and_is_replaced_as_the_error_says() {
+    let f = ThreeOfFour::new();
+    let token = mint_token(&f.all.seed, &f.configs[0]);
+    let _first = f.start_seeded(1);
+    let second = f.start_seeded(2);
+    let third = f.start_seeded(3);
+    f.ready(&[1, 2, 3]).await;
+
+    drop(third);
+    let _third = f.start(3);
+    f.ready(&[3]).await;
+
+    drop(second);
+    std::fs::remove_dir_all(f.all.path().join("data2")).expect("lose the store");
+    let mut wiped = f.start(2);
+    f.ends_beside_its_cluster(2, &mut wiped).await;
+
+    let newcomer = &f.all.nodes[3];
+    let config = write_joining_config(f.all.path(), newcomer, std::slice::from_ref(newcomer));
+    let (_fourth, _) = spawn_node(f.all.path(), newcomer, &config);
+    let address = format!("127.0.0.1:{}", newcomer.peer_port);
+    let replace = [
+        "replace",
+        "--dead",
+        "2",
+        "--new",
+        "4",
+        "--address",
+        &address,
+    ];
+    let (code, out, err) = f.all.members_cli(&f.all.nodes[0], &token, &replace).await;
+    assert_eq!(code, 0, "replace:\n{out}\n{err}\n{}", f.all.logs());
+    f.ready(&[1, 3, 4]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_stopped_before_its_first_vote_starts_again() {
+    let f = ThreeOfFour::new();
+    let second = f.start(2);
+    f.logs_one_of(2, &[PEERS_CAN_ASK_IT]).await;
+    drop(second);
+
+    let pair = [f.all.nodes[0].clone(), f.all.nodes[2].clone()];
+    let _pair = pair.each_ref().map(|node| {
+        let config = write_config(f.all.path(), node, &pair);
+        spawn_node(f.all.path(), node, &config).0
+    });
+    f.ready(&[1, 3]).await;
+
+    let mut again = f.start(2);
+    f.logs_one_of(2, &[PEERS_CAN_ASK_IT, REFUSED]).await;
+    assert!(
+        again.0.try_wait().expect("try_wait").is_none() && !f.all.log_of(2).contains(REFUSED),
+        "it never voted, so it may join:\n{}",
+        f.all.log_of(2)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_node_of_a_new_cluster_is_refused_when_one_restarts_while_it_forms() {
+    const JOINED: &str = "joined cluster";
+    let moments = [
+        "Hearth identity server starting",
+        "storage engine opened",
+        PEERS_CAN_ASK_IT,
+        FORMED,
+        JOINED,
+    ];
+    let round = async |n: usize| {
+        let f = ThreeOfFour::new();
+        let (victim, moment) = (n % 3 + 1, moments[n % moments.len()]);
+        let watched = match moment {
+            FORMED => 1,
+            JOINED if victim == 1 => 2,
+            _ => victim,
+        };
+        let mut nodes = [1, 2, 3].map(|id| Some(f.start(id)));
+        f.logs_one_of(watched, &[moment]).await;
+        drop(nodes[victim - 1].take());
+        nodes[victim - 1] = Some(f.start(victim));
+        f.ready(&[1, 2, 3]).await;
+        assert!(
+            !f.all.logs().contains(REFUSED),
+            "round {n}, node {victim} restarted at {moment:?}:\n{}",
+            f.all.logs()
+        );
+    };
+    for n in (0..20).step_by(4) {
+        tokio::join!(round(n), round(n + 1), round(n + 2), round(n + 3));
+    }
 }
