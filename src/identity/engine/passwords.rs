@@ -18,6 +18,10 @@ pub(super) struct PasswordRows {
     watermark: Precondition,
 }
 
+fn is_older_than_days(created_at: i64, now: i64, days: u32) -> bool {
+    now.saturating_sub(created_at) > i64::from(days).saturating_mul(86_400_000_000)
+}
+
 impl EmbeddedIdentityEngine {
     pub(super) fn refuse_breached_password(
         &self,
@@ -376,9 +380,7 @@ impl CredentialEngine for EmbeddedIdentityEngine {
                     .password_policy_for_realm(realm_id)?
                     .and_then(|p| p.max_age_days);
                 if let Some(days) = max_age_days {
-                    let max_age_micros = i64::from(days) * 24 * 60 * 60 * 1_000_000;
-                    let now = self.clock.now().as_micros();
-                    if now - cred.created_at > max_age_micros {
+                    if is_older_than_days(cred.created_at, self.clock.now().as_micros(), days) {
                         return Err(IdentityError::PasswordExpired);
                     }
                 }
@@ -533,5 +535,18 @@ impl CredentialEngine for EmbeddedIdentityEngine {
     fn ip_login_retry_after_secs(&self, realm_id: &RealmId, ip: &str) -> u64 {
         let micros = self.ip_login_retry_after_micros(realm_id, ip);
         u64::try_from(micros).unwrap_or(0).div_ceil(1_000_000)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_older_than_days;
+
+    #[test]
+    fn a_stored_password_age_of_any_size_does_not_overflow() {
+        let day = 86_400_000_000;
+        assert!(!is_older_than_days(0, 30 * day, 30));
+        assert!(is_older_than_days(0, 30 * day + 1, 30));
+        assert!(!is_older_than_days(i64::MIN, i64::MAX, u32::MAX));
     }
 }

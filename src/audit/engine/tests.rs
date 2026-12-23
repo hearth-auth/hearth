@@ -1429,3 +1429,20 @@ fn a_time_before_1970_sorts_before_every_event() {
         .verify_integrity(&realm_id, None, None)
         .expect("verify"));
 }
+
+#[test]
+fn a_stored_retention_above_todays_limit_deletes_nothing() {
+    let (engine, realm_id, clock) = setup_with_clock();
+    engine
+        .append(&CreateAuditEvent {
+            realm_id: realm_id.clone(),
+            actor: "actor".to_string(),
+            action: AuditAction::UserCreated,
+            resource_type: "user".to_string(),
+            resource_id: "u".to_string(),
+            metadata: None,
+        })
+        .expect("append");
+    let cutoff = crate::audit::retention_cutoff(u32::MAX, clock.now());
+    assert_eq!(engine.prune_before(&realm_id, cutoff).expect("prune"), 0);
+}

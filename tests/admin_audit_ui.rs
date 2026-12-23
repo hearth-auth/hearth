@@ -778,7 +778,7 @@ async fn audit_list_marks_the_filtered_action_as_selected() {
 async fn a_retention_longer_than_the_time_since_1970_deletes_nothing() {
     let rig = build_rig();
     let csrf = "csrf-prune";
-    for days in [20_000, 20_800, 36_500, u32::MAX] {
+    for days in [20_000, 20_800, 36_500] {
         let name = format!("kept-{days}");
         let config = RealmConfig {
             audit_retention_days: Some(days),

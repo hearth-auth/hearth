@@ -31,6 +31,7 @@ pub(crate) mod otp;
 mod paging;
 pub mod prelude;
 pub mod ra_token;
+mod realm_limits;
 pub mod search;
 pub(crate) mod search_index;
 pub mod second_factors;

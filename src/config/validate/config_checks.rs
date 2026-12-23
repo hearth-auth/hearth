@@ -216,7 +216,7 @@ impl Config {
         }
 
         validate_auth_password_costs(&self.auth, issues);
-        validate_argon2_ceilings(&self.auth, self.realms.as_ref(), issues);
+        validate_argon2_ceilings(&self.auth, issues);
         validate_webauthn_preference(
             "auth.webauthn_resident_key",
             self.auth.webauthn_resident_key.as_deref(),

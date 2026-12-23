@@ -543,47 +543,21 @@ fn validate_auth_password_costs(auth: &AuthConfig, issues: &mut Vec<ValidationIs
     }
 }
 
-fn validate_argon2_ceilings(
-    auth: &AuthConfig,
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let mut check = |field: String, memory: Option<u32>, time: Option<u32>| {
-        if let Some(m) = memory.filter(|m| *m > crate::identity::ARGON2_MAX_MEMORY_KIB) {
-            issues.push(ValidationIssue {
-                field: format!("{field}.password_memory_cost"),
-                reason: format!(
-                    "{m} KiB is above the Argon2 memory ceiling of {} KiB (1 GiB) that every \
-                     stored-hash verifier enforces: credentials hashed with it could never be \
-                     verified",
-                    crate::identity::ARGON2_MAX_MEMORY_KIB
-                ),
-            });
-        }
-        if let Some(t) = time.filter(|t| *t > crate::identity::ARGON2_MAX_TIME_COST) {
-            issues.push(ValidationIssue {
-                field: format!("{field}.password_time_cost"),
-                reason: format!(
-                    "{t} is above the Argon2 time-cost ceiling of {} passes that every \
-                     stored-hash verifier enforces: credentials hashed with it could never be \
-                     verified",
-                    crate::identity::ARGON2_MAX_TIME_COST
-                ),
-            });
-        }
+fn validate_argon2_ceilings(auth: &AuthConfig, issues: &mut Vec<ValidationIssue>) {
+    let ceilings = crate::identity::RealmConfig {
+        password_memory_cost: auth.password_memory_cost,
+        password_time_cost: auth.password_time_cost,
+        ..crate::identity::RealmConfig::default()
     };
-    check(
-        "auth".to_string(),
-        auth.password_memory_cost,
-        auth.password_time_cost,
+    issues.extend(
+        ceilings
+            .exceeded_limits()
+            .into_iter()
+            .map(|limit| ValidationIssue {
+                field: format!("auth.{}", limit.setting),
+                reason: limit.reason,
+            }),
     );
-    for (name, realm) in realms.into_iter().flatten() {
-        check(
-            format!("realms.{name}"),
-            realm.password_memory_cost,
-            realm.password_time_cost,
-        );
-    }
 }
 
 #[must_use]
@@ -888,11 +862,17 @@ fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue
             }
         }
         let converted = realm.to_realm_config(name, &config.auth, config.email.branding.as_ref());
-        for error in converted.err().into_iter().flatten() {
-            issues.push(ValidationIssue {
+        match converted {
+            Ok(converted) => issues.extend(converted.exceeded_limits().into_iter().map(|limit| {
+                ValidationIssue {
+                    field: format!("realms.{name}.{}", limit.setting),
+                    reason: limit.reason,
+                }
+            })),
+            Err(errors) => issues.extend(errors.iter().map(|error| ValidationIssue {
                 field: format!("realms.{name}"),
                 reason: error.to_string(),
-            });
+            })),
         }
     }
 }

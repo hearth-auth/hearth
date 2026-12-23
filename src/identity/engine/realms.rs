@@ -187,6 +187,7 @@ impl EmbeddedIdentityEngine {
                         wh.validate()
                             .map_err(|reason| IdentityError::InvalidInput { reason })?;
                     }
+                    config.check_limits()?;
                     self.check_realm_argon2_floor(config)?;
                     realm.set_config(config.clone());
                 }
@@ -272,6 +273,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             wh.validate()
                 .map_err(|reason| IdentityError::InvalidInput { reason })?;
         }
+        config.check_limits()?;
         self.check_realm_argon2_floor(&config)?;
 
         let realm_signing_key = SigningKey::generate()?;

@@ -603,7 +603,9 @@ new version before you upgrade. New refusals:
   effect: remove them;
 - a `server.bind_address` that is a name and not an IP address, a `server.default_realm` that the
   file does not declare, and a `security.dpop_nonce_secret` or `security.key_encryption_key` that is
-  not 64 hex characters.
+  not 64 hex characters;
+- a `max_age_days` above `36500`, and a session timeout, a duration or an Argon2 cost above its
+  limit. If passwords must never expire, leave `max_age_days` out.
 
 ## Cluster upgrades
 
