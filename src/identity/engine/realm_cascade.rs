@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::runtime::Handle;
 
-use crate::core::RealmId;
+use crate::core::{LockUnpoisoned, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::types::Realm;
@@ -249,8 +249,7 @@ impl RunningDelete {
         realm_id: &RealmId,
     ) -> Option<Self> {
         running
-            .lock()
-            .expect("running deletes")
+            .lock_unpoisoned()
             .insert(realm_id.clone())
             .then(|| Self {
                 realm_id: realm_id.clone(),
@@ -261,9 +260,6 @@ impl RunningDelete {
 
 impl Drop for RunningDelete {
     fn drop(&mut self) {
-        self.running
-            .lock()
-            .expect("running deletes")
-            .remove(&self.realm_id);
+        self.running.lock_unpoisoned().remove(&self.realm_id);
     }
 }

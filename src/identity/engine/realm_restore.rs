@@ -1,9 +1,9 @@
 use std::collections::HashSet;
-use std::sync::{MutexGuard, PoisonError};
+use std::sync::MutexGuard;
 
 use zeroize::Zeroizing;
 
-use crate::core::RealmId;
+use crate::core::{LockUnpoisoned, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::tokens::SigningKey;
@@ -17,9 +17,7 @@ use super::{control, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
     fn local_restores(&self) -> MutexGuard<'_, HashSet<RestoreRunId>> {
-        self.running_realm_restores
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.running_realm_restores.lock_unpoisoned()
     }
 
     pub(super) fn claimed_restore(&self, start: &RealmRestoreStart) -> UnfinishedRestore {
