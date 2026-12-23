@@ -1192,8 +1192,8 @@ fn validate_migration_sources(
                 field: format!("realms.{second}"),
                 reason: format!(
                     "the realms '{first}' and '{second}' both take their users from the realm \
-                     '{source}'; a source realm is migrated once, so the second one would get \
-                     no users. Remove `migrate_from` or `copy_from` from one of them"
+                     '{source}', and one start does that for one realm. Remove `migrate_from` or \
+                     `copy_from` from one of them; a copy can follow at a later start"
                 ),
             });
         }
