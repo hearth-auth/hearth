@@ -58,6 +58,11 @@ describe("IntrospectionClient.introspect()", () => {
     }
   });
 
+  it.each(["true", 1, null, undefined])("active %j is not an active token", async (active) => {
+    stub(Response.json({ active, sub: "u1" }));
+    expect((await makeClient().introspect("tok")).active).toBe(false);
+  });
+
   it("passes token_type_hint when provided", async () => {
     const spy = stub(new Response(JSON.stringify({ active: true })));
     await makeClient().introspect("tok", "refresh_token");

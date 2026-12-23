@@ -101,7 +101,9 @@ export class IntrospectionClient {
       throw new IntrospectionError(`Introspection endpoint returned HTTP ${resp.status}`);
     }
     try {
-      return (await resp.json()) as IntrospectionResult;
+      const result = (await resp.json()) as IntrospectionResult;
+      // Only the JSON boolean counts: the string "false" is truthy too.
+      return { ...result, active: result.active === true };
     } catch (err) {
       throw new IntrospectionError("Introspection response is not valid JSON", err);
     }

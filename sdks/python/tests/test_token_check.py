@@ -439,3 +439,21 @@ def test_a_dpop_bound_token_is_refused_with_the_reason(run, mode, hearth):
     assert (status, seen) == (401, [])
     assert 'error="invalid_token"' in challenge
     assert "does not check DPoP proofs" in challenge
+
+
+@pytest.mark.parametrize("permission", [None, ""])
+def test_a_permission_that_is_not_set_is_refused_at_setup(permission):
+    client = HearthClient(BASE, "acme")
+    dep = HearthFastAPIDep(client=client, mode="embedded")
+    for set_up in (
+        lambda: RequirePermissionMiddleware(
+            None, client=client, permission=permission, mode="embedded"
+        ),
+        lambda: WsgiPermissionMiddleware(
+            None, client=client, permission=permission, mode="embedded"
+        ),
+        lambda: require_permission(permission, client=client, mode="embedded"),
+        lambda: fastapi_permission(permission, dep=dep),
+    ):
+        with pytest.raises(ConfigurationError, match="permission is empty"):
+            set_up()
