@@ -11,7 +11,9 @@ use hearth::identity::{
     RegisterClientRequest, SessionContext,
 };
 use hearth::protocol::http::{router, AppState};
-use hearth::rbac::{AssignRoleRequest, Scope, Subject};
+use hearth::rbac::{
+    AssignRoleRequest, CreateGroupRequest, CreateRoleRequest, GroupMember, RoleId, Scope, Subject,
+};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -522,4 +524,108 @@ async fn renaming_roles_gives_nobody_a_role_the_caller_cannot_grant() {
             "the member keeps its role"
         );
     }
+}
+
+#[tokio::test]
+async fn a_superuser_past_the_first_page_still_stops_a_sub_admin() {
+    let f = Fixture::new().await;
+    let caller = f.admin("hearth.realm.admin");
+    let rbac = f.h.rbac();
+    let superuser_role = rbac
+        .get_role_by_name(&f.realm, "realm.admin")
+        .expect("lookup")
+        .expect("seed role")
+        .id;
+    let new_role = |name: String, parent_roles: Vec<RoleId>| {
+        let req = CreateRoleRequest {
+            name,
+            parent_roles,
+            ..CreateRoleRequest::default()
+        };
+        rbac.create_role(&f.realm, &req).expect("create role").id
+    };
+    let assign = |user: &UserId, role_id: &RoleId| {
+        let req = AssignRoleRequest {
+            subject: Subject::User(user.clone()),
+            role_id: role_id.clone(),
+            scope: Scope::Realm,
+            assigned_by: None,
+        };
+        rbac.assign_role(&f.realm, &req).expect("assign role").id
+    };
+
+    let group = rbac
+        .create_group(
+            &f.realm,
+            &CreateGroupRequest {
+                name: "Everyone".into(),
+                slug: "everyone".into(),
+                description: None,
+            },
+        )
+        .expect("group")
+        .id;
+    let superuser = f.user("superuser");
+    let direct = assign(&superuser, &superuser_role);
+    let members = (1..=200).map(|n| UserId::new(uuid::Uuid::from_u128(n)));
+    for member in members.chain([superuser]) {
+        rbac.add_group_member(&f.realm, &group, &GroupMember::User(member))
+            .expect("member");
+    }
+    let uri = format!("/admin/groups/{}", group.as_uuid());
+    let (status, answer) = f.call("DELETE", &uri, &caller, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "group: {answer}");
+
+    let seeded = rbac
+        .list_roles(&f.realm, None, 200)
+        .expect("roles")
+        .items
+        .len();
+    for n in seeded..200 {
+        new_role(format!("pad-{n:03}"), vec![]);
+    }
+    let lead = new_role("zzz-lead".into(), vec![superuser_role.clone()]);
+    rbac.unassign_role(&f.realm, &direct).expect("unassign");
+    assign(&f.user("lead"), &lead);
+    let uri = format!("/admin/roles/{}", superuser_role.as_uuid());
+    let body = json!({"permissions": []});
+    let (status, answer) = f.call("PATCH", &uri, &caller, Some(&body)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "role: {answer}");
+}
+
+#[tokio::test]
+async fn a_sub_admin_cannot_stop_a_superuser_from_resolving_with_a_parent_chain() {
+    let f = Fixture::new().await;
+    let caller = f.admin("hearth.realm.admin");
+    f.admin("realm.admin");
+    let superuser_role =
+        f.h.rbac()
+            .get_role_by_name(&f.realm, "realm.admin")
+            .expect("lookup")
+            .expect("seed role")
+            .id;
+
+    let mut below = superuser_role.as_uuid().to_string();
+    let mut answers = Vec::new();
+    for n in 0..11 {
+        let (_, role) = f.create_role(&caller, &format!("link-{n:02}")).await;
+        let above = role["id"].as_str().expect("role id").to_string();
+        let body = json!({"parent_roles": [above]});
+        let uri = format!("/admin/roles/{below}");
+        let (status, answer) = f.call("PATCH", &uri, &caller, Some(&body)).await;
+        answers.push((status, answer["error"].clone()));
+        below = above;
+    }
+    let refused = answers.pop().expect("eleven answers");
+    assert!(
+        answers.iter().all(|(s, _)| *s == StatusCode::OK),
+        "{answers:?}"
+    );
+    assert_eq!(
+        refused,
+        (StatusCode::PAYLOAD_TOO_LARGE, json!("resource_exhausted"))
+    );
+    f.h.rbac()
+        .resolve_role_permissions(&f.realm, &superuser_role)
+        .expect("the superuser role still resolves");
 }

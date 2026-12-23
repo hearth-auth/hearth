@@ -41,7 +41,7 @@ impl RoleEngine for EmbeddedRbacEngine {
             updated_at: now,
         };
 
-        self.check_role_parents_no_cycle(realm_id, &role.id, &role.parent_roles)?;
+        self.check_role_parents(realm_id, &role.id, &role.parent_roles)?;
 
         self.store_named_role(realm_id, &role)?;
 
@@ -100,7 +100,9 @@ impl RoleEngine for EmbeddedRbacEngine {
                     return Err(RbacError::RoleNotFound);
                 }
             }
-            self.check_role_parents_no_cycle(realm_id, role_id, parents)?;
+            if !parents.iter().all(|p| role.parent_roles.contains(p)) {
+                self.check_new_role_parents(realm_id, role_id, parents)?;
+            }
             role.parent_roles.clone_from(parents);
         }
 
@@ -206,32 +208,14 @@ impl RoleEngine for EmbeddedRbacEngine {
         limit: usize,
     ) -> Result<Page<Role>, RbacError> {
         let prefix = keys::role_name_scan_prefix(realm_id);
-        let end = keys::prefix_end(&prefix);
-        let start = match cursor {
-            Some(c) => {
-                let mut v = prefix.clone();
-                v.extend_from_slice(c.as_bytes());
-                v.push(0);
-                v
-            }
-            None => prefix.clone(),
-        };
-        let entries = self.store.scan(realm_id, &start, &end)?;
-
-        let mut items = Vec::new();
-        let mut next_cursor = None;
+        let (entries, next_cursor) = self.page_of(realm_id, &prefix, cursor, limit)?;
+        let mut items = Vec::with_capacity(entries.len());
         for entry in entries {
-            if items.len() >= limit {
-                let name_bytes = &entry.key[prefix.len()..];
-                next_cursor = Some(String::from_utf8_lossy(name_bytes).to_string());
-                break;
-            }
             let id: RoleId = Self::de(&entry.value)?;
             if let Some(role) = self.load_role(realm_id, &id)? {
                 items.push(role);
             }
         }
-
         Ok(Page { items, next_cursor })
     }
 }

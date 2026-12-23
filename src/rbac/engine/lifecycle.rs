@@ -202,7 +202,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                     role.status = RoleStatus::Active;
                     role.yaml_managed = true;
                     role.updated_at = now;
-                    self.check_role_parents_no_cycle(realm_id, &role.id, &role.parent_roles)?;
+                    self.check_role_parents(realm_id, &role.id, &role.parent_roles)?;
                     let role_key = keys::encode_role(&role.id);
                     self.store.put(realm_id, &role_key, &Self::ser(&role)?)?;
                 }
@@ -222,7 +222,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                 created_at: now,
                 updated_at: now,
             };
-            self.check_role_parents_no_cycle(realm_id, &role.id, &role.parent_roles)?;
+            self.check_role_parents(realm_id, &role.id, &role.parent_roles)?;
             self.store_named_role(realm_id, &role)?;
         }
         Ok(())
