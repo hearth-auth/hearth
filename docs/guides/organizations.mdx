@@ -169,11 +169,23 @@ const perms = await res.json();
 </TabItem>
 <TabItem value="go" label="Go">
 
+`client.Permissions(ctx, accessToken)` takes no org parameter either:
+
 ```go
-perms, err := client.Permissions(ctx, accessToken,
-    hearth.WithOrgID("<org uuid>"),
-)
+req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+    "https://hearth.example.com/v1/me/permissions?org_id=<org-uuid>", nil)
 if err != nil {
+    return err
+}
+req.Header.Set("Authorization", "Bearer "+accessToken)
+req.Header.Set("X-Realm-ID", "<realm-id>")
+resp, err := http.DefaultClient.Do(req)
+if err != nil {
+    return err
+}
+defer resp.Body.Close()
+var perms hearth.MePermissionsResponse
+if err := json.NewDecoder(resp.Body).Decode(&perms); err != nil {
     return err
 }
 // perms.Roles, perms.Groups, perms.Permissions — includes org-scoped entries
@@ -182,17 +194,19 @@ if err != nil {
 </TabItem>
 <TabItem value="python" label="Python">
 
+`client.permissions(access_token)` takes no org parameter either:
+
 ```python
-perms = client.me_permissions(access_token, org_id="<org uuid>")
-# perms.roles, perms.groups, perms.permissions — includes org-scoped entries
-```
+import httpx
 
-</TabItem>
-<TabItem value="php" label="PHP">
-
-```php
-$perms = $hearth->mePermissions($accessToken, orgId: '<org uuid>');
-// $perms->roles, $perms->groups, $perms->permissions — includes org-scoped entries
+resp = httpx.get(
+    "https://hearth.example.com/v1/me/permissions",
+    params={"org_id": "<org-uuid>"},
+    headers={"Authorization": f"Bearer {access_token}", "X-Realm-ID": "<realm-id>"},
+)
+resp.raise_for_status()
+perms = resp.json()
+# perms["roles"], perms["groups"], perms["permissions"] — includes org-scoped entries
 ```
 
 </TabItem>

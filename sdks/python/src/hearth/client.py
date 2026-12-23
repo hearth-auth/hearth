@@ -184,13 +184,11 @@ class HearthClient:
         :param code: Authorization code from the callback ``code`` query parameter.
         :param code_verifier: PKCE verifier returned by :meth:`begin_login`.
         :param redirect_uri: Same ``redirect_uri`` used in :meth:`begin_login`.
-        :raises ConfigurationError: if ``client_id`` or ``client_secret`` are not set.
+        :raises ConfigurationError: if ``client_id`` is not set.
         :raises HearthError: on non-200 HTTP responses.
         """
-        if not self._client_id or not self._client_secret:
-            raise ConfigurationError(
-                "client_id and client_secret are required for complete_login"
-            )
+        if not self._client_id:
+            raise ConfigurationError("client_id is required for complete_login")
         return self.exchange_code(
             code, self._client_id, self._client_secret, redirect_uri, code_verifier
         )
@@ -223,18 +221,22 @@ class HearthClient:
         self,
         code: str,
         client_id: str,
-        client_secret: str,
+        client_secret: str | None,
         redirect_uri: str,
         code_verifier: str | None = None,
     ) -> TokenResponse:
-        """Exchange an authorization code for tokens."""
+        """Exchange an authorization code for tokens.
+
+        A public client has no secret: pass ``None`` for *client_secret*.
+        """
         body = {
             "grant_type": "authorization_code",
             "code": code,
             "client_id": client_id,
-            "client_secret": client_secret,
             "redirect_uri": redirect_uri,
         }
+        if client_secret:
+            body["client_secret"] = client_secret
         if code_verifier:
             body["code_verifier"] = code_verifier
 
@@ -247,18 +249,17 @@ class HearthClient:
         self,
         refresh_token: str,
         client_id: str,
-        client_secret: str,
+        client_secret: str | None = None,
     ) -> TokenResponse:
-        """Refresh an access token."""
-        resp = self._http.post(
-            f"{self._base}/token",
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
-        )
+        """Refresh an access token. A public client has no *client_secret*."""
+        body = {
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": client_id,
+        }
+        if client_secret:
+            body["client_secret"] = client_secret
+        resp = self._http.post(f"{self._base}/token", data=body)
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return TokenResponse(**resp.json())
@@ -458,7 +459,7 @@ class HearthClient:
         """Call POST /realms/{realm_id}/introspect (RFC 7662) to inspect a token.
 
         The response includes a ``mode`` field echoing the ``access_token_authorization``
-        setting on the issuing client.  Callers in introspection mode MUST compare this
+        setting of the client that asks.  Callers in introspection mode MUST compare this
         against their configured expected mode and reject on mismatch.
 
         Introspection serves CONFIDENTIAL clients only: Hearth answers a public

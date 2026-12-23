@@ -319,9 +319,9 @@ export class HearthClient {
    * `mode` field against `expectedMode` from config.
    *
    * Throws {@link AuthorizationModeMismatchError} when `expectedMode` is set
-   * and the answer for an active token echoes a different mode, or none. This catches misconfigured
-   * deployments where the resource server and the issuing client disagree on
-   * the permission delivery strategy.
+   * and the answer for an active token echoes a different mode, or none. Hearth echoes the mode that
+   * this client is registered with, so a mismatch means that the registration
+   * and `expectedMode` disagree.
    *
    * @param tokenTypeHint - Optional RFC 7662 `token_type_hint`.
    * @throws {@link ConfigurationError} when `clientId`/`clientSecret` are absent.

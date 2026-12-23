@@ -10,7 +10,7 @@ Go client for the [Hearth](https://github.com/hearth-auth/hearth) identity API.
 go get github.com/hearth-auth/hearth/sdks/go/v4@latest
 ```
 
-The module is versioned in lockstep with the server, and its path carries the major version:
+The module path carries the major version:
 `.../sdks/go/v4` for 4.x (`.../sdks/go/v3` for 3.x). Go resolves a v2 or later tag only for a module path that ends in
 `/vN`. Until 2026-10, the path had no suffix, so `go get github.com/hearth-auth/hearth/sdks/go`
 still stops at `v1.6.11`; the versions are listed at
@@ -27,6 +27,14 @@ client := hearth.NewClient("https://hearth.example.com", "<your-realm-id>")
 `Client` wraps the Hearth HTTP API for auth code flows, token management, JWKS retrieval, and live RBAC claim resolution. All methods are safe to call concurrently.
 
 The token, device-authorization, introspection, userinfo and JWKS URLs come from the discovery document at `{baseURL}/.well-known/openid-configuration`, fetched once per client; a failed discovery returns `*hearth.DiscoveryError`. Every HTTP call times out after `hearth.DefaultHTTPTimeout` (10 s); `hearth.WithHTTPTimeout(d)` sets another limit.
+
+### ID tokens
+
+The SDK does not verify ID tokens. `VerifyToken` is for access tokens; it refuses an ID token, whose
+`aud` is your client ID.
+To read who signed in, call the userinfo endpoint with the access token. If you need the
+claims of the ID token itself, verify it with an OpenID Connect library: signature, `iss`,
+`aud` (your client ID), `exp` and `nonce`.
 
 ### Audience
 
@@ -50,69 +58,44 @@ An empty `WithAudience` value is ignored and keeps the default. The client ID is
 PKCE is the secure default for every OAuth authorization code flow — required for public clients, recommended for confidential clients.
 
 ```go
-package main
-
-import (
-    "context"
-    "crypto/rand"
-    "crypto/sha256"
-    "encoding/base64"
-    "encoding/hex"
-    "fmt"
-
-    "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+client := hearth.NewClient("https://hearth.example.com", "<your-realm-id>",
+    hearth.WithClientCredentials("<client-id>", "<client-secret>"), // "" for a public client
 )
 
-func pkce() (verifier, challenge string) {
-    raw := make([]byte, 32)
-    rand.Read(raw)
-    verifier = hex.EncodeToString(raw) // 64 unreserved chars, valid per RFC 7636
-    sum := sha256.Sum256([]byte(verifier))
-    challenge = base64.RawURLEncoding.EncodeToString(sum[:])
-    return
+// GET /login: build the URL with a fresh PKCE verifier and state, and keep both in the session.
+func loginHandler(w http.ResponseWriter, r *http.Request) {
+    login, err := client.BeginLogin(r.Context(), "https://app.example.com/callback", "openid profile email")
+    if err != nil {
+        http.Error(w, "login is not available", http.StatusBadGateway)
+        return
+    }
+    setSession(r, "state", login.State)
+    setSession(r, "code_verifier", login.CodeVerifier)
+    http.Redirect(w, r, login.AuthorizationURL, http.StatusFound)
 }
 
-func main() {
-    ctx := context.Background()
-    client := hearth.NewClient("https://hearth.example.com", "<your-realm-id>")
-
-    // 1. Generate PKCE verifier and challenge
-    codeVerifier, codeChallenge := pkce()
-
-    // 2. Start the authorization request
-    authResp, err := client.Authorize(ctx, hearth.AuthorizeRequest{
-        ClientID:    "<client-id>",
-        RedirectURI: "https://app.example.com/callback",
-        Scope:       "openid profile email",
-        State:       hex.EncodeToString(func() []byte { b := make([]byte, 16); rand.Read(b); return b }()),
-        UserID:      "<authenticated-user-uuid>", // resolved user on your backend
-    })
-    if err != nil {
-        panic(err)
+// GET /callback: check state, then exchange the code.
+func callbackHandler(w http.ResponseWriter, r *http.Request) {
+    state := getSession(r, "state")
+    if state == "" || r.URL.Query().Get("state") != state {
+        http.Error(w, "state mismatch", http.StatusBadRequest)
+        return
     }
-
-    // 3. Exchange the code for tokens
-    tokens, err := client.ExchangeCode(ctx, hearth.TokenRequest{
-        ClientID:    "<client-id>",
-        Code:        authResp.Code,
-        RedirectURI: "https://app.example.com/callback",
-    })
+    tokens, err := client.CompleteLogin(r.Context(), r.URL.Query().Get("code"),
+        getSession(r, "code_verifier"), "https://app.example.com/callback")
     if err != nil {
-        panic(err)
+        http.Error(w, "login failed", http.StatusBadGateway)
+        return
     }
+    // tokens.AccessToken, tokens.ExpiresIn, tokens.RefreshToken
 
-    fmt.Println("access_token:", tokens.AccessToken)
-    fmt.Println("expires_in:  ", tokens.ExpiresIn)
-
-    // 4. Refresh before expiry
-    refreshed, err := client.RefreshTokens(ctx, "<client-id>", tokens.RefreshToken)
-    _ = refreshed
-    _ = codeVerifier
-    _ = codeChallenge
+    // Before the access token expires:
+    refreshed, err := client.RefreshTokens(r.Context(), "<client-id>", tokens.RefreshToken)
+    _, _ = refreshed, err
 }
 ```
 
-> **PKCE:** Pass `codeVerifier` / `codeChallenge` through your existing auth-request mechanism. `AuthorizeRequest` does not yet carry PKCE fields directly — send them as additional form parameters or open an issue if you need first-class PKCE support in the SDK.
+`setSession` and `getSession` stand for your own server-side session.
 
 ---
 
@@ -593,22 +576,55 @@ agent_auth:
     advanced: true   # /v1/aats, /v1/transaction-tokens, /v1/spiffe-mappings
 ```
 
+The SDK has no methods for these routes yet. The samples below call them with this helper:
+
+```go
+// post sends body as JSON with an admin bearer token, and returns the decoded answer.
+func post(ctx context.Context, path string, body any) (map[string]any, error) {
+    payload, err := json.Marshal(body)
+    if err != nil {
+        return nil, err
+    }
+    req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+path, bytes.NewReader(payload))
+    if err != nil {
+        return nil, err
+    }
+    req.Header.Set("Content-Type", "application/json")
+    req.Header.Set("Authorization", "Bearer "+adminToken)
+    req.Header.Set("X-Realm-ID", realmID)
+    resp, err := http.DefaultClient.Do(req)
+    if err != nil {
+        return nil, err
+    }
+    defer resp.Body.Close()
+    if resp.StatusCode >= 300 {
+        return nil, fmt.Errorf("%s: HTTP %d", path, resp.StatusCode)
+    }
+    var out map[string]any
+    return out, json.NewDecoder(resp.Body).Decode(&out)
+}
+```
+
 ### Agent CRUD + API keys
 
 ```go
 // Create an agent
 agentBody := map[string]interface{}{
-    "realm_id":     realmID,
     "display_name": "my-agent",
+    "owner_type":   "user",
+    "owner_id":     ownerUserID,
     "capabilities": []string{"urn:hearth:capability:docs:read"},
 }
 // POST /v1/agents with admin bearer token
-agent, err := hearthClient.Post(ctx, "/v1/agents", agentBody)
+agent, err := post(ctx, "/v1/agents", agentBody)
+if err != nil {
+    return err
+}
 
 // Issue an API key
-key, err := hearthClient.Post(ctx, fmt.Sprintf("/v1/agents/%s/credentials/keys", agentID),
-    map[string]string{"description": "prod key"})
-// key["api_key"] is the long-lived bearer credential
+key, err := post(ctx, fmt.Sprintf("/v1/agents/%s/credentials/keys", agent["id"]),
+    map[string]string{"label": "prod key"})
+// key["key"] is the long-lived bearer credential
 ```
 
 ### DPoP-bound tokens (RFC 9449)
@@ -665,34 +681,35 @@ resp, _ := http.PostForm(baseURL+"/token", vals)
 ### AATs and Transaction Tokens (Phase D)
 
 ```go
+// These routes take the bare UUID of an agent.
+agentUUID := strings.TrimPrefix(agent["id"].(string), "agt_")
+
 // Issue root AAT
-rootAat, _ := hearthClient.Post(ctx, "/v1/aats", map[string]interface{}{
-    "realm_id": realmID,
-    "agent_id": agentID,
-    "tools":    []map[string]interface{}{{"tool_name": "read_docs", "constraints": nil}},
+rootAat, _ := post(ctx, "/v1/aats", map[string]interface{}{
+    "agent_id": agentUUID,
+    "tools":    []map[string]interface{}{{"tool": "read_docs", "actions": []string{"read"}}},
+    "scope":    []string{},
     "expires_in_secs": 3600,
 })
 
 // Derive child AAT (narrowed scope)
-childAat, _ := hearthClient.Post(ctx, "/v1/aats/derive", map[string]interface{}{
-    "realm_id":      realmID,
-    "parent_token":  rootAat["token"],
-    "tools":         []map[string]interface{}{{"tool_name": "read_docs", "constraints": nil}},
+childAat, _ := post(ctx, "/v1/aats/derive", map[string]interface{}{
+    "parent_aat": rootAat["aat"],
+    "tools":      []map[string]interface{}{{"tool": "read_docs", "actions": []string{"read"}}},
+    "scope":      []string{},
     "expires_in_secs": 300,
 })
 
 // Issue transaction token (agent-a → agent-b, single-use, 60s TTL)
-txn, _ := hearthClient.Post(ctx, "/v1/transaction-tokens", map[string]interface{}{
-    "realm_id":             realmID,
-    "requesting_agent_id":  agentAID,
-    "target_agent_id":      agentBID,
-    "txn_id":               "txn-" + uuid.New().String(),
+txn, _ := post(ctx, "/v1/transaction-tokens", map[string]interface{}{
+    "requesting_agent_id": agentUUID,
+    "target_agent_id":     targetAgentUUID,
+    "txn_id":              "txn-" + uuid.New().String(),
 })
 
 // Consume (second call returns 409 — replay prevention)
-_, _ = hearthClient.Post(ctx, "/v1/transaction-tokens/consume", map[string]interface{}{
-    "realm_id": realmID,
-    "token":    txn["token"],
+_, _ = post(ctx, "/v1/transaction-tokens/consume", map[string]interface{}{
+    "token": txn["token"],
 })
 ```
 

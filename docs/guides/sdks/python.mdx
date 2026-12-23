@@ -24,6 +24,8 @@ Add token verification and permission checks to a Python service in under 5 minu
 pip install hearth-sdk
 ```
 
+Needs Python 3.11 or later.
+
 ## Start Hearth locally
 
 ```bash
@@ -68,7 +70,8 @@ def login():
 
 @app.route("/callback")
 def callback():
-    if request.args["state"] != session["oauth_state"]:
+    state = session.pop("oauth_state", None)
+    if not state or request.args.get("state") != state:
         return "state mismatch", 400
     tokens = client.complete_login(
         code=request.args["code"],
@@ -86,8 +89,10 @@ def callback():
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, JSONResponse
 from hearth import HearthClient
+from starlette.middleware.sessions import SessionMiddleware  # needs itsdangerous
 
 app = FastAPI()
+app.add_middleware(SessionMiddleware, secret_key="your-secret-key")
 client = HearthClient(
     base_url="https://hearth.example.com",
     realm_id="<realm_id>",
@@ -96,7 +101,7 @@ client = HearthClient(
 )
 
 @app.get("/login")
-async def login(request: Request):
+def login(request: Request):
     result = client.begin_login(
         redirect_uri="https://myapp.example.com/callback",
         scopes="openid profile email",
@@ -106,8 +111,8 @@ async def login(request: Request):
     return RedirectResponse(result.authorization_url)
 
 @app.get("/callback")
-async def callback(request: Request, code: str, state: str):
-    if state != request.session.get("oauth_state"):
+def callback(request: Request, code: str, state: str):
+    if not state or state != request.session.pop("oauth_state", None):
         return JSONResponse({"error": "state mismatch"}, status_code=400)
     tokens = client.complete_login(
         code=code,
@@ -145,7 +150,8 @@ def login(request):
     return redirect(result.authorization_url)
 
 def callback(request):
-    if request.GET.get("state") != request.session.get("oauth_state"):
+    state = request.session.pop("oauth_state", None)
+    if not state or request.GET.get("state") != state:
         return JsonResponse({"error": "state mismatch"}, status=400)
     tokens = client.complete_login(
         code=request.GET["code"],
@@ -195,6 +201,14 @@ except TokenExpiredError:
 except TokenInvalidError:
     pass  # 401 — reject the request
 ```
+
+### ID tokens
+
+The SDK does not verify ID tokens. `verify_token` is for access tokens; it refuses an ID token, whose
+`aud` is your client ID.
+To read who signed in, call the userinfo endpoint with the access token. If you need the
+claims of the ID token itself, verify it with an OpenID Connect library: signature, `iss`,
+`aud` (your client ID), `exp` and `nonce`.
 
 ### Audience
 
@@ -501,8 +515,8 @@ generated from `docs/api/openapi.json` by `openapi-python-client`
 
 `sdks/python/conformance/run.sh` runs the shared SDK scenarios
 (`sdks/conformance/scenarios.yaml`) through this SDK's public API. `make
-sdk-conformance` runs it against live servers, next to the TypeScript, Go and
-PHP runners, and fails when an SDK gives a different answer.
+sdk-conformance` runs it against live servers, next to the other SDKs'
+runners, and fails when an SDK gives a different answer.
 
 ## Error types
 

@@ -19,8 +19,8 @@ export interface IntrospectionResult {
   /** OAuth client that requested the token (when active and present). */
   client_id?: string;
   /**
-   * Access-token authorization mode echoed from the issuing client config.
-   * Present only when the Hearth server is HEA-922+.
+   * Access-token authorization mode of the client that asks (this one), from
+   * its registration.
    * Values: `"embedded"` | `"introspection"` | `"decision"`.
    */
   mode?: string;

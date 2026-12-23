@@ -16,8 +16,8 @@ npm install @hearth-auth/sdk
 ```
 
 **Peer dependencies:** both optional. React 17–19 is needed only for
-`@hearth-auth/sdk/react`. Next.js 14 or later is needed only for
-`@hearth-auth/sdk/nextjs` and `@hearth-auth/sdk/nextjs/edge`. The `HearthClient`
+`@hearth-auth/sdk/react`. Next.js (14.2.25 or later in the 14 line, or 15.2.3 and
+later) is needed only for `@hearth-auth/sdk/nextjs` and `@hearth-auth/sdk/nextjs/edge`. The `HearthClient`
 and `createHearth` factory work in any TypeScript environment.
 
 One package covers the browser and the server:
@@ -122,7 +122,8 @@ const client = new HearthApiClient({
 });
 
 // Verify state before exchanging the code
-if (new URLSearchParams(window.location.search).get("state") !== sessionStorage.getItem("oauth_state")) {
+const state = sessionStorage.getItem("oauth_state");
+if (!state || new URLSearchParams(window.location.search).get("state") !== state) {
   throw new Error("state mismatch");
 }
 
@@ -310,6 +311,14 @@ checks that itself and throws `TokenNotYetValidError`. The clock-skew allowance 
 after the re-fetch throws `TokenInvalidError`; `JWKSFetchError` means the JWKS
 endpoint itself failed.
 
+### ID tokens
+
+The SDK does not verify ID tokens. `verifyToken` is for access tokens; it refuses an ID token, whose
+`aud` is your client ID.
+To read who signed in, call the userinfo endpoint with the access token. If you need the
+claims of the ID token itself, verify it with an OpenID Connect library: signature, `iss`,
+`aud` (your client ID), `exp` and `nonce`.
+
 ### Audience
 
 Every access-token verification checks `aud` (RFC 9068 §4); the check cannot
@@ -399,7 +408,7 @@ HTTP 429 is surfaced as `OAuthFlowError`.
 
 On a Node.js server, `HearthClient` handles the OAuth callback, verifies incoming bearer
 tokens, and protects Express and Fastify routes. Create one `HearthClient` per process so the
-discovery document and JWKS cache are shared. Requires Node.js 18 or later.
+discovery document and JWKS cache are shared. Requires Node.js 20 or later.
 
 ### Login with PKCE on the server
 
@@ -427,7 +436,7 @@ app.get("/login", async (req, res) => {
 });
 
 app.get("/callback", async (req, res) => {
-  if (req.query.state !== req.session.oauth.state) {
+  if (!req.session.oauth || req.query.state !== req.session.oauth.state) {
     return res.status(400).send("state mismatch");
   }
   const tokens = await client.completeLogin(
@@ -671,7 +680,7 @@ The middleware in [Server-side (Node.js)](#server-side-nodejs) answers 401 to a
 
 `sdks/typescript/conformance/run.sh` runs the shared SDK scenarios
 (`sdks/conformance/scenarios.yaml`) through this SDK's public API. `make
-sdk-conformance` runs it against live servers, next to the Go, Python and PHP
+sdk-conformance` runs it against live servers, next to the other SDKs'
 runners, and fails when an SDK gives a different answer.
 
 ## Runnable example

@@ -335,7 +335,7 @@ type IntrospectResponse struct {
 	TokenType string `json:"token_type,omitempty"`
 	// Iss is the issuer.
 	Iss string `json:"iss,omitempty"`
-	// Mode is the access-token authorization mode echoed from the issuing client.
+	// Mode is the access-token authorization mode of the client that asked.
 	Mode string `json:"mode,omitempty"`
 	// Permissions is the live-resolved permission set (Introspection/Decision modes only).
 	Permissions []string `json:"permissions,omitempty"`
