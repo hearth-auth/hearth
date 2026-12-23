@@ -19,6 +19,7 @@ import time
 import httpx
 import jwt
 
+from ._secure_url import require_secure_url
 from .errors import JWKSFetchError, TokenInvalidError
 
 #: Default TTL when the server provides no Cache-Control header (5 minutes).
@@ -52,6 +53,7 @@ class JwksCache:
         ttl: float | None = None,
         timeout: float | httpx.Timeout | None = 10.0,
     ) -> None:
+        require_secure_url(jwks_url, "jwks_url")
         self._url = jwks_url
         self._configured_ttl: float = ttl if ttl is not None else _DEFAULT_TTL
         self._ttl: float = self._configured_ttl

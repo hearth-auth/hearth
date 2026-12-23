@@ -9,11 +9,18 @@ All notable changes to `hearth-python` are documented here.
   issuer Hearth advertises (e.g. `https://hearth.example.com/realms/acme`) or the server root;
   the realm discovery, the expected `iss` and the realm-scoped paths are derived from whichever
   you set, so both configure every call. A `realm_id` that names a different realm than a
-  `/realms/{name}` base URL raises `ConfigurationError` at construction.
-- **Breaking: a plaintext `http` base URL on a non-loopback host is refused.** `HearthClient(...)`
-  and `AdminClient(...)` raise `ConfigurationError` unless `base_url` is `https`; plaintext `http`
-  is allowed only for a loopback host. If your backend uses an internal address such as
-  `http://hearth:8420`, set the public issuer URL instead.
+  `/realms/{name}` base URL raises `ConfigurationError` at construction. `permissions()`,
+  `userinfo()` and `check_permission()` reach the realm by its path (no `X-Realm-ID`) when the
+  realm name is known, so one client can both verify realm tokens and run live permissions and the
+  decision; only a bare realm UUID keeps the host-root path with the header.
+- **`check_permission()` raises `ConfigurationError` on a `400`.** It still fails closed
+  (`allowed=False`, no raise) on a network error or a `5xx`, but a `400` — a malformed request,
+  e.g. a misconfigured realm — now raises instead of a silent denial.
+- **Breaking: a plaintext `http` URL on a non-loopback host is refused.** `HearthClient(...)`,
+  `AdminClient(...)`, `HearthClient.bootstrap(...)` and `JwksCache(...)` raise `ConfigurationError`
+  unless the URL is `https`; plaintext `http` is allowed only for a loopback host, and a
+  non-`http(s)` scheme or a URL with no host is refused too. If your backend uses an internal
+  address such as `http://hearth:8420`, set the public issuer URL instead.
 - **Breaking: `AdminClient.list_realms()` is paginated.** It takes `cursor` and `limit` and
   returns a `PageResponse[Realm]` (was a plain `list[Realm]`), so a long realm list is no longer
   silently truncated to the first page. Read `.items` and follow `.next_cursor`.
@@ -101,8 +108,8 @@ All notable changes to `hearth-python` are documented here.
   `403`.
 
 ### Security
-- The JWKS response is read with a 1 MiB cap (`JWKSFetchError` when exceeded), so a hostile or
-  broken endpoint cannot exhaust client memory.
+- The JWKS and the realm discovery document are each read with a 1 MiB cap (`JWKSFetchError` /
+  `DiscoveryError` when exceeded), so a hostile or broken endpoint cannot exhaust client memory.
 - Every discovered endpoint must share the base URL's origin and use `https`; plaintext `http` is
   accepted only on a loopback address (`localhost` and `127.0.0.1` are treated as one origin). A
   realm discovery document that points the token, JWKS or another endpoint at a different host, or

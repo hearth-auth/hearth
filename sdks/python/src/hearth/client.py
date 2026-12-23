@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import ipaddress
+import json
 import uuid
 from typing import Any
 from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
@@ -10,6 +10,8 @@ from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 import httpx
 import jwt
 
+from ._secure_url import is_loopback as _is_loopback
+from ._secure_url import require_secure_url as _require_secure_base
 from .claims import Claims, _refuse_sender_bound
 from .errors import (
     ConfigurationError,
@@ -44,6 +46,9 @@ DEFAULT_AUDIENCE = "hearth"
 
 #: Clock-skew allowance for ``exp``, ``nbf`` and ``iat``, in seconds (SDK spec §2).
 _CLOCK_SKEW_SECONDS = 5
+
+#: Cap on a discovery document, so a misbehaving server cannot exhaust memory.
+_MAX_DISCOVERY_BYTES = 1 << 20
 
 
 def _claims_after_decode(token: str) -> dict[str, Any]:
@@ -117,6 +122,20 @@ class HearthClient:
         del request.headers["X-Realm-ID"]
         return self._http.send(request)
 
+    def _realm_scoped(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        """Reach a realm-scoped root endpoint (live permissions, the decision).
+
+        The realm sits in the issuer path when its name is known, which addresses
+        it directly with no ``X-Realm-ID``; only a bare realm UUID keeps the host
+        root plus the header.
+        """
+        if self._realm and _is_uuid(self._realm):
+            request = self._http.build_request(method, f"{self._base}{path}", **kwargs)
+        else:
+            request = self._http.build_request(method, f"{self._issuer}{path}", **kwargs)
+            del request.headers["X-Realm-ID"]
+        return self._http.send(request)
+
     # ------------------------------------------------------------------
     # Static bootstrap (dev-only)
     # ------------------------------------------------------------------
@@ -124,7 +143,9 @@ class HearthClient:
     @staticmethod
     def bootstrap(base_url: str) -> BootstrapResponse:
         """Bootstrap a dev server, returning admin credentials (dev mode only)."""
-        resp = httpx.post(f"{base_url.rstrip('/')}/admin/bootstrap")
+        base_url = base_url.rstrip("/")
+        _require_secure_base(base_url)
+        resp = httpx.post(f"{base_url}/admin/bootstrap")
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return BootstrapResponse(**resp.json())
@@ -281,9 +302,8 @@ class HearthClient:
         token = access_token or self._token
         if not token:
             raise HearthError(401, "no access token provided")
-        resp = self._http.get(
-            f"{self._base}/userinfo",
-            headers={"Authorization": f"Bearer {token}"},
+        resp = self._realm_scoped(
+            "GET", "/userinfo", headers={"Authorization": f"Bearer {token}"}
         )
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
@@ -294,9 +314,8 @@ class HearthClient:
         token = access_token or self._token
         if not token:
             raise HearthError(401, "no access token provided")
-        resp = self._http.get(
-            f"{self._base}/v1/me/permissions",
-            headers={"Authorization": f"Bearer {token}"},
+        resp = self._realm_scoped(
+            "GET", "/v1/me/permissions", headers={"Authorization": f"Bearer {token}"}
         )
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
@@ -329,12 +348,23 @@ class HearthClient:
             request = self._http.build_request("GET", url)
             del request.headers["X-Realm-ID"]
             try:
-                resp = self._http.send(request)
-                if resp.status_code != 200:
-                    raise DiscoveryError(
-                        f"discovery answered HTTP {resp.status_code}", url=url
-                    )
-                data = resp.json()
+                resp = self._http.send(request, stream=True)
+                try:
+                    if resp.status_code != 200:
+                        raise DiscoveryError(
+                            f"discovery answered HTTP {resp.status_code}", url=url
+                        )
+                    body = b""
+                    for chunk in resp.iter_bytes():
+                        body += chunk
+                        if len(body) > _MAX_DISCOVERY_BYTES:
+                            raise DiscoveryError(
+                                f"discovery answer exceeds {_MAX_DISCOVERY_BYTES} bytes",
+                                url=url,
+                            )
+                finally:
+                    resp.close()
+                data = json.loads(body)
                 _validate_discovery_endpoints(data, self._base, url)
                 self._realm_metadata = data
             except DiscoveryError:
@@ -409,30 +439,38 @@ class HearthClient:
         predicate.  The server resolves live RBAC state and returns an explicit
         ``allowed`` / ``denied`` decision.
 
-        Fail-closed per spec §15.3: any network or server error returns
-        ``CheckPermissionResponse(allowed=False)`` rather than raising.
+        Fail-closed per spec §15.3: a network or server error returns
+        ``CheckPermissionResponse(allowed=False)`` rather than raising. A ``400``
+        is the exception: it means the request is malformed (e.g. a misconfigured
+        realm), not a decision, and raises ``ConfigurationError`` so a setup
+        mistake is not hidden as a denial.
 
         :param access_token: Bearer token to check on behalf of.
         :param permission: Permission string to check, e.g. ``"docs.write"``.
         :param organization_id: Optionally scope the check to an organisation.
         :param resource: Optional RFC 8707 resource indicator.
         """
+        body: dict[str, Any] = {"permission": permission}
+        if organization_id is not None:
+            body["organization_id"] = organization_id
+        if resource is not None:
+            body["resource"] = resource
         try:
-            body: dict[str, Any] = {"permission": permission}
-            if organization_id is not None:
-                body["organization_id"] = organization_id
-            if resource is not None:
-                body["resource"] = resource
-            resp = self._http.post(
-                f"{self._base}/oauth/authorize",
+            resp = self._realm_scoped(
+                "POST",
+                "/oauth/authorize",
                 json=body,
                 headers={"Authorization": f"Bearer {access_token}"},
             )
-            if resp.status_code != 200:
-                return CheckPermissionResponse(allowed=False)
-            return CheckPermissionResponse(**resp.json())
-        except Exception:  # noqa: BLE001 -- fail closed: any error is a deny
+        except Exception:  # noqa: BLE001 -- fail closed: a network error is a deny
             return CheckPermissionResponse(allowed=False)
+        if resp.status_code == 400:
+            raise ConfigurationError(
+                f"the decision request was rejected (400): {resp.text}"
+            )
+        if resp.status_code != 200:
+            return CheckPermissionResponse(allowed=False)
+        return CheckPermissionResponse(**resp.json())
 
     def introspect(
         self,
@@ -919,26 +957,6 @@ def _split_base(base: str, realm_setting: str) -> tuple[str, str, str]:
         realm = realm_setting
     issuer = f"{root}/realms/{realm}" if realm else root
     return root, realm, issuer
-
-
-def _require_secure_base(base_url: str) -> None:
-    parsed = urlsplit(base_url)
-    if parsed.scheme != "https" and not _is_loopback(parsed.hostname):
-        raise ConfigurationError(
-            f'base_url "{base_url}" must use https; '
-            "plaintext http is allowed only for a loopback host"
-        )
-
-
-def _is_loopback(host: str | None) -> bool:
-    if host is None:
-        return False
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def _effective_port(u: SplitResult) -> int | None:

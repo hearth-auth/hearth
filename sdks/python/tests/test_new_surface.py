@@ -897,6 +897,25 @@ def test_client_refuses_plaintext_non_loopback_base():
     HearthClient("https://auth.example.com", "acme")
 
 
+def test_bootstrap_and_jwks_cache_refuse_unsafe_urls():
+    from hearth.client import HearthClient
+    from hearth.errors import ConfigurationError
+    from hearth.jwks import JwksCache
+
+    for bad in (
+        "http://auth.example.com",  # plaintext, non-loopback
+        "ftp://localhost",  # non-http(s) scheme, even on loopback
+        "https://",  # no host
+    ):
+        with pytest.raises(ConfigurationError):
+            HearthClient.bootstrap(bad)
+        with pytest.raises(ConfigurationError):
+            JwksCache(f"{bad}/.well-known/jwks.json" if bad != "https://" else bad)
+    # loopback http and https are accepted
+    JwksCache("http://127.0.0.1:8420/.well-known/jwks.json")
+    JwksCache("https://auth.example.com/.well-known/jwks.json")
+
+
 @pytest.mark.parametrize(
     "base, setting, root, realm",
     [
