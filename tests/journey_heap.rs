@@ -93,7 +93,12 @@ const PASSWORD: &str = "journey-heap-pass-phrase";
 
 struct NotPwned;
 impl HibpTransport for NotPwned {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: Duration,
+    ) -> Result<String, HibpError> {
         Ok(String::new())
     }
 }

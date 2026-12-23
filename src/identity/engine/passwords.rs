@@ -4,6 +4,7 @@ use crate::audit::AuditAction;
 use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, CleartextPassword, CredentialConfig, StoredCredential};
 use crate::identity::error::IdentityError;
+use crate::identity::kdf_gate::without_permit;
 use crate::identity::prelude::*;
 use crate::identity::{keys, validation};
 
@@ -28,7 +29,9 @@ impl EmbeddedIdentityEngine {
         } else {
             Some(bc.hibp_api_key.expose_secret().as_str())
         };
-        match self.hibp.is_pwned(password.as_bytes(), api_key) {
+        let timeout = std::time::Duration::from_millis(bc.timeout_ms);
+        let lookup = without_permit(|| self.hibp.is_pwned(password.as_bytes(), api_key, timeout));
+        match lookup {
             Ok(true) => {
                 self.record_audit(
                     realm_id,
@@ -153,6 +156,18 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         password: &CleartextPassword,
     ) -> Result<usize, IdentityError> {
+        let history_depth = self.vet_password_policy(realm_id, user_id, password)?;
+        self.refuse_breached_password(realm_id, password, &user_id.as_uuid().to_string())?;
+        self.refuse_reused_password(realm_id, user_id, password, history_depth)?;
+        Ok(history_depth)
+    }
+
+    pub(super) fn vet_password_policy(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<usize, IdentityError> {
         self.require_active_realm(realm_id)?;
         validation::validate_password_length(password.as_bytes())?;
         validation::validate_password_floor(password.as_bytes())?;
@@ -171,10 +186,16 @@ impl EmbeddedIdentityEngine {
             )?;
         }
 
-        self.refuse_breached_password(realm_id, password, &user_id.as_uuid().to_string())?;
+        Ok(policy.as_ref().and_then(|p| p.history_depth).unwrap_or(0))
+    }
 
-        let history_depth = policy.as_ref().and_then(|p| p.history_depth).unwrap_or(0);
-
+    fn refuse_reused_password(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+        history_depth: usize,
+    ) -> Result<(), IdentityError> {
         if history_depth > 0 {
             let current_key = keys::encode_credential_key(user_id);
             if let Some(bytes) = self
@@ -203,7 +224,7 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        Ok(history_depth)
+        Ok(())
     }
 
     pub(super) fn store_vetted_password(

@@ -210,7 +210,12 @@ impl EmbeddedIdentityEngine {
             None,
         )?;
 
-        if let Err(e) = self.set_password(realm_id, user.id(), &request.password) {
+        let stored = self
+            .vet_password_policy(realm_id, user.id(), &request.password)
+            .and_then(|history_depth| {
+                self.store_vetted_password(realm_id, user.id(), &request.password, history_depth)
+            });
+        if let Err(e) = stored {
             if let Err(cleanup) = self.delete_user(realm_id, user.id()) {
                 tracing::warn!(
                     error = %cleanup,
