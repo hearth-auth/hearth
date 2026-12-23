@@ -68,6 +68,22 @@ tests:
               summary: "Hearth a refuses every write (WAL fence: group_commit_write_fault)"
               description: "A WAL write failed, and the server fenced the WAL so that it does not acknowledge data that a restart would lose. Every write fails until the server restarts. Check the disk, then restart."
 
+  # A node that refuses new data fires at once.
+  - interval: 1m
+    input_series:
+      - series: 'hearth_storage_disk_full{job="hearth",instance="a"}'
+        values: '0 1 1'
+      - series: 'hearth_storage_disk_full{job="hearth",instance="b"}'
+        values: '0 0 0'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: HearthDiskFull
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: a}
+            exp_annotations:
+              summary: "Hearth a stores no new data (data disk almost full)"
+              description: "Nobody can sign in or be created until the volume of storage.data_dir has free space. Reads, sign-outs and deletions still work. Enlarge the volume; no restart is needed."
+
   # fsync p99: every sync in the 0.1 s bucket fires; every sync in 1 ms does not.
   - interval: 1m
     input_series:

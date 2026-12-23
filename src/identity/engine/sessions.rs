@@ -324,6 +324,7 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(super) fn bulk_revoke_sessions(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.storage
             .put(
                 realm_id,
@@ -1099,6 +1100,7 @@ impl SessionEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         let was_live;
         let session = {
@@ -1239,6 +1241,7 @@ impl SessionEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         keep: Option<&SessionId>,
     ) -> Result<u32, IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         self.end_access_with(
             realm_id,

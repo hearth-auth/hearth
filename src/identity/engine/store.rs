@@ -282,6 +282,10 @@ impl EngineControl for EmbeddedIdentityEngine {
         self.storage.is_write_fenced()
     }
 
+    fn is_disk_full(&self) -> bool {
+        self.storage.is_disk_full()
+    }
+
     fn read_snapshot(&self) -> Result<Option<Arc<dyn StorageEngine>>, IdentityError> {
         self.storage
             .read_snapshot()

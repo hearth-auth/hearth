@@ -19,7 +19,7 @@ pub(crate) mod snapshot_store;
 pub(crate) mod snapshot_stream;
 pub mod state_machine;
 #[cfg(test)]
-mod test_fs;
+pub(crate) mod test_fs;
 pub mod types;
 pub mod wire;
 

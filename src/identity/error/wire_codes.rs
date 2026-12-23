@@ -184,7 +184,8 @@ impl IdentityError {
                 Some(crate::storage::RetryClass::OutcomeUnknown) => {
                     Some("HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN")
                 }
-                _ => None,
+                Some(crate::storage::RetryClass::DiskFull) => Some("HEARTH_DISK_FULL"),
+                None => None,
             },
 
             Self::SigningError { .. }

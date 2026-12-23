@@ -132,6 +132,7 @@ impl EmbeddedIdentityEngine {
         now_micros: i64,
         slug_cooldown_secs: u64,
     ) -> Result<bool, IdentityError> {
+        let _ending = crate::storage::ending_access();
         let sys_realm = keys::system_realm_id();
         let mut cascade_work_done = existing_realm.is_some();
 

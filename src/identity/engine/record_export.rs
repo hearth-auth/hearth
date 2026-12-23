@@ -657,6 +657,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let reservation = match self.get_user(realm_id, user_id)? {
             Some(user) => {
                 let key = keys::encode_email_reserved(user.email());

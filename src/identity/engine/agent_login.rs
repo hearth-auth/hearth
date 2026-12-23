@@ -12,6 +12,7 @@ use crate::identity::types::{
 use crate::identity::{validation, ClientTrustLevel};
 use crate::rbac::tool_permissions::ToolGroupMap;
 use crate::rbac::{RbacError, ScopeMode, ScopeRequest};
+use crate::storage::takes_away;
 
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
@@ -143,6 +144,16 @@ impl EmbeddedIdentityEngine {
         if let Some(scopes) = &request.scopes {
             self.refuse_unknown_scopes(realm_id, scopes)?;
         }
+        let ends_access = self
+            .get_client(realm_id, &login_id(agent_id))?
+            .is_some_and(|held| {
+                takes_away(request.scopes.as_ref(), held.declared_scopes())
+                    || takes_away(
+                        request.token_exchange_clients.as_ref(),
+                        held.token_exchange_clients(),
+                    )
+            });
+        let _ending = ends_access.then(crate::storage::ending_access);
         let (_, login) = self.modify_agent(realm_id, agent_id, |rows| {
             refuse_revoked(&rows.agent)?;
             let login = rows.login.as_mut().ok_or(IdentityError::ClientNotFound)?;

@@ -54,6 +54,7 @@ impl UserGrantEngine for EmbeddedRbacEngine {
         permission: &Permission,
         scope: &Scope,
     ) -> Result<(), RbacError> {
+        let _ending = crate::storage::ending_access();
         let removal = AccessRemoval::Permission(user_id.clone(), permission.clone(), scope.clone());
         self.remove_access(realm_id, &removal, None)?;
         tracing::info!(
@@ -149,6 +150,7 @@ impl UserGrantEngine for EmbeddedRbacEngine {
         user_id: &UserId,
         role_name: &str,
     ) -> Result<(), RbacError> {
+        let _ending = crate::storage::ending_access();
         let key = keys::encode_org_extra_role(realm_id, org_id, user_id, role_name);
         self.store.delete(realm_id, &key)?;
         tracing::info!(

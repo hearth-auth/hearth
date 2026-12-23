@@ -13,6 +13,7 @@ use crate::identity::oidc::{
 use crate::identity::prelude::*;
 use crate::identity::tokens::{self, issued_client_id};
 use crate::identity::validation;
+use crate::storage::takes_away;
 
 use super::EmbeddedIdentityEngine;
 
@@ -359,6 +360,13 @@ impl EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
+        let ends_access = request.status == Some(ApplicationStatus::Archived)
+            || takes_away(request.declared_scopes.as_ref(), client.declared_scopes())
+            || takes_away(
+                request.token_exchange_clients.as_ref(),
+                client.token_exchange_clients(),
+            );
+        let _ending = ends_access.then(crate::storage::ending_access);
         let stored = client.clone();
         Self::apply_client_identity_update(&mut client, request)?;
         Self::apply_client_logout_update(&mut client, request)?;
@@ -909,6 +917,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_or_restoring_realm(realm_id)?;
 
         if let Some(client) = self.get_client(realm_id, client_id)? {

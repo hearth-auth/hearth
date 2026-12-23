@@ -48,9 +48,11 @@ async fn readyz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         );
     }
 
+    let disk_full = state.identity.is_disk_full().await.unwrap_or(false);
+    let storage = if disk_full { "disk_full" } else { "ok" };
     (
         StatusCode::OK,
-        Json(serde_json::json!({"status": "ready", "storage": "ok"})),
+        Json(serde_json::json!({"status": "ready", "storage": storage})),
     )
 }
 
