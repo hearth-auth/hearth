@@ -22,10 +22,14 @@ use cli::rbac::run_rbac_command;
 use cli::serve::run_serve;
 use tracing::error;
 
+const MAX_BLOCKING_THREADS: usize =
+    hearth::identity::MAX_IDENTITY_CALLS + 2 * hearth::protocol::http::limits::MAX_WRITE_REQUESTS;
+
 fn main() {
     cap_malloc_arenas();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
         .build()
         .expect("failed to start the Tokio runtime")
         .block_on(async_main());

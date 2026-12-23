@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use super::append::MAX_HEAD_CHANGES;
 use super::{
-    decode_event, ChainHead, ChainVerifier, EmbeddedAuditEngine, GENESIS_HASH, PRUNE_BATCH,
-    PRUNE_PAUSE,
+    decode_event, lock_off_worker, ChainHead, ChainVerifier, EmbeddedAuditEngine, GENESIS_HASH,
+    PRUNE_BATCH, PRUNE_PAUSE,
 };
 use crate::audit::error::AuditError;
 use crate::audit::keys::{self, EventAddress};
@@ -279,7 +279,7 @@ impl EmbeddedAuditEngine {
         batch: &[EventAddress],
     ) -> Result<u64, AuditError> {
         let chain_lock = self.realm_chain_lock(realm_id);
-        let mut cached = chain_lock.lock_or_reset(|cached| *cached = None);
+        let mut cached = lock_off_worker(&chain_lock);
         let hmac_key = self.get_realm_hmac_key(realm_id)?;
         for _ in 0..MAX_HEAD_CHANGES {
             let (head, unchanged) = self.head_to_extend(realm_id, &hmac_key, cached.take())?;

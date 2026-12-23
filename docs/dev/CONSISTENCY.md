@@ -360,6 +360,9 @@ answer makes it ask the other voters with `GetNodeInfo`. A learner hears no more
 once it is removed, so after 6 s of silence it asks them too. A removed node stops voting and campaigning, writes a mark to
 `raft.db` so it stays removed after a restart, and its `/readyz` answers `503` `removed`
 (`src/cluster/removal.rs`).
+A node that knows no voters yet cannot count a majority, so one answer is enough for it. Without
+this rule a learner that was removed before it caught up would wait for ever. Only a node that
+applied the removal gives the answer, and a removed ID never comes back.
 
 **Peer identity.** Every peer RPC carries the cluster ID and the sender's and receiver's node
 IDs, and every peer certificate names its node ID (URI SAN `urn:hearth:node:<id>`,

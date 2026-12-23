@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use tokio::sync::Semaphore;
+
 use super::prelude::*;
 use super::{
     email, federation, oidc, ra_token, types, AgentExport, AgentId, AuditContext,
@@ -26,6 +28,7 @@ use super::{
     User, UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult, WebAuthnCredentialInfo,
     Webhook, WebhookId,
 };
+use crate::storage::{ClusterUnavailableCause, StorageError};
 
 mod carried;
 use carried::Carried;
@@ -66,19 +69,43 @@ impl<E: IdentityEngine + 'static> From<Arc<E>> for IdentityFacade {
     }
 }
 
+pub const MAX_IDENTITY_CALLS: usize = 512;
+
+pub const MAX_WAITING_IDENTITY_CALLS: usize = 1024;
+
+static RUNNING_CALLS: Semaphore = Semaphore::const_new(MAX_IDENTITY_CALLS);
+static ADMITTED_CALLS: Semaphore =
+    Semaphore::const_new(MAX_IDENTITY_CALLS + MAX_WAITING_IDENTITY_CALLS);
+
+fn too_many_calls() -> IdentityError {
+    IdentityError::Storage(Box::new(StorageError::ClusterUnavailable {
+        cause: ClusterUnavailableCause::WriteLimit,
+        reason: format!(
+            "{MAX_IDENTITY_CALLS} identity calls run and {MAX_WAITING_IDENTITY_CALLS} wait"
+        ),
+    }))
+}
+
 async fn off_thread<T: Send + 'static>(
     method: &'static str,
     acting: Option<AuditContext>,
     call: impl FnOnce() -> Result<T, IdentityError> + Send + 'static,
 ) -> Result<T, IdentityError> {
-    tokio::task::spawn_blocking(move || crate::audit::acting_as(acting, call))
-        .await
-        .unwrap_or_else(|error| {
-            tracing::error!(method, error = %error, "identity engine call panicked");
-            Err(IdentityError::Internal {
-                reason: format!("identity engine call {method} did not finish: {error}"),
-            })
+    let Ok(admitted) = ADMITTED_CALLS.try_acquire() else {
+        return Err(too_many_calls());
+    };
+    let running = RUNNING_CALLS.acquire().await;
+    tokio::task::spawn_blocking(move || {
+        let _until_the_call_ends = (admitted, running);
+        crate::audit::acting_as(acting, call)
+    })
+    .await
+    .unwrap_or_else(|error| {
+        tracing::error!(method, error = %error, "identity engine call panicked");
+        Err(IdentityError::Internal {
+            reason: format!("identity engine call {method} did not finish: {error}"),
         })
+    })
 }
 
 macro_rules! identity_facade {
@@ -266,7 +293,7 @@ identity_facade! {
         fn provision_federated_user(
             realm_id: &RealmId,
             request: &CreateUserRequest,
-            idp_id: &crate::core::IdpId,
+            identity: &federation::ExternalIdentity,
             address: federation::FederatedAddress,
         ) -> Result<User, IdentityError>;
         fn create_admin_user(request: &CreateUserRequest) -> Result<User, IdentityError>;
@@ -279,6 +306,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<Vec<&'static str>, IdentityError>;
+        fn awaits_first_proof(realm_id: &RealmId, user: &User) -> Result<bool, IdentityError>;
         fn unproven_sign_in_methods(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -974,6 +1002,7 @@ identity_facade! {
         ) -> Result<Option<federation::IdpConfig>, IdentityError>;
         fn list_idps(realm_id: &RealmId) -> Result<Vec<federation::IdpConfig>, IdentityError>;
         fn delete_idp(realm_id: &RealmId, idp_id: &crate::core::IdpId) -> Result<(), IdentityError>;
+        fn is_administrator(realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError>;
         fn put_federation_state(bag: &federation::StateBag) -> Result<(), IdentityError>;
         fn take_federation_state(
             realm_id: &RealmId,
@@ -994,6 +1023,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
             idp_id: &crate::core::IdpId,
+            issuer: &str,
             external_sub: &str,
         ) -> Result<(), IdentityError>;
         fn unlink_external_identity(

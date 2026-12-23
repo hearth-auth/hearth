@@ -265,3 +265,87 @@ fn a_wait_for_a_queued_write_is_not_refused_at_the_limit() {
     assert_eq!(adapter.writes_in_flight.load(Ordering::SeqCst), 0);
     assert_eq!(adapter.get(&realm, b"queued").unwrap(), Some(b"v".to_vec()));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn writes_in_flight_do_not_close_the_read_gate_of_the_leader() {
+    use crate::cluster::test_fs::eventually;
+
+    let dir = tempdir().unwrap();
+    let engine = Arc::new(super::bootstrap::clustered_node(dir.path(), 1, &[]).await);
+    let members = engine.initial_members().cloned().unwrap();
+    engine.initialize_cluster(members).await.unwrap();
+    assert!(eventually(|| engine.reads_ok()).await, "a leader serves");
+
+    let parked_writes = ParkedWrites::install(&engine.inner);
+    let realm = RealmId::generate();
+    let writers: Vec<_> = (0..600u16)
+        .map(|i| {
+            let (engine, realm) = (Arc::clone(&engine), realm.clone());
+            tokio::spawn(async move { engine.put(&realm, &i.to_be_bytes(), b"v").await })
+        })
+        .collect();
+    let unapplied = || compute_lag_ms(&engine.raft.as_ref().unwrap().metrics().borrow());
+    assert!(eventually(|| unapplied() >= 900).await, "the writes wait");
+    let closed = eventually(|| !engine.reads_ok());
+    let closed = tokio::time::timeout(Duration::from_secs(1), closed).await;
+    assert!(
+        !closed.unwrap_or(false),
+        "reads refused: {} ms",
+        unapplied()
+    );
+
+    drop(parked_writes);
+    for writer in writers {
+        writer
+            .await
+            .unwrap()
+            .expect("a write that waited completes");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forwarded_write_that_waits_past_its_deadline_is_not_written() {
+    use crate::cluster::test_fs::eventually;
+    use crate::cluster::types::{ForwardDeadline, ForwardedWriteOutcome};
+
+    let dir = tempdir().unwrap();
+    let engine = Arc::new(super::bootstrap::clustered_node(dir.path(), 1, &[]).await);
+    let members = engine.initial_members().cloned().unwrap();
+    engine.initialize_cluster(members).await.unwrap();
+    assert!(eventually(|| engine.reads_ok()).await, "a leader serves");
+
+    let forwarding = engine.forwarding.as_ref().unwrap();
+    let places = u32::try_from(forwarding.proposals.available_permits()).unwrap();
+    let all_places = forwarding.proposals.acquire_many(places).await.unwrap();
+    let gate = engine.read_gate.as_ref().unwrap();
+    let deadline = Some(ForwardDeadline::after(
+        gate.stamp(),
+        Duration::from_millis(500),
+    ));
+    let realm = RealmId::generate();
+    let forwarded = wire::encode(&RaftCommand::Put {
+        leader_timestamp: 0,
+        realm: realm.clone(),
+        key: b"late".to_vec(),
+        value: b"v".to_vec(),
+    })
+    .unwrap();
+    let served = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        async move { engine.serve_forwarded_write(&forwarded, deadline).await }
+    });
+    assert!(eventually(|| !gate.in_time(deadline)).await);
+    assert_eq!(
+        forwarding.permits.available_permits(),
+        MAX_CONCURRENT_FORWARDED_WRITES - 1,
+        "the write waits"
+    );
+    drop(all_places);
+
+    let outcome = served.await.unwrap();
+    assert!(
+        matches!(outcome, ForwardedWriteOutcome::TooLate),
+        "{outcome:?}"
+    );
+    assert_eq!(engine.get(&realm, b"late").await.unwrap(), None);
+}

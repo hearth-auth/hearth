@@ -11,7 +11,7 @@ use crate::core::{LockUnpoisoned, RealmId};
 use crate::storage::{Precondition, StorageError};
 
 use super::append::{ForwardedEvent, Row, MAX_HEAD_CHANGES};
-use super::{ChainHead, EmbeddedAuditEngine};
+use super::{lock_off_worker, ChainHead, EmbeddedAuditEngine};
 
 const MAX_EVENTS_PER_ENTRY: usize = 512;
 
@@ -277,7 +277,7 @@ impl EmbeddedAuditEngine {
             };
         }
         let chain_lock = self.realm_chain_lock(realm_id);
-        let mut cached = chain_lock.lock_or_reset(|cached| *cached = None);
+        let mut cached = lock_off_worker(&chain_lock);
         match self.chain_batch(realm_id, batch, &mut cached) {
             Ok(answers) => answers,
             Err(AuditError::Storage(e)) => {

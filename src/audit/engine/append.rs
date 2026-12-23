@@ -14,7 +14,7 @@ use crate::storage::{
 
 use super::import_stream::{ImportChunk, ImportedChunk};
 use super::together::writer_stopped;
-use super::{decode_event, encode_event, ChainHead, EmbeddedAuditEngine};
+use super::{decode_event, encode_event, lock_off_worker, ChainHead, EmbeddedAuditEngine};
 
 pub(super) const MAX_HEAD_CHANGES: usize = 32;
 
@@ -235,7 +235,7 @@ impl EmbeddedAuditEngine {
     ) -> Result<AuditPendingWrite, AuditError> {
         let chain_lock = self.realm_chain_lock(&request.realm_id);
         let (event, handle) = {
-            let mut cached = chain_lock.lock_or_reset(|cached| *cached = None);
+            let mut cached = lock_off_worker(&chain_lock);
             self.append_to_head(request, conditions, rows, &mut cached)?
         };
 
