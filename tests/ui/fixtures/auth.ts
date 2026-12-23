@@ -157,7 +157,7 @@ export async function setupAdminAuth(): Promise<void> {
     headless: true,
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH || undefined,
   });
-  const context = await browser.newContext();
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
   const page = await context.newPage();
 
   await page.goto(`${BASE_URL}/ui/admin/login`);
@@ -209,7 +209,7 @@ export async function setupRealmUserAuth(): Promise<void> {
     headless: true,
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH || undefined,
   });
-  const context = await browser.newContext();
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
   const page = await context.newPage();
 
   try {
@@ -255,7 +255,7 @@ export async function setupUserAuth(): Promise<void> {
     headless: true,
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH || undefined,
   });
-  const context = await browser.newContext();
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
   const page = await context.newPage();
 
   try {
