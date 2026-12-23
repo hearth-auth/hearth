@@ -386,8 +386,11 @@ pub(super) async fn complete_federation_outcome(
             )
             .await
         }
-        FederationOutcome::AutoLinked(user_id) => {
-            audit_federation_linked(state, realm_id, bag_idp_id, &user_id, "auto");
+        FederationOutcome::AutoLinked {
+            user_id,
+            external_sub,
+        } => {
+            audit_federation_linked(state, realm_id, bag_idp_id, &user_id, "auto", &external_sub);
             audit_federation_completed(state, realm_id, bag_idp_id, &user_id, true);
             complete_login(
                 state, headers, peer_addr, realm_id, &user_id, provider, return_to,
@@ -454,6 +457,9 @@ async fn provision_jit_user_and_login(
         Ok(u) => u,
         Err(e) => {
             tracing::warn!(error = %e, "JIT user create failed");
+            if matches!(e, IdentityError::DuplicateEmail) {
+                return login_error(realm_name, "federation_failed", Some(return_to));
+            }
             return handlers_common::server_error();
         }
     };
@@ -474,8 +480,22 @@ async fn provision_jit_user_and_login(
         }
         return login_error(realm_name, "federation_failed", Some(return_to));
     }
-    audit_federation_jit(state, realm_id, &identity.idp_id, new_user.id());
-    audit_federation_linked(state, realm_id, &identity.idp_id, new_user.id(), "initial");
+    let external_sub = &identity.external_sub;
+    audit_federation_jit(
+        state,
+        realm_id,
+        &identity.idp_id,
+        new_user.id(),
+        external_sub,
+    );
+    audit_federation_linked(
+        state,
+        realm_id,
+        &identity.idp_id,
+        new_user.id(),
+        "initial",
+        external_sub,
+    );
     if new_user.status() == UserStatus::PendingVerification {
         return await_email_verification(
             state, headers, realm_id, realm_name, &new_user, return_to,
@@ -834,6 +854,7 @@ async fn confirm_link_submit_impl(
         &ticket_rec.identity.idp_id,
         &ticket_rec.user_id,
         "confirm",
+        &ticket_rec.identity.external_sub,
     );
     audit_federation_completed(
         &state,
@@ -1056,6 +1077,7 @@ fn audit_federation_linked(
     idp: &IdpId,
     user: &UserId,
     mode: &str,
+    external_sub: &str,
 ) {
     crate::protocol::audit_log::record(
         state.audit.as_ref(),
@@ -1066,13 +1088,19 @@ fn audit_federation_linked(
             resource_type: "federation_idp".to_string(),
             resource_id: idp.as_uuid().to_string(),
             metadata: Some(crate::audit::AuditMetadata::of(
-                &serde_json::json!({ "mode": mode }),
+                &serde_json::json!({ "mode": mode, "external_sub": external_sub }),
             )),
         },
     );
 }
 
-fn audit_federation_jit(state: &Arc<WebState>, realm: &RealmId, idp: &IdpId, user: &UserId) {
+fn audit_federation_jit(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    idp: &IdpId,
+    user: &UserId,
+    external_sub: &str,
+) {
     crate::protocol::audit_log::record(
         state.audit.as_ref(),
         &CreateAuditEvent {
@@ -1081,7 +1109,9 @@ fn audit_federation_jit(state: &Arc<WebState>, realm: &RealmId, idp: &IdpId, use
             action: AuditAction::FederationJitProvisioned,
             resource_type: "federation_idp".to_string(),
             resource_id: idp.as_uuid().to_string(),
-            metadata: None,
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "external_sub": external_sub }),
+            )),
         },
     );
 }

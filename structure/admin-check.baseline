@@ -41,7 +41,6 @@ PATCH /applications/{id} admin_update_client
 PATCH /groups/{id} admin_update_group
 PATCH /organizations/{id} admin_update_organization
 PATCH /realms/{id} admin_update_realm
-PATCH /realms/{realm_id}/config admin_patch_realm_config
 PATCH /realms/{realm_id}/users/{user_id}/required-actions admin_patch_user_required_actions
 PATCH /users/{id} admin_update_user
 POST /admin/bootstrap admin_bootstrap

@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use super::editor::hidden_secret_issue;
 use super::env;
 use super::error::ConfigError;
 use super::removed::{removed_key_issue, REMOVED_KEYS};
@@ -113,7 +114,9 @@ fn security_key_issues(substituted_yaml: &str) -> Vec<ValidationIssue> {
 impl Config {
     pub fn from_yaml_str(yaml: &str) -> Result<Self, ConfigError> {
         let (substituted, warnings) = env::substitute_env_vars(yaml);
-        if let Some(err) = removed_key_issue(&substituted, REMOVED_KEYS) {
+        if let Some(err) = removed_key_issue(&substituted, REMOVED_KEYS)
+            .or_else(|| hidden_secret_issue(&substituted))
+        {
             return Err(err);
         }
         if yaml_declares_dev_mode(&substituted) {
@@ -206,8 +209,15 @@ impl Config {
     }
 
     pub fn from_yaml_str_unchecked(yaml: &str) -> Result<Self, ConfigError> {
-        let (substituted, warnings) = env::substitute_env_vars(yaml);
-        if let Some(err) = removed_key_issue(&substituted, REMOVED_KEYS) {
+        Self::parse_with(env::substitute_env_vars(yaml))
+    }
+
+    pub(super) fn parse_with(
+        (substituted, warnings): (String, Vec<env::EnvVarWarning>),
+    ) -> Result<Self, ConfigError> {
+        if let Some(err) = removed_key_issue(&substituted, REMOVED_KEYS)
+            .or_else(|| hidden_secret_issue(&substituted))
+        {
             return Err(err);
         }
         let mut config: Self = serde_norway::from_str(&substituted)
@@ -251,7 +261,6 @@ impl Config {
         validate_realm_auth_configs_all(self.realms.as_ref(), &mut issues);
         validate_mfa_is_satisfiable(&self.auth, self.realms.as_ref(), &mut issues);
         validate_realm_applications_all(self.realms.as_ref(), &mut issues);
-        validate_realm_organizations_all(self.realms.as_ref(), &mut issues);
         validate_realm_federation_keys_all(self.realms.as_ref(), &mut issues);
         validate_realm_protected_resources_all(self.realms.as_ref(), self.dev_mode, &mut issues);
         validate_realm_introspection_clients_all(self.realms.as_ref(), &mut issues);
@@ -1131,6 +1140,14 @@ fn validate_realm_web_configs_all(
                 });
             }
         }
+        if let Some(path) = &web.logo_file {
+            if let Err(e) = super::logo::load_logo_file(path) {
+                issues.push(ValidationIssue {
+                    field: format!("realms.{name}.web.logo_file"),
+                    reason: format!("{path}: {e}"),
+                });
+            }
+        }
     }
 }
 
@@ -1311,50 +1328,6 @@ fn validate_realm_applications_all(
                 issues.push(ValidationIssue {
                     field: format!("{prefix}.confidential"),
                     reason: "confidential must be true when client_secret is provided".to_string(),
-                });
-            }
-        }
-    }
-}
-
-fn validate_realm_organizations_all(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let Some(realms) = realms else { return };
-    for (realm_name, cfg) in realms {
-        let Some(orgs) = &cfg.organizations else {
-            continue;
-        };
-        for (slug, org) in orgs {
-            let prefix = format!("realms.{realm_name}.organizations.{slug}");
-            if org.name.trim().is_empty() {
-                issues.push(ValidationIssue {
-                    field: format!("{prefix}.name"),
-                    reason: "must not be empty".to_string(),
-                });
-            }
-            if slug.len() < 3 || slug.len() > 63 {
-                issues.push(ValidationIssue {
-                    field: prefix.clone(),
-                    reason: format!("slug '{slug}' must be 3-63 characters"),
-                });
-            }
-            if !slug
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-            {
-                issues.push(ValidationIssue {
-                    field: prefix.clone(),
-                    reason: format!(
-                        "slug '{slug}' must contain only lowercase letters, digits, and hyphens"
-                    ),
-                });
-            }
-            if slug.starts_with('-') || slug.ends_with('-') {
-                issues.push(ValidationIssue {
-                    field: prefix,
-                    reason: format!("slug '{slug}' must not start or end with a hyphen"),
                 });
             }
         }

@@ -93,3 +93,10 @@ A session SHALL record the connector that it began through. When the link betwee
 #### Scenario: The link goes during a sign-in
 - **WHEN** the link is removed while a session through it is being created
 - **THEN** no session through it remains
+
+### Requirement: Audit events name the Hearth user
+The audit events of a completed provider sign-in, a new account and a new link SHALL name the ID of the Hearth user as the actor. The events of a completed SAML sign-in, a new account and a new link SHALL hold the user ID at the provider in their details.
+
+#### Scenario: A SAML sign-in
+- **WHEN** a person signs in through a SAML provider for the first time
+- **THEN** the events for the sign-in, the account and the link have the Hearth user as the actor and the provider's user ID in the details

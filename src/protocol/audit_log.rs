@@ -1,4 +1,18 @@
+use crate::audit::{Actor, AuditContext, AuditMetadata};
+
 pub(crate) use crate::audit::record::record;
+
+#[derive(serde::Serialize)]
+struct ClientAddress<'a> {
+    ip: &'a str,
+}
+
+pub(crate) fn signing_in(actor: Actor, ip: Option<&str>) -> AuditContext {
+    AuditContext {
+        actor,
+        metadata: ip.map(|ip| AuditMetadata::of(&ClientAddress { ip })),
+    }
+}
 
 #[cfg(test)]
 mod tests {

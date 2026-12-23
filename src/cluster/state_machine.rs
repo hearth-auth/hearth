@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{BufReader, Read};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -41,6 +41,30 @@ fn to_write_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> StorageEr
 
 fn to_read_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> StorageError<u64> {
     io_read_err(e)
+}
+
+#[derive(Default)]
+struct NewestMarkers(std::sync::Mutex<HashMap<RealmId, u64>>);
+
+impl NewestMarkers {
+    fn locked(&self) -> std::sync::MutexGuard<'_, HashMap<RealmId, u64>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn take_older(
+        &self,
+        engine: &dyn StorageEngine,
+        realm: &RealmId,
+        marker: &[u8],
+    ) -> Result<Vec<Vec<u8>>, crate::storage::StorageError> {
+        let newest = self.locked().remove(realm);
+        match newest.map(conditional_marker_key) {
+            Some(older) if older != marker => Ok(vec![older]),
+            _ => engine.scan_keys(realm, SM_CONDITIONAL_PREFIX, marker),
+        }
+    }
 }
 
 type SnapshotSlot = Arc<std::sync::Mutex<Option<Arc<StoredSnapshot>>>>;
@@ -219,6 +243,7 @@ pub struct HearthStateMachine {
     observer: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
     read_gate: Option<Arc<ReadGate>>,
     retired: Arc<RetiredNodes>,
+    newest_markers: Arc<NewestMarkers>,
 }
 
 impl HearthStateMachine {
@@ -245,6 +270,7 @@ impl HearthStateMachine {
             observer,
             read_gate: None,
             retired: Arc::new(RetiredNodes::new(retired)),
+            newest_markers: Arc::default(),
         })
     }
 
@@ -390,6 +416,7 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
         snapshot: Box<SnapshotFile>,
     ) -> Result<(), StorageError<u64>> {
         let (part, summary) = snapshot.take_received().map_err(io_read_err)?;
+        self.newest_markers.locked().clear();
         let mut unkept = UnkeptFile::new(&self.store, &part);
         if summary.meta != *meta {
             return Err(io_read_err(std::io::Error::new(
@@ -567,36 +594,19 @@ impl HearthStateMachine {
             } => return self.apply_retire(applied_row, node_id).await,
         };
 
-        let (e_realm, e_puts, e_deletes) = (realm.clone(), puts.clone(), deletes.clone());
-        let success = spawn_blocking(move || {
-            let marker = conditional_marker_key(log_index);
-            let replayed = !conditions.is_empty() && engine.get(&e_realm, &marker)?.is_some();
-            for condition in conditions.iter().filter(|_| !replayed) {
-                if !condition.holds(engine.get(&e_realm, &condition.key)?.as_deref()) {
-                    engine.write_batch(&e_realm, &[(SM_APPLIED_KEY.to_vec(), applied_row)], &[])?;
-                    return Ok(false);
-                }
-            }
-            let moved = moved_sidecars(
-                engine.as_ref(),
-                &e_realm,
-                e_puts.iter().map(|(k, _)| k).chain(&e_deletes),
-                log_index,
-            )?;
-            let mut rows = e_puts;
-            let mut stale = e_deletes;
-            if !conditions.is_empty() {
-                stale.extend(engine.scan_keys(&e_realm, SM_CONDITIONAL_PREFIX, &marker)?);
-                rows.push((marker, Vec::new()));
-            }
-            rows.extend(moved);
-            rows.push((SM_APPLIED_KEY.to_vec(), applied_row));
-            engine.write_batch(&e_realm, &rows, &stale)?;
-            Ok::<bool, crate::storage::StorageError>(true)
-        })
-        .await
-        .map_err(|e| io_write_err(std::io::Error::other(e.to_string())))?
-        .map_err(to_write_err)?;
+        let batch = AppliedBatch {
+            log_index,
+            applied_row,
+            realm: realm.clone(),
+            conditions,
+            puts: puts.clone(),
+            deletes: deletes.clone(),
+        };
+        let newest_markers = Arc::clone(&self.newest_markers);
+        let success = spawn_blocking(move || batch.store(engine.as_ref(), &newest_markers))
+            .await
+            .map_err(|e| io_write_err(std::io::Error::other(e.to_string())))?
+            .map_err(to_write_err)?;
         if let Some(obs) = self.observer.get().filter(|_| success) {
             for (key, value) in &puts {
                 obs.on_replicated_put(&realm, key, value);
@@ -684,6 +694,54 @@ const SM_MEMBERSHIP_KEY: &[u8] = b"\0raft:sm:membership";
 const SM_RETIRED_KEY: &[u8] = b"\0raft:retired";
 
 const SM_CONDITIONAL_PREFIX: &[u8] = b"\0raft:cond:";
+
+struct AppliedBatch {
+    log_index: u64,
+    applied_row: Vec<u8>,
+    realm: RealmId,
+    conditions: Vec<Precondition>,
+    puts: Vec<(Vec<u8>, Vec<u8>)>,
+    deletes: Vec<Vec<u8>>,
+}
+
+impl AppliedBatch {
+    fn store(
+        self,
+        engine: &dyn StorageEngine,
+        newest_markers: &NewestMarkers,
+    ) -> Result<bool, crate::storage::StorageError> {
+        let realm = &self.realm;
+        let conditional = !self.conditions.is_empty();
+        let marker = conditional_marker_key(self.log_index);
+        let applied = (SM_APPLIED_KEY.to_vec(), self.applied_row);
+        let replayed = conditional && engine.get(realm, &marker)?.is_some();
+        for condition in self.conditions.iter().filter(|_| !replayed) {
+            if !condition.holds(engine.get(realm, &condition.key)?.as_deref()) {
+                engine.write_batch(realm, &[applied], &[])?;
+                return Ok(false);
+            }
+        }
+        let moved = moved_sidecars(
+            engine,
+            realm,
+            self.puts.iter().map(|(k, _)| k).chain(&self.deletes),
+            self.log_index,
+        )?;
+        let mut rows = self.puts;
+        let mut stale = self.deletes;
+        if conditional {
+            stale.extend(newest_markers.take_older(engine, realm, &marker)?);
+            rows.push((marker, Vec::new()));
+        }
+        rows.extend(moved);
+        rows.push(applied);
+        engine.write_batch(realm, &rows, &stale)?;
+        if conditional {
+            newest_markers.locked().insert(self.realm, self.log_index);
+        }
+        Ok(true)
+    }
+}
 
 fn conditional_marker_key(log_index: u64) -> Vec<u8> {
     [SM_CONDITIONAL_PREFIX, &log_index.to_be_bytes()].concat()

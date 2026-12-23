@@ -680,10 +680,32 @@ fn sp_acs_audits_completed_only_for_a_login_that_happened() {
         1,
         "the accepted assertion must be audited as exactly one completed login"
     );
-    assert_eq!(
-        completed[0].actor, "audited@corp.example",
-        "the completed-login event must name the asserted subject"
-    );
+    let user = identity
+        .find_user_by_external_identity(&realm_id, &idp_id, "audited@corp.example")
+        .expect("lookup")
+        .expect("user");
+    assert_eq!(completed[0].actor, user.as_uuid().to_string());
+    for action in [
+        AuditAction::SamlLoginCompleted,
+        AuditAction::FederationJitProvisioned,
+        AuditAction::FederationAccountLinked,
+    ] {
+        let mut q = hearth::audit::AuditQuery::for_realm(realm_id.clone());
+        q.action = Some(action.clone());
+        let named = audit
+            .query(&q)
+            .expect("audit query")
+            .into_iter()
+            .any(|event| {
+                let details = serde_json::to_string(&event.metadata).expect("details");
+                event.actor == user.as_uuid().to_string()
+                    && details.contains(r#""external_sub":"audited@corp.example""#)
+            });
+        assert!(
+            named,
+            "{action:?} names the user and the user ID at the provider"
+        );
+    }
 }
 
 fn csp_of(resp: &axum::http::Response<Body>) -> String {

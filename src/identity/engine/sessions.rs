@@ -532,7 +532,8 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Session, IdentityError> {
         self.require_active_realm(realm_id)?;
 
-        self.check_realm_network_policy(realm_id, context.ip_address.as_deref())?;
+        self.check_realm_network_policy(realm_id, context.ip_address.as_deref())
+            .inspect_err(|_| self.audit_network_refusal(realm_id, user_id, context))?;
 
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(quotas) = &realm.config().quotas {
@@ -908,12 +909,10 @@ impl EmbeddedIdentityEngine {
     ) -> Result<bool, IdentityError> {
         let session_id = session.id();
         let session_bytes = Self::serialize_session(session)?;
-        let id_key = keys::encode_session_id(session.id());
-        let user_session_key = keys::encode_user_session(user_id, session_id);
         let mut session_kvs: Vec<(Vec<u8>, Vec<u8>)> = vec![
-            (id_key, session_bytes),
+            (keys::encode_session_id(session_id), session_bytes),
             (keys::encode_live_session(session_id), Vec::new()),
-            (user_session_key, Vec::new()),
+            (keys::encode_user_session(user_id, session_id), Vec::new()),
         ];
         session_kvs.extend(Self::session_created_index_puts(session));
         if let Some(admission) = admission {
@@ -925,9 +924,11 @@ impl EmbeddedIdentityEngine {
 
         let session_audit_ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
-            metadata: Some(AuditMetadata::of(&audit_metadata::ClientOrigin {
+            metadata: Some(AuditMetadata::of(&audit_metadata::NewSession {
                 ip: context.ip_address.as_deref(),
                 ua: context.user_agent_raw.as_deref(),
+                method: context.sign_in.label(),
+                second_factor: context.second_factor_label(),
             })),
         };
         let audit_request = CreateAuditEvent {
@@ -984,7 +985,8 @@ impl EmbeddedIdentityEngine {
                     );
                 }
                 let Some(handle) = enqueue(&session_kvs).map_err(Self::storage_err)? else {
-                    return Ok(false);
+                    let stored = self.row_as_seen(realm_id, keys::encode_session_id(session_id))?;
+                    return Ok(stored.expected.is_some());
                 };
                 self.storage
                     .await_batch_durable(handle)
@@ -1050,25 +1052,14 @@ impl SessionEngine for EmbeddedIdentityEngine {
         let _row = row_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut refused: Option<Precondition> = None;
         loop {
             let (mut session, unchanged) = self.refreshable_session_locked(realm_id, session_id)?;
-            if refused.as_ref() == Some(&unchanged) {
-                return Err(Self::storage_err(StorageError::Io(std::io::Error::other(
-                    "the session row on this node differs from the leader's",
-                ))));
-            }
             session.refresh(self.clock.now(), self.config.session.ttl_micros);
             let rows = Self::slid_session_rows(&session)?;
-            if self
-                .storage
-                .write_batch_if(realm_id, std::slice::from_ref(&unchanged), &rows, &[])
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(realm_id, std::slice::from_ref(&unchanged), &rows, &[])? {
                 self.recache_session(realm_id, &session);
                 return Ok(session);
             }
-            refused = Some(unchanged);
         }
     }
 

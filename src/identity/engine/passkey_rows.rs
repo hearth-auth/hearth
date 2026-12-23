@@ -18,23 +18,26 @@ impl EmbeddedIdentityEngine {
         stored: &StoredWebAuthnCredential,
     ) -> Result<(), IdentityError> {
         let cred_key = keys::encode_webauthn_credential(user_id, &stored.credential_id_b64);
-        let mut conditions = vec![Precondition::absent(cred_key.clone())];
+        let mut unregistered = vec![cred_key.clone()];
         let mut rows = vec![(cred_key, Self::serialize_passkey(stored)?)];
         if stored.discoverable {
             let disc_key = keys::encode_webauthn_discoverable(&stored.credential_id_b64);
-            conditions.push(Precondition::absent(disc_key.clone()));
+            unregistered.push(disc_key.clone());
             rows.push((disc_key, index_owner(user_id)));
         }
-        if self
-            .storage
-            .write_batch_if(realm_id, &conditions, &rows, &[])
-            .map_err(Self::storage_err)?
-        {
-            Ok(())
-        } else {
-            Err(IdentityError::WebAuthnRegistrationFailed {
-                reason: "credential is already registered".to_string(),
-            })
+        loop {
+            let mut conditions = vec![self.user_still_exists(realm_id, user_id)?];
+            for key in &unregistered {
+                conditions.push(self.row_as_seen(realm_id, key.clone())?);
+            }
+            if conditions[1..].iter().any(|row| row.expected.is_some()) {
+                return Err(IdentityError::WebAuthnRegistrationFailed {
+                    reason: "credential is already registered".to_string(),
+                });
+            }
+            if self.write_if(realm_id, &conditions, &rows, &[])? {
+                return Ok(());
+            }
         }
     }
 
@@ -58,16 +61,12 @@ impl EmbeddedIdentityEngine {
                 })?;
             let outcome = change(&mut stored)?;
             let row = (cred_key.clone(), Self::serialize_passkey(&stored)?);
-            if self
-                .storage
-                .write_batch_if(
-                    realm_id,
-                    &[Precondition::unchanged(cred_key.clone(), seen)],
-                    &[row],
-                    &[],
-                )
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(
+                realm_id,
+                &[Precondition::unchanged(cred_key.clone(), seen)],
+                &[row],
+                &[],
+            )? {
                 return Ok(outcome);
             }
         }
@@ -88,15 +87,12 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?
             .is_some_and(|indexed| indexed == owner);
         if owns_index
-            && self
-                .storage
-                .write_batch_if(
-                    realm_id,
-                    &[Precondition::unchanged(disc_key.clone(), owner)],
-                    &[],
-                    &[cred_key.clone(), disc_key],
-                )
-                .map_err(Self::storage_err)?
+            && self.write_if(
+                realm_id,
+                &[Precondition::unchanged(disc_key.clone(), owner)],
+                &[],
+                &[cred_key.clone(), disc_key],
+            )?
         {
             return Ok(());
         }

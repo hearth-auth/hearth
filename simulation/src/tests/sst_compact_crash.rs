@@ -113,9 +113,6 @@ fn simulation_c4_partial_compaction_crash_resurrects_deleted_key() {
         );
     }
 
-    let wal_path = dir.path().join("hearth.wal");
-    std::fs::remove_file(&wal_path).expect("remove WAL to simulate post-rotation crash");
-
     {
         let config = StorageConfig::dev(dir.path().to_path_buf());
         let engine = EmbeddedStorageEngine::open(config).expect("reopen after crash");

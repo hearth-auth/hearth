@@ -49,9 +49,8 @@ fn through(connector: &IdpId, until: Option<Timestamp>) -> SessionContext {
 
 fn set_status(engine: &EmbeddedIdentityEngine, realm: &RealmId, status: RealmStatus) {
     let request = UpdateRealmRequest {
-        name: None,
         status: Some(status),
-        config: None,
+        ..UpdateRealmRequest::default()
     };
     engine.update_realm(realm, &request).expect("status");
 }

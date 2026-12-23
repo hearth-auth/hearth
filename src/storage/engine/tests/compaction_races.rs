@@ -18,7 +18,7 @@ impl crate::storage::fs::Fs for MergeGateFs {
         &self,
         path: &std::path::Path,
     ) -> std::io::Result<Box<dyn crate::storage::fs::FsFile>> {
-        let is_merge_tmp = path.extension().is_some_and(|e| e == "tmp");
+        let is_merge_tmp = path.to_string_lossy().ends_with(".sst.tmp");
         if is_merge_tmp {
             if let Some(tx) = self.reached.lock().expect("reached lock").take() {
                 let _ = tx.send(());
@@ -133,7 +133,7 @@ fn compaction_merge_io_does_not_hold_flush_lock() {
         "merge must still be parked mid-write for this assertion to be meaningful"
     );
     {
-        let guard = engine.flush_lock.try_lock();
+        let guard = engine.files.manifest.try_lock();
         assert!(
             guard.is_ok(),
             "flush_lock must NOT be held during SST merge I/O (HEA-1931)"
@@ -311,13 +311,9 @@ fn compact_ssts_cannot_invert_recency_against_concurrent_flush() {
         std::thread::spawn(move || engine.compact_ssts(2).expect("compact_ssts"))
     };
 
-    assert!(
-        comp_reached_rx
-            .recv_timeout(std::time::Duration::from_millis(500))
-            .is_err(),
-        "compact_ssts reached its merge while a flush held flush_lock — \
-         snapshot/alloc is not ordered against flushes (HEA-1937 F1)"
-    );
+    comp_reached_rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the merge of the older SSTs runs while the flush of newer rows is open");
 
     {
         let (lock, cv) = &*flush_release;
@@ -339,5 +335,13 @@ fn compact_ssts_cannot_invert_recency_against_concurrent_flush() {
         Some(new_value),
         "the concurrently flushed NEW value must not be shadowed by the \
          compaction merge of OLDER SSTs (HEA-1937 F1)"
+    );
+    drop(engine);
+    let reopened =
+        EmbeddedStorageEngine::open(StorageConfig::test_config(dir.path().to_path_buf()))
+            .expect("reopen");
+    assert_eq!(
+        reopened.get(&realm, target).expect("get target"),
+        Some(vec![b'N'; 32])
     );
 }

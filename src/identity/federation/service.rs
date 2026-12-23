@@ -28,7 +28,10 @@ pub enum FederationOutcome {
     ExistingUser(UserId),
     JitProvision(ExternalIdentity),
     ConfirmLinkRequired(ConfirmLinkTicket),
-    AutoLinked(UserId),
+    AutoLinked {
+        user_id: UserId,
+        external_sub: String,
+    },
 }
 
 #[must_use]
@@ -171,7 +174,10 @@ impl FederationService {
                             &identity.issuer,
                             &identity.external_sub,
                         )?;
-                        return Ok(FederationOutcome::AutoLinked(existing.id().clone()));
+                        return Ok(FederationOutcome::AutoLinked {
+                            user_id: existing.id().clone(),
+                            external_sub: identity.external_sub,
+                        });
                     }
                     LinkMode::Auto | LinkMode::Confirm => {
                         let ticket = ConfirmLinkTicket::issue(

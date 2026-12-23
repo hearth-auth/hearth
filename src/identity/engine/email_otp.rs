@@ -46,11 +46,7 @@ impl EmbeddedIdentityEngine {
                 key: resend_key.to_vec(),
                 expected: seen,
             };
-            if self
-                .storage
-                .write_batch_if(realm_id, &[condition], &[(resend_key.to_vec(), bytes)], &[])
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(realm_id, &[condition], &[(resend_key.to_vec(), bytes)], &[])? {
                 return Ok(());
             }
         }
@@ -110,7 +106,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         email_service
-            .send_otp_email(email, digits.as_str(), realm_branding)
+            .send_otp_email(email, digits.as_str(), expiry_secs, realm_branding)
             .map_err(|e| IdentityError::Internal {
                 reason: format!(
                     "email OTP delivery failed: {}",

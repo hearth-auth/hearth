@@ -98,7 +98,7 @@ pub(crate) async fn run_serve(
         .as_ref()
         .filter(|c| c.join_existing)
         .map(join_add_command);
-    let mut engines =
+    let (mut engines, events) =
         identity::load_identity(&config, &node, &joined, add_command.as_deref()).await?;
 
     let onboarding = setup::prepare_onboarding(&mut config, &node, &engines)?;
@@ -106,7 +106,7 @@ pub(crate) async fn run_serve(
     let reconciled = reconcile::reconcile_config(&config, &node, &mut engines, verbose).await?;
 
     let audit_chain =
-        background::start_background_tasks(&config, &node, &engines, &shutdown_signal_rx);
+        background::start_background_tasks(&config, &node, &engines, events, &shutdown_signal_rx);
 
     let guards = guards::build_guards(&config)?;
 
@@ -184,8 +184,9 @@ fn spawn_shutdown_listener(
     shutdown_signal_tx: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
     drain_secs: u64,
 ) {
+    let shutdown_signal = install_shutdown_signal();
     tokio::spawn(async move {
-        wait_for_shutdown_signal().await;
+        shutdown_signal.await;
         info!(
             drain_deadline_secs = drain_secs,
             "shutdown signal received, draining in-flight requests on every listener"
@@ -502,19 +503,20 @@ fn flush_memtable_on_shutdown(storage: &dyn hearth::storage::StorageEngine) {
 }
 
 #[cfg(unix)]
-async fn wait_for_shutdown_signal() {
+fn install_shutdown_signal() -> impl std::future::Future<Output = ()> {
     use tokio::signal::unix::{signal, SignalKind};
     let mut sigterm = signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => {
-            result.expect("failed to install SIGINT handler");
+    let mut sigint = signal(SignalKind::interrupt()).expect("failed to install SIGINT handler");
+    async move {
+        tokio::select! {
+            _ = sigint.recv() => {}
+            _ = sigterm.recv() => {}
         }
-        _ = sigterm.recv() => {}
     }
 }
 
 #[cfg(not(unix))]
-async fn wait_for_shutdown_signal() {
+async fn install_shutdown_signal() {
     tokio::signal::ctrl_c()
         .await
         .expect("failed to install SIGINT handler");

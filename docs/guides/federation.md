@@ -511,6 +511,10 @@ links do not come back if you change the value back, so check it before you rest
 - An account that was made without a usable address is not found again. The user starts with a new
   account.
 
+**Audit log.** The events for a sign-in through a provider, a new account and a new link name the
+Hearth user as the actor. The new-account and link events, and the completed SAML sign-in, hold the
+user ID at the provider in the details, as `external_sub`.
+
 **Sessions end with the link.** When a user or an administrator removes a link, when a provider
 leaves the configuration, or when its issuer changes, the sessions that began through that provider
 end at once. Sessions that began another way stay.

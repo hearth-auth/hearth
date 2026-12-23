@@ -280,11 +280,16 @@ async fn accept_saml_assertion(
     )
     .await;
 
+    let user = state
+        .identity
+        .find_user_by_external_identity(realm, &bag.idp_id, &external_sub)
+        .await;
+    let user = user.ok().flatten();
     audit_saml_acs_result(
         state,
         realm,
         &response,
-        external_sub,
+        (user.as_ref(), &external_sub),
         &assertion.id,
         idp_name,
     );
@@ -332,7 +337,7 @@ fn audit_saml_acs_result(
     state: &WebState,
     realm: &RealmId,
     response: &Response,
-    external_sub: String,
+    (user, external_sub): (Option<&crate::core::UserId>, &str),
     assertion_id: &str,
     idp_name: &str,
 ) {
@@ -341,12 +346,13 @@ fn audit_saml_acs_result(
             state.audit.as_ref(),
             &CreateAuditEvent {
                 realm_id: realm.clone(),
-                actor: external_sub,
+                actor: user
+                    .map_or_else(|| "unknown".to_string(), |user| user.as_uuid().to_string()),
                 action: AuditAction::SamlLoginCompleted,
                 resource_type: "saml".to_string(),
                 resource_id: assertion_id.to_owned(),
                 metadata: Some(crate::audit::AuditMetadata::of(
-                    &serde_json::json!({ "idp": idp_name }),
+                    &serde_json::json!({ "idp": idp_name, "external_sub": external_sub }),
                 )),
             },
         );

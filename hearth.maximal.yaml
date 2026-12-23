@@ -263,12 +263,25 @@ realms:
         accent_color: "#2563EB"
         support_email: "help@customer.example.com"
         custom_footer_text: "Customer Portal — support@customer.example.com"
+      # A part that is left out keeps the built-in text. A body must hold its link.
+      templates:
+        verification:                       # verification | password_reset | welcome | invitation
+          subject: "Confirm your e-mail address"
+          html_body: '<p><a href="{{verification_url}}">Confirm</a></p>'
+          text_body: "Confirm: {{verification_url}}"
+    audit:
+      retention_days: 365                   # 0 keeps events for ever; default 90
     web:
       theme: cloud                          # light theme
       custom_css: "/etc/hearth/customer-portal.css"
       product_name: "Customer Portal"
+      primary_color: "#2563EB"              # buttons and links on this realm's pages
+      logo_file: "/etc/hearth/customer-portal.svg"   # .svg, .png or .jpg; the file must exist
     auth:
       mfa_required: true
+      mfa_required_roles: [support.agent]   # with mfa_required: false, MFA for these roles only
+      default_required_actions: [VERIFY_EMAIL]
+      email_code: { ttl: "10m", max_attempts: 5 }
       passkey_requires_mfa: false
       mfa_methods: [totp, webauthn]
       allowed_auth_methods: [password, magic_link, passkey, federation]
@@ -290,6 +303,7 @@ realms:
         not_email: true
         history_depth: 5
         max_age_days: 90
+        breach_check: true                  # Have I Been Pwned range check; false without internet
       token:
         access_token_ttl: "30m"
         refresh_token_ttl: "14d"
@@ -319,15 +333,6 @@ realms:
           type: enum
           enum_values: [starter, growth, enterprise]
         - { key: max_seats, label: Licensed Seats, type: number }
-    organizations:
-      acme-corp:
-        name: "Acme Corporation"
-        description: "Flagship enterprise customer"
-        config: { max_members: 500 }
-      beta-testers:
-        name: "Beta Testers"
-        description: "Early access program"
-        config: { max_members: 50 }
     applications:
       web-app:
         name: "Customer Web App"
@@ -400,7 +405,7 @@ realms:
           source: { source: groups_from_memberships }
           include_in_access_token: true
           include_in_id_token: true
-        - claim: permissions
+        - claim: effective_permissions
           source: { source: effective_permissions }
           include_in_access_token: true
           include_in_id_token: false
@@ -544,12 +549,6 @@ realms:
       rate_limit:
         max_failed_logins: 3
         lockout_duration: "30m"
-    organizations:
-      platform-team:
-        name: "Platform Team"
-        description: "Infra + SRE"
-      product-team:
-        name: "Product Team"
     applications:
       dashboard:
         name: "Internal Dashboard"

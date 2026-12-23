@@ -8,3 +8,4 @@
 - [x] 4.1 `federation` as a sign-in method that a realm can allow.
 - [x] 4.2 Sessions remember their connector, end with the link, and end with the provider's SAML session.
 - [x] 4.3 Warn about certificates that expire.
+- [x] 4.4 Audit events name the Hearth user, with the provider's user ID in the details.

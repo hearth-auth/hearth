@@ -198,6 +198,8 @@ pub struct RealmConfig {
     pub pre_token_webhook: Option<PreTokenWebhookConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_webhook: Option<ApprovalWebhookConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_retention_days: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -480,6 +482,7 @@ pub struct CreateRealmRequest {
 pub struct UpdateRealmRequest {
     pub name: Option<String>,
     pub status: Option<RealmStatus>,
+    pub only_from_status: Option<RealmStatus>,
     pub config: Option<RealmConfig>,
 }
 

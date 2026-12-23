@@ -180,6 +180,7 @@ fn update_realm_config_applies_only_to_target() {
         .update_realm(
             realm.id(),
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: Some("updated-name".to_string()),
                 status: None,
                 config: Some(new_config.clone()),
@@ -508,6 +509,7 @@ fn archived_realm_refuses_mutations() {
         .update_realm(
             &realm,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: Some(RealmStatus::Archived),
                 config: None,
@@ -553,6 +555,7 @@ fn archived_realm_refuses_mutations() {
             .update_realm(
                 &realm,
                 &UpdateRealmRequest {
+                    only_from_status: None,
                     name: None,
                     status: Some(RealmStatus::Active),
                     config: None,
@@ -566,6 +569,7 @@ fn archived_realm_refuses_mutations() {
             .update_realm(
                 &realm,
                 &UpdateRealmRequest {
+                    only_from_status: None,
                     name: None,
                     status: Some(RealmStatus::Archived),
                     config: None,
@@ -699,6 +703,7 @@ fn validate_token_reflects_suspend_via_cache() {
         .update_realm(
             &realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: Some(RealmStatus::Suspended),
                 config: None,
@@ -786,6 +791,7 @@ fn realm_status_cache_populated_on_restart() {
             .update_realm(
                 &suspended_id,
                 &UpdateRealmRequest {
+                    only_from_status: None,
                     status: Some(RealmStatus::Suspended),
                     name: None,
                     config: None,

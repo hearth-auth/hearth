@@ -22,6 +22,7 @@ use hearth::identity::{
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth_test_support::hooked_storage::HookedStorage;
 use tower::ServiceExt;
 
 const COOKIE_SECRET: [u8; 32] = [7u8; 32];
@@ -42,6 +43,7 @@ fn null_email_service() -> Arc<EmailService> {
 
 struct Rig {
     app: axum::Router,
+    storage: Arc<HookedStorage>,
     identity: Arc<dyn IdentityEngine>,
     audit: Arc<dyn AuditEngine>,
     rbac: Arc<dyn RbacEngine>,
@@ -54,9 +56,9 @@ fn build_rig(stub: Arc<StubFederationTransport>) -> Rig {
     let data_dir = temp.path().to_path_buf();
     let _ = temp.keep();
 
-    let storage = Arc::new(
+    let storage = Arc::new(HookedStorage::new(Arc::new(
         EmbeddedStorageEngine::open(StorageConfig::dev(data_dir.clone())).expect("open storage"),
-    );
+    )));
     let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
     let audit = Arc::new(hearth::audit::EmbeddedAuditEngine::new(
         Arc::clone(&storage) as Arc<dyn StorageEngine>,
@@ -139,6 +141,7 @@ fn build_rig(stub: Arc<StubFederationTransport>) -> Rig {
 
     Rig {
         app,
+        storage,
         identity,
         audit,
         rbac: authz,
@@ -162,6 +165,7 @@ fn set_link_mode(rig: &Rig, mode: LinkMode) {
         .update_realm(
             &rig.realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: None,
                 config: Some(RealmConfig {
@@ -564,6 +568,7 @@ fn callback_demands_mfa_when_the_realm_requires_it() {
         .update_realm(
             &rig.realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: None,
                 config: Some(RealmConfig {
@@ -1738,9 +1743,8 @@ fn the_registration_page_shows_the_provider_buttons() {
         ..RealmConfig::default()
     };
     let request = UpdateRealmRequest {
-        name: None,
-        status: None,
         config: Some(config),
+        ..UpdateRealmRequest::default()
     };
     rig.identity
         .update_realm(&rig.realm_id, &request)
@@ -1756,12 +1760,11 @@ fn the_registration_page_shows_the_provider_buttons() {
 fn the_registration_page_keeps_where_the_user_was_going() {
     let rig = build_rig(Arc::new(StubFederationTransport::new()));
     let open = UpdateRealmRequest {
-        name: None,
-        status: None,
         config: Some(RealmConfig {
             registration_policy: Some(hearth::identity::RegistrationPolicy::Open),
             ..RealmConfig::default()
         }),
+        ..UpdateRealmRequest::default()
     };
     rig.identity
         .update_realm(&rig.realm_id, &open)
@@ -1948,6 +1951,53 @@ fn on_https_the_binding_cookie_is_one_that_no_other_host_can_set() {
     }
 }
 
+fn users(rig: &Rig) -> u64 {
+    let page = hearth::core::PageRequest::new(0, 1);
+    let found = rig.identity.list_users(&rig.realm_id, &page);
+    found.expect("users").total
+}
+
+#[test]
+fn a_first_sign_in_twice_at_once_makes_one_account_and_no_server_error() {
+    for lost in ["usr:email:", "fed:ext:"] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        let (engine, realm) = (Arc::clone(&rig.identity), rig.realm_id.clone());
+        let idp = rig.idp_id.clone();
+        let taken = lost == "usr:email:";
+        rig.storage.before_next_write(lost, move || {
+            let email = if taken {
+                "new@example.com"
+            } else {
+                "other@example.com"
+            };
+            let request = CreateUserRequest {
+                email: email.to_string(),
+                display_name: "New".to_string(),
+                first_name: String::new(),
+                last_name: String::new(),
+                attributes: BTreeMap::new(),
+            };
+            let first = engine.create_user(&realm, &request).expect("first");
+            engine
+                .link_external_identity(&realm, first.id(), &idp, "https://idp.example", "new-1")
+                .expect("first link");
+        });
+
+        seed_state(&rig, "second", "nonce");
+        let resp = answer(&rig, &stub, "second", "new-1", "new@example.com");
+
+        rig.storage.assert_hook_ran();
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{lost}");
+        assert!(
+            location(&resp).starts_with("/ui/realms/demo/login?error=federation_failed"),
+            "{lost}: {}",
+            location(&resp)
+        );
+        assert_eq!(users(&rig), 1, "{lost}: an account without a link stays");
+    }
+}
+
 fn allow_methods(rig: &Rig, methods: &[&str]) {
     let config = RealmConfig {
         federation_link_mode: Some(LinkMode::Auto),
@@ -1955,9 +2005,8 @@ fn allow_methods(rig: &Rig, methods: &[&str]) {
         ..RealmConfig::default()
     };
     let request = UpdateRealmRequest {
-        name: None,
-        status: None,
         config: Some(config),
+        ..UpdateRealmRequest::default()
     };
     rig.identity
         .update_realm(&rig.realm_id, &request)

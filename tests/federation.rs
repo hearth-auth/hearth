@@ -654,3 +654,56 @@ async fn a_connector_name_with_another_issuer_starts_without_links() {
         .link_external_identity(&realm, alice.id(), &idp, &config.issuer, "7")
         .expect("no leftover on the user's side");
 }
+
+#[tokio::test]
+async fn an_answer_of_the_former_issuer_does_not_sign_in_the_same_number_at_the_new_one() {
+    let h = TestHarness::in_process().await.expect("harness");
+    let realm = setup_realm(&h);
+    let idp = IdpId::generate();
+    let identity = h.identity();
+    let config = oidc_config(&realm, &idp, "corp");
+    identity.register_idp(&config).unwrap();
+    let request = CreateUserRequest {
+        email: "bob@example.com".to_string(),
+        display_name: "Bob".to_string(),
+        first_name: String::new(),
+        last_name: String::new(),
+        attributes: BTreeMap::new(),
+    };
+    let bob = identity.create_user(&realm, &request).unwrap();
+    identity
+        .link_external_identity(&realm, bob.id(), &idp, ISSUER, "1042")
+        .unwrap();
+    let service = hearth::identity::federation::FederationService::new(
+        &hearth::identity::IdentityFacade::new(h.identity_arc()),
+        std::sync::Arc::new(hearth::identity::federation::StubFederationTransport::new()),
+        "https://hearth.example/federation/callback".to_string(),
+    );
+    let answered = |issuer: &str| {
+        let answer = ExternalIdentity {
+            idp_id: idp.clone(),
+            issuer: issuer.to_string(),
+            external_sub: "1042".to_string(),
+            email: String::new(),
+            email_verified: false,
+            display_name: String::new(),
+            first_name: String::new(),
+            last_name: String::new(),
+            picture_url: None,
+            session_until: None,
+        };
+        let mode = hearth::identity::federation::LinkMode::Confirm;
+        let now = hearth::core::Timestamp::from_micros(1);
+        service.resolve_identity(&realm, answer, mode, "/ui/account", now)
+    };
+    let current = answered(ISSUER);
+    assert!(
+        matches!(&current, Ok(hearth::identity::federation::FederationOutcome::ExistingUser(user)) if user == bob.id()),
+        "{current:?}"
+    );
+    let former = answered("https://former-issuer.example");
+    assert!(
+        matches!(former, Err(IdentityError::FederationInvalidState)),
+        "{former:?}"
+    );
+}
