@@ -144,14 +144,4 @@ export const hearth = {
     const b = json(res);
     return { imported: b.imported, failed: b.failed };
   },
-
-  // prepare.js PREPARE_CLIENTS=1: a new secret for the api client, so
-  // introspection checks a SHA-256 digest instead of an Argon2id hash.
-  regenerateSecret: (c, r, a) => ({
-    method: 'POST',
-    url: `${c.base}/admin/applications/${r.apiClientId}/regenerate-secret`,
-    body: null,
-    headers: adminHeaders(a),
-  }),
-  newSecret: (res) => (res.status === 200 ? json(res).client_secret : null),
 };

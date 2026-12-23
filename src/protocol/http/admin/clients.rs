@@ -239,54 +239,33 @@ where
     Ok(Some(Option::<String>::deserialize(d)?))
 }
 
-pub(super) async fn admin_update_client(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-    Json(body): Json<AdminUpdateClientBody>,
-) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.clients.admin") {
-        return e.into_response();
-    }
-
-    let client_uuid: uuid::Uuid = match id.parse() {
-        Ok(u) => u,
-        Err(_) => {
-            return (
+fn update_request(
+    body: AdminUpdateClientBody,
+) -> Result<crate::identity::UpdateClientRequest, axum::response::Response> {
+    use crate::identity::oidc::AccessTokenAuthorization;
+    let access_token_authorization = match body.access_token_authorization.as_deref() {
+        None => None,
+        Some("embedded" | "EMBEDDED") => Some(AccessTokenAuthorization::Embedded),
+        Some("introspection" | "INTROSPECTION") => Some(AccessTokenAuthorization::Introspection),
+        Some("decision" | "DECISION") => Some(AccessTokenAuthorization::Decision),
+        Some(_) => {
+            return Err((
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid client ID"})),
+                Json(serde_json::json!({
+                    "error": "access_token_authorization must be one of: \
+                              embedded, introspection, decision"
+                })),
             )
-                .into_response()
+                .into_response())
         }
     };
-
-    use crate::identity::oidc::AccessTokenAuthorization;
-    let access_token_authorization = body.access_token_authorization.as_deref().map(|s| match s {
-        "introspection" => AccessTokenAuthorization::Introspection,
-        "decision" => AccessTokenAuthorization::Decision,
-        _ => AccessTokenAuthorization::Embedded,
-    });
-    let trust_level = match body
+    let trust_level = body
         .trust_level
         .as_deref()
         .map(super::oauth::parse_trust_level)
         .transpose()
-    {
-        Ok(level) => level,
-        Err(e) => return e.into_response(),
-    };
-    let client_id = ClientId::new(client_uuid);
-    if let Err(e) = require_admin_of_app(&state, &auth, &client_id).await {
-        return e;
-    }
-    if let Some(Err(e)) = trust_level.map(|level| require_app_admin(&auth, level)) {
-        return e.into_response();
-    }
-    let request = crate::identity::UpdateClientRequest {
+        .map_err(IntoResponse::into_response)?;
+    Ok(crate::identity::UpdateClientRequest {
         client_name: body.client_name,
         redirect_uris: if body.redirect_uris.is_empty() {
             None
@@ -312,13 +291,64 @@ pub(super) async fn admin_update_client(
         dpop_bound_access_tokens: body.dpop_bound_access_tokens,
         require_pkce: body.require_pkce,
         ..Default::default()
+    })
+}
+
+pub(super) async fn admin_update_client(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<AdminUpdateClientBody>,
+) -> impl IntoResponse {
+    let auth = match extract_admin_auth(&headers, &state).await {
+        Ok(a) => a,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = require_admin_permission(&auth, "hearth.clients.admin") {
+        return e.into_response();
+    }
+
+    let client_uuid: uuid::Uuid = match id.parse() {
+        Ok(u) => u,
+        Err(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": "invalid client ID"})),
+            )
+                .into_response()
+        }
     };
 
+    let request = match update_request(body) {
+        Ok(request) => request,
+        Err(resp) => return resp,
+    };
+    let client_id = ClientId::new(client_uuid);
+    let before = match state.identity.get_client(&auth.realm_id, &client_id).await {
+        Ok(before) => before,
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
+    let levels = [
+        before
+            .as_ref()
+            .map(crate::identity::OAuthClient::trust_level),
+        request.trust_level,
+    ];
+    for level in levels.into_iter().flatten() {
+        if let Err(e) = require_app_admin(&auth, level) {
+            return e.into_response();
+        }
+    }
     match state
         .identity
         .update_client(&auth.realm_id, &client_id, &request)
         .await
     {
+        Ok(client) if before.as_ref() == Some(&client) => (
+            StatusCode::OK,
+            Json(proto_to_rest_json(&pb::OAuthClient::from(&client))),
+        )
+            .into_response(),
         Ok(client) => {
             crate::protocol::audit_log::record(
                 state.audit.as_ref(),

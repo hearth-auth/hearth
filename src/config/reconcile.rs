@@ -651,13 +651,14 @@ fn reconcile_declared_realms(
             reconcile_seed_users(engine, rbac, &realm_id, name, seed_users);
         }
 
-        if let Some(apps) = yaml_cfg
-            .oauth_clients
-            .as_ref()
-            .or(yaml_cfg.applications.as_ref())
-        {
-            reconcile_applications(engine, &realm_id, name, apps, report)?;
-        }
+        reconcile_applications(
+            engine,
+            &realm_id,
+            name,
+            declared_apps(yaml_cfg),
+            &[],
+            report,
+        )?;
 
         if let Some(fed) = &yaml_cfg.federation {
             reconcile_federation_for_realm(engine, &realm_id, name, fed, report)?;
@@ -709,15 +710,12 @@ pub fn deterministic_client_id(realm_name: &str, app_key: &str) -> ClientId {
     ClientId::new(id)
 }
 
-fn is_deterministic_id(_realm_name: &str, client_id: &ClientId) -> bool {
-    client_id.as_uuid().get_version_num() == 5
-}
-
 pub(crate) fn reconcile_applications(
     engine: &dyn IdentityEngine,
     realm_id: &RealmId,
     realm_name: &str,
     apps: &HashMap<String, ApplicationYamlConfig>,
+    removed: &[ClientId],
     report: &mut ReconcileReport,
 ) -> Result<(), IdentityError> {
     for (app_key, app_cfg) in apps {
@@ -733,7 +731,7 @@ pub(crate) fn reconcile_applications(
         }
     }
 
-    applications::archive_removed_applications(engine, realm_id, realm_name, apps, report)
+    applications::archive_removed_applications(engine, realm_id, realm_name, apps, removed, report)
 }
 
 pub fn load_snapshot(storage: &dyn StorageEngine) -> Result<Option<ConfigSnapshot>, StorageError> {
@@ -790,14 +788,14 @@ pub fn apply_diff(
                     realm,
                     key, "config diff: application added; reconciling applications"
                 );
-                apply_app_changes(config, engine, realm)?;
+                apply_app_changes(config, engine, realm, None)?;
             }
             ConfigDiff::ApplicationRemoved { realm, key } => {
                 info!(
                     realm,
                     key, "config diff: application removed; archiving via app reconciliation"
                 );
-                apply_app_changes(config, engine, realm)?;
+                apply_app_changes(config, engine, realm, Some(key))?;
             }
 
             ConfigDiff::RoleAdded { realm, name } => {
@@ -996,10 +994,21 @@ fn apply_signing_key_rotation(
     Ok(())
 }
 
+fn declared_apps(realm: &RealmYamlConfig) -> &HashMap<String, ApplicationYamlConfig> {
+    static NONE: std::sync::LazyLock<HashMap<String, ApplicationYamlConfig>> =
+        std::sync::LazyLock::new(HashMap::new);
+    realm
+        .oauth_clients
+        .as_ref()
+        .or(realm.applications.as_ref())
+        .unwrap_or(&NONE)
+}
+
 fn apply_app_changes(
     config: &Config,
     engine: &dyn IdentityEngine,
     realm_name: &str,
+    removed: Option<&str>,
 ) -> Result<(), IdentityError> {
     let Some(realm_yaml) = config.realms.as_ref().and_then(|r| r.get(realm_name)) else {
         trace!(
@@ -1015,15 +1024,19 @@ fn apply_app_changes(
         );
         return Ok(());
     };
-    let apps = realm_yaml
-        .applications
-        .as_ref()
-        .or(realm_yaml.oauth_clients.as_ref());
-    if let Some(apps) = apps {
-        let mut report = ReconcileReport::default();
-        reconcile_applications(engine, realm.id(), realm_name, apps, &mut report)?;
-    }
-    Ok(())
+    let mut report = ReconcileReport::default();
+    let removed: Vec<ClientId> = removed
+        .map(|key| deterministic_client_id(realm_name, key))
+        .into_iter()
+        .collect();
+    reconcile_applications(
+        engine,
+        realm.id(),
+        realm_name,
+        declared_apps(realm_yaml),
+        &removed,
+        &mut report,
+    )
 }
 
 fn apply_rbac_changes(

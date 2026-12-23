@@ -1,5 +1,7 @@
 use crate::core::{ClientId, PageRequest, PagedResult, RealmId};
-use crate::identity::{IdentityError, OAuthClient, RegisterClientRequest, UpdateClientRequest};
+use crate::identity::{
+    DeclaredClient, IdentityError, OAuthClient, RegisterClientRequest, UpdateClientRequest,
+};
 
 pub trait ClientEngine: Send + Sync {
     fn register_client(
@@ -52,7 +54,7 @@ pub trait ClientEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
-        request: &UpdateClientRequest,
+        declared: &DeclaredClient,
     ) -> Result<OAuthClient, IdentityError>;
 
     fn regenerate_client_secret(

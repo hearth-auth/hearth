@@ -1446,21 +1446,34 @@ Declarative OAuth 2.0 client definitions. Keyed by a **slug** (used to derive a 
 | `name` | string | *required* | Human-readable application name. |
 | `redirect_uris` | list | `[]` | Allowed OAuth 2.0 redirect URIs. |
 | `post_logout_redirect_uris` | list | `[]` | Allowed OIDC RP-initiated logout targets. A `post_logout_redirect_uri` passed to the logout endpoint is only honored when it appears here; an empty list permits no post-logout redirect. |
-| `grant_types` | list | `["authorization_code"]` | Allowed grant types: `authorization_code`, `client_credentials`, `refresh_token`, `device_code`. |
+| `grant_types` | list | `["authorization_code", "refresh_token"]` | Allowed grant types: `authorization_code`, `client_credentials`, `refresh_token`, `device_code`. Hearth enforces the list that you write: without `refresh_token` in it, the client gets no refresh token. |
 | `confidential` | bool | `false` | Whether this is a confidential client (has a client secret). |
-| `client_secret` | string | — | Client secret. Supports `${ENV_VAR}` substitution. **Required** when `confidential: true`. Hashed with Argon2id before storage: a configured secret is caller-chosen, so its entropy is unknown (Hearth-generated secrets use a fast SHA-256 format instead; see `docs/guides/security-hardening.md`). |
-| `access_token_authorization` | *not a YAML key* | `embedded` | **Admin API / admin UI only — not settable in `hearth.yaml`.** Controls how resource servers resolve RBAC permissions for tokens issued to this client. One of: `embedded`, `introspection`, `decision`. Set it via `POST /admin/applications` / `PATCH /admin/applications/{id}` or the client edit form. Putting it under `applications.<slug>` in a config file is rejected at startup by `deny_unknown_fields`. See [Token Authorization Modes](rbac.mdx#token-authorization-modes). |
-| `require_consent` | bool | `true` | Whether users must approve the OAuth consent screen before tokens are issued. Set `false` only for first-party clients you control. |
+| `client_secret` | string | — | Client secret. Supports `${ENV_VAR}` substitution. **Required** when `confidential: true`. Use a long random secret, for example from `openssl rand -base64 32`. Stored as an Argon2id hash. After the first successful check Hearth remembers the secret in memory until the next start or change, so later requests do not pay for the hash. |
+| `trust_level` | string | `third_party` | `third_party`: the user approves the application on the consent screen, its tokens carry only what the granted scopes allow, and every token request must name a scope. `first_party`: no consent screen; only for applications that you control. |
+| `require_consent` | bool | follows `trust_level` | Without `trust_level`, `false` means `first_party`. Next to `trust_level`, it must agree with it: `third_party` with `false`, or `first_party` with `true`, fails `hearth config validate` and startup. |
+| `declared_scopes` | list | `[]` | Scopes that the client may request, in addition to the OpenID Connect scopes. An empty list sets no limit. |
+| `consent_spans_orgs` | bool | `false` | Whether one approval counts in every organization of the user. With `false`, the user approves once per organization. |
+| `slug` | string | the key | Short name of the application in the console and the API. It does not change the `client_id`. |
+| `client_logo_url` | string | — | Logo on the consent screen. |
 | `jwks` | mapping or string | — | The client's public JWK Set (RFC 7517), inline: a YAML mapping `{keys: [...]}` or the same object as a JSON string. Its keys verify the client's `private_key_jwt` assertions and signed request objects (JAR). Public keys only. YAML is authoritative: removing the key removes the client's JWKS on the next reconcile — unless that would leave the client with no credential at all (no secret, no JWKS), which would make it a public client: that change is refused with a warning, reported in the reconcile report, and the application is left unchanged. The REST admin API refuses runtime changes to `jwks`, `assertion_public_key` and `dpop_bound_access_tokens` of a YAML-declared application (`409`). |
 | `access_token_authorization` | string | `embedded` | How the client's tokens deliver RBAC data: `embedded`, `introspection` or `decision` (see [Token Authorization Modes](rbac.mdx#token-authorization-modes)). A client in `introspection` or `decision` mode is a declared resource server: it may introspect every user-session token of the realm that has no `azp`, such as the access tokens an SPA gets from the authorization-code flow. Config load refuses any other value, including the admin API's upper-case spelling. YAML is authoritative: every reconcile applies the value, and an omitted key sets `embedded`. The REST admin API refuses a different mode for a YAML-declared application (`409`). |
 | `require_pkce` | bool | `true` | Whether every authorization request from this client must carry a PKCE `code_challenge` (S256). Set `false` only for a confidential client (`confidential: true` or `jwks`) that cannot send PKCE; for any other client, `false` fails `hearth config validate` and startup. A public client always needs PKCE. With `false`, a request that does carry `code_challenge` is still checked, and a token request that sends `code_verifier` for a code issued without `code_challenge` is refused (`invalid_grant`). YAML is authoritative: the value is re-applied on every reconcile, and the REST admin API refuses a runtime change of a YAML-declared application (`409`). |
 | `dpop_bound_access_tokens` | bool | `false` | RFC 9449 §5.2 client metadata. When `true`, every token request from this client — `authorization_code`, `refresh_token`, `client_credentials`, `jwt-bearer` and `device_code` — must carry a `DPoP` proof, or it is refused with `invalid_dpop_proof`; the issued tokens are bound to the proof key (`cnf.jkt`, `token_type: DPoP`). YAML is authoritative: the value is re-applied on every reconcile. |
 | `id_token_signed_response_alg` | string | `"EdDSA"` | Algorithm this client's **ID tokens** are signed with: `"EdDSA"` or `"RS256"` (case-sensitive; anything else fails `hearth config validate` and startup). `RS256` is for relying parties that only verify the OpenID Connect default; it creates the realm's RSA-3072 ID-token key on first use and publishes it in the realm JWKS. Access and refresh tokens are always EdDSA. Clients registered through Dynamic Client Registration default to `RS256` instead — see [openspec/specs/oidc-provider/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/oidc-provider/spec.md). |
+| `backchannel_logout_uri` | string | — | Where Hearth sends the logout token when a user's session ends (OIDC Back-Channel Logout). |
+| `frontchannel_logout_uri` | string | — | Page that the browser loads in a hidden frame at logout (OIDC Front-Channel Logout). |
+| `mfa_required` | bool | inherits the realm | `true` requires a second factor for a sign-in to this application. `false` does not free the application from a rule of the realm. |
+| `cors_origins` | list | `[]` | Origins whose pages may call Hearth for this client, written as a browser sends them, for example `https://app.example.com`: lower case, the port only if it is not the default, no path and no `*`. |
 
 Reconciliation:
 - New slug → client **created** with deterministic UUID
-- Existing slug → `name`, `redirect_uris`, `post_logout_redirect_uris`, `grant_types`, `id_token_signed_response_alg`, `dpop_bound_access_tokens`, `require_pkce` **updated** if changed
-- Removed slug → client **archived**
+- Existing slug → every field above **follows the file**: a changed value is applied, also `client_secret` and `confidential`, and a key that you remove goes back to its default. The log names each key that changed, never its value
+- The old secret stops working when Hearth applies the new one
+- A confidential client that the file leaves without a secret and without `jwks` becomes public only when you write `confidential: false`. Without that line Hearth keeps the client as it is and logs a warning
+- The admin API and the console refuse to change, delete or give a new secret to a declared application (`409`): change it in `hearth.yaml`
+- A suspended realm takes the settings of the file too
+- Removed slug, or the whole `applications:` block removed → client **archived**: it cannot sign anyone in, and its grants end. It is then an ordinary application that an admin can delete
+- If Hearth cannot apply the file, a single server does not start, and a reload logs an error
 
 ```yaml
 realms:
@@ -1468,6 +1481,7 @@ realms:
     applications:
       dashboard:
         name: "Dashboard"
+        trust_level: first_party
         redirect_uris:
           - "https://app.example.com/callback"
         grant_types:
@@ -1481,7 +1495,7 @@ realms:
         client_secret: "${API_CLIENT_SECRET}"
         grant_types:
           - client_credentials
-        # `access_token_authorization` is NOT a YAML key — set it via the admin API.
+        access_token_authorization: introspection
 ```
 
 ### `realms.<name>.federation`

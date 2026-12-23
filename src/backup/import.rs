@@ -282,6 +282,8 @@ struct BackupClient {
     created_at: Option<crate::core::Timestamp>,
     #[serde(default = "default_true")]
     require_pkce: bool,
+    #[serde(default)]
+    yaml_managed: bool,
 }
 
 fn default_true() -> bool {
@@ -366,6 +368,7 @@ impl BackupClient {
             mfa_required: self.mfa_required,
             created_at: self.created_at,
             require_pkce: Some(self.require_pkce),
+            yaml_managed: self.yaml_managed,
         }
     }
 }

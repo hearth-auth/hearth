@@ -159,7 +159,12 @@ fn build_idp_config(
         jwks_uri,
         scopes,
         client_id: provider.client_id.clone().unwrap_or_default(),
-        client_secret: FederationSecret::new(provider.client_secret.clone().unwrap_or_default()),
+        client_secret: FederationSecret::new(
+            provider
+                .client_secret
+                .as_ref()
+                .map_or_else(String::new, |s| s.expose().to_string()),
+        ),
         claim_mappings: provider.claim_mappings.clone().unwrap_or_default(),
         leeway_seconds: cap_federation_leeway(provider.leeway_seconds),
         sign_authn_requests: false,

@@ -709,7 +709,7 @@ identity_facade! {
         fn update_client_from_config(
             realm_id: &RealmId,
             client_id: &crate::core::ClientId,
-            request: &UpdateClientRequest,
+            declared: &crate::identity::DeclaredClient,
         ) -> Result<OAuthClient, IdentityError>;
         fn regenerate_client_secret(
             realm_id: &RealmId,

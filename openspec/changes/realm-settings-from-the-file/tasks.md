@@ -22,3 +22,13 @@
 - [x] 4.3 The check names the realms that the file would archive. Test: `a_check_names_the_realms_that_the_file_would_archive`
 - [x] 4.4 The retention page and the manual prune use `audit.retention_days`. Test: `the_retention_of_the_file_wins_over_a_stored_one`
 - [x] 4.5 `hearth config reload` checks the file before the signal. Test: `config_reload_checks_the_file_before_it_looks_for_the_server`
+
+## 5. Declared applications
+
+- [x] 5.1 Refuse every change of a declared application. Test: `rest_refuses_every_change_of_a_yaml_managed_application`
+- [x] 5.2 Apply every declared field on each reconcile. Test: `every_key_of_a_declared_application_follows_the_file`
+- [x] 5.3 Apply the secret of the file and refuse a generated one. Tests: `the_secret_of_a_declared_application_follows_the_file`, `a_new_secret_for_a_declared_application_comes_from_the_file_only`
+- [x] 5.4 Store that an application is declared. Test: `an_imported_application_is_not_declared_because_of_its_id`
+- [x] 5.5 Archive the applications of a removed block. Tests: `a_declared_application_is_switched_off_when_the_whole_block_is_removed`, `a_code_does_not_outlive_the_declaration_it_was_issued_under`
+- [x] 5.6 Reconcile a suspended realm. Test: `a_suspended_realm_takes_the_settings_of_the_file`
+- [x] 5.7 One rule for consent. Test: `an_application_without_a_trust_level_asks_for_consent`

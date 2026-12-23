@@ -514,6 +514,20 @@ providers are not affected.
 If a provider takes only one address, change it right after the upgrade. Sign-in through that
 provider may not work between the two steps.
 
+### Applications in `hearth.yaml`
+
+Every key of an application in `hearth.yaml` is now applied on each start and reload, and the
+application changes nowhere else. Before the upgrade:
+
+1. An application without `trust_level` becomes third party: its users see a consent page, its
+   tokens carry only what the granted scopes allow, and each token request must name a scope. For
+   your own applications, add `trust_level: first_party`.
+2. If you generated a new secret for an application of the file, write that secret into
+   `client_secret`. The file's value replaces the stored one.
+3. Write into the file what you set for such an application over the admin API or in the console,
+   for example `redirect_uris`, `cors_origins`, `mfa_required` or the logout addresses. A key that is
+   not in the file goes back to its default.
+
 ## Cluster upgrades
 
 Cluster mode is experimental. A release that changes the Raft log format or the peer transport

@@ -21,7 +21,7 @@ pub(super) async fn reconcile_config(
     engines: &mut Engines<'_>,
     verbose: bool,
 ) -> Result<Reconciled, Box<dyn std::error::Error>> {
-    apply_config_diff(config, node, engines);
+    apply_config_diff(config, node, engines)?;
 
     engines
         .window
@@ -89,7 +89,11 @@ pub(super) async fn reconcile_config(
     })
 }
 
-fn apply_config_diff(config: &Config, node: &NodeStorage, engines: &Engines<'_>) {
+fn apply_config_diff(
+    config: &Config,
+    node: &NodeStorage,
+    engines: &Engines<'_>,
+) -> Result<(), String> {
     let prev_snapshot = match hearth::config::reconcile::load_snapshot(node.storage.as_ref()) {
         Ok(snap) => snap,
         Err(e) => {
@@ -121,7 +125,7 @@ fn apply_config_diff(config: &Config, node: &NodeStorage, engines: &Engines<'_>)
     ) {
         Ok(rotated) => rotated,
         Err(e) => {
-            error!(error = %e, "config diff application failed");
+            not_applied(config, &e)?;
             Vec::new()
         }
     };
@@ -146,10 +150,17 @@ fn apply_config_diff(config: &Config, node: &NodeStorage, engines: &Engines<'_>)
                 );
             }
         }
-        Err(e) => {
-            error!(error = %e, "realm reconciliation failed");
-        }
+        Err(e) => not_applied(config, &e)?,
     }
+    Ok(())
+}
+
+fn not_applied(config: &Config, e: &hearth::identity::IdentityError) -> Result<(), String> {
+    if config.cluster.is_none() {
+        return Err(format!("hearth.yaml could not be applied: {e}"));
+    }
+    error!(error = %e, "hearth.yaml could not be applied on this node");
+    Ok(())
 }
 
 fn warn_about_system_sourced_policies(engines: &Engines<'_>) {

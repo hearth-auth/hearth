@@ -244,7 +244,7 @@ export function setup() {
   for (const j of ['introspect', 'client_credentials']) {
     if (!uses.includes(j)) continue;
     for (const r of realms) {
-      if (!r.apiSecret) throw new Error(`${r.secretVar} is required for ${j} (run prepare.js first)`);
+      if (!r.apiSecret) throw new Error(`${r.secretVar} is required for ${j}`);
       if (j === 'client_credentials' && !r.ccSecret) {
         throw new Error(`STRESS_CC_SECRET${suffix(r.number)} is required for ${j}`);
       }
