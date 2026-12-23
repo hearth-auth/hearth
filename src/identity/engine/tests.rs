@@ -835,3 +835,8 @@ mod rate_limit_property {
         }
     }
 }
+
+fn grant_unchecked(rbac: &dyn crate::rbac::RbacEngine, grant: &crate::rbac::UserPermissionGrant) {
+    rbac.seed_user_permission_unchecked(&grant.realm_id, grant)
+        .expect("grant");
+}

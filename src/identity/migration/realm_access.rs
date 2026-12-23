@@ -1,8 +1,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 
-use crate::core::{PageRequest, RealmId, UserId, MAX_PAGE_LIMIT};
-use crate::identity::{IdentityEngine, IdentityError, Organization, OrganizationRole};
+use crate::core::{OrganizationId, PageRequest, RealmId, UserId, MAX_PAGE_LIMIT};
+use crate::identity::{IdentityEngine, Organization, OrganizationRole, OrganizationStatus};
 use crate::rbac::{
     is_admin_permission, AssignRoleRequest, GroupId, GroupMember, Permission, PermissionStatus,
     RbacEngine, RoleId, RoleStatus, Scope, Subject, UserPermissionGrant,
@@ -11,12 +11,27 @@ use crate::rbac::{
 pub(super) type AccessResult<T> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Default)]
-pub(super) struct AccessReport {
-    pub(super) roles_copied: u64,
+pub(super) struct FoundAccess {
+    writes: Vec<Write>,
     pub(super) roles_left: u64,
     pub(super) organizations: BTreeSet<String>,
     pub(super) administrator: Vec<String>,
     pub(super) missing: Vec<Missing>,
+}
+
+impl FoundAccess {
+    pub(super) fn roles_found(&self) -> u64 {
+        let roles = self.writes.iter().filter(|w| matches!(w, Write::Role(_)));
+        roles.count() as u64
+    }
+}
+
+enum Write {
+    Member(OrganizationId, OrganizationRole),
+    AdditionalRole(OrganizationId, String),
+    Role(AssignRoleRequest),
+    Group(GroupId),
+    Permission(UserPermissionGrant),
 }
 
 pub(super) struct Missing {
@@ -42,12 +57,6 @@ enum Kind {
     AdditionalRole(String),
     Group(GroupId, String),
     Permission(UserPermissionGrant),
-}
-
-enum Outcome {
-    Copied,
-    Administrator,
-    Missing(String),
 }
 
 type Rights = BTreeSet<(Option<String>, Permission)>;
@@ -94,54 +103,93 @@ impl<'a> AccessCopy<'a> {
         })
     }
 
-    pub(super) fn copy(
-        &self,
-        user_id: &UserId,
-        only: Option<&[String]>,
-    ) -> AccessResult<AccessReport> {
-        let mut report = AccessReport::default();
-        for held in self.held_by(user_id, &mut report)? {
-            if only.is_some_and(|only| !only.contains(&held.name)) {
-                continue;
-            }
-            let outcome = self.copy_one(user_id, &held, &mut report)?;
-            if matches!(held.kind, Kind::Role(..)) {
-                if matches!(outcome, Outcome::Copied) {
-                    report.roles_copied += 1;
-                } else {
-                    report.roles_left += 1;
+    pub(super) fn find(&self, user_id: &UserId) -> AccessResult<FoundAccess> {
+        let mut found = FoundAccess::default();
+        for held in self.held_by(self.src, user_id, &mut found.roles_left)? {
+            let is_role = matches!(held.kind, Kind::Role(..));
+            if self.gives_administration(&held)? {
+                found.administrator.push(held.name);
+            } else {
+                match self.counterpart(user_id, &held, &mut found.organizations)? {
+                    Ok(write) => {
+                        found.writes.push(write);
+                        continue;
+                    }
+                    Err(reason) => found.missing.push(Missing {
+                        access: held.name,
+                        reason: format!("the destination realm {reason}"),
+                    }),
                 }
             }
-            match outcome {
-                Outcome::Copied => {}
-                Outcome::Administrator => report.administrator.push(held.name),
-                Outcome::Missing(reason) => report.missing.push(Missing {
-                    access: held.name,
-                    reason,
-                }),
-            }
+            found.roles_left += u64::from(is_role);
         }
-        Ok(report)
+        Ok(found)
     }
 
-    fn held_by(&self, user_id: &UserId, report: &mut AccessReport) -> AccessResult<Vec<Held>> {
+    pub(super) fn write(&self, user_id: &UserId, found: &FoundAccess) -> AccessResult<()> {
+        for write in &found.writes {
+            match write {
+                Write::Member(org_id, role) => {
+                    self.engine.add_member(self.dst, org_id, user_id, *role)?;
+                }
+                Write::AdditionalRole(org_id, name) => {
+                    self.rbac
+                        .add_additional_role(self.dst, org_id, user_id, name, None)?;
+                }
+                Write::Role(request) => {
+                    self.rbac.assign_role(self.dst, request)?;
+                }
+                Write::Group(group_id) => {
+                    let member = GroupMember::User(user_id.clone());
+                    self.rbac.add_group_member(self.dst, group_id, &member)?;
+                }
+                Write::Permission(grant) => {
+                    self.rbac.grant_user_permission(self.dst, grant)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn only_in_source(&self, user_id: &UserId) -> AccessResult<Vec<String>> {
+        let names = |realm| -> AccessResult<Vec<String>> {
+            let held = self.held_by(realm, user_id, &mut 0)?;
+            Ok(held.into_iter().map(|held| held.name).collect())
+        };
+        let arrived = names(self.dst)?;
+        let mut left = names(self.src)?;
+        left.retain(|name| !arrived.contains(name));
+        Ok(left)
+    }
+
+    fn held_by(
+        &self,
+        realm: &RealmId,
+        user_id: &UserId,
+        roles_left: &mut u64,
+    ) -> AccessResult<Vec<Held>> {
+        let groups = if realm == self.src {
+            &self.src_groups
+        } else {
+            &self.dst_groups
+        };
         let mut held = Vec::new();
         if self.orgs {
-            self.add_memberships(user_id, &mut held)?;
+            self.add_memberships(realm, user_id, &mut held)?;
         }
-        for assignment in self.rbac.list_user_assignments(self.src, user_id)? {
-            let role = self.rbac.get_role(self.src, &assignment.role_id)?;
+        for assignment in self.rbac.list_user_assignments(realm, user_id)? {
+            let role = self.rbac.get_role(realm, &assignment.role_id)?;
             let role = role.filter(|role| role.status == RoleStatus::Active);
-            let (Some(role), Some(org)) = (role, self.scope_of(&assignment.scope)?) else {
-                report.roles_left += 1;
+            let (Some(role), Some(org)) = (role, self.scope_of(realm, &assignment.scope)?) else {
+                *roles_left += 1;
                 continue;
             };
             let name = named("role", &role.name, org.as_ref());
             let kind = Kind::Role(role.id, role.name);
             held.push(Held { name, org, kind });
         }
-        for group_id in self.src_groups.of_user.get(user_id).into_iter().flatten() {
-            if let Some(slug) = self.src_groups.slugs.get(group_id) {
+        for group_id in groups.of_user.get(user_id).into_iter().flatten() {
+            if let Some(slug) = groups.slugs.get(group_id) {
                 held.push(Held {
                     name: named("group", slug, None),
                     org: None,
@@ -149,8 +197,8 @@ impl<'a> AccessCopy<'a> {
                 });
             }
         }
-        for grant in self.rbac.list_user_permissions(self.src, user_id)? {
-            if let Some(org) = self.scope_of(&grant.scope)? {
+        for grant in self.rbac.list_user_permissions(realm, user_id)? {
+            if let Some(org) = self.scope_of(realm, &grant.scope)? {
                 held.push(Held {
                     name: named("permission", grant.permission.as_str(), org.as_ref()),
                     org,
@@ -161,15 +209,20 @@ impl<'a> AccessCopy<'a> {
         Ok(held)
     }
 
-    fn add_memberships(&self, user_id: &UserId, held: &mut Vec<Held>) -> AccessResult<()> {
+    fn add_memberships(
+        &self,
+        realm: &RealmId,
+        user_id: &UserId,
+        held: &mut Vec<Held>,
+    ) -> AccessResult<()> {
         let mut cursor: Option<String> = None;
         loop {
             let page =
                 self.engine
-                    .list_user_organizations(self.src, user_id, cursor.as_deref(), 100)?;
+                    .list_user_organizations(realm, user_id, cursor.as_deref(), 100)?;
             for membership in &page.items {
                 let org_id = membership.org_id();
-                let Some(org) = self.engine.get_organization(self.src, org_id)? else {
+                let Some(org) = self.engine.get_organization(realm, org_id)? else {
                     continue;
                 };
                 let org = Some(Org::of(&org));
@@ -178,7 +231,7 @@ impl<'a> AccessCopy<'a> {
                     org: org.clone(),
                     kind: Kind::Member(membership.role()),
                 });
-                for role in self.rbac.list_additional_roles(self.src, org_id, user_id)? {
+                for role in self.rbac.list_additional_roles(realm, org_id, user_id)? {
                     held.push(Held {
                         name: named("additional role", &role, org.as_ref()),
                         org: org.clone(),
@@ -193,33 +246,36 @@ impl<'a> AccessCopy<'a> {
         }
     }
 
-    fn scope_of(&self, scope: &Scope) -> AccessResult<Option<Option<Org>>> {
+    fn scope_of(&self, realm: &RealmId, scope: &Scope) -> AccessResult<Option<Option<Org>>> {
         let Scope::Org { org_id } = scope else {
             return Ok(Some(None));
         };
         if !self.orgs {
             return Ok(None);
         }
-        let org = self.engine.get_organization(self.src, org_id)?;
+        let org = self.engine.get_organization(realm, org_id)?;
         Ok(org.map(|org| Some(Org::of(&org))))
     }
 
-    fn copy_one(
+    fn counterpart(
         &self,
         user_id: &UserId,
         held: &Held,
-        report: &mut AccessReport,
-    ) -> AccessResult<Outcome> {
-        if self.gives_administration(held)? {
-            return Ok(Outcome::Administrator);
-        }
+        organizations: &mut BTreeSet<String>,
+    ) -> AccessResult<Result<Write, String>> {
         let org_id = match &held.org {
             None => None,
             Some(org) => {
                 let Some(found) = self.engine.get_organization_by_slug(self.dst, &org.slug)? else {
-                    return Ok(missing(&format!("has no organization '{}'", org.slug)));
+                    return Ok(Err(format!("has no organization '{}'", org.slug)));
                 };
-                report.organizations.insert(format!(
+                if found.status() != OrganizationStatus::Active {
+                    return Ok(Err(format!(
+                        "has suspended the organization '{}'",
+                        org.slug
+                    )));
+                }
+                organizations.insert(format!(
                     "'{}': '{}' in the source, '{}' in the destination",
                     org.slug,
                     org.name,
@@ -228,59 +284,46 @@ impl<'a> AccessCopy<'a> {
                 Some(found.id().clone())
             }
         };
-        match (&held.kind, org_id) {
-            (Kind::Member(role), Some(org_id)) => {
-                match self.engine.add_member(self.dst, &org_id, user_id, *role) {
-                    Ok(_) | Err(IdentityError::AlreadyMember) => {}
-                    Err(e) => return Err(e.into()),
-                }
-            }
+        let scope = org_id
+            .clone()
+            .map_or(Scope::Realm, |org_id| Scope::Org { org_id });
+        Ok(match (&held.kind, org_id) {
+            (Kind::Member(role), Some(org_id)) => Ok(Write::Member(org_id, *role)),
             (Kind::AdditionalRole(name), Some(org_id)) => {
-                let Some(src_role) = self.rbac.get_role_by_name(self.src, name)? else {
-                    return Ok(missing("cannot be compared: the source has no such role"));
-                };
-                if let Err(reason) = self.same_role(&src_role.id, name)? {
-                    return Ok(missing(&reason));
+                match self.rbac.get_role_by_name(self.src, name)? {
+                    Some(src_role) => self
+                        .same_role(&src_role.id, name)?
+                        .map(|_| Write::AdditionalRole(org_id, name.clone())),
+                    None => Err(format!(
+                        "cannot be compared: the source has no role '{name}'"
+                    )),
                 }
-                self.rbac
-                    .add_additional_role(self.dst, &org_id, user_id, name, None)?;
             }
-            (Kind::Role(src_role, name), org_id) => {
-                let role_id = match self.same_role(src_role, name)? {
-                    Ok(role_id) => role_id,
-                    Err(reason) => return Ok(missing(&reason)),
-                };
-                let request = AssignRoleRequest {
+            (Kind::Member(_) | Kind::AdditionalRole(_), None) => {
+                Err("cannot be compared: no organization".to_string())
+            }
+            (Kind::Role(src_role, name), _) => self.same_role(src_role, name)?.map(|role_id| {
+                Write::Role(AssignRoleRequest {
                     role_id,
                     subject: Subject::User(user_id.clone()),
-                    scope: org_id.map_or(Scope::Realm, |org_id| Scope::Org { org_id }),
+                    scope,
                     assigned_by: None,
-                };
-                self.rbac.assign_role(self.dst, &request)?;
-            }
+                })
+            }),
             (Kind::Group(src_group, slug), _) => {
-                let group_id = match self.same_group(src_group, slug)? {
-                    Ok(group_id) => group_id,
-                    Err(reason) => return Ok(missing(&reason)),
-                };
-                let member = GroupMember::User(user_id.clone());
-                self.rbac.add_group_member(self.dst, &group_id, &member)?;
+                self.same_group(src_group, slug)?.map(Write::Group)
             }
-            (Kind::Permission(grant), org_id) => {
-                if !self.dst_permissions.contains(&grant.permission) {
-                    let name = grant.permission.as_str();
-                    return Ok(missing(&format!("has no permission '{name}'")));
-                }
-                let grant = UserPermissionGrant {
+            (Kind::Permission(grant), _) if self.dst_permissions.contains(&grant.permission) => {
+                Ok(Write::Permission(UserPermissionGrant {
                     realm_id: self.dst.clone(),
-                    scope: org_id.map_or(Scope::Realm, |org_id| Scope::Org { org_id }),
+                    scope,
                     ..grant.clone()
-                };
-                self.rbac.grant_user_permission(self.dst, &grant)?;
+                }))
             }
-            (Kind::Member(_) | Kind::AdditionalRole(_), None) => {}
-        }
-        Ok(Outcome::Copied)
+            (Kind::Permission(grant), _) => {
+                Err(format!("has no permission '{}'", grant.permission.as_str()))
+            }
+        })
     }
 
     fn gives_administration(&self, held: &Held) -> AccessResult<bool> {
@@ -407,8 +450,4 @@ fn named(kind: &str, name: &str, org: Option<&Org>) -> String {
         Some(org) => format!("{kind} '{name}' in the organization '{}'", org.slug),
         None => format!("{kind} '{name}'"),
     }
-}
-
-fn missing(reason: &str) -> Outcome {
-    Outcome::Missing(format!("the destination realm {reason}"))
 }

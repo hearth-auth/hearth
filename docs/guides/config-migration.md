@@ -91,10 +91,16 @@ Organizations are matched by the slug alone. The log names each pair with the na
 
 When the destination realm does not have one of these records:
 
-- **A move (`migrate_from`)** keeps the account in the source realm. The account is also in the destination realm, with the access that could be copied. The log has one warning for each of these users, with the user ID and what is missing, and the migration history shows the migration as failed. Add what is missing and start Hearth again. It then copies only what was missing, so a role that you removed in the destination realm in the meantime does not come back.
+- **A move (`migrate_from`)** does not start for this user. The account stays in the source realm, and the destination realm has nothing of it. The log has one warning for each of these users, with the user ID and what is missing, and the migration history shows the migration as failed. Add what is missing and start Hearth again. The user then moves as the source realm has them at that time.
 - **A copy (`copy_from`)** goes on, and the log names what each user did not get.
 
 **Administrator rights are never carried over.** A role, group or permission that gives them is only named in the log, and the account still moves. Name the administrators of the source realm again in the destination realm before the move.
+
+### When a move fails or stops
+
+Until the move of a user is complete, the account in the source realm is the account. When a write fails, Hearth removes the unfinished copy from the destination realm and reports the user as failed. When Hearth stops during the copy, the next start removes the unfinished copy and starts again from the source realm as it is then. An account that was already in the destination realm is never changed.
+
+When only the removal from the source realm failed, the account is in both realms until the next start. That start disables the account in the destination realm if it is disabled in the source realm, and the log names each access that only the source realm gave. A password that the user changed in only one of the realms in this time stays as it is in the destination realm.
 
 ### What a move does to the source account
 

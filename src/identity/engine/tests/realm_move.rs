@@ -227,6 +227,54 @@ impl Portal {
         )
     }
 
+    fn with_every_access() -> Self {
+        let portal = Self::new();
+        for access in ALL_ACCESS {
+            portal.define(&portal.source, access, "docs.read");
+            portal.define(&portal.destination, access, "docs.read");
+            portal.give(access);
+        }
+        portal.set_password("first-Password-1!");
+        let (engine, source, user) = (&portal.engine, &portal.source, &portal.user);
+        let pending = engine.enroll_totp(source, user).expect("enroll");
+        let secret = data_encoding::BASE32_NOPAD.decode(pending.secret_base32.as_bytes());
+        let code = crate::identity::totp::compute_totp(&secret.expect("secret"), 0);
+        engine
+            .verify_totp_enrollment(source, user, &code)
+            .expect("enrolled");
+        portal
+    }
+
+    fn set_password(&self, password: &str) {
+        let password = CleartextPassword::from_string(password.to_string());
+        self.engine
+            .set_password(&self.source, &self.user, &password)
+            .expect("set password");
+    }
+
+    fn password_works(&self, password: &str) -> bool {
+        let password = CleartextPassword::from_string(password.to_string());
+        self.engine
+            .verify_password(&self.destination, &self.user, &password)
+            .expect("verify")
+    }
+
+    fn arrived(&self) -> bool {
+        let user = self.engine.get_user(&self.destination, &self.user);
+        user.expect("read").is_some()
+    }
+
+    fn destination_rows(&self) -> Vec<(String, Vec<u8>)> {
+        let rows = self.storage.scan(&self.destination, &[], &[0xff]);
+        let rows = rows.expect("scan").into_iter().map(|row| {
+            let key = String::from_utf8_lossy(&row.key).into_owned();
+            (key, row.value)
+        });
+        let of_the_realm = ["audit:", "email:reserved:", "mfa:dek:", "usr:srch:ob:"];
+        rows.filter(|(key, _)| !of_the_realm.iter().any(|prefix| key.starts_with(prefix)))
+            .collect()
+    }
+
     fn is_complete_in(&self, realm: &RealmId) -> bool {
         let user = self.engine.get_user(realm, &self.user).expect("read user");
         let roles = self.rbac.list_user_assignments(realm, &self.user);
@@ -510,9 +558,7 @@ impl Portal {
             granted_at: Timestamp::from_micros(1),
             granted_by: None,
         };
-        self.rbac
-            .seed_user_permission_unchecked(&self.source, &grant)
-            .expect("grant");
+        grant_unchecked(self.rbac.as_ref(), &grant);
     }
 
     fn has(&self, realm: &RealmId, access: Access) -> bool {
@@ -592,6 +638,7 @@ fn a_user_stays_in_the_source_until_the_destination_has_the_same_access() {
             if other_rights {
                 portal.define(&portal.destination, access, "docs.delete");
             }
+            let before = portal.destination_rows();
 
             let report = portal.move_to(&portal.destination).expect("move");
 
@@ -599,32 +646,16 @@ fn a_user_stays_in_the_source_until_the_destination_has_the_same_access() {
             let reason = &report.failed_users[0];
             assert!(reason.contains(access.name()), "{when}: {reason}");
             assert!(portal.in_source(), "{when}");
-            assert!(portal.is_complete_in(&portal.destination), "{when}");
-            assert!(!portal.has(&portal.destination, access), "{when}");
+            assert_eq!(portal.destination_rows(), before, "{when}");
             if other_rights {
                 continue;
             }
 
-            let roles = portal
-                .rbac
-                .list_user_assignments(&portal.destination, &portal.user);
-            let billing = &roles.expect("roles")[0].id;
-            portal
-                .rbac
-                .unassign_role(&portal.destination, billing)
-                .expect("an administrator removes a role in the destination");
             portal.define(&portal.destination, access, "docs.read");
             let report = portal.move_to(&portal.destination).expect("move");
 
             assert_eq!((report.migrated, report.failed), (1, 0), "{when}");
             assert!(portal.has(&portal.destination, access), "{when}");
-            let billing = portal.rbac.get_role_by_name(&portal.destination, "billing");
-            let billing = billing.expect("read").expect("role").id;
-            let roles = portal
-                .rbac
-                .list_user_assignments(&portal.destination, &portal.user);
-            let given_back = roles.expect("roles").iter().any(|a| a.role_id == billing);
-            assert!(!given_back, "{when}");
             assert!(!portal.in_source(), "{when}");
         }
     }
@@ -767,4 +798,282 @@ fn the_note_on_a_provider_user_says_whether_an_email_link_works() {
         assert_eq!(note.contains("a link by e-mail"), link_works, "{note}");
         assert_eq!(note.contains("cannot sign in"), !link_works, "{note}");
     }
+}
+
+#[test]
+fn a_failed_move_leaves_nothing_of_the_user_in_the_destination() {
+    let mut removed = 0;
+    for write in 0.. {
+        let portal = Portal::with_every_access();
+        let before = portal.destination_rows();
+        portal.storage.arm(write, true);
+        let first = portal.move_to(&portal.destination);
+        let reached = portal.storage.writes.load(Ordering::SeqCst) > write;
+        portal.storage.arm(NEVER, true);
+        if !reached {
+            break;
+        }
+        let when = format!("write {write}: {first:?}");
+        if portal.arrived() {
+            for access in ALL_ACCESS {
+                assert!(
+                    portal.has(&portal.destination, access),
+                    "{when}, {access:?}"
+                );
+            }
+        } else {
+            let rows = portal.destination_rows();
+            let other = rows.iter().filter(|row| !before.contains(row));
+            let other: Vec<&String> = other.map(|(key, _)| key).collect();
+            assert_eq!((other, rows.len()), (Vec::new(), before.len()), "{when}");
+            assert!(portal.in_source(), "{when}");
+            removed += 1;
+        }
+    }
+    assert!(
+        removed > 8,
+        "only {removed} runs failed before the copy was complete"
+    );
+}
+
+#[test]
+fn a_move_that_stopped_half_way_starts_again_from_the_source_as_it_is_now() {
+    let (mut half, mut whole) = (0, 0);
+    for write in 0.. {
+        let portal = Portal::with_every_access();
+        portal.storage.arm(write, false);
+        let first = portal.move_to(&portal.destination);
+        let reached = portal.storage.writes.load(Ordering::SeqCst) > write;
+        portal.storage.arm(NEVER, true);
+        if !reached {
+            break;
+        }
+        if !portal.in_source() {
+            continue;
+        }
+        let when = format!("stopped at write {write}: {first:?}");
+        let key = keys::config_migration_progress_key("old-portal", &portal.user);
+        let progress = portal.storage.get(&keys::system_realm_id(), &key);
+        let copied = progress.expect("read").as_deref() == Some(b"copied");
+        portal.set_password("second-Password-2!");
+        let taken = portal
+            .rbac
+            .list_user_assignments(&portal.source, &portal.user)
+            .expect("roles");
+        for assignment in &taken {
+            let gone = portal.rbac.unassign_role(&portal.source, &assignment.id);
+            gone.expect("unassign");
+        }
+
+        let second = portal.move_to(&portal.destination).expect("move");
+
+        assert_eq!(
+            (second.migrated, second.failed),
+            (1, 0),
+            "{when}: {second:?}"
+        );
+        assert!(!portal.in_source(), "{when}");
+        if copied {
+            whole += 1;
+        } else {
+            half += 1;
+            assert!(!portal.password_works("first-Password-1!"), "{when}");
+            assert!(portal.password_works("second-Password-2!"), "{when}");
+            assert!(
+                !portal.has(&portal.destination, Access::RealmRole),
+                "{when}"
+            );
+        }
+        assert!(portal.has(&portal.destination, Access::Group), "{when}");
+    }
+    assert!(half > 8 && whole > 0, "half {half}, whole {whole}");
+}
+
+fn moved_but_still_in_the_source() -> Portal {
+    for write in 0..200 {
+        let portal = Portal::with_every_access();
+        portal.storage.arm(write, false);
+        let _stopped = portal.move_to(&portal.destination);
+        portal.storage.arm(NEVER, true);
+        let key = keys::config_migration_progress_key("old-portal", &portal.user);
+        let progress = portal.storage.get(&keys::system_realm_id(), &key);
+        if progress.expect("read").as_deref() == Some(b"copied") && portal.in_source() {
+            return portal;
+        }
+    }
+    panic!("no write stops a move between the copy and the removal");
+}
+
+#[test]
+fn what_changed_in_the_source_after_the_copy_is_not_lost_without_a_word() {
+    let portal = moved_but_still_in_the_source();
+    let extra = portal.role(&portal.source, "added-later", "docs.read");
+    let user = Subject::User(portal.user.clone());
+    portal.assign(&portal.source, user, extra, Scope::Realm);
+    let disable = UpdateUserRequest {
+        status: Some(UserStatus::Disabled),
+        ..Default::default()
+    };
+    portal
+        .engine
+        .update_user(&portal.source, &portal.user, &disable)
+        .expect("disable");
+
+    let report = portal.move_to(&portal.destination).expect("move");
+
+    assert_eq!((report.migrated, report.failed), (1, 0), "{report:?}");
+    let moved = portal.engine.get_user(&portal.destination, &portal.user);
+    let moved = moved
+        .expect("read")
+        .expect("the user is in the destination");
+    assert_eq!(moved.status(), UserStatus::Disabled);
+    let [note] = &report.not_copied[..] else {
+        panic!("{report:?}");
+    };
+    assert!(note.contains("'added-later'"), "{note}");
+    assert!(!note.contains("billing"), "{note}");
+    assert!(!portal.in_source());
+}
+
+#[test]
+fn a_disabled_user_is_not_active_in_the_destination() {
+    let portal = Portal::new();
+    portal.define(&portal.source, Access::Group, "docs.read");
+    portal.give(Access::Group);
+    let first = portal.move_to(&portal.destination).expect("move");
+    assert_eq!((first.failed, portal.arrived()), (1, false), "{first:?}");
+    let disable = UpdateUserRequest {
+        status: Some(UserStatus::Disabled),
+        ..Default::default()
+    };
+    portal
+        .engine
+        .update_user(&portal.source, &portal.user, &disable)
+        .expect("disable");
+    portal.define(&portal.destination, Access::Group, "docs.read");
+
+    let second = portal.move_to(&portal.destination).expect("move");
+
+    assert_eq!((second.migrated, second.failed), (1, 0), "{second:?}");
+    let moved = portal.engine.get_user(&portal.destination, &portal.user);
+    let moved = moved.expect("read").expect("moved");
+    assert_eq!(moved.status(), UserStatus::Disabled);
+}
+
+#[test]
+fn a_suspended_organization_keeps_the_whole_user_in_the_source() {
+    let portal = Portal::new();
+    let before = portal.destination_rows();
+    let set = |status| {
+        let request = crate::identity::UpdateOrganizationRequest {
+            status: Some(status),
+            ..Default::default()
+        };
+        let acme = portal.acme(&portal.destination);
+        portal
+            .engine
+            .update_organization(&portal.destination, &acme, &request)
+            .expect("status");
+    };
+    set(crate::identity::OrganizationStatus::Suspended);
+
+    let report = portal.move_to(&portal.destination).expect("move");
+
+    assert_eq!((report.migrated, report.failed), (0, 1), "{report:?}");
+    assert!(report.failed_users[0].contains("suspended"), "{report:?}");
+    assert!(portal.in_source() && !portal.arrived());
+    assert_eq!(portal.destination_rows().len(), before.len());
+    set(crate::identity::OrganizationStatus::Active);
+    portal.move_to(&portal.destination).expect("move");
+    assert!(portal.is_complete_in(&portal.destination));
+}
+
+#[test]
+fn a_copy_into_a_suspended_organization_leaves_out_the_membership_only() {
+    let portal = Portal::new();
+    let request = crate::identity::UpdateOrganizationRequest {
+        status: Some(crate::identity::OrganizationStatus::Suspended),
+        ..Default::default()
+    };
+    let acme = portal.acme(&portal.destination);
+    portal
+        .engine
+        .update_organization(&portal.destination, &acme, &request)
+        .expect("suspend");
+
+    let report = portal.migrate(&portal.destination, false).expect("copy");
+
+    assert_eq!((report.migrated, report.failed), (1, 0), "{report:?}");
+    assert_eq!(report.not_copied.len(), 1, "{report:?}");
+    assert!(report.not_copied[0].contains("suspended"), "{report:?}");
+    assert!(portal.arrived());
+}
+
+#[test]
+fn another_account_with_the_same_address_stays_whole() {
+    let mut met = 0;
+    for write in 0.. {
+        let portal = Portal::with_every_access();
+        portal.storage.arm(write, false);
+        let first = portal.move_to(&portal.destination);
+        let reached = portal.storage.writes.load(Ordering::SeqCst) > write;
+        portal.storage.arm(NEVER, true);
+        if !reached {
+            break;
+        }
+        if portal.arrived() || !portal.in_source() {
+            continue;
+        }
+        let when = format!("stopped at write {write}: {first:?}");
+        let request = CreateUserRequest {
+            email: "alice@example.com".to_string(),
+            display_name: "Another Alice".to_string(),
+            ..Default::default()
+        };
+        let other = portal.engine.create_user(&portal.destination, &request);
+        let other = other.expect("user");
+
+        let _refused = portal.move_to(&portal.destination);
+
+        met += 1;
+        let found = portal
+            .engine
+            .get_user_by_email(&portal.destination, "alice@example.com")
+            .expect("read")
+            .expect("the other account");
+        assert_eq!(found, other, "{when}");
+        assert!(portal.in_source() && !portal.arrived(), "{when}");
+    }
+    assert!(met > 1, "met {met}");
+}
+
+#[test]
+fn a_half_copy_goes_even_when_the_user_was_deleted_in_the_source() {
+    let mut half = 0;
+    for write in 0.. {
+        let portal = Portal::with_every_access();
+        portal.storage.arm(write, false);
+        let first = portal.move_to(&portal.destination);
+        let reached = portal.storage.writes.load(Ordering::SeqCst) > write;
+        portal.storage.arm(NEVER, true);
+        if !reached {
+            break;
+        }
+        let when = format!("stopped at write {write}: {first:?}");
+        let key = keys::config_migration_progress_key("old-portal", &portal.user);
+        let progress = portal.storage.get(&keys::system_realm_id(), &key);
+        if progress.expect("read").as_deref() != Some(b"copying") {
+            continue;
+        }
+        half += usize::from(portal.arrived());
+        portal
+            .engine
+            .delete_user(&portal.source, &portal.user)
+            .expect("delete");
+
+        portal.move_to(&portal.destination).expect("move");
+
+        assert!(!portal.arrived(), "{when}");
+    }
+    assert!(half > 5, "only {half} half copies");
 }
