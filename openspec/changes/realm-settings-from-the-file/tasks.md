@@ -38,5 +38,5 @@
 - [x] 6.1 Go through all realms and report every failure. Test: `one_message_names_every_realm_that_failed_and_the_others_take_the_file`
 - [x] 6.2 Apply the whole file to a suspended realm. Test: `a_suspended_realm_takes_everything_from_the_file`
 - [x] 6.3 Skip a stuck or just deleted realm. Tests: `a_realm_stuck_in_its_deletion_is_skipped`, `a_declared_realm_that_was_just_deleted_does_not_stop_the_start`
-- [x] 6.4 Refuse in the check what the file alone shows. Tests: `the_check_refuses_an_application_without_grant_types_before_a_write`, `the_check_refuses_a_reserved_realm_name_and_a_retention_the_prune_cannot_compute`
+- [x] 6.4 Refuse in the check what the file alone shows. Tests: `the_check_refuses_an_application_without_grant_types_before_a_write`, `the_check_refuses_a_reserved_realm_name`
 - [x] 6.5 Mark a declared application before its change. Test: `an_application_whose_change_was_refused_belongs_to_the_file_all_the_same`

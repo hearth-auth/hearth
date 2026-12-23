@@ -835,8 +835,6 @@ fn validate_realm_protected_resources_all(
     }
 }
 
-const MAX_RETENTION_DAYS: u32 = 36_500;
-
 fn check_realm_name(name: &str, config: &Config) -> Result<(), crate::identity::IdentityError> {
     crate::identity::validate_realm_name(name)?;
     let reserved = &config.security.reserved_slugs;
@@ -857,16 +855,6 @@ fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue
             issues.push(ValidationIssue {
                 field: format!("realms.{name}"),
                 reason: e.to_string(),
-            });
-        }
-        let retention_days = realm.audit.as_ref().and_then(|a| a.retention_days);
-        if let Some(days) = retention_days.filter(|days| *days > MAX_RETENTION_DAYS) {
-            issues.push(ValidationIssue {
-                field: format!("realms.{name}.audit.retention_days"),
-                reason: format!(
-                    "{days} is above the limit of {MAX_RETENTION_DAYS} days (100 years); 0 keeps \
-                     the events for ever"
-                ),
             });
         }
         for issue in super::reconcile::check_realm(name, realm) {

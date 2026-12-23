@@ -1254,7 +1254,7 @@ realms:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `retention_days` | integer | `90` | The daily prune deletes audit events older than this. `0` keeps events for ever. At most `36500` (100 years). `quotas.max_audit_rows` still applies. |
+| `retention_days` | integer | `90` | The daily prune deletes audit events older than this. `0` keeps events for ever. `quotas.max_audit_rows` still applies. |
 
 ### `realms.<name>.security`
 

@@ -347,26 +347,16 @@ fn the_check_refuses_an_application_without_grant_types_before_a_write() {
 }
 
 #[test]
-fn the_check_refuses_a_reserved_realm_name_and_a_retention_the_prune_cannot_compute() {
+fn the_check_refuses_a_reserved_realm_name() {
     let site = Site::new();
     for (realms, field, reason) in [
         ("  aa: {}\n  login: {}\n", "realms.login", "reserved"),
         ("  aa: {}\n  users: {}\n", "realms.users", "reserved"),
-        (
-            "  aa: { audit: { retention_days: 36501 } }\n",
-            "realms.aa.audit.retention_days",
-            "36500",
-        ),
     ] {
         let (code, text) = site.output(&["config", "validate"], realms);
         assert_eq!(code, Some(1), "{text}");
         assert!(text.contains(field) && text.contains(reason), "{text}");
     }
-    let (code, text) = site.output(
-        &["config", "validate"],
-        "  aa: { audit: { retention_days: 36500 } }\n",
-    );
-    assert_eq!(code, Some(0), "{text}");
 }
 
 #[test]
