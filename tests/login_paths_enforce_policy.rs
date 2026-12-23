@@ -328,15 +328,8 @@ async fn step_up_grant(
     (status, body_text(response).await)
 }
 
-async fn passkey_login(
-    h: &common::TestHarness,
-    realm_name: &str,
-    user: &User,
-    authenticator: &webauthn_helper::TestAuthenticator,
-) -> axum::response::Response {
-    let app = build_web_app(h);
-    let begin = app
-        .clone()
+async fn passkey_begin(h: &common::TestHarness, realm_name: &str) -> axum::response::Response {
+    build_web_app(h)
         .oneshot(
             Request::builder()
                 .method("GET")
@@ -346,15 +339,34 @@ async fn passkey_login(
                 .expect("build begin"),
         )
         .await
-        .expect("begin");
+        .expect("begin")
+}
+
+async fn passkey_login(
+    h: &common::TestHarness,
+    realm_name: &str,
+    user: &User,
+    authenticator: &webauthn_helper::TestAuthenticator,
+) -> axum::response::Response {
+    let begin = passkey_begin(h, realm_name).await;
     assert_eq!(begin.status(), StatusCode::OK);
     let begin_json: serde_json::Value =
         serde_json::from_str(&body_text(begin).await).expect("begin JSON");
     let challenge = URL_SAFE_NO_PAD
         .decode(begin_json["challenge"].as_str().expect("challenge"))
         .expect("base64url");
+    passkey_complete(h, realm_name, user, authenticator, &challenge).await
+}
+
+async fn passkey_complete(
+    h: &common::TestHarness,
+    realm_name: &str,
+    user: &User,
+    authenticator: &webauthn_helper::TestAuthenticator,
+    challenge: &[u8],
+) -> axum::response::Response {
     let (cdj, auth_data, sig, _) = authenticator.build_verified_authentication_response(
-        &challenge,
+        challenge,
         ORIGIN,
         1,
         Some(&user.id().as_uuid().to_string()),
@@ -366,17 +378,18 @@ async fn passkey_login(
         "signature": URL_SAFE_NO_PAD.encode(&sig),
         "user_handle": URL_SAFE_NO_PAD.encode(user.id().as_uuid().to_string().as_bytes()),
     });
-    app.oneshot(
-        Request::builder()
-            .method("POST")
-            .uri(format!("/ui/realms/{realm_name}/login/passkey-complete"))
-            .header("host", RP_ID)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .expect("build complete"),
-    )
-    .await
-    .expect("complete")
+    build_web_app(h)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/ui/realms/{realm_name}/login/passkey-complete"))
+                .header("host", RP_ID)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("build complete"),
+        )
+        .await
+        .expect("complete")
 }
 
 #[tokio::test]
@@ -524,7 +537,17 @@ async fn passkey_login_from_a_denied_network_is_refused() {
     let user = create_user(&h, &realm);
     let authenticator = enrol_passkey(&h, &realm, &user);
 
-    let response = passkey_login(&h, &realm_name, &user, &authenticator).await;
+    let begin = passkey_begin(&h, &realm_name).await;
+    assert_eq!(begin.status(), StatusCode::FORBIDDEN);
+
+    let options = hearth::identity::AuthenticationOptions {
+        rp_id: RP_ID.to_string(),
+    };
+    let challenge = h
+        .identity()
+        .start_webauthn_authentication(&realm, None, &options)
+        .expect("challenge");
+    let response = passkey_complete(&h, &realm_name, &user, &authenticator, &challenge).await;
     let cookies = set_cookies(&response);
     assert!(!has_session_cookie(&cookies), "no session: {cookies:?}");
 }

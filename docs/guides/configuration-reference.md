@@ -1225,8 +1225,12 @@ Per-realm security policy.
 
 #### `realms.<name>.security.cidr_policy` (A-9)
 
-Tenant-managed network allow/deny lists, consulted on the login form before any
-password hashing. Evaluation is deny first, then allow: a `deny` match refuses
+Tenant-managed network allow/deny lists. Every sign-in, sign-up and recovery page,
+every pending second-factor or required-action page, and the passkey and magic-link
+sign-in API check them before they change anything, and answer `403` to a refused
+address. The list checks the browser that signs in; the server that exchanges a code
+for tokens is not checked. When a trusted proxy forwards an address that cannot be
+read, a realm with a list refuses the request. Evaluation is deny first, then allow: a `deny` match refuses
 outright; otherwise a non-empty `allow` list refuses every address it does not
 contain. Both lists empty means no network restriction. (Both lists are empty by
 default.) A `deny` entry inside an allowed range therefore carves an exception

@@ -704,12 +704,10 @@ impl RealmEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_ip: Option<&str>,
     ) -> Result<(), IdentityError> {
-        let Some(ip) = client_ip.and_then(|s| s.parse::<std::net::IpAddr>().ok()) else {
-            return Ok(());
-        };
         let Some(realm) = self.get_realm(realm_id)? else {
             return Ok(());
         };
+        let ip = client_ip.and_then(|s| s.parse::<std::net::IpAddr>().ok());
         match realm.config().cidr_policy.as_ref() {
             Some(policy) if crate::abuse::runtime::cidr_policy_denies(policy, ip) => {
                 Err(IdentityError::Unauthorized)

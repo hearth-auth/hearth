@@ -18,7 +18,7 @@ use crate::identity::federation::{
 };
 use crate::identity::SessionContext;
 use crate::identity::{CreateUserRequest, IdentityError, UserStatus};
-use crate::protocol::client_info::{build_session_context, PeerAddr};
+use crate::protocol::client_info::{build_session_context, readable_client_ip, PeerAddr};
 
 use super::auth;
 use super::handlers_common;
@@ -353,7 +353,7 @@ pub(super) async fn complete_federation_outcome(
     return_to: &str,
     secure: bool,
 ) -> Response {
-    let client_ip = build_session_context(headers, peer_addr, &state.trusted_proxies).ip_address;
+    let client_ip = readable_client_ip(headers, peer_addr, &state.trusted_proxies);
     if let Err(e) = state
         .identity
         .check_realm_network_policy(realm_id, client_ip.as_deref())
@@ -708,7 +708,7 @@ async fn confirm_link_submit_impl(
     ) {
         return Redirect::to("/ui/login").into_response();
     }
-    let client_ip = build_session_context(&headers, peer_addr, &state.trusted_proxies).ip_address;
+    let client_ip = readable_client_ip(&headers, peer_addr, &state.trusted_proxies);
     if state
         .identity
         .check_realm_network_policy(&realm_id, client_ip.as_deref())

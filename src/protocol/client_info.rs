@@ -34,15 +34,23 @@ pub fn extract_client_ip(
     peer: SocketAddr,
     trusted_proxies: &TrustedProxies,
 ) -> String {
+    readable_client_ip(headers, peer, trusted_proxies)
+        .unwrap_or_else(|| peer.ip().to_canonical().to_string())
+}
+
+#[must_use]
+pub fn readable_client_ip(
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    trusted_proxies: &TrustedProxies,
+) -> Option<String> {
     if !trusted_proxies.contains(peer.ip()) {
-        return peer.ip().to_canonical().to_string();
+        return Some(peer.ip().to_canonical().to_string());
     }
 
     let mut xff = String::new();
     for value in headers.get_all("x-forwarded-for") {
-        let Ok(part) = value.to_str() else {
-            return peer.ip().to_canonical().to_string();
-        };
+        let part = value.to_str().ok()?;
         if !xff.is_empty() {
             xff.push(',');
         }
@@ -50,14 +58,13 @@ pub fn extract_client_ip(
     }
 
     for ip_str in xff.rsplit(',').map(str::trim).filter(|s| !s.is_empty()) {
-        match parse_forwarded_hop(ip_str) {
-            Some(ip) if trusted_proxies.contains(ip) => {}
-            Some(ip) => return ip.to_canonical().to_string(),
-            None => return peer.ip().to_canonical().to_string(),
+        let ip = parse_forwarded_hop(ip_str)?;
+        if !trusted_proxies.contains(ip) {
+            return Some(ip.to_canonical().to_string());
         }
     }
 
-    peer.ip().to_canonical().to_string()
+    Some(peer.ip().to_canonical().to_string())
 }
 
 fn parse_forwarded_hop(hop: &str) -> Option<IpAddr> {

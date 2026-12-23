@@ -538,12 +538,14 @@ async fn a_refused_network_cannot_detour_a_login_through_a_required_action() {
             rig.realm_name
         ))
         .await;
-    assert_eq!(begin.status(), StatusCode::OK, "passkey begin");
-    let options: serde_json::Value =
-        serde_json::from_str(&body_text(begin).await).expect("options JSON");
-    let challenge = URL_SAFE_NO_PAD
-        .decode(options["challenge"].as_str().expect("challenge"))
-        .expect("b64 challenge");
+    assert_eq!(begin.status(), StatusCode::FORBIDDEN, "passkey begin");
+    let options = hearth::identity::AuthenticationOptions {
+        rp_id: RP_ID.to_string(),
+    };
+    let challenge = rig
+        .identity
+        .start_webauthn_authentication(&rig.realm_id, None, &options)
+        .expect("challenge");
     let user_handle = user.as_uuid().to_string();
     let (cdj, auth_data, sig, handle) = authenticator.build_verified_authentication_response(
         &challenge,

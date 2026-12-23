@@ -501,8 +501,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Session, IdentityError> {
         self.require_active_realm(realm_id)?;
 
-        self.check_realm_network_policy(realm_id, context.ip_address.as_deref())?;
-
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(quotas) = &realm.config().quotas {
                 if let Some(max) = quotas.max_sessions {
@@ -513,6 +511,7 @@ impl EmbeddedIdentityEngine {
         }
 
         if !derived {
+            self.check_realm_network_policy(realm_id, context.ip_address.as_deref())?;
             self.check_session_mfa_policy(realm_id, user_id, context)?;
         }
 

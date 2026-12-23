@@ -391,7 +391,7 @@ pub(super) fn client_context(
     crate::protocol::client_info::build_session_context(headers, peer_addr, &state.trusted_proxies)
 }
 
-fn forbidden_page() -> Response {
+pub(super) fn forbidden_page() -> Response {
     let mut page = handlers_common::ForbiddenTemplate::new(None);
     page.chrome = false;
     super::templates::render_status(&page, StatusCode::FORBIDDEN)
