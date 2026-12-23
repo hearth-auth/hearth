@@ -328,7 +328,8 @@ pub(super) async fn admin_assign_role(
         Ok(s) => s,
         Err(e) => return e,
     };
-    match state.rbac.assign_role(
+    match crate::protocol::admin_auth::assign_role(
+        state.rbac.as_ref(),
         &auth.realm_id,
         &AssignRoleRequest {
             subject: Subject::User(user_id),

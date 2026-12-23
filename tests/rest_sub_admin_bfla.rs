@@ -11,7 +11,7 @@ use hearth::identity::{
     RegisterClientRequest, SessionContext,
 };
 use hearth::protocol::http::{router, AppState};
-use hearth::rbac::{AssignRoleRequest, Scope, Subject};
+use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, Scope, Subject};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -436,7 +436,7 @@ async fn users_admin_allowed_on_revoke_consent() {
 }
 
 #[tokio::test]
-async fn full_admin_can_add_any_role() {
+async fn full_admin_can_add_a_role_with_permissions_it_does_not_list() {
     let f = Fixture::new().await;
     let full = f.admin("realm.admin");
     let org = f.org("full-admin-addrole");
@@ -450,21 +450,27 @@ async fn full_admin_can_add_any_role() {
         target.as_uuid()
     );
 
-    let (status, body) = f
-        .call(
-            "POST",
-            &uri,
-            &full,
-            Some(&json!({"role_name": "realm.admin"})),
+    f.h.rbac()
+        .create_role(
+            &f.realm,
+            &CreateRoleRequest {
+                name: "billing".into(),
+                permissions: vec![Permission::new("invoices.write").expect("permission")],
+                ..CreateRoleRequest::default()
+            },
         )
+        .expect("create role");
+
+    let (status, body) = f
+        .call("POST", &uri, &full, Some(&json!({"role_name": "billing"})))
         .await;
     assert_eq!(
         status,
         StatusCode::NO_CONTENT,
-        "hearth.admin must be able to add any role (HEA-1722): {body}"
+        "hearth.admin must be able to add a role it does not hold itself (HEA-1722): {body}"
     );
 
     let (status, list) = f.call("GET", &uri, &full, None).await;
     assert_eq!(status, StatusCode::OK, "{list}");
-    assert_eq!(list["items"], json!(["realm.admin"]), "{list}");
+    assert_eq!(list["items"], json!(["billing"]), "{list}");
 }

@@ -400,6 +400,13 @@ pub(super) async fn admin_add_additional_role(
         }
         Err(e) => return identity_error_to_response(&e).into_response(),
     }
+    if let Err(e) = crate::protocol::admin_auth::refuse_admin_role_in_one_organization(
+        state.rbac.as_ref(),
+        &auth.realm_id,
+        &role.id,
+    ) {
+        return rbac_error_to_response(&e).into_response();
+    }
     match state.rbac.add_additional_role(
         &auth.realm_id,
         &org_id,
