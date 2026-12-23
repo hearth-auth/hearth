@@ -962,11 +962,15 @@ async fn the_last_way_to_sign_in_stays() {
     assert_eq!(rig.passkeys(), 1);
 
     let idp = rig.link_provider();
+    let page = body_text(browser.get("/ui/account").await).await;
+    assert!(page.contains("signs you out on all devices"), "{page}");
     let status = remove_passkey(&mut browser, &key.credential_id, &[]).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(rig.passkeys(), 0);
 
     let mut browser = rig.sign_in(SignInMethod::Federated, MfaProof::None);
+    let page = body_text(browser.get("/ui/account").await).await;
+    assert!(!page.contains("signs you out on all devices"), "{page}");
     let page = unlink(&mut browser, &idp, &[]).await;
     assert!(page.contains("Add another way to sign in first"), "{page}");
     assert_eq!(rig.links(), 1);
