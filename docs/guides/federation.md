@@ -380,7 +380,7 @@ realms:
             -----BEGIN CERTIFICATE-----
             MIICmzCCAYMCBgF...
             -----END CERTIFICATE-----
-          sign_authn_requests: true    # recommended; requires IdP to trust Hearth's SP cert
+          sign_authn_requests: true    # give the IdP Hearth's certificate from the SP metadata
           want_assertions_signed: true # reject unsigned assertions
           # Map SAML attributes to Hearth user fields.
           attribute_map:
@@ -408,7 +408,8 @@ The sign-in finishes only in the browser that opened this address. Hearth checks
 | `sso_url` | Yes | IdP Single Sign-On Service URL (HTTP-Redirect binding) |
 | `slo_url` | No | IdP Single Logout Service URL |
 | `idp_certificate_pem` | Yes | IdP signing certificate, PEM-encoded (inline). During an IdP key rollover, paste the outgoing and the incoming certificate one after the other: an assertion signed by either is accepted. Remove the old one once the IdP has switched. Every certificate is parsed when the configuration is loaded or reloaded: an unusable one refuses startup (and `hearth config validate` names the realm and connector) instead of failing the first login. |
-| `sign_authn_requests` | No | Sign outbound AuthnRequests (default: false) |
+| `sign_authn_requests` | No | Sign outbound AuthnRequests with RSA-SHA256 (default: false). The certificate is in Hearth's SP metadata, which then says `AuthnRequestsSigned="true"`. Import it at the IdP before you require signed requests there. The certificate is valid for ten years and stays the same across restarts and upgrades. Hearth has no command to replace it. |
+| `portal_sign_in` | No | Let users start from the IdP's portal, such as an Okta or Google Workspace tile (default: false). See [Sign-in from the company portal](#sign-in-from-the-company-portal). |
 | `want_assertions_signed` | No | Reject assertions not individually signed (default: false; **strongly recommended `true` in production**) |
 | `attribute_map` | No | Maps Hearth field names (`email`, `display_name`, `first_name`, `last_name`, `external_sub`) to SAML attribute names; the value `NameID` takes the assertion's subject `NameID` instead of an attribute |
 
@@ -416,6 +417,21 @@ The sign-in finishes only in the browser that opened this address. Hearth checks
 > assertion that is not individually signed. A Response-level signature alone is not
 > sufficient when `want_assertions_signed: true` — the assertion element itself must carry
 > a valid signature from the configured IdP certificate.
+
+### Sign-in from the company portal
+
+With `portal_sign_in: true`, a tile in the IdP's portal opens Hearth. Register the ACS URL at the
+IdP as usual; the tile needs no other address.
+
+Hearth never accepts the message that the portal posts. It reads the issuer to pick the
+connector, throws the message away, and starts a normal sign-in at that IdP. The user is already
+signed in there, so this usually ends without a question, on the account page.
+
+- The `RelayState` of the tile is ignored.
+- Exactly one connector of the realm with `portal_sign_in: true` may have that `entity_id`.
+- If the IdP answers with another portal message in place of an answer to Hearth's request,
+  Hearth refuses it with `400`, so that the browser does not go round in circles. The user can
+  try again after one minute.
 
 ### SAML built-in security behaviors
 
@@ -600,5 +616,6 @@ need to be specified unless you want to override a default.
 | `slo_url` | string | — | **SAML only.** IdP Single Logout URL (optional) |
 | `idp_certificate_pem` | string | — | **SAML only.** IdP signing certificate, PEM inline; several concatenated certificates during a key rollover. Parsed at load and reload — an unusable certificate refuses startup |
 | `sign_authn_requests` | bool | — | **SAML only.** Sign outbound AuthnRequests (default: false) |
+| `portal_sign_in` | bool | — | **SAML only.** Let users start from the IdP's portal (default: false) |
 | `want_assertions_signed` | bool | — | **SAML only.** Reject unsigned assertions (default: false) |
 | `attribute_map` | map | — | **SAML only.** Maps Hearth field names to SAML attribute URIs |

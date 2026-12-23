@@ -109,9 +109,9 @@ implementation (see `docs/gaps/FEATURE_GAPS.md` gap #6):
 - **No SLO.** Single Logout is not supported: no SLO endpoint is
   registered, so a logout at the upstream IdP does not end the Hearth
   session.
-- **No signed AuthnRequests on the outbound HTTP-Redirect binding.**
-  The `sign_authn_requests: false` flag in `hearth.yaml` reflects this;
-  IdPs that require signed requests won't interop yet.
+- **The demo does not sign its AuthnRequests.** Set `sign_authn_requests: true`
+  in `hearth.yaml` for an IdP that requires signed requests. The certificate
+  is in the SP metadata.
 - **Certificate parsing is a narrow DER walker, not a full X.509
   validator.** Cert chains, extensions, and revocation are out of scope;
   Hearth trusts the operator-supplied cert PEM verbatim.

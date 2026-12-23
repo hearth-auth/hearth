@@ -728,6 +728,8 @@ pub struct FederationProviderYaml {
     #[serde(default)]
     pub idp_certificate_pem: Option<String>,
     #[serde(default)]
+    pub portal_sign_in: Option<bool>,
+    #[serde(default)]
     pub sign_authn_requests: Option<bool>,
     #[serde(default)]
     pub want_assertions_signed: Option<bool>,
@@ -759,6 +761,7 @@ impl FederationProviderYaml {
             sso_url: None,
             slo_url: None,
             idp_certificate_pem: None,
+            portal_sign_in: None,
             sign_authn_requests: None,
             want_assertions_signed: None,
             trust_asserted_email: None,
