@@ -14,10 +14,9 @@ use crate::cluster::node_info::NodeInfo;
 use crate::cluster::peer_identity::{
     admit, certificate_node_id, Admission, LocalPeer, PeerClaim, PeerRefusal, PeerRpc, PeerStanding,
 };
-use crate::cluster::types::{ClusterId, FollowerStamp};
+use crate::cluster::types::{ClusterId, FollowerStamp, ForwardDeadline};
 
 use crate::cluster::rpc::{
-    self,
     raft_service_server::{RaftService, RaftServiceServer},
     AppendEntriesRequest, AppendEntriesResponse, ForwardAuditedWriteRequest,
     ForwardAuditedWriteResponse, ForwardMembershipChangeRequest, ForwardMembershipChangeResponse,
@@ -44,6 +43,7 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
         payload: &[u8],
         leader_quorum_ack_age_ms: Option<u64>,
         follower_stamp_echo: Option<FollowerStamp>,
+        leader_stamp: Option<FollowerStamp>,
         arrived: Instant,
     ) -> impl std::future::Future<Output = Result<LeaderRpcAnswer, String>> + Send;
 
@@ -60,6 +60,7 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
     fn forward_write(
         &self,
         payload: &[u8],
+        deadline: Option<ForwardDeadline>,
     ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
 
     fn forward_audited_write(
@@ -72,6 +73,7 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
     fn forward_membership_change(
         &self,
         payload: &[u8],
+        deadline: Option<ForwardDeadline>,
     ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
 }
 
@@ -220,16 +222,13 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         let rpc = PeerRpc::AppendEntries;
         let admitted = self.admit(metadata, peer_certs, rpc)?;
         debug!("received AppendEntries from peer");
-        let echo = request.follower_stamp_echo.map(|e| FollowerStamp {
-            process_epoch: e.process_epoch,
-            monotonic_ms: e.monotonic_ms,
-        });
         let answer = self
             .dispatch
             .append_entries(
                 &request.payload,
                 request.leader_quorum_ack_age_ms,
-                echo,
+                request.follower_stamp_echo.map(Into::into),
+                request.leader_stamp.map(Into::into),
                 arrived,
             )
             .await
@@ -241,10 +240,7 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
             .await?;
         Ok(AppendEntriesResponse {
             payload: answer.payload,
-            follower_stamp: answer.follower_stamp.map(|stamp| rpc::FollowerStamp {
-                process_epoch: stamp.process_epoch,
-                monotonic_ms: stamp.monotonic_ms,
-            }),
+            follower_stamp: answer.follower_stamp.map(Into::into),
         })
     }
 
@@ -299,7 +295,10 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         self.admit(metadata, peer_certs, PeerRpc::ForwardWrite)?;
         debug!("received ForwardWrite from peer");
         self.dispatch
-            .forward_write(&request.payload)
+            .forward_write(
+                &request.payload,
+                ForwardDeadline::received(request.deadline),
+            )
             .await
             .map(|payload| ForwardWriteResponse { payload })
             .map_err(|e| {
@@ -335,7 +334,10 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         self.admit(metadata, peer_certs, PeerRpc::ForwardMembershipChange)?;
         debug!("received ForwardMembershipChange from peer");
         self.dispatch
-            .forward_membership_change(&request.payload)
+            .forward_membership_change(
+                &request.payload,
+                ForwardDeadline::received(request.deadline),
+            )
             .await
             .map(|payload| ForwardMembershipChangeResponse { payload })
             .map_err(|e| {
@@ -563,6 +565,7 @@ impl IncomingRpcDispatch for NoopDispatch {
         _payload: &[u8],
         _age: Option<u64>,
         _echo: Option<FollowerStamp>,
+        _leader: Option<FollowerStamp>,
         _arrived: Instant,
     ) -> Result<LeaderRpcAnswer, String> {
         Err("Raft engine not initialised".to_string())
@@ -576,7 +579,11 @@ impl IncomingRpcDispatch for NoopDispatch {
         Err("Raft engine not initialised".to_string())
     }
 
-    async fn forward_write(&self, _payload: &[u8]) -> Result<Vec<u8>, String> {
+    async fn forward_write(
+        &self,
+        _payload: &[u8],
+        _: Option<ForwardDeadline>,
+    ) -> Result<Vec<u8>, String> {
         Err("Raft engine not initialised".to_string())
     }
 
@@ -588,7 +595,11 @@ impl IncomingRpcDispatch for NoopDispatch {
         Err("Raft engine not initialised".to_string())
     }
 
-    async fn forward_membership_change(&self, _payload: &[u8]) -> Result<Vec<u8>, String> {
+    async fn forward_membership_change(
+        &self,
+        _payload: &[u8],
+        _: Option<ForwardDeadline>,
+    ) -> Result<Vec<u8>, String> {
         Err("Raft engine not initialised".to_string())
     }
 }
@@ -707,6 +718,7 @@ mod tests {
             payload: &[u8],
             _: Option<u64>,
             echo: Option<FollowerStamp>,
+            _: Option<FollowerStamp>,
             arrived: Instant,
         ) -> Result<LeaderRpcAnswer, String> {
             self.arrivals.lock().unwrap().push(arrived);
@@ -726,7 +738,11 @@ mod tests {
             self.serve_leader_rpc(payload)
         }
 
-        async fn forward_write(&self, _: &[u8]) -> Result<Vec<u8>, String> {
+        async fn forward_write(
+            &self,
+            _: &[u8],
+            _: Option<ForwardDeadline>,
+        ) -> Result<Vec<u8>, String> {
             self.serve()
         }
 
@@ -745,7 +761,11 @@ mod tests {
             })
         }
 
-        async fn forward_membership_change(&self, _: &[u8]) -> Result<Vec<u8>, String> {
+        async fn forward_membership_change(
+            &self,
+            _: &[u8],
+            _: Option<ForwardDeadline>,
+        ) -> Result<Vec<u8>, String> {
             self.serve()
         }
     }
@@ -770,6 +790,7 @@ mod tests {
             payload: b"entries".to_vec(),
             leader_quorum_ack_age_ms: Some(1),
             follower_stamp_echo: None,
+            leader_stamp: None,
         }
     }
 
@@ -804,7 +825,7 @@ mod tests {
             .serve_forward_write(
                 &metadata(Some(A), 7, 2),
                 Some(&cert_of(&ca, 7)),
-                ForwardWriteRequest { payload: vec![] },
+                ForwardWriteRequest::default(),
             )
             .await
             .expect_err("a non-member's forwarded write was served");
@@ -855,7 +876,7 @@ mod tests {
             )
             .await;
         let forward = handler
-            .serve_forward_write(&md, Some(&certs), ForwardWriteRequest { payload: vec![] })
+            .serve_forward_write(&md, Some(&certs), ForwardWriteRequest::default())
             .await;
         let audited = handler
             .serve_forward_audited_write(
@@ -871,7 +892,7 @@ mod tests {
             .serve_forward_membership_change(
                 &md,
                 Some(&certs),
-                ForwardMembershipChangeRequest { payload: vec![] },
+                ForwardMembershipChangeRequest::default(),
             )
             .await;
         for status in [
@@ -931,7 +952,7 @@ mod tests {
                 PeerRpc::ForwardWrite,
                 refused(
                     handler
-                        .serve_forward_write(md, certs, ForwardWriteRequest { payload: vec![] })
+                        .serve_forward_write(md, certs, ForwardWriteRequest::default())
                         .await
                         .err(),
                 ),
@@ -956,7 +977,7 @@ mod tests {
                         .serve_forward_membership_change(
                             md,
                             certs,
-                            ForwardMembershipChangeRequest { payload: vec![] },
+                            ForwardMembershipChangeRequest::default(),
                         )
                         .await
                         .err(),
@@ -1090,6 +1111,7 @@ mod tests {
                         Some(&certs),
                         ForwardMembershipChangeRequest {
                             payload: b"call".to_vec(),
+                            deadline: None,
                         },
                     )
                     .await
@@ -1117,7 +1139,7 @@ mod tests {
             .serve_forward_membership_change(
                 &metadata(Some(A), 1, 2),
                 Some(&cert_of(&ca, 1)),
-                ForwardMembershipChangeRequest { payload: vec![] },
+                ForwardMembershipChangeRequest::default(),
             )
             .await
             .expect("served");
@@ -1252,7 +1274,7 @@ mod tests {
         let dispatch = FakeDispatch::new(ClusterIdentity::in_memory(Some(A)), false);
         let handler = RaftRpcHandler::new(2, Arc::clone(&dispatch));
         let certs = cert_of(&ca, 1);
-        let echoed = rpc::FollowerStamp {
+        let echoed = crate::cluster::rpc::FollowerStamp {
             process_epoch: 0xE,
             monotonic_ms: 4_000,
         };
@@ -1278,7 +1300,7 @@ mod tests {
                 None,
             ]
         );
-        let stamp = Some(rpc::FollowerStamp {
+        let stamp = Some(crate::cluster::rpc::FollowerStamp {
             process_epoch: STAMP.process_epoch,
             monotonic_ms: STAMP.monotonic_ms,
         });
@@ -1439,7 +1461,9 @@ mod tests {
     #[tokio::test]
     async fn noop_dispatch_returns_error() {
         let d = NoopDispatch;
-        let result = d.append_entries(b"{}", None, None, Instant::now()).await;
+        let result = d
+            .append_entries(b"{}", None, None, None, Instant::now())
+            .await;
         assert!(result.is_err());
     }
 }

@@ -660,7 +660,11 @@ fn validate_cidr_policies(
     }
 }
 
-fn validate_cluster_all(cluster: Option<&ClusterConfig>, issues: &mut Vec<ValidationIssue>) {
+fn validate_cluster_all(
+    cluster: Option<&ClusterConfig>,
+    request_timeout_secs: u64,
+    issues: &mut Vec<ValidationIssue>,
+) {
     let Some(cluster) = cluster else {
         return;
     };
@@ -674,6 +678,17 @@ fn validate_cluster_all(cluster: Option<&ClusterConfig>, issues: &mut Vec<Valida
                      run a cluster anyway, read docs/guides/clustering.md and set \
                      `cluster.experimental_opt_in: true`"
                 .to_string(),
+        });
+    }
+    let min_request_timeout_secs = cluster.min_request_timeout_secs();
+    if request_timeout_secs < min_request_timeout_secs {
+        issues.push(ValidationIssue {
+            field: "operational.request_timeout_secs".to_string(),
+            reason: format!(
+                "must be at least {min_request_timeout_secs} with this `cluster:` section: a \
+                 request must outlast the write it makes, so its limit has to be more than \
+                 3 s longer than cluster.write_timeout_ms"
+            ),
         });
     }
     if let Some(threshold) = cluster.read_lag_threshold_ms {

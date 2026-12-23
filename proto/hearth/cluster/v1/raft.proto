@@ -76,6 +76,9 @@ message AppendEntriesRequest {
   // stamp. Unset until the leader has an answer from this follower; a
   // request without it is no contact.
   FollowerStamp follower_stamp_echo = 3;
+  // The leader's clock when it sent this request. The follower sends the
+  // newest one from the present leader back with every call it forwards.
+  FollowerStamp leader_stamp = 4;
 }
 
 // AppendEntries RPC response.
@@ -87,13 +90,26 @@ message AppendEntriesResponse {
   FollowerStamp follower_stamp = 2;
 }
 
-// A reading of a follower's monotonic clock.
+// A reading of a node's monotonic clock: a follower's in an AppendEntries
+// answer, the leader's in an AppendEntries request.
 message FollowerStamp {
-  // Random per follower process. A follower ignores an echo from another
-  // process: its monotonic clock restarted with it.
+  // Random per node process. A node ignores an echo from another process:
+  // its monotonic clock restarted with it.
   uint64 process_epoch = 1;
-  // Milliseconds on the follower's monotonic read-gate clock.
+  // Milliseconds on the node's monotonic read-gate clock.
   uint64 monotonic_ms = 2;
+}
+
+// Until when the leader may propose a forwarded call, on the leader's own
+// clock: good_for_ms after leader_stamp. The follower received the stamp
+// before it sent the call and waits good_for_ms from the sending, so the
+// leader's limit passes before the follower gives up. No clock is compared
+// across nodes.
+message ForwardDeadline {
+  // The newest leader_stamp the follower received from the leader it calls.
+  FollowerStamp leader_stamp = 1;
+  // How long the follower waits for the answer, in milliseconds.
+  uint64 good_for_ms = 2;
 }
 
 // Vote RPC request.
@@ -124,6 +140,9 @@ message InstallSnapshotResponse {
 // Payload is CBOR-encoded hearth::cluster::RaftCommand.
 message ForwardWriteRequest {
   bytes payload = 1;
+  // The leader refuses a write without a deadline, or past it, and does not
+  // propose it.
+  ForwardDeadline deadline = 2;
 }
 
 // ForwardWrite RPC response.
@@ -148,6 +167,9 @@ message ForwardAuditedWriteResponse {
 // Payload is CBOR-encoded hearth::cluster::members::MembersCall.
 message ForwardMembershipChangeRequest {
   bytes payload = 1;
+  // The leader refuses a change without a deadline, or past it, and does not
+  // propose it. A read of the membership needs none.
+  ForwardDeadline deadline = 2;
 }
 
 // ForwardMembershipChange RPC response.

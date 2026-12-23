@@ -1,7 +1,7 @@
 use tracing::warn;
 
 use crate::cluster::network::{ForwardFailure, ForwardedCall};
-use crate::cluster::types::{AuditedWrite, ForwardedAuditOutcome};
+use crate::cluster::types::{AuditedWrite, ForwardDeadline, ForwardedAuditOutcome};
 use crate::cluster::wire;
 use crate::metrics::ForwardedWriteOutcomeLabel as Label;
 use crate::storage::{LeaderChain, StorageError};
@@ -39,6 +39,9 @@ impl ClusterEngine {
                     })?)
                     .clone(),
             };
+            let Some(stamp) = forwarding.stamps.next(leader, None, deadline).await else {
+                continue;
+            };
             let leader_addr = self.node_addr(leader);
             let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
             let answer = forwarding
@@ -48,6 +51,7 @@ impl ClusterEngine {
                     leader,
                     &leader_addr,
                     sent,
+                    ForwardDeadline::after(stamp, timeout),
                     timeout,
                 )
                 .await;

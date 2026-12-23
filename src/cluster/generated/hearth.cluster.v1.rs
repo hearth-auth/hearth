@@ -21,6 +21,10 @@ pub struct AppendEntriesRequest {
     /// request without it is no contact.
     #[prost(message, optional, tag = "3")]
     pub follower_stamp_echo: ::core::option::Option<FollowerStamp>,
+    /// The leader's clock when it sent this request. The follower sends the
+    /// newest one from the present leader back with every call it forwards.
+    #[prost(message, optional, tag = "4")]
+    pub leader_stamp: ::core::option::Option<FollowerStamp>,
 }
 /// AppendEntries RPC response.
 /// Payload is CBOR-encoded openraft::AppendEntriesResponse<u64>.
@@ -33,16 +37,31 @@ pub struct AppendEntriesResponse {
     #[prost(message, optional, tag = "2")]
     pub follower_stamp: ::core::option::Option<FollowerStamp>,
 }
-/// A reading of a follower's monotonic clock.
+/// A reading of a node's monotonic clock: a follower's in an AppendEntries
+/// answer, the leader's in an AppendEntries request.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct FollowerStamp {
-    /// Random per follower process. A follower ignores an echo from another
-    /// process: its monotonic clock restarted with it.
+    /// Random per node process. A node ignores an echo from another process:
+    /// its monotonic clock restarted with it.
     #[prost(uint64, tag = "1")]
     pub process_epoch: u64,
-    /// Milliseconds on the follower's monotonic read-gate clock.
+    /// Milliseconds on the node's monotonic read-gate clock.
     #[prost(uint64, tag = "2")]
     pub monotonic_ms: u64,
+}
+/// Until when the leader may propose a forwarded call, on the leader's own
+/// clock: good_for_ms after leader_stamp. The follower received the stamp
+/// before it sent the call and waits good_for_ms from the sending, so the
+/// leader's limit passes before the follower gives up. No clock is compared
+/// across nodes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ForwardDeadline {
+    /// The newest leader_stamp the follower received from the leader it calls.
+    #[prost(message, optional, tag = "1")]
+    pub leader_stamp: ::core::option::Option<FollowerStamp>,
+    /// How long the follower waits for the answer, in milliseconds.
+    #[prost(uint64, tag = "2")]
+    pub good_for_ms: u64,
 }
 /// Vote RPC request.
 /// Payload is CBOR-encoded openraft::VoteRequest<u64>.
@@ -78,6 +97,10 @@ pub struct InstallSnapshotResponse {
 pub struct ForwardWriteRequest {
     #[prost(bytes = "vec", tag = "1")]
     pub payload: ::prost::alloc::vec::Vec<u8>,
+    /// The leader refuses a write without a deadline, or past it, and does not
+    /// propose it.
+    #[prost(message, optional, tag = "2")]
+    pub deadline: ::core::option::Option<ForwardDeadline>,
 }
 /// ForwardWrite RPC response.
 /// Payload is CBOR-encoded hearth::cluster::ForwardedWriteOutcome.
@@ -106,6 +129,10 @@ pub struct ForwardAuditedWriteResponse {
 pub struct ForwardMembershipChangeRequest {
     #[prost(bytes = "vec", tag = "1")]
     pub payload: ::prost::alloc::vec::Vec<u8>,
+    /// The leader refuses a change without a deadline, or past it, and does not
+    /// propose it. A read of the membership needs none.
+    #[prost(message, optional, tag = "2")]
+    pub deadline: ::core::option::Option<ForwardDeadline>,
 }
 /// ForwardMembershipChange RPC response.
 /// Payload is CBOR-encoded hearth::cluster::members::ForwardedMembersOutcome.

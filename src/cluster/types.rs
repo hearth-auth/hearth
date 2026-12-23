@@ -1,3 +1,4 @@
+use crate::cluster::rpc;
 use serde::{Deserialize, Serialize};
 
 use crate::core::RealmId;
@@ -38,6 +39,56 @@ impl std::fmt::Display for ClusterId {
 pub struct FollowerStamp {
     pub process_epoch: u64,
     pub monotonic_ms: u64,
+}
+
+impl From<rpc::FollowerStamp> for FollowerStamp {
+    fn from(stamp: rpc::FollowerStamp) -> Self {
+        Self {
+            process_epoch: stamp.process_epoch,
+            monotonic_ms: stamp.monotonic_ms,
+        }
+    }
+}
+
+impl From<FollowerStamp> for rpc::FollowerStamp {
+    fn from(stamp: FollowerStamp) -> Self {
+        Self {
+            process_epoch: stamp.process_epoch,
+            monotonic_ms: stamp.monotonic_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForwardDeadline {
+    pub leader_stamp: FollowerStamp,
+    pub good_for_ms: u64,
+}
+
+impl ForwardDeadline {
+    pub(crate) fn after(leader_stamp: FollowerStamp, timeout: std::time::Duration) -> Self {
+        Self {
+            leader_stamp,
+            good_for_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    pub(crate) fn received(deadline: Option<rpc::ForwardDeadline>) -> Option<Self> {
+        let deadline = deadline?;
+        Some(Self {
+            leader_stamp: deadline.leader_stamp?.into(),
+            good_for_ms: deadline.good_for_ms,
+        })
+    }
+}
+
+impl From<ForwardDeadline> for rpc::ForwardDeadline {
+    fn from(deadline: ForwardDeadline) -> Self {
+        Self {
+            leader_stamp: Some(deadline.leader_stamp.into()),
+            good_for_ms: deadline.good_for_ms,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,6 +228,7 @@ pub enum ForwardedWriteOutcome {
     NotLeader {
         leader_id: Option<u64>,
     },
+    TooLate,
     Busy,
     Rejected {
         reason: String,
