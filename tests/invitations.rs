@@ -18,6 +18,7 @@ const COOKIE_KEY: [u8; 32] = [44u8; 32];
 const INVITEE: &str = "invitee@example.com";
 const PASSWORD: &str = "a long and quiet harbour 7";
 const PAGE: &str = "/ui/realms/acme/accept-invitation";
+const VERIFY_PAGE: &str = "/ui/realms/acme/verify-email";
 const WEEK_MICROS: i64 = 7 * 24 * 60 * 60 * 1_000_000;
 
 struct Rig {
@@ -331,6 +332,10 @@ async fn an_invite_only_realm_registers_the_invited_address_once_and_joins_it() 
         matches!(again, Err(IdentityError::RegistrationRequiresInvitation)),
         "{again:?}"
     );
+
+    let mail_opened_elsewhere = rig.open(&mut rig.browser(None)).await;
+    assert!(!mail_opened_elsewhere.contains("type=\"password\""));
+    assert!(rig.password_works(PASSWORD));
 }
 
 #[tokio::test]
@@ -343,4 +348,83 @@ async fn an_expired_invitation_lets_nobody_register() {
         "{refused:?}"
     );
     assert!(rig.invitee().is_none());
+}
+
+#[tokio::test]
+async fn an_invited_person_who_registers_first_verifies_on_another_device_and_then_joins() {
+    let rig = Rig::new(RegistrationPolicy::Open).await;
+    let registered = rig.register(INVITEE, PASSWORD, None).expect("register");
+    let mailed = registered.verification_token.expect("token");
+
+    let mut phone = rig.browser(None);
+    phone.get(&format!("{VERIFY_PAGE}?token={mailed}")).await;
+    let html = body_text(phone.get(VERIFY_PAGE).await).await;
+    let mut fields = hidden_fields(&html, VERIFY_PAGE);
+    fields.push(("password".to_string(), PASSWORD.to_string()));
+    phone.post_form(VERIFY_PAGE, &fields).await;
+    let user = rig.invitee().expect("account");
+    assert_eq!(user.status(), UserStatus::Active);
+    assert!(!rig.is_member());
+
+    let stranger = rig.open(&mut rig.browser(None)).await;
+    assert!(!stranger.contains("type=\"password\""), "{stranger}");
+    let mut browser = rig.browser(Some(user.id()));
+    let html = rig.open(&mut browser).await;
+    let joined = Rig::submit(&mut browser, &html, &[]).await;
+    assert!(joined.contains("joined Harbour"), "{joined}");
+    assert!(rig.is_member());
+    assert!(rig.password_works(PASSWORD));
+}
+
+#[tokio::test]
+async fn a_second_invitation_after_an_unfinished_registration_leaves_the_account_alone() {
+    let mut rig = Rig::new(RegistrationPolicy::Open).await;
+    rig.register(INVITEE, "chosen by somebody else 3", None)
+        .expect("register");
+    let request = CreateOrganizationRequest {
+        name: "Lighthouse".to_string(),
+        slug: "lighthouse".to_string(),
+        ..Default::default()
+    };
+    let identity = rig.h.identity();
+    let second_org = identity
+        .create_organization(&rig.realm, &request)
+        .expect("organization")
+        .id()
+        .clone();
+    let request = CreateInvitationRequest {
+        org_id: second_org.clone(),
+        email: INVITEE.to_string(),
+        role: OrganizationRole::Member,
+        invited_by: rig.active_user("second-inviter@example.com"),
+    };
+    let second = identity.create_invitation(&rig.realm, &request);
+    let second = second.expect("second invitation").1;
+
+    let mut browser = rig.browser(None);
+    let html = rig.open(&mut browser).await;
+    let joined = Rig::submit(&mut browser, &html, &account(PASSWORD)).await;
+    assert!(joined.contains("joined Harbour"), "{joined}");
+
+    let user = rig.invitee().expect("account");
+    let refused = rig
+        .h
+        .identity()
+        .accept_invitation(&rig.realm, &second, &new_member());
+    assert!(
+        matches!(refused, Err(IdentityError::InvitationRequiresSignIn)),
+        "{refused:?}"
+    );
+    assert!(rig.password_works(PASSWORD));
+
+    rig.token = second;
+    let mut browser = rig.browser(Some(user.id()));
+    let html = rig.open(&mut browser).await;
+    let joined = Rig::submit(&mut browser, &html, &[]).await;
+    assert!(joined.contains("joined Lighthouse"), "{joined}");
+    let identity = rig.h.identity();
+    for org in [&rig.org, &second_org] {
+        let member = identity.get_membership(&rig.realm, org, user.id());
+        assert!(member.expect("membership").is_some());
+    }
 }
