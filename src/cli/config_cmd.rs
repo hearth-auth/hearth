@@ -8,11 +8,9 @@ use tracing::{error, info, warn};
 use hearth::config::reconcile::{
     failed_parts, reconcile_realms, AppReconcileAction, Applied, ConfigStatus, ReloadAnswer,
 };
-use hearth::config::{Config, RealmYamlConfig, RestartSettings, ValidationIssue};
-use hearth::identity::migration::cross_realm::migration_completed;
+use hearth::config::{Config, RestartSettings, ValidationIssue};
 use hearth::identity::IdentityEngine;
 use hearth::rbac::RbacEngine;
-use hearth::storage::StorageEngine;
 
 use crate::cli::serve::{not_applied, ClusterFile};
 
@@ -63,67 +61,14 @@ pub(crate) fn load_config(
     Ok(config)
 }
 
-pub(crate) fn migration_source(realm_cfg: &RealmYamlConfig) -> Option<(&str, bool)> {
-    match (&realm_cfg.migrate_from, &realm_cfg.copy_from) {
-        (Some(src), _) => Some((src.as_str(), true)),
-        (None, Some(src)) => Some((src.as_str(), false)),
-        (None, None) => None,
-    }
-}
-
 pub(crate) fn is_cluster_node(config: &Config) -> bool {
     let data_dir = std::path::Path::new(&config.storage.data_dir);
     config.cluster.is_some() || data_dir.join("raft.db").exists()
 }
 
-pub(crate) fn unfinished_moves(
-    config: &Config,
-    engine: &dyn IdentityEngine,
-    storage: &dyn StorageEngine,
-) -> Option<String> {
-    let is_unfinished = |name: &str, source: &str, move_semantics: bool| {
-        if let Ok(None) = engine.get_realm_by_name(source) {
-            return false;
-        }
-        let Ok(Some(destination)) = engine.get_realm_by_name(name) else {
-            return true;
-        };
-        let completed = migration_completed(storage, source, destination.id(), move_semantics);
-        !matches!(completed, Ok(true))
-    };
-    let mut moves: Vec<String> = config
-        .realms
-        .iter()
-        .flatten()
-        .filter_map(|(name, realm)| Some((name, migration_source(realm)?)))
-        .filter(|(name, (source, kind))| is_unfinished(name, source, *kind))
-        .map(|(name, (source, _))| format!("from '{source}' to '{name}'"))
-        .collect();
-    if moves.is_empty() {
-        return None;
-    }
-    moves.sort();
-    let moves = moves.join(", ");
-    Some(if is_cluster_node(config) {
-        format!(
-            "a cluster does not move or copy the users of a realm ({moves}). They stay in the \
-             source realm. Put that realm back into hearth.yaml and remove `migrate_from` and \
-             `copy_from`, or follow \"A move in a cluster\" in docs/guides/config-migration.md"
-        )
-    } else {
-        format!(
-            "a reload does not move or copy the users of a realm ({moves}); the next start of \
-             Hearth does. If a user could not be moved, the log of the last start names the \
-             reason. To give up the move, put the source realm back into hearth.yaml and remove \
-             `migrate_from` and `copy_from`"
-        )
-    })
-}
-
 pub(crate) struct Reloader {
     pub(crate) engine: Arc<dyn IdentityEngine>,
     pub(crate) rbac: Arc<dyn RbacEngine>,
-    pub(crate) storage: Arc<dyn StorageEngine>,
     pub(crate) config_path: Option<PathBuf>,
     pub(crate) dev: bool,
     pub(crate) running: RestartSettings,
@@ -198,9 +143,6 @@ impl Reloader {
     }
 
     fn apply_config(&self, config: &Config) -> Applied {
-        if let Some(moves) = unfinished_moves(config, self.engine.as_ref(), self.storage.as_ref()) {
-            return Err(vec![format!("nothing was changed: {moves}")]);
-        }
         let report = reconcile_realms(self.engine.as_ref(), self.rbac.as_ref(), config)
             .map_err(failed_parts)?;
         let apps = |wanted: fn(&AppReconcileAction) -> bool| {
@@ -524,7 +466,7 @@ fn config_validate_hint(field: &str, reason: &str) -> Option<String> {
         return Some(
             "give the realm another name. For a realm that exists: if the name is in \
              security.reserved_slugs, set that list without it; else declare a realm with \
-             another name and move the users with migrate_from"
+             another name and move the users with `hearth realm move-users`"
                 .to_string(),
         );
     }

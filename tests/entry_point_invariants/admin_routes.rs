@@ -27,7 +27,11 @@ const OPEN_TO_SEVERAL_AREAS: [&str; 5] = [
     "GET /scim/v2/Schemas",
 ];
 
-const ADMIN_BODIES: [(&str, &str); 31] = [
+const ADMIN_BODIES: [(&str, &str); 32] = [
+    (
+        "POST /admin/realms/{id}/move-users",
+        r#"{"destination":"00000000-0000-0000-0000-0000000000ff"}"#,
+    ),
     (
         "POST /clients",
         r#"{"client_name":"App","redirect_uris":["https://app.example.com/cb"],"grant_types":["authorization_code"]}"#,

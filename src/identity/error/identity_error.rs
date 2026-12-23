@@ -199,6 +199,8 @@ pub enum IdentityError {
     },
     #[error("{}", .parts.join("; "))]
     ConfigNotApplied { parts: Vec<String> },
+    #[error("{reason}")]
+    RealmMoveRefused { reason: String },
     #[error("storage error: {0}")]
     Storage(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("serialization error: {reason}")]

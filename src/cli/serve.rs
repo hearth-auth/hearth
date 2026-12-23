@@ -215,7 +215,6 @@ fn reloader_for(
     Arc::new(Reloader {
         engine: Arc::clone(&engines.identity),
         rbac: Arc::clone(&engines.rbac),
-        storage: Arc::clone(&protocol.storage),
         running: path
             .as_deref()
             .map(RestartSettings::read)

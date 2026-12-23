@@ -1921,34 +1921,6 @@ See `examples/large-scale-demo/` and `make seed-large` for a ready-to-run setup.
 
 ---
 
-### `realms.<name>` — Migration Controls
-
-Three fields trigger one-shot realm data migrations during startup reconciliation. A node with a `cluster:` section does not run `migrate_from` or `copy_from` ([a move in a cluster](config-migration.md#a-move-in-a-cluster)), and a reload of a file with an unfinished one is refused. **Remove them from YAML after the migration completes** — the reconciler marks the flag consumed, and leaving them in has no effect on subsequent restarts, but keeping them prevents accidental re-migration after future config reloads.
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `migrate_from` | string | Slug of the source realm to migrate from. After migration, the source is **archived** (orphan-detection treats the slug as resolved). Use when decommissioning the source realm. |
-| `copy_from` | string | Like `migrate_from` but with copy semantics — the source realm is **left intact** after users are copied to the destination. Use when duplicating a realm for staging or A/B purposes. Two realms cannot take their users from the same source at the same start. |
-| `migrate` | object | Fine-grained migration options. Only meaningful when `migrate_from` or `copy_from` is set. All fields have defaults and the block may be omitted entirely. |
-
-#### `realms.<name>.migrate`
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `orgs` | bool | `true` | Whether to copy organization memberships for migrated users. |
-| `on_conflict` | string | `"error"` | Action when a user with the same email or user ID already exists in the destination realm: `"error"` (collect all conflicts and abort startup with a full list) or `"skip"` (leave conflicting users in the source realm and continue). |
-
-```yaml
-realms:
-  production:
-    migrate_from: staging      # "staging" will be archived after migration
-    migrate:
-      orgs: true
-      on_conflict: skip        # skip conflicts rather than aborting
-```
-
----
-
 ### `realms.<name>.attribute_definitions`
 
 Declares a strict attribute schema for users and organizations in a realm. When this block is present, only the declared attribute keys are accepted at create/update time — unknown keys are rejected with a validation error. **When absent (the default), attributes are free-form**: any key-value pair is accepted.

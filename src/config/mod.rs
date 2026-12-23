@@ -37,11 +37,10 @@ pub use types::{
     FederationProviderYaml, FederationYamlConfig, GlobalRateLimitYaml, GroupYamlConfig,
     IpRateLimitYaml, LinkModeYaml, MetricsConfig, OidcYamlConfig, OnboardingConfig,
     OperationalConfig, PasswordPolicyYaml, PasswordSecurityYaml, PepperYaml, PermissionYamlConfig,
-    ProtectedResourceYamlConfig, RateLimitYaml, RealmAuthYaml, RealmEmailYaml, RealmMigrateYaml,
-    RealmScimYaml, RealmSecurityYaml, RealmTokenYaml, RealmWebYaml, RealmYamlConfig,
-    RoleYamlConfig, ScopeBundleYamlConfig, SecurityYaml, SeedUserYamlConfig, SeedingYamlConfig,
-    ServerConfig, StorageSection, TlsMinVersionYaml, TokenYamlConfig, TurnstileYaml,
-    UserCreateAdmissionConfig,
+    ProtectedResourceYamlConfig, RateLimitYaml, RealmAuthYaml, RealmEmailYaml, RealmScimYaml,
+    RealmSecurityYaml, RealmTokenYaml, RealmWebYaml, RealmYamlConfig, RoleYamlConfig,
+    ScopeBundleYamlConfig, SecurityYaml, SeedUserYamlConfig, SeedingYamlConfig, ServerConfig,
+    StorageSection, TlsMinVersionYaml, TokenYamlConfig, TurnstileYaml, UserCreateAdmissionConfig,
 };
 pub use types::{
     AdaptiveBackoffYaml, CidrPolicyYaml, CrossRealmAggCapYaml, DistributedAttackDetectorYaml,

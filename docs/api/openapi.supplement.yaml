@@ -883,6 +883,96 @@ paths:
         "400":
           description: grace_period_secs was not a non-negative integer
 
+  /admin/realms/{id}/move-users:
+    post:
+      summary: Move or copy users of a realm to another realm
+      description: >-
+        One round of at most 100 users; send `next` of the answer as `after` until
+        it is null. A move needs a source realm that is suspended or archived, and
+        deletes each user there once the account and its access are in the
+        destination realm. Caller must be a system-realm admin
+        (`hearth.realm.admin` or `hearth.admin`, with `X-Realm-ID` set to the
+        system realm). A cluster refuses it.
+      operationId: adminMoveRealmUsers
+      tags: [Admin]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The realm that has the users
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [destination]
+              properties:
+                destination:
+                  type: string
+                  description: The realm that gets the users
+                copy:
+                  type: boolean
+                  default: false
+                  description: Leave the users in the source realm
+                without_organizations:
+                  type: boolean
+                  default: false
+                skip_existing:
+                  type: boolean
+                  default: false
+                  description: >-
+                    Go on without users whose address or ID exists in the
+                    destination realm, instead of refusing
+                after:
+                  type: string
+                  format: uuid
+                  description: "`next` of the previous answer"
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 100
+                  default: 100
+      responses:
+        "200":
+          description: The round is done
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [done, left, not_copied, organizations, next]
+                properties:
+                  done:
+                    type: integer
+                  left:
+                    type: array
+                    items:
+                      type: string
+                    description: Users who stay in the source realm, each with the reason
+                  not_copied:
+                    type: array
+                    items:
+                      type: string
+                  organizations:
+                    type: array
+                    items:
+                      type: string
+                  next:
+                    type: string
+                    format: uuid
+                    nullable: true
+        "403":
+          description: Not a system-realm admin with `hearth.realm.admin`
+        "404":
+          description: Realm not found
+        "409":
+          description: >-
+            Nothing was moved: the source realm is in use, the destination realm is
+            not active, users exist there already, a move to another realm is half
+            way, or the server is or was a cluster node
+
   /admin/realms/{id}/suspend:
     post:
       summary: Suspend a realm (incident-response freeze)

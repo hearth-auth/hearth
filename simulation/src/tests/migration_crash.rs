@@ -8,7 +8,8 @@ use hearth::identity::migration::cross_realm::{
 };
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    CreateRealmRequest, CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig,
+    CreateRealmRequest, CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig, RealmStatus,
+    UpdateRealmRequest,
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -31,10 +32,6 @@ fn user_email_key(email: &str) -> Vec<u8> {
 
 fn progress_key(src_slug: &str, user_uuid: uuid::Uuid) -> Vec<u8> {
     format!("config:migration:progress:{src_slug}:{user_uuid}").into_bytes()
-}
-
-fn completed_key(src_slug: &str) -> Vec<u8> {
-    format!("config:migration:completed:{src_slug}").into_bytes()
 }
 
 fn open_engines(
@@ -63,6 +60,14 @@ fn open_engines(
         Arc::clone(&clock),
     );
     (storage, identity, rbac)
+}
+
+fn suspend(identity: &dyn IdentityEngine, realm: &RealmId) {
+    let change = UpdateRealmRequest {
+        status: Some(RealmStatus::Suspended),
+        ..Default::default()
+    };
+    identity.update_realm(realm, &change).expect("suspend");
 }
 
 fn count_users_in_realm(storage: &dyn StorageEngine, realm: &RealmId) -> usize {
@@ -138,10 +143,6 @@ fn simulation_crash_mid_migration_resumes_correctly() {
 
     assert_eq!(count_users_in_realm(&*storage, &src), N_USERS - CRASH_AFTER);
     assert_eq!(count_users_in_realm(&*storage, &dst), CRASH_AFTER);
-    assert!(storage
-        .get(&sys, &completed_key(SRC_SLUG))
-        .expect("check completed")
-        .is_none());
 
     drop(identity);
     drop(_rbac);
@@ -153,8 +154,10 @@ fn simulation_crash_mid_migration_resumes_correctly() {
         move_semantics: true,
         orgs: true,
         on_conflict: MigrateConflictPolicy::Error,
+        ..CrossRealmMigrateOptions::default()
     };
 
+    suspend(&identity, &src);
     let report = execute_cross_realm_migration(
         &identity as &dyn IdentityEngine,
         &rbac as &dyn RbacEngine,
@@ -182,97 +185,6 @@ fn simulation_crash_mid_migration_resumes_correctly() {
         count_users_in_realm(&*storage, &src),
         0,
         "source must be empty after move-semantics migration completes"
-    );
-
-    let run = format!("{SRC_SLUG}:{}:move", dst.as_uuid());
-    assert!(
-        storage
-            .get(&sys_realm_id(), &completed_key(&run))
-            .expect("check completed")
-            .is_some(),
-        "completed marker must be written after full resume"
-    );
-}
-
-#[test]
-fn simulation_resume_skips_user_by_progress_marker() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (storage, identity, rbac) = open_engines(dir.path());
-    let sys = sys_realm_id();
-
-    let src = identity
-        .create_realm(&CreateRealmRequest {
-            name: "sim-marker-src".to_string(),
-            config: None,
-        })
-        .expect("create src realm")
-        .id()
-        .clone();
-    let dst = identity
-        .create_realm(&CreateRealmRequest {
-            name: "sim-marker-dst".to_string(),
-            config: None,
-        })
-        .expect("create dst realm")
-        .id()
-        .clone();
-
-    let user = identity
-        .create_user(
-            &src,
-            &CreateUserRequest {
-                email: "marker@crash.example.com".to_string(),
-                display_name: "Marker User".to_string(),
-                first_name: String::new(),
-                last_name: String::new(),
-                attributes: Default::default(),
-            },
-        )
-        .expect("create user");
-    let user_uuid = *user.id().as_uuid();
-    let pk = user_primary_key(user_uuid);
-
-    const SENTINEL: &[u8] = b"ALREADY_COPIED_SENTINEL";
-    storage
-        .put(&dst, &pk, SENTINEL)
-        .expect("plant destination sentinel");
-    storage
-        .put(&sys, &progress_key(SRC_SLUG, user_uuid), b"done")
-        .expect("write progress marker");
-
-    assert!(
-        storage.get(&src, &pk).expect("get src").is_some(),
-        "user must still be present in source for the marker-skip path to be exercised"
-    );
-
-    let opts = CrossRealmMigrateOptions {
-        move_semantics: true,
-        orgs: true,
-        on_conflict: MigrateConflictPolicy::Error,
-    };
-    let report = execute_cross_realm_migration(
-        &identity as &dyn IdentityEngine,
-        &rbac as &dyn RbacEngine,
-        &*storage as &dyn StorageEngine,
-        &src,
-        &dst,
-        SRC_SLUG,
-        &opts,
-    )
-    .expect("resume must not fail");
-
-    assert_eq!(
-        report.migrated, 1,
-        "the marker-skipped user must be counted as already migrated"
-    );
-    assert_eq!(
-        storage.get(&dst, &pk).expect("get dst").as_deref(),
-        Some(SENTINEL),
-        "destination record must be left as-is — a re-migration would overwrite the sentinel"
-    );
-    assert!(
-        storage.get(&src, &pk).expect("get src after").is_some(),
-        "marker-skip must leave the untouched source record in place"
     );
 }
 
@@ -319,8 +231,10 @@ fn simulation_crash_mid_migration_record_intact() {
         move_semantics: true,
         orgs: true,
         on_conflict: MigrateConflictPolicy::Error,
+        ..CrossRealmMigrateOptions::default()
     };
 
+    suspend(&identity, &src);
     let r1 = execute_cross_realm_migration(
         &identity as &dyn IdentityEngine,
         &rbac as &dyn RbacEngine,

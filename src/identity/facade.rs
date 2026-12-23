@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use super::migration::cross_realm::{CrossRealmMigrateOptions, CrossRealmMigrationReport};
+use super::migration::MigrationHistoryRecord;
 use super::prelude::*;
 use super::RealmConfig;
 use super::{
@@ -1358,6 +1360,12 @@ identity_facade! {
             source_realm: &RealmId,
             capability: &str,
         ) -> Result<bool, IdentityError>;
+        fn move_realm_users(
+            source: &RealmId,
+            destination: &RealmId,
+            opts: &CrossRealmMigrateOptions,
+        ) -> Result<CrossRealmMigrationReport, IdentityError>;
+        fn realm_move_history() -> Result<Vec<MigrationHistoryRecord>, IdentityError>;
     }
     infallible {
         fn login_lockout_remaining(

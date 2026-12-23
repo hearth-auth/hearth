@@ -759,28 +759,9 @@ oidc:
 #
 # ── Cross-realm user migration ───────────────────────────────────────────────
 #
-# Declare `migrate_from` on the *destination* realm to move users on next boot:
-#
-# realms:
-#   new-portal:                      # destination realm
-#     migrate_from: legacy-portal    # source slug — move semantics
-#     migrate:
-#       orgs: true                   # move organizations (default: true)
-#       on_conflict: skip            # "error" (default) | "skip"
-#                                    # error = abort startup; skip = keep existing
-#
-# After a successful migration the source realm is automatically archived.
-# Migration is idempotent — a crash mid-run resumes from the last completed
-# user on the next boot.
-#
-# To copy users without archiving the source realm, use `copy_from` instead:
-#
-# realms:
-#   new-portal:
-#     copy_from: legacy-portal       # copy semantics — source stays Active
-#     migrate:
-#       orgs: false
-#       on_conflict: skip
+# Not a setting: run `hearth realm move-users <source> --to <destination>`, or
+# `copy-users` to leave the source realm as it is. A move needs a source realm
+# that is suspended or no longer in this file.
 #
 # ── Signing key rotation ─────────────────────────────────────────────────────
 #
@@ -808,25 +789,9 @@ oidc:
 #
 # ── Orphaned realms ──────────────────────────────────────────────────────────
 #
-# If a realm is archived while it still contains users and no `migrate_from`
-# destination is configured, Hearth emits a structured warning at startup and
+# If a realm is archived while it still contains users, Hearth emits a structured warning at startup and
 # continues. The orphaned realm is surfaced in the Admin UI with a recovery
-# banner so an operator can migrate or drop it explicitly.
-#
-# ── Full example (commented out) ─────────────────────────────────────────────
-#
-# realms:
-#   # Active destination realm — pulls users from the legacy realm on boot.
-#   customer-portal:
-#     display_name: "Customer Portal"
-#     migrate_from: legacy           # move users from "legacy" realm
-#     migrate:
-#       orgs: true
-#       on_conflict: skip
-#
-#   # Source realm — will be archived automatically after migration succeeds.
-#   legacy:
-#     display_name: "Legacy (migrating out)"
+# banner so an operator can move the users or delete the realm.
 
 onboarding:
   # enabled: true  # set to false to permanently disable the /ui/setup flow

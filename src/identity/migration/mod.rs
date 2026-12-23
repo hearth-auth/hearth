@@ -3,6 +3,7 @@ mod auth0_credentials;
 mod credentials;
 pub mod cross_realm;
 mod error;
+pub(crate) mod history;
 mod keycloak;
 mod left_out;
 mod realm_access;
@@ -15,5 +16,6 @@ pub use auth0::{
 };
 pub use cross_realm::MigrateConflictPolicy;
 pub use error::MigrationError;
+pub use history::{MigrationHistoryRecord, MigrationHistoryStatus};
 pub use keycloak::{KeycloakImporter, KeycloakRealmExport};
 pub use left_out::Entries;

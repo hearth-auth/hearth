@@ -43,6 +43,7 @@ use groups::{
 use realm_branding::{
     admin_get_realm_branding, admin_get_realm_email_template, admin_list_realm_email_templates,
 };
+use realm_move::admin_move_realm_users;
 use realms::{
     admin_create_realm, admin_delete_realm, admin_get_realm, admin_list_realms,
     admin_refuse_realm_setting, admin_rotate_realm_signing_key, admin_suspend_realm,
@@ -79,6 +80,7 @@ mod groups;
 mod orgs;
 mod rbac_extras;
 mod realm_branding;
+mod realm_move;
 mod realms;
 mod roles;
 mod sessions;
@@ -123,6 +125,7 @@ fn user_and_realm_routes(router: axum::Router<Arc<AppState>>) -> axum::Router<Ar
             post(admin_rotate_realm_signing_key),
         )
         .route("/realms/{id}/suspend", post(admin_suspend_realm))
+        .route("/realms/{id}/move-users", post(admin_move_realm_users))
         .route("/realms/{id}/unsuspend", post(admin_unsuspend_realm))
         .route(
             "/realms/{id}/branding",

@@ -127,6 +127,7 @@ impl EmbeddedIdentityEngine {
             otp_redemption_locks: Mutex::new(HashMap::new()),
             // INVARIANT: guard held for entire sync realm lifecycle op; released when method returns.
             realm_ops_lock: Mutex::new(()),
+            realm_move_lock: Mutex::new(()),
             running_realm_deletes: Arc::default(),
             running_realm_restores: std::sync::Mutex::default(),
             // INVARIANT: guard held for entire sync org write op; released when method returns.
@@ -221,6 +222,7 @@ impl EmbeddedIdentityEngine {
             otp_redemption_locks: Mutex::new(HashMap::new()),
             // INVARIANT: guard held for entire sync realm lifecycle op; released when method returns.
             realm_ops_lock: Mutex::new(()),
+            realm_move_lock: Mutex::new(()),
             running_realm_deletes: Arc::default(),
             running_realm_restores: std::sync::Mutex::default(),
             // INVARIANT: guard held for entire sync org write op; released when method returns.

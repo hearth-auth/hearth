@@ -15,7 +15,6 @@ use hearth::identity::IdentityEngine;
 use hearth::protocol::http::AppState;
 use hearth::protocol::web::WebState;
 use hearth::protocol::{http, web};
-use hearth::storage::StorageEngine;
 
 use super::background::AuditChain;
 use super::guards::RequestGuards;
@@ -30,7 +29,6 @@ pub(super) struct Protocol {
     pub(super) reload_notify: Arc<Notify>,
     pub(super) config_status: Arc<ConfigStatus>,
     pub(super) reload_config_path: Option<PathBuf>,
-    pub(super) storage: Arc<dyn StorageEngine>,
 }
 
 pub(super) fn build_router(
@@ -71,7 +69,6 @@ pub(super) fn build_router(
     )
     .with_config_warnings(config.config_warnings.clone())
     .with_orphaned_realms(reconciled.orphaned_realms)
-    .with_migration_records(reconciled.migration_records)
     .with_email_log_transport(config.email.transport == EmailTransport::Log)
     .with_product_name(config.branding.product_name_or_default().to_string())
     .with_logo_url(web_logo_url)
@@ -157,7 +154,6 @@ pub(super) fn build_router(
         reload_notify,
         config_status: Arc::clone(&node.config_status),
         reload_config_path,
-        storage: Arc::clone(&node.storage),
     })
 }
 
@@ -191,6 +187,7 @@ fn app_state(
     };
     let app_state = app_state
         .with_webhook(Arc::clone(&audit_chain.webhook_engine))
+        .with_cluster_store(crate::cli::config_cmd::is_cluster_node(config))
         .with_metrics_enabled(config.metrics.enabled)
         .with_default_realm(config.server.default_realm.clone())
         .with_metrics_bearer_token(config.metrics.bearer_token.clone())

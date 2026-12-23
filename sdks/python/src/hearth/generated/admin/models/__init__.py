@@ -32,6 +32,8 @@ from .admin_group_page import AdminGroupPage
 from .admin_import_user_entry import AdminImportUserEntry
 from .admin_import_user_entry_attributes import AdminImportUserEntryAttributes
 from .admin_import_users_request import AdminImportUsersRequest
+from .admin_move_realm_users_body import AdminMoveRealmUsersBody
+from .admin_move_realm_users_response_200 import AdminMoveRealmUsersResponse200
 from .admin_organization import AdminOrganization
 from .admin_organization_attributes import AdminOrganizationAttributes
 from .admin_organization_page import AdminOrganizationPage
@@ -120,6 +122,8 @@ __all__ = (
     "AdminImportUserEntry",
     "AdminImportUserEntryAttributes",
     "AdminImportUsersRequest",
+    "AdminMoveRealmUsersBody",
+    "AdminMoveRealmUsersResponse200",
     "AdminOrganization",
     "AdminOrganizationAttributes",
     "AdminOrganizationPage",

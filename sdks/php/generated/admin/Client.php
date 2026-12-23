@@ -538,6 +538,21 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminGetRealmEmailTemplate($id, $kind), $fetch);
     }
     /**
+     * One round of at most 100 users; send `next` of the answer as `after` until it is null. A move needs a source realm that is suspended or archived, and deletes each user there once the account and its access are in the destination realm. Caller must be a system-realm admin (`hearth.realm.admin` or `hearth.admin`, with `X-Realm-ID` set to the system realm). A cluster refuses it.
+     * @param string $id The realm that has the users
+     * @param null|\Hearth\Generated\Admin\Model\AdminRealmsIdMoveUsersPostBody $requestBody
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersConflictException
+     *
+     * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRealmsIdMoveUsersPostResponse200 : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminMoveRealmUsers(string $id, ?\Hearth\Generated\Admin\Model\AdminRealmsIdMoveUsersPostBody $requestBody = null, string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminMoveRealmUsers($id, $requestBody), $fetch);
+    }
+    /**
      * Publishes a new signing key and revokes every retired key for the realm. Tokens signed with the old key stop validating immediately, which is what makes this a usable remedy for a leaked key. A planned rotation may opt into a grace window with `grace_period_secs`; do not use it after a compromise, because the window protects whoever holds the leaked key too.
      * @param string $id
      * @param array{
