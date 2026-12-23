@@ -161,6 +161,9 @@ fn sign_in_error_text(code: &str) -> Option<String> {
         "federation_not_allowed" => {
             "This service does not allow sign-in with a provider. Use another way to sign in."
         }
+        "federation_account_blocked" => {
+            "You cannot sign in with this account. Ask an administrator."
+        }
         "fed_link_failed" => "The accounts were not linked. Sign in and try again.",
         "fed_already_linked" => {
             "One of these accounts is already linked to another one. Unlink it on your account \

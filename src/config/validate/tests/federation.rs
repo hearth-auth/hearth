@@ -181,6 +181,34 @@ fn federation_is_a_sign_in_method_that_a_realm_can_allow() {
 }
 
 #[test]
+fn a_realm_with_providers_must_allow_them_if_it_lists_its_methods() {
+    let yaml = |providers: &str, auth: &str| {
+        yaml_with_federation_provider(
+            "          type: google\n          client_id: a\n          client_secret: b\n",
+        )
+        .replace("      providers:\n        corp:\n", providers)
+            + auth
+    };
+    let corp = "      providers:\n        corp:\n";
+    let list = "    auth:\n      allowed_auth_methods: [password]\n";
+    let refused = |yaml: &str| Config::from_yaml_str(yaml).err().map(|e| e.to_string());
+
+    let error = refused(&yaml(corp, list)).expect("refused");
+    for part in ["realms.acme.auth.allowed_auth_methods", "`federation`"] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
+    assert_eq!(
+        refused(&yaml(corp, "")),
+        None,
+        "no list allows every method"
+    );
+    let complete = list.replace("password", "password, federation");
+    assert_eq!(refused(&yaml(corp, &complete)), None);
+    let none = yaml_with_federation_provider("").replace(corp, "      providers: {}\n") + list;
+    assert_eq!(refused(&none), None, "no provider, nothing to allow");
+}
+
+#[test]
 fn microsoft_and_an_unusable_provider_key_are_refused() {
     let provider = |kind: &str| {
         yaml_with_federation_provider(&format!(

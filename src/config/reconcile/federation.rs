@@ -30,17 +30,6 @@ pub(crate) fn reconcile_federation_for_realm(
         info!(realm = %realm_name, idp = %idp_name, "reconciled federation connector");
     }
 
-    let realm = engine.get_realm(realm_id)?;
-    if !fed.providers.is_empty()
-        && realm.is_some_and(|r| !r.config().allows_auth_method("federation"))
-    {
-        tracing::warn!(
-            realm = %realm_name,
-            "`allowed_auth_methods` leaves out `federation`: sign-in through the realm's providers \
-             is refused"
-        );
-    }
-
     let storage_idps = engine.list_idps(realm_id)?;
     for cfg in &storage_idps {
         if !yaml_ids.contains(&cfg.id) {

@@ -113,11 +113,6 @@ fn assertion_to_external_identity(
     map: &AttributeMap,
     trust_asserted_email: bool,
 ) -> Result<ExternalIdentity, IdentityError> {
-    let no_subject = || {
-        IdentityError::Saml(SamlError::Parse {
-            reason: "assertion has no subject NameID".to_string(),
-        })
-    };
     if let Some(name) = map
         .values()
         .find(|name| a.repeated_attributes.contains(*name))
@@ -130,7 +125,7 @@ fn assertion_to_external_identity(
         .subject_name_id
         .as_deref()
         .filter(|n| !n.trim().is_empty())
-        .ok_or_else(no_subject)?
+        .ok_or(IdentityError::FederationInvalidState)?
         .to_string();
 
     let email = resolve(map, "email", a, &nameid).unwrap_or_else(|| nameid.clone());
@@ -149,7 +144,7 @@ fn assertion_to_external_identity(
     }
     let external_sub = mapped_sub.unwrap_or_else(|| nameid.clone());
     if external_sub.trim().is_empty() {
-        return Err(no_subject());
+        return Err(IdentityError::FederationInvalidState);
     }
 
     Ok(ExternalIdentity {
@@ -242,8 +237,8 @@ mod tests {
             let res =
                 assertion_to_external_identity(IdpId::generate(), &assertion(name_id), &map, false);
             assert!(
-                matches!(&res, Err(IdentityError::Saml(SamlError::Parse { reason })) if reason.contains("subject")),
-                "{case}: expected a subject parse error, got {res:?}"
+                matches!(res, Err(IdentityError::FederationInvalidState)),
+                "{case}: {res:?}"
             );
         }
     }

@@ -12,7 +12,7 @@ use crate::identity::federation::state::{
 use crate::identity::federation::types::{
     ConfirmLinkTicket, ExternalIdentity, IdpConfig, IdpKind, LinkMode, StateBag,
 };
-use crate::identity::{IdentityEngine, IdentityError};
+use crate::identity::{IdentityEngine, IdentityError, UserStatus};
 
 const FED_STATE_TTL_MICROS: i64 = 10 * 60 * 1_000_000;
 
@@ -149,7 +149,11 @@ impl FederationService {
         }
 
         let connector = self.engine.get_idp(realm_id, &identity.idp_id)?;
-        if connector.is_none_or(|c| c.issuer != identity.issuer) {
+        let connector = connector
+            .filter(|connector| connector.issuer == identity.issuer)
+            .ok_or(IdentityError::FederationInvalidState)?;
+        if identity.external_sub.trim().is_empty() {
+            tracing::warn!(idp = %connector.name, "the provider's answer has an empty user ID");
             return Err(IdentityError::FederationInvalidState);
         }
 
@@ -161,8 +165,25 @@ impl FederationService {
             return Ok(FederationOutcome::ExistingUser(user_id));
         }
 
+        let holder = if identity.email.is_empty() {
+            None
+        } else {
+            self.engine.get_user_by_email(realm_id, &identity.email)?
+        };
+        if holder
+            .as_ref()
+            .is_some_and(|user| user.status() == UserStatus::Disabled)
+        {
+            tracing::warn!(idp = %connector.name, "the address belongs to a disabled account");
+            return Err(if identity.email_verified {
+                IdentityError::Unauthorized
+            } else {
+                IdentityError::FederationInvalidState
+            });
+        }
+
         if identity.is_linkable_by_email() {
-            if let Some(existing) = self.engine.get_user_by_email(realm_id, &identity.email)? {
+            if let Some(existing) = holder {
                 let administers = || self.engine.is_administrator(realm_id, existing.id());
                 match link_mode {
                     LinkMode::Disabled => {}

@@ -4,6 +4,7 @@ use crate::audit::{AuditAction, AuditContext};
 use crate::core::{AgentId, RealmId, SessionId, UserId};
 use crate::identity::credentials::{self, CleartextPassword};
 use crate::identity::error::IdentityError;
+use crate::identity::federation::{ExternalIdentity, FederatedAddress};
 use crate::identity::prelude::*;
 use crate::identity::types::{
     AgentOwner, BulkResult, CreateUserRequest, DemoSeedOutcome, DemoSeedSpec,
@@ -42,16 +43,34 @@ impl EmbeddedIdentityEngine {
         status: UserStatus,
         audit_ctx: Option<&AuditContext>,
     ) -> Result<User, IdentityError> {
-        self.create_user_record(realm_id, request, status, false, audit_ctx)
+        let user = self.user_from_request(realm_id, request, status, false)?;
+        self.insert_user(realm_id, &user, None)?;
+        self.record_user_created(realm_id, &user, audit_ctx)?;
+        Ok(user)
     }
 
-    pub(super) fn create_user_record(
+    fn record_user_created(
+        &self,
+        realm_id: &RealmId,
+        user: &User,
+        audit_ctx: Option<&AuditContext>,
+    ) -> Result<(), IdentityError> {
+        self.record_audit(
+            realm_id,
+            audit_ctx,
+            AuditAction::UserCreated,
+            "user",
+            &user.id().as_uuid().to_string(),
+        )?;
+        Ok(())
+    }
+
+    fn user_from_request(
         &self,
         realm_id: &RealmId,
         request: &CreateUserRequest,
         status: UserStatus,
         email_verified: bool,
-        audit_ctx: Option<&AuditContext>,
     ) -> Result<User, IdentityError> {
         let email = validation::validate_email(&request.email)?;
         let first_name = validation::validate_name_part(&request.first_name, "First name")?;
@@ -106,16 +125,6 @@ impl EmbeddedIdentityEngine {
         if email_verified {
             user.set_email_verified(true);
         }
-
-        self.insert_user(realm_id, &user)?;
-
-        self.record_audit(
-            realm_id,
-            audit_ctx,
-            AuditAction::UserCreated,
-            "user",
-            &user_id.as_uuid().to_string(),
-        )?;
 
         Ok(user)
     }
@@ -624,15 +633,22 @@ impl UserEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &CreateUserRequest,
-        email_verified: bool,
+        identity: &ExternalIdentity,
+        address: FederatedAddress,
     ) -> Result<User, IdentityError> {
         self.check_user_creation(realm_id, "provision_federated_user")?;
-        let status = if email_verified {
-            self.config.default_status
-        } else {
-            UserStatus::PendingVerification
+        let status = match address {
+            FederatedAddress::Verified | FederatedAddress::Placeholder => {
+                self.config.default_status
+            }
+            FederatedAddress::Unverified => UserStatus::PendingVerification,
         };
-        self.create_user_record(realm_id, request, status, email_verified, None)
+        let verified = address == FederatedAddress::Verified;
+        let user = self.user_from_request(realm_id, request, status, verified)?;
+        self.insert_user(realm_id, &user, Some(identity))?;
+        self.record_user_created(realm_id, &user, None)?;
+        self.record_link_made(realm_id, &identity.idp_id)?;
+        Ok(user)
     }
 
     fn create_admin_user(&self, request: &CreateUserRequest) -> Result<User, IdentityError> {

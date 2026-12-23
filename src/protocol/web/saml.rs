@@ -161,10 +161,7 @@ pub async fn sp_acs(
                 assertion,
                 ..
             } => {
-                let pem = idp_cfg.client_secret.expose_secret();
-                for notice in certificate_expiry_notices(pem, now) {
-                    tracing::warn!(idp = %idp_cfg.name, "{notice}; the sign-in was accepted");
-                }
+                warn_about_certificates(&idp_cfg, now);
                 let mut response = accept_saml_assertion(
                     &state,
                     &headers,
@@ -186,11 +183,25 @@ pub async fn sp_acs(
                 }
                 response
             }
-            SamlSpOutcome::Rejected { error } => reject_saml_response(&state, &realm, &error),
+            SamlSpOutcome::Rejected { error } => {
+                let refused = reject_saml_response(&state, &realm, &error);
+                if !matches!(error, IdentityError::FederationInvalidState) {
+                    return refused;
+                }
+                tracing::warn!(idp = %idp_cfg.name, "the provider's answer has an empty user ID");
+                let return_to = bag.return_to.as_deref();
+                super::federation::login_error(&realm_name, "federation_failed", return_to)
+            }
         }
     }
     .instrument(span)
     .await
+}
+
+fn warn_about_certificates(idp: &IdpConfig, now: crate::core::Timestamp) {
+    for notice in certificate_expiry_notices(idp.client_secret.expose_secret(), now) {
+        tracing::warn!(idp = %idp.name, "{notice}; the sign-in was accepted");
+    }
 }
 
 fn saml_idp_config(
