@@ -85,6 +85,30 @@ fn increment_u64_does_not_wait_for_the_put_if_absent_lock() {
 }
 
 #[test]
+fn increment_u64_keeps_a_conditional_write_that_lands_just_before_its_log_record() {
+    let (_dir, engine) = setup_engine();
+    let engine = Arc::new(engine);
+    let realm = RealmId::generate();
+    let once = std::sync::atomic::AtomicBool::new(true);
+    let (inner, key_realm) = (Arc::downgrade(&engine), realm.clone());
+    engine.set_pre_wal_hook(Arc::new(move || {
+        if once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let inner = inner.upgrade().expect("engine");
+            assert!(inner
+                .write_batch_if(
+                    &key_realm,
+                    &[Precondition::absent(b"ctr".to_vec())],
+                    &[(b"ctr".to_vec(), 41_u64.to_le_bytes().to_vec())],
+                    &[],
+                )
+                .expect("conditional write"));
+        }
+    }));
+
+    assert_eq!(engine.increment_u64(&realm, b"ctr").expect("increment"), 42);
+}
+
+#[test]
 fn increment_u64_refuses_a_corrupted_counter() {
     let (_dir, engine) = setup_engine();
     let realm = RealmId::generate();
@@ -387,5 +411,172 @@ fn enqueue_batch_if_absent_exactly_one_winner_under_concurrency() {
     assert_eq!(
         engine.get(&realm, b"rec").expect("get").as_ref(),
         winners.first()
+    );
+}
+
+#[test]
+fn write_batch_if_applies_puts_and_deletes_when_every_condition_holds() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut config = StorageConfig::test_config(dir.path().to_path_buf());
+    config.wal_config.sync_mode = SyncMode::EveryWrite;
+    let realm = RealmId::generate();
+    {
+        let engine = EmbeddedStorageEngine::open(config.clone()).expect("open");
+        engine.put(&realm, b"row", b"v1").expect("put");
+        engine.put(&realm, b"index:old", b"id").expect("put");
+        let (syncs, records) = (engine.wal_sync_count(), engine.wal_commit_profile().entries);
+        assert!(engine
+            .write_batch_if(
+                &realm,
+                &[
+                    Precondition::unchanged(b"row".to_vec(), b"v1".to_vec()),
+                    Precondition::absent(b"index:new".to_vec()),
+                ],
+                &[
+                    (b"row".to_vec(), b"v2".to_vec()),
+                    (b"index:new".to_vec(), b"id".to_vec()),
+                ],
+                &[b"index:old".to_vec()],
+            )
+            .expect("write_batch_if"));
+        assert_eq!(engine.wal_sync_count() - syncs, 1, "one sync");
+        assert_eq!(
+            engine.wal_commit_profile().entries - records,
+            1,
+            "the puts and the deletes are one WAL record"
+        );
+    }
+    let engine = EmbeddedStorageEngine::open(config).expect("reopen");
+    let read = |key: &[u8]| engine.get(&realm, key).expect("get");
+    assert_eq!(read(b"row"), Some(b"v2".to_vec()));
+    assert_eq!(read(b"index:new"), Some(b"id".to_vec()));
+    assert_eq!(read(b"index:old"), None);
+}
+
+#[test]
+fn write_batch_if_writes_nothing_when_one_condition_fails() {
+    let (_dir, engine) = setup_engine();
+    let realm = RealmId::generate();
+    engine.put(&realm, b"row", b"v2").expect("put");
+    engine.put(&realm, b"other", b"x").expect("put");
+
+    let holds = Precondition::unchanged(b"other".to_vec(), b"x".to_vec());
+    for fails in [
+        Precondition::unchanged(b"row".to_vec(), b"v1".to_vec()),
+        Precondition::absent(b"row".to_vec()),
+        Precondition::unchanged(b"missing".to_vec(), Vec::new()),
+    ] {
+        assert!(
+            !engine
+                .write_batch_if(
+                    &realm,
+                    &[holds.clone(), fails.clone()],
+                    &[(b"row".to_vec(), b"mine".to_vec())],
+                    &[b"other".to_vec()],
+                )
+                .expect("write_batch_if"),
+            "{fails:?} does not hold"
+        );
+    }
+    assert_eq!(
+        engine.get(&realm, b"row").expect("get"),
+        Some(b"v2".to_vec())
+    );
+    assert_eq!(
+        engine.get(&realm, b"other").expect("get"),
+        Some(b"x".to_vec())
+    );
+}
+
+#[test]
+fn write_batch_if_sees_a_plain_write_that_lands_just_before_its_log_record() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    for sync_mode in [SyncMode::EveryWrite, SyncMode::None] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut config = StorageConfig::test_config(dir.path().to_path_buf());
+        config.wal_config.sync_mode = sync_mode;
+        let engine = Arc::new(EmbeddedStorageEngine::open(config).expect("open"));
+        let realm = RealmId::generate();
+        engine.put(&realm, b"row", b"live").expect("put");
+
+        let fired = Arc::new(AtomicBool::new(false));
+        engine.set_pre_wal_hook({
+            let (engine, realm, fired) =
+                (Arc::downgrade(&engine), realm.clone(), Arc::clone(&fired));
+            Arc::new(move || {
+                if !fired.swap(true, Ordering::SeqCst) {
+                    let engine = engine.upgrade().expect("engine");
+                    engine.put(&realm, b"row", b"revoked").expect("plain put");
+                }
+            })
+        });
+        let written = engine
+            .write_batch_if(
+                &realm,
+                &[Precondition::unchanged(b"row".to_vec(), b"live".to_vec())],
+                &[(b"row".to_vec(), b"live, extended".to_vec())],
+                &[],
+            )
+            .expect("write_batch_if");
+
+        assert!(fired.load(Ordering::SeqCst), "the plain write ran");
+        assert!(!written, "the row changed, so nothing may be written");
+        assert_eq!(
+            engine.get(&realm, b"row").expect("get"),
+            Some(b"revoked".to_vec())
+        );
+    }
+}
+
+#[test]
+fn write_batch_if_loses_no_update_under_concurrency() {
+    use std::sync::Barrier;
+
+    const THREADS: usize = 8;
+    const PER_THREAD: usize = 25;
+    let (_dir, engine) = setup_engine();
+    let engine = Arc::new(engine);
+    let realm = RealmId::generate();
+    let barrier = Arc::new(Barrier::new(THREADS));
+    let writers: Vec<_> = (0..THREADS)
+        .map(|_| {
+            let (engine, barrier, realm) =
+                (Arc::clone(&engine), Arc::clone(&barrier), realm.clone());
+            std::thread::spawn(move || {
+                barrier.wait();
+                for _ in 0..PER_THREAD {
+                    loop {
+                        let seen = engine.get(&realm, b"ctr").expect("get");
+                        let next = crate::storage::decode_u64_counter(seen.as_deref())
+                            .expect("counter")
+                            + 1;
+                        let unchanged = Precondition {
+                            key: b"ctr".to_vec(),
+                            expected: seen,
+                        };
+                        if engine
+                            .write_batch_if(
+                                &realm,
+                                &[unchanged],
+                                &[(b"ctr".to_vec(), next.to_le_bytes().to_vec())],
+                                &[],
+                            )
+                            .expect("write_batch_if")
+                        {
+                            break;
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.join().expect("join");
+    }
+    assert_eq!(
+        crate::storage::decode_u64_counter(engine.get(&realm, b"ctr").expect("get").as_deref())
+            .expect("counter"),
+        (THREADS * PER_THREAD) as u64
     );
 }

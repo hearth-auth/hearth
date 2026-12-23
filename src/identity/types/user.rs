@@ -288,7 +288,8 @@ pub struct UpdateUserRequest {
     pub last_name: Option<String>,
     pub status: Option<UserStatus>,
     pub attributes: Option<BTreeMap<String, String>>,
-    pub required_actions: Option<Vec<RequiredAction>>,
+    pub add_required_actions: Vec<RequiredAction>,
+    pub remove_required_actions: Vec<RequiredAction>,
     pub email_otp_enabled: Option<bool>,
 }
 

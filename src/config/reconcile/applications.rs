@@ -128,10 +128,6 @@ impl<'a> DesiredApp<'a> {
             ..Default::default()
         }
     }
-
-    pub(super) fn client_id(&self) -> &ClientId {
-        &self.client_id
-    }
 }
 
 struct AppChanges {
@@ -365,9 +361,9 @@ pub(super) fn create_application(
     realm_name: &str,
     desired: DesiredApp<'_>,
     report: &mut ReconcileReport,
-) -> Result<(), IdentityError> {
+) -> Result<OAuthClient, IdentityError> {
     let app_key = desired.app_key;
-    engine.import_client(realm_id, &desired.import_request())?;
+    let client = engine.import_client(realm_id, &desired.import_request())?;
     info!(
         realm = realm_name,
         app = app_key,
@@ -378,7 +374,7 @@ pub(super) fn create_application(
         app_key: app_key.to_string(),
         action: AppReconcileAction::Created,
     });
-    Ok(())
+    Ok(client)
 }
 
 pub(super) fn archive_removed_applications(

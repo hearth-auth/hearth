@@ -205,7 +205,7 @@ fn require_password_update(rig: &Rig) {
             &rig.realm_id,
             &rig.user_id,
             &UpdateUserRequest {
-                required_actions: Some(vec![RequiredAction::UpdatePassword]),
+                add_required_actions: vec![RequiredAction::UpdatePassword],
                 ..Default::default()
             },
         )
@@ -218,7 +218,7 @@ fn require_email_verification(rig: &Rig) {
             &rig.realm_id,
             &rig.user_id,
             &UpdateUserRequest {
-                required_actions: Some(vec![RequiredAction::VerifyEmail]),
+                add_required_actions: vec![RequiredAction::VerifyEmail],
                 ..Default::default()
             },
         )
@@ -1718,7 +1718,7 @@ fn fault_rig_with(config: Option<RealmConfig>, pending: Vec<RequiredAction>) -> 
             user.id(),
             &UpdateUserRequest {
                 status: Some(UserStatus::Active),
-                required_actions: Some(pending),
+                add_required_actions: pending,
                 ..Default::default()
             },
         )
@@ -2013,7 +2013,7 @@ async fn browser_required_action_check_fails_closed_on_a_realm_lookup_error() {
             &rig.realm_id,
             &rig.user_id,
             &UpdateUserRequest {
-                required_actions: Some(Vec::new()),
+                remove_required_actions: vec![RequiredAction::UpdatePassword],
                 ..Default::default()
             },
         )
