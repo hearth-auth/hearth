@@ -4,8 +4,9 @@ use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::migration::{Auth0ImportOptions, Auth0Importer};
 use hearth::identity::{
-    CleartextPassword, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
-    OrganizationRole, UserStatus,
+    realm_requires_mfa, CleartextPassword, ClientTrustLevel, CredentialConfig,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, OrganizationRole, RequiredAction,
+    UserStatus,
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -227,7 +228,7 @@ async fn blocked_user_imports_as_disabled() {
     let report = importer
         .import_bundle(&bundle, None, &Auth0ImportOptions::default())
         .expect("import");
-    let realm_id = report.realm_id.expect("realm_id");
+    let realm_id = report.realm_id.clone().expect("realm_id");
 
     let bob = identity
         .get_user_by_email(&realm_id, "bob@acme.test")
@@ -239,13 +240,61 @@ async fn blocked_user_imports_as_disabled() {
         .get_user_by_email(&realm_id, "carol@acme.test")
         .expect("lookup")
         .expect("carol exists");
-    assert_eq!(carol.status(), UserStatus::PendingVerification);
+    assert_eq!(carol.status(), UserStatus::Active);
+    assert_eq!(carol.required_actions(), [RequiredAction::VerifyEmail]);
+    assert!(!carol.email_verified());
 
     let alice = identity
         .get_user_by_email(&realm_id, "alice@acme.test")
         .expect("lookup")
         .expect("alice exists");
     assert_eq!(alice.status(), UserStatus::Active);
+    assert_eq!(alice.required_actions(), []);
+    assert!(alice.email_verified());
+
+    let realm = identity.get_realm(&realm_id).expect("read").expect("realm");
+    assert!(realm_requires_mfa(realm.config()));
+    assert!(report.warnings.iter().any(|w| w.contains("requires MFA")));
+}
+
+#[tokio::test]
+async fn an_imported_application_is_third_party_unless_the_bundle_says_first_party() {
+    for (is_first_party, trust_level) in [
+        (Some(true), ClientTrustLevel::FirstParty),
+        (Some(false), ClientTrustLevel::ThirdParty),
+        (None, ClientTrustLevel::ThirdParty),
+    ] {
+        let (identity, authz, _temp) = build_engines();
+        let importer = Auth0Importer::new(Arc::clone(&identity), authz);
+        let mut bundle: serde_json::Value =
+            serde_json::from_slice(&build_bundle_bytes()).expect("fixture json");
+        if let Some(first_party) = is_first_party {
+            bundle["clients"][0]["is_first_party"] = serde_json::json!(first_party);
+        }
+        let bundle = Auth0Importer::parse(bundle.to_string().as_bytes()).expect("parse bundle");
+        let report = importer
+            .import_bundle(&bundle, None, &Auth0ImportOptions::default())
+            .expect("import_bundle");
+        let clients = identity
+            .list_clients(
+                report.realm_id.as_ref().expect("realm id"),
+                &hearth::core::PageRequest::new(0, 10),
+            )
+            .expect("list clients")
+            .items;
+        let third_party = trust_level == ClientTrustLevel::ThirdParty;
+        assert_eq!(clients[0].trust_level(), trust_level, "{is_first_party:?}");
+        assert_eq!(clients[0].has_consent_step(), third_party);
+        assert_eq!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("Acme Web App") && w.contains("third party")),
+            third_party,
+            "{:?}",
+            report.warnings
+        );
+    }
 }
 
 #[tokio::test]

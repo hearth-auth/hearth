@@ -134,6 +134,7 @@ async function fetchClients() {
       callbacks: c.callbacks || [],
       grant_types: c.grant_types || [],
       app_type: c.app_type,
+      is_first_party: c.is_first_party,
     };
     if (includeSecrets && c.client_secret) {
       out.client_secret = c.client_secret;

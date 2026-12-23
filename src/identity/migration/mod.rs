@@ -4,6 +4,7 @@ mod credentials;
 pub mod cross_realm;
 mod error;
 mod keycloak;
+mod restrictions;
 
 pub use auth0::{
     Auth0Bundle, Auth0Client, Auth0ImportOptions, Auth0Importer, Auth0Organization,
