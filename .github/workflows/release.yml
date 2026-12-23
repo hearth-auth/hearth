@@ -114,7 +114,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          # The download fails now and then: one retry.
           choco install protoc --yes
+          if ($LASTEXITCODE -ne 0) { choco install protoc --yes }
           $protoc = (Get-Command protoc -ErrorAction Stop).Path
           echo "PROTOC=$protoc" >> $env:GITHUB_ENV
 

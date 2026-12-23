@@ -75,6 +75,16 @@ rerun_red_last='{"check_runs":[
 run_case "green verdict clears publishing" 0 "$(stub_gh gh-green "$green")" 60 \
     "Publishing is cleared"
 
+# A release commit has more than 100 check runs, and one page holds 100: the gate has
+# to ask for its check by name.
+by_name="$TMP/gh-by-name"
+{
+    printf '#!/usr/bin/env bash\n[[ "$*" == *"check_name=required-summary"* ]] || { echo '\''%s'\''; exit 0; }\n' "$other"
+    printf 'echo '\''%s'\''\n' "$green"
+} > "$by_name"
+chmod +x "$by_name"
+run_case "the check is asked for by name" 0 "$by_name" 1 "Publishing is cleared"
+
 # 2 — B2: the suite is red. The old pipeline signed and published here.
 run_case "red verdict refuses publishing" 1 "$(stub_gh gh-red "$red")" 60 \
     "not cleared to publish"
