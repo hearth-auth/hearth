@@ -686,7 +686,7 @@ First-run setup flow configuration.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | bool | `true` | When `true`, the `/ui/setup` flow is available until the first admin is created. Set to `false` to permanently disable. |
-| `base_url` | string | — | Public base URL for verification-email links (e.g. `https://auth.example.com`). Falls back to the request `Host` header when unset. |
+| `base_url` | string | — | Public base URL for the links that Hearth mails and for federation callback URLs (e.g. `https://auth.example.com`). When unset, Hearth uses `oidc.issuer`, and without an issuer the listener address. The `Host` header of a request is never used. |
 | `notification_email` | string | — | Email address that receives the setup URL on first boot (requires a working email transport). |
 
 ```yaml
@@ -1551,8 +1551,11 @@ Each entry under `providers` declares one external identity provider. The `type`
 The `redirect_uri` Hearth sends upstream names the realm and the provider key:
 
 ```
-{onboarding.base_url}/ui/realms/{realm}/federation/callback/{provider key}
+{base URL}/ui/realms/{realm}/federation/callback/{provider key}
 ```
+
+The base URL is `onboarding.base_url`. Without it, Hearth uses `oidc.issuer`, and without
+both the address of the listener.
 
 Register that exact string at each upstream provider. The admin Identity
 Provider detail page (`/ui/admin/realms/{realm}/identity-providers/{id}`)

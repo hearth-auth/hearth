@@ -17,11 +17,7 @@ pub(super) async fn send_resent_invitation_email(
             .ok()
             .flatten()
             .map_or_else(|| "your organization".to_string(), |o| o.name().to_string());
-        let base_url = state
-            .config
-            .as_ref()
-            .and_then(|c| c.onboarding.base_url.clone())
-            .unwrap_or_else(|| "https://hearth.local".to_string());
+        let base_url = state.public_base_url();
         let accept_url = format!("{base_url}/ui/accept-invitation?token={token}");
         let realm_branding = state
             .identity
@@ -112,11 +108,7 @@ pub async fn admin_org_invite(
                     .flatten()
                     .map_or_else(|| "your organization".to_string(), |o| o.name().to_string());
 
-                let base_url = state
-                    .config
-                    .as_ref()
-                    .and_then(|c| c.onboarding.base_url.clone())
-                    .unwrap_or_else(|| "https://hearth.local".to_string());
+                let base_url = state.public_base_url();
                 let accept_url = format!("{base_url}/ui/accept-invitation?token={token}");
 
                 let realm_branding = state

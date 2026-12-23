@@ -25,8 +25,8 @@ pub(super) fn prepare_onboarding(
     node: &NodeStorage,
     engines: &Engines<'_>,
 ) -> Result<Onboarding, Box<dyn std::error::Error>> {
-    let base_url = setup_base_url(config);
-    if config.onboarding.base_url.is_none() {
+    let base_url = config.public_base_url();
+    if config.onboarding.base_url.is_none() && config.oidc.issuer.is_none() {
         warn!(
             fallback_url = %base_url,
             "onboarding.base_url is not configured; setup URL will use the bind address \
@@ -117,15 +117,6 @@ pub(super) fn prepare_onboarding(
     })
 }
 
-fn setup_base_url(config: &Config) -> String {
-    config.onboarding.base_url.clone().unwrap_or_else(|| {
-        format!(
-            "http://{}:{}",
-            config.server.bind_address, config.server.port
-        )
-    })
-}
-
 fn setup_data_dir(dev_mode: bool, env_override: Option<&str>, config_data_dir: &str) -> PathBuf {
     if dev_mode {
         resolve_dev_data_dir(env_override, config_data_dir)
@@ -139,7 +130,7 @@ fn setup_data_dir(dev_mode: bool, env_override: Option<&str>, config_data_dir: &
 mod tests {
     use std::path::PathBuf;
 
-    use hearth::config::{Config, StorageSection};
+    use hearth::config::StorageSection;
 
     use super::*;
 
@@ -165,15 +156,5 @@ mod tests {
             setup_data_dir(true, None, StorageSection::DEFAULT_DATA_DIR),
             std::env::temp_dir().join("hearth-dev-onboarding")
         );
-    }
-
-    #[test]
-    fn the_setup_url_falls_back_to_the_bind_address() {
-        let mut config = Config::default();
-        config.server.bind_address = "127.0.0.1".to_string();
-        config.server.port = 8420;
-        assert_eq!(setup_base_url(&config), "http://127.0.0.1:8420");
-        config.onboarding.base_url = Some("https://id.example.com".to_string());
-        assert_eq!(setup_base_url(&config), "https://id.example.com");
     }
 }
