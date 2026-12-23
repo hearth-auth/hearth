@@ -31,6 +31,30 @@ pub(crate) fn encode_event_key(timestamp: Timestamp, seq: u64, event_id: &AuditE
     key
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct EventAddress {
+    pub(crate) number: u64,
+    pub(crate) time: Timestamp,
+    pub(crate) id: uuid::Uuid,
+}
+
+impl EventAddress {
+    pub(crate) fn key(&self) -> Vec<u8> {
+        encode_event_key(self.time, self.number, &AuditEventId::new(self.id))
+    }
+}
+
+pub(crate) fn decode_event_key(key: &[u8]) -> Option<EventAddress> {
+    let rest = key.strip_prefix(EVENT_PREFIX.as_bytes())?;
+    let (time, rest) = rest.split_first_chunk::<8>()?;
+    let (number, id) = rest.split_first_chunk::<8>()?;
+    Some(EventAddress {
+        number: u64::from_be_bytes(*number),
+        time: Timestamp::from_micros(u64::from_be_bytes(*time).cast_signed()),
+        id: uuid::Uuid::from_slice(id).ok()?,
+    })
+}
+
 pub(crate) fn event_scan_prefix() -> Vec<u8> {
     EVENT_PREFIX.as_bytes().to_vec()
 }

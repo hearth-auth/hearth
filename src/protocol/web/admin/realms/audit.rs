@@ -448,7 +448,7 @@ pub async fn admin_audit_verify_integrity(
         return resp;
     }
 
-    match state.audit.verify_integrity(target.id(), None, None) {
+    match crate::audit::off_thread::verify_integrity(&state.audit, target.id().clone()).await {
         Ok(true) => render(&AuditListTemplate {
             events: Vec::new(),
             realm_name: target.0.name().to_string(),

@@ -15,7 +15,7 @@ pub use chain_material::AuditChainMaterial;
 pub use context::{Actor, AuditContext, AuditMetadata};
 pub use engine::{first_broken_link, ChainVerifier, EmbeddedAuditEngine};
 pub use error::AuditError;
-pub use import::{AuditImportOutcome, AuditImportPlan};
+pub use import::AuditImportOutcome;
 pub use pending::{AuditEnqueueFn, AuditPendingWrite};
 pub use types::{
     AuditAction, AuditEvent, AuditFailurePolicy, AuditQuery, AuditRetentionConfig, CreateAuditEvent,
@@ -37,17 +37,12 @@ pub trait AuditEngine: Send + Sync {
         realm_id: &RealmId,
         events: &[AuditEvent],
     ) -> Result<AuditImportOutcome, AuditError> {
-        self.import_event_stream(
-            realm_id,
-            &AuditImportPlan::of(events),
-            &mut events.iter().cloned(),
-        )
+        self.import_event_stream(realm_id, &mut events.iter().cloned())
     }
 
     fn import_event_stream(
         &self,
         realm_id: &RealmId,
-        plan: &AuditImportPlan,
         events: &mut dyn Iterator<Item = AuditEvent>,
     ) -> Result<AuditImportOutcome, AuditError>;
 

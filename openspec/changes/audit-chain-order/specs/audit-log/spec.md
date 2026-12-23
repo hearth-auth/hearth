@@ -1,0 +1,36 @@
+## ADDED Requirements
+
+### Requirement: The audit chain follows the sequence numbers
+Each audit event of a realm SHALL have a sequence number one higher than the event before it, and a hash over itself and the hash before it. The chain check, retention and the export SHALL walk the events in the order of these numbers. An event SHALL keep the time that the clock showed when it was recorded, also when that time is before the time of an earlier event.
+
+#### Scenario: The clock is set back
+- **WHEN** the clock is set back one hour between two events
+- **THEN** both events keep the time the clock showed
+- **AND** the chain check answers "ok"
+
+#### Scenario: A backup after a clock step
+- **WHEN** an archive holds a chain with a clock step and is restored into a realm without audit events
+- **THEN** the restore accepts the chain and keeps the order and the times of its events
+
+### Requirement: The chain check finds every change to the stored events
+The check SHALL answer "not ok" when an event was changed, removed, doubled or moved to another number, or when the last event does not match the signed chain head. A write that runs at the same time SHALL NOT change the answer, and the check SHALL NOT hold up writes. One check per realm SHALL run at a time.
+
+#### Scenario: An event is missing
+- **WHEN** one stored event of a realm was deleted outside Hearth
+- **THEN** the check answers "not ok"
+
+#### Scenario: Events are recorded during the check
+- **WHEN** events are recorded while the check reads an intact chain
+- **THEN** the check answers "ok"
+
+### Requirement: Retention removes the beginning of the chain only
+Retention by age and by count SHALL remove events from the lowest number on, without a gap, so that the events left stay checkable. Retention by age SHALL stop at the first event that is neither old enough nor dated in the future. An event dated in the future SHALL be removed only together with a later recorded event that is old enough.
+
+#### Scenario: An event is dated too early
+- **WHEN** an event is old enough by its time and an earlier recorded event is not
+- **THEN** the event stays until the earlier one is removed
+
+#### Scenario: An event is dated in the future
+- **WHEN** the clock was wrong by a year for one event and later events have the right time
+- **THEN** the event is removed together with the next recorded event that is old enough
+- **AND** it does not keep later events from being removed
