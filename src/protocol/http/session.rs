@@ -220,9 +220,11 @@ async fn may_read_sv_feed(
     state: &AppState,
     realm_id: &crate::core::RealmId,
     claims: &crate::identity::TokenClaims,
-) -> Result<bool, crate::identity::IdentityError> {
-    Ok(claims
-        .permissions
+) -> Result<bool, Response> {
+    let permissions =
+        crate::protocol::admin_auth::realm_wide_permissions(state.rbac.as_ref(), realm_id, claims)
+            .map_err(|e| super::auth::rbac_error_to_response(&e).into_response())?;
+    Ok(permissions
         .iter()
         .any(|p| p == "hearth.sv_feed" || p == "hearth.admin")
         && crate::protocol::admin_auth::token_client_may_administer(
@@ -230,7 +232,8 @@ async fn may_read_sv_feed(
             realm_id,
             claims,
         )
-        .await?)
+        .await
+        .map_err(|e| super::auth::identity_error_to_response(&e).into_response())?)
 }
 
 async fn oauth_sv_delta_feed(
@@ -280,7 +283,7 @@ async fn oauth_sv_delta_feed(
             )
                 .into_response();
         }
-        Err(e) => return super::auth::identity_error_to_response(&e).into_response(),
+        Err(refusal) => return refusal,
     }
 
     let limit = params.limit.unwrap_or(1000).min(5000);
@@ -366,7 +369,7 @@ async fn oauth_sv_snapshot(
             )
                 .into_response();
         }
-        Err(e) => return super::auth::identity_error_to_response(&e).into_response(),
+        Err(refusal) => return refusal,
     }
 
     let result = {

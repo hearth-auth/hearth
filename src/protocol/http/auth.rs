@@ -69,8 +69,13 @@ pub(crate) async fn extract_admin_auth(
     })?;
     let user_id = UserId::new(user_uuid);
 
-    let is_admin = claims
-        .permissions
+    let permissions = crate::protocol::admin_auth::realm_wide_permissions(
+        state.rbac.as_ref(),
+        &realm_id,
+        &claims,
+    )
+    .map_err(|e| rbac_error_to_response(&e))?;
+    let is_admin = permissions
         .iter()
         .any(|p| crate::protocol::admin_auth::is_admin_permission(p));
     if !is_admin
@@ -93,7 +98,7 @@ pub(crate) async fn extract_admin_auth(
     Ok(AdminAuth {
         realm_id,
         user_id,
-        permissions: claims.permissions.clone(),
+        permissions,
     })
 }
 
@@ -264,6 +269,25 @@ pub(crate) fn require_admin_permission(
             Json(serde_json::json!({
                 "error": "forbidden",
                 "error_description": format!("{required} or hearth.admin permission required")
+            })),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn require_app_admin(
+    auth: &AdminAuth,
+    trust_level: crate::identity::ClientTrustLevel,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    require_admin_permission(auth, "hearth.clients.admin")?;
+    if trust_level == crate::identity::ClientTrustLevel::FirstParty
+        && !crate::protocol::admin_auth::grants_admin_permission(&auth.permissions, "hearth.admin")
+    {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "forbidden",
+                "error_description": "hearth.admin permission required for a first-party app"
             })),
         ));
     }
@@ -848,7 +872,10 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
         }
         RbacError::InvalidPermission { .. }
         | RbacError::InvalidRoleName { .. }
-        | RbacError::InvalidGroupSlug { .. } => (StatusCode::BAD_REQUEST, "invalid_request"),
+        | RbacError::InvalidGroupSlug { .. }
+        | RbacError::AdminRoleNeedsRealmScope { .. } => {
+            (StatusCode::BAD_REQUEST, "invalid_request")
+        }
         RbacError::CycleDetected { .. } => (StatusCode::BAD_REQUEST, "cycle_detected"),
         RbacError::DepthExceeded { .. }
         | RbacError::BreadthExceeded { .. }
