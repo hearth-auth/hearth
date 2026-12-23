@@ -38,9 +38,11 @@
 # limit. With 8 shards (run 42826584242), each shard took at most 244
 # minutes. The 13 binaries added to token-issuance (#641) make the build of
 # each mutant about 30 % longer, so token-issuance now has 10 shards. In run
-# 42988291937, the longest shard took 270 minutes. The larger scope of
-# 2026-12-23 keeps about 90 mutants for each shard of the nightly modules and
-# about 130 for the weekly ones, which run fewer binaries. At most 17 shards run
+# 42988291937, the longest shard took 270 minutes. By 2026-12-22 one mutant
+# took about 3.8 minutes: shards of 100 mutants and more reached the 330-minute
+# limit, and no nightly run finished. So a shard now holds at most about 70
+# mutants, about 4.5 hours. The weekly modules use the same number until their
+# first run gives a time of their own. At most 17 shards run
 # at the same time (`max-parallel` in the workflow), which leaves 3 of the 20
 # runners of the GitHub Free plan to PR CI.
 #
@@ -109,7 +111,7 @@ tests = [
     "approval_lifecycle",
     "delegation_permission_attenuation",
 ]
-shards = 12
+shards = 16
 
 [modules.sessions]
 files = [
@@ -141,7 +143,7 @@ tests = [
     "user_attributes",
     "search_users",
 ]
-shards = 4
+shards = 6
 
 [modules.rbac-resolver]
 files = [
@@ -168,7 +170,7 @@ tests = [
     "rbac_check_gate",
     "me_permissions",
 ]
-shards = 3
+shards = 6
 survivors = 131
 
 [modules.permission-check]
@@ -184,7 +186,7 @@ tests = [
     "access_token_authorization",
     "third_party_client_permissions",
 ]
-shards = 2
+shards = 4
 survivors = 96
 
 [modules.storage]
@@ -199,7 +201,7 @@ tests = [
     "store_format_fixture",
 ]
 weekly = true
-shards = 15
+shards = 29
 
 [modules.audit]
 files = ["src/audit/**"]
@@ -215,7 +217,7 @@ tests = [
     "audit_row_quota",
 ]
 weekly = true
-shards = 3
+shards = 5
 
 [modules.config]
 files = ["src/config/**"]
@@ -230,7 +232,7 @@ tests = [
     "reconcile_seed_users",
 ]
 weekly = true
-shards = 9
+shards = 17
 
 [modules.cluster]
 files = ["src/cluster/**"]
@@ -245,4 +247,4 @@ tests = [
     "cluster_three_node_control_coherence",
 ]
 weekly = true
-shards = 11
+shards = 21
