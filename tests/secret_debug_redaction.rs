@@ -1,6 +1,6 @@
 use hearth::config::{MailgunConfig, MailtrapConfig, PostmarkConfig, SendgridConfig, SmtpConfig};
 use hearth::core::FormSecret;
-use hearth::protocol::web::account::ChangePasswordForm;
+use hearth::protocol::web::account::{ChangePasswordForm, ProofFields};
 use hearth::protocol::web::handlers::{LoginForm, RegisterForm, ResetPasswordFormData};
 
 const SECRET: &str = "Sup3r-Secret-Value-9f1c";
@@ -37,6 +37,7 @@ fn web_forms_do_not_print_passwords() {
                 new_password: FormSecret::new(SECRET.to_string()),
                 confirm_password: FormSecret::new(SECRET.to_string()),
                 csrf: SECRET.to_string(),
+                proof: ProofFields::default(),
             }
         ),
     );

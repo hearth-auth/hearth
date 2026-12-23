@@ -8,7 +8,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
+use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::RealmId;
+use crate::identity::IdentityFacade;
 use crate::protocol::role_ceiling::{permission_beyond_caller, Grant};
 
 use super::super::{
@@ -100,6 +102,34 @@ impl<P: AdminPermission, R: RealmRule> FromRequestParts<Arc<AppState>> for Admin
 }
 
 impl AdminAuth {
+    pub(crate) fn as_admin(&self) -> AuditContext {
+        AuditContext {
+            actor: Actor::User(self.user_id.clone()),
+            metadata: Some(AuditMetadata::of(&serde_json::json!({ "via": "api" }))),
+        }
+    }
+
+    pub(crate) fn identity(&self, state: &AppState) -> IdentityFacade {
+        state.identity.acting_as(self.as_admin())
+    }
+
+    pub(crate) fn record_change(
+        &self,
+        state: &AppState,
+        action: AuditAction,
+        resource: (&str, &uuid::Uuid),
+        fields: &impl serde::Serialize,
+    ) {
+        crate::protocol::audit_log::record_change(
+            state.audit.as_ref(),
+            self.as_admin(),
+            &self.realm_id,
+            action,
+            resource,
+            fields,
+        );
+    }
+
     pub(crate) fn may_grant<'g>(
         &self,
         state: &AppState,

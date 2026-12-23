@@ -426,9 +426,11 @@ async fn console_recovery_code_regeneration_answers_a_spent_totp_budget_with_429
 #[tokio::test]
 async fn console_totp_activation_answers_a_locked_password_with_429() {
     let rig = rig(false).await;
-    rig.identity
-        .enroll_totp(&rig.realm_id, &rig.user_id)
-        .expect("pending enrolment");
+    let page = Request::get("/ui/account/totp")
+        .header(header::COOKIE, &rig.cookies)
+        .body(Body::empty())
+        .expect("build");
+    assert_eq!(rig.send(false, page).await.status(), StatusCode::OK);
     rig.lock_password();
     let resp = rig
         .web_form(
