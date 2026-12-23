@@ -837,6 +837,14 @@ impl MfaEngine for EmbeddedIdentityEngine {
             })
     }
 
+    fn sign_in_with_passkey(
+        &self,
+        realm_id: &RealmId,
+        params: CompleteAuthenticationParams<'_>,
+    ) -> Result<WebAuthnAuthResult, IdentityError> {
+        self.verify_passkey_sign_in(realm_id, params)
+    }
+
     fn list_webauthn_credentials(
         &self,
         realm_id: &RealmId,

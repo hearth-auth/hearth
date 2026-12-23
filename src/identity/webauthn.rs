@@ -21,6 +21,8 @@ const COSE_ALG_ES256: i64 = -7;
 
 const COSE_ALG_EDDSA: i64 = -8;
 
+pub const PASSKEY_ALGORITHMS: [i64; 2] = [COSE_ALG_ES256, COSE_ALG_EDDSA];
+
 const COSE_KTY_EC2: i64 = 2;
 
 const COSE_KTY_OKP: i64 = 1;

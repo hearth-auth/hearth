@@ -84,7 +84,7 @@ pub async fn admin_org_invite(
     let role = parse_org_role(&form.role);
 
     match state
-        .identity
+        .identity_as(&session)
         .create_invitation(
             target.id(),
             &CreateInvitationRequest {
@@ -184,7 +184,7 @@ pub async fn admin_org_revoke_invite(
     };
 
     match state
-        .identity
+        .identity_as(&session)
         .revoke_invitation(target.id(), &invitation_id)
         .await
     {
@@ -254,7 +254,7 @@ pub async fn admin_org_resend_invite(
     let role = existing.role();
 
     if let Err(e) = state
-        .identity
+        .identity_as(&session)
         .revoke_invitation(target.id(), &invitation_id)
         .await
     {
@@ -262,7 +262,7 @@ pub async fn admin_org_resend_invite(
     }
 
     match state
-        .identity
+        .identity_as(&session)
         .create_invitation(
             target.id(),
             &CreateInvitationRequest {
