@@ -27,9 +27,26 @@ pub(crate) fn check_or_init(data_dir: &Path, fs: &dyn Fs) -> Result<(), StorageE
                 supported: STORE_FORMAT_VERSION,
             })
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => write_format(data_dir, fs),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if holds_store_files(data_dir, fs)? {
+                return Err(StorageError::MissingStoreFormat {
+                    data_dir: data_dir.to_path_buf(),
+                    supported: STORE_FORMAT_VERSION,
+                });
+            }
+            write_format(data_dir, fs)
+        }
         Err(e) => Err(StorageError::Io(e)),
     }
+}
+
+fn holds_store_files(data_dir: &Path, fs: &dyn Fs) -> Result<bool, StorageError> {
+    Ok(fs.read_dir(data_dir)?.iter().any(|path| {
+        path.extension().is_some_and(|ext| ext == "sst")
+            || path
+                .file_name()
+                .is_some_and(|name| name == "hearth.wal" || name == "hearth.keys")
+    }))
 }
 
 fn write_format(data_dir: &Path, fs: &dyn Fs) -> Result<(), StorageError> {
@@ -90,6 +107,44 @@ mod tests {
             format_text(dir.path()),
             format!("hearth-store-format {other}\n"),
             "a refused directory must not be changed"
+        );
+    }
+
+    #[test]
+    fn store_files_without_a_format_file_are_refused() {
+        for name in ["hearth.wal", "hearth.keys", "000001.sst"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(dir.path().join(name), "x").expect("write");
+
+            let err = check_or_init(dir.path(), &RealFs).expect_err("must refuse");
+            let text = err.to_string();
+            assert!(
+                matches!(err, StorageError::MissingStoreFormat { .. }),
+                "{name}: got {err:?}"
+            );
+            assert!(
+                text.contains("no FORMAT file")
+                    && text.contains(&format!("format {STORE_FORMAT_VERSION}"))
+                    && text.contains("upgrading.md"),
+                "the error must name the cause, the format and the upgrade guide: {text}"
+            );
+            assert!(
+                !dir.path().join(FORMAT_FILE).exists(),
+                "{name}: a refused directory must not be changed"
+            );
+        }
+    }
+
+    #[test]
+    fn a_directory_with_only_unrelated_files_is_new() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in ["LOCK", "lost+found", "notes.txt", "FORMAT.new"] {
+            std::fs::write(dir.path().join(name), "x").expect("write");
+        }
+        check_or_init(dir.path(), &RealFs).expect("init");
+        assert_eq!(
+            format_text(dir.path()),
+            format!("hearth-store-format {STORE_FORMAT_VERSION}\n")
         );
     }
 

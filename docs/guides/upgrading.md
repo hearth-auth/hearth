@@ -111,8 +111,10 @@ Work through this list for every upgrade, including patch releases.
   build reads only store format 6. Run the build that wrote it, or see docs/guides/upgrading.md
   ```
 
-  A data directory without `FORMAT` (a new directory, or one from a build before this check) gets
-  the version of the build that opens it.
+  An empty data directory gets the version of the build that opens it. A directory that holds
+  store files (`hearth.wal`, `hearth.keys` or `*.sst`) but no `FORMAT` file is refused. A build
+  older than 4.10.0 wrote it, or the file was lost in a copy. For an older store, use the backup
+  steps below. For an incomplete copy, copy the directory again with `FORMAT`.
 
   **Hearth does not migrate a data directory from one store format version to another.** A
   release that changes the store format says so in `CHANGELOG.md` with `**Breaking:**`. To move to

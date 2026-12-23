@@ -198,3 +198,25 @@ fn a_store_with_another_format_is_refused() {
         "the error must name the supported format: {err}"
     );
 }
+
+#[test]
+fn a_store_without_its_format_file_is_refused_and_left_unchanged() {
+    let (_tmp, dir) = copy_of_fixture();
+    std::fs::remove_file(dir.join(FORMAT_FILE)).expect("remove FORMAT");
+    let wal_before = std::fs::read(dir.join("hearth.wal")).expect("read WAL");
+
+    for attempt in 1..=2 {
+        let Err(err) = fixture::open(&dir, fixture::T0_MICROS) else {
+            panic!("start {attempt}: a store without FORMAT must be refused");
+        };
+        assert!(
+            err.contains("no FORMAT file"),
+            "start {attempt}: the error must name the cause: {err}"
+        );
+    }
+    assert!(!dir.join(FORMAT_FILE).exists());
+    assert_eq!(
+        std::fs::read(dir.join("hearth.wal")).expect("read WAL"),
+        wal_before
+    );
+}
