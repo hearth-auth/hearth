@@ -240,6 +240,15 @@ impl EmbeddedStorageEngine {
         fs: Arc<dyn Fs>,
         finish: Option<RestoreFinisher<'_>>,
     ) -> Result<Self, StorageError> {
+        let data_dir = config.data_dir.clone();
+        Self::open_store(config, fs, finish).map_err(|e| e.at_start(&data_dir))
+    }
+
+    fn open_store(
+        config: StorageConfig,
+        fs: Arc<dyn Fs>,
+        finish: Option<RestoreFinisher<'_>>,
+    ) -> Result<Self, StorageError> {
         let (dir_lock_guard, lock_file) = open::lock_data_dir(&config.data_dir, fs.as_ref())?;
 
         let marker_path = config.data_dir.join(SNAPSHOT_RESTORE_MARKER);

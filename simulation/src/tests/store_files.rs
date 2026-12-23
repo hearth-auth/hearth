@@ -398,6 +398,22 @@ fn an_upgraded_store_with_an_old_format_file_is_refused() {
 }
 
 #[test]
+fn a_disk_error_at_the_start_names_the_data_directory() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    drop(open(dir.path()));
+    let fs = FaultFs::new();
+    fs.config.arm_read_failure();
+    let Err(e) = EmbeddedStorageEngine::open_with_fs(config(dir.path()), Arc::new(fs)) else {
+        panic!("the start must fail");
+    };
+    let text = e.to_string();
+    assert!(
+        text.contains(&dir.path().display().to_string()),
+        "the error must name the directory: {text}"
+    );
+}
+
+#[test]
 fn the_upgrade_stops_at_an_sst_that_it_cannot_read() {
     let dir = copy_of_the_format_6_store();
     let damaged = &ssts(dir.path())[0];

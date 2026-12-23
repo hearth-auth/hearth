@@ -136,6 +136,30 @@ impl StorageError {
 }
 
 impl StorageError {
+    pub(crate) fn at_start(self, data_dir: &std::path::Path) -> Self {
+        use std::io::ErrorKind;
+
+        let Self::Io(e) = self else {
+            return self;
+        };
+        let advice = match e.kind() {
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+                ". The disk is full: free some space and start again"
+            }
+            ErrorKind::ReadOnlyFilesystem => {
+                ". The file system is read-only: mount it writable and start again"
+            }
+            ErrorKind::PermissionDenied => {
+                ". The user that runs Hearth must be able to read and write it"
+            }
+            _ => "",
+        };
+        Self::Io(std::io::Error::new(
+            e.kind(),
+            format!("data directory '{}': {e}{advice}", data_dir.display()),
+        ))
+    }
+
     fn fmt_store_format(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnsupportedStoreFormat {
@@ -378,5 +402,25 @@ mod tests {
             reason: "x".to_string(),
         };
         assert!(lag.to_string().starts_with("cluster unavailable"), "{lag}");
+    }
+
+    #[test]
+    fn a_full_or_read_only_disk_at_the_start_says_what_to_do() {
+        use std::io::ErrorKind;
+
+        for (kind, advice) in [
+            (ErrorKind::StorageFull, "free some space"),
+            (ErrorKind::QuotaExceeded, "free some space"),
+            (ErrorKind::ReadOnlyFilesystem, "mount it writable"),
+            (ErrorKind::PermissionDenied, "read and write it"),
+        ] {
+            let error = StorageError::Io(kind.into()).at_start(std::path::Path::new("/data/h"));
+            let text = error.to_string();
+            assert!(
+                text.contains("'/data/h'") && text.contains(advice),
+                "{text}"
+            );
+            assert!(matches!(error, StorageError::Io(e) if e.kind() == kind));
+        }
     }
 }
