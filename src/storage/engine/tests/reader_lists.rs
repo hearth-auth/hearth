@@ -285,12 +285,12 @@ fn a_partial_compaction_opens_its_output_and_keeps_the_readers_outside_its_run()
         after[1], before[2],
         "a partial compaction opened a file again that is outside its run"
     );
-    assert_eq!(
-        after[0].0, before[1].0,
-        "precondition: the output takes the number of the run's oldest member"
+    assert!(
+        before.iter().all(|(number, _)| *number != after[0].0),
+        "a compaction output must not take the number of another file"
     );
-    assert_ne!(
-        after[0].1, before[1].1,
+    assert!(
+        before.iter().all(|(_, id)| *id != after[0].1),
         "the compaction kept the reader of a file that it replaced"
     );
     let readers = engine.sst_readers.load_full();

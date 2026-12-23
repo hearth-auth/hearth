@@ -58,6 +58,11 @@ pub enum StorageError {
         supported: u32,
     },
 
+    StoreFilesMismatch {
+        data_dir: PathBuf,
+        reason: String,
+    },
+
     InvalidRange,
 
     ReadOnlySnapshot,
@@ -139,10 +144,11 @@ impl StorageError {
                 supported,
             } => write!(
                 f,
-                "the FORMAT file of data directory '{}' says {found:?}; this build reads only \
-                 store format {supported}. Run the build that wrote it, or see \
+                "the FORMAT file of data directory '{}' says {found:?}; this build reads \
+                 store format {supported} and upgrades store format {}. Run the build that wrote it, or see \
                  docs/guides/upgrading.md",
-                data_dir.display()
+                data_dir.display(),
+                supported - 1
             ),
             Self::MissingStoreFormat {
                 data_dir,
@@ -152,6 +158,14 @@ impl StorageError {
                 "data directory '{}' holds store files but no FORMAT file: a build older than \
                  4.10.0 wrote it, or the FORMAT file was lost. This build reads only store \
                  format {supported}. See docs/guides/upgrading.md",
+                data_dir.display()
+            ),
+            Self::StoreFilesMismatch { data_dir, reason } => write!(
+                f,
+                "the files of data directory '{}' are not the ones the store wrote last: \
+                 {reason}. Refusing to start, because deleted data could come back or \
+                 acknowledged writes could be missing. See \"Missing or replaced store file\" \
+                 in docs/guides/disaster-recovery.md",
                 data_dir.display()
             ),
             _ => Ok(()),
@@ -243,9 +257,9 @@ impl fmt::Display for StorageError {
                 snapshot_id,
                 finish_error,
             } => write_torn_restore(f, marker_path, snapshot_id, finish_error.as_deref()),
-            Self::UnsupportedStoreFormat { .. } | Self::MissingStoreFormat { .. } => {
-                self.fmt_store_format(f)
-            }
+            Self::UnsupportedStoreFormat { .. }
+            | Self::MissingStoreFormat { .. }
+            | Self::StoreFilesMismatch { .. } => self.fmt_store_format(f),
         }
     }
 }
@@ -298,6 +312,7 @@ impl std::error::Error for StorageError {
             | Self::TornSnapshotRestore { .. }
             | Self::UnsupportedStoreFormat { .. }
             | Self::MissingStoreFormat { .. }
+            | Self::StoreFilesMismatch { .. }
             | Self::WalMidSegmentCorruption { .. } => None,
         }
     }

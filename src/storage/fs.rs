@@ -152,19 +152,20 @@ impl Fs for RealFs {
         // inode is written once — to a temp file, fsync'd, then published by an
         // atomic rename — and no writer ever mutates it afterwards.
         //
-        // A path CAN be reused. `compact_partial` renames its merge output over
-        // the run's highest-numbered file (audit 2026-08-28 §4.21#6), so the
-        // name `{num:06}.sst` may point at a different inode afterwards.
-        // `rename(2)` replaces the directory entry; it does not write through to
-        // the inode this mapping holds. The replaced inode stays alive, with its
-        // pages intact, until the last reference — this mapping among them — is
-        // dropped. So the mapped range is stable for as long as this
-        // `FileBacking` (and the `SstReader` owning it) lives, even when the
-        // path it was opened from now resolves elsewhere.
+        // A path can be reused: the name may point at a different inode later.
+        // `rename(2)` and `unlink(2)` change the directory entry and do not
+        // write through to the inode this mapping holds. That inode stays
+        // alive, with its pages intact, until the last reference — this mapping
+        // among them — is dropped.
         //
         // The one shape this argument does NOT cover is a truncation of the live
         // inode. Nothing in the storage engine truncates an SST; a `set_len` on
         // a published SST would make every existing mapping fault with SIGBUS.
+        //
+        // The WAL is written in place, so its mapping is short-lived: only the
+        // open of the store maps it, before any writer exists, and drops the
+        // mapping before the file is truncated or appended to. The directory
+        // lock keeps every other Hearth process out.
         let mmap = unsafe { memmap2::Mmap::map(&file)? };
         Ok(FileBacking::Mmap(mmap))
     }
