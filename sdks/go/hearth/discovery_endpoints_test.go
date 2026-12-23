@@ -410,7 +410,9 @@ func TestDiscovery_FetchedOncePerClient(t *testing.T) {
 
 // RFC 8414 section 3.3: the document's issuer MUST equal the address it was
 // fetched for. A mismatched or absent issuer is a *DiscoveryError, even though
-// every endpoint sits on the right origin.
+// every endpoint sits on the right origin. The document names a complete set of
+// endpoints, so if the issuer comparison were removed the call would proceed to
+// the token endpoint and fail elsewhere — this stays red when the check is gone.
 func TestDiscovery_IssuerMustMatch(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -427,7 +429,10 @@ func TestDiscovery_IssuerMustMatch(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
-				doc := map[string]any{"jwks_uri": srv.URL + "/.well-known/jwks.json"}
+				doc := map[string]any{
+					"jwks_uri":       srv.URL + "/.well-known/jwks.json",
+					"token_endpoint": srv.URL + "/token",
+				}
 				if iss := tc.issuer(srv.URL); iss != nil {
 					doc["issuer"] = iss
 				}
@@ -441,6 +446,9 @@ func TestDiscovery_IssuerMustMatch(t *testing.T) {
 			var discErr *DiscoveryError
 			if !errors.As(err, &discErr) {
 				t.Fatalf("expected *DiscoveryError, got %T: %v", err, err)
+			}
+			if !strings.Contains(discErr.Error(), "issuer mismatch") {
+				t.Fatalf("error does not name the issuer mismatch: %v", discErr)
 			}
 		})
 	}

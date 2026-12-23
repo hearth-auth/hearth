@@ -277,6 +277,11 @@ func isLoopbackHost(host string) bool {
 //
 // This method MUST NOT silently fall back to introspection.
 func (c *Client) VerifyToken(ctx context.Context, token string, audience ...string) (*Claims, error) {
+	// A construction-time misconfiguration surfaces as itself, so errors.As
+	// finds *ConfigurationError, rather than being wrapped in a fetch error.
+	if c.configErr != nil {
+		return nil, c.configErr
+	}
 	if strings.Count(token, ".") != 2 {
 		return nil, &TokenInvalidError{Reason: "expected three dot-separated segments"}
 	}

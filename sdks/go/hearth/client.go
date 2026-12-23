@@ -492,6 +492,12 @@ func (c *Client) Introspect(ctx context.Context, req IntrospectRequest) (*Intros
 // This is the network call underlying ModeDecision middleware. Fail-closed:
 // any error (network, 4xx, 5xx) returns false.
 func (c *Client) CheckPermission(ctx context.Context, token string, req CheckPermissionRequest) (*CheckPermissionResponse, error) {
+	// A construction-time misconfiguration (a realm UUID, a realm that
+	// disagrees with the address) is not a decision: surface it so the caller
+	// fails loud, never as a silent "not allowed" that denies every user.
+	if c.configErr != nil {
+		return nil, c.configErr
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err

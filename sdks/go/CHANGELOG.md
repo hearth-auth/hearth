@@ -76,9 +76,13 @@ All notable changes to `hearth-go` are documented here.
   realm by its UUID (`GET /admin/realms`, or the realm page of the console), not by the name the
   main client uses; a name is a `*ConfigurationError`. `Admin` no longer derives the realm from
   the main client.
-- **`CheckPermission` raises a `*ConfigurationError` on a `400`.** It still fails closed
-  (`Allowed=false`, no error) on a network error or a `5xx`, but a `400` — a malformed request,
-  e.g. a misconfigured realm — now returns an error instead of a silent denial.
+- **`CheckPermission` and `VerifyToken` return a construction-time misconfiguration as an error.**
+  A client built with a realm UUID, or a realm that disagrees with the address, now surfaces that
+  `*ConfigurationError` from these calls (found with `errors.As`) instead of a silent
+  `Allowed=false` or a wrapped fetch error. `CheckPermission` also raises a `*ConfigurationError`
+  on a `400` from the decision endpoint. It still fails closed (`Allowed=false`, no error) on a
+  network error or a `5xx`. The `net/http` decision middleware answers `500` and logs the reason
+  once on such an error, rather than denying every user with `403`.
 - **BREAKING: `CheckPermissionRequest.OrganizationID` is now `*string`.** A nil pointer omits
   the field, leaving the check unscoped; a non-nil pointer — even to `""` — is sent to the
   server, so an explicit empty organization now makes the decision fail closed, matching the

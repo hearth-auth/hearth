@@ -6,13 +6,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
-### Added
-- The six `/webauthn/*` routes are now also served under the realm's own address,
-  `/realms/{realm_name}/webauthn/...`, without an `X-Realm-ID` header and with the same behaviour as
-  at the host root. A client configured from a realm's address can now reach passkey registration,
-  authentication and credential management with no second realm identifier. A header that names a
-  different realm still answers `realm_mismatch`, and an unknown realm answers `realm_not_found`.
-
 ## [4.18.7] — 2026-12-23
 
 ### Security

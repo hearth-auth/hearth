@@ -3,6 +3,7 @@ package hearth
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 )
@@ -192,10 +193,20 @@ func RequirePermission(c *Client, permission string, cfg MiddlewareConfig) func(
 				claims = claims.withLiveRBAC(resp)
 
 			case ModeDecision:
-				// CheckPermission is fail-closed: network errors return Allowed=false.
-				resp, _ := c.CheckPermission(r.Context(), token, CheckPermissionRequest{
+				// CheckPermission is fail-closed on transient errors (network,
+				// 5xx): they come back as Allowed=false and deny below. A
+				// construction-time misconfiguration (a realm UUID, a realm that
+				// disagrees with the address) comes back as an error — that is
+				// not a decision, so answer 5xx and log it once rather than deny
+				// every user as 403.
+				resp, derr := c.CheckPermission(r.Context(), token, CheckPermissionRequest{
 					Permission: permission,
 				})
+				if derr != nil {
+					slog.Error("hearth: decision-mode permission check could not run", "err", derr)
+					http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+					return
+				}
 				allowed = resp != nil && resp.Allowed
 
 			default:

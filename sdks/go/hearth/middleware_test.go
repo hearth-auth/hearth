@@ -246,6 +246,41 @@ func TestMiddlewareDecisionSendsToken(t *testing.T) {
 	}
 }
 
+// A construction-time misconfiguration (here, the realm UUID in place of its
+// name) is not a decision. Decision mode must answer 5xx, not deny every user
+// as 403. Reverting CheckPermission to swallow the error turns this 500 into a
+// 403 and the test goes red.
+func TestMiddlewareDecisionConfigErrorIs5xx(t *testing.T) {
+	ti := newTestIssuer(t)
+	c := NewClient(ti.URL(), "11111111-1111-1111-1111-111111111111")
+	token := ti.sign(t, map[string]any{"sub": "user_1"})
+	rr := applyMiddleware(t, c, "docs.edit", MiddlewareConfig{ExpectedMode: ModeDecision}, token)
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("a construction-time misconfiguration must answer 5xx, got %d", rr.Code)
+	}
+}
+
+// The decision endpoint is reached under the realm issuer, not at the host
+// root: the realm is in the path. If CheckPermission posts to the base URL
+// instead of the issuer, the recorded path loses /realms/realm-1 and this fails.
+func TestCheckPermission_PostsUnderTheIssuer(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(CheckPermissionResponse{Allowed: true})
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "realm-1")
+	if _, err := c.CheckPermission(t.Context(), "tok", CheckPermissionRequest{Permission: "docs.edit"}); err != nil {
+		t.Fatalf("CheckPermission: %v", err)
+	}
+	if gotPath != "/realms/realm-1/oauth/authorize" {
+		t.Fatalf("decision posted to %q, want /realms/realm-1/oauth/authorize", gotPath)
+	}
+}
+
 // ─── ModeIntrospection ───────────────────────────────────────────────────────
 
 func introspectResponse(active bool, mode string, permissions []string) IntrospectResponse {
