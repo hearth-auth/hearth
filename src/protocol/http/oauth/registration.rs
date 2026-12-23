@@ -104,10 +104,14 @@ pub(crate) fn admin_registration_request(
     let mut raw = raw;
     let trust_level = match raw.as_object_mut().and_then(|m| m.remove("trust_level")) {
         None | Some(serde_json::Value::Null) => None,
-        Some(value) => Some(
-            parse_trust_level(value.as_str().unwrap_or_default())
-                .map_err(IntoResponse::into_response)?,
-        ),
+        Some(value) => {
+            let name = match value.as_u64() {
+                Some(1) => "third_party",
+                Some(2) => "first_party",
+                _ => value.as_str().unwrap_or_default(),
+            };
+            Some(parse_trust_level(name).map_err(IntoResponse::into_response)?)
+        }
     };
     let require_pkce = match raw.as_object_mut().and_then(|m| m.remove("require_pkce")) {
         None | Some(serde_json::Value::Null) => true,

@@ -280,7 +280,7 @@ async fn a_trust_level_is_read_by_either_name_and_anything_else_is_refused() {
         serde_json::json!("FIRST_PARTY"),
         serde_json::json!("CLIENT_TRUST_LEVEL_UNSPECIFIED"),
         serde_json::json!(""),
-        serde_json::json!(2),
+        serde_json::json!(3),
     ];
 
     let mut id = String::new();
