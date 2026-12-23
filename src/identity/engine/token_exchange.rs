@@ -343,7 +343,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    fn delegated_authority(
+    pub(super) fn delegated_authority(
         &self,
         realm_id: &RealmId,
         subject: &TokenClaims,
