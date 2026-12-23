@@ -34,10 +34,10 @@ import { createHearth, HearthClient } from "@hearth-auth/sdk";
 
 // Server-side client: discovery, token verification, OAuth flows
 const client = new HearthClient({
-  issuerUrl: "https://hearth.example.com/realms/<realm-slug>", // the realm issuer, or the host root
+  issuerUrl: "https://hearth.example.com/realms/<realm-slug>", // realm issuer (name), or the host root with realmId the name
   clientId: "<client-id>",
   clientSecret: "<client-secret>", // confidential clients only
-  realmId: "<your-realm-id>",
+  realmId: "<realm-name>",
   audience: "https://api.example.com", // expected `aud`; default "hearth"
 });
 
@@ -48,7 +48,7 @@ claims.hasPermission("docs.write");
 // RBAC facade — verifies the token, then checks its claims
 const hearth = createHearth({
   baseUrl: "https://hearth.example.com",
-  realmId: "<your-realm-id>",
+  realmId: "<realm-name>",
   issuerUrl: "https://hearth.example.com/realms/<realm-slug>",
   getToken: () => currentAccessToken,
 });
@@ -128,7 +128,7 @@ A single-page app has no server session to hold the verifier. Use `createHearthA
 import { createHearthAuth, HearthApiClient } from "@hearth-auth/sdk";
 
 const auth = createHearthAuth(
-  new HearthApiClient({ baseUrl: "https://hearth.example.com", realmId: "<realm-id>" }),
+  new HearthApiClient({ baseUrl: "https://hearth.example.com", realmId: "<realm-name>" }),
   {
     clientId: "<client-id>",
     redirectUri: "https://app.example.com/callback",
@@ -157,7 +157,7 @@ Every predicate verifies the token returned by `getToken()` before it reads a cl
 ```typescript
 const hearth = createHearth({
   baseUrl: "https://hearth.example.com",
-  realmId: "<your-realm-id>",
+  realmId: "<realm-name>",
   issuerUrl: "https://hearth.example.com/realms/<realm-slug>", // required: the realm issuer
   audience: "hearth",                                           // optional; this is the default
   getToken: () => auth.getAccessToken(), // may also return a Promise
@@ -233,7 +233,7 @@ import {
 // 1. Create the facade once at app startup
 const hearth = createHearth({
   baseUrl: "https://hearth.example.com",
-  realmId: "<your-realm-id>",
+  realmId: "<realm-name>",
   issuerUrl: "https://hearth.example.com/realms/<realm-slug>",
   getToken: () => auth.getAccessToken(), // auth = createHearthAuth(...)
 });
@@ -313,7 +313,7 @@ The JWKS is cached; on an unknown `kid` it is fetched again once before the toke
 ```typescript
 import { AdminClient } from "@hearth-auth/sdk";
 
-const admin = new AdminClient("https://hearth.example.com", "<realm-id>", accessToken);
+const admin = new AdminClient("https://hearth.example.com", "<realm-uuid>", accessToken); // admin needs the realm UUID, not its name
 ```
 
 Every list method takes `{ limit?, cursor? }` and returns `{ items, next_cursor }`. Pass `next_cursor` back as `cursor` until it is `null`. Every non-2xx response throws `HearthError` with `status` and `body` (parsed JSON, or the raw text when the body is not JSON).
@@ -665,7 +665,7 @@ import { HearthClient, requirePermission } from "@hearth-auth/sdk";
 
 const client = new HearthClient({
   issuerUrl: "https://auth.example.com",
-  realmId: "<realm-id>",
+  realmId: "<realm-name>",
 });
 
 // Low-level: call authorize() directly

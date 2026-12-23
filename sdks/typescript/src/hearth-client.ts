@@ -106,7 +106,7 @@ function sameLoopback(a: URL, b: URL): boolean {
   return isLoopbackHost(a.hostname) && isLoopbackHost(b.hostname) && a.port === b.port;
 }
 
-function isUuid(value: string): boolean {
+export function isUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 
@@ -117,7 +117,7 @@ function isUuid(value: string): boolean {
 // the form of a UUID is refused — the server knows no UUID in the path — as is a
 // realmId that disagrees with the address, or an address carrying a query or
 // fragment. issuer is {root}/realms/{realm}; every realm call goes under it.
-function splitBase(
+export function splitBase(
   base: string,
   realmId: string | undefined,
 ): { root: string; issuer: string; realm: string | undefined } {
@@ -289,14 +289,6 @@ export class HearthClient {
 
     if (!doc.jwks_uri) {
       throw new DiscoveryError("OIDC discovery document is missing required field: jwks_uri");
-    }
-
-    if (doc.issuer !== this.issuer) {
-      throw new DiscoveryError(
-        `OIDC discovery issuer mismatch: expected "${this.issuer}", got ${
-          doc.issuer === undefined ? "(absent)" : `"${doc.issuer}"`
-        }`,
-      );
     }
 
     this.validateDiscoveryEndpoints(doc);

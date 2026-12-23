@@ -8,11 +8,20 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
 - The published package declares its license as `Apache-2.0`.
 
 ### Changed
-- **`issuerUrl` accepts the realm issuer or the host root.** It may be the realm issuer Hearth
-  advertises (e.g. `https://hearth.example.com/realms/acme`) or the server root; discovery, the
-  expected `iss` and the realm-scoped paths are derived from whichever you set, so both configure
-  every call. A `realmId` that names a different realm than a `/realms/{name}` `issuerUrl` throws
-  `ConfigurationError` at construction.
+- **The realm is given by its name, and every call goes under the issuer.** `issuerUrl` may be
+  the realm issuer Hearth advertises (e.g. `https://hearth.example.com/realms/acme`) or the host
+  root with the realm name in `realmId`; discovery, the expected `iss` and every realm call are
+  derived from whichever you set, and no request carries an `X-Realm-ID` header. A `realmId` in
+  the form of a UUID is refused with `ConfigurationError` at construction (use the realm's name or
+  its address), as is a `realmId` that names a different realm than a `/realms/{name}` `issuerUrl`,
+  or an `issuerUrl` carrying a query or fragment.
+- **BREAKING: `HearthApiClient.admin(accessToken, realmId)` and `new AdminClient(baseUrl, realmId,
+  …)` take the realm's UUID.** The admin API addresses a realm by its UUID (`GET /admin/realms`,
+  or the realm page of the console), not by the name the main client uses; a name throws
+  `ConfigurationError`. `admin()` no longer derives the realm from the main client.
+- **The OIDC discovery document's `iss` field is no longer compared at discovery time** — only a
+  token's own `iss` is checked, which matches the Go and Python SDKs. (A discovered endpoint must
+  still share the issuer's origin and use `https`.)
 - **BREAKING: `finishWebAuthnAuthentication` returns `WebAuthnAuthenticationCompleteResponse`**
   with `credential_id`, `user_id` and `sign_count`, as the server answers. It never returned
   tokens.

@@ -18,6 +18,7 @@ import type {
   WebAuthnAuthenticationCompleteResponse,
 } from "./types.js";
 import { requireSecureUrl } from "./secure-url.js";
+import { splitBase } from "./hearth-client.js";
 
 /** Parameters for the PKCE authorization-code callback handler (spec §7). */
 export interface HandleCallbackParams {
@@ -44,8 +45,13 @@ export class HearthError extends Error {
 
 /** Configuration for HearthApiClient. */
 export interface HearthApiClientConfig {
+  /**
+   * The Hearth server address. Give the realm in it, as `/realms/{name}` (or
+   * pass the root here and the name in `realmId`). A realm UUID is refused.
+   */
   baseUrl: string;
-  realmId: string;
+  /** The realm's name, when `baseUrl` is the root rather than a realm address. */
+  realmId?: string;
   /** Time limit of each HTTP request in milliseconds. Default 10 000. */
   httpTimeout?: number;
 }
@@ -67,13 +73,16 @@ async function hearthError(resp: Response): Promise<HearthError> {
  */
 export class HearthApiClient {
   private readonly baseUrl: string;
-  private readonly realmId: string;
+  private readonly issuer: string;
   private readonly httpTimeout: number;
 
   constructor(config: HearthApiClientConfig) {
     requireSecureUrl(config.baseUrl, "baseUrl");
-    this.baseUrl = config.baseUrl.replace(/\/$/, "");
-    this.realmId = config.realmId;
+    const split = splitBase(config.baseUrl, config.realmId);
+    this.baseUrl = split.root;
+    // Every realm call goes under {root}/realms/{name}, which names the realm;
+    // the client sends no X-Realm-ID.
+    this.issuer = split.issuer;
     this.httpTimeout = config.httpTimeout ?? DEFAULT_HTTP_TIMEOUT_MS;
   }
 
@@ -198,9 +207,8 @@ export class HearthApiClient {
    * reflects any role/group assignments made since the token was issued.
    */
   async permissions(accessToken: string): Promise<MePermissionsResponse> {
-    const resp = await this.send(`${this.baseUrl}/v1/me/permissions`, {
+    const resp = await this.send(`${this.issuer}/v1/me/permissions`, {
       headers: {
-        "X-Realm-ID": this.realmId,
         Authorization: `Bearer ${accessToken}`,
       },
     });
@@ -212,9 +220,8 @@ export class HearthApiClient {
 
   /** GET /userinfo — retrieve user claims using an access token. */
   async userinfo(accessToken: string): Promise<UserInfoResponse> {
-    const resp = await this.send(`${this.baseUrl}/userinfo`, {
+    const resp = await this.send(`${this.issuer}/userinfo`, {
       headers: {
-        "X-Realm-ID": this.realmId,
         Authorization: `Bearer ${accessToken}`,
       },
     });
@@ -226,7 +233,7 @@ export class HearthApiClient {
 
   /** GET /jwks — retrieve the JWKS document. */
   async jwks(): Promise<JwksDocument> {
-    const resp = await this.send(`${this.baseUrl}/jwks`);
+    const resp = await this.send(`${this.issuer}/.well-known/jwks.json`);
     if (!resp.ok) {
       throw await hearthError(resp);
     }
@@ -235,16 +242,22 @@ export class HearthApiClient {
 
   /** GET /.well-known/openid-configuration — OIDC discovery document. */
   async discovery(): Promise<Record<string, unknown>> {
-    const resp = await this.send(`${this.baseUrl}/.well-known/openid-configuration`);
+    const resp = await this.send(`${this.issuer}/.well-known/openid-configuration`);
     if (!resp.ok) {
       throw await hearthError(resp);
     }
     return resp.json() as Promise<Record<string, unknown>>;
   }
 
-  /** Creates an AdminClient using the given access token. */
-  admin(accessToken: string): AdminClient {
-    return new AdminClient(this.baseUrl, this.realmId, accessToken, this.httpTimeout);
+  /**
+   * Creates an AdminClient for the realm named by its UUID.
+   *
+   * The admin API addresses a realm by its UUID in the `X-Realm-ID` header,
+   * not by the name the main client uses; pass the UUID (from
+   * `GET /admin/realms`, or the realm page of the console). A name is refused.
+   */
+  admin(accessToken: string, realmId: string): AdminClient {
+    return new AdminClient(this.baseUrl, realmId, accessToken, this.httpTimeout);
   }
 
   // ── WebAuthn / passkeys (C-21) ──────────────────────────────────────────
@@ -310,10 +323,9 @@ export class HearthApiClient {
   private async post<T>(path: string, body: unknown, accessToken?: string): Promise<T> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
-      "X-Realm-ID": this.realmId,
     };
     if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
-    const resp = await this.send(`${this.baseUrl}${path}`, {
+    const resp = await this.send(`${this.issuer}${path}`, {
       method: "POST",
       headers,
       body: JSON.stringify(body),

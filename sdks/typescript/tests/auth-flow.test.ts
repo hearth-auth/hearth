@@ -34,7 +34,7 @@ describe("TypeScript SDK: Auth Code Flow", () => {
     expect(oauthClient.client_id).toBeTruthy();
 
     // 2. Create a user for the flow
-    const admin = client.admin(bootstrap.access_token);
+    const admin = client.admin(bootstrap.access_token, bootstrap.realm_id);
     const user = await admin.createUser({
       email: "alice@test.local",
       displayName: "Alice Test",
