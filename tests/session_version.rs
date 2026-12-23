@@ -23,6 +23,7 @@ fn setup_sv_realm(h: &common::TestHarness) -> hearth::core::RealmId {
         .update_realm(
             &realm,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: None,
                 config: Some(config),

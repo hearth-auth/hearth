@@ -76,6 +76,10 @@ The following behaviors are enforced unconditionally and cannot be disabled via 
   oracle. The Assertion Consumer Service accepts the HTTP-POST binding only; Hearth receives
   no DEFLATE-compressed HTTP-Redirect payloads.
 
+- **The identity comes only from signed bytes.** Hearth reads the subject and the attributes
+  from exactly the bytes that the identity provider's signature covers. A signature block with
+  comments, processing instructions or unexpected elements is refused.
+
 - **Audience/destination validated against `onboarding.base_url`.** When `onboarding.base_url`
   is set in `hearth.yaml`, SAML assertion audience and destination are validated against that
   trusted origin, not the request `Host` header. This prevents a request-spoofing bypass where

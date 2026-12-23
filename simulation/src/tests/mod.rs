@@ -6,6 +6,7 @@ mod cluster_chaos;
 mod cluster_failover;
 mod migration_crash;
 mod put_if_absent_durability;
+mod raft_conditional_replay;
 mod rbac_concurrent_assignments;
 mod realm_concurrent_io;
 mod realm_crash;

@@ -163,7 +163,7 @@ fn seed_user(rig: &Rig, email: &str, actions: Vec<RequiredAction>) {
             user.id(),
             &UpdateUserRequest {
                 status: Some(UserStatus::Active),
-                required_actions: Some(actions),
+                add_required_actions: actions,
                 ..Default::default()
             },
         )

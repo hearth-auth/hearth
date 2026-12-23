@@ -302,6 +302,7 @@ pub struct UpdateOrganizationRequest {
     pub status: Option<OrganizationStatus>,
     pub config: Option<OrganizationConfig>,
     pub attributes: Option<BTreeMap<String, String>>,
+    pub only_from_status: Option<OrganizationStatus>,
 }
 
 #[derive(Clone, Debug)]

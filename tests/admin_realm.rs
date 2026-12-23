@@ -164,6 +164,7 @@ async fn update_organization_rejects_system_realm() {
         &system_realm_id(),
         &OrganizationId::generate(),
         &UpdateOrganizationRequest {
+            only_from_status: None,
             name: Some("Renamed".to_string()),
             description: None,
             status: None,

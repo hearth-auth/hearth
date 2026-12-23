@@ -173,20 +173,8 @@ fn config_with_apps(apps_yaml: &str, mappings_yaml: &str) -> Result<Config, Stri
     Config::from_yaml_str(&yaml).map_err(|e| e.to_string())
 }
 
-fn realm_refusal(config: &Config) -> String {
-    let realm = config
-        .realms
-        .as_ref()
-        .and_then(|r| r.get("acme"))
-        .expect("acme realm");
-    match realm.to_realm_config("acme", &config.auth, None) {
-        Ok(_) => String::new(),
-        Err(errs) => errs
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("; "),
-    }
+fn realm_refusal(apps_yaml: &str) -> String {
+    config_with_apps(apps_yaml, PORTAL_GATE).expect_err("the file must be refused when it loads")
 }
 
 const PORTAL_GATE: &str = "        - claim: portal_tier\n\
@@ -206,8 +194,7 @@ fn app(key: &str, slug: Option<&str>) -> String {
 #[test]
 fn managed_client_slugs_are_unique() {
     let apps = app("portal-a", Some("customer-portal")) + &app("portal-b", Some("customer-portal"));
-    let config = config_with_apps(&apps, PORTAL_GATE).expect("parses");
-    let err = realm_refusal(&config);
+    let err = realm_refusal(&apps);
     assert!(
         err.contains("customer-portal"),
         "two managed clients with one slug must be refused, naming it; got: {err:?}"
@@ -216,8 +203,7 @@ fn managed_client_slugs_are_unique() {
 
 #[test]
 fn an_allowed_clients_entry_must_name_a_managed_client() {
-    let config = config_with_apps(&app("billing", None), PORTAL_GATE).expect("parses");
-    let err = realm_refusal(&config);
+    let err = realm_refusal(&app("billing", None));
     assert!(
         err.contains("customer-portal"),
         "a gate naming no managed client must be refused, naming the entry; got: {err:?}"

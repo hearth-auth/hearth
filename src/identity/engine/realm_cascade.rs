@@ -223,23 +223,6 @@ impl EmbeddedIdentityEngine {
 
         Ok(cascade_work_done)
     }
-
-    pub(super) fn remove_realm_record(
-        storage: &dyn StorageEngine,
-        realm: &Realm,
-    ) -> Result<(), IdentityError> {
-        let sys_realm = keys::system_realm_id();
-        storage
-            .write_batch(
-                &sys_realm,
-                &[],
-                &[
-                    keys::encode_realm_id(realm.id()),
-                    keys::encode_realm_name(realm.name()),
-                ],
-            )
-            .map_err(Self::storage_err)
-    }
 }
 
 pub(super) struct RunningDelete {

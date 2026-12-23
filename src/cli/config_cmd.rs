@@ -226,21 +226,6 @@ pub(crate) fn config_validation_report(
 
     config_validate_tls_files(&config, &mut issues);
 
-    if let Some(realms) = &config.realms {
-        for (realm_name, realm_yaml) in realms {
-            if let Err(errs) =
-                realm_yaml.to_realm_config(realm_name, &config.auth, config.email.branding.as_ref())
-            {
-                for e in errs {
-                    issues.push(ValidationIssue {
-                        field: format!("realms.{realm_name}"),
-                        reason: e.to_string(),
-                    });
-                }
-            }
-        }
-    }
-
     if issues.is_empty() {
         return Ok(config);
     }

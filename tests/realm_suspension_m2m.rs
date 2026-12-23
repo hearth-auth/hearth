@@ -61,6 +61,7 @@ fn suspend_realm(harness: &common::TestHarness, realm: &RealmId) {
         .update_realm(
             realm,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: Some(RealmStatus::Suspended),
                 config: None,
