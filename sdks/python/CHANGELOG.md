@@ -13,6 +13,9 @@ All notable changes to `hearth-python` are documented here.
   `request.hearth_token` stays `None` until `@require_permission` has checked the token.
   Without a client or with an unknown `HEARTH_MODE`, the middleware raises
   `ConfigurationError` at startup.
+- **Breaking: the audience is checked in every mode.** When `token.audience` in `hearth.yaml`
+  is not `hearth`, or your clients name a `resource`, set the client's `audience` to that
+  value; without it, introspection and decision mode now answer `401`.
 - **Breaking: an empty permission is refused at setup** — `None` or `""` for the ASGI and WSGI
   middleware or `require_permission()` raises `ConfigurationError`. Before, `None` (an unset
   environment variable) turned the permission check off.
