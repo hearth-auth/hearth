@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 import jwt
 
-from .claims import Claims
+from .claims import Claims, _refuse_sender_bound
 from .errors import (
     ConfigurationError,
     DiscoveryError,
@@ -18,6 +18,7 @@ from .errors import (
     TokenIssuerError,
     TokenNotYetValidError,
 )
+from .jwks import JwksCache
 from .types import (
     AuthorizeResponse,
     BootstrapResponse,
@@ -29,8 +30,6 @@ from .types import (
     MePermissionsResponse,
     OAuthClient,
     RegisterClientRequest,
-    SvDeltaResponse,
-    SvSnapshotResponse,
     TokenResponse,
     UserInfoResponse,
 )
@@ -80,7 +79,7 @@ class HearthClient:
         client_id: str | None = None,
         client_secret: str | None = None,
         jwks_ttl: float | None = None,
-        timeout: float = 30.0,
+        timeout: float | httpx.Timeout | None = 30.0,
         audience: str = DEFAULT_AUDIENCE,
     ):
         if not audience:
@@ -93,8 +92,9 @@ class HearthClient:
         self._audience = audience
         self._client_id = client_id
         self._client_secret = client_secret
-        self._jwks_ttl = jwks_ttl
-        self._jwks_cache: Any | None = None  # JwksCache, lazily initialised
+        self._jwks_cache = JwksCache(
+            f"{self._base}/.well-known/jwks.json", ttl=jwks_ttl, timeout=timeout
+        )
         self._realm_metadata: dict[str, Any] | None = None  # realm discovery, cached
         self._http = httpx.Client(
             headers={"X-Realm-ID": realm_id},
@@ -598,6 +598,7 @@ class HearthClient:
            else the client's ``audience`` (default ``"hearth"``). Always on.
         5. Verify ``nbf`` is not more than 5 s in the future.
         6. Verify ``iat`` is not more than 5 s in the future.
+        7. Refuse a sender-bound token (``cnf``): the SDK checks no DPoP proofs.
 
         :param token: Raw JWT string.
         :param audience: Expected ``aud`` value for this call.  When ``None`` or
@@ -609,7 +610,7 @@ class HearthClient:
         :raises TokenIssuerError: ``iss`` does not match.
         :raises TokenAudienceError: ``aud`` does not include the expected value.
         :raises TokenNotYetValidError: ``nbf`` or ``iat`` is more than 5 s in the future.
-        :raises TokenInvalidError: also when the token's ``kid`` is not published.
+        :raises TokenInvalidError: also when the token has no ``kid``, or an unpublished one.
         :raises JWKSFetchError: JWKS endpoint unreachable or invalid.
         """
         try:
@@ -624,16 +625,11 @@ class HearthClient:
         if alg != "EdDSA":
             raise TokenInvalidError(f"unsupported algorithm: {alg!r}")
 
-        # Lazy-init JWKS cache.
-        if self._jwks_cache is None:
-            from .jwks import JwksCache
+        kid = header.get("kid")
+        if not kid:
+            raise TokenInvalidError("header has no kid")
 
-            self._jwks_cache = JwksCache(
-                f"{self._base}/.well-known/jwks.json",
-                ttl=self._jwks_ttl,
-            )
-
-        key = self._jwks_cache.get_key(str(header.get("kid") or ""))
+        key = self._jwks_cache.get_key(kid)
         expected_iss = (issuer_url or self._base).rstrip("/")
         expected_aud = audience or self._audience
 
@@ -648,6 +644,7 @@ class HearthClient:
                 issuer=expected_iss,
                 audience=expected_aud,
                 leeway=_CLOCK_SKEW_SECONDS,
+                options={"require": ["exp"]},
             )
         except jwt.ExpiredSignatureError as exc:
             raise TokenExpiredError(
@@ -676,7 +673,9 @@ class HearthClient:
         except jwt.PyJWTError as exc:
             raise TokenInvalidError(str(exc) or type(exc).__name__) from exc
 
-        return Claims(payload)
+        claims = Claims(payload)
+        _refuse_sender_bound(claims)
+        return claims
 
     # ------------------------------------------------------------------
     # §4.5.1 — client_credentials (M2M)
@@ -843,54 +842,6 @@ class HearthClient:
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return TokenResponse(**resp.json())
-
-    # ------------------------------------------------------------------
-    # Session-version feed (HEA-930)
-    # ------------------------------------------------------------------
-
-    def sv_snapshot(self, access_token: str) -> SvSnapshotResponse:
-        """Fetch the full session-version snapshot.
-
-        Requires ``hearth.sv_feed`` permission on *access_token*.
-
-        :param access_token: Bearer token with ``hearth.sv_feed`` permission.
-        :raises HearthError: on non-200 responses.
-        """
-        resp = self._http.get(
-            f"{self._base}/oauth/session-versions/snapshot",
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
-        if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
-        return SvSnapshotResponse(**resp.json())
-
-    def sv_delta(
-        self, access_token: str, since: int, limit: int | None = None
-    ) -> SvDeltaResponse | None:
-        """Fetch session-version deltas since sequence number *since*.
-
-        Returns ``None`` when there are no new deltas (HTTP 204).
-
-        :param access_token: Bearer token with ``hearth.sv_feed`` permission.
-        :param since: Only return events with seq > since.
-        :param limit: Maximum number of deltas (default: server-side default of 1000).
-        :raises HearthError: on error responses (including 400 when *since* is
-            older than the retention window).
-        """
-        params: dict[str, Any] = {"since": since}
-        if limit is not None:
-            params["limit"] = limit
-
-        resp = self._http.get(
-            f"{self._base}/oauth/session-versions",
-            params=params,
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
-        if resp.status_code == 204:
-            return None
-        if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
-        return SvDeltaResponse(**resp.json())
 
     def close(self):
         """Close the underlying HTTP client."""

@@ -262,7 +262,7 @@ class TestWsgiMiddleware:
             inner, client=self._client(), permission="docs.write", mode="decision"
         )
         sr = self._start_response()
-        mw(self._environ("sometoken"), sr)
+        mw(self._environ(_make_jwt({"sub": "u1"})), sr)
         inner.assert_called_once()
 
     def test_decision_denies_on_network_error(self, respx_mock):
@@ -276,7 +276,7 @@ class TestWsgiMiddleware:
             inner, client=self._client(), permission="docs.write", mode="decision"
         )
         sr = self._start_response()
-        mw(self._environ("sometoken"), sr)
+        mw(self._environ(_make_jwt({"sub": "u1"})), sr)
         assert sr.calls[0][0].startswith("403")
         inner.assert_not_called()
 
@@ -305,7 +305,7 @@ class TestWsgiMiddleware:
             client_secret="sec",
         )
         sr = self._start_response()
-        mw(self._environ("tok"), sr)
+        mw(self._environ(_make_jwt({"sub": "u1"})), sr)
         inner.assert_called_once()
 
     def test_introspection_denies_mode_mismatch(self, respx_mock):
@@ -329,9 +329,10 @@ class TestWsgiMiddleware:
             permission="docs.write",
             mode="introspection",
             client_id="cid",
+            client_secret="sec",
         )
         sr = self._start_response()
-        mw(self._environ("tok"), sr)
+        mw(self._environ(_make_jwt({"sub": "u1"})), sr)
         assert sr.calls[0][0].startswith("403")
         inner.assert_not_called()
 
@@ -348,10 +349,11 @@ class TestWsgiMiddleware:
             permission="docs.write",
             mode="introspection",
             client_id="cid",
+            client_secret="sec",
         )
         sr = self._start_response()
-        mw(self._environ("tok"), sr)
-        assert sr.calls[0][0].startswith("403")
+        mw(self._environ(_make_jwt({"sub": "u1"})), sr)
+        assert sr.calls[0][0].startswith("401")
 
 
 # ---------------------------------------------------------------------------
@@ -452,7 +454,7 @@ class TestAsgiMiddleware:
         mw = RequirePermissionMiddleware(
             inner, client=self._client(), permission="docs.write", mode="decision"
         )
-        resp = await self._collect_response(mw, self._scope("tok"))
+        resp = await self._collect_response(mw, self._scope(_make_jwt({"sub": "u1"})))
         assert resp["status"] == 200
 
     @pytest.mark.asyncio
@@ -470,7 +472,7 @@ class TestAsgiMiddleware:
         mw = RequirePermissionMiddleware(
             inner, client=self._client(), permission="docs.write", mode="decision"
         )
-        resp = await self._collect_response(mw, self._scope("tok"))
+        resp = await self._collect_response(mw, self._scope(_make_jwt({"sub": "u1"})))
         assert resp["status"] == 403
 
     @pytest.mark.asyncio
@@ -498,8 +500,9 @@ class TestAsgiMiddleware:
             permission="docs.write",
             mode="introspection",
             client_id="cid",
+            client_secret="sec",
         )
-        resp = await self._collect_response(mw, self._scope("tok"))
+        resp = await self._collect_response(mw, self._scope(_make_jwt({"sub": "u1"})))
         assert resp["status"] == 403
 
     @pytest.mark.asyncio

@@ -64,6 +64,11 @@ def _verifying_client():
     return install_test_key(HearthClient("http://localhost:8420", realm_id="realm-1"))
 
 
+def _mock_client():
+    """A client double for the modes that ask Hearth."""
+    return MagicMock(_audience="hearth")
+
+
 def _mock_settings(
     *,
     client=None,
@@ -253,7 +258,7 @@ class TestHearthDjangoMiddlewareGlobalPermission:
         token = _make_jwt({"sub": "user-1"})
         req = _make_request(token)
         inner = MagicMock(return_value=HttpResponse("ok"))
-        client = MagicMock()
+        client = _mock_client()
         client.check_permission.side_effect = RuntimeError("boom")
 
         with _mock_settings(client=client, mode="decision", permission="app.access"):
@@ -274,7 +279,7 @@ class TestHearthDjangoMiddlewareDecisionMode:
         token = _make_jwt({"sub": "user-1"})
         req = _make_request(token)
         inner = MagicMock(return_value=HttpResponse("ok"))
-        client = MagicMock()
+        client = _mock_client()
         client.check_permission.return_value = MagicMock(allowed=True)
 
         with _mock_settings(client=client, mode="decision", permission="app.access"):
@@ -288,7 +293,7 @@ class TestHearthDjangoMiddlewareDecisionMode:
         token = _make_jwt({"sub": "user-1"})
         req = _make_request(token)
         inner = MagicMock(return_value=HttpResponse("ok"))
-        client = MagicMock()
+        client = _mock_client()
         client.check_permission.return_value = MagicMock(allowed=False)
 
         with _mock_settings(client=client, mode="decision", permission="app.access"):
@@ -315,7 +320,7 @@ class TestRequirePermissionEmbedded:
             def view(request):
                 return HttpResponse("view response")
 
-        resp = view(req)
+            resp = view(req)
         assert resp.status_code == 200
 
     def test_denies_missing_permission(self):
@@ -328,7 +333,7 @@ class TestRequirePermissionEmbedded:
             def view(request):
                 return HttpResponse("view response")
 
-        resp = view(req)
+            resp = view(req)
         assert resp.status_code == 403
 
     def test_answers_401_without_a_token(self):
@@ -340,7 +345,7 @@ class TestRequirePermissionEmbedded:
             def view(request):
                 return HttpResponse("view response")
 
-        resp = view(req)
+            resp = view(req)
         assert resp.status_code == 401
         assert resp["WWW-Authenticate"] == 'Bearer realm="hearth"'
 
@@ -354,7 +359,7 @@ class TestRequirePermissionEmbedded:
             def view(request):
                 return HttpResponse("view response")
 
-        resp = view(req)
+            resp = view(req)
         assert resp.status_code == 401
 
     def test_uses_hearth_token_set_by_middleware(self):
@@ -369,7 +374,7 @@ class TestRequirePermissionEmbedded:
             def view(request):
                 return HttpResponse("ok")
 
-        resp = view(req)
+            resp = view(req)
         assert resp.status_code == 200
 
     def test_view_receives_original_args_and_kwargs(self):
@@ -385,7 +390,7 @@ class TestRequirePermissionEmbedded:
                 captured["extra"] = extra
                 return HttpResponse("ok")
 
-        resp = view(req, 42, extra="hello")
+            resp = view(req, 42, extra="hello")
         assert resp.status_code == 200
         assert captured == {"pk": 42, "extra": "hello"}
 
@@ -400,7 +405,7 @@ class TestRequirePermissionEmbedded:
             def view(request):
                 return HttpResponse("ok")
 
-        resp = view(req)
+            resp = view(req)
         assert resp.status_code == 403
 
 
@@ -413,7 +418,7 @@ class TestRequirePermissionDecisionMode:
     def test_decision_mode_allows_when_server_returns_allowed(self):
         token = _make_jwt({"sub": "user-1"})
         req = _make_request(token)
-        client = MagicMock()
+        client = _mock_client()
         client.check_permission.return_value = MagicMock(allowed=True)
 
         with _mock_settings(client=client):
@@ -422,13 +427,13 @@ class TestRequirePermissionDecisionMode:
             def view(request):
                 return HttpResponse("ok")
 
-        resp = view(req)
+            resp = view(req)
         assert resp.status_code == 200
 
     def test_decision_mode_denies_on_network_error(self):
         token = _make_jwt({"sub": "user-1"})
         req = _make_request(token)
-        client = MagicMock()
+        client = _mock_client()
         client.check_permission.side_effect = RuntimeError("network down")
 
         with _mock_settings(client=client):
@@ -437,13 +442,13 @@ class TestRequirePermissionDecisionMode:
             def view(request):
                 return HttpResponse("ok")
 
-        resp = view(req)
+            resp = view(req)
         assert resp.status_code == 403
 
     def test_decision_mode_denies_when_server_denies(self):
         token = _make_jwt({"sub": "user-1"})
         req = _make_request(token)
-        client = MagicMock()
+        client = _mock_client()
         client.check_permission.return_value = MagicMock(allowed=False)
 
         with _mock_settings(client=client):
@@ -452,7 +457,7 @@ class TestRequirePermissionDecisionMode:
             def view(request):
                 return HttpResponse("ok")
 
-        resp = view(req)
+            resp = view(req)
         assert resp.status_code == 403
 
 

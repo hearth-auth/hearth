@@ -376,6 +376,9 @@ refused with `400 invalid_dpop_proof`. The issued tokens are bound to the proof 
 setting is available in `hearth.yaml` as
 `realms.<name>.applications.<app>.dpop_bound_access_tokens`.
 
+The Hearth SDKs do not check DPoP proofs yet and refuse a bound token with `401`. Turn this on
+only for a client whose tokens go to Hearth itself, or to an API that checks the proof on its own.
+
 ### Clients without the PKCE requirement (`require_pkce`)
 
 `POST /admin/applications`, `POST /clients` and `PATCH /admin/applications/{id}` accept

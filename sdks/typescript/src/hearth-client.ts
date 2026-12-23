@@ -14,8 +14,6 @@ import type {
   ExchangeCodeOptions,
   LoginBeginResult,
   MePermissionsResponse,
-  SvDeltaResponse,
-  SvSnapshotResponse,
   TokenResponse,
   UserInfoResponse,
 } from "./types.js";
@@ -595,7 +593,7 @@ export class HearthClient {
     return this.postForm<TokenResponse>(await this.endpoint("token_endpoint"), params);
   }
 
-  // ── UserInfo, live permissions and the session-version feed ─────────────
+  // ── UserInfo and live permissions ───────────────────────────────────────
 
   /**
    * Fetch the OIDC userinfo claims for an access token from the discovered
@@ -621,44 +619,6 @@ export class HearthClient {
     this.requireRealmId("mePermissions");
     const url = `${this.issuerUrl}/v1/me/permissions`;
     return this.getRequired<MePermissionsResponse>(url, accessToken);
-  }
-
-  /**
-   * Fetch the full session-version snapshot (RFC HEA-930): every
-   * `{sessionId → minSv}` pair in the realm. Use it to seed a cache, then
-   * follow {@link svDelta} from `current_seq`. {@link SessionVersionCache} does
-   * both for you.
-   *
-   * @param serviceToken - Token with the `hearth.sv_feed` scope.
-   * @throws {@link ConfigurationError} when `realmId` is absent.
-   * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
-   */
-  async svSnapshot(serviceToken: string): Promise<SvSnapshotResponse> {
-    this.requireRealmId("svSnapshot");
-    const url = `${this.issuerUrl}/oauth/session-versions/snapshot`;
-    return this.getRequired<SvSnapshotResponse>(url, serviceToken);
-  }
-
-  /**
-   * Fetch session-version changes with `seq > since` (RFC HEA-930).
-   *
-   * @param serviceToken - Token with the `hearth.sv_feed` scope.
-   * @param since - Return only events after this sequence number.
-   * @param limit - Maximum number of entries (server default when omitted).
-   * @returns The deltas, or `null` when there are none (HTTP 204).
-   * @throws {@link ConfigurationError} when `realmId` is absent.
-   * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
-   */
-  async svDelta(
-    serviceToken: string,
-    since: number,
-    limit?: number,
-  ): Promise<SvDeltaResponse | null> {
-    this.requireRealmId("svDelta");
-    const url = new URL(`${this.issuerUrl}/oauth/session-versions`);
-    url.searchParams.set("since", String(since));
-    if (limit !== undefined) url.searchParams.set("limit", String(limit));
-    return this.getWithBearer<SvDeltaResponse>(url.toString(), serviceToken);
   }
 
   // ── Private helpers ──────────────────────────────────────────────────────
@@ -711,19 +671,12 @@ export class HearthClient {
 
   /** GET with a bearer token, for endpoints that must return a body. */
   private async getRequired<T>(url: string, token: string): Promise<T> {
-    const result = await this.getWithBearer<T>(url, token);
-    if (result === null) {
-      throw new OAuthFlowError(204, "no_content", `${url} answered 204 No Content`);
-    }
-    return result;
-  }
-
-  /** GET with a bearer token; `null` on 204 No Content. */
-  private async getWithBearer<T>(url: string, token: string): Promise<T | null> {
     const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
     if (this.realmId) headers["X-Realm-ID"] = this.realmId;
     const resp = await this.send(url, { headers });
-    if (resp.status === 204) return null;
+    if (resp.status === 204) {
+      throw new OAuthFlowError(204, "no_content", `${url} answered 204 No Content`);
+    }
     if (!resp.ok) throw await oauthFlowError(resp);
     return resp.json() as Promise<T>;
   }

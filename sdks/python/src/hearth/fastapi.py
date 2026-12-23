@@ -34,14 +34,8 @@ from typing import TYPE_CHECKING, Annotated
 from pydantic import BaseModel
 
 from .claims import Claims
-from .errors import (
-    HearthSdkError,
-    TokenAudienceError,
-    TokenExpiredError,
-    TokenInvalidError,
-    TokenIssuerError,
-    TokenNotYetValidError,
-)
+from .errors import HearthSdkError
+from .middleware import _Guard, _named, _Refused
 
 try:
     from starlette.requests import Request
@@ -128,7 +122,10 @@ class HearthFastAPIDep:
 
     :param client: An authenticated :class:`~hearth.client.HearthClient`.
     :param mode: Authorization mode — ``"embedded"`` performs local JWT
-        verification; ``"introspection"`` and ``"decision"`` make network calls.
+        verification; ``"introspection"`` and ``"decision"`` ask Hearth on every
+        request.  Introspection uses the client's ``client_id`` and
+        ``client_secret``.  Decision mode answers one permission at a time, so
+        it needs *permission* (or :func:`require_permission`).
     :param permission: Optional permission to enforce.  When set, the
         dependency raises ``HTTP 403`` if the verified token lacks it.
     :param audience: Expected ``aud`` for this dependency. When ``None``, the
@@ -136,6 +133,7 @@ class HearthFastAPIDep:
 
     Raises ``HTTP 401`` on missing / invalid / expired tokens.
     Raises ``HTTP 403`` on insufficient permissions.
+    Raises ``HTTP 503`` when the keys to verify a token cannot be fetched.
     """
 
     def __init__(
@@ -150,6 +148,7 @@ class HearthFastAPIDep:
         self._mode = mode
         self._permission = permission
         self._audience = audience
+        self._guard = _Guard(client, permission, mode, audience=audience)
 
     def __call__(self, request: Request) -> VerifiedClaims:
         """FastAPI calls this with the injected ``request: Request`` argument."""
@@ -161,61 +160,29 @@ class HearthFastAPIDep:
             "Authorization", ""
         )
 
-        if not auth_header.startswith("Bearer "):
-            raise HTTPException(
-                status_code=401,
-                detail="Missing or malformed Authorization header",
-                headers={"WWW-Authenticate": 'Bearer realm="hearth"'},
-            )
-
-        token = auth_header[7:]
-
-        # required_action tokens must never be accepted for general API access (spec §6 rule 6).
+        token = auth_header[7:] if auth_header.startswith("Bearer ") else None
         try:
-            raw = Claims.decode(token)
-            if raw.token_type() == "required_action":
-                raise HTTPException(
-                    status_code=401,
-                    detail="Required actions pending — complete required actions first",
-                    headers={
-                        "WWW-Authenticate": 'Bearer realm="hearth", error="required_action"'
-                    },
-                )
-        except HTTPException:
-            raise
-        except Exception:  # noqa: BLE001, S110 -- verify_token below reports the failure
-            # decode failure handled below via verify_token
-            pass
-
-        try:
-            claims = self._client.verify_token(token, audience=self._audience)
-        except (
-            TokenExpiredError,
-            TokenInvalidError,
-            TokenNotYetValidError,
-            TokenIssuerError,
-            TokenAudienceError,
-            HearthSdkError,
-        ) as exc:
+            claims = self._guard.check(token)
+        except _Refused as refusal:
+            detail = refusal.body
+            if token is None:
+                detail = "Missing or malformed Authorization header"
+            elif refusal.status == 401 and isinstance(
+                refusal.__cause__, HearthSdkError
+            ):
+                detail = str(refusal.__cause__)
+            elif refusal.status == 403 and self._permission is not None:
+                detail = f"Permission required: {self._permission}"
             raise HTTPException(
-                status_code=401,
-                detail=str(exc),
-                headers={
-                    "WWW-Authenticate": 'Bearer realm="hearth", error="invalid_token"'
-                },
-            ) from exc
-
-        verified = VerifiedClaims.from_claims(claims)
-
-        if self._permission is not None and not verified.has_permission(
-            self._permission
-        ):
-            raise HTTPException(
-                status_code=403,
-                detail=f"Permission required: {self._permission}",
-            )
-
-        return verified
+                status_code=refusal.status,
+                detail=detail,
+                headers=(
+                    {"WWW-Authenticate": refusal.challenge}
+                    if refusal.challenge
+                    else None
+                ),
+            ) from refusal
+        return VerifiedClaims.from_claims(claims)
 
 
 # ---------------------------------------------------------------------------
@@ -250,7 +217,7 @@ def require_permission(
     gating_dep = HearthFastAPIDep(
         client=dep._client,
         mode=dep._mode,
-        permission=permission,
+        permission=_named(permission),
         audience=dep._audience,
     )
     return Annotated[VerifiedClaims, Depends(gating_dep)]

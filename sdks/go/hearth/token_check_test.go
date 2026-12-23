@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -224,5 +225,40 @@ func TestMiddlewareIntrospectionHandsOverLiveClaims(t *testing.T) {
 	}
 	if string(claims.Get("permissions")) != `["docs.edit"]` || string(claims.Get("roles")) != `[]` {
 		t.Errorf("Get returns issue-time values: %s %s", claims.Get("permissions"), claims.Get("roles"))
+	}
+}
+
+// The SDK has no proof check, so a token that needs one is refused.
+func TestMiddlewareRefusesDPoPBoundToken(t *testing.T) {
+	for _, mode := range []AccessTokenAuthorizationMode{ModeEmbedded, ModeIntrospection, ModeDecision} {
+		ti := newTestIssuer(t)
+		ti.introspectionAnswer(t, map[string]any{
+			"active": true, "mode": "introspection", "permissions": []string{"docs.edit"},
+		})
+		ti.handle("/oauth/authorize", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(t, w, map[string]any{"allowed": true})
+		}))
+		cfg := introspectionConfig
+		cfg.ExpectedMode = mode
+		claims := map[string]any{"permissions": []string{"docs.edit"}}
+		if rr := applyMiddleware(t, ti.client(), "docs.edit", cfg, ti.sign(t, claims)); rr.Code != http.StatusOK {
+			t.Errorf("%s: unbound token got %d, want 200", mode, rr.Code)
+		}
+		claims["cnf"] = map[string]string{"jkt": "thumbprint"}
+		rr := applyMiddleware(t, ti.client(), "docs.edit", cfg, ti.sign(t, claims))
+		if rr.Code != http.StatusUnauthorized {
+			t.Errorf("%s: bound token got %d, want 401", mode, rr.Code)
+		}
+		if got := rr.Header().Get("WWW-Authenticate"); !strings.Contains(got, "does not check DPoP proofs") {
+			t.Errorf("%s: WWW-Authenticate %q does not say why", mode, got)
+		}
+	}
+}
+
+func TestVerifyTokenRefusesTokenWithoutExp(t *testing.T) {
+	ti := newTestIssuer(t)
+	var invalid *TokenInvalidError
+	if _, err := ti.client().VerifyToken(context.Background(), ti.sign(t, map[string]any{"exp": nil})); !errors.As(err, &invalid) {
+		t.Fatalf("got %v, want *TokenInvalidError", err)
 	}
 }

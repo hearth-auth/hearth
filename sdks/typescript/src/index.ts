@@ -32,8 +32,6 @@ export {
   JWKSFetchError,
   OAuthFlowError,
   RequiredActionError,
-  SessionVersionCacheStaleError,
-  SessionVersionRevokedError,
   TokenAudienceError,
   TokenExpiredError,
   TokenInvalidError,
@@ -104,12 +102,8 @@ export type {
   PageResponse,
   RegisterClientParams,
   Realm,
-  SessionVersionConfig,
   StepUpAssertion,
   StepUpProof,
-  SvDeltaEntry,
-  SvDeltaResponse,
-  SvSnapshotResponse,
   TokenExchangeParams,
   DeviceAuthorizationResponse,
   TokenResponse,
@@ -125,7 +119,6 @@ export type {
   WebAuthnAuthenticationBeginResponse,
   WebAuthnAuthenticationCompleteRequest,
 } from "./types.js";
-export { SessionVersionCache } from "./session-version-cache.js";
 
 // Browser auth: PKCE login facade for SPAs; token getters live on the returned object.
 export { createHearthAuth } from "./browser-auth.js";

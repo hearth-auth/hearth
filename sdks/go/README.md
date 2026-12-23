@@ -613,6 +613,10 @@ key, err := hearthClient.Post(ctx, fmt.Sprintf("/v1/agents/%s/credentials/keys",
 
 ### DPoP-bound tokens (RFC 9449)
 
+> The SDK does not check DPoP proofs yet. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `VerifyToken` returns `*TokenInvalidError`. An API that uses this SDK cannot be called with a bound token; Hearth's own endpoints check the proof.
+>
+> A direct `Introspect()` call does not refuse it: Hearth answers `active: true`, and the answer does not say that the token is bound. Code that makes this call must refuse a token with a `cnf` claim itself.
+
 Go's `crypto/ecdsa` and `crypto/elliptic` packages support EC P-256:
 
 ```go

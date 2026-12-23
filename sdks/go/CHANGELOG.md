@@ -5,6 +5,10 @@ All notable changes to `hearth-go` are documented here.
 ## [Unreleased]
 
 ### Security
+- **A token without an `exp` claim is refused** with `*TokenInvalidError`.
+- **A DPoP-bound access token is refused** with `401` in every mode, and
+  `VerifyToken` returns `*TokenInvalidError`. The SDK does not check DPoP proofs yet, so it accepted such
+  a token from anyone who held it.
 - **A signing key that Hearth withdraws stops working** — each JWKS fetch replaces
   the whole key set, so no restart is needed after a key rotation. A token whose header
   names no `kid` is refused.

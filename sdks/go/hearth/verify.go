@@ -155,6 +155,8 @@ func (c *Client) fetchDiscovery(ctx context.Context) error {
 // The aud claim must always contain the expected audience (step 4): the
 // optional audience argument when given and non-empty, else the client's
 // audience (WithAudience, default DefaultAudience).
+// A sender-bound token (cnf, RFC 9449) is refused with *TokenInvalidError: the
+// SDK does not check DPoP proofs yet.
 // Returns a typed Claims on success, or one of the §5 typed errors on failure.
 //
 // This method MUST NOT silently fall back to introspection.
@@ -218,7 +220,12 @@ func (c *Client) VerifyToken(ctx context.Context, token string, audience ...stri
 	expected := jwt.Expected{Issuer: issuer, AnyAudience: jwt.Audience{wantAud}, Time: c.clock()}
 
 	switch err := registered.ValidateWithLeeway(expected, clockSkew); {
+	case err == nil && registered.Expiry == nil:
+		return nil, &TokenInvalidError{Reason: "the token has no exp claim"}
 	case err == nil:
+		if err := refuseSenderBound(claims); err != nil {
+			return nil, err
+		}
 		return claims, nil
 	case errors.Is(err, jwt.ErrExpired):
 		return nil, &TokenExpiredError{ExpiredAt: claims.Expiry()}
