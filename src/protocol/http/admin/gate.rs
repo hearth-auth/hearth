@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata, CreateAuditEvent};
+use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::RealmId;
 use crate::identity::IdentityFacade;
 use crate::protocol::role_ceiling::{permission_beyond_caller, Grant};
@@ -117,20 +117,16 @@ impl AdminAuth {
         &self,
         state: &AppState,
         action: AuditAction,
-        (resource_type, resource_id): (&str, &uuid::Uuid),
+        resource: (&str, &uuid::Uuid),
         fields: &impl serde::Serialize,
     ) {
-        let who = self.as_admin();
-        crate::protocol::audit_log::record(
+        crate::protocol::audit_log::record_change(
             state.audit.as_ref(),
-            &CreateAuditEvent {
-                realm_id: self.realm_id.clone(),
-                actor: who.actor.label(),
-                action,
-                resource_type: resource_type.to_string(),
-                resource_id: resource_id.to_string(),
-                metadata: who.metadata.map(|m| m.with(fields)),
-            },
+            self.as_admin(),
+            &self.realm_id,
+            action,
+            resource,
+            fields,
         );
     }
 

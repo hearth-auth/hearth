@@ -1,5 +1,5 @@
 use super::WebState;
-use crate::audit::{AuditAction, CreateAuditEvent};
+use crate::audit::AuditAction;
 use crate::core::RealmId;
 use crate::rbac::{RbacError, Scope, Subject};
 
@@ -8,20 +8,16 @@ pub(super) fn record_change(
     session: &super::auth::UiSession,
     realm_id: &RealmId,
     action: AuditAction,
-    (resource_type, resource_id): (&str, &uuid::Uuid),
+    resource: (&str, &uuid::Uuid),
     fields: &impl serde::Serialize,
 ) {
-    let who = session.as_admin();
-    crate::protocol::audit_log::record(
+    crate::protocol::audit_log::record_change(
         state.audit.as_ref(),
-        &CreateAuditEvent {
-            realm_id: realm_id.clone(),
-            actor: who.actor.label(),
-            action,
-            resource_type: resource_type.to_string(),
-            resource_id: resource_id.to_string(),
-            metadata: who.metadata.map(|m| m.with(fields)),
-        },
+        session.as_admin(),
+        realm_id,
+        action,
+        resource,
+        fields,
     );
 }
 

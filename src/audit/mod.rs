@@ -10,7 +10,7 @@ mod pending;
 pub(crate) mod record;
 mod types;
 
-pub use acting::{acting, acting_as};
+pub use acting::acting_as;
 pub use chain_material::AuditChainMaterial;
 pub use context::{Actor, AuditContext, AuditMetadata};
 pub use engine::{first_broken_link, ChainVerifier, EmbeddedAuditEngine};
