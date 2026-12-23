@@ -95,6 +95,14 @@ impl Waiting {
         )
     }
 
+    fn without_password(&self) {
+        let credential = keys::encode_credential_key(self.user.id());
+        self.f
+            .storage
+            .delete(&self.f.realm, &credential)
+            .expect("remove the password");
+    }
+
     fn put(&self, key: &[u8], value: &[u8]) {
         self.f
             .storage
@@ -218,10 +226,7 @@ fn every_way_in_that_was_set_before_goes_and_the_audit_log_says_so() {
 #[test]
 fn a_password_set_while_the_mail_is_opened_goes_too() {
     let w = Waiting::new();
-    let credential = keys::encode_credential_key(w.user.id());
-    w.f.storage
-        .delete(&w.f.realm, &credential)
-        .expect("an account without a password");
+    w.without_password();
     let token = w.mail(true);
     let user = w.user.id().clone();
     w.f.after_reading(
@@ -341,6 +346,7 @@ fn activate() -> UpdateUserRequest {
 #[test]
 fn a_password_set_while_an_administrator_activates_the_account_goes_too() {
     let w = Waiting::new();
+    w.without_password();
     let user = w.user.id().clone();
     w.f.after_reading(
         keys::encode_credential_key(w.user.id()),
