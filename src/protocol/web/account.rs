@@ -222,6 +222,13 @@ pub async fn account_change_password(
         Err(IdentityError::InvalidInput { reason }) => {
             render_with_password_error(&state, &session, &reason).await
         }
+        Err(IdentityError::KdfOverloaded { retry_after }) => {
+            super::handlers::kdf_shed_html_response(
+                &state,
+                retry_after,
+                Some("/ui/account".to_string()),
+            )
+        }
         Err(e) => {
             tracing::warn!(error = %e, "change_password failed");
             render_with_password_error(&state, &session, "Unable to change password right now.")
@@ -686,17 +693,15 @@ async fn replace_totp(
     if let Err(e) = audit_mfa_event(state, session, "mfa_replace_start", Some(proof)) {
         tracing::warn!(error = %e, "totp replacement audit append failed");
     }
-    let set_up = Some(RequiredAction::EnrollMfa);
-    after_totp_removal(state, session, headers, peer_addr, set_up).await
-}
-
-async fn after_totp_removal(
-    state: &Arc<WebState>,
-    session: &UiSession,
-    headers: &HeaderMap,
-    peer_addr: std::net::SocketAddr,
-    set_up: Option<RequiredAction>,
-) -> Response {
+    let access_generation = match super::required_action::generation_of_open_session(
+        state,
+        realm,
+        user,
+        Some(&session.session_id),
+    ) {
+        Ok(generation) => generation,
+        Err(response) => return response,
+    };
     let first = FirstFactor::of_sign_in(session.sign_in);
     let ctx = SessionContext {
         mfa_proof: match session.mfa_proof {
@@ -712,11 +717,12 @@ async fn after_totp_removal(
         &session.user_id,
         Some("/ui/account"),
         &ctx,
+        access_generation,
         first,
         headers,
         state.clock.now(),
         &super::required_action::ActionScope {
-            set_up,
+            set_up: Some(RequiredAction::EnrollMfa),
             ..Default::default()
         },
     )
@@ -778,7 +784,7 @@ pub async fn totp_disable(
             if let Err(e) = audit_mfa_event(&state, &session, "mfa_disable", Some(proof)) {
                 tracing::warn!(error = %e, "totp disable audit append failed");
             }
-            after_totp_removal(&state, &session, &headers, peer_addr, None).await
+            Redirect::to("/ui/account").into_response()
         }
         Err(e) => {
             tracing::warn!(error = %e, "disable_mfa failed");

@@ -43,6 +43,7 @@ mod epoch_sync_debounce;
 mod join_window;
 mod read_fence;
 
+mod access_cut_races;
 mod authorize_resource_consent;
 mod bulk_import;
 mod client_assertion_audience;
@@ -100,7 +101,12 @@ mod validate_and_introspect;
 struct NeverPwnedStub;
 
 impl HibpTransport for NeverPwnedStub {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
         Ok(String::new())
     }
 }

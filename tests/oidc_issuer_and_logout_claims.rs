@@ -9,9 +9,9 @@ use base64::Engine as _;
 use hearth::core::{RealmId, UserId};
 use hearth::identity::oidc::RpLogoutRequest;
 use hearth::identity::{
-    AuthorizationRequest, CodeChallengeMethod, CreateRealmRequest, CreateUserRequest, OAuthClient,
-    OidcTokenResponse, RegisterClientRequest, ResponseMode, TokenExchangeRequest,
-    UpdateClientRequest,
+    AuthorizationRequest, CleartextPassword, CodeChallengeMethod, CreateRealmRequest,
+    CreateUserRequest, OAuthClient, OidcTokenResponse, RegisterClientRequest, ResponseMode,
+    TokenExchangeRequest, UpdateClientRequest, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::http::{router, AppState, BackchannelLogoutDispatcher};
 use tower::ServiceExt as _;
@@ -325,4 +325,59 @@ async fn end_session_hands_the_backchannel_logout_token_to_the_dispatcher() {
             .is_some(),
         "BCL §2.4: the events claim names back-channel logout: {logout}"
     );
+}
+
+#[tokio::test]
+async fn each_way_to_end_all_sessions_of_a_user_tells_the_client() {
+    type End = fn(&Env);
+    let ends: [(&str, End); 4] = [
+        ("all sessions ended", |env| {
+            env.h
+                .identity()
+                .revoke_all_user_sessions(&env.realm, &env.user, None)
+                .expect("end the sessions");
+        }),
+        ("password set", |env| {
+            env.h
+                .identity()
+                .set_password(
+                    &env.realm,
+                    &env.user,
+                    &CleartextPassword::from_string("correct horse battery staple".into()),
+                )
+                .expect("set the password");
+        }),
+        ("user disabled", |env| {
+            env.h
+                .identity()
+                .update_user(
+                    &env.realm,
+                    &env.user,
+                    &UpdateUserRequest {
+                        status: Some(UserStatus::Disabled),
+                        ..UpdateUserRequest::default()
+                    },
+                )
+                .expect("disable");
+        }),
+        ("user deleted", |env| {
+            env.h
+                .identity()
+                .delete_user(&env.realm, &env.user)
+                .expect("delete");
+        }),
+    ];
+    for (way, end) in ends {
+        let mut env = env().await;
+        let id = claims(env.code_exchange().id_token());
+
+        end(&env);
+
+        let (_, notice) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), env.delivered.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{way}: no notice"))
+                .expect("a notice");
+        assert_eq!(claims(&notice)["sid"], id["sid"], "{way}");
+    }
 }

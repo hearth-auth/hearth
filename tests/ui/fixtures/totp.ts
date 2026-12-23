@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { test, TestInfo } from '@playwright/test';
 
 /**
  * RFC 6238 TOTP (HMAC-SHA1, 30 s step, 6 digits) for the fixtures that sign
@@ -92,6 +93,17 @@ function withSteps<T>(update: (steps: Record<string, number>) => T): T {
   }
 }
 
+/** Gives the running test the time back that it spends waiting for the clock. */
+function extendRunningTest(waitMs: number): void {
+  let info: TestInfo;
+  try {
+    info = test.info();
+  } catch {
+    return; // global setup: no test runs
+  }
+  info.setTimeout(info.timeout + waitMs);
+}
+
 /**
  * A TOTP code the server has not seen yet for `secretBase32`. The server
  * refuses a code from a 30 s step it already accepted (replay protection), and
@@ -105,8 +117,10 @@ export async function nextTotp(secretBase32: string): Promise<string> {
     steps[secretBase32] = next;
     return next;
   });
-  while (step > nowStep() + 1) {
-    await new Promise((r) => setTimeout(r, 1_000));
+  const waitMs = (step - 1) * 30_000 - Date.now();
+  if (waitMs > 0) {
+    extendRunningTest(waitMs);
+    await new Promise((r) => setTimeout(r, waitMs));
   }
   return computeTotp(secretBase32, step * 30);
 }

@@ -5,7 +5,7 @@ use tokio::sync::Semaphore;
 use super::prelude::*;
 use super::RealmConfig;
 use super::{
-    email, federation, oidc, ra_token, types, AgentExport, AgentId, AuditContext,
+    email, federation, kdf_gate, oidc, ra_token, types, AgentExport, AgentId, AuditContext,
     AuthenticationOptions, AuthorizationRequest, AuthorizationResponse, AuthorizationScopes,
     BulkResult, CleartextPassword, ClientCredentialsRequest, ClientCredentialsResponse,
     ClientExtensionResults, ClientId, CodeChallengeMethod, CompleteAuthenticationParams,
@@ -22,7 +22,7 @@ use super::{
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
     RevocationExport, ScimMappingExport, ScimMembersStored, SecondFactors, Session, SessionContext,
-    SessionId, SignInMethod, SignedIn, Timestamp, TokenClaims, TokenExchangeRequest,
+    SessionId, SignInMethod, Timestamp, TokenClaims, TokenExchangeRequest,
     TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
     TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
     UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest,
@@ -98,9 +98,11 @@ async fn off_thread<T: Send + 'static>(
         return Err(too_many_calls());
     };
     let running = RUNNING_CALLS.acquire().await;
+    let permit = kdf_gate::shared_permit();
+    let call = move || crate::audit::acting_as(acting, call);
     tokio::task::spawn_blocking(move || {
         let _until_the_call_ends = (admitted, running);
-        crate::audit::acting_as(acting, call)
+        kdf_gate::with_shared_permit(permit, call)
     })
     .await
     .unwrap_or_else(|error| {
@@ -118,6 +120,10 @@ identity_facade! {
             realm_id: &RealmId,
             email: &str,
         ) -> Result<Option<User>, IdentityError>;
+        fn access_generation(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<uuid::Uuid, IdentityError>;
         fn get_session(
             realm_id: &RealmId,
             session_id: &SessionId,
@@ -157,6 +163,7 @@ identity_facade! {
             user_id: &UserId,
             pending_actions: Vec<RequiredAction>,
             oidc_params: ra_token::OidcParams,
+            access_generation: uuid::Uuid,
             flow: Option<&str>,
             now: Timestamp,
         ) -> Result<String, IdentityError>;
@@ -168,6 +175,7 @@ identity_facade! {
             mfa_proof: MfaProof,
             inbox_first_factor: bool,
             sign_in: SignInMethod,
+            access_generation: uuid::Uuid,
             old_factor_proved: bool,
             flow: Option<&str>,
             now: Timestamp,
@@ -262,12 +270,14 @@ identity_facade! {
             user_id: &UserId,
             ra_session_token: &str,
             ra_expires_at: Timestamp,
+            access_generation: uuid::Uuid,
             current_password: CleartextPassword,
             new_password: CleartextPassword,
-        ) -> Result<(), IdentityError>;
-        fn create_session(
+        ) -> Result<uuid::Uuid, IdentityError>;
+        fn start_session(
             realm_id: &RealmId,
             user_id: &UserId,
+            access_generation: uuid::Uuid,
             context: &SessionContext,
         ) -> Result<Session, IdentityError>;
         fn sign_out(
@@ -408,8 +418,7 @@ identity_facade! {
         fn approve_device_from_session(
             realm_id: &RealmId,
             user_code: &str,
-            user_id: &UserId,
-            signed_in: SignedIn,
+            session_id: &SessionId,
             client_ip: Option<&str>,
         ) -> Result<(), IdentityError>;
         fn pending_device_authorization(
@@ -484,8 +493,9 @@ identity_facade! {
         fn confirm_totp_replacement(
             realm_id: &RealmId,
             user_id: &UserId,
+            access_generation: uuid::Uuid,
             code: &str,
-        ) -> Result<(), IdentityError>;
+        ) -> Result<uuid::Uuid, IdentityError>;
         fn verify_totp(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -610,7 +620,10 @@ identity_facade! {
             realm_id: &RealmId,
             email: &str,
         ) -> Result<MagicLinkResponse, IdentityError>;
-        fn validate_magic_link(realm_id: &RealmId, token: &str) -> Result<UserId, IdentityError>;
+        fn redeem_magic_link(
+            realm_id: &RealmId,
+            token: &str,
+        ) -> Result<crate::identity::MagicLinkSignIn, IdentityError>;
         fn register_user(
             realm_id: &RealmId,
             request: RegisterUserRequest,
@@ -1394,6 +1407,7 @@ identity_facade! {
         ) -> Vec<Result<User, IdentityError>>;
         fn active_org_context(
             realm_id: &RealmId,
+            user_id: &UserId,
             org_id: Option<OrganizationId>,
         ) -> Option<OrganizationId>;
         fn flush_approval_webhook_outbox(realm_id: &RealmId) -> (u64, u64);
