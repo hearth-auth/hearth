@@ -82,7 +82,7 @@ export default defineConfig({
       testMatch: 'accessibility/**/*.spec.ts',
       use: { ...device },
     },
-    // Exploratory: deep crawl with pagination discovery — non-blocking, separate CI job
+    // Exploratory: deep crawl with pagination discovery — ui-nightly.yml
     {
       name: 'exploratory',
       testMatch: 'exploratory/**/*.spec.ts',

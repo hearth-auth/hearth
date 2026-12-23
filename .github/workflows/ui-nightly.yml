@@ -146,7 +146,7 @@ jobs:
           bash tests/ui/pw-run.sh test \
             --project=smoke \
             --project=flows \
-            --project=regression
+            --project=regression ${{ matrix.browser == 'chromium' && '--project=exploratory' || '' }}
 
       # ── HTTPS / TLS path ────────────────────────────────────────────────────
 
