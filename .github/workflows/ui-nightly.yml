@@ -125,7 +125,12 @@ jobs:
           esac
 
       - name: Install Playwright browser — ${{ steps.pw-browser.outputs.name }}
-        run: cd tests/ui && npx playwright install ${{ steps.pw-browser.outputs.name }} --with-deps
+        run: |
+          cd tests/ui
+          deps() { sudo env "PATH=$PATH" timeout -k 10 "$1" npx playwright install-deps ${{ steps.pw-browser.outputs.name }}; }
+          # The runner's default mirror can be too slow to finish. Then use the next one in its list.
+          deps 6m || { sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt && deps 15m; }
+          npx playwright install ${{ steps.pw-browser.outputs.name }}
 
       - name: Wipe dev data (clean slate)
         run: make dev-reset
