@@ -1304,22 +1304,6 @@ identity_facade! {
             source_realm: &RealmId,
             capability: &str,
         ) -> Result<bool, IdentityError>;
-        fn register_spiffe_mapping(
-            realm_id: &RealmId,
-            request: &types::RegisterSpiffeIdRequest,
-        ) -> Result<types::SpiffeIdentityMapping, IdentityError>;
-        fn lookup_agent_by_spiffe_id(
-            realm_id: &RealmId,
-            spiffe_id: &str,
-        ) -> Result<Option<AgentId>, IdentityError>;
-        fn delete_spiffe_mapping(
-            realm_id: &RealmId,
-            agent_id: &AgentId,
-        ) -> Result<(), IdentityError>;
-        fn validate_spiffe_svid(
-            realm_id: &RealmId,
-            der_cert: &[u8],
-        ) -> Result<AgentId, IdentityError>;
     }
     infallible {
         fn login_lockout_remaining(

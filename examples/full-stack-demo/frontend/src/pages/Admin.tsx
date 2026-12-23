@@ -1,6 +1,6 @@
 import { useContext, useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
-import { HearthContext } from "@hearth-auth/sdk";
+import { HearthContext } from "@hearth-auth/sdk/react";
 import UserMenu from "../components/UserMenu.js";
 import { api, type ApiUser } from "../api.js";
 

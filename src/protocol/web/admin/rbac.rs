@@ -416,7 +416,7 @@ pub async fn admin_org_member_assign_role(
         scope,
         assigned_by: Some(session.user_id.clone()),
     };
-    match state.rbac.assign_role(target.id(), &req) {
+    match crate::protocol::admin_auth::assign_role(state.rbac.as_ref(), target.id(), &req) {
         Ok(_) => {
             audit_role_event(
                 &state,

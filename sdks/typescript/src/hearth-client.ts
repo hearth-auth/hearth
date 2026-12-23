@@ -321,7 +321,7 @@ export class HearthClient {
    * `mode` field against `expectedMode` from config.
    *
    * Throws {@link AuthorizationModeMismatchError} when `expectedMode` is set
-   * and the server echoes a different mode. This catches misconfigured
+   * and the answer for an active token echoes a different mode, or none. This catches misconfigured
    * deployments where the resource server and the issuing client disagree on
    * the permission delivery strategy.
    *
@@ -338,7 +338,7 @@ export class HearthClient {
     const result = await ic.introspect(token, tokenTypeHint);
     if (
       this.expectedMode !== undefined &&
-      result.mode !== undefined &&
+      result.active === true &&
       result.mode !== this.expectedMode
     ) {
       throw new AuthorizationModeMismatchError(this.expectedMode, String(result.mode));

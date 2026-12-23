@@ -574,11 +574,13 @@ Creates a new OAuth client. Body fields:
 | `grant_types` | — | Array: `authorization_code`, `client_credentials`, `refresh_token`, `device_code` |
 | `client_secret` | — | Ignored: this endpoint registers public clients and discards any supplied secret (HEA-1750). For a confidential client, register it with DCR (`POST /register`) or the admin console's new-application form, which issue a Hearth-generated secret. The console's *Regenerate secret* only rotates the secret of a client that is already confidential; it refuses a public client, so it cannot turn a client created here into a confidential one. |
 | `access_token_authorization` | — | Authorization mode: `"EMBEDDED"` (default), `"INTROSPECTION"`, `"DECISION"` |
-| `trust_level` | — | `"first_party"` or `"third_party"` (default). `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
+| `trust_level` | — | `"first_party"` or `"third_party"` (default); any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
 
 The `access_token_authorization` field controls how resource servers resolve permissions for tokens issued to this client. See [Token Authorization Modes](rbac.md#token-authorization-modes) for semantics.
 
-> **Security note:** Dynamic Client Registration (`POST /register`) ignores any `trust_level` supplied by the caller and always stores `"third_party"`. Only an admin token can grant `"first_party"` trust via this endpoint.
+> **Security note:** Dynamic Client Registration (`POST /register`) ignores any `trust_level` supplied by the caller and always stores `"third_party"`. Only a caller with `hearth.admin` can grant `"first_party"` trust via this endpoint.
+
+**First-party apps need `hearth.admin`.** A first-party app gets the full permissions of everyone who signs in to it, without a consent screen. So creating one, making an app first-party, and changing, deleting or regenerating the secret of one need `hearth.admin`; other callers get `403`. `hearth.clients.admin` is enough to manage third-party apps and to read all apps.
 
 ```bash
 curl -X POST https://auth.example.com/admin/applications \
@@ -622,7 +624,7 @@ Updates a client. All fields are optional; omitted fields are unchanged.
 | `post_logout_redirect_uris` | Replacement post-logout redirect list |
 | `require_consent` | Whether to show the OAuth consent screen |
 | `access_token_authorization` | `"embedded"`, `"introspection"`, or `"decision"`. Refused with `409` for an application declared in `hearth.yaml` when the value differs from its current mode: set it in `hearth.yaml` instead. |
-| `trust_level` | `"first_party"` or `"third_party"`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
+| `trust_level` | `"first_party"` or `"third_party"`; any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
 
 ```bash
 # Switch a client to decision mode

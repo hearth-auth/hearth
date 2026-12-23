@@ -15,8 +15,8 @@ npm install @hearth-auth/sdk
 # or: yarn add @hearth-auth/sdk  |  pnpm add @hearth-auth/sdk
 ```
 
-**Peer dependencies:** both optional. React 17–19 is needed only for the
-`HearthProvider` and hooks. Next.js 14 or later is needed only for
+**Peer dependencies:** both optional. React 17–19 is needed only for
+`@hearth-auth/sdk/react`. Next.js 14 or later is needed only for
 `@hearth-auth/sdk/nextjs` and `@hearth-auth/sdk/nextjs/edge`. The `HearthClient`
 and `createHearth` factory work in any TypeScript environment.
 
@@ -24,7 +24,8 @@ One package covers the browser and the server:
 
 | Import path | What it gives you |
 |---|---|
-| `@hearth-auth/sdk` | `HearthClient`, token verification, OAuth flows, Express and Fastify middleware, admin client, React hooks, browser auth |
+| `@hearth-auth/sdk` | `HearthClient`, token verification, OAuth flows, Express and Fastify middleware, admin client, browser auth |
+| `@hearth-auth/sdk/react` | `HearthProvider`, `useHasPermission` and the other React hooks |
 | `@hearth-auth/sdk/nextjs` | `withHearthAuth` (Pages Router) and `getHearthClaims` (App Router Route Handlers) |
 | `@hearth-auth/sdk/nextjs/edge` | `hearthEdgeMiddleware` for `middleware.ts` on the Edge Runtime |
 
@@ -160,11 +161,13 @@ import {
   createHearth,
   createHearthAuth,
   HearthApiClient,
+} from "@hearth-auth/sdk";
+import {
   HearthProvider,
   useHasPermission,
   useHasRole,
   useInGroup,
-} from "@hearth-auth/sdk";
+} from "@hearth-auth/sdk/react";
 
 // Initialize once at app startup — handles PKCE, token storage, and silent refresh.
 // The access token stays in memory; see /docs/guides/browser-spa-tokens
@@ -505,23 +508,25 @@ Both take the same options:
 |---|---|
 | `client` | The `HearthClient` to verify with. |
 | `mode` | `"embedded"`, `"introspection"` or `"decision"`. Default: `client.expectedMode`, then `"embedded"`. |
-| `required` | Default `true`. When `false`, a request with no token or a token that does not verify goes through without claims. |
-| `requiredScope`, `requiredRole` | Checked against the verified JWT in every mode. |
-| `requiredPermission` | Checked per `mode` (see below). |
+| `required` | Default `true`. When `false`, a request with no token goes through without claims. A token that is sent must still be valid. Cannot be combined with a guard. |
+| `requiredScope` | Checked against the verified JWT in every mode. |
+| `requiredRole` | Embedded mode: checked against the verified JWT. Introspection mode: against the live roles. Not available in decision mode. |
+| `requiredPermission` | Checked per `mode` (see below). Decision mode needs it. |
 | `organizationId`, `resource` | Sent with the decision-mode `POST /oauth/authorize` call. |
 
 Responses:
 
 | Situation | Status |
 |---|---|
-| No bearer token (with `required`), or the token does not verify | 401 |
+| No bearer token (with `required`), or the token does not verify (also when `required` is `false`) | 401 |
 | `token_type` is `required_action` (even when `required` is `false`) | 401 |
 | Introspection mode: the token is no longer active | 401 |
-| Missing scope, role or permission; decision mode denied; introspection failed or echoed another mode | 403 |
+| Missing scope, role or permission; decision mode denied; introspection failed or echoed no mode or another one | 403 |
+| The issuer's keys cannot be fetched, so the token was not checked | 503 |
 
 Every 401 carries `WWW-Authenticate: Bearer realm="hearth"`. Bodies are JSON:
-`{ "error": "unauthorized" | "forbidden", "error_description": "..." }`. The route handler is
-not called on a 401 or 403.
+`{ "error": "unauthorized" | "forbidden" | "temporarily_unavailable", "error_description": "..." }`. The route handler is
+not called on a 401, 403 or 503.
 
 For another framework, call `authenticateRequest(authorizationHeader, options)`. It returns
 `{ ok: true, claims }` or `{ ok: false, status, headers, body }` for you to send.
@@ -536,7 +541,7 @@ registered OAuth client. The SDK never picks the mode from whether the JWT has a
 |------|-------------|-------------|
 | `embedded` (default) | From the `permissions` claim of the verified JWT. No network call. | Most services |
 | `introspection` | From the live `permissions` returned by `POST /introspect`. Needs `clientId` and `clientSecret`. | You want live permissions without a per-permission decision call |
-| `decision` | `POST /oauth/authorize` decides; the JWT claim is ignored. Needs `realmId`. Any failure is a denial. | Role changes must take effect at once |
+| `decision` | `POST /oauth/authorize` decides; the JWT claim is ignored. Needs `realmId` and `requiredPermission`. Any failure is a denial. | Role changes must take effect at once |
 
 A client that cannot serve the chosen mode makes the middleware factory throw
 `ConfigurationError` at startup, not on the first request.

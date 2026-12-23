@@ -213,11 +213,9 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    pub(super) fn reconcile_declared_protected_resources(
-        &self,
-        realm_id: &RealmId,
+    pub(crate) fn declared_resource_uris(
         declared: &[RegisterProtectedResourceRequest],
-    ) -> Result<ProtectedResourceReconcileReport, IdentityError> {
+    ) -> Result<Vec<String>, IdentityError> {
         let mut canonical: Vec<String> = Vec::with_capacity(declared.len());
         let mut declared_uris: HashSet<String> = HashSet::with_capacity(declared.len());
         for request in declared {
@@ -232,6 +230,16 @@ impl EmbeddedIdentityEngine {
             }
             canonical.push(uri.as_str().to_string());
         }
+        Ok(canonical)
+    }
+
+    pub(super) fn reconcile_declared_protected_resources(
+        &self,
+        realm_id: &RealmId,
+        declared: &[RegisterProtectedResourceRequest],
+    ) -> Result<ProtectedResourceReconcileReport, IdentityError> {
+        let canonical = Self::declared_resource_uris(declared)?;
+        let declared_uris: HashSet<&str> = canonical.iter().map(String::as_str).collect();
 
         let existing = self.list_protected_resources(realm_id)?;
         let mut report = ProtectedResourceReconcileReport::default();

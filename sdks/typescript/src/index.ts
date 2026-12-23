@@ -43,7 +43,8 @@ export {
 } from "./errors.js";
 
 // Mode-aware permission checks and request middleware (HEA-923).
-// Next.js helpers live at `@hearth-auth/sdk/nextjs` and `@hearth-auth/sdk/nextjs/edge`.
+// Next.js helpers live at `@hearth-auth/sdk/nextjs` and `@hearth-auth/sdk/nextjs/edge`,
+// React bindings at `@hearth-auth/sdk/react`: nothing exported here may import a framework.
 export {
   assertMiddlewareOptions,
   authenticateRequest,
@@ -86,15 +87,6 @@ export type {
 } from "./admin.js";
 export { createHearth } from "./hearth.js";
 export type { HearthFacade, HearthHttpClient, HearthOptions } from "./hearth.js";
-export {
-  HearthContext,
-  HearthProvider,
-  useHasPermission,
-  useHasRole,
-  useInGroup,
-  useInOrg,
-} from "./react.js";
-export type { HearthProviderProps } from "./react.js";
 export type {
   AccessTokenAuthorizationMode,
   AuthorizeParams,

@@ -32,6 +32,7 @@ pub use self::sendgrid::SendgridEmailSender;
 pub use self::service::EmailService;
 pub use self::smtp::{smtp_sender_from_config, SmtpEmailSender};
 pub use api_key::ApiKey;
+pub(crate) use branding::branding_from_yaml;
 pub use branding::EmailBranding;
 pub use error::EmailError;
 pub(crate) use mask::mask_email_address;

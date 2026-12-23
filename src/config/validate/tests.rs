@@ -7,6 +7,11 @@ fn validate_oidc(oidc: &OidcYamlConfig, dev_mode: bool) -> Result<(), ConfigErro
 fn validate_token(token: &TokenYamlConfig) -> Result<(), ConfigError> {
     let mut issues = Vec::new();
     super::validate_token_all(token, &mut issues);
+    let config = Config {
+        token: token.clone(),
+        ..Config::default()
+    };
+    crate::config::durations::validate_durations(&config, &mut issues);
     first_error(issues)
 }
 

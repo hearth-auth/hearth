@@ -147,6 +147,7 @@ Summary of the surface this document is responsible for:
 - **JWT claims** carry `roles`, `groups`, `permissions`, and (when org-scoped) `oid`. Clients read these synchronously for authorization decisions. See [openspec/specs/rbac-token-claims/spec.md](../../openspec/specs/rbac-token-claims/spec.md).
 - **`GET /v1/me/permissions`** — live-introspection escape hatch for backends that want to re-resolve permissions during long-running operations without trusting a possibly-stale JWT. See [openspec/specs/rbac-admin-api/spec.md](../../openspec/specs/rbac-admin-api/spec.md).
 - **Admin endpoints** under `/admin/roles`, `/admin/groups`, `/admin/users/{id}/roles`, `/admin/groups/{id}/members`, `/admin/groups/{id}/roles` — full CRUD and introspection. Gated by the `hearth.admin` permission. See [openspec/specs/rbac-admin-api/spec.md](../../openspec/specs/rbac-admin-api/spec.md).
+- **The admin check** is one extractor, `Admin<Permission, RealmRule>` (`src/protocol/http/admin/gate.rs`). A handler that takes it runs only for a caller with that permission, in a realm the caller may act in. `AdminAuth::may_grant` is the one rule for grants: nobody hands out a permission they do not hold. New admin handlers MUST take the extractor as their first argument. The older ones do not take it yet: `structure/admin-check.baseline` lists them, and only shrinks. A console page under `/ui/admin` MUST take `RequireAdmin`. `every_admin_route_takes_the_admin_check` (`tests/entry_point_invariants.rs`) refuses a route without its check.
 - No service-to-service `Check` endpoint; callers decode the JWT locally.
 
 #### Permission-delivery modes and hot-path designation
@@ -297,6 +298,7 @@ Hearth's internal hot path validates tokens via **session lookup**, not signatur
 **Signing:**
 
 - Token signing MUST use asymmetric algorithms only. **Ed25519 (EdDSA)** signs everything Hearth issues and validates. The one exception is RS256 for the **ID tokens** of a client that registered `id_token_signed_response_alg: RS256` (OIDC Core §15.1 interop; see [openspec/specs/oidc-provider/spec.md](../../openspec/specs/oidc-provider/spec.md)). RS256 MUST NOT be accepted by any path that validates an access, refresh, logout or required-action token.
+- A SAML `AuthnRequest` is not a token. Hearth signs it with RSA-SHA256 and the realm's SAML key when the connector sets `sign_authn_requests`, because SAML identity providers do not verify Ed25519 (see [openspec/specs/saml-sp-profile/spec.md](../../openspec/specs/saml-sp-profile/spec.md)). That key signs nothing else.
 - Symmetric signing algorithms (HS256, HS384, HS512) MUST NOT be supported. This eliminates the class of vulnerabilities where a verification key can forge tokens.
 - `alg: none` MUST be rejected unconditionally.
 - Hearth MUST manage its own signing key lifecycle: generation, rotation, and JWKS endpoint for external consumers. Operators MUST NOT need to manually generate or distribute keys in the default configuration.
@@ -429,6 +431,34 @@ The configuration file covers these categories:
 - **Cluster**: node ID, peer addresses, Raft timeouts (Phase 2+)
 - **Observability**: log level, log format (human-readable or JSON), metrics endpoint
 - **Operational**: request queue depth, request timeout, connection limits, graceful shutdown timeout, backup schedule and destination
+
+### 11.4 Adding a Setting
+
+`hearth.yaml` is the only home of a setting. The console and the API show it; they do not store
+a second value for it. To add one:
+
+1. **Key.** Add the field to the block it belongs to, in `src/config/types/`: a realm setting to
+   `RealmYamlConfig` or one of its blocks, a login connector setting to `FederationProviderYaml`,
+   an application setting to `ApplicationYamlConfig`, a server-wide setting to its section of
+   `Config`. Every struct and enum that the file is read into carries `deny_unknown_fields`, also
+   when its type lives outside `src/config/`. In an internally tagged enum, write a variant
+   without fields as `Name {}`: serde ignores unknown keys beside a plain `Name`. A type that is
+   also stored (in `RealmConfig`, for example) does not carry `deny_unknown_fields`: an older
+   server could not read a record with a newer field. Read the file into a separate YAML type and
+   convert it, as `ClaimSourceYaml` does.
+2. **Check.** Refuse a value that Hearth cannot apply in `Config::validate_all`. Start-up, reload,
+   `hearth config validate` and the console's config editor all call it, so a check anywhere else
+   is a check that one of them misses. `validate_all` also converts each realm, so an error from
+   `to_realm_config` counts as a check, and it runs the checks of the reconciler
+   (`reconcile::check_realm`): add a reason to refuse an application, an organization, a connector
+   or a protected resource to the function that both use. A duration goes in the list in
+   `src/config/durations.rs`, which refuses zero, negative and unreadable values. Never discard a
+   value that does not parse (`.ok()`, `_ =>`).
+3. **Effect.** Carry a realm setting into `RealmConfig` in `realm_conversion.rs`; a connector or an
+   application is carried in `src/config/reconcile/`.
+4. **Proof and docs.** Add the key to `EVERY_REALM_SETTING` in `tests/config_settings_home.rs`
+   (realm settings), to `hearth.maximal.yaml` and to `docs/guides/configuration-reference.md`. The
+   tests in that file fail when a key is ignored, or is accepted and changes nothing.
 
 ---
 

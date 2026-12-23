@@ -34,7 +34,7 @@ await auth.handleCallback(p.get('code'), p.get('state')); // tokens stored + aut
 `;
 
 const TS_REACT_SNIPPET = `\
-import { HearthProvider, useHasPermission } from '@hearth-auth/sdk';
+import { HearthProvider, useHasPermission } from '@hearth-auth/sdk/react';
 
 // Wrap your app once at the root — shares the auth context with all children
 function App() {

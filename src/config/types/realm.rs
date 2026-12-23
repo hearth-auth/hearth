@@ -1,8 +1,9 @@
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use super::RealmWebYaml;
-use crate::identity::claims_config::ClaimMapping;
-use crate::identity::email::EmailBranding;
+use crate::core::ClaimValue;
+use crate::identity::claims_config::{CanonicalUserField, ClaimMapping, ClaimSource};
+use crate::identity::email::{branding_from_yaml, EmailBranding};
 use crate::identity::migration::MigrateConflictPolicy;
 use crate::identity::{AccessTokenAuthorization, ClientTrustLevel};
 
@@ -360,7 +361,8 @@ pub struct ProtectedResourceYamlConfig {
 #[serde(deny_unknown_fields)]
 pub struct ClaimMappingYaml {
     pub claim: String,
-    pub source: crate::identity::claims_config::ClaimSource,
+    #[serde(deserialize_with = "claim_source")]
+    pub source: ClaimSource,
     #[serde(default)]
     pub include_in_access_token: Option<bool>,
     #[serde(default)]
@@ -373,6 +375,34 @@ pub struct ClaimMappingYaml {
     pub required_scopes: Option<Vec<String>>,
     #[serde(default)]
     pub allowed_clients: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
+enum ClaimSourceYaml {
+    RolesFromAssignments {},
+    GroupsFromMemberships {},
+    EffectivePermissions {},
+    OrgContext {},
+    CanonicalUserField { field: CanonicalUserField },
+    UserAttribute { attribute: String },
+    RoleSubset { prefix: String },
+    Constant { value: ClaimValue },
+    Omit {},
+}
+
+fn claim_source<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ClaimSource, D::Error> {
+    Ok(match ClaimSourceYaml::deserialize(deserializer)? {
+        ClaimSourceYaml::RolesFromAssignments {} => ClaimSource::RolesFromAssignments,
+        ClaimSourceYaml::GroupsFromMemberships {} => ClaimSource::GroupsFromMemberships,
+        ClaimSourceYaml::EffectivePermissions {} => ClaimSource::EffectivePermissions,
+        ClaimSourceYaml::OrgContext {} => ClaimSource::OrgContext,
+        ClaimSourceYaml::CanonicalUserField { field } => ClaimSource::CanonicalUserField { field },
+        ClaimSourceYaml::UserAttribute { attribute } => ClaimSource::UserAttribute { attribute },
+        ClaimSourceYaml::RoleSubset { prefix } => ClaimSource::RoleSubset { prefix },
+        ClaimSourceYaml::Constant { value } => ClaimSource::Constant { value },
+        ClaimSourceYaml::Omit {} => ClaimSource::Omit,
+    })
 }
 
 impl ClaimMappingYaml {
@@ -419,7 +449,7 @@ pub struct ClaimsYamlConfig {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RealmEmailYaml {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "branding_from_yaml")]
     pub branding: Option<EmailBranding>,
 }
 
@@ -698,6 +728,8 @@ pub struct FederationProviderYaml {
     #[serde(default)]
     pub idp_certificate_pem: Option<String>,
     #[serde(default)]
+    pub portal_sign_in: Option<bool>,
+    #[serde(default)]
     pub sign_authn_requests: Option<bool>,
     #[serde(default)]
     pub want_assertions_signed: Option<bool>,
@@ -729,6 +761,7 @@ impl FederationProviderYaml {
             sso_url: None,
             slo_url: None,
             idp_certificate_pem: None,
+            portal_sign_in: None,
             sign_authn_requests: None,
             want_assertions_signed: None,
             trust_asserted_email: None,

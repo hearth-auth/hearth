@@ -85,7 +85,9 @@
   </dl>
 </div>
 
+{% if let Some(url) = callback_url %}
 <div class="mt-6 rounded-md bg-ht-surface-elevated p-4 ring-1 ring-divider-subtle">
-  <p class="text-xs text-ht-content-muted">Callback URL for this provider: <code class="font-mono">{{ callback_url }}</code></p>
+  <p class="text-xs text-ht-content-muted">{% if idp.kind == "saml" %}ACS URL{% else %}Callback URL{% endif %} for this provider: <code class="font-mono">{{ url }}</code></p>
 </div>
+{% endif %}
 {% endblock %}
