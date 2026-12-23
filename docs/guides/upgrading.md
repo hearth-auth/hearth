@@ -532,6 +532,26 @@ providers are not affected.
 If a provider takes only one address, change it right after the upgrade. Sign-in through that
 provider may not work between the two steps.
 
+### Tokens from before v5.0.0
+
+v5.0.0 names the kind of each token in its header and refuses tokens without it. So every token from
+an earlier version stops working with the upgrade, even if it has not expired:
+
+- **Access tokens**, also of service clients, and operator tokens from the admin console or
+  `hearth admin token` answer `401`. Introspection says `"active": false`.
+- **Refresh tokens** answer `400` with `invalid_grant`.
+
+What to do:
+
+1. Tell your users that they sign in once more in every application. An application that follows the
+   OAuth standard starts that sign-in by itself after `invalid_grant`.
+2. After the upgrade, create new operator tokens, and give them to every script and metrics scraper
+   that holds one.
+
+The signing keys stay, so applications and APIs need no new key set. Client secrets and the SCIM
+token of `hearth.yaml` also keep working, and an ID token from before the upgrade still works as
+`id_token_hint` at sign-out.
+
 ### Objects stored twice under one name
 
 Up to v4.18.7, nodes that started at the same moment could store a protected resource, a role or
@@ -545,7 +565,9 @@ application changes nowhere else. Before the upgrade:
 
 1. An application without `trust_level` becomes third party: its users see a consent page, its
    tokens carry only what the granted scopes allow, and each token request must name a scope. For
-   your own applications, add `trust_level: first_party`.
+   your own applications, add `trust_level: first_party`. This includes an application whose token a
+   script or tool uses for the admin API: as a third party it gets `403`, because its token no longer
+   carries the user's permissions.
 2. If you generated a new secret for an application of the file, write that secret into
    `client_secret`. The file's value replaces the stored one.
 3. Write into the file what you set for such an application over the admin API or in the console,
