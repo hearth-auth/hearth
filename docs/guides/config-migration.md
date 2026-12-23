@@ -54,6 +54,8 @@ realms:
       on_conflict: skip
 ```
 
+A move or a copy runs at the start of Hearth only. A configuration reload (`SIGHUP`) of a file with an unfinished `migrate_from` or `copy_from` is refused and changes nothing.
+
 One source realm goes to one destination realm. When two realms name the same source in `migrate_from` or `copy_from`, the configuration is refused and the message names both realms.
 
 ### Conflict resolution
@@ -88,7 +90,7 @@ Organizations are matched by the slug alone. The log names each pair with the na
 
 When the destination realm does not have one of these records:
 
-- **A move (`migrate_from`)** does not start for this user. The account stays in the source realm, and the destination realm has nothing of it. The log has one warning for each of these users, with the user ID and what is missing, and the migration history shows the migration as failed. Add what is missing and start Hearth again. The user then moves as the source realm has them at that time.
+- **A move (`migrate_from`)** does not start for this user. The account stays in the source realm, and the destination realm has nothing of it. The log has one warning for each of these users, with the user ID and what is missing, and the migration history shows the migration as failed. Add what is missing and start Hearth again. The user then moves as the source realm has them at that time. Until then the user signs in to the source realm. When `hearth.yaml` no longer has the source realm, that realm is archived and this user cannot sign in at all, so leave the source realm in the file until the history shows the migration as completed.
 - **A copy (`copy_from`)** goes on, and the log names what each user did not get.
 
 **Administrator rights are never carried over.** A role, group or permission that gives them is only named in the log, and the account still moves. Name the administrators of the source realm again in the destination realm before the move.
@@ -117,7 +119,9 @@ To see what a move will leave out, run it as `copy_from` in a copy of the data d
 
 ### A move in a cluster
 
-A cluster does not run `migrate_from` or `copy_from`. Do the move on one node alone, from a backup, and build the cluster again from its store. Sign-in is not possible during this time.
+A node with a `cluster:` section does not run `migrate_from` or `copy_from`, whatever the number of nodes. Each node logs an error at the start that names the move, and nobody is moved. If the file no longer has the source realm, that realm is archived and its users cannot sign in: put it back.
+
+Do the move on one node alone, from a backup, and build the cluster again from its store. Sign-in is not possible during this time.
 
 1. Stop client writes and take a backup of the running cluster with every realm and the system realm.
 2. Stop every node. Keep the old data directories, and do not start a node on them again after step 6.

@@ -14,6 +14,7 @@ use hearth::identity::IdentityEngine;
 use hearth::protocol::http::AppState;
 use hearth::protocol::web::WebState;
 use hearth::protocol::{http, web};
+use hearth::storage::StorageEngine;
 
 use super::background::AuditChain;
 use super::guards::RequestGuards;
@@ -27,6 +28,7 @@ pub(super) struct Protocol {
     pub(super) app_router: axum::Router,
     pub(super) reload_notify: Arc<Notify>,
     pub(super) reload_config_path: Option<PathBuf>,
+    pub(super) storage: Arc<dyn StorageEngine>,
 }
 
 pub(super) fn build_router(
@@ -151,6 +153,7 @@ pub(super) fn build_router(
         app_router,
         reload_notify,
         reload_config_path,
+        storage: Arc::clone(&node.storage),
     })
 }
 

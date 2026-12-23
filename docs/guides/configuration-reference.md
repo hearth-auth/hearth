@@ -1891,7 +1891,7 @@ See `examples/large-scale-demo/` and `make seed-large` for a ready-to-run setup.
 
 ### `realms.<name>` — Migration Controls
 
-Three fields trigger one-shot realm data migrations during startup reconciliation. **Remove them from YAML after the migration completes** — the reconciler marks the flag consumed, and leaving them in has no effect on subsequent restarts, but keeping them prevents accidental re-migration after future config reloads.
+Three fields trigger one-shot realm data migrations during startup reconciliation. A node with a `cluster:` section does not run `migrate_from` or `copy_from` ([a move in a cluster](config-migration.md#a-move-in-a-cluster)), and a reload of a file with an unfinished one is refused. **Remove them from YAML after the migration completes** — the reconciler marks the flag consumed, and leaving them in has no effect on subsequent restarts, but keeping them prevents accidental re-migration after future config reloads.
 
 | Field | Type | Description |
 |-------|------|-------------|

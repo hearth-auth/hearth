@@ -3,13 +3,14 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 
 use hearth::config::reconcile::{MigrationHistoryRecord, MigrationHistoryStatus, OrphanRecord};
-use hearth::config::{Config, RealmYamlConfig};
+use hearth::config::Config;
 use hearth::identity::migration::cross_realm::{
     CrossRealmMigrationError, CrossRealmMigrationReport,
 };
 
 use super::identity::Engines;
 use super::storage::NodeStorage;
+use crate::cli::config_cmd::{migration_source, unfinished_moves};
 use crate::cli::rbac::log_orphaned_references;
 use crate::cli::startup_panel::log_verbose_startup_diagnostics;
 
@@ -64,7 +65,13 @@ pub(super) async fn reconcile_config(
         });
     }
 
-    run_realm_migrations(config, node, engines);
+    if config.cluster.is_none() {
+        run_realm_migrations(config, node, engines);
+    } else if let Some(moves) =
+        unfinished_moves(config, engines.identity.as_ref(), node.storage.as_ref())
+    {
+        error!("{moves}");
+    }
 
     log_orphaned_references(engines.identity.as_ref(), engines.rbac.as_ref(), config);
 
@@ -337,14 +344,6 @@ fn migration_status(report: &CrossRealmMigrationReport) -> MigrationHistoryStatu
         MigrationHistoryStatus::CompletedWithSkips
     } else {
         MigrationHistoryStatus::Completed
-    }
-}
-
-fn migration_source(realm_cfg: &RealmYamlConfig) -> Option<(&str, bool)> {
-    match (&realm_cfg.migrate_from, &realm_cfg.copy_from) {
-        (Some(src), _) => Some((src.as_str(), true)),
-        (None, Some(src)) => Some((src.as_str(), false)),
-        (None, None) => None,
     }
 }
 

@@ -561,11 +561,13 @@ URLs, such as `users` or `webhooks`, or an entry of `security.reserved_slugs`, s
 you already have such a realm and the name is in `security.reserved_slugs`, set that list without the
 name.
 
-For a word of the admin URLs, move the users to a realm with another name:
+For a word of the admin URLs, move the users to a realm with another name. Try the steps on a copy
+of the data directory first: a user who cannot move stays in the old realm, which is archived, and
+cannot sign in until the move is complete.
 
 1. Stop Hearth and make a backup. `migrate_from` deletes each moved user from the old realm.
 2. Declare the new realm. Write its applications, roles, groups, permissions and sign-in providers
-   into `hearth.yaml`.
+   into `hearth.yaml`, also those that were made in the console or over the API.
 3. Set `migrate_from: <old name>` on the new realm, remove the old realm from the file and run
    `hearth config validate`.
 4. Start Hearth. The log names each user who could not move, with the reason, and everything of a

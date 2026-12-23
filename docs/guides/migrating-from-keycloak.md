@@ -104,7 +104,9 @@ hearth migrate keycloak \
 | `--realm <uuid>` | Force the realm to a specific UUID instead of using the one from the export. Useful when you need a predictable realm ID to match pre-configured applications. |
 | `--dry-run` | Validate without writing (see Step 2). |
 
-The command prints the same migration report as the dry run, but this time all records are written to the WAL. The operation is atomic at the record level — if the process is interrupted mid-import, WAL replay on next startup discards any incomplete records and you can re-run the import.
+The command prints the same migration report as the dry run, but this time all records are written to the store.
+
+If the import is interrupted, a part of the users is in the store, and a second run is refused because the realm already exists. Import into a new, empty data directory: then delete that directory and run the import again. If the directory already holds other realms, stop Hearth and make a backup before the import, and restore the backup into an empty directory before you try again.
 
 ---
 

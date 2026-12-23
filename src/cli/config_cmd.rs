@@ -5,9 +5,11 @@ use std::sync::Arc;
 
 use tracing::{error, info, warn};
 
-use hearth::config::{Config, ValidationIssue};
+use hearth::config::{Config, RealmYamlConfig, ValidationIssue};
+use hearth::identity::migration::cross_realm::migration_completed;
 use hearth::identity::IdentityEngine;
 use hearth::rbac::RbacEngine;
+use hearth::storage::StorageEngine;
 
 pub(crate) fn effective_config_path(config_path: Option<&std::path::Path>) -> Option<PathBuf> {
     if let Some(path) = config_path {
@@ -51,9 +53,55 @@ pub(crate) fn load_config(
     Ok(config)
 }
 
+pub(crate) fn migration_source(realm_cfg: &RealmYamlConfig) -> Option<(&str, bool)> {
+    match (&realm_cfg.migrate_from, &realm_cfg.copy_from) {
+        (Some(src), _) => Some((src.as_str(), true)),
+        (None, Some(src)) => Some((src.as_str(), false)),
+        (None, None) => None,
+    }
+}
+
+pub(crate) fn unfinished_moves(
+    config: &Config,
+    engine: &dyn IdentityEngine,
+    storage: &dyn StorageEngine,
+) -> Option<String> {
+    let is_unfinished = |source: &str| {
+        !matches!(engine.get_realm_by_name(source), Ok(None))
+            && !matches!(migration_completed(storage, source), Ok(true))
+    };
+    let mut moves: Vec<String> = config
+        .realms
+        .iter()
+        .flatten()
+        .filter_map(|(name, realm)| Some((name, migration_source(realm)?.0)))
+        .filter(|(_, source)| is_unfinished(source))
+        .map(|(name, source)| format!("from '{source}' to '{name}'"))
+        .collect();
+    if moves.is_empty() {
+        return None;
+    }
+    moves.sort();
+    let moves = moves.join(", ");
+    Some(if config.cluster.is_some() {
+        format!(
+            "a cluster does not move or copy the users of a realm ({moves}). They stay in the \
+             source realm, and cannot sign in when hearth.yaml no longer has that realm. Put the \
+             realm back and remove `migrate_from` and `copy_from`, or follow \"A move in a \
+             cluster\" in docs/guides/config-migration.md"
+        )
+    } else {
+        format!(
+            "a reload does not move or copy the users of a realm ({moves}); the next start of \
+             Hearth does"
+        )
+    })
+}
+
 pub(crate) fn run_config_reconciliation(
     engine: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
+    storage: &dyn StorageEngine,
     config_path: Option<&std::path::Path>,
     dev: bool,
     registry: &hearth::core::SwapCell<hearth::rbac::registry::PermissionRegistry>,
@@ -65,6 +113,11 @@ pub(crate) fn run_config_reconciliation(
             return;
         }
     };
+
+    if let Some(moves) = unfinished_moves(&config, engine, storage) {
+        error!("the configuration was not reloaded, nothing was changed: {moves}");
+        return;
+    }
 
     match hearth::config::reconcile::reconcile_realms(engine, rbac, &config) {
         Ok(report) => {

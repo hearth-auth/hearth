@@ -945,6 +945,20 @@ fn what_changed_in_the_source_after_the_copy_is_not_lost_without_a_word() {
 }
 
 #[test]
+fn the_source_keeps_a_user_whom_the_destination_no_longer_has() {
+    let portal = moved_but_still_in_the_source();
+    portal
+        .engine
+        .delete_user(&portal.destination, &portal.user)
+        .expect("delete the copy");
+
+    let report = portal.move_to(&portal.destination).expect("move");
+
+    assert_eq!((report.migrated, report.failed), (0, 1), "{report:?}");
+    assert!(portal.in_source());
+}
+
+#[test]
 fn a_disabled_user_is_not_active_in_the_destination() {
     let portal = Portal::new();
     portal.define(&portal.source, Access::Group, "docs.read");

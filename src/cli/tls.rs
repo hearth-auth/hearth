@@ -13,6 +13,7 @@ use hearth::protocol::tls::{
     build_reloadable_server_config, ReloadableClientVerifier, ReloadableTlsConfig, TlsConfigParams,
 };
 use hearth::rbac::RbacEngine;
+use hearth::storage::StorageEngine;
 
 use crate::cli::config_cmd::run_config_reconciliation;
 use crate::cli::serve::shutdown_requested;
@@ -59,6 +60,7 @@ pub(crate) async fn run_serve_tls(
     shutdown_signal: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
     identity_engine: Arc<dyn IdentityEngine>,
     rbac_engine: Arc<dyn RbacEngine>,
+    storage: Arc<dyn StorageEngine>,
     permission_registry: RegistrySwap,
     reload_config_path: Option<PathBuf>,
     dev: bool,
@@ -101,7 +103,6 @@ pub(crate) async fn run_serve_tls(
         let rbac = rbac_engine;
         let registry = permission_registry;
         let cfg_path = reload_config_path;
-        let is_dev = dev;
         tokio::spawn(async move {
             let mut sig = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
                 .expect("failed to register SIGHUP handler");
@@ -131,13 +132,15 @@ pub(crate) async fn run_serve_tls(
                     }
                 }
                 let (engine, rbac) = (Arc::clone(&engine), Arc::clone(&rbac));
+                let storage = Arc::clone(&storage);
                 let (cfg_path, registry) = (cfg_path.clone(), Arc::clone(&registry));
                 let reload = tokio::task::spawn_blocking(move || {
                     run_config_reconciliation(
                         engine.as_ref(),
                         rbac.as_ref(),
+                        storage.as_ref(),
                         cfg_path.as_deref(),
-                        is_dev,
+                        dev,
                         &registry,
                     );
                 });

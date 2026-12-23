@@ -109,7 +109,7 @@ hearth migrate auth0 \
 | `--realm <uuid>` | Force the realm to a specific UUID instead of the tenant's `id` field (or a fresh UUID). Useful for predictable realm IDs that your apps reference. |
 | `--dry-run` | Validate without writing. |
 
-The import is atomic at the WAL record level. If interrupted, re-running the import converges to a clean state.
+If the import is interrupted, a part of the users is in the store, and a second run is refused because the realm already exists. Import into a new, empty data directory: then delete that directory and run the import again. If the directory already holds other realms, stop Hearth and make a backup before the import, and restore the backup into an empty directory before you try again.
 
 ---
 

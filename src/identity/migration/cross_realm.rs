@@ -118,7 +118,7 @@ pub fn execute_cross_realm_migration(
     let mut report = CrossRealmMigrationReport::default();
 
     let completed_key = keys::config_migration_completed_key(src_slug);
-    if storage.get(&sys, &completed_key).unwrap_or(None).is_some() {
+    if migration_completed(storage, src_slug)? {
         info!(
             src_slug,
             "cross-realm migration already completed; skipping"
@@ -220,6 +220,17 @@ pub fn execute_cross_realm_migration(
     );
 
     Ok(report)
+}
+
+pub fn migration_completed(
+    storage: &dyn StorageEngine,
+    src_slug: &str,
+) -> Result<bool, CrossRealmMigrationError> {
+    let key = keys::config_migration_completed_key(src_slug);
+    storage
+        .get(&keys::system_realm_id(), &key)
+        .map(|row| row.is_some())
+        .map_err(|e| not_started(src_slug, &e))
 }
 
 fn not_started(src_slug: &str, reason: &dyn std::fmt::Display) -> CrossRealmMigrationError {
@@ -500,6 +511,10 @@ fn try_migrate_user(
     report.add_notes(&user, notes);
 
     if opts.move_semantics {
+        engine
+            .get_user(dst_realm_id, user_id)
+            .map_err(|e| format!("the user in the destination cannot be read: {e}"))?
+            .ok_or("the destination does not have the user any more")?;
         engine
             .remove_moved_user(src_realm_id, user_id)
             .map_err(|e| {
