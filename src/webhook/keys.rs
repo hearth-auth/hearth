@@ -1,7 +1,8 @@
-use crate::core::{Timestamp, WebhookDeliveryId, WebhookId};
+use crate::core::{AuditEventId, Timestamp, WebhookDeliveryId, WebhookId};
 
 const SUB_PREFIX: &str = "wh:sub:";
 const DLV_PREFIX: &str = "wh:dlv:";
+const PENDING_PREFIX: &str = "wh:pending:";
 
 fn pad_ts(ts: Timestamp) -> String {
     format!("{:019}", ts.as_micros())
@@ -35,6 +36,19 @@ pub(crate) fn dlv_scan_prefix_for_webhook(webhook_id: &WebhookId) -> Vec<u8> {
 
 pub(crate) fn dlv_scan_prefix() -> Vec<u8> {
     DLV_PREFIX.as_bytes().to_vec()
+}
+
+pub(crate) fn pending_key(webhook_id: &WebhookId, event_id: &AuditEventId) -> Vec<u8> {
+    format!(
+        "{PENDING_PREFIX}{}:{}",
+        webhook_id.as_uuid(),
+        event_id.as_uuid()
+    )
+    .into_bytes()
+}
+
+pub(crate) fn pending_scan_prefix() -> Vec<u8> {
+    PENDING_PREFIX.as_bytes().to_vec()
 }
 
 pub(crate) fn prefix_end(prefix: &[u8]) -> Vec<u8> {

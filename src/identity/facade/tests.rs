@@ -2,8 +2,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::{off_thread, IdentityFacade, FACADE_METHODS};
-use crate::audit::{AuditEngine, EmbeddedAuditEngine};
-use crate::core::{Clock, FakeClock, RealmId, Timestamp};
+use crate::audit::{
+    Actor, AuditAction, AuditContext, AuditEngine, AuditQuery, EmbeddedAuditEngine,
+};
+use crate::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
 use crate::identity::credentials::CredentialConfig;
 use crate::identity::prelude::*;
 use crate::identity::{CreateRealmRequest, EmbeddedIdentityEngine, IdentityConfig, IdentityError};
@@ -101,6 +103,16 @@ fn every_public_trait_of_a_file_gives_its_methods() {
 }
 
 fn engine() -> (tempfile::TempDir, Arc<dyn IdentityEngine>, RealmId) {
+    let (dir, engine, realm, _audit) = audited_engine();
+    (dir, engine, realm)
+}
+
+fn audited_engine() -> (
+    tempfile::TempDir,
+    Arc<dyn IdentityEngine>,
+    RealmId,
+    Arc<dyn AuditEngine>,
+) {
     let dir = tempfile::tempdir().unwrap();
     let storage = Arc::new(
         EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf())).unwrap(),
@@ -117,7 +129,7 @@ fn engine() -> (tempfile::TempDir, Arc<dyn IdentityEngine>, RealmId) {
             credential: CredentialConfig::fast_for_testing(),
             ..IdentityConfig::default()
         },
-        audit,
+        Arc::clone(&audit),
     )
     .unwrap();
     let realm = engine
@@ -128,7 +140,7 @@ fn engine() -> (tempfile::TempDir, Arc<dyn IdentityEngine>, RealmId) {
         .unwrap()
         .id()
         .clone();
-    (dir, Arc::new(engine), realm)
+    (dir, Arc::new(engine), realm, audit)
 }
 
 #[test]
@@ -149,7 +161,7 @@ fn the_facade_lists_every_engine_method_once() {
 #[tokio::test]
 async fn a_blocking_call_runs_off_the_calling_thread() {
     let caller = std::thread::current().id();
-    let ran_on = off_thread("probe", || Ok(std::thread::current().id()))
+    let ran_on = off_thread("probe", None, || Ok(std::thread::current().id()))
         .await
         .unwrap();
     assert_ne!(ran_on, caller);
@@ -157,7 +169,8 @@ async fn a_blocking_call_runs_off_the_calling_thread() {
 
 #[tokio::test]
 async fn a_panicking_call_becomes_an_internal_error() {
-    let result: Result<(), IdentityError> = off_thread("probe", || panic!("engine bug")).await;
+    let result: Result<(), IdentityError> =
+        off_thread("probe", None, || panic!("engine bug")).await;
     match result {
         Err(IdentityError::Internal { reason }) => assert!(reason.contains("probe"), "{reason}"),
         other => panic!("expected an internal error, got {other:?}"),
@@ -211,4 +224,47 @@ fn a_hot_path_method_answers_without_a_runtime() {
         !matches!(error, IdentityError::Internal { .. }),
         "{error:?}"
     );
+}
+
+#[tokio::test]
+async fn a_change_made_through_an_acting_facade_names_the_person() {
+    let (_dir, engine, realm, audit) = audited_engine();
+    let facade = IdentityFacade::new(engine);
+    let admin = UserId::generate();
+    let as_admin = facade.acting_as(AuditContext {
+        actor: Actor::User(admin.clone()),
+        metadata: None,
+    });
+    let request = |email: &str| crate::identity::CreateUserRequest {
+        email: email.to_owned(),
+        display_name: "User".to_owned(),
+        first_name: "Some".to_owned(),
+        last_name: "User".to_owned(),
+        attributes: std::collections::BTreeMap::new(),
+    };
+    let by_admin = as_admin
+        .create_user(&realm, &request("a@example.com"))
+        .await
+        .unwrap();
+    let by_nobody = facade
+        .create_user(&realm, &request("b@example.com"))
+        .await
+        .unwrap();
+
+    let events = audit
+        .query(&AuditQuery {
+            action: Some(AuditAction::UserCreated),
+            ..AuditQuery::for_realm(realm)
+        })
+        .unwrap();
+    let written: std::collections::BTreeMap<_, _> = events
+        .iter()
+        .map(|e| (e.resource_id.clone(), e.actor.clone()))
+        .collect();
+    let expected = [
+        (by_admin.id(), admin.as_uuid().to_string()),
+        (by_nobody.id(), "system".to_owned()),
+    ]
+    .map(|(user, actor)| (user.as_uuid().to_string(), actor));
+    assert_eq!(written, expected.into());
 }
