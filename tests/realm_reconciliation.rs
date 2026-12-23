@@ -781,3 +781,67 @@ async fn no_file_can_archive_an_organization_that_was_created_at_runtime() {
         assert_eq!(stored.status(), OrganizationStatus::Active, "{file}");
     }
 }
+
+#[tokio::test]
+async fn a_role_made_by_hand_with_other_rights_is_a_named_failure() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let role = |name: &str, permission: &str| hearth::config::RoleYamlConfig {
+        name: name.to_string(),
+        description: None,
+        permissions: vec![permission.to_string()],
+        parents: vec![],
+        scope_kind: None,
+    };
+    let start = |roles: Vec<hearth::config::RoleYamlConfig>| {
+        let declared = |name: &str| hearth::config::PermissionYamlConfig {
+            name: name.to_string(),
+            display_name: name.to_string(),
+            description: None,
+            category: None,
+        };
+        let realm = RealmYamlConfig {
+            permissions: Some(vec![declared("payments.refund"), declared("till.open")]),
+            roles: Some(roles),
+            ..RealmYamlConfig::default()
+        };
+        let realms = HashMap::from([("portal".to_string(), realm)]);
+        reconcile_realms(
+            harness.identity(),
+            harness.authz(),
+            &config_with_realms(Some(realms)),
+        )
+    };
+    start(vec![]).expect("first start");
+    let realm = harness.identity().get_realm_by_name("portal").unwrap();
+    let realm = realm.expect("portal").id().clone();
+    let by_hand = harness
+        .rbac()
+        .create_role(
+            &realm,
+            &hearth::rbac::CreateRoleRequest {
+                name: "cashier".to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("role made by hand");
+
+    let refused = start(vec![
+        role("cashier", "payments.refund"),
+        role("clerk", "till.open"),
+    ])
+    .expect_err("the file and the role differ")
+    .to_string();
+
+    for part in ["portal", "roles.cashier", "rename", "delete"] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    let named = |name: &str| harness.rbac().get_role_by_name(&realm, name).unwrap();
+    assert_eq!(named("cashier"), Some(by_hand.clone()));
+    assert!(named("clerk").is_some(), "the other roles are applied");
+
+    harness
+        .rbac()
+        .delete_role(&realm, &by_hand.id, false)
+        .expect("the way out that the message names");
+    start(vec![role("cashier", "payments.refund")]).expect("the role comes from the file");
+}

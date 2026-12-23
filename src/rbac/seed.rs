@@ -172,6 +172,10 @@ const SEED_ROLES: &[SeedRoleSpec] = &[
     },
 ];
 
+pub(crate) fn is_seed_role(name: &str) -> bool {
+    SEED_ROLES.iter().any(|spec| spec.name == name)
+}
+
 fn seed_scope_map() -> Vec<(&'static str, Option<Vec<&'static str>>)> {
     vec![
         ("openid", None),

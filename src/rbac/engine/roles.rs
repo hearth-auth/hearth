@@ -68,6 +68,7 @@ impl RoleEngine for EmbeddedRbacEngine {
         let now = self.clock.now();
         self.modify_role(realm_id, role_id, |role| {
             Self::refuse_yaml_managed_role(role)?;
+            let before = role.clone();
             if let Some(name) = &req.name {
                 role.name.clone_from(name);
             }
@@ -85,6 +86,9 @@ impl RoleEngine for EmbeddedRbacEngine {
             }
             if let Some(status) = req.status {
                 role.status = status;
+            }
+            if *role != before {
+                role.yaml_managed = false;
             }
             role.updated_at = now;
             Ok(())

@@ -285,3 +285,127 @@ async fn reconcile_roles_still_repairs_a_yaml_managed_role() {
         "the engine refuses a runtime edit: {err}"
     );
 }
+
+fn cashier(permissions: &[&str], parents: &[&str]) -> RoleSpec {
+    RoleSpec {
+        name: "cashier".to_string(),
+        description: Some("From the file".to_string()),
+        permissions: permissions.iter().map(ToString::to_string).collect(),
+        parent_names: parents.iter().map(ToString::to_string).collect(),
+        scope_kind: RoleScopeKind::Realm,
+    }
+}
+
+fn made_by_hand(
+    h: &common::TestHarness,
+    realm: &RealmId,
+    name: &str,
+    permissions: &[&str],
+    parents: &[&hearth::rbac::RoleId],
+) -> hearth::rbac::RoleId {
+    let permissions = permissions.iter().map(|p| Permission::new(*p).unwrap());
+    let role = h.rbac().create_role(
+        realm,
+        &hearth::rbac::CreateRoleRequest {
+            name: name.to_string(),
+            permissions: permissions.collect(),
+            parent_roles: parents.iter().map(|id| (*id).clone()).collect(),
+            ..Default::default()
+        },
+    );
+    role.unwrap().id
+}
+
+fn assert_refused(refused: &Result<(), hearth::rbac::RbacError>) {
+    assert!(
+        matches!(
+            refused,
+            Err(hearth::rbac::RbacError::RoleMadeByHand { name }) if name == "cashier"
+        ),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_file_does_not_take_over_a_role_made_by_hand_with_other_rights() {
+    let h = common::TestHarness::in_process().await.unwrap();
+    let realm = RealmId::generate();
+    let role = made_by_hand(&h, &realm, "cashier", &["till.open"], &[]);
+    let before = h.rbac().get_role(&realm, &role).unwrap();
+
+    assert_refused(
+        &h.rbac()
+            .reconcile_roles(&realm, &[cashier(&["till.open", "payments.refund"], &[])]),
+    );
+    let mut for_organizations = cashier(&["till.open"], &[]);
+    for_organizations.scope_kind = RoleScopeKind::Organization;
+    assert_refused(&h.rbac().reconcile_roles(&realm, &[for_organizations]));
+
+    assert_eq!(h.rbac().get_role(&realm, &role).unwrap(), before);
+}
+
+#[tokio::test]
+async fn the_file_takes_over_a_role_made_by_hand_with_the_same_rights() {
+    let h = common::TestHarness::in_process().await.unwrap();
+    let realm = RealmId::generate();
+    let base = made_by_hand(&h, &realm, "base", &["till.open"], &[]);
+    let role = made_by_hand(&h, &realm, "cashier", &["payments.refund"], &[&base]);
+
+    h.rbac()
+        .reconcile_roles(&realm, &[cashier(&["till.open", "payments.refund"], &[])])
+        .unwrap();
+
+    let stored = h.rbac().get_role(&realm, &role).unwrap().unwrap();
+    assert!(stored.yaml_managed);
+    assert_eq!(stored.parent_roles, []);
+    h.rbac()
+        .reconcile_roles(&realm, &[cashier(&["till.close"], &[])])
+        .expect("from now on the role follows the file");
+}
+
+#[tokio::test]
+async fn a_role_that_left_the_file_and_was_changed_by_hand_is_not_taken_over() {
+    let h = common::TestHarness::in_process().await.unwrap();
+    let realm = RealmId::generate();
+    let mut clerk = cashier(&["till.open"], &[]);
+    clerk.name = "clerk".to_string();
+    h.rbac()
+        .reconcile_roles(&realm, std::slice::from_ref(&clerk))
+        .unwrap();
+    h.rbac()
+        .archive_removed_roles(&realm, &std::collections::HashSet::new())
+        .unwrap();
+    let role = h.rbac().get_role_by_name(&realm, "clerk").unwrap().unwrap();
+    h.rbac()
+        .reconcile_roles(&realm, &[clerk])
+        .expect("a role that only left the file comes back with it");
+    h.rbac()
+        .archive_removed_roles(&realm, &std::collections::HashSet::new())
+        .unwrap();
+
+    h.rbac()
+        .update_role(
+            &realm,
+            &role.id,
+            &hearth::rbac::UpdateRoleRequest {
+                name: Some("cashier".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert_refused(
+        &h.rbac()
+            .reconcile_roles(&realm, &[cashier(&["payments.refund"], &[])]),
+    );
+}
+
+#[tokio::test]
+async fn the_file_may_extend_a_built_in_role_of_a_new_realm() {
+    let h = common::TestHarness::in_process().await.unwrap();
+    let realm = RealmId::generate();
+    h.rbac().seed_realm(&realm).unwrap();
+    let mut member = cashier(&["till.open"], &[]);
+    member.name = "realm.member".to_string();
+    h.rbac().reconcile_roles(&realm, &[member]).unwrap();
+}

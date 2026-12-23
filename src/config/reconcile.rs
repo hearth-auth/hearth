@@ -625,7 +625,7 @@ fn reconcile_declared_realms(
         let Some(Some(realm_id)) = failures.keep(name, "settings", stored) else {
             continue;
         };
-        reconcile_rbac_for_realm(rbac, &realm_id, name, yaml_cfg);
+        reconcile_rbac_for_realm(rbac, &realm_id, name, yaml_cfg, &mut failures);
         let resources = reconcile_protected_resources_for_realm(engine, &realm_id, name, yaml_cfg);
         failures.keep(name, "protected_resources", resources);
 
@@ -820,26 +820,26 @@ pub fn apply_diff(
 
             ConfigDiff::RoleAdded { realm, name } => {
                 info!(realm, name, "config diff: role added; reconciling RBAC");
-                apply_rbac_changes(config, engine, rbac, realm);
+                apply_rbac_changes(config, engine, rbac, realm, &mut failures);
             }
             ConfigDiff::RoleRemoved { realm, name } => {
                 info!(
                     realm,
                     name, "config diff: role removed; archiving via RBAC reconciliation"
                 );
-                apply_rbac_changes(config, engine, rbac, realm);
+                apply_rbac_changes(config, engine, rbac, realm, &mut failures);
             }
 
             ConfigDiff::GroupAdded { realm, name } => {
                 info!(realm, name, "config diff: group added; reconciling groups");
-                apply_rbac_changes(config, engine, rbac, realm);
+                apply_rbac_changes(config, engine, rbac, realm, &mut failures);
             }
             ConfigDiff::GroupRemoved { realm, name } => {
                 info!(
                     realm,
                     name, "config diff: group removed; archiving via group reconciliation"
                 );
-                apply_rbac_changes(config, engine, rbac, realm);
+                apply_rbac_changes(config, engine, rbac, realm, &mut failures);
             }
 
             ConfigDiff::RealmSigningKeyRotationRequested { realm } => {
@@ -1071,6 +1071,7 @@ fn apply_rbac_changes(
     engine: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
     realm_name: &str,
+    failures: &mut Failures,
 ) {
     let Some(realm_yaml) = config.realms.as_ref().and_then(|r| r.get(realm_name)) else {
         trace!(
@@ -1093,7 +1094,7 @@ fn apply_rbac_changes(
             return;
         }
     };
-    reconcile_rbac_for_realm(rbac, realm.id(), realm_name, realm_yaml);
+    reconcile_rbac_for_realm(rbac, realm.id(), realm_name, realm_yaml, failures);
 }
 
 pub fn detect_orphaned_realms(

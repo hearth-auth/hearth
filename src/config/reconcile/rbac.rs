@@ -1,12 +1,18 @@
 use crate::config::RealmYamlConfig;
 use crate::core::{RealmId, Timestamp};
-use crate::rbac::{Group, GroupId, Permission, ProtectedResource, RbacEngine, ScopeBundle};
+use crate::identity::error::IdentityError;
+use crate::rbac::{
+    Group, GroupId, Permission, ProtectedResource, RbacEngine, RbacError, ScopeBundle,
+};
+
+use super::failures::Failures;
 
 pub(super) fn reconcile_rbac_for_realm(
     rbac: &dyn RbacEngine,
     realm_id: &RealmId,
     realm_name: &str,
     yaml_cfg: &RealmYamlConfig,
+    failures: &mut Failures,
 ) {
     let perm_count = yaml_cfg.permissions.as_ref().map_or(0, Vec::len);
     let role_count = yaml_cfg.roles.as_ref().map_or(0, Vec::len);
@@ -20,7 +26,7 @@ pub(super) fn reconcile_rbac_for_realm(
     );
 
     reconcile_yaml_permissions(rbac, realm_id, realm_name, yaml_cfg);
-    reconcile_yaml_roles(rbac, realm_id, realm_name, yaml_cfg);
+    reconcile_yaml_roles(rbac, realm_id, realm_name, yaml_cfg, failures);
     reconcile_yaml_scopes(rbac, realm_id, realm_name, yaml_cfg);
     reconcile_yaml_protected_resources(rbac, realm_id, realm_name, yaml_cfg);
     reconcile_yaml_groups(rbac, realm_id, realm_name, yaml_cfg);
@@ -67,6 +73,7 @@ fn reconcile_yaml_roles(
     realm_id: &RealmId,
     realm_name: &str,
     yaml_cfg: &RealmYamlConfig,
+    failures: &mut Failures,
 ) {
     let yaml_role_names: std::collections::HashSet<String> = yaml_cfg
         .roles
@@ -101,6 +108,16 @@ fn reconcile_yaml_roles(
             }
             if refused.len() == pending.len() {
                 for (spec, e) in refused {
+                    if matches!(e, RbacError::RoleMadeByHand { .. }) {
+                        let reason = e.to_string();
+                        let what = format!("roles.{}", spec.name);
+                        failures.keep::<()>(
+                            realm_name,
+                            &what,
+                            Err(IdentityError::InvalidInput { reason }),
+                        );
+                        continue;
+                    }
                     tracing::warn!(
                         realm = realm_name,
                         role = %spec.name,

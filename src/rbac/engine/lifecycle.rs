@@ -315,6 +315,11 @@ impl EmbeddedRbacEngine {
     ) -> Result<(), RbacError> {
         let now = self.clock.now();
         let changed = self.modify_role(realm_id, role_id, |role| {
+            if !self.may_take_over(role, spec, permissions, parent_roles)? {
+                return Err(RbacError::RoleMadeByHand {
+                    name: spec.name.clone(),
+                });
+            }
             let before = role.clone();
             role.description.clone_from(&spec.description);
             role.permissions = permissions.to_vec();
@@ -331,6 +336,44 @@ impl EmbeddedRbacEngine {
             Err(RbacError::RoleNotFound) => Ok(()),
             other => other.map(|_| ()),
         }
+    }
+
+    fn may_take_over(
+        &self,
+        stored: &Role,
+        spec: &RoleSpec,
+        permissions: &[Permission],
+        parent_roles: &[RoleId],
+    ) -> Result<bool, RbacError> {
+        if stored.yaml_managed || seed::is_seed_role(&stored.name) {
+            return Ok(true);
+        }
+        Ok(stored.scope_kind == spec.scope_kind
+            && stored.status == RoleStatus::Active
+            && self.granted(&stored.realm_id, &stored.permissions, &stored.parent_roles)?
+                == self.granted(&stored.realm_id, permissions, parent_roles)?)
+    }
+
+    fn granted(
+        &self,
+        realm_id: &RealmId,
+        own: &[Permission],
+        parents: &[RoleId],
+    ) -> Result<HashSet<Permission>, RbacError> {
+        let mut permissions: HashSet<Permission> = own.iter().cloned().collect();
+        let mut seen = HashSet::new();
+        let mut above = parents.to_vec();
+        while let Some(id) = above.pop() {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let parent = self.load_role(realm_id, &id)?;
+            if let Some(role) = parent.filter(|r| r.status == RoleStatus::Active) {
+                permissions.extend(role.permissions);
+                above.extend(role.parent_roles);
+            }
+        }
+        Ok(permissions)
     }
 
     fn reconcile_stored_group(
