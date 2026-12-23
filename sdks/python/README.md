@@ -10,6 +10,8 @@ Python client for the [Hearth](https://github.com/hearth-auth/hearth) identity A
 pip install hearth-sdk
 ```
 
+Needs Python 3.11 or later.
+
 ## Quick start
 
 ```python
@@ -29,6 +31,14 @@ client.has_permission(token, "docs.write")   # verifies, then checks; False if i
 Each calls `verify_token` first and returns `False` for a token that does not
 verify.
 
+### ID tokens
+
+The SDK does not verify ID tokens. `verify_token` accepts only access tokens: the header `typ` must be
+`at+jwt` (RFC 9068), so it refuses an ID token and a refresh token.
+To read who signed in, call the userinfo endpoint with the access token. If you need the
+claims of the ID token itself, verify it with an OpenID Connect library: signature, `iss`,
+`aud` (your client ID), `exp` and `nonce`.
+
 ### Audience
 
 `verify_token` always checks `aud` (RFC 9068 §4); the check cannot be turned
@@ -40,23 +50,35 @@ FastAPI dependency's `audience=`. The client ID is not the audience: only ID
 tokens are checked against a client ID (OIDC Core). An empty `audience` raises
 `ConfigurationError`.
 
+### DPoP-bound tokens
+
+The SDK does not check DPoP proofs yet. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `verify_token` raises `TokenInvalidError`. Hearth's own endpoints check the proof.
+
+A direct `introspect()` call does not refuse it: Hearth answers `active: true`, and the answer does not say that the token is bound. Code that makes this call must refuse a token with a `cnf` claim itself.
+
 ## Permission delivery modes
 
 Hearth supports three permission delivery modes controlled by the `access_token_authorization`
 field on the OAuth client registration. The Python SDK exposes all three via explicit middleware
 and client methods. **Mode is always configured explicitly — the SDK never auto-detects it from
-JWT claim presence.**
+JWT claim presence.** An unknown mode raises `ConfigurationError`.
+
+The ASGI, WSGI, FastAPI and Django adapters share one check. In every mode it refuses a token
+for another audience; in `introspection` and `decision` mode it leaves the signature to Hearth.
+A handler reads the checked claims from `request.state.hearth_claims` (Starlette),
+`environ["hearth.claims"]` (WSGI), `request.hearth_claims` (Django) or the injected
+`VerifiedClaims` (FastAPI). With `organization_id` or `resource` set, a token from another
+organization, or for another resource, gets `403`.
+
+The Django middleware and `@require_permission` both read the `HEARTH_*` settings.
 
 ### embedded (default)
 
 Permissions are embedded in the JWT at issuance. The middleware verifies the
 token's Ed25519 signature against the realm's cached JWKS — plus `exp`, `nbf`,
 `iss` and `aud` — before reading the `permissions` claim, so there is no per-request
-network call once the JWKS is warm. A token that does not verify is denied.
-
-Embedded mode therefore requires a `HearthClient` (it is what holds the JWKS
-cache); the Django decorator and middleware fall back to `settings.HEARTH_CLIENT`
-and deny when none is configured.
+network call once the JWKS is warm. A token that does not verify gets `401`. When the
+keys cannot be fetched, the answer is `503`.
 
 ```python
 from hearth.middleware import WsgiPermissionMiddleware
@@ -126,7 +148,7 @@ resp = client.introspect(access_token, client_id="<cid>", client_secret="<sec>")
 if not resp.active:
     raise PermissionError("inactive token")
 if resp.mode != "introspection":
-    raise AuthorizationModeMismatchError("introspection", resp.mode or "embedded")
+    raise AuthorizationModeMismatchError("introspection", resp.mode or "")
 if "docs.write" not in (resp.permissions or []):
     raise PermissionError("forbidden")
 ```
@@ -203,7 +225,7 @@ def b64u(obj):
     return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
 
 def make_dpop_proof(htm: str, htu: str, nonce: str | None = None) -> str:
-    header = {"alg": "ES256", "jwk": {"crv": "EC", "kty": "EC", "x": x, "y": y}, "typ": "dpop+jwt"}
+    header = {"alg": "ES256", "jwk": {"crv": "P-256", "kty": "EC", "x": x, "y": y}, "typ": "dpop+jwt"}
     claims = {"htm": htm, "htu": htu, "iat": int(time.time()), "jti": str(uuid.uuid4())}
     if nonce:
         claims["nonce"] = nonce

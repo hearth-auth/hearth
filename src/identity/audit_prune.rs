@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use tracing::{info, warn};
 
-use crate::audit::AuditEngine;
+use crate::audit::{AuditEngine, AuditError, AuditRetentionConfig};
 use crate::core::{Clock, PageRequest, Timestamp, MAX_PAGE_LIMIT};
 use crate::identity::{IdentityEngine, Realm};
 use crate::storage::StorageEngine;
@@ -90,6 +90,17 @@ pub struct AuditPruneReport {
     pub usage_bytes: Option<u64>,
 }
 
+pub fn realm_retention(
+    audit: &dyn AuditEngine,
+    realm: &Realm,
+) -> Result<AuditRetentionConfig, AuditError> {
+    let mut retention = audit.get_retention_config(realm.id())?;
+    if let Some(days) = realm.config().audit_retention_days {
+        retention.retention_days = days;
+    }
+    Ok(retention)
+}
+
 pub fn prune_realm_audit(
     audit: &dyn AuditEngine,
     storage: &dyn StorageEngine,
@@ -98,7 +109,7 @@ pub fn prune_realm_audit(
 ) -> AuditPruneReport {
     let mut report = AuditPruneReport::default();
     let quotas = realm.config().quotas.as_ref();
-    let retention = match audit.get_retention_config(realm.id()) {
+    let retention = match realm_retention(audit, realm) {
         Ok(config) => Some(config),
         Err(e) => {
             warn!(realm = %realm.name(), error = %e, "audit prune: config fetch failed");
@@ -106,13 +117,13 @@ pub fn prune_realm_audit(
         }
     };
 
-    if let Some(days) = retention
-        .as_ref()
-        .map(|r| r.retention_days)
+    if let Some(days) = realm
+        .config()
+        .audit_retention_days
+        .or_else(|| retention.as_ref().map(|r| r.retention_days))
         .filter(|d| *d > 0)
     {
-        let window_micros = i64::from(days) * 86_400 * 1_000_000;
-        let cutoff = Timestamp::from_micros(now.as_micros().saturating_sub(window_micros));
+        let cutoff = crate::audit::retention_cutoff(days, now);
         match audit.prune_before(realm.id(), cutoff) {
             Ok(0) => {}
             Ok(n) => {

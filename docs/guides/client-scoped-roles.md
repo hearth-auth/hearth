@@ -254,7 +254,7 @@ After editing `hearth.yaml`:
 hearth config validate ./hearth.yaml
 
 # Hot-reload the running server (or restart) so the new claim profile takes effect.
-hearth config reload
+hearth config reload --config /etc/hearth/hearth.yaml
 ```
 
 End-to-end check with a real token:

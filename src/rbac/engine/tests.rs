@@ -1092,45 +1092,6 @@ fn list_permission_grantees_spans_scopes_and_filters_permissions() {
     );
 }
 
-struct HoldsTheRbacEngine {
-    _engine: Arc<EmbeddedRbacEngine>,
-}
-impl SvBumper for HoldsTheRbacEngine {
-    fn bump_user_sessions(&self, _realm_id: &RealmId, _user_id: &UserId) {}
-}
-
-#[test]
-fn the_sv_bumper_does_not_keep_the_engines_alive() {
-    let (engine, _realm) = mk_engine();
-    let engine = Arc::new(engine);
-    let bumper = Arc::new(HoldsTheRbacEngine {
-        _engine: Arc::clone(&engine),
-    });
-    engine.init_sv_bumper(&(Arc::clone(&bumper) as Arc<dyn SvBumper>));
-    let rbac = Arc::downgrade(&engine);
-    drop(engine);
-    drop(bumper);
-    assert!(
-        rbac.upgrade().is_none(),
-        "the bumper and the RBAC engine hold each other, so neither is ever freed"
-    );
-}
-
-#[test]
-fn a_bump_reaches_the_bumper_while_it_lives() {
-    struct Counts(std::sync::atomic::AtomicUsize);
-    impl SvBumper for Counts {
-        fn bump_user_sessions(&self, _realm_id: &RealmId, _user_id: &UserId) {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-    let (engine, realm) = mk_engine();
-    let counts = Arc::new(Counts(std::sync::atomic::AtomicUsize::new(0)));
-    engine.init_sv_bumper(&(Arc::clone(&counts) as Arc<dyn SvBumper>));
-    engine.bump_sv_for_user(&realm, &UserId::generate());
-    assert_eq!(counts.0.load(std::sync::atomic::Ordering::Relaxed), 1);
-}
-
 fn rename_role(engine: &EmbeddedRbacEngine, realm: &RealmId, role: &RoleId, name: &str) {
     engine
         .update_role(

@@ -7,7 +7,7 @@ from typing import Any
 import httpx
 import jwt
 
-from .claims import Claims
+from .claims import Claims, _refuse_sender_bound
 from .errors import (
     ConfigurationError,
     DiscoveryError,
@@ -18,6 +18,7 @@ from .errors import (
     TokenIssuerError,
     TokenNotYetValidError,
 )
+from .jwks import JwksCache
 from .types import (
     AuthorizeResponse,
     BootstrapResponse,
@@ -29,8 +30,6 @@ from .types import (
     MePermissionsResponse,
     OAuthClient,
     RegisterClientRequest,
-    SvDeltaResponse,
-    SvSnapshotResponse,
     TokenResponse,
     UserInfoResponse,
 )
@@ -80,7 +79,7 @@ class HearthClient:
         client_id: str | None = None,
         client_secret: str | None = None,
         jwks_ttl: float | None = None,
-        timeout: float = 30.0,
+        timeout: float | httpx.Timeout | None = 30.0,
         audience: str = DEFAULT_AUDIENCE,
     ):
         if not audience:
@@ -93,8 +92,9 @@ class HearthClient:
         self._audience = audience
         self._client_id = client_id
         self._client_secret = client_secret
-        self._jwks_ttl = jwks_ttl
-        self._jwks_cache: Any | None = None  # JwksCache, lazily initialised
+        self._jwks_cache = JwksCache(
+            f"{self._base}/.well-known/jwks.json", ttl=jwks_ttl, timeout=timeout
+        )
         self._realm_metadata: dict[str, Any] | None = None  # realm discovery, cached
         self._http = httpx.Client(
             headers={"X-Realm-ID": realm_id},
@@ -184,13 +184,13 @@ class HearthClient:
         :param code: Authorization code from the callback ``code`` query parameter.
         :param code_verifier: PKCE verifier returned by :meth:`begin_login`.
         :param redirect_uri: Same ``redirect_uri`` used in :meth:`begin_login`.
-        :raises ConfigurationError: if ``client_id`` or ``client_secret`` are not set.
+        :raises ConfigurationError: if ``client_id`` or *code_verifier* is empty.
         :raises HearthError: on non-200 HTTP responses.
         """
-        if not self._client_id or not self._client_secret:
-            raise ConfigurationError(
-                "client_id and client_secret are required for complete_login"
-            )
+        if not self._client_id:
+            raise ConfigurationError("client_id is required for complete_login")
+        if not code_verifier:
+            raise ConfigurationError("code_verifier is required for complete_login")
         return self.exchange_code(
             code, self._client_id, self._client_secret, redirect_uri, code_verifier
         )
@@ -223,18 +223,22 @@ class HearthClient:
         self,
         code: str,
         client_id: str,
-        client_secret: str,
+        client_secret: str | None,
         redirect_uri: str,
         code_verifier: str | None = None,
     ) -> TokenResponse:
-        """Exchange an authorization code for tokens."""
+        """Exchange an authorization code for tokens.
+
+        A public client has no secret: pass ``None`` for *client_secret*.
+        """
         body = {
             "grant_type": "authorization_code",
             "code": code,
             "client_id": client_id,
-            "client_secret": client_secret,
             "redirect_uri": redirect_uri,
         }
+        if client_secret:
+            body["client_secret"] = client_secret
         if code_verifier:
             body["code_verifier"] = code_verifier
 
@@ -247,18 +251,17 @@ class HearthClient:
         self,
         refresh_token: str,
         client_id: str,
-        client_secret: str,
+        client_secret: str | None = None,
     ) -> TokenResponse:
-        """Refresh an access token."""
-        resp = self._http.post(
-            f"{self._base}/token",
-            data={
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-                "client_id": client_id,
-                "client_secret": client_secret,
-            },
-        )
+        """Refresh an access token. A public client has no *client_secret*."""
+        body = {
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": client_id,
+        }
+        if client_secret:
+            body["client_secret"] = client_secret
+        resp = self._http.post(f"{self._base}/token", data=body)
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return TokenResponse(**resp.json())
@@ -458,7 +461,7 @@ class HearthClient:
         """Call POST /realms/{realm_id}/introspect (RFC 7662) to inspect a token.
 
         The response includes a ``mode`` field echoing the ``access_token_authorization``
-        setting on the issuing client.  Callers in introspection mode MUST compare this
+        setting of the client that asks.  Callers in introspection mode MUST compare this
         against their configured expected mode and reject on mismatch.
 
         Introspection serves CONFIDENTIAL clients only: Hearth answers a public
@@ -493,6 +496,12 @@ class HearthClient:
     # WebAuthn
     # ------------------------------------------------------------------
 
+    def _user_token_header(self, access_token: str | None) -> dict[str, str]:
+        token = access_token or self._token
+        if not token:
+            raise ConfigurationError("access_token is required to register a passkey")
+        return {"Authorization": f"Bearer {token}"}
+
     def webauthn_register_begin(
         self,
         rp_id: str = "",
@@ -501,8 +510,11 @@ class HearthClient:
         password: str | None = None,
         totp_code: str | None = None,
         assertion: dict[str, Any] | None = None,
+        access_token: str | None = None,
     ) -> dict:
-        """Start a WebAuthn registration ceremony.
+        """Start a WebAuthn registration ceremony for the user of the token.
+
+        ``access_token`` defaults to the client's own.
 
         Supply exactly one step-up proof: ``password``, ``totp_code``, or
         ``assertion`` (an assertion from an already-enrolled passkey, with
@@ -519,7 +531,11 @@ class HearthClient:
             body["totp_code"] = totp_code
         if assertion is not None:
             body["assertion"] = assertion
-        resp = self._http.post(f"{self._base}/webauthn/register/begin", json=body)
+        resp = self._http.post(
+            f"{self._base}/webauthn/register/begin",
+            json=body,
+            headers=self._user_token_header(access_token),
+        )
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return resp.json()
@@ -530,15 +546,25 @@ class HearthClient:
         attestation_object: str,
         origin: str,
         discoverable: bool = False,
+        *,
+        access_token: str | None = None,
     ) -> dict:
-        """Complete a WebAuthn registration ceremony."""
+        """Complete a WebAuthn registration ceremony.
+
+        ``access_token`` is the token that began it; it defaults to the
+        client's own.
+        """
         body = {
             "client_data_json": client_data_json,
             "attestation_object": attestation_object,
             "origin": origin,
             "discoverable": discoverable,
         }
-        resp = self._http.post(f"{self._base}/webauthn/register/complete", json=body)
+        resp = self._http.post(
+            f"{self._base}/webauthn/register/complete",
+            json=body,
+            headers=self._user_token_header(access_token),
+        )
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return resp.json()
@@ -562,7 +588,11 @@ class HearthClient:
         origin: str,
         user_handle: str | None = None,
     ) -> dict:
-        """Complete a WebAuthn authentication ceremony."""
+        """Complete a WebAuthn authentication ceremony.
+
+        The answer holds ``credential_id``, ``user_id`` and ``sign_count``. It carries
+        no token and starts no session.
+        """
         body = {
             "credential_id": credential_id,
             "client_data_json": client_data_json,
@@ -598,18 +628,20 @@ class HearthClient:
            else the client's ``audience`` (default ``"hearth"``). Always on.
         5. Verify ``nbf`` is not more than 5 s in the future.
         6. Verify ``iat`` is not more than 5 s in the future.
+        7. Refuse a sender-bound token (``cnf``): the SDK checks no DPoP proofs.
 
         :param token: Raw JWT string.
         :param audience: Expected ``aud`` value for this call.  When ``None`` or
             empty, the client's configured ``audience`` is used.
         :param issuer_url: Expected ``iss`` value.  Defaults to ``base_url``.
         :returns: :class:`~hearth.claims.Claims` on success.
-        :raises TokenInvalidError: Structural failure or bad signature.
+        :raises TokenInvalidError: Structural failure, bad signature, or a header
+            ``typ`` other than ``at+jwt`` (not an access token).
         :raises TokenExpiredError: ``exp`` is in the past.
         :raises TokenIssuerError: ``iss`` does not match.
         :raises TokenAudienceError: ``aud`` does not include the expected value.
         :raises TokenNotYetValidError: ``nbf`` or ``iat`` is more than 5 s in the future.
-        :raises TokenInvalidError: also when the token's ``kid`` is not published.
+        :raises TokenInvalidError: also when the token has no ``kid``, or an unpublished one.
         :raises JWKSFetchError: JWKS endpoint unreachable or invalid.
         """
         try:
@@ -624,16 +656,19 @@ class HearthClient:
         if alg != "EdDSA":
             raise TokenInvalidError(f"unsupported algorithm: {alg!r}")
 
-        # Lazy-init JWKS cache.
-        if self._jwks_cache is None:
-            from .jwks import JwksCache
-
-            self._jwks_cache = JwksCache(
-                f"{self._base}/.well-known/jwks.json",
-                ttl=self._jwks_ttl,
+        # RFC 9068 §4: a refresh or ID token is signed with a key of the same realm.
+        typ = header.get("typ")
+        if str(typ).lower() not in ("at+jwt", "application/at+jwt"):
+            raise TokenInvalidError(
+                f'not an access token: the header typ is {typ!r}, not "at+jwt" '
+                "(Hearth before v5.0.0 does not send it)"
             )
 
-        key = self._jwks_cache.get_key(str(header.get("kid") or ""))
+        kid = header.get("kid")
+        if not kid:
+            raise TokenInvalidError("header has no kid")
+
+        key = self._jwks_cache.get_key(kid)
         expected_iss = (issuer_url or self._base).rstrip("/")
         expected_aud = audience or self._audience
 
@@ -648,6 +683,7 @@ class HearthClient:
                 issuer=expected_iss,
                 audience=expected_aud,
                 leeway=_CLOCK_SKEW_SECONDS,
+                options={"require": ["exp"]},
             )
         except jwt.ExpiredSignatureError as exc:
             raise TokenExpiredError(
@@ -676,7 +712,9 @@ class HearthClient:
         except jwt.PyJWTError as exc:
             raise TokenInvalidError(str(exc) or type(exc).__name__) from exc
 
-        return Claims(payload)
+        claims = Claims(payload)
+        _refuse_sender_bound(claims)
+        return claims
 
     # ------------------------------------------------------------------
     # §4.5.1 — client_credentials (M2M)
@@ -737,6 +775,8 @@ class HearthClient:
             )
 
         body: dict[str, str] = {"client_id": self._client_id}
+        if self._client_secret:
+            body["client_secret"] = self._client_secret
         if scope is not None:
             body["scope"] = scope
 
@@ -759,7 +799,8 @@ class HearthClient:
         or ``slow_down``).  The caller owns the sleep loop.
 
         :param device_code: The ``device_code`` from :meth:`start_device_flow`.
-        :param client_id: Override client ID (falls back to constructor value).
+        :param client_id: Override client ID (falls back to constructor value). Another
+            client than the configured one is sent without the configured secret.
         :raises TokenExpiredError: when the device code has expired.
         :raises HearthError: on other fatal errors (e.g. ``access_denied``).
         """
@@ -772,7 +813,7 @@ class HearthClient:
             "device_code": device_code,
             "client_id": cid,
         }
-        if self._client_secret:
+        if self._client_secret and cid == self._client_id:
             body["client_secret"] = self._client_secret
 
         resp = self._post_realm_path(
@@ -843,54 +884,6 @@ class HearthClient:
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return TokenResponse(**resp.json())
-
-    # ------------------------------------------------------------------
-    # Session-version feed (HEA-930)
-    # ------------------------------------------------------------------
-
-    def sv_snapshot(self, access_token: str) -> SvSnapshotResponse:
-        """Fetch the full session-version snapshot.
-
-        Requires ``hearth.sv_feed`` permission on *access_token*.
-
-        :param access_token: Bearer token with ``hearth.sv_feed`` permission.
-        :raises HearthError: on non-200 responses.
-        """
-        resp = self._http.get(
-            f"{self._base}/oauth/session-versions/snapshot",
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
-        if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
-        return SvSnapshotResponse(**resp.json())
-
-    def sv_delta(
-        self, access_token: str, since: int, limit: int | None = None
-    ) -> SvDeltaResponse | None:
-        """Fetch session-version deltas since sequence number *since*.
-
-        Returns ``None`` when there are no new deltas (HTTP 204).
-
-        :param access_token: Bearer token with ``hearth.sv_feed`` permission.
-        :param since: Only return events with seq > since.
-        :param limit: Maximum number of deltas (default: server-side default of 1000).
-        :raises HearthError: on error responses (including 400 when *since* is
-            older than the retention window).
-        """
-        params: dict[str, Any] = {"since": since}
-        if limit is not None:
-            params["limit"] = limit
-
-        resp = self._http.get(
-            f"{self._base}/oauth/session-versions",
-            params=params,
-            headers={"Authorization": f"Bearer {access_token}"},
-        )
-        if resp.status_code == 204:
-            return None
-        if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
-        return SvDeltaResponse(**resp.json())
 
     def close(self):
         """Close the underlying HTTP client."""

@@ -1,7 +1,7 @@
-import { createLocalJWKSet, jwtVerify, errors as joseErrors } from "jose";
+import { createLocalJWKSet, decodeProtectedHeader, jwtVerify, errors as joseErrors } from "jose";
 import type { GetKeyFunction, JWSHeaderParameters, FlattenedJWSInput } from "jose";
 import type { JsonWebKey } from "./types.js";
-import { Claims } from "./claims.js";
+import { Claims, refuseSenderBound } from "./claims.js";
 import {
   ConfigurationError,
   JWKSFetchError,
@@ -49,8 +49,7 @@ export interface JwksClientConfig {
   audience?: string | string[];
   /**
    * Override cache TTL in milliseconds.
-   * When absent, the client respects `Cache-Control: max-age` from the JWKS
-   * response and falls back to 5 minutes (300 000 ms).
+   * Default: 5 minutes. `Cache-Control` is not read.
    */
   ttl?: number;
   /** Timeout for outbound HTTP calls in milliseconds. Default: 10 000. */
@@ -63,6 +62,12 @@ export interface JwksClientConfig {
  */
 export const DEFAULT_AUDIENCE = "hearth";
 
+/**
+ * Least time in milliseconds between two re-fetches for a `kid` that is not
+ * cached. Anyone can send tokens that name unknown keys.
+ */
+const UNKNOWN_KID_PAUSE_MS = 10_000;
+
 type JwkKeyResolver = GetKeyFunction<JWSHeaderParameters, FlattenedJWSInput>;
 
 /**
@@ -71,7 +76,8 @@ type JwkKeyResolver = GetKeyFunction<JWSHeaderParameters, FlattenedJWSInput>;
  *
  * Uses `fetchKeys()` (global `fetch`) to retrieve JWKS, then builds a local
  * key set via `createLocalJWKSet`. This makes the JWKS fetch mockable in tests.
- * Keys are cached for `ttl` milliseconds; on a key miss the JWKS is re-fetched once.
+ * Keys are cached for `ttl` milliseconds; on a key miss the JWKS is re-fetched once,
+ * at most once per 10 s for all unknown keys together. Concurrent callers share a fetch.
  */
 export class JwksClient {
   private readonly jwksUri: string;
@@ -81,6 +87,9 @@ export class JwksClient {
   readonly httpTimeout: number;
   /** Cached local key set and when it was fetched. */
   private _cache: { keySet: JwkKeyResolver; fetchedAt: number } | null = null;
+  private _inFlight: Promise<JwkKeyResolver> | null = null;
+  /** When the last re-fetch for an unknown `kid` succeeded. */
+  private _missFetchedAt = -Infinity;
 
   constructor(config: JwksClientConfig) {
     this.jwksUri = config.jwksUri;
@@ -91,11 +100,28 @@ export class JwksClient {
   }
 
   private async getKeySet(forceRefresh = false): Promise<JwkKeyResolver> {
-    const now = Date.now();
     const maxAge = this.ttl ?? 5 * 60 * 1000;
-    if (!forceRefresh && this._cache && now - this._cache.fetchedAt < maxAge) {
+    if (!forceRefresh && this._cache && Date.now() - this._cache.fetchedAt < maxAge) {
       return this._cache.keySet;
     }
+    this._inFlight ??= this.fetchKeySet().finally(() => {
+      this._inFlight = null;
+    });
+    return this._inFlight;
+  }
+
+  /** The key set to try after `tried` did not hold the token's `kid`. */
+  private async keySetForUnknownKid(tried: JwkKeyResolver): Promise<JwkKeyResolver> {
+    // Another request has fetched since, or did so moments ago.
+    if (this._cache && this._cache.keySet !== tried) return this._cache.keySet;
+    if (Date.now() - this._missFetchedAt < UNKNOWN_KID_PAUSE_MS) return tried;
+    const keySet = await this.getKeySet(true);
+    this._missFetchedAt = Date.now();
+    return keySet;
+  }
+
+  private async fetchKeySet(): Promise<JwkKeyResolver> {
+    const now = Date.now();
     const keys = await this.fetchKeys();
     let keySet: ReturnType<typeof createLocalJWKSet>;
     try {
@@ -167,6 +193,8 @@ export class JwksClient {
         // the RS256 key a realm JWKS may carry signs ID tokens only, and an ID
         // token must never pass as an access token (task 26.55).
         algorithms: ["EdDSA"],
+        // RFC 9068 §4: a refresh or ID token is signed with a key of the same realm.
+        typ: "at+jwt",
         // Hearth always sets `exp`; a token without one would never expire.
         requiredClaims: ["exp"],
         clockTolerance,
@@ -183,7 +211,9 @@ export class JwksClient {
       ) {
         throw new TokenNotYetValidError(new Date(payload.iat * 1000));
       }
-      return new Claims(payload as Record<string, unknown>);
+      const claims = new Claims(payload as Record<string, unknown>);
+      refuseSenderBound(claims);
+      return claims;
     };
 
     try {
@@ -191,14 +221,14 @@ export class JwksClient {
     } catch (firstErr) {
       if (firstErr instanceof joseErrors.JWKSNoMatchingKey) {
         // Key miss — re-fetch once to handle key rotation, then retry.
-        keySet = await this.getKeySet(true);
+        keySet = await this.keySetForUnknownKid(keySet);
         try {
           return await doVerify(keySet);
         } catch (retryErr) {
-          return this.mapJoseError(retryErr, issuer, audience);
+          return this.mapJoseError(token, retryErr, issuer, audience);
         }
       }
-      return this.mapJoseError(firstErr, issuer, audience);
+      return this.mapJoseError(token, firstErr, issuer, audience);
     }
   }
 
@@ -206,7 +236,12 @@ export class JwksClient {
    * Map a `jose` error onto the SDK error taxonomy (openspec/specs/sdk-support-contract/spec.md).
    * `issuer` and `audience` are the values the check actually used.
    */
-  private mapJoseError(err: unknown, issuer: string, audience: string | string[]): never {
+  private mapJoseError(
+    token: string,
+    err: unknown,
+    issuer: string,
+    audience: string | string[],
+  ): never {
     if (err instanceof TokenVerificationError) throw err;
     if (err instanceof joseErrors.JWTExpired) {
       const exp = err.payload?.exp;
@@ -227,6 +262,13 @@ export class JwksClient {
         const actual = Array.isArray(raw) ? (raw as string[]) : [String(raw ?? "")];
         const expected = Array.isArray(audience) ? (audience[0] ?? "") : audience;
         throw new TokenAudienceError(expected, actual);
+      }
+      if (claim === "typ") {
+        const typ = JSON.stringify(decodeProtectedHeader(token).typ);
+        throw new TokenInvalidError(
+          `not an access token: the header typ is ${typ}, not "at+jwt" ` +
+            "(Hearth before v5.0.0 does not send it)",
+        );
       }
       throw new TokenInvalidError(`JWT claim validation failed (${claim}): ${err.message}`);
     }

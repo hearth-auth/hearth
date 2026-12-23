@@ -30,12 +30,6 @@ pub use types::{
     Subject, TraversalKind, UpdateGroupRequest, UpdateRoleRequest, UserPermissionGrant,
 };
 
-use crate::core::{RealmId, UserId};
-
-pub trait SvBumper: Send + Sync {
-    fn bump_user_sessions(&self, realm_id: &RealmId, user_id: &UserId);
-}
-
 pub trait RbacEngine:
     AssignmentEngine
     + GroupEngine

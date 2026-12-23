@@ -41,7 +41,6 @@ PATCH /applications/{id} admin_update_client
 PATCH /groups/{id} admin_update_group
 PATCH /organizations/{id} admin_update_organization
 PATCH /realms/{id} admin_update_realm
-PATCH /realms/{realm_id}/config admin_patch_realm_config
 PATCH /realms/{realm_id}/users/{user_id}/required-actions admin_patch_user_required_actions
 PATCH /users/{id} admin_update_user
 POST /admin/bootstrap admin_bootstrap
@@ -65,8 +64,6 @@ POST /realms/{id}/rotate-signing-key admin_rotate_realm_signing_key
 POST /realms/{id}/suspend admin_suspend_realm
 POST /realms/{id}/unsuspend admin_unsuspend_realm
 POST /realms/{realm_id}/cross-realm-policies admin_create_cross_realm_policy
-POST /realms/{realm_id}/sv-bump-all admin_sv_bump_all
-POST /sessions/{session_id}/sv-bump admin_sv_bump_session
 POST /users admin_create_user
 POST /users/bulk admin_bulk_users
 POST /users/import admin_import_users

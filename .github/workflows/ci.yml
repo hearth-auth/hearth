@@ -1097,7 +1097,7 @@ jobs:
         run: make dev-reset
 
       - name: Start Hearth dev server
-        run: HEARTH_DEV_DATA_DIR=./data/dev ./target/debug/hearth serve --dev &
+        run: HEARTH_DEV_DATA_DIR=./data/dev ./target/debug/hearth serve --dev --config tests/ui/hearth.yaml &
 
       - name: Wait for server to be ready
         run: cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 60000
@@ -1254,10 +1254,11 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      # The lowest version in requires-python; the conformance job runs a newer one.
       - name: Set up Python
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          python-version: "3.12"
+          python-version: "3.11"
       - name: Install with dev extras
         working-directory: sdks/python
         run: pip install -e '.[dev]'

@@ -106,7 +106,7 @@ fi
 
 declare -a PATTERNS=(
     "GitHub Releases tag URL"        "releases/tag/v[0-9]+\.[0-9]+\.[0-9]+"
-    "GitHub Releases download URL"   "releases/download/v[0-9]+\.[0-9]+\.[0-9]+/"
+    "GitHub Releases download URL"   "releases/download/v[0-9]+\.[0-9]+\.[0-9]+"
     "Docker image tag"               "hearth-auth/hearth:v[0-9]+\.[0-9]+\.[0-9]+"
     "Helm chart OCI tag"             "charts/hearth:[0-9]+\.[0-9]+\.[0-9]+"
     "Helm --version flag"            "\-\-version [0-9]+\.[0-9]+\.[0-9]+"

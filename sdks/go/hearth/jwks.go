@@ -18,6 +18,9 @@ import (
 const (
 	jwksDefaultTTL = 5 * time.Minute
 	jwksMaxAge     = 24 * time.Hour
+	// unknownKidPause is the least time between two re-fetches for a kid that
+	// is not cached. Anyone can send tokens that name unknown keys.
+	unknownKidPause = 10 * time.Second
 )
 
 type jwksKeyEntry struct {
@@ -47,7 +50,9 @@ type JwksCache struct {
 	mu        sync.RWMutex
 	keys      map[string]ed25519.PublicKey
 	fetchedAt time.Time
-	ttl       time.Duration // effective TTL, updated on each fetch
+	// missFetchedAt is when the last re-fetch for an unknown kid succeeded.
+	missFetchedAt time.Time
+	ttl           time.Duration // effective TTL, updated on each fetch
 }
 
 // NewJwksCache creates a JWKS cache for the given URL.
@@ -79,7 +84,8 @@ func (j *JwksCache) GetKey(kid string) (ed25519.PublicKey, error) {
 //
 // If the cache is stale it is refreshed first. Whether the staleness-triggered
 // refresh found the key or not, if the key is still absent a second fetch is
-// performed (spec §2 rule 3: re-fetch once on cache miss). If the key is still
+// performed (spec §2 rule 3: re-fetch once on cache miss), at most once per 10 s
+// for all unknown kids together. If the key is still
 // not found after that single re-fetch, JWKSFetchError is returned.
 // Its Cause wraps errKidNotFound, which VerifyToken reports as TokenInvalidError.
 //
@@ -88,6 +94,8 @@ func (j *JwksCache) GetKeyContext(ctx context.Context, kid string) (ed25519.Publ
 	j.mu.RLock()
 	stale := j.fetchedAt.IsZero() || time.Since(j.fetchedAt) > j.ttl
 	key, found := j.keys[kid]
+	// Read together with keys: a pause then means that keys is the newer set.
+	paused := time.Since(j.missFetchedAt) < unknownKidPause
 	j.mu.RUnlock()
 
 	if stale {
@@ -96,21 +104,23 @@ func (j *JwksCache) GetKeyContext(ctx context.Context, kid string) (ed25519.Publ
 		}
 		j.mu.RLock()
 		key, found = j.keys[kid]
+		paused = time.Since(j.missFetchedAt) < unknownKidPause
 		j.mu.RUnlock()
 	}
 
-	if !found {
+	if !found && !paused {
 		// Spec §2 rule 3: re-fetch once on cache miss (covers both cold-start
 		// misses and rotation-induced misses on an otherwise fresh cache).
 		if err := j.refresh(ctx); err != nil {
 			return nil, err
 		}
-		j.mu.RLock()
+		j.mu.Lock()
 		key, found = j.keys[kid]
-		j.mu.RUnlock()
-		if !found {
-			return nil, &JWKSFetchError{URL: j.url, Cause: fmt.Errorf("%w: kid=%q", errKidNotFound, kid)}
-		}
+		j.missFetchedAt = time.Now()
+		j.mu.Unlock()
+	}
+	if !found {
+		return nil, &JWKSFetchError{URL: j.url, Cause: fmt.Errorf("%w: kid=%q", errKidNotFound, kid)}
 	}
 
 	return key, nil

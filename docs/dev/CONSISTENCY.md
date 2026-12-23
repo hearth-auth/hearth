@@ -220,7 +220,7 @@ Evidence:
   valid (`src/identity/engine/tests/read_fence.rs`). The warm `validate_token` path still
   allocates nothing (`tests/cluster_read_gate_hot_path.rs`).
 - Access tokens already issued stay valid until they expire. That is the normal JWT trade-off
-  and is outside V1 — see the `rbac-token-claims` spec ([openspec/specs/rbac-token-claims/spec.md](../../openspec/specs/rbac-token-claims/spec.md)) and the [session-version guide](../guides/session-version-revocation.md).
+  and is outside V1 — see the `rbac-token-claims` spec ([openspec/specs/rbac-token-claims/spec.md](../../openspec/specs/rbac-token-claims/spec.md)).
 
 ---
 

@@ -11,18 +11,6 @@ import TabItem from '@theme/TabItem';
 
 **Audience:** operators and developers integrating Hearth into external systems.
 
-:::note Two distinct webhook systems
-Hearth has two independent webhook mechanisms:
-
-1. **Audit event webhooks** (this guide) — subscribe to real-time events delivered by the
-   audit engine. Configured at runtime via `POST /admin/webhooks`.
-2. **Pre-token enrichment webhook** — called before every access token issuance to inject
-   custom claims. Configured statically in `hearth.yaml` under
-   `realms.<name>.pre_token_webhook`. See
-   [docs/guides/configuration-reference.md §realms.\<name\>.pre_token_webhook](configuration-reference.md) for
-   the full reference.
-:::
-
 Hearth delivers real-time audit events to HTTP endpoints you control. Each event is signed with HMAC-SHA256 so you can verify it came from Hearth. This guide covers creating subscriptions, filtering events, verifying delivery signatures, and inspecting the delivery log.
 
 ---
@@ -97,7 +85,7 @@ Pass any subset of these strings in `event_filters`. An empty array delivers eve
 | Groups | `group_created` · `group_updated` · `group_deleted` · `group_member_added` · `group_member_removed` · `group_member_role_changed` |
 | Organizations | `org_created` · `org_updated` · `org_deleted` · `invitation_created` · `invitation_accepted` · `invitation_revoked` · `mfa_requirement_changed` |
 | Federation | `federation_login_started` · `federation_login_completed` · `federation_account_linked` · `federation_account_unlinked` · `federation_jit_provisioned` |
-| SAML | `saml_login_initiated` · `saml_login_completed` · `saml_login_failed` · `saml_idp_authn_request_received` · `saml_idp_response_issued` · `saml_idp_initiated_sso` · `saml_slo_requested` · `saml_slo_completed` |
+| SAML | `saml_login_initiated` · `saml_login_completed` · `saml_login_failed` |
 | SCIM | `scim_user_created` · `scim_user_updated` · `scim_user_deleted` · `scim_group_created` · `scim_group_updated` · `scim_group_deleted` |
 | Admin | `bulk_users_created` · `bulk_users_disabled` · `backup_created` · `backup_restored` · `audit_log_pruned` · `realm_export_watermarked` · `cleanup` · `role_created` · `role_updated` · `role_deleted` · `webhook_created` · `webhook_updated` · `webhook_deleted` · `config_updated` · `password_email_requested` |
 | Security | `login_failed` · `login_locked` · `ip_login_limit_exceeded` · `abuse_detected` |
@@ -289,31 +277,6 @@ def hearth_events():
     event = request.get_json(force=True)
     print("event:", event["action"], event["resource_id"])
     return "", 200
-```
-
-</TabItem>
-<TabItem value="php" label="PHP">
-
-```php
-<?php
-function verifySignature(string $secret, string $body, string $header): bool {
-    $expected = 'sha256=' . hash_hmac('sha256', $body, $secret);
-    // hash_equals uses constant-time comparison
-    return hash_equals($expected, $header);
-}
-
-$body      = file_get_contents('php://input');
-$signature = $_SERVER['HTTP_X_HEARTH_SIGNATURE_256'] ?? '';
-
-if (!verifySignature($_ENV['WEBHOOK_SECRET'], $body, $signature)) {
-    http_response_code(401);
-    echo json_encode(['error' => 'invalid signature']);
-    exit;
-}
-
-$event = json_decode($body, true);
-error_log('event: ' . $event['action'] . ' ' . $event['resource_id']);
-http_response_code(200);
 ```
 
 </TabItem>

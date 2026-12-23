@@ -34,6 +34,7 @@ pub struct WebState {
     pub theme_css: String,
     pub realm_themes: HashMap<String, String>,
     pub realm_product_names: HashMap<String, String>,
+    pub realm_logos: HashMap<String, CustomLogo>,
     pub theme_css_etag: String,
     pub realm_theme_etags: HashMap<String, String>,
     pub trusted_proxies: crate::core::TrustedProxies,
@@ -121,6 +122,7 @@ impl WebState {
             theme_css: String::new(),
             realm_themes: HashMap::new(),
             realm_product_names: HashMap::new(),
+            realm_logos: HashMap::new(),
             theme_css_etag: etag_for(""),
             realm_theme_etags: HashMap::new(),
             trusted_proxies: crate::core::TrustedProxies::default(),
@@ -256,6 +258,12 @@ impl WebState {
     }
 
     #[must_use]
+    pub fn with_realm_logos(mut self, map: HashMap<String, CustomLogo>) -> Self {
+        self.realm_logos = map;
+        self
+    }
+
+    #[must_use]
     pub fn with_reload_notify(mut self, notify: Arc<tokio::sync::Notify>) -> Self {
         self.reload_notify = Some(notify);
         self
@@ -340,7 +348,9 @@ impl WebState {
     #[must_use]
     pub fn realm_theme_url_for(&self, realm_id: &RealmId) -> Option<String> {
         let id = realm_id.as_uuid().to_string();
-        self.realm_themes.get(&id).cloned()
+        self.realm_themes
+            .contains_key(&id)
+            .then(|| format!("/ui/static/realm-theme/{id}"))
     }
 
     #[must_use]
@@ -353,34 +363,18 @@ impl WebState {
     }
 
     #[must_use]
-    pub fn fallback_base_url(&self) -> String {
-        match self.config.as_ref() {
-            Some(cfg) => {
-                let host = match cfg.server.bind_address.as_str() {
-                    "0.0.0.0" | "::" | "[::]" => "localhost",
-                    h => h,
-                };
-                let scheme = if cfg.server.tls_cert_path.is_some() {
-                    "https"
-                } else {
-                    "http"
-                };
-                format!("{scheme}://{host}:{}", cfg.server.port)
-            }
-            None => "http://localhost".to_string(),
-        }
+    pub fn public_base_url(&self) -> String {
+        self.config.as_ref().map_or_else(
+            || "http://localhost".to_string(),
+            |config| config.public_base_url(),
+        )
     }
 
     #[must_use]
     pub fn federation_callback_url(&self, realm_name: &str) -> String {
-        let base = self
-            .config
-            .as_ref()
-            .and_then(|c| c.onboarding.base_url.clone())
-            .unwrap_or_else(|| self.fallback_base_url());
         format!(
             "{}/ui/realms/{realm_name}/federation/callback",
-            base.trim_end_matches('/')
+            self.public_base_url()
         )
     }
 
@@ -397,12 +391,6 @@ impl WebState {
 
     #[must_use]
     pub fn realm_theme_url(&self) -> Option<String> {
-        let realm_id = self.current_realm()?;
-        let id = realm_id.as_uuid().to_string();
-        if self.realm_themes.contains_key(&id) {
-            Some(format!("/ui/static/realm-theme/{id}"))
-        } else {
-            None
-        }
+        self.realm_theme_url_for(&self.current_realm()?)
     }
 }

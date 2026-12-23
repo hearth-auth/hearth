@@ -2,7 +2,7 @@ use super::*;
 
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
-async fn system_token_patches_another_realms_config() {
+async fn a_realm_setting_write_is_refused_as_yaml_managed_after_the_realm_check() {
     const BODY: &str = r#"{"default_required_actions":["VERIFY_EMAIL"]}"#;
 
     let f = cross_realm_fixture("bola-peer-config").await;
@@ -12,8 +12,8 @@ async fn system_token_patches_another_realms_config() {
         admin_patch_status(&f.state, &uri, &f.system_token, &f.system_realm_id, BODY).await;
     assert_eq!(
         status,
-        StatusCode::OK,
-        "system token must be able to patch another realm's config"
+        StatusCode::METHOD_NOT_ALLOWED,
+        "realm settings come from hearth.yaml, also for the system operator"
     );
 
     let status = admin_patch_status(&f.state, &uri, &f.dev_token, &f.dev_realm_id, BODY).await;
@@ -71,7 +71,6 @@ const REALM_SCOPED_ADMIN_ROUTES: &[(&str, &str, &str)] = &[
         "/users/{user}/required-actions",
         r#"{"add":[],"remove":[]}"#,
     ),
-    ("POST", "/sv-bump-all", ""),
 ];
 
 #[cfg(feature = "dev-endpoints")]

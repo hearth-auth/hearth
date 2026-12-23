@@ -28,7 +28,6 @@
 | Organizations (B2B groups) | ✅ Shipped | `src/identity/types/org.rs`, `src/protocol/web/admin/orgs.rs` |
 | Dev mode (in-memory store + mailcatcher) | ✅ Shipped | `--dev` flag; `src/identity/email/mailcatcher.rs` |
 | Removed config keys stop startup with a named error | ✅ Shipped | `src/config/removed.rs` |
-| Pre-token webhook (`on_error` defaults to `fail_closed`) | ✅ Shipped | `src/identity/pre_token_webhook.rs`, `src/identity/types/realm.rs` |
 | Webhook subscriptions (signed delivery) | ✅ Shipped | `src/webhook/` |
 | LDAP / Active Directory federation | ❌ Removed in 3.0.0 | Never wired to config or login. Use SCIM, OIDC/SAML federation or the importers (OpenSpec `scope-trim-trusted-core`) |
 | Abuse extras (IP reputation, signal providers / bot signals, email reputation, login tarpit) | ❌ Removed in 3.0.0 | Their config keys now stop startup (OpenSpec `scope-trim-trusted-core`) |
@@ -113,7 +112,7 @@ All transports live in `src/identity/email/`.
 |-----|--------|----------|
 | TypeScript `@hearth-auth/sdk` (browser, Node.js server, Next.js) | ✅ Shipped | `sdks/typescript/` |
 | Go | ✅ Shipped | `sdks/go/` |
-| PHP | ✅ Shipped | `sdks/php/` |
+| PHP | ❌ Not supported | The source in `sdks/php/` gets no releases |
 | Python | ✅ Shipped | `sdks/python/` |
 | Node.js (`@hearth-auth/node`) | ❌ Removed in 3.0.0 | Merged into `@hearth-auth/sdk` (OpenSpec `scope-trim-trusted-core`) |
 | Kotlin, Rust | ❌ Removed in 3.0.0 | No longer supported (OpenSpec `scope-trim-trusted-core`) |

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -10,10 +10,7 @@ use crate::protocol::client_info::PeerAddr;
 use crate::protocol::convert::oauth::proto_authorize_to_domain;
 use crate::protocol::proto::identity::v1 as pb;
 
-use super::super::{
-    extract_realm_id, identity_error_to_response, proto_to_rest_json, resolve_realm_by_name,
-    AppState,
-};
+use super::super::{extract_realm_id, identity_error_to_response, proto_to_rest_json, AppState};
 
 use super::client_auth::{
     check_claimed_client_rate_limit, client_auth_refusal, invalid_client_response,
@@ -21,14 +18,17 @@ use super::client_auth::{
 };
 use super::{is_form_urlencoded, JsonOrForm};
 
-pub(super) async fn authorize_browser_redirect(uri: axum::http::Uri) -> Response {
-    ui_authorize_redirect("/ui/oauth/authorize", uri.query())
+pub(super) async fn authorize_browser_redirect(
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+) -> Response {
+    ui_authorize_redirect(uri.path(), uri.query())
 }
 
-fn ui_authorize_redirect(ui_page: &str, query: Option<&str>) -> Response {
+fn ui_authorize_redirect(path: &str, query: Option<&str>) -> Response {
+    let base = path.strip_suffix("/authorize").unwrap_or_default();
     let target = match query {
-        Some(q) if !q.is_empty() => format!("{ui_page}?{q}"),
-        _ => ui_page.to_string(),
+        Some(q) if !q.is_empty() => format!("/ui{base}/oauth/authorize?{q}"),
+        _ => format!("/ui{base}/oauth/authorize"),
     };
     match axum::http::HeaderValue::try_from(target) {
         Ok(location) => (
@@ -78,26 +78,88 @@ where
     }
 }
 
+fn invalid_request(description: &str) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({
+            "error": "invalid_request",
+            "error_description": description,
+        })),
+    )
+        .into_response()
+}
+
+async fn refuse_interactive_request(
+    state: &AppState,
+    realm_id: &RealmId,
+    bearer: &crate::identity::TokenClaims,
+    prompt: Option<&str>,
+    max_age: Option<u32>,
+) -> Result<(), Response> {
+    let error = prompt
+        .unwrap_or_default()
+        .split_whitespace()
+        .find_map(|value| match value {
+            "login" => Some("login_required"),
+            "consent" => Some("consent_required"),
+            "select_account" => Some("account_selection_required"),
+            _ => None,
+        });
+    let error = match (error, max_age) {
+        (None, Some(max_age)) if !signed_in_within(state, realm_id, bearer, max_age).await? => {
+            Some("login_required")
+        }
+        (error, _) => error,
+    };
+    error.map_or(Ok(()), |error| {
+        Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": error,
+                "error_description": "the request needs the browser authorization page",
+            })),
+        )
+            .into_response())
+    })
+}
+
+async fn signed_in_within(
+    state: &AppState,
+    realm_id: &RealmId,
+    bearer: &crate::identity::TokenClaims,
+    max_age: u32,
+) -> Result<bool, Response> {
+    let Ok(session_id) = bearer.sid.parse::<crate::core::SessionId>() else {
+        return Ok(false);
+    };
+    let signed_in_at = state
+        .identity
+        .session_signed_in_at(realm_id, &session_id)
+        .await
+        .map_err(|e| identity_error_to_response(&e).into_response())?;
+    let limit = i64::from(max_age) * 1_000_000;
+    Ok(signed_in_at
+        .is_some_and(|at| state.clock.now().as_micros().saturating_sub(at.as_micros()) <= limit))
+}
+
 async fn non_interactive_authorization_request(
     state: &AppState,
     realm_id: &RealmId,
     body: pb::AuthorizationRequest,
     authenticated_user_id: UserId,
+    bearer: &crate::identity::TokenClaims,
 ) -> Result<crate::identity::AuthorizationRequest, Response> {
     use crate::identity::{AuthorizationRequest, IdentityError};
+
+    if bearer.act.is_some() {
+        return Err(identity_error_to_response(&IdentityError::ClientMismatch).into_response());
+    }
 
     Ok(if let Some(ref request_uri) = body.request_uri {
         let stored = match state.identity.consume_par(realm_id, request_uri).await {
             Ok(s) => s,
             Err(IdentityError::InvalidPushedAuthorizationRequest) => {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": "invalid_request",
-                        "error_description": "invalid or expired request_uri"
-                    })),
-                )
-                    .into_response());
+                return Err(invalid_request("invalid or expired request_uri"));
             }
             Err(e) => {
                 tracing::warn!(error = %e, "consume_par failed");
@@ -109,27 +171,24 @@ async fn non_interactive_authorization_request(
             let body_client_id = match uuid::Uuid::parse_str(&body.client_id) {
                 Ok(u) => ClientId::new(u),
                 Err(_) => {
-                    return Err((
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({
-                            "error": "invalid_request",
-                            "error_description": "invalid client_id"
-                        })),
-                    )
-                        .into_response());
+                    return Err(invalid_request("invalid client_id"));
                 }
             };
             if body_client_id != stored.client_id {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": "invalid_request",
-                        "error_description": "client_id mismatch with pushed authorization request"
-                    })),
-                )
-                    .into_response());
+                return Err(invalid_request(
+                    "client_id mismatch with pushed authorization request",
+                ));
             }
         }
+
+        refuse_interactive_request(
+            state,
+            realm_id,
+            bearer,
+            stored.prompt.as_deref(),
+            stored.max_age,
+        )
+        .await?;
 
         let Ok(response_mode) = stored
             .response_mode
@@ -137,14 +196,7 @@ async fn non_interactive_authorization_request(
             .map(str::parse::<crate::identity::ResponseMode>)
             .transpose()
         else {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": "invalid_request",
-                    "error_description": "unsupported_response_mode"
-                })),
-            )
-                .into_response());
+            return Err(invalid_request("unsupported_response_mode"));
         };
 
         AuthorizationRequest {
@@ -184,14 +236,14 @@ async fn non_interactive_authorization_request(
 pub(super) async fn authorize(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
-    uri: axum::http::Uri,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
     body: AuthorizePost,
 ) -> impl IntoResponse {
     let body = match body {
         AuthorizePost::Json(body) => *body,
         AuthorizePost::Browser(query) => {
-            return ui_authorize_redirect("/ui/oauth/authorize", Some(&query));
+            return ui_authorize_redirect(uri.path(), Some(&query));
         }
     };
     let realm_id = match extract_realm_id(&headers) {
@@ -216,13 +268,18 @@ pub(super) async fn authorize(
         Err(e) => return e.into_response(),
     };
 
-    let request =
-        match non_interactive_authorization_request(&state, &realm_id, body, authenticated_user_id)
-            .await
-        {
-            Ok(r) => r,
-            Err(resp) => return resp,
-        };
+    let request = match non_interactive_authorization_request(
+        &state,
+        &realm_id,
+        body,
+        authenticated_user_id,
+        &bearer,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
 
     match state
         .identity
@@ -250,6 +307,7 @@ pub(super) struct HttpParRequest {
     client_assertion_type: Option<String>,
     #[serde(default)]
     pub(super) client_assertion: Option<FormSecret>,
+    #[serde(default)]
     redirect_uri: String,
     #[serde(default)]
     scope: String,
@@ -262,8 +320,10 @@ pub(super) struct HttpParRequest {
     code_challenge_method: Option<String>,
     nonce: Option<String>,
     request: Option<String>,
+    request_uri: Option<String>,
     response_mode: Option<String>,
     prompt: Option<String>,
+    max_age: Option<String>,
     #[serde(default)]
     organization: Option<String>,
 }
@@ -281,22 +341,6 @@ pub(super) async fn pushed_authorization_request(
     let realm_id = match extract_realm_id(&headers) {
         Ok(t) => t,
         Err(e) => return e.into_response(),
-    };
-    par_handler(&state, &realm_id, &headers, body, peer_addr)
-        .await
-        .into_response()
-}
-
-pub(super) async fn realm_pushed_authorization_request(
-    State(state): State<Arc<AppState>>,
-    Path(realm_name): Path<String>,
-    PeerAddr(peer_addr): PeerAddr,
-    headers: HeaderMap,
-    JsonOrForm(body): JsonOrForm<HttpParRequest>,
-) -> impl IntoResponse {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
-        Ok(id) => id,
-        Err(e) => return e,
     };
     par_handler(&state, &realm_id, &headers, body, peer_addr)
         .await
@@ -387,16 +431,25 @@ async fn par_handler(
         Err(resp) => return resp,
     };
 
+    if body.request_uri.is_some() {
+        return invalid_request("request_uri cannot be pushed");
+    }
+
     let code_challenge_method = match body.code_challenge_method.as_deref() {
+        _ if body.request.is_some() => None,
         Some("S256") => Some(CodeChallengeMethod::S256),
         Some(m) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid_request", "error_description": format!("unsupported code_challenge_method: {m}")})),
-            )
-                .into_response();
+            return invalid_request(&format!("unsupported code_challenge_method: {m}"));
         }
         None => None,
+    };
+
+    let max_age = match body.max_age.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(secs) => match secs.parse::<u32>() {
+            Ok(secs) => Some(secs),
+            Err(_) => return invalid_request("max_age must be a non-negative integer"),
+        },
     };
 
     let request = PushedAuthorizationRequest {
@@ -413,6 +466,7 @@ async fn par_handler(
         request: body.request,
         response_mode: body.response_mode,
         prompt: body.prompt,
+        max_age,
     };
 
     match state
@@ -426,78 +480,6 @@ async fn par_handler(
                 "request_uri": resp.request_uri,
                 "expires_in": resp.expires_in,
             })),
-        )
-            .into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
-}
-
-pub(super) async fn realm_authorize_browser_redirect(
-    Path(realm_name): Path<String>,
-    uri: axum::http::Uri,
-) -> Response {
-    ui_authorize_redirect(
-        &format!("/ui/realms/{realm_name}/oauth/authorize"),
-        uri.query(),
-    )
-}
-
-pub(super) async fn realm_authorize(
-    State(state): State<Arc<AppState>>,
-    method: axum::http::Method,
-    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
-    headers: HeaderMap,
-    Path(realm_name): Path<String>,
-    body: AuthorizePost,
-) -> impl IntoResponse {
-    let body = match body {
-        AuthorizePost::Json(body) => *body,
-        AuthorizePost::Browser(query) => {
-            return ui_authorize_redirect(
-                &format!("/ui/realms/{realm_name}/oauth/authorize"),
-                Some(&query),
-            );
-        }
-    };
-    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
-        Ok(id) => id,
-        Err(e) => return e,
-    };
-
-    let htu = match super::auth::issuer(&state.identity).await {
-        Ok(issuer) => format!("{issuer}{}", uri.path()),
-        Err(response) => return response,
-    };
-    let (authenticated_user_id, bearer) = match super::auth::extract_user_session_auth(
-        &headers,
-        &state,
-        &realm_id,
-        method.as_str(),
-        &htu,
-    )
-    .await
-    {
-        Ok(auth) => auth,
-        Err(e) => return e.into_response(),
-    };
-
-    let request =
-        match non_interactive_authorization_request(&state, &realm_id, body, authenticated_user_id)
-            .await
-        {
-            Ok(r) => r,
-            Err(resp) => return resp,
-        };
-    match state
-        .identity
-        .authorize_non_interactive(&realm_id, &request, &bearer)
-        .await
-    {
-        Ok(response) => (
-            StatusCode::OK,
-            Json(proto_to_rest_json(&pb::AuthorizationResponse::from(
-                &response,
-            ))),
         )
             .into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
