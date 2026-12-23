@@ -60,9 +60,9 @@ impl NewestMarkers {
         marker: &[u8],
     ) -> Result<Vec<Vec<u8>>, crate::storage::StorageError> {
         let newest = self.locked().remove(realm);
-        match newest {
-            Some(newest) => Ok(vec![conditional_marker_key(newest)]),
-            None => engine.scan_keys(realm, SM_CONDITIONAL_PREFIX, marker),
+        match newest.map(conditional_marker_key) {
+            Some(older) if older != marker => Ok(vec![older]),
+            _ => engine.scan_keys(realm, SM_CONDITIONAL_PREFIX, marker),
         }
     }
 }

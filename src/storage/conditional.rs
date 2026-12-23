@@ -26,3 +26,16 @@ impl Precondition {
         self.expected.as_deref() == stored
     }
 }
+
+pub(crate) fn existing_or_created<T, E>(
+    find: impl Fn() -> Result<Option<T>, E>,
+    create: impl FnOnce() -> Result<T, E>,
+) -> Result<(T, bool), E> {
+    if let Some(existing) = find()? {
+        return Ok((existing, false));
+    }
+    match create() {
+        Ok(created) => Ok((created, true)),
+        Err(refused) => find()?.map(|existing| (existing, false)).ok_or(refused),
+    }
+}

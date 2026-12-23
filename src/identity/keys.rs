@@ -1411,20 +1411,5 @@ pub(crate) fn cross_realm_policy_scan_prefix() -> Vec<u8> {
     CROSS_REALM_POLICY_PREFIX.as_bytes().to_vec()
 }
 
-const SPIFFE_MAPPING_PREFIX: &str = "spiffe:map:";
-
-const SPIFFE_AGENT_INDEX_PREFIX: &str = "spiffe:agt:";
-
-pub(crate) fn encode_spiffe_mapping(spiffe_id: &str) -> Vec<u8> {
-    use sha2::{Digest, Sha256};
-    let hash = Sha256::digest(spiffe_id.as_bytes());
-    let hex = hex::encode(hash);
-    format!("{SPIFFE_MAPPING_PREFIX}{hex}").into_bytes()
-}
-
-pub(crate) fn encode_spiffe_agent_index(agent_id: &crate::core::AgentId) -> Vec<u8> {
-    format!("{SPIFFE_AGENT_INDEX_PREFIX}{}", agent_id.as_uuid()).into_bytes()
-}
-
 #[cfg(test)]
 mod tests;

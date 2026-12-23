@@ -1,0 +1,4 @@
+# Read by `hearth serve --dev --config tests/ui/hearth.yaml` for the UI tests.
+# The dev realm comes from the bootstrap. This one stays without users and apps.
+realms:
+  ui-empty: {}

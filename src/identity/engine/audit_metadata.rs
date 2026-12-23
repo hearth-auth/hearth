@@ -21,7 +21,10 @@ pub(super) struct SessionPolicyEviction<'a> {
 
 #[derive(Serialize)]
 pub(super) struct LoginAttempts {
+    pub method: &'static str,
     pub attempt_count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_recorded: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -52,6 +55,16 @@ pub(super) struct SessionsRevoked {
 pub(super) struct ClientOrigin<'a> {
     pub ip: Option<&'a str>,
     pub ua: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+pub(super) struct NewSession<'a> {
+    pub ip: Option<&'a str>,
+    pub ua: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub second_factor: Option<&'static str>,
 }
 
 #[derive(Serialize)]

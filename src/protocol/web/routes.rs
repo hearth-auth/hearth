@@ -398,10 +398,6 @@ fn federation_and_oauth_routes(routes: WebRouter) -> WebRouter {
     routes
         .route("/federation/begin", axum::routing::get(federation::begin))
         .route(
-            "/federation/callback",
-            axum::routing::get(federation::callback).post(federation::callback_post),
-        )
-        .route(
             "/federation/confirm-link",
             axum::routing::get(federation::confirm_link_page).post(federation::confirm_link_submit),
         )
@@ -410,7 +406,7 @@ fn federation_and_oauth_routes(routes: WebRouter) -> WebRouter {
             axum::routing::get(federation::begin_scoped),
         )
         .route(
-            "/realms/{realm}/federation/callback",
+            "/realms/{realm}/federation/callback/{idp}",
             axum::routing::get(federation::callback_scoped).post(federation::callback_scoped_post),
         )
         .route(
@@ -453,10 +449,6 @@ fn admin_onboarding_and_operator_routes(routes: WebRouter) -> WebRouter {
         .route(
             "/admin/onboarding",
             axum::routing::get(admin::admin_onboarding_get),
-        )
-        .route(
-            "/admin/onboarding/realm",
-            axum::routing::post(admin::admin_onboarding_realm_post),
         )
         .route(
             "/admin/onboarding/app",
@@ -891,20 +883,12 @@ fn admin_settings_routes(routes: WebRouter) -> WebRouter {
             axum::routing::post(admin::admin_config_editor_preview),
         )
         .route(
-            "/admin/settings/editor/apply",
-            axum::routing::post(admin::admin_config_editor_apply),
-        )
-        .route(
             "/admin/settings/editor/visual/preview",
             axum::routing::post(admin::admin_config_editor_visual_preview),
         )
         .route(
             "/admin/settings/editor/visual/validate",
             axum::routing::post(admin::admin_config_editor_visual_validate),
-        )
-        .route(
-            "/admin/settings/editor/visual/apply",
-            axum::routing::post(admin::admin_config_editor_visual_apply),
         )
         .route(
             "/admin/settings/editor/visual/export",

@@ -195,8 +195,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             if let Some(ref description) = request.description {
                 org.set_description(description.clone());
             }
-            let from = request.only_from_status.unwrap_or(org.status());
-            if let Some(status) = request.status.filter(|_| org.status() == from) {
+            if let Some(status) = request.status {
                 org.set_status(status);
             }
             if let Some(ref config) = request.config {
