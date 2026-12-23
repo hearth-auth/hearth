@@ -18,12 +18,15 @@ the guide once the incident is closed.
 | Symptom | Section |
 |---|---|
 | `ERROR storage: ChecksumMismatch` on startup, single SST file affected | [SST corruption recovery](#sst-corruption-recovery) |
-| `ERROR storage: WAL replay: CRC mismatch with trailing data` on startup | [WAL torn-write recovery](#wal-torn-write-recovery) |
+| `WARN storage: WAL replay: CRC mismatch with trailing data` on startup | [WAL torn-write recovery](#wal-torn-write-recovery) |
+| `'…/hearth.keys' is missing or cut short` on startup | [Missing or cut key file](#missing-or-cut-key-file) |
+| `a hearth backup restore that did not finish` on startup | [Backup guide, `hearth backup restore`](./backup.md#hearth-backup-restore) |
 | `the files of data directory '…' are not the ones the store wrote last` | [Missing or replaced store file](#missing-or-replaced-store-file) |
 | `ERROR storage: data directory '…' is already locked by another process` | [Data directory already locked](#data-directory-already-locked) |
 | `ERROR storage: torn Raft snapshot restore detected: marker file '…'` | [Torn Raft snapshot restore](#torn-raft-snapshot-restore) |
 | Cluster will not elect a leader / followers refuse to join | [Raft divergence and split-brain](#raft-divergence-and-split-brain) |
 | Suspected leak of a realm's signing key | [Post-incident signing-key rotation](#post-incident-signing-key-rotation) |
+| No administrator can sign in to the console | [No administrator can sign in](#no-administrator-can-sign-in) |
 | Whole node lost — restoring from backup | [Full-restore procedure](#full-restore-procedure) |
 | Planning capacity: how long will recovery take? | [RTO and RPO estimation](#rto-and-rpo-estimation) |
 | Verifying backups are actually restorable | [Test-restore drill checklist](#test-restore-drill-checklist) |
@@ -230,9 +233,11 @@ After an unclean shutdown (power loss, OOM kill, `kill -9` during a flush)
 you may see:
 
 ```
-WARN storage: WAL replay: CRC mismatch with trailing data —
-              truncating to last good record (possible concurrent
-              write fault or unclean shutdown)
+WARN storage: WAL replay: CRC mismatch with trailing data but no surviving
+              records — truncating to last good record. After a crash or a
+              power loss this is normal and no acknowledged write is lost.
+              Without one, the disk damaged the end of the log and
+              acknowledged writes can be missing
 ```
 
 This is **handled automatically**: Hearth's WAL reader (see
@@ -257,13 +262,18 @@ first, then restore the latest backup.
 
 ### When operator action is required
 
+- **There was no crash and no power loss before this start.** Then the disk, or
+  a person, changed the end of the log, and acknowledged writes can be missing.
+  Hearth cannot tell the two cases apart. Compare with the last backup, and
+  check the disk.
+
 - **The warning persists across multiple restarts.** This indicates the
   WAL contains a record with a valid CRC followed by a corrupt one — i.e.
   the storage stack is producing torn writes mid-record, not just at the
   tail. Stop using the underlying disk, copy the data directory to known-
   good storage, and restart.
 
-- **You need to know what was lost.** The records discarded by truncation
+- **You need to know what was lost.** After a crash, the records discarded by truncation
   are exactly those whose response to the client had not yet been sent —
   by the at-least-once delivery contract, any client that received `200
   OK` saw its write durable. If you must reconcile, replay the request
@@ -314,11 +324,31 @@ that one does hold records.
 
 ---
 
+## Missing or cut key file
+
+`hearth.keys` holds the key of the store's files, wrapped with
+`HEARTH_MASTER_KEY`. When it is missing or cut short, and the directory holds a
+log or SST files, Hearth refuses to start and changes nothing:
+
+```
+'/var/lib/hearth/data/hearth.keys' is missing or cut short, and
+'/var/lib/hearth/data/hearth.wal' cannot be read without the key in it.
+```
+
+Put `hearth.keys` back from a copy of **this** data directory; the file of
+another node or of another directory does not fit. Without such a copy the
+files cannot be read. Restore a backup into a new directory: an archive does
+not need `hearth.keys`.
+
+---
+
 ## WAL write fence
 
 ### Failure shape
 
-A write fault in the WAL fences it. A fenced node serves reads normally and
+A write fault in the WAL fences it. So does a panic in the server while it
+writes the log, the memtable, an SST or the realm key file, because the data may
+then be half written. A fenced node serves reads normally and
 refuses **every** write, because bytes written after a torn record are discarded
 on replay: acknowledging them would acknowledge data that recovery throws away.
 Writes that were already waiting when the fault happened are refused too. The node
@@ -335,8 +365,9 @@ ERROR storage: WAL write fence engaged — every subsequent write is refused
 ```
 
 `reason` names the fault that engaged it: `group_commit_write_fault`,
-`rotation_write_fault`, `write_rollback_failed`, or
-`record_counter_unreleasable`.
+`rotation_write_fault`, `write_rollback_failed`,
+`record_counter_unreleasable`, `panic_in_log_write`, `panic_in_memtable_write`,
+`panic_in_flush`, or `panic_in_key_file_write`.
 
 ### How to detect it
 
@@ -751,6 +782,46 @@ tokens issued before rotation.
 
 ---
 
+## No administrator can sign in
+
+Keep at least two operators, accounts in the system realm with `hearth.admin`: then the other one
+can help in the console. When nobody is left, for example after a restore that brought an old
+system realm, or when the realms come from `hearth.yaml` and the server never had an operator,
+create a new one on the host. You need the host's shell, the same
+`hearth.yaml` and the same `HEARTH_MASTER_KEY` and `HEARTH_KEK` as the server.
+
+Run it as the user that runs the service: files that root creates in the data directory can stop the
+service from starting. With the unit from `deploy/systemd`, `systemd-run` gives the command that user
+and the environment of the service:
+
+```bash
+systemctl stop hearth
+systemd-run --pipe --wait --uid=hearth --gid=hearth \
+  --property=WorkingDirectory=/var/lib/hearth \
+  --property=EnvironmentFile=/etc/hearth/hearth.env \
+  /usr/local/bin/hearth admin create --config /etc/hearth/hearth.yaml --user ops@example.com
+systemctl start hearth
+```
+
+The command prints one link to stdout. Open it after the server runs again and set the password.
+The link works once and expires like every link for a first password. Treat it like a password:
+whoever opens it first owns the account. The first sign-in then asks for a second factor.
+
+- It creates a new account and never changes an existing one. When the address is already taken in
+  the system realm, use another address, then repair the old account in the console.
+- It also works while other operators exist, and says how many there are.
+- It closes the setup page of the first start, if that was never used.
+- It also helps when the first administrator was set up with a wrong address, so that the mail to
+  confirm it never arrived. A restart opens no new setup page. Open the link in the file
+  `.verification_url` in the data directory, or create another account with this command.
+- The audit trail of the system realm records the account and the role, with `issuer` set to
+  `host CLI`.
+- A cluster node's data directory is refused, because the account would exist on that node only.
+  `--sole-cluster-node` accepts it for a node that is the cluster's only member, as for
+  [`hearth admin token`](./clustering.md). On a cluster, two operators are the only simple way back.
+
+---
+
 ## Full-restore procedure
 
 This is the procedure for rebuilding a deployment from a backup archive
@@ -775,8 +846,9 @@ post-restore validation checklist appropriate for an incident.
    ```
 
    Exit code `0` means every record imported cleanly. Exit `1` means
-   partial success — read the report carefully; some realms/users may be
-   missing. Exit `2` means the archive is unreadable or was refused; try the
+   partial success: the report names each record that was not restored, and
+   the realm stays suspended until you restore the same archive again or
+   unsuspend it. Exit `2` means the archive is unreadable or was refused; try the
    previous backup.
 
    Restore authenticates the archive first: its manifest signature must verify

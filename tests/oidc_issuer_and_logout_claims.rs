@@ -9,9 +9,9 @@ use base64::Engine as _;
 use hearth::core::{RealmId, UserId};
 use hearth::identity::oidc::RpLogoutRequest;
 use hearth::identity::{
-    AuthorizationRequest, CodeChallengeMethod, CreateRealmRequest, CreateUserRequest, OAuthClient,
-    OidcTokenResponse, RegisterClientRequest, ResponseMode, TokenExchangeRequest,
-    UpdateClientRequest,
+    AuthorizationRequest, CleartextPassword, CodeChallengeMethod, CreateRealmRequest,
+    CreateUserRequest, OAuthClient, OidcTokenResponse, RegisterClientRequest, ResponseMode,
+    TokenExchangeRequest, UpdateClientRequest, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::http::{router, AppState, BackchannelLogoutDispatcher};
 use tower::ServiceExt as _;
@@ -26,10 +26,22 @@ struct Env {
     realm: RealmId,
     user: UserId,
     client: OAuthClient,
+    delivered: tokio::sync::mpsc::UnboundedReceiver<(String, String)>,
 }
 
 async fn env() -> Env {
-    let h = common::TestHarness::in_process().await.expect("harness");
+    let (sent, delivered) = tokio::sync::mpsc::unbounded_channel();
+    let dispatcher =
+        BackchannelLogoutDispatcher::with_delivery(Arc::new(move |uri: &str, token: &str| {
+            sent.send((uri.to_owned(), token.to_owned()))
+                .map_err(|e| e.to_string())
+        }));
+    let h = common::TestHarness::in_process_with_identity(
+        |config| config.backchannel_logout = dispatcher,
+        Arc::new(hearth::core::SystemClock),
+    )
+    .await
+    .expect("harness");
     let realm = h
         .identity()
         .create_realm(&CreateRealmRequest {
@@ -81,6 +93,7 @@ async fn env() -> Env {
         realm,
         user,
         client,
+        delivered,
     }
 }
 
@@ -90,6 +103,16 @@ fn claims(jwt: &str) -> serde_json::Value {
 }
 
 impl Env {
+    async fn next_logout_token(&mut self) -> String {
+        let (uri, logout_token) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), self.delivered.recv())
+                .await
+                .expect("delivery within 10 s")
+                .expect("one back-channel delivery");
+        assert_eq!(uri, BCL_URI);
+        logout_token
+    }
+
     fn realm_issuer(&self) -> String {
         self.h
             .identity()
@@ -110,6 +133,7 @@ impl Env {
             .authorize(
                 &self.realm,
                 &AuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: self.client.client_id().clone(),
                     redirect_uri: REDIRECT_URI.into(),
@@ -177,12 +201,11 @@ async fn id_token_iss_is_the_realm_discovery_issuer() {
 
 #[tokio::test]
 async fn logout_token_iss_sub_and_sid_match_the_id_token() {
-    let env = env().await;
+    let mut env = env().await;
     let tokens = env.code_exchange();
     let id = claims(tokens.id_token());
 
-    let result = env
-        .h
+    env.h
         .identity()
         .initiate_logout(
             &env.realm,
@@ -195,12 +218,7 @@ async fn logout_token_iss_sub_and_sid_match_the_id_token() {
             },
         )
         .expect("logout");
-    let target = result
-        .backchannel_targets
-        .iter()
-        .find(|t| t.uri == BCL_URI)
-        .expect("a back-channel target for the RP");
-    let logout = claims(&target.logout_token);
+    let logout = claims(&env.next_logout_token().await);
     for claim in ["iss", "sub", "sid"] {
         assert_eq!(
             logout[claim], id[claim],
@@ -250,7 +268,8 @@ async fn frontchannel_logout_iss_and_sid_match_the_id_token() {
     let html =
         String::from_utf8(to_bytes(resp.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
     let src_start = html.find(FCL_URI).expect("the RP's front-channel iframe");
-    let src = &html[src_start..html[src_start..].find('"').unwrap() + src_start];
+    let src =
+        html[src_start..html[src_start..].find('"').unwrap() + src_start].replace("&amp;", "&");
     let params: std::collections::HashMap<String, String> =
         form_urlencoded::parse(src.split_once('?').unwrap().1.as_bytes())
             .into_owned()
@@ -269,26 +288,16 @@ async fn frontchannel_logout_iss_and_sid_match_the_id_token() {
 
 #[tokio::test]
 async fn end_session_hands_the_backchannel_logout_token_to_the_dispatcher() {
-    let env = env().await;
+    let mut env = env().await;
     let tokens = env.code_exchange();
     let id = claims(tokens.id_token());
 
-    let (sent, mut delivered) = tokio::sync::mpsc::unbounded_channel::<(String, String)>();
-    let dispatcher = BackchannelLogoutDispatcher::with_delivery(Arc::new(
-        move |uri: &str, logout_token: &str| {
-            sent.send((uri.to_owned(), logout_token.to_owned()))
-                .map_err(|e| e.to_string())
-        },
-    ));
-    let app = router(Arc::new(
-        AppState::new(
-            env.h.identity_arc(),
-            env.h.rbac_arc(),
-            env.h.audit_arc(),
-            env.h.clock_arc(),
-        )
-        .with_backchannel_logout(dispatcher),
-    ));
+    let app = router(Arc::new(AppState::new(
+        env.h.identity_arc(),
+        env.h.rbac_arc(),
+        env.h.audit_arc(),
+        env.h.clock_arc(),
+    )));
     let query = form_urlencoded::Serializer::new(String::new())
         .append_pair("id_token_hint", tokens.id_token())
         .append_pair("client_id", &env.client.client_id().as_uuid().to_string())
@@ -305,13 +314,7 @@ async fn end_session_hands_the_backchannel_logout_token_to_the_dispatcher() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let (uri, logout_token) =
-        tokio::time::timeout(std::time::Duration::from_secs(10), delivered.recv())
-            .await
-            .expect("the dispatcher delivers within 10 s")
-            .expect("one back-channel delivery");
-    assert_eq!(uri, BCL_URI);
-    let logout = claims(&logout_token);
+    let logout = claims(&env.next_logout_token().await);
     assert_eq!(
         logout["sid"], id["sid"],
         "logout token {logout}, ID token {id}"
@@ -322,4 +325,59 @@ async fn end_session_hands_the_backchannel_logout_token_to_the_dispatcher() {
             .is_some(),
         "BCL §2.4: the events claim names back-channel logout: {logout}"
     );
+}
+
+#[tokio::test]
+async fn each_way_to_end_all_sessions_of_a_user_tells_the_client() {
+    type End = fn(&Env);
+    let ends: [(&str, End); 4] = [
+        ("all sessions ended", |env| {
+            env.h
+                .identity()
+                .revoke_all_user_sessions(&env.realm, &env.user, None)
+                .expect("end the sessions");
+        }),
+        ("password set", |env| {
+            env.h
+                .identity()
+                .set_password(
+                    &env.realm,
+                    &env.user,
+                    &CleartextPassword::from_string("correct horse battery staple".into()),
+                )
+                .expect("set the password");
+        }),
+        ("user disabled", |env| {
+            env.h
+                .identity()
+                .update_user(
+                    &env.realm,
+                    &env.user,
+                    &UpdateUserRequest {
+                        status: Some(UserStatus::Disabled),
+                        ..UpdateUserRequest::default()
+                    },
+                )
+                .expect("disable");
+        }),
+        ("user deleted", |env| {
+            env.h
+                .identity()
+                .delete_user(&env.realm, &env.user)
+                .expect("delete");
+        }),
+    ];
+    for (way, end) in ends {
+        let mut env = env().await;
+        let id = claims(env.code_exchange().id_token());
+
+        end(&env);
+
+        let (_, notice) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), env.delivered.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{way}: no notice"))
+                .expect("a notice");
+        assert_eq!(claims(&notice)["sid"], id["sid"], "{way}");
+    }
 }

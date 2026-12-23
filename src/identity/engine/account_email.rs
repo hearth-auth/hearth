@@ -7,17 +7,17 @@ use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::credentials::CleartextPassword;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::magic_link::{self, MagicLinkResponse, StoredMagicLink};
+use crate::identity::magic_link::{self, MagicLinkResponse, MagicLinkSignIn, StoredMagicLink};
 use crate::identity::prelude::*;
 use crate::identity::types::{
     RegisterUserRequest, RegisterUserResponse, User, UserStatus, VerificationOrigin,
 };
 use crate::identity::validation;
 
+use super::access_cut::RowChange;
 use super::failed_sign_ins::{Account, Step};
 use super::federation::VERIFIED_ELSEWHERE;
 use super::unproven_sign_in::ProviderSubject;
-use super::user_write::LinkedRows;
 use super::EmbeddedIdentityEngine;
 
 pub(super) const EMAIL_VERIFY_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
@@ -140,9 +140,9 @@ impl EmbeddedIdentityEngine {
                 || before.email_verified()
                 || before.status() == UserStatus::Active
             {
-                return Ok(LinkedRows {
+                return Ok(RowChange {
                     conditions: vec![mark],
-                    ..LinkedRows::default()
+                    ..RowChange::default()
                 });
             }
             let (keep, reason) = if elsewhere {
@@ -174,9 +174,12 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         self.check_magic_link_rate_limit(realm_id, &normalized)?;
 
         let user = self.get_user_by_email(realm_id, &normalized)?;
-        let link_mark = match &user {
-            Some(user) => self.link_mark(realm_id, user.id())?,
-            None => None,
+        let (access_generation, link_mark) = match &user {
+            Some(user) => (
+                self.access_generation(realm_id, user.id())?,
+                self.link_mark(realm_id, user.id())?,
+            ),
+            None => (uuid::Uuid::nil(), None),
         };
         let user_id = user.map(|user| user.id().as_uuid().to_string());
 
@@ -208,6 +211,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             user_id,
             created_at_micros: now,
             used: false,
+            access_generation,
             link_mark,
         };
         let stored_bytes =
@@ -224,13 +228,13 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         Ok(MagicLinkResponse::new(token.as_str().to_string()))
     }
 
-    fn validate_magic_link(
+    fn redeem_magic_link(
         &self,
         realm_id: &RealmId,
         token: &str,
-    ) -> Result<UserId, IdentityError> {
+    ) -> Result<MagicLinkSignIn, IdentityError> {
         let mut named = None;
-        self.redeem_magic_link(realm_id, token, &mut named)
+        self.redeem_link_of(realm_id, token, &mut named)
             .inspect_err(|e| {
                 let account = named.as_ref().map_or(Account::Unknown, Account::Claimed);
                 self.audit_if_refused(realm_id, account, Step::First("email_link"), e);
@@ -332,7 +336,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         let key = keys::encode_email_verify_token(&token_hash);
 
         let lock = self.token_redemption_lock(&token_hash);
-        let _guard = lock.lock().expect("token_redemption_lock poisoned");
+        let _guard = lock.hold();
 
         let bytes = self
             .storage
@@ -490,7 +494,6 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
                 reason: format!("invalid stored user_id: {e}"),
             })?;
         let user_id = UserId::new(uuid);
-        self.end_sessions_of_changed_address(realm_id, &user_id)?;
 
         let new_email_key = keys::encode_user_email(&stored.new_email);
         if self
@@ -544,24 +547,22 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             &user_id.as_uuid().to_string(),
         )?;
 
-        self.end_sessions_of_changed_address(realm_id, &user_id)?;
-
         Ok(user)
     }
 }
 
 impl EmbeddedIdentityEngine {
-    fn redeem_magic_link(
+    fn redeem_link_of(
         &self,
         realm_id: &RealmId,
         token: &str,
         named: &mut Option<UserId>,
-    ) -> Result<UserId, IdentityError> {
+    ) -> Result<MagicLinkSignIn, IdentityError> {
         let token_hash = Self::sha256_hex(token.as_bytes());
         let key = keys::encode_magic_link_token(&token_hash);
 
         let lock = self.token_redemption_lock(&token_hash);
-        let _guard = lock.lock().expect("token_redemption_lock poisoned");
+        let _guard = lock.hold();
 
         let bytes = self
             .storage
@@ -596,6 +597,12 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::MagicLinkTokenInvalid);
         }
 
+        if let Some(user_id) = named.as_ref() {
+            if self.access_generation(realm_id, user_id)? != stored.access_generation {
+                return Err(IdentityError::MagicLinkTokenInvalid);
+            }
+        }
+
         if !self.claim_single_use(
             realm_id,
             &keys::encode_consumed_magic_link(&token_hash),
@@ -620,7 +627,10 @@ impl EmbeddedIdentityEngine {
             {
                 return Err(IdentityError::MagicLinkTokenInvalid);
             }
-            Ok(user_id.clone())
+            Ok(MagicLinkSignIn {
+                user_id: user_id.clone(),
+                access_generation: stored.access_generation,
+            })
         } else {
             self.require_jit_registration_allowed(realm_id, &stored.email)?;
             let request = crate::identity::types::CreateUserRequest {
@@ -629,7 +639,10 @@ impl EmbeddedIdentityEngine {
                 ..Default::default()
             };
             let user = self.create_user(realm_id, &request)?;
-            Ok(user.id().clone())
+            Ok(MagicLinkSignIn {
+                access_generation: self.access_generation(realm_id, user.id())?,
+                user_id: user.id().clone(),
+            })
         }
     }
 }

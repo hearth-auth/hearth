@@ -207,6 +207,10 @@ const CLI_NON_ISSUING: &[(&str, &str)] = &[
         "AppAction::Create",
         "registers a client; tokens for it come only from /token",
     ),
+    (
+        "AdminAction::Create",
+        "creates an account and a link that sets its password; a session comes only from a sign-in",
+    ),
     ("ClusterAction::Members", "group"),
     (
         "MembersAction::List",
@@ -388,10 +392,14 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         &[
             "GET /.well-known/openid-configuration oidc_discovery",
             "GET /.well-known/oauth-protected-resource protected_resource_metadata",
+            "GET /.well-known/oauth-protected-resource/realms/{realm} realm_protected_resource_metadata",
+            "GET /.well-known/oauth-authorization-server/realms/{realm} realm_oidc_discovery",
+            "GET /.well-known/openid-configuration/realms/{realm} realm_oidc_discovery",
             "GET /jwks jwks",
             "GET /certs jwks",
             "GET /.well-known/jwks.json jwks",
             "POST /register register_client_dynamic",
+            "OPTIONS /register preflight",
             "GET /authorize authorize_browser_redirect",
             "POST /as/par pushed_authorization_request",
             "OPTIONS /token preflight",
@@ -416,9 +424,9 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         "src/protocol/http/session.rs",
         &[
             "GET /end_session end_session",
-            "POST /end_session end_session",
+            "POST /end_session end_session_form",
             "GET /end_session realm_end_session",
-            "POST /end_session realm_end_session",
+            "POST /end_session realm_end_session_form",
         ],
     ),
     (
@@ -536,6 +544,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /admin/reset-password admin_reset_password_submit",
             "GET / dashboard",
             "GET /device device_approve_form",
+            "GET /realms/{realm}/device device_approve_form_scoped",
             "POST /logout logout_submit",
             "GET /account account_index",
             "POST /account/password account_change_password",
@@ -1662,8 +1671,10 @@ fn functions(source: &str) -> impl Iterator<Item = (&str, &str)> {
     })
 }
 
-const GIVING_WRITES: [&str; 7] = [
+const GIVING_WRITES: [&str; 9] = [
     "::assign_role(",
+    "::assign_role_to_user(",
+    "::grant_permission_to_user(",
     ".assign_role(",
     ".grant_user_permission(",
     ".add_group_member(",

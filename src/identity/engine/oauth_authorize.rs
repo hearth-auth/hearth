@@ -1,3 +1,4 @@
+use crate::identity::oidc::{has_csrf_protection, NO_CSRF_PROTECTION};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
@@ -107,6 +108,10 @@ impl EmbeddedIdentityEngine {
         let jar_override = self.jar_authorization_request(realm_id, request)?;
         let request = jar_override.as_ref().unwrap_or(request);
 
+        let access_generation = self.access_generation(realm_id, &request.user_id)?;
+        let (authorizing_session_id, auth_time) =
+            self.authorizing_session(realm_id, request, bearer_session.as_ref(), browser_session)?;
+
         let client = self.authorization_client(realm_id, request, bearer)?;
 
         self.claim_authorization_nonce(realm_id, request)?;
@@ -140,7 +145,7 @@ impl EmbeddedIdentityEngine {
         }
 
         if bearer_session.is_some()
-            && self.consent_state(
+            && self.consent_to_ask(
                 realm_id,
                 &client,
                 &crate::identity::types::ConsentKey {
@@ -156,6 +161,7 @@ impl EmbeddedIdentityEngine {
         }
 
         Self::check_authorization_pkce(request, &client)?;
+        Self::check_dpop_jkt(request.dpop_jkt.as_deref())?;
 
         let raw_code = Self::random_authorization_code()?;
         let code_hash = Self::sha256_hex(raw_code.as_bytes());
@@ -166,10 +172,8 @@ impl EmbeddedIdentityEngine {
 
         let browser_address =
             self.approving_address(realm_id, bearer_session.as_ref(), browser_address)?;
-        let (authorizing_session_id, auth_time) =
-            self.authorizing_session(realm_id, request, bearer_session, browser_session)?;
-
         let stored_code = StoredAuthorizationCode {
+            dpop_jkt: request.dpop_jkt.clone(),
             code_hash: code_hash.clone(),
             client_id: request.client_id.clone(),
             user_id: request.user_id.clone(),
@@ -188,6 +192,7 @@ impl EmbeddedIdentityEngine {
             authorizing_session_id,
             issued_session_id: None,
             auth_time,
+            access_generation,
             browser_address,
         };
 
@@ -313,9 +318,13 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        if request.state.is_empty() {
+        if !has_csrf_protection(
+            &request.state,
+            request.code_challenge.as_deref(),
+            request.nonce.as_deref(),
+        ) {
             return Err(IdentityError::InvalidGrant {
-                reason: "state parameter is required for CSRF protection".to_string(),
+                reason: NO_CSRF_PROTECTION.to_string(),
             });
         }
 
@@ -339,6 +348,7 @@ impl EmbeddedIdentityEngine {
         if client.status() != ApplicationStatus::Active {
             return Err(IdentityError::InvalidClient);
         }
+        self.refuse_unaccepted_metadata_client(realm_id, &client)?;
         if !client.allows_grant_type(crate::identity::oidc::GRANT_AUTHORIZATION_CODE) {
             return Err(IdentityError::UnsupportedGrantType);
         }
@@ -348,7 +358,7 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::ClientMismatch);
         }
 
-        if !client.redirect_uris().contains(&request.redirect_uri) {
+        if !client.accepts_redirect_uri(&request.redirect_uri) {
             return Err(IdentityError::InvalidRedirectUri);
         }
         Ok(client)
@@ -468,22 +478,22 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &AuthorizationRequest,
-        bearer_session: Option<SessionId>,
+        bearer_session: Option<&SessionId>,
         browser_session: Option<&SessionId>,
     ) -> Result<(Option<SessionId>, Option<crate::core::Timestamp>), IdentityError> {
-        Ok(match (bearer_session, browser_session) {
-            (Some(sid), _) => {
-                let signed_in_at = self.session_signed_in_at(realm_id, &sid)?;
-                (Some(sid), signed_in_at)
-            }
-            (None, Some(sid)) => self
-                .get_session(realm_id, sid)?
-                .filter(|s| s.user_id() == &request.user_id)
-                .map_or((None, None), |s| {
-                    (Some(s.id().clone()), Some(s.created_at()))
-                }),
-            (None, None) => (None, None),
-        })
+        let Some(named) = bearer_session.or(browser_session) else {
+            return Ok((None, None));
+        };
+        let session = self
+            .get_session(realm_id, named)?
+            .filter(|s| s.user_id() == &request.user_id)
+            .ok_or(IdentityError::SessionNotFound)?;
+        let auth_time = if bearer_session.is_some() {
+            self.session_signed_in_at(realm_id, named)?
+        } else {
+            Some(session.created_at())
+        };
+        Ok((Some(named.clone()), auth_time))
     }
 
     fn decode_jar_header(encoded: &str) -> Result<JarHeader, IdentityError> {
@@ -603,8 +613,33 @@ impl EmbeddedIdentityEngine {
                 ..request.clone()
             });
         };
-        self.verify_jar(realm_id, &request.client_id, jar_jwt)?
-            .into_request(request.client_id.clone())
+        let mut signed = self
+            .verify_jar(realm_id, &request.client_id, jar_jwt)?
+            .into_request(request.client_id.clone())?;
+        if let Some(presented) = request.dpop_jkt.as_ref() {
+            let signed_jkt = signed.dpop_jkt.get_or_insert_with(|| presented.clone());
+            if signed_jkt != presented {
+                return Err(IdentityError::InvalidDPopProof {
+                    reason: "the request object names another key in dpop_jkt".to_string(),
+                });
+            }
+        }
+        Ok(signed)
+    }
+
+    fn check_dpop_jkt(dpop_jkt: Option<&str>) -> Result<(), IdentityError> {
+        use base64::Engine as _;
+        let is_thumbprint = |jkt: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(jkt)
+                .is_ok_and(|digest| digest.len() == 32)
+        };
+        if dpop_jkt.is_some_and(|jkt| !is_thumbprint(jkt)) {
+            return Err(IdentityError::InvalidInput {
+                reason: "dpop_jkt must be a base64url SHA-256 JWK thumbprint".to_string(),
+            });
+        }
+        Ok(())
     }
 
     fn check_par_request(
@@ -617,9 +652,23 @@ impl EmbeddedIdentityEngine {
                 reason: "response_type must be 'code'".to_string(),
             });
         }
-        if effective.state.is_empty() {
+        if !has_csrf_protection(
+            &effective.state,
+            effective.code_challenge.as_deref(),
+            effective.nonce.as_deref(),
+        ) {
             return Err(IdentityError::InvalidInput {
-                reason: "state must not be empty".to_string(),
+                reason: NO_CSRF_PROTECTION.to_string(),
+            });
+        }
+        Self::check_dpop_jkt(effective.dpop_jkt.as_deref())?;
+        if effective
+            .prompt
+            .as_deref()
+            .is_some_and(crate::identity::oidc::prompt_contradicts_itself)
+        {
+            return Err(IdentityError::InvalidInput {
+                reason: "prompt=none cannot be combined with another value".to_string(),
             });
         }
 
@@ -627,8 +676,9 @@ impl EmbeddedIdentityEngine {
             .get_client(realm_id, &effective.client_id)?
             .ok_or(IdentityError::ClientNotFound)?;
         Self::refuse_inactive_client(&client)?;
+        self.refuse_unaccepted_metadata_client(realm_id, &client)?;
 
-        if !client.redirect_uris().contains(&effective.redirect_uri) {
+        if !client.accepts_redirect_uri(&effective.redirect_uri) {
             return Err(IdentityError::InvalidRedirectUri);
         }
 
@@ -650,15 +700,10 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
     fn active_org_context(
         &self,
         realm_id: &RealmId,
+        user_id: &UserId,
         org_id: Option<crate::core::OrganizationId>,
     ) -> Option<crate::core::OrganizationId> {
-        let org_id = org_id?;
-        match self.get_organization(realm_id, &org_id) {
-            Ok(Some(org)) if org.status() == crate::identity::OrganizationStatus::Active => {
-                Some(org_id)
-            }
-            _ => None,
-        }
+        org_id.filter(|org| matches!(self.org_context_holds(realm_id, org, user_id), Ok(true)))
     }
 
     fn session_signed_in_at(
@@ -748,6 +793,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         let request_uri_id = crate::core::random_secret_hex();
 
         let stored = StoredPushedAuthorizationRequest {
+            dpop_jkt: effective.dpop_jkt,
             request_uri_id: request_uri_id.clone(),
             client_id: request.client_id.clone(),
             redirect_uri: effective.redirect_uri,
@@ -761,6 +807,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
             response_mode: effective.response_mode,
             prompt: effective.prompt.filter(|p| !p.is_empty()),
             max_age: effective.max_age,
+            id_token_hint: effective.id_token_hint.filter(|h| !h.is_empty()),
             organization: effective.organization.filter(|o| !o.is_empty()),
             created_at: now,
             expires_at,
@@ -795,7 +842,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         let key = keys::encode_par_request(request_uri_id);
         let lock = self.code_exchange_lock(&format!("par:{request_uri_id}"));
         // INVARIANT: guard held only across the sync read-check-claim below; no .await in scope.
-        let _consume_guard = lock.lock().expect("code_exchange_lock poisoned");
+        let _consume_guard = lock.hold();
         let raw = self
             .storage
             .get(realm_id, &key)
@@ -895,6 +942,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         jar_request: Option<String>,
     ) -> Result<AuthorizationResponse, IdentityError> {
         let request = AuthorizationRequest {
+            dpop_jkt: None,
             organization: None,
             client_id: client_id.clone(),
             redirect_uri: redirect_uri.to_string(),

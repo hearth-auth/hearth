@@ -640,7 +640,7 @@ async fn me_permissions_releases_nothing_to_a_third_party_clients_token() {
 #[tokio::test]
 async fn decide_answers_only_for_the_tokens_organization() {
     use hearth::core::OrganizationId;
-    use hearth::identity::{CreateOrganizationRequest, OrganizationConfig};
+    use hearth::identity::{CreateOrganizationRequest, OrganizationConfig, OrganizationRole};
 
     let f = setup().await;
     let make_org = |slug: &str| -> OrganizationId {
@@ -685,6 +685,9 @@ async fn decide_answers_only_for_the_tokens_organization() {
                 },
             )
             .expect("assign org-scoped role");
+        f.h.identity()
+            .add_member(&f.realm, &org, &f.user, OrganizationRole::Member)
+            .expect("add member");
         org
     };
     let org_a = make_org("org-a");

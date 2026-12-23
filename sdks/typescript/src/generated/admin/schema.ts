@@ -1590,6 +1590,10 @@ export interface components {
              *     Values: "VERIFY_EMAIL", "UPDATE_PASSWORD".
              */
             required_actions?: string[];
+            /** @description Custom attributes. Left out of the JSON when the user has none. */
+            attributes?: {
+                [key: string]: string;
+            };
         };
         /** @description A cursor-based page of users. */
         v1UserPage: {
@@ -1893,6 +1897,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description HEARTH_BACKUP_PASSPHRASE is not set on the server */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     adminBackupRestore: {
@@ -1908,8 +1919,29 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Restore complete */
+            /** @description The restore ran. counts holds the created, skipped, overwritten and errored records of each realm, records_not_restored the number that was refused, returned the users and rights that the live realm did not have, and errors the reasons. A realm with refused records stays suspended when this restore created it. */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A realm of the archive cannot be restored now: it is live, being deleted, already restored by this archive (mode=overwrite), or another restore of it runs. When a part of the archive was restored, the body holds the same fields as the 200 answer */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description HEARTH_BACKUP_PASSPHRASE is not set on the server */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The server has too little free space for the uploaded archive, or for the records in its data directory. Nothing was restored */
+            507: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3142,7 +3174,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED) */
+            /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED), or a backup restore works on it (HEARTH_REALM_RESTORE_RUNNING) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3185,7 +3217,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED) */
+            /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED), or a backup restore works on it (HEARTH_REALM_RESTORE_RUNNING) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -3519,15 +3551,32 @@ export interface operations {
     };
     adminExportUsers: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description `ndjson` for one user per line; JSON without it */
+                format?: "ndjson";
+                /** @description Exact email match */
+                email?: string;
+                /** @description Part of the display name */
+                username?: string;
+                status?: "active" | "disabled" | "pending_verification";
+                /** @description An attribute as `key:value` */
+                attr?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Exported users */
+            /** @description Exported users that match all filters */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A filter is malformed, or a parameter is not known */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3722,6 +3771,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The user is not a member of the organization that `org_id` names */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description The caller does not hold the permission, or the user holds admin permissions the caller lacks */
             403: {
                 headers: {
@@ -3820,6 +3876,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AdminRoleAssignment"];
                 };
+            };
+            /** @description The user is not a member of the organization that `org_id` names */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks */
             403: {

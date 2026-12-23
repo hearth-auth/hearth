@@ -1,4 +1,5 @@
 use crate::core::{OrganizationId, RealmId, UserId};
+pub(crate) use crate::storage::prefix_scan_end as prefix_end;
 
 use super::types::{AssignmentId, GroupId, GroupMember, RoleId, Scope};
 
@@ -242,6 +243,16 @@ pub(crate) fn encode_org_extra_role(
     .into_bytes()
 }
 
+pub(crate) fn decode_org_extra_role(key: &[u8]) -> Option<(OrganizationId, UserId, &str)> {
+    let rest = std::str::from_utf8(key)
+        .ok()?
+        .strip_prefix(ORG_ROLE_PREFIX)?;
+    let mut parts = rest.splitn(4, ':').skip(1);
+    let org = uuid::Uuid::parse_str(parts.next()?).ok()?;
+    let user = uuid::Uuid::parse_str(parts.next()?).ok()?;
+    Some((OrganizationId::new(org), UserId::new(user), parts.next()?))
+}
+
 pub(crate) fn org_extra_role_org_scan_prefix(
     realm_id: &RealmId,
     org_id: &OrganizationId,
@@ -270,14 +281,6 @@ pub(crate) fn org_extra_role_scan_prefix(
         user_id.as_uuid()
     )
     .into_bytes()
-}
-
-pub(crate) fn prefix_end(prefix: &[u8]) -> Vec<u8> {
-    let mut end = prefix.to_vec();
-    if let Some(last) = end.last_mut() {
-        *last = last.saturating_add(1);
-    }
-    end
 }
 
 #[cfg(test)]

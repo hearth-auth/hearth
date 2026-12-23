@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use crate::core::{RealmId, SessionId, UserId};
+use crate::core::{LockUnpoisoned, RealmId, SessionId, UserId};
 
 use super::{advisory_lock, EmbeddedIdentityEngine};
 
@@ -50,10 +50,7 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(super) fn otp_redemption_lock(&self, key: &str) -> Arc<Mutex<()>> {
-        let mut map = self
-            .otp_redemption_locks
-            .lock()
-            .expect("otp_redemption_locks poisoned");
+        let mut map = self.otp_redemption_locks.lock_unpoisoned();
         if map.len() > Self::OTP_LOCK_MAP_PRUNE_THRESHOLD {
             map.retain(|_, lock| Arc::strong_count(lock) > 1);
         }

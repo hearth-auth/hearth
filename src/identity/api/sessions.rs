@@ -9,11 +9,31 @@ pub trait SessionEngine: Send + Sync {
         context: &SessionContext,
     ) -> Result<Session, IdentityError>;
 
+    fn start_session(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        access_generation: uuid::Uuid,
+        context: &SessionContext,
+    ) -> Result<Session, IdentityError>;
+
+    fn access_generation(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<uuid::Uuid, IdentityError>;
+
     fn get_session(
         &self,
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<Option<Session>, IdentityError>;
+
+    fn sign_out(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Vec<crate::identity::oidc::FrontchannelTarget>, IdentityError>;
 
     fn revoke_session(
         &self,

@@ -210,7 +210,7 @@ pub(super) async fn admin_get_user_effective_permissions(
     };
     let org_id = match state
         .identity
-        .active_org_context(&auth.realm_id, org_id)
+        .active_org_context(&auth.realm_id, &user_id, org_id)
         .await
     {
         Ok(org_id) => org_id,

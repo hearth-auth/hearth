@@ -1,4 +1,6 @@
+use crate::core::LockUnpoisoned;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::future::Future;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,11 +28,10 @@ use crate::cluster::read_gate::ReadGate;
 use crate::cluster::removal::Removal;
 use crate::cluster::rpc::{
     raft_service_client::RaftServiceClient, AppendEntriesRequest as GrpcAer,
-    FollowerStamp as GrpcStamp, ForwardMembershipChangeRequest as GrpcFmc,
-    ForwardWriteRequest as GrpcFwr, GetNodeInfoRequest as GrpcGni,
-    InstallSnapshotRequest as GrpcIsr, VoteRequest as GrpcVr,
+    ForwardMembershipChangeRequest as GrpcFmc, ForwardWriteRequest as GrpcFwr,
+    GetNodeInfoRequest as GrpcGni, InstallSnapshotRequest as GrpcIsr, VoteRequest as GrpcVr,
 };
-use crate::cluster::types::{FollowerStamp, HearthNode, HearthRaftConfig};
+use crate::cluster::types::{FollowerStamp, ForwardDeadline, HearthNode, HearthRaftConfig};
 use crate::cluster::wire::{self, APPEND_BATCH_BYTES, MAX_PEER_MESSAGE_BYTES};
 
 const PEER_PING_INTERVAL: Duration = Duration::from_secs(5);
@@ -56,7 +57,15 @@ struct FaultState {
     delays: HashMap<u64, Duration>,
     lost_forward_replies: HashSet<u64>,
     forwards_sent: HashMap<u64, u64>,
+    dropped: HashMap<u64, u64>,
     cuts: HashMap<u64, LogCut>,
+    held_forwards: HashMap<u64, HeldForwards>,
+}
+
+#[derive(Debug)]
+struct HeldForwards {
+    wire: Arc<tokio::sync::Semaphore>,
+    calls: Vec<tokio::task::JoinHandle<()>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -111,11 +120,7 @@ impl PeerFaults {
     }
 
     fn withhold(&self, peer: u64, entries: &mut Vec<openraft::Entry<HearthRaftConfig>>) -> bool {
-        let Ok(mut s) = self.state.lock() else {
-            let cut = !entries.is_empty();
-            entries.clear();
-            return cut;
-        };
+        let mut s = self.state.lock_unpoisoned();
         let Some(cut) = s.cuts.get_mut(&peer) else {
             return false;
         };
@@ -140,12 +145,57 @@ impl PeerFaults {
         });
     }
 
+    pub fn hold_forwards(&self, peer: u64) {
+        self.with_state(|s| {
+            let held = HeldForwards {
+                wire: Arc::new(tokio::sync::Semaphore::new(0)),
+                calls: Vec::new(),
+            };
+            s.held_forwards.insert(peer, held);
+        });
+    }
+
+    pub async fn deliver_held_forwards(&self, peer: u64) -> usize {
+        let held = self.state.lock_unpoisoned().held_forwards.remove(&peer);
+        let Some(HeldForwards { wire, calls }) = held else {
+            return 0;
+        };
+        wire.close();
+        let mut delivered = 0;
+        for call in calls {
+            delivered += usize::from(call.await.is_ok());
+        }
+        delivered
+    }
+
+    fn holds_forwards(&self, peer: u64) -> bool {
+        let s = self.state.lock_unpoisoned();
+        s.held_forwards.contains_key(&peer)
+    }
+
+    fn hold(&self, peer: u64, call: impl Future<Output = ()> + Send + 'static) {
+        self.with_state(|s| {
+            if let Some(held) = s.held_forwards.get_mut(&peer) {
+                let wire = Arc::clone(&held.wire);
+                held.calls.push(tokio::spawn(async move {
+                    if wire.acquire().await.is_err() {
+                        call.await;
+                    }
+                }));
+            }
+        });
+    }
+
     #[must_use]
     pub fn forwards_sent(&self, peer: u64) -> u64 {
-        match self.state.lock() {
-            Ok(s) => s.forwards_sent.get(&peer).copied().unwrap_or(0),
-            Err(_) => 0,
-        }
+        let s = self.state.lock_unpoisoned();
+        s.forwards_sent.get(&peer).copied().unwrap_or(0)
+    }
+
+    #[must_use]
+    pub fn dropped(&self, peer: u64) -> u64 {
+        let s = self.state.lock_unpoisoned();
+        s.dropped.get(&peer).copied().unwrap_or(0)
     }
 
     pub fn delay(&self, peer: u64, delay: Duration) {
@@ -160,10 +210,8 @@ impl PeerFaults {
     }
 
     fn plan(&self, peer: u64) -> (bool, Option<Duration>) {
-        match self.state.lock() {
-            Ok(s) => (s.isolated.contains(&peer), s.delays.get(&peer).copied()),
-            Err(_) => (true, None),
-        }
+        let s = self.state.lock_unpoisoned();
+        (s.isolated.contains(&peer), s.delays.get(&peer).copied())
     }
 
     async fn gate(&self, peer: u64) -> Result<(), TransportError> {
@@ -172,6 +220,7 @@ impl PeerFaults {
         }
         let (isolated, _) = self.plan(peer);
         if isolated {
+            self.with_state(|s| *s.dropped.entry(peer).or_insert(0) += 1);
             debug!(node_id = peer, "outbound RPC dropped by injected partition");
             return Err(TransportError::InjectedPartition(peer));
         }
@@ -179,20 +228,31 @@ impl PeerFaults {
     }
 
     fn on_forward_sent(&self, peer: u64) -> bool {
-        match self.state.lock() {
-            Ok(mut s) => {
-                *s.forwards_sent.entry(peer).or_insert(0) += 1;
-                s.lost_forward_replies.contains(&peer)
-            }
-            Err(_) => true,
-        }
+        let mut s = self.state.lock_unpoisoned();
+        *s.forwards_sent.entry(peer).or_insert(0) += 1;
+        s.lost_forward_replies.contains(&peer)
     }
 
     fn with_state(&self, f: impl FnOnce(&mut FaultState)) {
-        if let Ok(mut s) = self.state.lock() {
-            f(&mut s);
-        }
+        f(&mut self.state.lock_unpoisoned());
     }
+}
+
+async fn send_forward<T: 'static>(
+    faults: Option<&Arc<PeerFaults>>,
+    leader_id: u64,
+    timeout: Duration,
+    call: impl Future<Output = Result<tonic::Response<T>, tonic::Status>> + Send + 'static,
+) -> Result<Result<T, tonic::Status>, tokio::time::error::Elapsed> {
+    if let Some(faults) = faults.filter(|f| f.holds_forwards(leader_id)) {
+        faults.hold(leader_id, async move {
+            let _answer = call.await;
+        });
+        return tokio::time::timeout(timeout, std::future::pending()).await;
+    }
+    tokio::time::timeout(timeout, call)
+        .await
+        .map(|answer| answer.map(tonic::Response::into_inner))
 }
 
 struct LocalIdentity {
@@ -235,9 +295,7 @@ impl RefusalReporter {
                 removal.told(target);
             }
         }
-        let Ok(mut last) = self.last.lock() else {
-            return;
-        };
+        let mut last = self.last.lock_unpoisoned();
         if *last != Some(refusal) {
             *last = Some(refusal);
             warn!(
@@ -258,9 +316,7 @@ pub(crate) struct PeerAcks {
 
 impl PeerAcks {
     pub(crate) fn record(&self, peer: u64, vote: Vote<u64>, sent: Instant) {
-        let Ok(mut acks) = self.acks.lock() else {
-            return;
-        };
+        let mut acks = self.acks.lock_unpoisoned();
         let newer = match acks.get(&peer) {
             None => true,
             Some((held, at)) if *held == vote => sent > *at,
@@ -272,9 +328,7 @@ impl PeerAcks {
     }
 
     pub(crate) fn acknowledged_since(&self, vote: &Vote<u64>, since: Instant) -> BTreeSet<u64> {
-        let Ok(acks) = self.acks.lock() else {
-            return BTreeSet::new();
-        };
+        let acks = self.acks.lock_unpoisoned();
         acks.iter()
             .filter(|(_, (held, at))| held == vote && *at >= since)
             .map(|(peer, _)| *peer)
@@ -282,9 +336,7 @@ impl PeerAcks {
     }
 
     pub(crate) fn latest(&self, vote: &Vote<u64>) -> BTreeMap<u64, Instant> {
-        let Ok(acks) = self.acks.lock() else {
-            return BTreeMap::new();
-        };
+        let acks = self.acks.lock_unpoisoned();
         acks.iter()
             .filter(|(_, (held, _))| held == vote)
             .map(|(peer, (_, at))| (*peer, *at))
@@ -417,11 +469,7 @@ pub struct HearthPeerNetwork {
 
 impl HearthPeerNetwork {
     async fn get_or_connect(&self) -> Result<Channel, TransportError> {
-        let cached = self
-            .channel
-            .lock()
-            .map_err(|e| TransportError::Internal(e.to_string()))?
-            .clone();
+        let cached = self.channel.lock_unpoisoned().clone();
 
         if let Some(ch) = cached {
             return Ok(ch);
@@ -429,9 +477,7 @@ impl HearthPeerNetwork {
 
         let ch = self.connect_mtls().await?;
 
-        if let Ok(mut guard) = self.channel.lock() {
-            *guard = Some(ch.clone());
-        }
+        *self.channel.lock_unpoisoned() = Some(ch.clone());
         Ok(ch)
     }
 
@@ -464,10 +510,8 @@ impl HearthPeerNetwork {
     }
 
     fn invalidate_channel(&self) {
-        if let Ok(mut guard) = self.channel.lock() {
-            *guard = None;
-            debug!(node_id = self.target, addr = %self.addr, "peer channel invalidated");
-        }
+        *self.channel.lock_unpoisoned() = None;
+        debug!(node_id = self.target, addr = %self.addr, "peer channel invalidated");
     }
 }
 
@@ -497,16 +541,14 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             .read_gate
             .as_ref()
             .and_then(|gate| gate.quorum_ack_age_ms());
-        let follower_stamp_echo = self.echo.map(|e| GrpcStamp {
-            process_epoch: e.process_epoch,
-            monotonic_ms: e.monotonic_ms,
-        });
+        let leader_stamp = self.read_gate.as_ref().map(|gate| gate.stamp().into());
         let request = self.local.request(
             self.target,
             GrpcAer {
                 payload,
                 leader_quorum_ack_age_ms,
-                follower_stamp_echo,
+                follower_stamp_echo: self.echo.map(Into::into),
+                leader_stamp,
             },
         );
         let sent = Instant::now();
@@ -522,10 +564,7 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             .into_inner();
 
         if let Some(stamp) = resp.follower_stamp {
-            self.echo = Some(FollowerStamp {
-                process_epoch: stamp.process_epoch,
-                monotonic_ms: stamp.monotonic_ms,
-            });
+            self.echo = Some(stamp.into());
         }
         let resp: AppendEntriesResponse<u64> =
             wire::decode(&resp.payload).map_err(|e| net_err(&TransportError::Deserialize(e)))?;
@@ -653,6 +692,7 @@ impl LeaderForwarder {
         leader_id: u64,
         addr: &str,
         payload: Vec<u8>,
+        deadline: ForwardDeadline,
         timeout: Duration,
     ) -> Result<Vec<u8>, ForwardFailure> {
         if let Some(faults) = self.faults.as_ref() {
@@ -673,10 +713,17 @@ impl LeaderForwarder {
         let mut client = RaftServiceClient::new(channel)
             .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);
-        let request = self.local.request(leader_id, GrpcFwr { payload });
-        let answer = tokio::time::timeout(timeout, client.forward_write(request)).await;
+        let request = self.local.request(
+            leader_id,
+            GrpcFwr {
+                payload,
+                deadline: Some(deadline.into()),
+            },
+        );
+        let call = async move { client.forward_write(request).await };
+        let answer = send_forward(self.faults.as_ref(), leader_id, timeout, call).await;
         let reply = match answer {
-            Ok(Ok(resp)) => resp.into_inner().payload,
+            Ok(Ok(resp)) => resp.payload,
             Ok(Err(status)) if status.code() == tonic::Code::Unimplemented => {
                 return Err(ForwardFailure::Unsupported(TransportError::Rpc(status)));
             }
@@ -702,8 +749,7 @@ impl LeaderForwarder {
     async fn channel_to(&self, leader_id: u64, addr: &str) -> Result<Channel, TransportError> {
         let cached = self
             .channel
-            .lock()
-            .map_err(|e| TransportError::Internal(e.to_string()))?
+            .lock_unpoisoned()
             .as_ref()
             .filter(|(id, a, _)| *id == leader_id && a == addr)
             .map(|(_, _, ch)| ch.clone());
@@ -711,17 +757,14 @@ impl LeaderForwarder {
             return Ok(ch);
         }
         let ch = connect_mtls(&self.creds, leader_id, addr).await?;
-        if let Ok(mut guard) = self.channel.lock() {
-            *guard = Some((leader_id, addr.to_string(), ch.clone()));
-        }
+        *self.channel.lock_unpoisoned() = Some((leader_id, addr.to_string(), ch.clone()));
         Ok(ch)
     }
 
     fn invalidate(&self, leader_id: u64) {
-        if let Ok(mut guard) = self.channel.lock() {
-            if guard.as_ref().is_some_and(|(id, _, _)| *id == leader_id) {
-                *guard = None;
-            }
+        let mut guard = self.channel.lock_unpoisoned();
+        if guard.as_ref().is_some_and(|(id, _, _)| *id == leader_id) {
+            *guard = None;
         }
     }
 }
@@ -739,6 +782,7 @@ impl MembersForwarder {
         leader_id: u64,
         addr: &str,
         payload: Vec<u8>,
+        deadline: Option<ForwardDeadline>,
         timeout: Duration,
     ) -> Result<Vec<u8>, ForwardFailure> {
         if let Some(faults) = self.faults.as_ref() {
@@ -751,12 +795,22 @@ impl MembersForwarder {
             .await
             .unwrap_or(Err(TransportError::Timeout(timeout)))
             .map_err(ForwardFailure::NotSent)?;
+        if let Some(faults) = self.faults.as_ref() {
+            faults.on_forward_sent(leader_id);
+        }
         let mut client = RaftServiceClient::new(channel)
             .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);
-        let request = self.local.request(leader_id, GrpcFmc { payload });
-        match tokio::time::timeout(timeout, client.forward_membership_change(request)).await {
-            Ok(Ok(resp)) => Ok(resp.into_inner().payload),
+        let request = self.local.request(
+            leader_id,
+            GrpcFmc {
+                payload,
+                deadline: deadline.map(Into::into),
+            },
+        );
+        let call = async move { client.forward_membership_change(request).await };
+        match send_forward(self.faults.as_ref(), leader_id, timeout, call).await {
+            Ok(Ok(resp)) => Ok(resp.payload),
             Ok(Err(status)) if status.code() == tonic::Code::Unimplemented => {
                 Err(ForwardFailure::Unsupported(TransportError::Rpc(status)))
             }

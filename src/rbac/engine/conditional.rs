@@ -48,7 +48,7 @@ impl Change {
     }
 }
 
-fn new_mark() -> Vec<u8> {
+pub(super) fn new_mark() -> Vec<u8> {
     Uuid::new_v4().as_bytes().to_vec()
 }
 

@@ -303,9 +303,11 @@ fn build_exporter(cfg: &OtlpConfig) -> Result<opentelemetry_otlp::SpanExporter, 
                 .map_err(|e| TelemetryError::OtlpBuild(Box::new(e)))
         }
         OtlpProtocol::Http => {
+            let runtime = tokio::runtime::Handle::try_current()
+                .map_err(|e| TelemetryError::OtlpBuild(Box::new(e)))?;
             let mut builder = opentelemetry_otlp::SpanExporter::builder()
                 .with_http()
-                .with_http_client(otlp_http_client())
+                .with_http_client(otlp_http_client(runtime))
                 .with_endpoint(endpoint);
 
             if !cfg.headers.is_empty() {
@@ -319,13 +321,57 @@ fn build_exporter(cfg: &OtlpConfig) -> Result<opentelemetry_otlp::SpanExporter, 
     }
 }
 
-fn otlp_http_client() -> impl opentelemetry_http::HttpClient + 'static {
+#[derive(Debug)]
+struct OnRuntime<C> {
+    runtime: tokio::runtime::Handle,
+    client: C,
+}
+
+impl<C: opentelemetry_http::HttpClient> opentelemetry_http::HttpClient for OnRuntime<C> {
+    fn send_bytes<'client, 'send>(
+        &'client self,
+        request: opentelemetry_http::Request<opentelemetry_http::Bytes>,
+    ) -> SendingSpans<'send>
+    where
+        'client: 'send,
+        Self: 'send,
+    {
+        let mut sending = self.client.send_bytes(request);
+        Box::pin(std::future::poll_fn(move |cx| {
+            let _on_runtime = self.runtime.enter();
+            sending.as_mut().poll(cx)
+        }))
+    }
+}
+
+type SendingSpans<'send> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<
+                    opentelemetry_http::Response<opentelemetry_http::Bytes>,
+                    opentelemetry_http::HttpError,
+                >,
+            > + Send
+            + 'send,
+    >,
+>;
+
+fn otlp_http_client(
+    runtime: tokio::runtime::Handle,
+) -> impl opentelemetry_http::HttpClient + 'static {
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
         .with_webpki_roots()
         .https_or_http()
         .enable_http1()
         .build();
-    opentelemetry_http::hyper::HyperClient::new(connector, std::time::Duration::from_secs(10), None)
+    OnRuntime {
+        runtime,
+        client: opentelemetry_http::hyper::HyperClient::new(
+            connector,
+            std::time::Duration::from_secs(10),
+            None,
+        ),
+    }
 }
 
 fn tonic_metadata_from_headers(
@@ -387,8 +433,48 @@ mod tests {
         );
     }
 
-    #[test]
-    fn build_exporter_http_returns_err_on_invalid_endpoint() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn the_http_exporter_sends_spans_from_a_thread_outside_the_runtime() {
+        use opentelemetry::trace::{Tracer as _, TracerProvider as _};
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let collector = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind collector");
+        let provider = super::build_provider(&OtlpConfig {
+            endpoint: Some(format!(
+                "http://{}/v1/traces",
+                collector.local_addr().expect("collector address")
+            )),
+            protocol: OtlpProtocol::Http,
+            headers: std::collections::HashMap::new(),
+            service_name: "test".to_string(),
+        })
+        .expect("build provider");
+        let received = tokio::spawn(async move {
+            let (mut stream, _) = collector.accept().await.expect("accept export");
+            let mut head = [0u8; 64];
+            let n = stream.read(&mut head).await.expect("read export");
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                .await
+                .expect("answer export");
+            String::from_utf8_lossy(&head[..n]).into_owned()
+        });
+
+        provider.tracer("test").in_span("probe", |_| {});
+        let flushed = tokio::task::spawn_blocking(move || provider.force_flush());
+
+        let head = tokio::time::timeout(std::time::Duration::from_secs(10), received)
+            .await
+            .expect("no export reached the collector")
+            .expect("collector task");
+        assert!(head.starts_with("POST /v1/traces "), "{head}");
+        flushed.await.expect("flush task").expect("export succeeds");
+    }
+
+    #[tokio::test]
+    async fn build_exporter_http_returns_err_on_invalid_endpoint() {
         let result = build_exporter(&bad_endpoint_cfg(OtlpProtocol::Http));
         assert!(
             result.is_err(),

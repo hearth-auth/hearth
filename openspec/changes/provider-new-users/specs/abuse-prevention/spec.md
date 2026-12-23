@@ -11,8 +11,8 @@ A first sign-in through an external provider (OIDC, GitHub, Apple or SAML) SHALL
 - Each server SHALL send at most three mails an hour to one address for provider sign-ins. Addresses that the provider did not verify SHALL be counted together with registration, addresses that it verified on their own. The page SHALL be the same when no mail is sent.
 - When the mail of a provider sign-in activates an account whose address was never verified, every password, passkey, second factor, session and provider link set before SHALL be removed in the same write. Only the external identity of that sign-in SHALL stay linked, and only when the mail was opened in the browser of the sign-in. A password, one-time code or provider link stored during the activation SHALL go too, and an account that is disabled meanwhile SHALL stay disabled. The audit log SHALL name what was removed.
 - When a provider that verified the address sends a waiting account a mail, every verification, magic and password link mailed to that account before SHALL stop working.
-- `link_existing_accounts: confirm` SHALL treat an account whose address was never verified like `auto`: Hearth asks for no password and sends a mail to the address.
-- An account SHALL be linked to at most one external identity of a provider. A new link to the same provider SHALL remove the earlier one in the same write.
+- `link_existing_accounts: confirm` SHALL treat an account that was never active and whose address was never verified like `auto`: Hearth asks for no password and sends a mail to the address.
+- An account SHALL be linked to at most one external identity of a provider. While the account waits and its address was never verified, a new link to the same provider SHALL remove the earlier one in the same write. For any other account, a second identity of the provider SHALL be refused.
 - A user whose account is already linked to the provider SHALL sign in whatever the policy and `allow_new_users` say.
 - `allow_new_users` SHALL NOT lift the realm's user quota, network policy or MFA rules.
 
@@ -39,7 +39,7 @@ A first sign-in through an external provider (OIDC, GitHub, Apple or SAML) SHALL
 - **THEN** the answer is `403`, and the realm has no new user
 
 ### Requirement: An account without a sign-in method is linked through its address
-With `link_existing_accounts: confirm`, an active account that has neither a password nor a passkey SHALL be linked to an external identity only after the person opens a link that Hearth mails to the account's own address.
+With `link_existing_accounts: confirm`, an active account that has neither a password nor a passkey SHALL be linked to an external identity only after the person opens a link that Hearth mails to the account's own address, or signs in to the account another way in the same browser.
 
 - The link SHALL count only in the browser that made the external sign-in, for at most 10 minutes, and once.
 - Opening the link SHALL link nothing by itself: the person confirms on a page.

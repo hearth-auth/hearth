@@ -28,10 +28,11 @@ fn sweep_auth_codes_deletes_expired() {
     let clock = fake_clock(T0 + 2 * ONE_HOUR);
 
     let code = StoredAuthorizationCode {
+        dpop_jkt: None,
         org_id: None,
         authorizing_session_id: None,
         issued_session_id: None,
-        auth_time: None,
+        access_generation: uuid::Uuid::nil(),
         code_hash: "hash1".into(),
         client_id: crate::core::ClientId::generate(),
         user_id: crate::core::UserId::generate(),
@@ -46,6 +47,7 @@ fn sweep_auth_codes_deletes_expired() {
         amr_values: Vec::new(),
         mfa_proof: crate::identity::MfaProof::None,
         scope_narrowed: false,
+        auth_time: None,
         browser_address: None,
     };
     let key = keys::encode_oauth_code("hash1");
@@ -65,10 +67,11 @@ fn sweep_auth_codes_keeps_valid() {
     let clock = fake_clock(T0 + TEN_MINUTES / 2);
 
     let code = StoredAuthorizationCode {
+        dpop_jkt: None,
         org_id: None,
         authorizing_session_id: None,
         issued_session_id: None,
-        auth_time: None,
+        access_generation: uuid::Uuid::nil(),
         code_hash: "hash2".into(),
         client_id: crate::core::ClientId::generate(),
         user_id: crate::core::UserId::generate(),
@@ -83,6 +86,7 @@ fn sweep_auth_codes_keeps_valid() {
         amr_values: Vec::new(),
         mfa_proof: crate::identity::MfaProof::None,
         scope_narrowed: false,
+        auth_time: None,
         browser_address: None,
     };
     let key = keys::encode_oauth_code("hash2");
@@ -113,6 +117,9 @@ fn sweep_device_codes_deletes_expired() {
         interval: 5,
         last_polled_at: None,
         mfa_proof: crate::identity::MfaProof::None,
+        access_generation: uuid::Uuid::nil(),
+        approved_in: None,
+        amr_values: Vec::new(),
         resource: None,
         signed_in_at: None,
         browser_address: None,
@@ -153,6 +160,9 @@ fn sweep_device_codes_keeps_valid() {
         interval: 5,
         last_polled_at: None,
         mfa_proof: crate::identity::MfaProof::None,
+        access_generation: uuid::Uuid::nil(),
+        approved_in: None,
+        amr_values: Vec::new(),
         resource: None,
         signed_in_at: None,
         browser_address: None,
@@ -179,6 +189,7 @@ fn sweep_pending_tickets_deletes_expired() {
     let clock = fake_clock(T0 + 2 * ONE_HOUR);
 
     let ticket = PendingAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
         user_id: crate::core::UserId::generate(),
@@ -219,6 +230,7 @@ fn sweep_pending_tickets_keeps_valid() {
     let clock = fake_clock(T0 + TEN_MINUTES / 2);
 
     let ticket = PendingAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
         user_id: crate::core::UserId::generate(),
@@ -271,6 +283,7 @@ fn sweep_grant_families_deletes_expired() {
         amr_values: Vec::new(),
         bound_jkt: None,
         scope_narrowed: false,
+        granted_scope: None,
     };
 
     let key = keys::encode_grant_family("fid1");
@@ -306,6 +319,7 @@ fn sweep_grant_families_deletes_revoked_when_expired() {
         amr_values: Vec::new(),
         bound_jkt: None,
         scope_narrowed: false,
+        granted_scope: None,
     };
 
     let key = keys::encode_grant_family("fid2");
@@ -347,6 +361,7 @@ fn sweep_grant_families_keeps_valid() {
         amr_values: Vec::new(),
         bound_jkt: None,
         scope_narrowed: false,
+        granted_scope: None,
     };
 
     let key = keys::encode_grant_family("fid3");
@@ -377,10 +392,12 @@ fn sweep_respects_max_per_type() {
 
     for i in 0..5 {
         let code = StoredAuthorizationCode {
+            dpop_jkt: None,
             org_id: None,
             authorizing_session_id: None,
             issued_session_id: None,
             auth_time: None,
+            access_generation: uuid::Uuid::nil(),
             code_hash: format!("expired_hash_{i}"),
             client_id: crate::core::ClientId::generate(),
             user_id: crate::core::UserId::generate(),
@@ -433,6 +450,7 @@ fn expired_family_bytes(realm: &RealmId, id: &str) -> Vec<u8> {
         amr_values: Vec::new(),
         bound_jkt: None,
         scope_narrowed: false,
+        granted_scope: None,
     };
     serde_json::to_vec(&family).expect("serialize")
 }
@@ -1159,6 +1177,7 @@ fn sweep_expired_reclaims_orphaned_session_family_index_rows() {
         amr_values: Vec::new(),
         bound_jkt: None,
         scope_narrowed: false,
+        granted_scope: None,
     };
     s.put(
         &realm,

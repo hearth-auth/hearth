@@ -7,6 +7,7 @@ pub mod backchannel_logout;
 pub mod claims_config;
 pub(crate) mod cleanup;
 pub mod client_auth;
+pub mod client_metadata;
 pub(crate) mod credentials;
 pub mod dpop;
 pub mod email;
@@ -15,6 +16,7 @@ pub mod error;
 mod facade;
 pub mod federation;
 pub mod hibp;
+pub mod host_operator;
 pub mod kdf_gate;
 pub mod kek_rotation;
 pub(crate) mod keys;
@@ -77,7 +79,7 @@ pub use kdf_gate::{
     admin_gate, gate, gate_for_realm, init_admin_gate, init_gate, KdfGate, KdfGateConfig,
     KdfGateError, KdfPermit, DEFAULT_ADMIN_MAX_IN_FLIGHT, DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS,
 };
-pub use magic_link::MagicLinkResponse;
+pub use magic_link::{MagicLinkResponse, MagicLinkSignIn};
 pub use mfa_policy::{realm_requires_mfa, realms_with_mfa_off, MfaSetting, OrgMfaSetting};
 pub use oidc::{
     fuzz_parse_token_exchange, AccessTokenAuthorization, ApplicationStatus, AuthorizationRequest,
@@ -135,10 +137,10 @@ pub use types::{
     CreateAgentApiKeyResponse, CreateAgentRequest, CreateApprovalRequestInput,
     CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest, CrossRealmTrustPolicy,
     DelegationGrantEntry, DeriveAatRequest, IssueAatRequest, ListAgentsQuery, PlaintextApiKey,
-    ProtectedResource, ProtectedResourceReconcileReport, RegisterProtectedResourceRequest,
-    RetiringSigningKeyExport, RevocationExport, Rfc8693Request, Rfc8693Response,
-    StoredDelegationGrant, TransactionTokenClaims, TransactionTokenResponse, UpdateAgentRequest,
-    UpdateProtectedResourceRequest,
+    ProtectedResource, ProtectedResourceReconcileReport, RealmRestoreStart,
+    RegisterProtectedResourceRequest, RestoreRunId, RetiringSigningKeyExport, RevocationExport,
+    Rfc8693Request, Rfc8693Response, StoredDelegationGrant, TransactionTokenClaims,
+    TransactionTokenResponse, UpdateAgentRequest, UpdateProtectedResourceRequest,
 };
 pub use user_create_gate::{
     init_user_create_gate, user_create_gate, UserCreateGate, UserCreateGateConfig,

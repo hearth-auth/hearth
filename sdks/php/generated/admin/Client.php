@@ -107,6 +107,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupCreateServiceUnavailableException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -117,6 +118,9 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param null|string|resource|\Psr\Http\Message\StreamInterface $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreInsufficientStorageException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -705,13 +709,21 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminBulkUsers($requestBody), $fetch);
     }
     /**
+     * @param array{
+     *    "format"?: string, //`ndjson` for one user per line; JSON without it
+     *    "email"?: string, //Exact email match
+     *    "username"?: string, //Part of the display name
+     *    "status"?: string,
+     *    "attr"?: string, //An attribute as `key:value`
+     * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersBadRequestException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
-    public function adminExportUsers(string $fetch = self::FETCH_OBJECT)
+    public function adminExportUsers(array $queryParameters = [], string $fetch = self::FETCH_OBJECT)
     {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminExportUsers(), $fetch);
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminExportUsers($queryParameters), $fetch);
     }
     /**
      * Creates one user for each entry. An entry that fails gets an error in `results`, and the other entries continue. A request takes at most 10,000 entries and a body of at most 16 MiB; the import checks the admin token before it reads the body.
@@ -779,6 +791,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * Body: `{permission, org_id?}`. A sub-admin may grant only a permission it holds; `granted_by` is the caller.
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionNotFoundException
      *
@@ -820,6 +833,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param null|\Hearth\Generated\Admin\Model\AdminAssignRoleRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleNotFoundException
      *

@@ -11,9 +11,9 @@ use crate::identity::{keys, validation};
 use crate::rbac::RbacError;
 use crate::storage::Precondition;
 
+use super::access_cut::RowChange;
 use super::memberships::MemberStep;
 use super::scim_ids::ScimSubject;
-use super::user_write::LinkedRows;
 use super::{audit_metadata, EmbeddedIdentityEngine, StoredSlugReservation};
 
 impl EmbeddedIdentityEngine {
@@ -218,7 +218,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             Ok(())
         };
         let (before, org) =
-            self.modify_organization(realm_id, org_id, change, |_| Ok(LinkedRows::default()))?;
+            self.modify_organization(realm_id, org_id, change, |_| Ok(RowChange::default()))?;
         let previous_mfa = before.config().mfa_required;
 
         self.record_audit(

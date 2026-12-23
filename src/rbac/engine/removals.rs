@@ -27,7 +27,7 @@ impl RemovalEngine for EmbeddedRbacEngine {
         let deletes = match removal {
             AccessRemoval::Assignment(id) => self.assignment_rows(realm_id, id)?,
             AccessRemoval::Permission(user, permission, scope) => {
-                Self::user_permission_rows(realm_id, user, permission, scope).to_vec()
+                Self::user_permission_keys(realm_id, user, permission, scope).to_vec()
             }
             AccessRemoval::Member(group, member) => Self::member_rows(group, member).to_vec(),
             AccessRemoval::Group(id) => return self.remove_group(realm_id, id, turn),
@@ -98,7 +98,7 @@ impl EmbeddedRbacEngine {
         Ok(rows)
     }
 
-    fn user_permission_rows(
+    fn user_permission_keys(
         realm_id: &RealmId,
         user_id: &UserId,
         permission: &Permission,

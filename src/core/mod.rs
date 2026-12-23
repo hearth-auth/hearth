@@ -6,6 +6,7 @@ mod error;
 mod ip_range;
 mod keyspace;
 mod limiter;
+mod locks;
 pub mod pagination;
 pub mod secrets;
 mod subject;
@@ -25,6 +26,9 @@ pub use keyspace::{
     REALM_ID_PREFIX, USER_RECORD_KEY_PREFIX,
 };
 pub use limiter::{rate_limit_key, rate_limit_key_str, ExpiringMap, LimiterClock, SWEEP_FLOOR};
+#[cfg(test)]
+pub(crate) use locks::panic_under;
+pub use locks::{HalfWritten, LockOrRefuse, LockUnpoisoned, RwLockUnpoisoned};
 pub use pagination::{
     Page, PageRequest, PagedResult, DEFAULT_COUNT_CAP, DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT,
 };

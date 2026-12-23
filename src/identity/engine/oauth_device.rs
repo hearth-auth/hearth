@@ -1,16 +1,18 @@
+use super::validate_claim_payload;
+use crate::identity::claims_config::ClaimTarget;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
 
 use crate::audit::{Actor, AuditAction, AuditContext};
-use crate::core::{ClientId, CustomClaims, RealmId, UserId};
+use crate::core::{ClientId, RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{OAuthClient, OidcTokenResponse, StoredDeviceCode};
 use crate::identity::prelude::*;
-use crate::identity::step_up::SignedIn;
 use crate::identity::tokens::{issued_client_id, Audience, TokenClaims};
 use crate::identity::MfaProof;
+use crate::storage::Precondition;
 
 use super::EmbeddedIdentityEngine;
 
@@ -20,7 +22,8 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_code: &str,
         user_id: &UserId,
-        signed_in: Option<SignedIn>,
+        access_generation: uuid::Uuid,
+        approved_in: Option<&crate::identity::Session>,
         client_ip: Option<&str>,
     ) -> Result<(), IdentityError> {
         use crate::identity::oidc::DeviceCodeStatus;
@@ -36,7 +39,7 @@ impl EmbeddedIdentityEngine {
 
         let lock = self.code_exchange_lock(&dc_hash);
         // INVARIANT: sync window only — no `.await` between here and return.
-        let _decision_guard = lock.lock().expect("code_exchange_lock poisoned");
+        let _decision_guard = lock.hold();
 
         let dc_key = keys::encode_device_code(&dc_hash);
         let dc_bytes = self
@@ -44,7 +47,7 @@ impl EmbeddedIdentityEngine {
             .get(realm_id, &dc_key)
             .map_err(Self::storage_err)?
             .ok_or(IdentityError::DeviceCodeExpired)?;
-        let mut stored: StoredDeviceCode =
+        let stored: StoredDeviceCode =
             serde_json::from_slice(&dc_bytes).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
@@ -70,19 +73,19 @@ impl EmbeddedIdentityEngine {
         )? {
             return Err(IdentityError::InvalidAuthorizationCode);
         }
-        stored.status = DeviceCodeStatus::Approved {
-            user_id: user_id.clone(),
-        };
-        stored.mfa_proof = signed_in.map_or(MfaProof::None, |s| s.proof);
-        stored.signed_in_at = signed_in.map(|s| s.at);
-        stored.browser_address = client_ip.map(str::to_string);
-        let updated_bytes =
-            serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        self.storage
-            .put(realm_id, &dc_key, &updated_bytes)
-            .map_err(Self::storage_err)?;
+        self.decide_device_code(realm_id, &dc_key, |stored| {
+            stored.status = DeviceCodeStatus::Approved {
+                user_id: user_id.clone(),
+            };
+            stored.access_generation = access_generation;
+            stored.browser_address = client_ip.map(str::to_string);
+            if let Some(session) = approved_in {
+                stored.approved_in = Some(session.id().clone());
+                stored.mfa_proof = session.mfa_proof();
+                stored.amr_values = session.sign_in().amr_values(session.mfa_proof());
+                stored.signed_in_at = session.signed_in_at();
+            }
+        })?;
 
         self.record_audit(
             realm_id,
@@ -96,6 +99,33 @@ impl EmbeddedIdentityEngine {
         )?;
 
         Ok(())
+    }
+
+    fn decide_device_code(
+        &self,
+        realm_id: &RealmId,
+        dc_key: &[u8],
+        decide: impl Fn(&mut StoredDeviceCode),
+    ) -> Result<(), IdentityError> {
+        loop {
+            let row = self.row_as_seen(realm_id, dc_key.to_vec())?;
+            let bytes = row
+                .expected
+                .as_deref()
+                .ok_or(IdentityError::DeviceCodeExpired)?;
+            let mut stored: StoredDeviceCode =
+                serde_json::from_slice(bytes).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            decide(&mut stored);
+            let decided =
+                serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            if self.write_if(realm_id, &[row], &[(dc_key.to_vec(), decided)], &[])? {
+                return Ok(());
+            }
+        }
     }
 
     fn device_code_key_for_user_code(
@@ -155,9 +185,9 @@ impl EmbeddedIdentityEngine {
         polling_client: &OAuthClient,
         stored: &StoredDeviceCode,
         dc_hash: &str,
+        code_row: Precondition,
         user_id: &UserId,
         poll_guard: std::sync::MutexGuard<'_, ()>,
-        now: crate::core::Timestamp,
     ) -> Result<OidcTokenResponse, IdentityError> {
         Self::require_dpop_for_bound_client(Some(polling_client), dpop_jkt)?;
 
@@ -168,19 +198,29 @@ impl EmbeddedIdentityEngine {
         )? {
             return Err(IdentityError::DeviceCodeExpired);
         }
-        self.storage
-            .delete(realm_id, &keys::encode_device_code(dc_hash))
-            .map_err(Self::storage_err)?;
-        let uc_key = keys::encode_user_code(&stored.user_code);
-        if let Err(e) = self.storage.delete(realm_id, &uc_key) {
-            tracing::warn!(
-                error = %e,
-                "device code consumed but its user-code index entry was not removed"
-            );
-        }
         drop(poll_guard);
 
-        self.device_token_response(realm_id, client_id, dpop_jkt, stored, user_id, now)
+        self.device_token_response(realm_id, client_id, dpop_jkt, stored, code_row, user_id)
+    }
+
+    fn spend_device_code(
+        &self,
+        realm_id: &RealmId,
+        user_code: &str,
+        code_row: Precondition,
+        session_id: &SessionId,
+    ) -> Result<(), IdentityError> {
+        let spent = [code_row.key.clone(), keys::encode_user_code(user_code)];
+        let written = self.write_if(realm_id, &[code_row], &[], &spent);
+        if !matches!(written, Ok(true)) {
+            tracing::info!(realm_id = %realm_id, "device code not spent; its session is ended");
+            self.revoke_session(realm_id, session_id)?;
+        }
+        if written? {
+            Ok(())
+        } else {
+            Err(IdentityError::DeviceCodeExpired)
+        }
     }
 
     fn device_token_response(
@@ -189,8 +229,8 @@ impl EmbeddedIdentityEngine {
         client_id: &ClientId,
         dpop_jkt: Option<&str>,
         stored: &StoredDeviceCode,
+        code_row: Precondition,
         user_id: &UserId,
-        now: crate::core::Timestamp,
     ) -> Result<OidcTokenResponse, IdentityError> {
         let device_client = self
             .get_client(realm_id, client_id)?
@@ -209,50 +249,58 @@ impl EmbeddedIdentityEngine {
             user_id,
             stored.mfa_proof,
             stored.signed_in_at,
+            stored.access_generation,
+            stored.approved_in.as_ref(),
             stored.browser_address.clone(),
         )?;
-        let token_pair = self.issue_tokens_with_context(
-            realm_id,
-            user_id,
-            session.id(),
-            &super::TokenIssuanceContext {
-                client_id: Some(client_id.clone()),
-                granted_scopes: stored
-                    .scope
-                    .as_deref()
-                    .map(|s| s.split_whitespace().map(str::to_string).collect())
-                    .unwrap_or_default(),
-                dpop_jkt: dpop_jkt.map(str::to_string),
-                resource: stored.resource.clone(),
-                ..Default::default()
-            },
-        )?;
+        let ctx = super::TokenIssuanceContext {
+            client_id: Some(client_id.clone()),
+            granted_scopes: super::scope_grant::scope_list(stored.scope.as_deref())
+                .into_iter()
+                .collect(),
+            dpop_jkt: dpop_jkt.map(str::to_string),
+            amr: stored.amr_values.clone(),
+            resource: stored.resource.clone(),
+            ..Default::default()
+        };
+        let token_pair = self.issue_tokens_with_context(realm_id, user_id, session.id(), &ctx)?;
+        self.spend_device_code(realm_id, &stored.user_code, code_row, session.id())?;
+        let access_claims =
+            crate::identity::tokens::decode_claims_unverified(token_pair.access_token())?;
 
-        let iat = now.as_micros() / 1_000_000;
+        let user = self
+            .get_user(realm_id, user_id)?
+            .ok_or(IdentityError::UserNotFound)?;
+        let (_, resolved) = self.issuance_scopes(realm_id, user_id, &ctx)?;
+        let (roles, groups, permissions, mut custom) = self.apply_claim_profile(
+            realm_id,
+            &user,
+            &device_client,
+            &resolved,
+            &resolved.granted_scopes.iter().cloned().collect(),
+            None,
+            ClaimTarget::IdToken,
+        );
+        validate_claim_payload(ClaimTarget::IdToken, &roles, &groups, &permissions)?;
+        super::oauth_token::insert_auth_time(
+            &mut custom,
+            stored.signed_in_at.filter(|at| at.as_micros() > 0),
+        );
+
+        let access_ttl_secs = access_claims.exp - access_claims.iat;
         let id_token_claims = TokenClaims {
-            sub: user_id.to_string(),
-            iss: self.realm_issuer_url(realm_id),
             aud: Audience::single(issued_client_id(client_id)),
-            exp: iat + self.config.token.access_token_ttl_secs,
-            iat,
-            nbf: None,
-            sid: session.id().to_string(),
-            tid: realm_id.to_string(),
-            oid: None,
             token_type: "id_token".to_string(),
             jti: Some(uuid::Uuid::new_v4().to_string()),
             fid: None,
-            scope: stored.scope.clone(),
-            nonce: None,
             azp: Some(issued_client_id(client_id)),
-            roles: Vec::new(),
-            groups: Vec::new(),
+            roles,
+            groups,
+            permissions,
             org_groups: Vec::new(),
-            permissions: Vec::new(),
-            act: None,
-            amr: Vec::new(),
             cnf: None,
-            custom: CustomClaims::new(),
+            custom,
+            ..access_claims
         };
         let id_token =
             id_token_signer
@@ -270,7 +318,7 @@ impl EmbeddedIdentityEngine {
             token_pair.access_token().to_string(),
             id_token,
             if dpop_jkt.is_some() { "DPoP" } else { "Bearer" }.to_string(),
-            self.config.token.access_token_ttl_secs,
+            access_ttl_secs,
             refresh_token,
         ))
     }
@@ -332,10 +380,15 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         let user_code = Self::generate_user_code(&rng)?;
 
         let now = self.clock.now();
-        let expires_in = self
+        let realm = self
             .get_realm(realm_id)?
-            .and_then(|r| r.config().device_code_ttl_secs)
-            .unwrap_or(600_i64);
+            .ok_or(IdentityError::RealmNotFound)?;
+        let device_page = format!(
+            "{}/ui/realms/{}/device",
+            self.config.oidc.issuer,
+            realm.name()
+        );
+        let expires_in = realm.config().device_code_ttl_secs.unwrap_or(600_i64);
         let interval = 5_i64;
         let device_code_hash = Self::sha256_hex(device_code.as_bytes());
 
@@ -353,6 +406,9 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             interval,
             last_polled_at: None,
             mfa_proof: MfaProof::None,
+            access_generation: uuid::Uuid::nil(),
+            approved_in: None,
+            amr_values: Vec::new(),
             resource,
             signed_in_at: None,
             browser_address: None,
@@ -375,7 +431,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         Ok(crate::identity::oidc::DeviceAuthorizationResponse {
             device_code,
             user_code,
-            verification_uri: format!("{}/ui/device", self.config.oidc.issuer),
+            verification_uri: device_page,
             expires_in,
             interval,
         })
@@ -410,8 +466,8 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             .ok_or(IdentityError::DeviceCodeExpired)?;
         let lock = self.code_exchange_lock(&dc_hash);
         // INVARIANT: sync window only — no `.await` between here and return.
-        let _decision_guard = lock.lock().expect("code_exchange_lock poisoned");
-        let (dc_key_loaded, mut stored) = self
+        let _decision_guard = lock.hold();
+        let (dc_key_loaded, stored) = self
             .load_pending_device_code(realm_id, user_code)?
             .ok_or(IdentityError::DeviceCodeExpired)?;
         if dc_key_loaded != dc_key {
@@ -424,14 +480,9 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         )? {
             return Err(IdentityError::InvalidAuthorizationCode);
         }
-        stored.status = DeviceCodeStatus::Denied;
-        let updated_bytes =
-            serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        self.storage
-            .put(realm_id, &dc_key, &updated_bytes)
-            .map_err(Self::storage_err)?;
+        self.decide_device_code(realm_id, &dc_key, |stored| {
+            stored.status = DeviceCodeStatus::Denied;
+        })?;
         self.record_audit(
             realm_id,
             Some(&AuditContext {
@@ -458,7 +509,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         let dc_hash = Self::sha256_hex(device_code.as_bytes());
         let dc_key = keys::encode_device_code(&dc_hash);
         let lock = self.code_exchange_lock(&dc_hash);
-        let poll_guard = lock.lock().expect("code_exchange_lock poisoned");
+        let poll_guard = lock.hold();
         let dc_bytes = self
             .storage
             .get(realm_id, &dc_key)
@@ -509,9 +560,13 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
                 serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
                     reason: e.to_string(),
                 })?;
-            self.storage
-                .put(realm_id, &dc_key, &updated_bytes)
-                .map_err(Self::storage_err)?;
+            let row = Precondition {
+                key: dc_key.clone(),
+                expected: Some(dc_bytes.clone()),
+            };
+            if !self.write_if(realm_id, &[row], &[(dc_key.clone(), updated_bytes)], &[])? {
+                return Err(IdentityError::AuthorizationPending);
+            }
         }
 
         match &stored.status {
@@ -525,9 +580,12 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
                 &polling_client,
                 &stored,
                 &dc_hash,
+                Precondition {
+                    key: dc_key,
+                    expected: Some(dc_bytes),
+                },
                 user_id,
                 poll_guard,
-                now,
             ),
         }
     }
@@ -538,17 +596,29 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
         user_code: &str,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
-        self.approve_device_code(realm_id, user_code, user_id, None, None)
+        let access_generation = self.access_generation(realm_id, user_id)?;
+        self.approve_device_code(realm_id, user_code, user_id, access_generation, None, None)
     }
 
     fn approve_device_from_session(
         &self,
         realm_id: &RealmId,
         user_code: &str,
-        user_id: &UserId,
-        signed_in: SignedIn,
+        session_id: &SessionId,
         client_ip: Option<&str>,
     ) -> Result<(), IdentityError> {
-        self.approve_device_code(realm_id, user_code, user_id, Some(signed_in), client_ip)
+        let session = self
+            .get_session(realm_id, session_id)?
+            .ok_or(IdentityError::SessionNotFound)?;
+        let user_id = session.user_id();
+        let access_generation = self.access_generation(realm_id, user_id)?;
+        self.approve_device_code(
+            realm_id,
+            user_code,
+            user_id,
+            access_generation,
+            Some(&session),
+            client_ip,
+        )
     }
 }

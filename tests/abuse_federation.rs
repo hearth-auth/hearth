@@ -82,6 +82,7 @@ fn a29_a29a_federation_idp_mixup_wire_error_code() {
 fn sample_identity(verified: bool, email: &str) -> ExternalIdentity {
     ExternalIdentity {
         idp_id: IdpId::generate(),
+        issuer: "https://idp.example".to_string(),
         external_sub: "sub-adversarial-test".to_string(),
         email: email.to_string(),
         email_verified: verified,

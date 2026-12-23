@@ -49,6 +49,7 @@ pub mod pagination;
 pub mod query;
 pub mod rbac;
 mod rbac_scope;
+pub mod realm_claims;
 pub mod realms;
 mod user_access;
 mod user_admin;
@@ -75,6 +76,7 @@ pub use pagination::{
 pub use query::DedupQuery;
 pub use rbac::*;
 use rbac_scope::parse_rbac_scope;
+pub use realm_claims::*;
 pub use realms::*;
 use user_access::{
     build_available_orgs, build_permission_grant_rows, build_role_assignment_rows,

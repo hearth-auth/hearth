@@ -138,11 +138,12 @@ fn greeting_name_for(session: &super::auth::UiSession) -> String {
 }
 
 pub(crate) fn is_admin(state: &WebState, session: &super::auth::UiSession) -> bool {
-    crate::protocol::admin_auth::holds_admin(
-        state.rbac.as_ref(),
-        &session.realm_id,
-        &session.user_id,
-    )
+    session.realm_id == crate::identity::keys::system_realm_id()
+        && crate::protocol::admin_auth::holds_admin(
+            state.rbac.as_ref(),
+            &session.realm_id,
+            &session.user_id,
+        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -176,19 +177,24 @@ pub async fn logout_submit(
                 .map(|r| r.name().to_string())
         };
 
-    match state
+    let frames = match state
         .identity
-        .revoke_session(&session.realm_id, &session.session_id)
+        .sign_out(&session.realm_id, &session.session_id)
         .await
     {
-        Ok(()) | Err(crate::identity::IdentityError::SessionNotFound) => {}
+        Ok(frames) => frames,
         Err(e) => {
-            tracing::warn!(error = %e, "logout: revoke_session failed");
+            tracing::warn!(error = %e, "logout: sign_out failed");
+            Vec::new()
         }
-    }
+    };
 
     let login_url = super::auth::login_url_for_realm(redirect_realm.as_deref());
-    let mut response = Redirect::to(&login_url).into_response();
+    let mut response = if frames.is_empty() {
+        Redirect::to(&login_url).into_response()
+    } else {
+        crate::protocol::web::signed_out_page::front_channel_page(&frames, Some(&login_url))
+    };
     for cookie in super::auth::clearing_cookies(secure) {
         append_cookie(&mut response, &cookie);
     }

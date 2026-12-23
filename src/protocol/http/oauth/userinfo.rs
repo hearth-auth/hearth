@@ -7,11 +7,9 @@ use axum::Json;
 use serde::Serialize;
 
 use crate::core::{RealmId, UserId};
-use crate::protocol::proto::identity::v1 as pb;
 
 use super::super::{
-    extract_realm_id, identity_error_to_response, proto_to_rest_json,
-    validate_user_token_with_dpop, AppState,
+    extract_realm_id, identity_error_to_response, validate_user_token_with_dpop, AppState,
 };
 
 #[derive(Debug, Serialize)]
@@ -33,11 +31,7 @@ pub(super) async fn userinfo(
         Err(e) => return e.into_response(),
     };
 
-    let Some(token) = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-    else {
+    let Some((_, token)) = super::auth::access_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error": "invalid_token"})),
@@ -57,11 +51,7 @@ pub(super) async fn userinfo(
     }
 
     match state.identity.userinfo(&realm_id, token).await {
-        Ok(info) => (
-            StatusCode::OK,
-            Json(proto_to_rest_json(&pb::UserInfoResponse::from(&info))),
-        )
-            .into_response(),
+        Ok(info) => (StatusCode::OK, Json(info)).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
@@ -78,11 +68,7 @@ pub(super) async fn me_permissions(
         Err(e) => return e.into_response(),
     };
 
-    let Some(token) = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-    else {
+    let Some((_, token)) = super::auth::access_token(&headers) else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error": "invalid_token"})),
@@ -131,7 +117,7 @@ pub(super) async fn me_permissions(
 
     let org_id = match state
         .identity
-        .active_org_context(&realm_id, requested)
+        .active_org_context(&realm_id, &user_id, requested)
         .await
     {
         Ok(org_id) => org_id,

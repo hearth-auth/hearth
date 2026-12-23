@@ -259,7 +259,14 @@ pub(super) async fn admin_grant_user_permission(
         granted_at: state.clock.now(),
         granted_by: Some(auth.user_id.clone()),
     };
-    match state.rbac.grant_user_permission(&auth.realm_id, &grant) {
+    match crate::protocol::admin_auth::grant_permission_to_user(
+        &state.identity,
+        state.rbac.as_ref(),
+        &auth.realm_id,
+        &grant,
+    )
+    .await
+    {
         Ok(stored) => {
             audit_permission_change(
                 &state,

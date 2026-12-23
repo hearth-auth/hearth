@@ -816,3 +816,34 @@ async fn an_mfa_required_client_accepts_a_session_that_proved_a_factor() {
         "a proved factor must get the code: {loc}"
     );
 }
+
+#[tokio::test]
+async fn a_password_change_ends_a_sign_in_that_waits_for_the_second_factor() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let (realm, realm_name) = create_realm(&h, RealmConfig::default());
+    let user = create_user(&h, &realm);
+    enrol_totp(&h, &realm, &user);
+    let app = build_web_app(&h);
+
+    let response = post_login(&app, &realm_name, user.email()).await;
+    let pending = cookie_pair(&set_cookies(&response), "hearth_ui_mfa_pending")
+        .expect("the password step leaves the pending cookie");
+    let page = get(&app, "/ui/mfa-challenge", Some(&pending)).await;
+    assert_eq!(page.status(), StatusCode::OK, "the sign-in goes on");
+
+    h.identity()
+        .set_password(
+            &realm,
+            user.id(),
+            &CleartextPassword::from_string("a different long pass phrase".to_string()),
+        )
+        .expect("change the password");
+
+    let page = get(&app, "/ui/mfa-challenge", Some(&pending)).await;
+    assert_eq!(page.status(), StatusCode::SEE_OTHER);
+    assert!(
+        location(&page).starts_with("/ui/login"),
+        "the sign-in starts again: {}",
+        location(&page)
+    );
+}

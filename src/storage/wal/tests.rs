@@ -4,6 +4,7 @@ use crate::storage::encryption::KEK_ID_SIZE;
 use crate::storage::fs::RealFs;
 use proptest::prelude::*;
 use std::io::Write;
+use std::time::Duration;
 
 fn test_kek() -> (encryption::KeyEncryptionKey, KekId) {
     let mut kek_bytes = [0u8; 32];
@@ -1029,8 +1030,8 @@ proptest! {
     }
 }
 
-fn test_signal() -> (Mutex<CommitSignal>, Condvar) {
-    (Mutex::new(CommitSignal::default()), Condvar::new())
+fn test_signal() -> Arc<(Mutex<CommitSignal>, Condvar)> {
+    Arc::new((Mutex::new(CommitSignal::default()), Condvar::new()))
 }
 
 #[test]
@@ -1038,17 +1039,17 @@ fn leader_guard_drop_does_not_fail_committed_writer() {
     let signal = test_signal();
     signal.0.lock().expect("fresh mutex").completed = 3;
 
-    let group = Mutex::new(GroupState {
+    let group = Arc::new(Mutex::new(GroupState {
         pending: VecDeque::new(),
         leader_active: true,
         next_ticket: 4,
-    });
+    }));
 
     let guard = LeaderGuard {
-        group: &group,
-        signal: &signal,
+        group: Arc::clone(&group),
+        signal: Arc::clone(&signal),
         in_flight_from: None,
-        disarmed: false,
+        lead: Lead::Committing,
     };
     drop(guard);
 
@@ -1064,6 +1065,48 @@ fn leader_guard_drop_does_not_fail_committed_writer() {
              got failed_from=({from}, {msg})"
         ),
     }
+}
+
+#[test]
+fn no_writer_can_lead_before_the_failure_of_the_last_leader_is_recorded() {
+    let signal = test_signal();
+    let group = Arc::new(Mutex::new(GroupState {
+        pending: VecDeque::new(),
+        leader_active: true,
+        next_ticket: 3,
+    }));
+    let (leads, next_leader) = std::sync::mpsc::channel();
+
+    std::thread::scope(|scope| {
+        let signal_held = signal.0.lock().expect("fresh mutex");
+        scope.spawn(|| {
+            drop(LeaderGuard {
+                group: Arc::clone(&group),
+                signal: Arc::clone(&signal),
+                in_flight_from: Some(1),
+                lead: Lead::Committing,
+            });
+        });
+        scope.spawn(|| {
+            while group.lock().expect("group").leader_active {
+                std::thread::yield_now();
+            }
+            leads.send(()).expect("the test listens");
+        });
+        assert_eq!(
+            next_leader.recv_timeout(Duration::from_millis(300)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+            "the next leader would record its own, later ticket as the first failure"
+        );
+        drop(signal_held);
+        next_leader
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the place of the leader is free afterwards");
+    });
+
+    let sig = signal.0.lock().expect("signal");
+    assert_eq!(sig.failed_from.as_ref().map(|(from, _)| *from), Some(1));
+    assert_eq!(sig.completed, 2);
 }
 
 #[test]
@@ -1090,10 +1133,10 @@ fn leader_guard_drop_on_poisoned_group_mutex_releases_in_flight() {
     );
 
     let guard = LeaderGuard {
-        group: &group,
-        signal: &signal,
+        group: Arc::clone(&group),
+        signal: Arc::clone(&signal),
         in_flight_from: Some(1),
-        disarmed: false,
+        lead: Lead::Committing,
     };
     drop(guard);
 

@@ -168,6 +168,36 @@ async fn an_archived_or_unknown_client_may_not_exchange() {
 }
 
 #[tokio::test]
+async fn archiving_a_client_ends_the_tokens_it_got_by_exchange() {
+    let h = common::TestHarness::in_process().await.unwrap();
+    let realm = h.create_realm();
+    let c = client(&h, &realm, true, &[TE]);
+    let other = client(&h, &realm, true, &[TE]);
+    let token = exchange(&h, &realm, &c, None, None).unwrap();
+    let token_of_other = exchange(&h, &realm, &other, None, None).unwrap();
+    h.identity().validate_token(&realm, &token).unwrap();
+
+    h.identity()
+        .update_client(
+            &realm,
+            &c,
+            &UpdateClientRequest {
+                status: Some(ApplicationStatus::Archived),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert!(matches!(
+        h.identity().validate_token(&realm, &token),
+        Err(IdentityError::InvalidToken)
+    ));
+    h.identity()
+        .validate_token(&realm, &token_of_other)
+        .expect("the other client keeps its token");
+}
+
+#[tokio::test]
 async fn audience_must_name_a_registered_protected_resource() {
     let h = common::TestHarness::in_process().await.unwrap();
     let realm = h.create_realm();

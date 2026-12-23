@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 
@@ -178,10 +179,7 @@ impl EmbeddedIdentityEngine {
     }
 
     fn mfa_dek_is_cached(&self, realm_id: &RealmId) -> bool {
-        self.mfa_dek_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(realm_id)
+        self.mfa_dek_cache.lock_unpoisoned().contains_key(realm_id)
     }
 
     fn row_exists(&self, realm_id: &RealmId, key: &[u8]) -> Result<bool, IdentityError> {
@@ -259,6 +257,17 @@ impl EmbeddedIdentityEngine {
                         reason: "passkey credential_id_b64 is not valid base64url".into(),
                     });
                 }
+                let owner = user_id.as_uuid().to_string().into_bytes();
+                let owner_key = keys::encode_webauthn_discoverable(&stored.credential_id_b64);
+                let current = self
+                    .storage
+                    .get(realm_id, &owner_key)
+                    .map_err(Self::storage_err)?;
+                if current.is_some_and(|current| current != owner) {
+                    return Err(IdentityError::InvalidInput {
+                        reason: "the passkey id belongs to another user of this realm".into(),
+                    });
+                }
                 let key = keys::encode_webauthn_credential(user_id, &stored.credential_id_b64);
                 let exists = self.row_exists(realm_id, &key)?;
                 if exists && !overwrite {
@@ -267,10 +276,7 @@ impl EmbeddedIdentityEngine {
                 let bytes = serde_json::to_vec(&stored).map_err(|e| serialization(&e))?;
                 let mut rows = vec![(key, bytes)];
                 if stored.discoverable {
-                    rows.push((
-                        keys::encode_webauthn_discoverable(&stored.credential_id_b64),
-                        user_id.as_uuid().to_string().into_bytes(),
-                    ));
+                    rows.push((owner_key, owner));
                 }
                 Ok(Staged::rows(rows, exists))
             }
@@ -533,15 +539,10 @@ impl EmbeddedIdentityEngine {
             realm_id.as_uuid(),
             user_id.as_uuid()
         ));
-        let _guard = match lock.try_lock() {
-            Ok(guard) => guard,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                pipeline.settle();
-                lock.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            }
-        };
+        let _guard = lock.try_hold().unwrap_or_else(|| {
+            pipeline.settle();
+            lock.hold()
+        });
         let key = keys::encode_ra_generation(&user_id);
         let exists = self.row_exists(realm_id, &key)?;
         if self.ra_generation(realm_id, &user_id)? >= generation {

@@ -76,6 +76,7 @@ deleting the group it comes from. `PATCH`/`DELETE /admin/users/{id}` and the `di
 Let another operator make the change. When two operators remove each other at the same moment, one of
 them stays and the other request gets `403`; in a cluster this holds once every node runs a version
 that has it. Keep at least two operators, so that one can help when the other loses their access.
+If no operator can sign in, [create a new one on the host](./disaster-recovery.md#no-administrator-can-sign-in).
 
 The limits on the size of a token (100 permissions, 50 roles, 50 groups) do not close the console to an
 operator, but an operator over one of them gets no access token. An operator in more than 1,000 groups
@@ -183,7 +184,7 @@ Returns a single user record by UUID.
 }
 ```
 
-`required_actions` is omitted from the response when the array is empty. Possible values: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`.
+`required_actions` and `attributes` are omitted from the response when they are empty. Possible values: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`.
 
 ---
 
@@ -212,7 +213,7 @@ To update custom attributes, pass the full replacement map:
 }
 ```
 
-Attributes are replaced atomically — the entire map is overwritten with the provided value. To clear all attributes, pass `"attributes": {}`.
+Attributes are replaced atomically — the entire map is overwritten with the provided value. To keep a key, send it again: read the user first. To clear all attributes, pass `"clear_attributes": true`; an empty map (`"attributes": {}`) changes nothing.
 
 When `status` takes an account out of `pending_verification` for the first time and its address was
 never verified, the password, second factors, passkeys and provider links set until then are removed,
@@ -332,7 +333,9 @@ An entry that fails gets an error in `results` and no user. The other entries co
 
 `GET /admin/users/export`
 
-Downloads all users as NDJSON (`Content-Disposition: attachment`). Accepts the same filter parameters as list users.
+Returns the users of the realm in one answer: a JSON object with `count` and `users`, or one user per line with `?format=ndjson`.
+
+It takes the filters `email`, `username`, `status` and `attr` of [list users](#list-users), combined with AND. Any other parameter, `search` included, gets `400`: an export never drops a filter silently.
 
 ---
 
@@ -659,7 +662,7 @@ declared in `hearth.yaml` answers `409` and does not change: edit the file inste
 | `client_name` | New display name |
 | `redirect_uris` | Replacement redirect URI list. An empty list is refused with `400` for a client whose grant types need a redirect URI. |
 | `grant_types` | Replacement grant-type list. An empty list is refused with `400`. |
-| `backchannel_logout_uri` | Back-channel logout URI; `null` clears it |
+| `backchannel_logout_uri` | Back-channel logout URI; `null` clears it. The client gets a signed logout token there each time one of its sessions ends: a sign-out, an administrator revoking it, or the user being disabled or deleted. Suspending a realm sends none, and neither does ending a browser session on the console or account page |
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
 | `post_logout_redirect_uris` | Replacement post-logout redirect list |
 | `require_consent` | Whether to show the OAuth consent screen |
@@ -681,7 +684,7 @@ curl -X PATCH https://auth.example.com/admin/applications/<client_uuid> \
 
 `DELETE /admin/applications/{id}`
 
-Permanently deletes the client. Active sessions for this client are not immediately revoked; tokens expire at their natural TTL.
+Permanently deletes the client and ends its grants. Hearth refuses the client's access tokens, refresh tokens and unused codes from then on, as it does when you archive the client or a user withdraws the consent. An API that checks tokens itself, without introspection, accepts an access token until it expires.
 
 ---
 
@@ -858,6 +861,8 @@ new logins until it is reinstated. Unsuspend restores service; users sign in aga
 - **The system realm cannot be suspended** (`403`).
 - **Archived or deleting realms do not move** (`409`, `HEARTH_REALM_ARCHIVED`): only
   reappearing in `hearth.yaml` reactivates an archived realm.
+- **A realm that a backup restore works on does not move** (`409`,
+  `HEARTH_REALM_RESTORE_RUNNING`), and cannot be deleted, until the restore ends.
 - **Audited** in the target realm as `realm_updated`, attributed to the caller, with
   `previous_status` and `status` in the metadata.
 - **Survives reloads:** YAML reconciliation (startup or `SIGHUP`) never clears a suspension.
@@ -905,7 +910,7 @@ apply the same realm-scope rule, trust policies included.
 
 ## Identity Providers (Federation)
 
-Federation connectors (Google, GitHub, Microsoft, Apple, generic OIDC, SAML) are **not managed through the Admin API or Admin UI**. They are declared in `hearth.yaml` and reconciled at startup.
+Federation connectors (Google, GitHub, Apple, generic OIDC, SAML) are **not managed through the Admin API or Admin UI**. They are declared in `hearth.yaml` and reconciled at startup.
 
 The Admin UI's **Identity Providers** page is a read-only inspection surface — it shows which connectors are active but does not allow adding, editing, or deleting them.
 
@@ -914,5 +919,5 @@ To manage federation providers:
 1. Edit `realms.<name>.federation.providers` in `hearth.yaml`.
 2. Reload: restart the server, or send `SIGHUP` for a hot reload.
 
-→ See [Federation examples](hearth-yaml-examples/federation.md) for YAML configuration for Google, GitHub, Microsoft, Apple, SAML, and generic OIDC.
+→ See [Federation examples](hearth-yaml-examples/federation.md) for YAML configuration for Google, GitHub, Apple, SAML, and generic OIDC.
 → See [Configuration reference](configuration-reference.md#realmsnamefederation) for the full field reference.

@@ -677,9 +677,13 @@ async fn ui_session_cookie(rig: &LoginRig, user_id: &UserId) -> String {
     let session = rig
         .state
         .identity
-        .create_session(
+        .start_session(
             &rig.realm_id,
             user_id,
+            rig.state
+                .identity
+                .access_generation(&rig.realm_id, user_id)
+                .expect("access generation"),
             &SessionContext {
                 mfa_proof: hearth::identity::MfaProof::Proved,
                 ..SessionContext::default()
@@ -1120,6 +1124,7 @@ async fn par_resource_reaches_the_access_token_audience() {
         .push_authorization_request(
             &rig.realm_id,
             &hearth::identity::PushedAuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: REDIRECT.to_string(),
@@ -1134,6 +1139,7 @@ async fn par_resource_reaches_the_access_token_audience() {
                 response_mode: None,
                 prompt: None,
                 max_age: None,
+                id_token_hint: None,
             },
         )
         .await

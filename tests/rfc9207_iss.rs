@@ -77,6 +77,7 @@ async fn setup() -> Env {
 
 fn auth_request(env: &Env) -> AuthorizationRequest {
     AuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id: env.client.client_id().clone(),
         redirect_uri: REDIRECT_URI.to_string(),

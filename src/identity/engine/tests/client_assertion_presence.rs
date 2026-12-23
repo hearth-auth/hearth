@@ -23,6 +23,7 @@ fn code_for(engine: &EmbeddedIdentityEngine, realm: &RealmId, client: &ClientId)
         .authorize(
             realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.clone(),
                 redirect_uri: REDIRECT.to_string(),

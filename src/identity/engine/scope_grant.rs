@@ -177,7 +177,7 @@ impl EmbeddedIdentityEngine {
                 issuing: false,
             },
         )?;
-        let consent = self.consent_state(
+        let consent = self.consent_to_ask(
             realm_id,
             &client,
             &ConsentKey {
@@ -250,10 +250,10 @@ impl EmbeddedIdentityEngine {
         claims: &TokenClaims,
         permissions: &[Permission],
     ) -> Result<bool, IdentityError> {
-        let org_id = self.active_org_context(
-            realm_id,
-            claims.oid.as_deref().and_then(|oid| oid.parse().ok()),
-        );
+        let org_id = Self::parse_user_id_claim(claims).ok().and_then(|user_id| {
+            let org_id = claims.oid.as_deref().and_then(|oid| oid.parse().ok());
+            self.active_org_context(realm_id, &user_id, org_id)
+        });
         let held = self
             .token_grant(realm_id, claims, org_id.as_ref())?
             .map(|(_, _, resolved)| resolved.permissions)

@@ -31,21 +31,8 @@ impl UserGrantEngine for EmbeddedRbacEngine {
         realm_id: &RealmId,
         grant: &UserPermissionGrant,
     ) -> Result<UserPermissionGrant, RbacError> {
-        let primary = keys::encode_user_permission(
-            realm_id,
-            &grant.user_id,
-            &grant.scope,
-            grant.permission.as_str(),
-        );
-        let reverse = keys::encode_user_permission_by_perm(
-            realm_id,
-            grant.permission.as_str(),
-            &grant.scope,
-            &grant.user_id,
-        );
-        let bytes = Self::ser(grant)?;
         self.store
-            .put_batch(realm_id, &[(primary, bytes), (reverse, Vec::new())])?;
+            .put_batch(realm_id, &Self::user_permission_rows(realm_id, grant)?)?;
         tracing::info!(
             realm_id = %realm_id,
             user_id = %grant.user_id,
