@@ -17,6 +17,8 @@ const CHALLENGE_SIZE: usize = 32;
 
 const CHALLENGE_EXPIRY_MICROS: i64 = 5 * 60 * 1_000_000;
 
+const MAX_PENDING_CHALLENGES: usize = 100_000;
+
 const COSE_ALG_ES256: i64 = -7;
 
 const COSE_ALG_EDDSA: i64 = -8;
@@ -263,7 +265,13 @@ impl WebAuthnChallengeStore {
 
     pub(crate) fn insert(&self, challenge: PendingWebAuthnChallenge) -> String {
         let key = URL_SAFE_NO_PAD.encode(&challenge.challenge);
-        let mut pending = self.challenges.lock().expect("challenge store lock");
+        let mut guard = self.challenges.lock().expect("challenge store lock");
+        let pending = &mut *guard;
+        if pending.by_age.len() >= MAX_PENDING_CHALLENGES {
+            if let Some((_, oldest)) = pending.by_age.pop_front() {
+                pending.by_key.remove(&oldest);
+            }
+        }
         pending
             .by_age
             .push_back((challenge.created_at, key.clone()));
