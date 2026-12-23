@@ -281,3 +281,117 @@ fn a_store_without_its_format_file_is_refused_and_left_unchanged() {
         wal_before
     );
 }
+
+fn files_of(dir: &Path) -> std::collections::BTreeMap<std::ffi::OsString, Vec<u8>> {
+    std::fs::read_dir(dir)
+        .expect("read data dir")
+        .map(|entry| entry.expect("entry"))
+        .filter(|entry| entry.file_name() != "LOCK")
+        .map(|entry| {
+            let bytes = std::fs::read(entry.path()).expect("read");
+            (entry.file_name(), bytes)
+        })
+        .collect()
+}
+
+fn realm_missing_from_the_lists(dir: &Path) -> Option<Option<hearth::core::RealmId>> {
+    use hearth::identity::migration::realm_with_unlisted_users;
+    use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
+
+    let config = StorageConfig::dev(dir.to_path_buf());
+    let before = files_of(dir);
+    let found = EmbeddedStorageEngine::look_before_upgrade(&config, |store| {
+        realm_with_unlisted_users(store).expect("read the copy")
+    });
+    assert_eq!(files_of(dir), before, "the look changed the data directory");
+    found.expect("look")
+}
+
+#[test]
+fn users_missing_from_the_lists_are_found_before_anything_is_changed() {
+    use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+
+    for fixture_dir in [FORMAT_6_DIR, FORMAT_6_MANY_FILES_DIR] {
+        let (_tmp, dir) = copy_of(fixture_dir);
+        assert_eq!(realm_missing_from_the_lists(&dir), Some(None));
+    }
+
+    let m = manifest_of(&Path::new(env!("CARGO_MANIFEST_DIR")).join(FORMAT_6_DIR));
+    let realm = hearth::core::RealmId::new(m.realm_id);
+    let (_tmp, dir) = copy_of(FORMAT_6_DIR);
+    {
+        let store = EmbeddedStorageEngine::open(StorageConfig::dev(dir.clone())).expect("open");
+        let listed = store
+            .scan_keys(&realm, b"usr:sort:", b"usr:sort;")
+            .expect("list rows");
+        assert!(!listed.is_empty(), "the fixture has users in the lists");
+        for key in &listed {
+            store.delete(&realm, key).expect("remove a list row");
+        }
+    }
+    assert_eq!(
+        realm_missing_from_the_lists(&dir),
+        None,
+        "this release's own format needs no look"
+    );
+    std::fs::remove_file(dir.join("MANIFEST")).expect("back to format 6");
+    std::fs::write(dir.join(FORMAT_FILE), "hearth-store-format 6\n").expect("write FORMAT");
+
+    assert_eq!(realm_missing_from_the_lists(&dir), Some(Some(realm)));
+}
+
+#[test]
+fn a_copy_that_a_crash_left_behind_does_not_stop_the_next_look() {
+    let (_tmp, dir) = copy_of(FORMAT_6_DIR);
+    std::fs::create_dir(dir.join("upgrade-check")).expect("create");
+    std::fs::write(dir.join("upgrade-check/hearth.wal"), b"half a copy").expect("write");
+    let config = hearth::storage::StorageConfig::dev(dir.clone());
+
+    let looked = hearth::storage::EmbeddedStorageEngine::look_before_upgrade(&config, |_| ());
+
+    assert_eq!(looked.expect("look"), Some(()));
+    assert!(!dir.join("upgrade-check").exists());
+
+    drop(hearth::storage::EmbeddedStorageEngine::open(config.clone()).expect("upgrade"));
+    std::fs::create_dir(dir.join("upgrade-check")).expect("create");
+    let looked = hearth::storage::EmbeddedStorageEngine::look_before_upgrade(&config, |_| ());
+    assert_eq!(looked.expect("look"), None, "the format is the current one");
+    assert!(!dir.join("upgrade-check").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_copy_of_the_key_file_has_the_rights_of_the_original() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (_tmp, dir) = copy_of(FORMAT_6_DIR);
+    let keys = dir.join("hearth.keys");
+    std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    let config = hearth::storage::StorageConfig::dev(dir.clone());
+
+    let mode = hearth::storage::EmbeddedStorageEngine::look_before_upgrade(&config, |store| {
+        assert_ne!(store.data_dir(), dir);
+        let copy = std::fs::metadata(store.data_dir().join("hearth.keys")).expect("key file");
+        copy.permissions().mode() & 0o777
+    });
+
+    assert_eq!(mode.expect("look"), Some(0o600));
+}
+
+#[test]
+fn a_data_directory_in_use_is_not_copied() {
+    let (_tmp, dir) = copy_of(FORMAT_6_DIR);
+    let lock = std::fs::File::create(dir.join("LOCK")).expect("lock file");
+    fs2::FileExt::try_lock_exclusive(&lock).expect("lock");
+    let config = hearth::storage::StorageConfig::dev(dir.clone());
+
+    let looked = hearth::storage::EmbeddedStorageEngine::look_before_upgrade(&config, |_| ());
+
+    assert!(
+        matches!(
+            looked,
+            Err(hearth::storage::StorageError::AlreadyLocked { .. })
+        ),
+        "{looked:?}"
+    );
+}

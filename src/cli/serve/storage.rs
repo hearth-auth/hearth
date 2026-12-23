@@ -6,6 +6,7 @@ use tracing::{error, info, warn};
 use hearth::cluster::{ClusterEngine, ClusterStorageAdapter, StartUpReads};
 use hearth::config::{ClusterConfig, Config, StorageSection};
 use hearth::core::{Clock, SystemClock};
+use hearth::identity::migration::realm_with_unlisted_users;
 use hearth::storage::{CompactionConfig, EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tokio::task::JoinHandle;
 
@@ -182,15 +183,37 @@ fn apply_storage_tuning(
 fn open_node_storage(
     storage_config: &StorageConfig,
     clustered: bool,
-) -> Result<EmbeddedStorageEngine, hearth::storage::StorageError> {
-    if clustered {
+) -> Result<EmbeddedStorageEngine, Box<dyn std::error::Error>> {
+    refuse_users_missing_from_the_lists(storage_config)?;
+    Ok(if clustered {
         hearth::cluster::state_machine::open_storage(
             storage_config.clone(),
             Arc::new(hearth::storage::RealFs),
-        )
+        )?
     } else {
-        EmbeddedStorageEngine::open(storage_config.clone())
-    }
+        EmbeddedStorageEngine::open(storage_config.clone())?
+    })
+}
+
+fn refuse_users_missing_from_the_lists(
+    storage_config: &StorageConfig,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let looked = EmbeddedStorageEngine::look_before_upgrade(storage_config, |store| {
+        realm_with_unlisted_users(store)
+    })?;
+    let Some(realm) = looked.transpose()?.flatten() else {
+        return Ok(());
+    };
+    Err(format!(
+        "realm {} in data directory '{}' has users that are missing from its user lists: a \
+         release before 4.10.0 wrote them, and no later release completed the lists. The users \
+         themselves are complete, and nothing was changed. Take a backup with the release that \
+         ran until now and restore it into a new data directory. See \"Check how old the data \
+         directory is\" in docs/guides/upgrading.md",
+        realm.as_uuid(),
+        storage_config.data_dir.display()
+    )
+    .into())
 }
 
 fn mark_production_data_dir(data_dir: &std::path::Path) -> Result<(), String> {

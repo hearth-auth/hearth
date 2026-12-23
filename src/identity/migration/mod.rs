@@ -4,6 +4,7 @@ mod credentials;
 pub mod cross_realm;
 mod error;
 mod keycloak;
+mod unlisted_users;
 
 pub use auth0::{
     Auth0Bundle, Auth0Client, Auth0ImportOptions, Auth0Importer, Auth0Organization,
@@ -13,3 +14,4 @@ pub use auth0::{
 pub use cross_realm::MigrateConflictPolicy;
 pub use error::MigrationError;
 pub use keycloak::{ImportOptions, KeycloakImporter, KeycloakRealmExport};
+pub use unlisted_users::realm_with_unlisted_users;
