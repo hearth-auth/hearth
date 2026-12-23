@@ -617,7 +617,6 @@ async fn the_call_checks_the_user_the_delegation_and_the_agent_again() {
             matches!(
                 direct,
                 Err(IdentityError::ToolAccessDenied { .. }
-                    | IdentityError::ToolApprovalRequired { .. }
                     | IdentityError::AgentRevoked
                     | IdentityError::InvalidToken)
             ),

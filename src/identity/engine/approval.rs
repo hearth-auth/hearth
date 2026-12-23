@@ -505,6 +505,9 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         capability_token: &str,
         call: &ToolCall,
     ) -> Result<AgentId, IdentityError> {
+        if !self.introspected_token_is_live(realm_id, claims)? {
+            return Err(IdentityError::InvalidToken);
+        }
         let not_approved = || IdentityError::ToolApprovalRequired {
             tool: call.tool.clone(),
         };
@@ -520,9 +523,6 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         let asked_for = record.user_id.clone().map(TokenSubject::User);
         if asked_for.is_none() || TokenSubject::parse(&claims.sub) != asked_for {
             return Err(not_approved());
-        }
-        if !self.introspected_token_is_live(realm_id, claims)? {
-            return Err(IdentityError::InvalidToken);
         }
         if self.tool_access(realm_id, claims, &call.tool)? == ToolAccessDecision::Deny {
             return Err(IdentityError::ToolAccessDenied {
