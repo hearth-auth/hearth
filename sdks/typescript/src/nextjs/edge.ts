@@ -18,7 +18,7 @@ export interface EdgeRequestLike {
  * Build a guard for Next.js `middleware.ts`.
  *
  * The guard resolves to `undefined` when the request may proceed (return
- * `NextResponse.next()`), or to a 401/403 JSON `Response` to return as is.
+ * `NextResponse.next()`), or to a 401, 403 or 503 JSON `Response` to return as is.
  * Create it once at module scope so the client's discovery and JWKS caches
  * live as long as the isolate.
  *

@@ -94,8 +94,9 @@ describe("hearthEdgeMiddleware — invalid token", () => {
     expect(res!.status).toBe(401);
   });
 
-  it("returns undefined for an invalid token when required is false", async () => {
-    expect(await guard({ required: false })(request("Bearer not-a-jwt"))).toBeUndefined();
+  it("returns 401 for an invalid token, even when required is false", async () => {
+    const res = await guard({ required: false })(request("Bearer not-a-jwt"));
+    expect(res!.status).toBe(401);
   });
 
   it("returns 401 for a required_action token, even when required is false", async () => {
