@@ -10,7 +10,7 @@ use crate::identity::email::{EmailError, EmailService};
 use crate::identity::{
     CleartextPassword, CreateUserRequest, IdentityEngine, IdentityError, UserId, UserStatus,
 };
-use crate::rbac::RbacEngine;
+use crate::rbac::{RbacEngine, RbacError};
 
 pub const SETUP_TOKEN_FILENAME: &str = ".setup_token";
 
@@ -84,16 +84,37 @@ pub(super) fn never_set_up(engine: &dyn IdentityEngine) -> Result<bool, Identity
     Ok(accounts.items.is_empty() && is_first_run(engine)?)
 }
 
-fn has_active_admin(engine: &dyn IdentityEngine) -> Result<bool, IdentityError> {
+fn setup_is_closed(
+    engine: &dyn IdentityEngine,
+    rbac: &dyn RbacEngine,
+) -> Result<bool, OnboardingError> {
+    let authz = |e: RbacError| OnboardingError::Authz(e.to_string());
+    let system = crate::identity::keys::system_realm_id();
+    if let Some(first) = rbac.first_administrator(&system).map_err(authz)? {
+        let first = engine.get_user(&system, &first)?;
+        if first.is_none_or(|u| u.status() != UserStatus::PendingVerification) {
+            return Ok(true);
+        }
+    }
+    let Some(active) = active_admin(engine)? else {
+        return Ok(false);
+    };
+    rbac.claim_first_administrator(&system, &active)
+        .map_err(authz)?;
+    Ok(true)
+}
+
+fn active_admin(engine: &dyn IdentityEngine) -> Result<Option<UserId>, IdentityError> {
     let realm_id = crate::identity::keys::system_realm_id();
     let mut offset = 0;
     loop {
         let page = engine.list_users(&realm_id, &crate::core::PageRequest::new(offset, 100))?;
-        if page.items.iter().any(|u| u.status() == UserStatus::Active) {
-            return Ok(true);
+        let mut users = page.items.iter();
+        if let Some(user) = users.find(|u| u.status() == UserStatus::Active) {
+            return Ok(Some(user.id().clone()));
         }
         if page.items.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         offset += 100;
     }
@@ -101,6 +122,7 @@ fn has_active_admin(engine: &dyn IdentityEngine) -> Result<bool, IdentityError> 
 
 pub fn ensure_setup_token(
     engine: &dyn IdentityEngine,
+    rbac: &dyn RbacEngine,
     data_dir: &Path,
     base_url: Option<&str>,
     email_service: Option<&EmailService>,
@@ -109,7 +131,7 @@ pub fn ensure_setup_token(
 ) -> Result<Option<String>, OnboardingError> {
     let path = setup_token_path(data_dir);
 
-    if !dev_mode && has_active_admin(engine)? {
+    if !dev_mode && setup_is_closed(engine, rbac)? {
         remove_setup_token(data_dir);
         return Ok(None);
     }
@@ -330,8 +352,12 @@ impl OnboardingService {
         is_first_run(self.identity.as_ref())
     }
 
+    fn is_closed(&self) -> Result<bool, OnboardingError> {
+        Ok(!self.dev_mode && setup_is_closed(self.identity.as_ref(), self.rbac.as_ref())?)
+    }
+
     pub fn verify_setup_token(&self, supplied: &str) -> Result<(), OnboardingError> {
-        if !self.dev_mode && has_active_admin(self.identity.as_ref())? {
+        if self.is_closed()? {
             return Err(OnboardingError::AlreadyConfigured);
         }
         consume_setup_token(self.identity.as_ref(), &self.data_dir, supplied)
@@ -344,13 +370,21 @@ impl OnboardingService {
         admin_password: &CleartextPassword,
         verification_base_url: &str,
     ) -> Result<SetupOutcome, OnboardingError> {
-        if !self.data_dir.join(SETUP_TOKEN_FILENAME).exists() {
+        if !self.data_dir.join(SETUP_TOKEN_FILENAME).exists() || self.is_closed()? {
             return Err(OnboardingError::AlreadyConfigured);
         }
 
         let realm_id = crate::identity::keys::system_realm_id();
 
         let user_id = self.waiting_admin(admin_email, admin_display_name, admin_password)?;
+        let first = self
+            .rbac
+            .claim_first_administrator(&realm_id, &user_id)
+            .map_err(|e| OnboardingError::Authz(e.to_string()))?;
+        if first != user_id {
+            self.identity.delete_user(&realm_id, &user_id)?;
+            return Err(OnboardingError::AlreadyConfigured);
+        }
         super::host_operator::give_admin_role(self.rbac.as_ref(), &realm_id, &user_id)
             .map_err(|e| OnboardingError::Authz(e.to_string()))?;
 
