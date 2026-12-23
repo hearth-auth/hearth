@@ -1013,7 +1013,12 @@ const DPOP_JTI_PREFIX: &str = "agt:dpop:jti:";
 const DPOP_NONCE_SECRET_KEY: &str = "agt:dpop:nonce-secret";
 
 pub(crate) fn encode_dpop_jti(jti: &str) -> Vec<u8> {
-    format!("{DPOP_JTI_PREFIX}{jti}").into_bytes()
+    use sha2::{Digest, Sha256};
+    format!(
+        "{DPOP_JTI_PREFIX}{}",
+        hex::encode(Sha256::digest(jti.as_bytes()))
+    )
+    .into_bytes()
 }
 
 pub(crate) fn dpop_jti_scan_prefix() -> Vec<u8> {

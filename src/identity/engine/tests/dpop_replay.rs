@@ -295,3 +295,53 @@ fn get_realm_dpop_nonce_secret_survives_restart() {
         "nonce secret must survive a server restart"
     );
 }
+
+#[test]
+fn a_long_proof_id_takes_no_more_room_than_a_short_one() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    let long = "x".repeat(300_000);
+    engine
+        .check_and_record_dpop_jti(&realm, &long, 1_700_000_000)
+        .expect("first use");
+    assert!(
+        matches!(
+            engine.check_and_record_dpop_jti(&realm, &long, 1_700_000_000),
+            Err(IdentityError::DPopProofReplay)
+        ),
+        "the replay of a long id is still refused"
+    );
+
+    let prefix = keys::dpop_jti_scan_prefix();
+    let rows = engine
+        .storage
+        .scan_keys(&realm, &prefix, &keys::prefix_end(&prefix))
+        .expect("scan");
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].len() < 100, "the key has {} bytes", rows[0].len());
+}
+
+#[test]
+fn one_proof_is_accepted_once_by_requests_at_the_same_moment() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    for round in 0..50 {
+        let jti = format!("jti-{round}");
+        let accepted = std::thread::scope(|scope| {
+            let uses: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        engine
+                            .check_and_record_dpop_jti(&realm, &jti, 1_700_000_000)
+                            .is_ok()
+                    })
+                })
+                .collect();
+            uses.into_iter()
+                .map(|used| used.join().expect("thread"))
+                .filter(|ok| *ok)
+                .count()
+        });
+        assert_eq!(accepted, 1, "round {round}");
+    }
+}
