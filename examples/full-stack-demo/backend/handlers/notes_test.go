@@ -19,7 +19,7 @@ func init() {
 }
 
 // testAuthMiddleware bypasses JWKS signature verification and injects the raw
-// token directly into the context. Used in place of middleware.JWKSValidator.Auth()
+// token directly into the context. Used in place of middleware.Auth
 // so tests are hermetic and fast.
 func testAuthMiddleware(c *gin.Context) {
 	h := c.GetHeader("Authorization")
