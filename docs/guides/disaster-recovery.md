@@ -19,6 +19,7 @@ the guide once the incident is closed.
 |---|---|
 | `ERROR storage: ChecksumMismatch` on startup, single SST file affected | [SST corruption recovery](#sst-corruption-recovery) |
 | `ERROR storage: WAL replay: CRC mismatch with trailing data` on startup | [WAL torn-write recovery](#wal-torn-write-recovery) |
+| `the files of data directory '…' are not the ones the store wrote last` | [Missing or replaced store file](#missing-or-replaced-store-file) |
 | `ERROR storage: data directory '…' is already locked by another process` | [Data directory already locked](#data-directory-already-locked) |
 | `ERROR storage: torn Raft snapshot restore detected: marker file '…'` | [Torn Raft snapshot restore](#torn-raft-snapshot-restore) |
 | Cluster will not elect a leader / followers refuse to join | [Raft divergence and split-brain](#raft-divergence-and-split-brain) |
@@ -65,7 +66,7 @@ yourself about to break one, stop and escalate before continuing.
 
 ### Failure shape
 
-On startup, Hearth opens every SST file in `data/sst/` and verifies the
+On startup, Hearth opens every SST file in the data directory and verifies the
 CRC32 of its decrypted contents. A mismatch surfaces as:
 
 ```
@@ -95,7 +96,7 @@ This usually indicates one of:
    the byte offset within the file. Find the file by running:
 
    ```bash
-   ls -la /var/lib/hearth/data/sst/*.sst
+   ls -la /var/lib/hearth/data/*.sst
    # Compare mtimes against the time the error first appeared
    ```
 
@@ -135,14 +136,18 @@ This usually indicates one of:
 
 4. **If no backup is available**, you must accept the data loss in the
    corrupted SST and let Hearth scan the remaining tiers to converge.
-   Move the corrupt file aside and restart:
+   Move the corrupt file aside, remove its line from `MANIFEST`, and restart.
+   For the file `000012.sst`:
 
    ```bash
-   mv /var/lib/hearth/data/sst/<corrupt-file>.sst \
-      /var/lib/hearth/data.pre-recovery.<timestamp>/
+   mv /var/lib/hearth/data/000012.sst /var/lib/hearth/data.pre-recovery.<timestamp>/
+   sed -i '/^sst 12 /d' /var/lib/hearth/data/MANIFEST
 
    systemctl start hearth
    ```
+
+   The deletions that lived in that file are gone too, so a deleted user or a
+   removed role can come back. Check the users and roles after the start.
 
    Any keys whose only durable copy lived in that SST are gone. The
    prefix scans that converge cleanly without the file are: any key range
@@ -166,6 +171,42 @@ This usually indicates one of:
    post-recovery restore point, take a signed one into your backup directory
    (`hearth backup create --sign-key /etc/hearth/backup-signing.pem --output
    /backups/…`) — see [Signed archives](./backup.md#signed-archives).
+
+---
+
+## Missing or replaced store file
+
+### Failure shape
+
+The file `MANIFEST` in the data directory lists the files of the store: the
+write-ahead log (`hearth.wal`) and each SST, with a fingerprint. At startup
+Hearth compares the directory with this list. It refuses to start when a listed
+file is missing, or is another file than the one it wrote:
+
+```
+the files of data directory '/var/lib/hearth/data' are not the ones the store wrote last:
+000012.sst is missing. Refusing to start, because deleted data could come back or acknowledged
+writes could be missing.
+```
+
+The usual cause is an incomplete copy of the data directory, a copy taken while
+Hearth was running, or a file from an older copy.
+
+An SST that is not in `MANIFEST` does not stop the start. Hearth does not read
+it and logs a warning with its name.
+
+### Recovery steps
+
+1. **Stop the server** and keep a copy of the directory as it is.
+2. **Put the right file back** from the place the directory was copied from. Copy
+   the whole directory, `MANIFEST` included, while Hearth is stopped. Do not mix
+   files from two copies.
+3. **If the file is lost,** restore a backup into a new data directory. See
+   [Full-restore procedure](#full-restore-procedure).
+4. **If there is no backup,** accept the loss: remove the line of the missing file
+   from `MANIFEST` (`sst 12 …` for `000012.sst`, `wal …` for `hearth.wal`) and
+   start. Writes and deletions that were only in that file are gone, so a deleted
+   user or a removed role can come back. Check the users and roles after the start.
 
 ---
 

@@ -305,10 +305,10 @@ fn full_compaction_unlink_failure_keeps_deleted_key_deleted() {
         "doomed must read as deleted before compaction"
     );
 
-    let err = engine.compact_ssts(2);
-    assert!(
-        err.is_err(),
-        "compaction must fail the commit when an input SST cannot be unlinked"
+    assert_eq!(
+        engine.compact_ssts(2).expect("the merge is complete"),
+        3,
+        "MANIFEST names the output, so an input that cannot be unlinked is only a leftover"
     );
 
     assert_eq!(
@@ -322,6 +322,27 @@ fn full_compaction_unlink_failure_keeps_deleted_key_deleted() {
         engine.get(&realm, b"live").expect("get live"),
         Some(b"present".to_vec()),
         "live key must survive the failed compaction"
+    );
+    assert_doomed_stays_deleted_after_a_restart(engine, dir.path(), &realm);
+}
+
+fn assert_doomed_stays_deleted_after_a_restart(
+    engine: EmbeddedStorageEngine,
+    dir: &std::path::Path,
+    realm: &RealmId,
+) {
+    assert!(
+        count_sst_files(dir) > engine.sst_readers.load().len(),
+        "precondition: a merged-away SST is still on the disk"
+    );
+    drop(engine);
+    let engine =
+        EmbeddedStorageEngine::open(StorageConfig::test_config(dir.to_path_buf())).expect("reopen");
+    assert_eq!(engine.get(realm, b"doomed").expect("get"), None);
+    assert_eq!(
+        count_sst_files(dir),
+        engine.sst_readers.load().len(),
+        "the start removes the merged-away SSTs"
     );
 }
 
@@ -355,10 +376,10 @@ fn partial_compaction_unlink_failure_keeps_deleted_key_deleted() {
         "doomed must read as deleted before compaction"
     );
 
-    let err = engine.compact_partial();
-    assert!(
-        err.is_err(),
-        "partial compaction must fail the commit when a run member cannot be unlinked"
+    assert_eq!(
+        engine.compact_partial().expect("the merge is complete"),
+        2,
+        "MANIFEST names the output, so an input that cannot be unlinked is only a leftover"
     );
 
     assert_eq!(
@@ -368,6 +389,7 @@ fn partial_compaction_unlink_failure_keeps_deleted_key_deleted() {
         None,
         "a failed unlink must not resurrect the deleted key in the partial path"
     );
+    assert_doomed_stays_deleted_after_a_restart(engine, dir.path(), &realm);
 }
 
 struct FailAfterNthUnlinkFs {
@@ -481,10 +503,10 @@ fn full_compaction_partial_unlink_failure_keeps_deleted_key_deleted() {
         "doomed must read as deleted before compaction"
     );
 
-    let err = engine.compact_ssts(2);
-    assert!(
-        err.is_err(),
-        "compaction must fail the commit when an input SST unlink fails mid-loop"
+    assert_eq!(
+        engine.compact_ssts(2).expect("the merge is complete"),
+        3,
+        "MANIFEST names the output, so an input that cannot be unlinked is only a leftover"
     );
 
     assert_eq!(

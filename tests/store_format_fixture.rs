@@ -7,21 +7,34 @@ use hearth::identity::prelude::*;
 use hearth::identity::CleartextPassword;
 use hearth::storage::format::{FORMAT_FILE, STORE_FORMAT_VERSION};
 
+const FORMAT_6_DIR: &str = "tests/fixtures/store-format-6";
+
+const FORMAT_6_MANY_FILES_DIR: &str = "tests/fixtures/store-format-6-many-files";
+
 fn fixture_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture::FIXTURE_DIR)
 }
 
 fn manifest() -> fixture::Manifest {
-    let text = std::fs::read_to_string(fixture_dir().join(fixture::MANIFEST_FILE))
+    manifest_of(&fixture_dir())
+}
+
+fn manifest_of(dir: &Path) -> fixture::Manifest {
+    let text = std::fs::read_to_string(dir.join(fixture::MANIFEST_FILE))
         .expect("read the fixture manifest");
     serde_json::from_str(&text).expect("parse the fixture manifest")
 }
 
 fn copy_of_fixture() -> (tempfile::TempDir, PathBuf) {
+    copy_of(fixture::FIXTURE_DIR)
+}
+
+fn copy_of(fixture_dir: &str) -> (tempfile::TempDir, PathBuf) {
+    let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join(fixture_dir);
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path().join("data");
     std::fs::create_dir(&dir).expect("create data dir");
-    for entry in std::fs::read_dir(fixture_dir()).expect("read fixture dir") {
+    for entry in std::fs::read_dir(fixture_dir).expect("read fixture dir") {
         let entry = entry.expect("entry");
         if entry.file_name() != fixture::MANIFEST_FILE {
             std::fs::copy(entry.path(), dir.join(entry.file_name())).expect("copy");
@@ -44,10 +57,58 @@ fn the_fixture_has_this_builds_store_format() {
 
 #[test]
 fn this_build_reads_the_fixture_store() {
-    let m = manifest();
-    let (realm, users, session) = fixture::ids(&m);
     let (_tmp, dir) = copy_of_fixture();
-    let e = fixture::open(&dir, fixture::T0_MICROS + 60_000_000).unwrap_or_else(|err| {
+    assert_fixture_data(&manifest(), &dir);
+}
+
+#[test]
+fn this_build_reads_a_store_of_the_previous_format_and_upgrades_it() {
+    let m = manifest_of(&Path::new(env!("CARGO_MANIFEST_DIR")).join(FORMAT_6_DIR));
+    assert_eq!(m.store_format, 6);
+    let (_tmp, dir) = copy_of(FORMAT_6_DIR);
+    for _ in 0..2 {
+        assert_fixture_data(&m, &dir);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FORMAT_FILE)).expect("read FORMAT"),
+            format!("hearth-store-format {STORE_FORMAT_VERSION}\n")
+        );
+    }
+}
+
+#[test]
+fn a_store_of_the_previous_format_with_many_files_keeps_every_row() {
+    use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+    let realm = hearth::core::RealmId::new(uuid::Uuid::from_u128(7));
+    let mut expected = std::collections::BTreeMap::new();
+    for step in 0..1000u32 {
+        let value = (step % 5 != 4).then(|| vec![(step % 251) as u8; 100]);
+        expected.insert(format!("k{:04}", step * 7 % 150), value);
+    }
+    assert!(expected.values().any(Option::is_none));
+
+    let (_tmp, dir) = copy_of(FORMAT_6_MANY_FILES_DIR);
+    for start in 1..=3 {
+        let mut config = StorageConfig::dev(dir.clone());
+        config.compaction.merge_min = 2;
+        let engine = EmbeddedStorageEngine::open(config).expect("open");
+        for (key, value) in &expected {
+            assert_eq!(
+                &engine.get(&realm, key.as_bytes()).expect("get"),
+                value,
+                "start {start}: {key}"
+            );
+        }
+        if start == 1 {
+            engine.compact_partial().expect("compact");
+        } else {
+            engine.compact_ssts(2).expect("compact");
+        }
+    }
+}
+
+fn assert_fixture_data(m: &fixture::Manifest, dir: &Path) {
+    let (realm, users, session) = fixture::ids(m);
+    let e = fixture::open(dir, fixture::T0_MICROS + 60_000_000).unwrap_or_else(|err| {
         panic!(
             "this build cannot open the fixture store: {err}. If the on-disk format changed, \
              bump STORE_FORMAT_VERSION and run scripts/regen-store-format-fixture.sh"

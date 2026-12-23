@@ -2,14 +2,23 @@ use std::path::Path;
 
 use super::error::StorageError;
 use super::fs::Fs;
+use super::manifest::{Listing, Manifest};
 
-pub const STORE_FORMAT_VERSION: u32 = 6;
+pub const STORE_FORMAT_VERSION: u32 = 7;
+
+const PREVIOUS_FORMAT_VERSION: u32 = 6;
 
 pub const FORMAT_FILE: &str = "FORMAT";
 
 const FORMAT_PREFIX: &str = "hearth-store-format ";
 
-pub(crate) fn check_or_init(data_dir: &Path, fs: &dyn Fs) -> Result<(), StorageError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoreFormat {
+    Current,
+    Previous,
+}
+
+pub(crate) fn check_or_init(data_dir: &Path, fs: &dyn Fs) -> Result<StoreFormat, StorageError> {
     let path = data_dir.join(FORMAT_FILE);
     match fs.read(&path) {
         Ok(bytes) => {
@@ -18,8 +27,10 @@ pub(crate) fn check_or_init(data_dir: &Path, fs: &dyn Fs) -> Result<(), StorageE
             let version = text
                 .strip_prefix(FORMAT_PREFIX)
                 .and_then(|v| v.parse::<u32>().ok());
-            if version == Some(STORE_FORMAT_VERSION) {
-                return Ok(());
+            match version {
+                Some(STORE_FORMAT_VERSION) => return Ok(StoreFormat::Current),
+                Some(PREVIOUS_FORMAT_VERSION) => return Ok(StoreFormat::Previous),
+                _ => {}
             }
             Err(StorageError::UnsupportedStoreFormat {
                 data_dir: data_dir.to_path_buf(),
@@ -34,7 +45,9 @@ pub(crate) fn check_or_init(data_dir: &Path, fs: &dyn Fs) -> Result<(), StorageE
                     supported: STORE_FORMAT_VERSION,
                 });
             }
-            write_format(data_dir, fs)
+            Manifest::write(data_dir, fs, &Listing::default())?;
+            write_format(data_dir, fs)?;
+            Ok(StoreFormat::Current)
         }
         Err(e) => Err(StorageError::Io(e)),
     }
@@ -49,7 +62,7 @@ fn holds_store_files(data_dir: &Path, fs: &dyn Fs) -> Result<bool, StorageError>
     }))
 }
 
-fn write_format(data_dir: &Path, fs: &dyn Fs) -> Result<(), StorageError> {
+pub(crate) fn write_format(data_dir: &Path, fs: &dyn Fs) -> Result<(), StorageError> {
     let tmp = data_dir.join(format!("{FORMAT_FILE}.new"));
     {
         let mut file = fs.create(&tmp)?;
