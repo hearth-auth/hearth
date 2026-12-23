@@ -9,6 +9,8 @@ use crate::identity::types::User;
 
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
+pub(super) const VERIFIED_ELSEWHERE: &str = "email_verified_outside_federated_login_browser";
+
 impl EmbeddedIdentityEngine {
     pub(super) fn drop_federated_links_on_verification(
         &self,
@@ -26,25 +28,36 @@ impl EmbeddedIdentityEngine {
                     &keys::encode_federation_ext_fwd_key(user_id, &idp_id),
                 )
                 .map_err(Self::storage_err)?;
-            let ctx = AuditContext {
-                actor: Actor::System,
-                metadata: Some(AuditMetadata::of(&audit_metadata::UserReason {
-                    user_id: user_id.as_uuid().to_string(),
-                    reason: "email_verified_outside_federated_login_browser",
-                })),
-            };
-            self.record_audit(
-                realm_id,
-                Some(&ctx),
-                AuditAction::FederationAccountUnlinked,
-                "federation",
-                &idp_id.as_uuid().to_string(),
-            )?;
-            tracing::info!(
-                "email verification: federated link removed from a pending account verified \
-                 outside the federated login's browser"
-            );
+            self.record_federated_unlink(realm_id, user_id, &idp_id, VERIFIED_ELSEWHERE)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn record_federated_unlink(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        idp_id: &crate::core::IdpId,
+        reason: &'static str,
+    ) -> Result<(), IdentityError> {
+        let ctx = AuditContext {
+            actor: Actor::System,
+            metadata: Some(AuditMetadata::of(&audit_metadata::UserReason {
+                user_id: user_id.as_uuid().to_string(),
+                reason,
+            })),
+        };
+        self.record_audit(
+            realm_id,
+            Some(&ctx),
+            AuditAction::FederationAccountUnlinked,
+            "federation",
+            &idp_id.as_uuid().to_string(),
+        )?;
+        tracing::info!(
+            reason,
+            "federated link removed from an account that was waiting"
+        );
         Ok(())
     }
 }

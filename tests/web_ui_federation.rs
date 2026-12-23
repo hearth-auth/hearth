@@ -1730,6 +1730,126 @@ fn an_unverified_address_gets_one_answer_whether_it_is_free_taken_or_deleted() {
     }
 }
 
+const STRANGERS_PASSWORD: &str = "a password that a stranger chose 1";
+
+fn stranger_registers(rig: &Rig, email: &str) -> hearth::core::UserId {
+    rig.identity
+        .register_user(
+            &rig.realm_id,
+            &hearth::identity::RegisterUserRequest {
+                email: email.to_string(),
+                display_name: "Stranger".to_string(),
+                first_name: String::new(),
+                last_name: String::new(),
+                password: CleartextPassword::from_string(STRANGERS_PASSWORD.to_string()),
+                client_ip: None,
+                invitation_token: None,
+            },
+        )
+        .expect("register")
+        .user_id
+}
+
+fn open_registration(rig: &Rig, link_mode: LinkMode) {
+    rig.identity
+        .update_realm(
+            &rig.realm_id,
+            &UpdateRealmRequest {
+                name: None,
+                status: None,
+                config: Some(RealmConfig {
+                    registration_policy: Some(RegistrationPolicy::Open),
+                    federation_link_mode: Some(link_mode),
+                    ..RealmConfig::default()
+                }),
+            },
+        )
+        .expect("update realm");
+}
+
+fn token_in(mail: &EmailMessage) -> &str {
+    mail.text_body
+        .split_once("token=")
+        .and_then(|(_, tail)| tail.split_whitespace().next())
+        .expect("a link")
+}
+
+#[test]
+fn the_owner_of_an_address_takes_over_the_account_that_a_stranger_registered_with_it() {
+    use hearth::identity::VerificationOrigin;
+    for origin in [
+        VerificationOrigin::FederatedLoginBrowser,
+        VerificationOrigin::Elsewhere,
+    ] {
+        let (rig, stub, outbox) = rig_with_outbox();
+        open_registration(&rig, LinkMode::Auto);
+        second_connector(&rig);
+        let strangers_provider = rig
+            .identity
+            .get_idp_by_name(&rig.realm_id, "other")
+            .expect("look up connector")
+            .expect("connector exists")
+            .id;
+        let user = stranger_registers(&rig, "owner@corp.example");
+        rig.identity
+            .link_external_identity(&rig.realm_id, &user, &strangers_provider, "stranger")
+            .expect("the stranger's provider");
+
+        let resp = sign_in_upstream(&rig, &stub, "ext-owner", "owner@corp.example", true);
+        assert!(!has_session(&resp), "{origin:?}");
+        rig.identity
+            .verify_email_token_from(&rig.realm_id, token_in(&outbox.mails()[0]), origin)
+            .expect("the owner opens the link");
+
+        let strangers_password = CleartextPassword::from_string(STRANGERS_PASSWORD.to_string());
+        assert!(
+            !matches!(
+                rig.identity
+                    .verify_password(&rig.realm_id, &user, &strangers_password),
+                Ok(true)
+            ),
+            "{origin:?}"
+        );
+        assert_eq!(
+            rig.identity
+                .find_user_by_external_identity(&rig.realm_id, &strangers_provider, "stranger")
+                .expect("look up link"),
+            None,
+            "{origin:?}"
+        );
+        assert_eq!(
+            rig.identity
+                .find_user_by_external_identity(&rig.realm_id, &rig.idp_id, "ext-owner")
+                .expect("look up link")
+                .is_some(),
+            origin == VerificationOrigin::FederatedLoginBrowser,
+            "{origin:?}"
+        );
+        let resp = sign_in_upstream(&rig, &stub, "ext-owner", "owner@corp.example", true);
+        assert!(has_session(&resp), "{origin:?}: {:?}", resp.headers());
+        assert_eq!(
+            rig.identity
+                .find_user_by_external_identity(&rig.realm_id, &rig.idp_id, "ext-owner")
+                .expect("look up link"),
+            Some(user),
+            "{origin:?}"
+        );
+    }
+}
+
+#[test]
+fn registrations_by_strangers_do_not_use_up_the_mails_of_a_vouched_sign_in() {
+    let (rig, stub, outbox) = rig_with_outbox();
+    open_registration(&rig, LinkMode::Confirm);
+    add_local_user(&rig, "person@corp.example");
+    for _ in 0..3 {
+        stranger_registers(&rig, "person@corp.example");
+    }
+    let resp = sign_in_upstream(&rig, &stub, "ext-1", "person@corp.example", true);
+    confirm_cookie_from(&resp);
+    assert_eq!(outbox.mails().len(), 1);
+}
+
 fn rig_with_outbox() -> (Rig, Arc<StubFederationTransport>, Arc<Outbox>) {
     let stub = Arc::new(StubFederationTransport::new());
     let outbox = Arc::new(Outbox::default());
@@ -1746,11 +1866,7 @@ fn a_person_who_signs_in_again_before_verifying_gets_a_new_working_link() {
     assert_eq!(user_count(&rig), 1);
     let mails = outbox.mails();
     assert_eq!(mails.len(), 2);
-    let token = mails[1]
-        .text_body
-        .split_once("token=")
-        .and_then(|(_, tail)| tail.split_whitespace().next())
-        .expect("a link");
+    let token = token_in(&mails[1]);
     rig.identity
         .verify_email_token_from(
             &rig.realm_id,

@@ -8,7 +8,8 @@ A first sign-in through an external provider (OIDC, GitHub, Apple or SAML) SHALL
 - A refused sign-in SHALL answer `403` and SHALL create no account, no link and no session. Its page SHALL be the same whether an account has the asserted address or not. The server's log SHALL name the reason and the setting that would change it.
 - For an address that the provider did not mark as verified, the answer SHALL be the same whether an account has that address, had it until a recent deletion, or never had it, and SHALL create no second account for an address that is taken. That SHALL also hold when the same person signs in again.
 - A linked account that still waits for verification SHALL get a new verification mail and no session.
-- Provider sign-ins SHALL send at most three mails an hour to one address, in one count with registration. The page SHALL be the same when no mail is sent.
+- Each server SHALL send at most three mails an hour to one address for provider sign-ins. Addresses that the provider did not verify SHALL be counted together with registration, addresses that it verified on their own. The page SHALL be the same when no mail is sent.
+- When a waiting account is activated through the mail of a provider sign-in, every password, passkey, second factor and provider link set before SHALL be removed in the same write. Only the link to that provider SHALL stay, and only when the mail was opened in the browser of the sign-in. The audit log SHALL name what was removed.
 - A user whose account is already linked to the provider SHALL sign in whatever the policy and `allow_new_users` say.
 - `allow_new_users` SHALL NOT lift the realm's user quota, network policy or MFA rules.
 
@@ -21,6 +22,10 @@ A first sign-in through an external provider (OIDC, GitHub, Apple or SAML) SHALL
 #### Scenario: An unverified address that is taken
 - **WHEN** the policy admits the address, the provider does not mark it as verified, and an account already has it
 - **THEN** the answer is the "check your email" page that a free address gets, and the realm has no new user
+
+#### Scenario: Somebody else registered the address first
+- **WHEN** a stranger registered an address with a password and never verified it, and the owner then signs in through a provider that verified the address, with `link_existing_accounts: auto`, and opens the mailed link
+- **THEN** the account belongs to the owner, and the stranger's password no longer works
 
 #### Scenario: A company provider brings in its staff
 - **WHEN** somebody without an account signs in through a provider with `allow_new_users: true`, while registration is closed

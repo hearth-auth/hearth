@@ -519,8 +519,15 @@ realms:
 account's own address. It works once, for 10 minutes, and only in the browser where the person
 started to sign in: the link alone connects nothing, and neither does that browser without it.
 
-Sign-ins through a provider send one address at most three mails an hour, counted together with
-registration. The page stays the same when no further mail is sent; the server log says so.
+Each server sends one address at most three mails an hour for sign-ins through a provider. The page
+stays the same when no further mail is sent; the server log says so. For an account that is waiting
+to be connected, a new sign-in in the same browser replaces the earlier one, so after the third mail
+wait for the hour to pass.
+
+**Whoever proves an address takes over a waiting account.** If somebody registered an address and
+never verified it, and its owner then signs in through a provider and opens the mailed link, the
+account becomes the owner's: the password, passkeys, second factor and provider links set before
+are removed.
 
 **An unverified address never opens or connects an account that exists.** When the provider does
 not say that the address is verified, and an account already has that address, or had it until it

@@ -318,7 +318,11 @@ pub(super) async fn complete_federation_outcome(
         &outcome
     {
         if let Some(user) = waiting_user(state, realm_id, user_id) {
-            return verify_address_first(state, headers, realm_id, realm_name, &user).await;
+            let vouched = matches!(outcome, FederationOutcome::AutoLinked(_));
+            return verify_address_first(
+                state, headers, realm_id, realm_name, &user, bag_idp_id, vouched,
+            )
+            .await;
         }
     }
     match outcome {
@@ -409,7 +413,16 @@ async fn provision_jit_user_and_login(
     audit_federation_jit(state, realm_id, &identity.idp_id, new_user.id());
     audit_federation_linked(state, realm_id, &identity.idp_id, new_user.id(), "initial");
     if new_user.status() == UserStatus::PendingVerification {
-        return verify_address_first(state, headers, realm_id, realm_name, &new_user).await;
+        return verify_address_first(
+            state,
+            headers,
+            realm_id,
+            realm_name,
+            &new_user,
+            &identity.idp_id,
+            false,
+        )
+        .await;
     }
     audit_federation_completed(state, realm_id, &identity.idp_id, new_user.id(), true);
     complete_login(
@@ -471,6 +484,7 @@ async fn refused_first_sign_in(
                 realm_name,
                 &identity.email,
                 &token,
+                false,
             )
             .await
         }
@@ -574,7 +588,7 @@ async fn mail_provider_link(
         tracing::warn!("provider link email: no email transport configured");
         return Ok(());
     };
-    if !may_mail(state, &ticket.realm_id, &recipient).await {
+    if !may_mail(state, &ticket.realm_id, &recipient, true).await {
         return Ok(());
     }
     let base = super::handlers::email_base_url(state, headers);
@@ -1038,15 +1052,25 @@ async fn verify_address_first(
     realm_id: &RealmId,
     realm_name: &str,
     user: &crate::identity::User,
+    idp_id: &IdpId,
+    vouched: bool,
 ) -> Response {
     match state
         .identity
-        .issue_email_verification_token(realm_id, user.id())
+        .issue_provider_verification_token(realm_id, user.id(), idp_id)
         .await
     {
         Ok(token) => {
-            await_email_verification(state, headers, realm_id, realm_name, user.email(), &token)
-                .await
+            await_email_verification(
+                state,
+                headers,
+                realm_id,
+                realm_name,
+                user.email(),
+                &token,
+                vouched,
+            )
+            .await
         }
         Err(e) => {
             tracing::warn!(error = %e, "federation: verification token issue failed");
@@ -1055,10 +1079,10 @@ async fn verify_address_first(
     }
 }
 
-async fn may_mail(state: &WebState, realm_id: &RealmId, recipient: &str) -> bool {
+async fn may_mail(state: &WebState, realm_id: &RealmId, recipient: &str, vouched: bool) -> bool {
     let admitted = state
         .identity
-        .admit_provider_mail(realm_id, recipient)
+        .admit_provider_mail(realm_id, recipient, vouched)
         .await;
     if let Err(e) = &admitted {
         tracing::warn!(reason = %e, "federation: no mail sent");
@@ -1073,6 +1097,7 @@ async fn await_email_verification(
     realm_name: &str,
     recipient: &str,
     token: &str,
+    vouched: bool,
 ) -> Response {
     let clear_bind = format!("{FED_BIND_COOKIE}=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0");
     let Ok(Some(realm)) = state.identity.get_realm(realm_id).await else {
@@ -1082,7 +1107,7 @@ async fn await_email_verification(
     let action_prefix = format!("/ui/realms/{realm_name}");
     let mut response = Redirect::to(&format!("{action_prefix}/register/sent")).into_response();
     super::handlers::append_cookie(&mut response, &clear_bind);
-    if may_mail(state, realm_id, recipient).await {
+    if may_mail(state, realm_id, recipient, vouched).await {
         super::handlers::send_verification_email_off_path(
             state,
             &realm,

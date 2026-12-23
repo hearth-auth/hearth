@@ -145,6 +145,13 @@ pub(super) struct UserReason {
 }
 
 #[derive(Serialize)]
+pub(super) struct SignInMethodsRemoved<'a> {
+    pub user_id: String,
+    pub reason: &'static str,
+    pub removed: &'a [&'static str],
+}
+
+#[derive(Serialize)]
 pub(super) struct SessionLimitReached {
     pub user_id: String,
     pub evicted: u32,

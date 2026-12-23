@@ -635,7 +635,16 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<String, IdentityError>;
-        fn admit_provider_mail(realm_id: &RealmId, email: &str) -> Result<(), IdentityError>;
+        fn issue_provider_verification_token(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            idp_id: &crate::core::IdpId,
+        ) -> Result<String, IdentityError>;
+        fn admit_provider_mail(
+            realm_id: &RealmId,
+            email: &str,
+            vouched: bool,
+        ) -> Result<(), IdentityError>;
         fn verify_email_token(realm_id: &RealmId, token: &str) -> Result<UserId, IdentityError>;
         fn verify_email_token_from(
             realm_id: &RealmId,
