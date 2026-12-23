@@ -1,11 +1,15 @@
 ## ADDED Requirements
 
 ### Requirement: The user quota counts for every way to create a user
-`max_users` SHALL be checked for a user created through the admin API, the console, SCIM, an outside provider, registration or an invitation. Registration SHALL check it before it looks up the address, so that its answer does not depend on whether the address has an account.
+`max_users` SHALL be checked for a user created through the admin API, the console, SCIM, an outside provider, registration or an invitation. Registration SHALL check it before it looks up the address, so that its answer does not depend on whether the address has an account. The count and the write are separate steps: simultaneous creations MAY pass the limit by as many as run at the same moment, and the next creation SHALL be refused.
 
 #### Scenario: The realm is full
 - **WHEN** a realm holds `max_users` users and any of these ways would create another
 - **THEN** no user is created and the error is `HEARTH_QUOTA_EXCEEDED`
+
+#### Scenario: Two users are created at the same moment
+- **WHEN** one place is left and two creations run at the same moment
+- **THEN** both can succeed, and the next one is refused
 
 ### Requirement: A refused password creates nobody
 Where an administrator sets the first password of a new account, and in the first setup, the server SHALL check the password before it stores the account, and SHALL store both in one write. The first setup SHALL be repeatable with the same address until its mail was accepted for delivery. Outside dev mode it SHALL be closed once an administrator is active.

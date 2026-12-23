@@ -184,7 +184,7 @@ fn open_provider(h: &common::TestHarness, realm: &hearth::core::RealmId) -> IdpI
 }
 
 #[tokio::test]
-async fn every_way_to_create_a_user_stops_at_the_quota() {
+async fn a_full_realm_refuses_every_way_to_create_a_user() {
     let h = common::TestHarness::in_process().await.expect("setup");
     let (realm, invitation) = full_realm_with_an_invitation(&h);
     let provider = open_provider(&h, &realm);

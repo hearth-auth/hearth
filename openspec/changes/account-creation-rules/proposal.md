@@ -4,7 +4,7 @@ Users can be created in seven ways, and the rules differed. Some ways skipped th
 
 ## What Changes
 
-- The user quota counts for the admin API, the console, SCIM, an outside provider, registration and invitations.
+- The user quota is checked for the admin API, the console, SCIM, an outside provider, registration and invitations. Simultaneous creations can still pass it by as many as run at the same moment.
 - The console and the first setup check the password first and store the account in one write.
 - The first setup can be repeated with the same address after a refused password or a failed mail. It closes once an administrator is active.
 - Registering again, or signing in with the right password, sends a new verification link to an account that waits.

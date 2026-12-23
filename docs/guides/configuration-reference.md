@@ -1800,7 +1800,7 @@ Resource quotas cap the number of entities that can exist in a realm at once. Ev
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_users` | integer | unlimited | Maximum number of user records in the realm. |
+| `max_users` | integer | unlimited | Maximum number of user records in the realm. Checked for the admin API, the console, SCIM, an outside provider, registration and invitations. Users created at the same moment can pass the limit by as many as run together; the next one is refused. |
 | `max_orgs` | integer | unlimited | Maximum number of organizations in the realm. |
 | `max_clients` | integer | unlimited | Maximum number of OAuth/OIDC clients registered in the realm. |
 | `max_agents` | integer | unlimited | Maximum number of agents registered in the realm. |
