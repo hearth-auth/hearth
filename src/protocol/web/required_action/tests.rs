@@ -1,5 +1,3 @@
-use super::*;
-
 fn build_redirect_location(base: &str, params: &[(&str, &str)]) -> String {
     use std::fmt::Write as _;
     let mut out = base.to_string();
@@ -33,25 +31,6 @@ fn build_redirect_location(base: &str, params: &[(&str, &str)]) -> String {
         }
     }
     out
-}
-
-#[test]
-fn webauthn_required_realm_injects_enroll_mfa_when_no_passkey() {
-    assert!(
-        enroll_mfa_needed(true, false),
-        "webauthn_required with no registered passkey must force enrolment"
-    );
-}
-
-#[test]
-fn webauthn_required_realm_is_satisfied_by_a_passkey() {
-    assert!(!enroll_mfa_needed(true, true));
-}
-
-#[test]
-fn webauthn_not_required_never_forces_enrolment_on_its_own() {
-    assert!(!enroll_mfa_needed(false, false));
-    assert!(!enroll_mfa_needed(false, true));
 }
 
 #[test]

@@ -21,14 +21,15 @@ pub use login::{
 pub use magic_link::{
     magic_link_page, magic_link_page_scoped, magic_link_redeem, magic_link_redeem_scoped,
 };
+pub(super) use mfa::{challenge_error, old_code_page, verify_code, CodeCheck, OldCode};
 pub use mfa::{
     mfa_challenge_form, mfa_challenge_submit, mfa_enroll_required_form, mfa_enroll_required_submit,
     mfa_recovery_form, MfaChallengeForm, MfaEnrollRequiredForm,
 };
+pub(super) use mfa_otp::OtpFactor;
 pub use mfa_otp::{
     mfa_otp_challenge_form, mfa_otp_challenge_submit, MfaOtpChallengeForm, MfaOtpChallengeQuery,
 };
-pub(super) use mfa_otp::{otp_factor_for, OtpFactor};
 pub use passkey_login::{
     passkey_login_begin, passkey_login_begin_admin, passkey_login_begin_scoped,
     passkey_login_complete, passkey_login_complete_admin, passkey_login_complete_scoped,
