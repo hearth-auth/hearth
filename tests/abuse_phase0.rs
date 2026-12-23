@@ -14,6 +14,32 @@ use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
 
 #[tokio::test]
+async fn a_write_over_the_address_limit_is_refused_before_its_body_is_read() {
+    let h = common::TestHarness::in_process().await.unwrap();
+    let shaper = Arc::new(RequestShaper::with_config(ShaperConfig {
+        ip_rps: Some(1),
+        realm_rps: None,
+    }));
+    let state = Arc::new(
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+            .with_request_shaper(shaper),
+    );
+    let app = router(state);
+    let write = |body| Request::post("/admin/users").body(body).unwrap();
+
+    let first = app.clone().oneshot(write(Body::empty())).await.unwrap();
+    assert_ne!(first.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    let endless = tokio_stream::pending::<Result<Vec<u8>, std::io::Error>>();
+    let second = app.oneshot(write(Body::from_stream(endless)));
+    let second = tokio::time::timeout(std::time::Duration::from_secs(10), second)
+        .await
+        .expect("refused without the body")
+        .unwrap();
+    assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
 async fn a2_per_ip_rate_limit_exceeded_returns_429() {
     let h = common::TestHarness::in_process().await.unwrap();
 

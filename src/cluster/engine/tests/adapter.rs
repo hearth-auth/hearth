@@ -278,3 +278,22 @@ async fn adapter_complete_snapshot_restore_delegates_to_inner() {
     EmbeddedStorageEngine::open(StorageConfig::dev(data_dir))
         .expect("engine must open cleanly after complete_snapshot_restore via adapter");
 }
+
+#[test]
+fn after_a_write_of_unknown_outcome_the_same_request_is_never_just_unavailable() {
+    use crate::storage::{RetryClass, StorageError, WriteTrace};
+
+    let no_leader = || {
+        cluster_to_storage_err(ClusterError::NotLeader {
+            leader_addr: "unknown".to_string(),
+        })
+    };
+    let class = |e: &StorageError| e.retry_class();
+    WriteTrace::default().during(|| {
+        assert_eq!(class(&no_leader()), Some(RetryClass::Unavailable));
+        let unknown = cluster_to_storage_err(ClusterError::CutOffFromLog);
+        assert_eq!(class(&unknown), Some(RetryClass::OutcomeUnknown));
+        assert_eq!(class(&no_leader()), Some(RetryClass::OutcomeUnknown));
+    });
+    assert_eq!(class(&no_leader()), Some(RetryClass::Unavailable));
+}

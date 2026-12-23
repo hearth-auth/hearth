@@ -234,12 +234,21 @@ pub(super) fn resolve_dev_data_dir(
     None
 }
 
+async fn bind_peer_server(
+    cluster_cfg: &ClusterConfig,
+    engine: &ClusterEngine,
+) -> Result<hearth::cluster::PeerServer, Box<dyn std::error::Error + Send + Sync>> {
+    let config = cluster_cfg.clone();
+    let bind = async move { hearth::cluster::PeerServer::bind(&config).await };
+    engine.runtime().spawn(bind).await?
+}
+
 async fn spawn_peer_server(
     cluster_cfg: &ClusterConfig,
     engine: Arc<ClusterEngine>,
     shutdown: ShutdownSignal,
 ) -> Result<JoinHandle<()>, Box<dyn std::error::Error>> {
-    let peer_server = match hearth::cluster::PeerServer::bind(cluster_cfg).await {
+    let peer_server = match bind_peer_server(cluster_cfg, &engine).await {
         Ok(peer_server) => peer_server,
         Err(e) => {
             report_startup_fatal(&format!("Raft peer gRPC server cannot start: {e}"));
@@ -247,7 +256,7 @@ async fn spawn_peer_server(
         }
     };
     let shutdown = shutdown_requested(shutdown);
-    Ok(tokio::spawn(async move {
+    Ok(engine.runtime().spawn(async move {
         if let Err(e) = peer_server.serve_with_shutdown(engine, shutdown).await {
             error!(error = %e, "Raft peer gRPC server terminated");
         }

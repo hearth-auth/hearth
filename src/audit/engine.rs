@@ -129,6 +129,18 @@ pub struct EmbeddedAuditEngine {
     known_realms_only: bool,
 }
 
+fn lock_off_worker(
+    lock: &Mutex<Option<ChainHead>>,
+) -> std::sync::MutexGuard<'_, Option<ChainHead>> {
+    let wait = || lock.lock_or_reset(|cached| *cached = None);
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) if runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(wait)
+        }
+        _ => wait(),
+    }
+}
+
 impl EmbeddedAuditEngine {
     pub fn new(storage: Arc<dyn StorageEngine>, clock: Arc<dyn Clock>) -> Self {
         Self {
@@ -583,7 +595,7 @@ impl AuditEngine for EmbeddedAuditEngine {
         let chain_lock_for_rollback = Arc::clone(&chain_lock);
 
         let (event, durable_handle) = {
-            let mut cached = chain_lock.lock_or_reset(|cached| *cached = None);
+            let mut cached = lock_off_worker(&chain_lock);
 
             let hmac_key = self.get_realm_hmac_key(&request.realm_id)?;
 
