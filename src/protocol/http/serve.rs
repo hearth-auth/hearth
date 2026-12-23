@@ -17,8 +17,8 @@ use tracing::{debug, error, warn};
 use super::activity::{Quiet, Request};
 use super::conn_guard::{ClientDeadlines, LastAnswer};
 use super::limits::{
-    apply_request_timeout, connection_gate, limit_write_requests, per_ip_limiter, server_limits,
-    ConnectionGate, ServerLimits,
+    apply_request_timeout, connection_gate, per_ip_limiter, server_limits, ConnectionGate,
+    ServerLimits,
 };
 use super::state::AppState;
 
@@ -58,7 +58,7 @@ pub async fn serve_router_on(
         "HTTP server listening"
     );
 
-    let app = apply_request_timeout(limit_write_requests(app));
+    let app = apply_request_timeout(app);
     let connections = watch::Sender::new(());
     accept_until(
         &listener,
@@ -113,7 +113,7 @@ pub async fn serve_tls_router(
         "HTTPS server listening"
     );
 
-    let app = apply_request_timeout(limit_write_requests(app));
+    let app = apply_request_timeout(app);
     let connections = watch::Sender::new(());
 
     let mut shutdown_rx = shutdown;

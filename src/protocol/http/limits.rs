@@ -156,33 +156,32 @@ static RUNNING_WRITES: Semaphore = Semaphore::const_new(MAX_WRITE_REQUESTS);
 static ADMITTED_WRITES: Semaphore =
     Semaphore::const_new(MAX_WRITE_REQUESTS + MAX_WAITING_WRITE_REQUESTS);
 
-pub(crate) fn limit_write_requests(app: Router) -> Router {
-    app.layer(axum::middleware::from_fn(
-        |req: Request, next: Next| async move {
-            let path = req.uri().path();
-            let handled_inline = path.starts_with("/admin/") || path.starts_with("/ui/");
-            if !handled_inline || req.method().is_safe() {
-                return next.run(req).await;
-            }
-            let (parts, body) = req.into_parts();
-            let Ok(body) = arrived(body).await else {
-                return StatusCode::BAD_REQUEST.into_response();
-            };
-            let req = Request::from_parts(parts, body);
-            let Ok(_admitted) = ADMITTED_WRITES.try_acquire() else {
-                return too_many_writes_response();
-            };
-            let _running = RUNNING_WRITES.acquire().await;
-            next.run(req).await
-        },
-    ))
+pub(super) async fn limit_write_requests(req: Request, next: Next) -> Response {
+    let path = req.uri().path();
+    let handled_inline = path.starts_with("/admin/") || path.starts_with("/ui/");
+    if !handled_inline || req.method().is_safe() {
+        return next.run(req).await;
+    }
+    let (parts, body) = req.into_parts();
+    let Ok(body) = arrived(body).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let req = Request::from_parts(parts, body);
+    let Ok(_admitted) = ADMITTED_WRITES.try_acquire() else {
+        return too_many_writes_response();
+    };
+    let _running = RUNNING_WRITES.acquire().await;
+    next.run(req).await
 }
 
 async fn arrived(body: Body) -> Result<Body, axum::Error> {
     let mut rest = body.into_data_stream();
     let (mut first, mut length) = (Vec::new(), 0);
+    let deadline = tokio::time::Instant::now() + request_timeout();
     while length <= super::BODY_LIMIT_DEFAULT {
-        let Some(part) = rest.next().await else { break };
+        let Ok(Some(part)) = tokio::time::timeout_at(deadline, rest.next()).await else {
+            break;
+        };
         let part = part?;
         length += part.len();
         first.push(Ok(part));
@@ -284,7 +283,7 @@ mod tests {
         let echo = axum::routing::post(|body: String| async { body });
         let limit = axum::extract::DefaultBodyLimit::max(super::super::BODY_LIMIT_DEFAULT);
         let echo = Router::new().route("/ui/login", echo).layer(limit);
-        let app = limit_write_requests(echo);
+        let app = echo.layer(axum::middleware::from_fn(limit_write_requests));
         let never = Body::from_stream(tokio_stream::pending::<Result<Vec<u8>, std::io::Error>>());
         let mut slow = Box::pin(app.clone().oneshot(write_request(never)));
         let soon = Duration::from_millis(50);
