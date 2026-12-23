@@ -249,3 +249,17 @@ fn handing_out_a_sign_in_challenge_writes_nothing() {
     });
     c.sign_in_challenge(&c.here);
 }
+
+#[test]
+fn an_answer_from_an_unknown_passkey_leaves_no_mark() {
+    let c = Cluster::new();
+    let answer = c.answer(&c.sign_in_challenge(&c.here));
+    c.storage.before_next_write("consumed:passkey:", || {
+        panic!("anyone can send such an answer, so it must not cost a stored mark")
+    });
+    let outcome = answer.send(&c.here, &c.realm);
+    assert!(
+        matches!(outcome, Err(IdentityError::WebAuthnCredentialNotFound)),
+        "{outcome:?}"
+    );
+}

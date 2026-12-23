@@ -11,7 +11,7 @@ use crate::identity::types::UserStatus;
 use crate::identity::webauthn::{
     self, AuthenticationOptions, CeremonyType, ChallengeRedemptionError,
     CompleteAuthenticationParams, PendingWebAuthnChallenge, RegistrationOptions,
-    StoredWebAuthnCredential, WebAuthnAuthResult, WebAuthnCredentialInfo, CHALLENGE_EXPIRY_MICROS,
+    StoredWebAuthnCredential, WebAuthnAuthResult, WebAuthnCredentialInfo,
 };
 
 use super::failed_sign_ins::{Account, Step};
@@ -21,6 +21,14 @@ use super::EmbeddedIdentityEngine;
 pub(super) struct ClientDataChallenge {
     #[serde(default)]
     pub(super) challenge: Option<String>,
+}
+
+fn refused_challenge(ceremony: CeremonyType, refusal: ChallengeRedemptionError) -> IdentityError {
+    let reason = refusal.reason().to_string();
+    match ceremony {
+        CeremonyType::Registration => IdentityError::WebAuthnRegistrationFailed { reason },
+        CeremonyType::Authentication => IdentityError::WebAuthnAuthenticationFailed { reason },
+    }
 }
 
 impl EmbeddedIdentityEngine {
@@ -57,7 +65,8 @@ impl EmbeddedIdentityEngine {
             }
         })?;
 
-        let pending = self.use_challenge(challenge_b64, realm_id, CeremonyType::Registration)?;
+        let pending = self.open_challenge(challenge_b64, realm_id, CeremonyType::Registration)?;
+        self.use_challenge(realm_id, &pending)?;
 
         if pending.user_id.as_ref() != Some(user_id) {
             return Err(IdentityError::WebAuthnRegistrationFailed {
@@ -184,7 +193,7 @@ impl EmbeddedIdentityEngine {
             }
         })?;
 
-        let pending = self.use_challenge(challenge_b64, realm_id, CeremonyType::Authentication)?;
+        let pending = self.open_challenge(challenge_b64, realm_id, CeremonyType::Authentication)?;
 
         let cred_id_b64 = URL_SAFE_NO_PAD.encode(credential_id);
 
@@ -208,6 +217,13 @@ impl EmbeddedIdentityEngine {
                 })?;
             UserId::new(uuid)
         };
+
+        let passkey = keys::encode_webauthn_credential(&owner_user_id, &cred_id_b64);
+        self.storage
+            .get(realm_id, &passkey)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::WebAuthnCredentialNotFound)?;
+        self.use_challenge(realm_id, &pending)?;
 
         let require_uv = self.realm_requires_user_verification(realm_id);
         self.modify_passkey(realm_id, &owner_user_id, &cred_id_b64, |stored| {
@@ -240,32 +256,39 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    fn use_challenge(
+    fn open_challenge(
         &self,
         encoded: &str,
         realm_id: &RealmId,
         ceremony_type: CeremonyType,
     ) -> Result<PendingWebAuthnChallenge, IdentityError> {
-        let refused = |refusal: ChallengeRedemptionError| {
-            let reason = refusal.reason().to_string();
-            match ceremony_type {
-                CeremonyType::Registration => IdentityError::WebAuthnRegistrationFailed { reason },
-                CeremonyType::Authentication => {
-                    IdentityError::WebAuthnAuthenticationFailed { reason }
-                }
-            }
-        };
         let secret = self.web_cookie_secret()?;
-        let pending =
-            webauthn::open_challenge(&secret, encoded, realm_id, ceremony_type).map_err(refused)?;
-        let expires_at = pending.created_at.saturating_add(CHALLENGE_EXPIRY_MICROS);
+        webauthn::open_challenge(&secret, encoded, realm_id, ceremony_type)
+            .and_then(|pending| {
+                if self.clock.now().as_micros() > pending.expires_at() {
+                    Err(ChallengeRedemptionError::NotFound)
+                } else {
+                    Ok(pending)
+                }
+            })
+            .map_err(|refusal| refused_challenge(ceremony_type, refusal))
+    }
+
+    fn use_challenge(
+        &self,
+        realm_id: &RealmId,
+        pending: &PendingWebAuthnChallenge,
+    ) -> Result<(), IdentityError> {
         let marker = keys::encode_consumed_passkey_challenge(&Self::sha256_hex(&pending.challenge));
-        if self.clock.now().as_micros() > expires_at
-            || !self.claim_single_use(realm_id, &marker, Timestamp::from_micros(expires_at))?
-        {
-            return Err(refused(ChallengeRedemptionError::NotFound));
+        let expires_at = Timestamp::from_micros(pending.expires_at());
+        if self.claim_single_use(realm_id, &marker, expires_at)? {
+            Ok(())
+        } else {
+            Err(refused_challenge(
+                pending.ceremony_type,
+                ChallengeRedemptionError::NotFound,
+            ))
         }
-        Ok(pending)
     }
 
     pub(super) fn verify_passkey_sign_in(

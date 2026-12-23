@@ -13,7 +13,7 @@ mod sealed_challenge;
 
 pub(crate) use sealed_challenge::{open_challenge, seal_challenge};
 
-pub(crate) const CHALLENGE_EXPIRY_MICROS: i64 = 5 * 60 * 1_000_000;
+const CHALLENGE_EXPIRY_MICROS: i64 = 5 * 60 * 1_000_000;
 
 const COSE_ALG_ES256: i64 = -7;
 
@@ -44,6 +44,12 @@ pub(crate) struct PendingWebAuthnChallenge {
     pub user_id: Option<UserId>,
     pub ceremony_type: CeremonyType,
     pub created_at: i64,
+}
+
+impl PendingWebAuthnChallenge {
+    pub(crate) fn expires_at(&self) -> i64 {
+        self.created_at.saturating_add(CHALLENGE_EXPIRY_MICROS)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
