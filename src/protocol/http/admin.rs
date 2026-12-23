@@ -52,8 +52,7 @@ use realms::{
 use roles::{
     admin_assign_role, admin_create_role, admin_delete_role, admin_get_role, admin_list_roles,
     admin_list_user_assignments, admin_unassign_role, admin_update_role, audit_role_change,
-    parse_role_id, parse_user_id_path, resolve_org_scope, role_permission_ceiling_refusal,
-    ChangedRole,
+    parse_role_id, parse_user_id_path, resolve_org_scope, ChangedRole,
 };
 use sessions::{
     admin_list_user_sessions, admin_revoke_session, admin_sv_bump_all, admin_sv_bump_session,
@@ -78,6 +77,7 @@ mod common;
 mod cross_realm;
 #[cfg(feature = "dev-endpoints")]
 mod dev;
+mod gate;
 mod groups;
 mod orgs;
 mod rbac_extras;

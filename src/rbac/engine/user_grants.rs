@@ -104,6 +104,7 @@ impl UserGrantEngine for EmbeddedRbacEngine {
                 reason: "role name must not be empty".to_string(),
             });
         }
+        let _guard = self.lock_writes();
         if self.get_role_by_name(realm_id, role_name)?.is_none() {
             return Err(RbacError::RoleNotFound);
         }
@@ -127,6 +128,7 @@ impl UserGrantEngine for EmbeddedRbacEngine {
         user_id: &UserId,
         role_name: &str,
     ) -> Result<(), RbacError> {
+        let _guard = self.lock_writes();
         let key = keys::encode_org_extra_role(realm_id, org_id, user_id, role_name);
         self.store.delete(realm_id, &key)?;
         tracing::info!(

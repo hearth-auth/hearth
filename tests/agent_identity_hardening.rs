@@ -9,9 +9,8 @@ use hearth::core::{AgentId, ClientId, Clock, RealmId, SystemClock, UserId};
 use hearth::identity::{
     AgentOwner, AgentStatus, CreateAgentRequest, CreateRealmRequest, CreateUserRequest,
     CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityError,
-    IssueAatRequest, RealmStatus, RegisterProtectedResourceRequest, RegisterSpiffeIdRequest,
-    Rfc8693Request, SessionContext, TokenIssuanceContext, UpdateProtectedResourceRequest,
-    UpdateRealmRequest,
+    IssueAatRequest, RealmStatus, RegisterProtectedResourceRequest, Rfc8693Request, SessionContext,
+    TokenIssuanceContext, UpdateProtectedResourceRequest, UpdateRealmRequest,
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{
@@ -264,44 +263,6 @@ async fn delete_agent_propagates_rbac_purge_failure() {
             .expect("get after failed delete")
             .is_some(),
         "the agent must remain addressable after a failed RBAC purge"
-    );
-}
-
-#[tokio::test]
-async fn delete_agent_removes_the_spiffe_workload_mapping() {
-    let harness = common::TestHarness::in_process().await.expect("harness");
-    let identity = harness.identity();
-    let realm = make_realm(identity, "cascade-spiffe");
-    let owner = make_user(identity, &realm);
-    let agent = make_agent(identity, &realm, &owner);
-
-    let spiffe_id = format!("spiffe://example.org/agent/{}", agent.as_uuid());
-    identity
-        .register_spiffe_mapping(
-            &realm,
-            &RegisterSpiffeIdRequest {
-                agent_id: agent.clone(),
-                spiffe_id: spiffe_id.clone(),
-                trust_bundle_pem: None,
-            },
-        )
-        .expect("register spiffe mapping");
-    assert!(
-        identity
-            .lookup_agent_by_spiffe_id(&realm, &spiffe_id)
-            .expect("lookup before delete")
-            .is_some(),
-        "precondition: the SPIFFE mapping resolves"
-    );
-
-    identity.delete_agent(&realm, &agent, None).expect("delete");
-
-    assert!(
-        identity
-            .lookup_agent_by_spiffe_id(&realm, &spiffe_id)
-            .expect("lookup after delete")
-            .is_none(),
-        "the SPIFFE mapping is a credential and must not outlive the agent"
     );
 }
 

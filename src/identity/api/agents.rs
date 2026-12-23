@@ -87,28 +87,4 @@ pub trait AgentEngine: Send + Sync {
         agent_id: &AgentId,
         plaintext_key_hex: &str,
     ) -> Result<bool, IdentityError>;
-
-    fn register_spiffe_mapping(
-        &self,
-        realm_id: &RealmId,
-        request: &types::RegisterSpiffeIdRequest,
-    ) -> Result<types::SpiffeIdentityMapping, IdentityError>;
-
-    fn lookup_agent_by_spiffe_id(
-        &self,
-        realm_id: &RealmId,
-        spiffe_id: &str,
-    ) -> Result<Option<AgentId>, IdentityError>;
-
-    fn delete_spiffe_mapping(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-    ) -> Result<(), IdentityError>;
-
-    fn validate_spiffe_svid(
-        &self,
-        realm_id: &RealmId,
-        der_cert: &[u8],
-    ) -> Result<AgentId, IdentityError>;
 }
