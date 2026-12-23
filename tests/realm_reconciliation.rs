@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use hearth::config::reconcile::reconcile_realms;
 use hearth::config::{AuthConfig, Config, RealmYamlConfig};
-use hearth::identity::{CreateRealmRequest, RealmConfig, RealmStatus};
+use hearth::identity::{
+    CreateOrganizationRequest, CreateRealmRequest, OrganizationStatus, RealmConfig, RealmStatus,
+};
 
 fn config_with_realms(realms: Option<HashMap<String, RealmYamlConfig>>) -> Config {
     let mut config = Config::dev();
@@ -740,4 +742,42 @@ async fn a_reload_moves_a_role_to_the_other_end_of_the_longest_chain() {
     };
     assert_eq!(role("r09").parent_roles, []);
     assert_eq!(role("r00").parent_roles, [role("r09").id]);
+}
+
+#[tokio::test]
+async fn no_file_can_archive_an_organization_that_was_created_at_runtime() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let identity = harness.identity();
+    let realm = identity
+        .create_realm(&CreateRealmRequest {
+            name: "acme".to_string(),
+            config: None,
+        })
+        .expect("create realm");
+    let org = identity
+        .create_organization(
+            realm.id(),
+            &CreateOrganizationRequest {
+                name: "Customer".to_string(),
+                slug: "customer".to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("create organization");
+
+    for file in [
+        "realms: { acme: { organizations: { corp: { name: Corp } } } }",
+        "realms: { acme: { organizations: {} } }",
+        "realms: { acme: {} }",
+    ] {
+        if let Ok(mut config) = Config::from_yaml_str_unchecked(file) {
+            config.dev_mode = true;
+            reconcile_realms(identity, harness.authz(), &config).expect("reconcile");
+        }
+        let stored = identity
+            .get_organization(realm.id(), org.id())
+            .expect("read organization")
+            .expect("the organization is still there");
+        assert_eq!(stored.status(), OrganizationStatus::Active, "{file}");
+    }
 }

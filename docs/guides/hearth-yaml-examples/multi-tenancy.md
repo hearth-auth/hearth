@@ -91,25 +91,10 @@ realms:
     auth:
       registration:
         mode: invite_only       # users join only via org invitation
-
-    organizations:
-      acme-corp:
-        name: "Acme Corporation"
-        description: "Primary enterprise customer"
-        config:
-          max_members: 500      # hard cap; further invitations are rejected
-
-      starter-co:
-        name: "Starter Co"
-        config:
-          max_members: 10
 ```
 
-- Organization slugs (the YAML map keys: `acme-corp`, `starter-co`) are reconciled with storage
-  at startup. Changing a slug in YAML creates a new organization — the old one is not deleted
-  automatically.
-- `config.max_members` is optional; omit it for unlimited membership.
-- Members and invitations are runtime-only: invite users via the Admin API or UI, not YAML.
+- Organizations, members and invitations are data, not settings: create them in the Admin
+  console or with the Admin API.
 - `registration.mode: invite_only` works with organizations: Hearth validates the invitation
   token against the target organization and adds the user as a member on acceptance.
 
@@ -161,12 +146,6 @@ realms:
         mode: invite_only
     scim:
       bearer_token: "${SCIM_CUSTOMER_TOKEN}"   # SCIM provisioning for enterprise customers
-
-    organizations:
-      example-enterprise:
-        name: "Example Enterprise"
-        config:
-          max_members: 1000
 
   internal-tools:
     session_ttl: "8h"

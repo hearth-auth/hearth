@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use tracing::{debug, error, info, warn};
 
-use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
+use hearth::audit::AuditEngine;
 use hearth::config::{CompactionSection, Config};
 use hearth::identity::IdentityEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageEngine};
@@ -24,6 +24,7 @@ pub(super) fn start_background_tasks(
     config: &Config,
     node: &NodeStorage,
     engines: &Engines<'_>,
+    webhook_rx: AuditEventReceiver,
     shutdown: &ShutdownSignal,
 ) -> AuditChain {
     if engines.cleanup_enabled && engines.cleanup_interval_secs > 0 {
@@ -38,28 +39,16 @@ pub(super) fn start_background_tasks(
         spawn_compaction(&node.inner, &config.storage.compaction, wakes);
     }
 
-    let webhook_engine: Arc<dyn WebhookEngine> =
-        Arc::new(hearth::webhook::EmbeddedWebhookEngine::new(
-            Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
-            Arc::clone(&node.clock),
-        ));
-    let (webhook_tx, webhook_rx) = hearth::webhook::dispatcher::audit_event_channel();
-
-    let raw_audit: Arc<dyn AuditEngine> = Arc::new(
-        EmbeddedAuditEngine::new(
+    let webhook_engine: Arc<dyn WebhookEngine> = Arc::new(
+        hearth::webhook::EmbeddedWebhookEngine::new(
             Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
             Arc::clone(&node.clock),
         )
-        .with_kek(engines.audit_kek)
         .with_known_realms_only(),
     );
-    let audit: Arc<dyn AuditEngine> = Arc::new(hearth::webhook::NotifyingAuditEngine::new(
-        Arc::clone(&raw_audit),
-        webhook_tx,
-    ));
 
     tokio::spawn(hearth::identity::audit_prune::run_audit_pruner(
-        raw_audit,
+        Arc::clone(&engines.audit),
         Arc::clone(&engines.identity),
         Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
         Arc::clone(&node.clock),
@@ -69,7 +58,7 @@ pub(super) fn start_background_tasks(
     AuditChain {
         webhook_engine,
         webhook_rx,
-        audit,
+        audit: Arc::clone(&engines.audit),
     }
 }
 
@@ -382,9 +371,91 @@ fn merge_search_backlog<E: std::fmt::Display>(
 
 #[cfg(test)]
 mod tests {
+    use hearth::audit::{AuditAction, CreateAuditEvent};
     use hearth::config::Config;
 
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_part_of_the_server_writes_one_audit_chain_that_webhooks_see() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut config = Config {
+            dev_mode: true,
+            ..Config::default()
+        };
+        config.storage.data_dir = dir.path().join("data").display().to_string();
+        let (_stop, shutdown) = tokio::sync::watch::channel(None);
+        let node = super::super::storage::open_storage(&config, &shutdown)
+            .await
+            .expect("storage");
+        let (engines, webhook_rx) =
+            super::super::identity::load_identity(&config, &node, &|| true, None)
+                .await
+                .expect("engines");
+        let mut chain = start_background_tasks(&config, &node, &engines, webhook_rx, &shutdown);
+
+        let realm = engines
+            .identity
+            .create_realm(&hearth::identity::CreateRealmRequest {
+                name: "one-chain".to_string(),
+                config: None,
+            })
+            .expect("realm")
+            .id()
+            .clone();
+        let create_user = |email: &str| {
+            engines
+                .identity
+                .create_user(
+                    &realm,
+                    &hearth::identity::CreateUserRequest {
+                        email: email.to_string(),
+                        display_name: "User".to_string(),
+                        first_name: String::new(),
+                        last_name: String::new(),
+                        attributes: std::collections::BTreeMap::new(),
+                    },
+                )
+                .expect("user");
+        };
+        create_user("first@example.com");
+        chain
+            .audit
+            .append(&CreateAuditEvent {
+                realm_id: realm.clone(),
+                actor: "admin".to_string(),
+                action: AuditAction::RoleAssigned,
+                resource_type: "user".to_string(),
+                resource_id: "first".to_string(),
+                metadata: None,
+            })
+            .expect("handler event");
+        create_user("second@example.com");
+
+        assert!(
+            chain
+                .audit
+                .verify_integrity(&realm, None, None)
+                .expect("verify"),
+            "the engine and the handlers extend the same chain"
+        );
+        let mut seen = Vec::new();
+        while let Ok(event) = chain.webhook_rx.try_recv() {
+            if event.realm_id == realm {
+                seen.push(event.action);
+            }
+        }
+        assert_eq!(
+            seen,
+            vec![
+                AuditAction::RealmCreated,
+                AuditAction::UserCreated,
+                AuditAction::RoleAssigned,
+                AuditAction::UserCreated
+            ],
+            "webhooks see what the engine writes and what the handlers write"
+        );
+    }
 
     mod search_merge_run {
         use super::super::merge_search_backlog;

@@ -335,6 +335,9 @@ Each layer validates what it is responsible for. **Each layer MUST validate its 
 
 - Security-critical mutations MUST emit structured `tracing` events at `info` level with sufficient context for forensic investigation: actor, action, target entity, realm, result (success/failure). This provides real-time breach detection via log alerting from Phase 0.
 - The WAL is the authoritative durable record of all mutations.
+- A state change MUST write its audit event inside the engine operation, not in the handler after the operation returns: a client that disconnects ends the handler, but not the operation.
+- A handler that changes something for a signed-in person MUST call the engine through `IdentityFacade::acting_as(AuditContext)`. Each event that the call writes then names that person as the actor and carries the context's metadata. If the engine names another user (for example the owner of a revoked session), that ID stays in the event as `metadata.subject`. Code outside the facade (a restore, a CLI command) wraps its engine calls in `audit::acting_as`.
+- The scope covers the thread that runs the call. Work that moves to another thread or task MUST open its own scope there.
 - An audit trail MAY be materialized asynchronously from the WAL as a background process in Phase 1+. This background job tails the WAL, extracts mutation events, and writes them into a separate append-only, queryable audit store. The write path MUST NOT block on audit trail materialization.
 - The WAL MUST NOT be truncated past the audit materialization job's read cursor.
 - When present, the audit store MUST be append-only and immutable — no update, no delete through any API.
