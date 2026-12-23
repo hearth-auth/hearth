@@ -2,7 +2,8 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use super::{
-    decode_event, ChainVerifier, EmbeddedAuditEngine, GENESIS_HASH, PRUNE_BATCH, PRUNE_PAUSE,
+    decode_event, ChainHead, ChainVerifier, EmbeddedAuditEngine, GENESIS_HASH, PRUNE_BATCH,
+    PRUNE_PAUSE,
 };
 use crate::audit::error::AuditError;
 use crate::audit::keys::{self, EventAddress};
@@ -159,8 +160,8 @@ impl EmbeddedAuditEngine {
             number += 1;
             linked = address.number == number
                 && decode_event(value).is_ok_and(|event| {
-                    let checked = start.is_none_or(|from| event.timestamp >= from)
-                        && end.is_none_or(|to| event.timestamp < to);
+                    let checked = start.is_none_or(|from| address.time >= from)
+                        && end.is_none_or(|to| address.time < to);
                     if checked {
                         event.timestamp == address.time
                             && *event.id.as_uuid() == address.id
@@ -196,22 +197,32 @@ impl EmbeddedAuditEngine {
         realm_id: &RealmId,
         cutoff: Timestamp,
     ) -> Result<u64, AuditError> {
+        let Some(head) = self.head_before_listing(realm_id)? else {
+            return Ok(0);
+        };
         let prefix = keys::event_scan_prefix();
         let old_end = keys::event_scan_end(cutoff);
         let after_now = self.clock.now().add_micros(1).max(cutoff);
         let mut events = Vec::new();
-        self.visit_addresses(realm_id, &prefix, &old_end, &mut |event| events.push(event))?;
-        if events.is_empty() {
-            return Ok(0);
-        }
+        let mut list = |event: EventAddress| {
+            if event.number <= head.seq {
+                events.push(event);
+            }
+        };
+        self.visit_addresses(realm_id, &prefix, &old_end, &mut list)?;
         self.visit_addresses(
             realm_id,
             &keys::event_scan_start(after_now),
             &keys::prefix_end(&prefix),
-            &mut |event| events.push(event),
+            &mut list,
         )?;
         events.sort_unstable();
-        if !self.begins_the_chain(realm_id, &events)? {
+        let first = head.seq.saturating_sub(head.count) + 1;
+        if !events
+            .iter()
+            .map(|event| event.number)
+            .eq((first..).take(events.len()))
+        {
             let mut kept = u64::MAX;
             self.visit_addresses(
                 realm_id,
@@ -227,26 +238,27 @@ impl EmbeddedAuditEngine {
     }
 
     pub(super) fn prune_lowest(&self, realm_id: &RealmId, n: u64) -> Result<u64, AuditError> {
-        let n = usize::try_from(n).unwrap_or(usize::MAX);
+        let Some(head) = self.head_before_listing(realm_id)? else {
+            return Ok(0);
+        };
         let mut events = Vec::new();
-        self.all_addresses(realm_id, &mut |event| events.push(event))?;
+        self.all_addresses(realm_id, &mut |event| {
+            if event.number <= head.seq {
+                events.push(event);
+            }
+        })?;
         events.sort_unstable();
-        events.truncate(n);
+        events.truncate(usize::try_from(n).unwrap_or(usize::MAX));
         self.prune_events(realm_id, &events)
     }
 
-    fn begins_the_chain(
-        &self,
-        realm_id: &RealmId,
-        events: &[EventAddress],
-    ) -> Result<bool, AuditError> {
+    fn head_before_listing(&self, realm_id: &RealmId) -> Result<Option<ChainHead>, AuditError> {
+        let prefix = keys::event_scan_prefix();
+        if self.storage.count_prefix(realm_id, &prefix, 1)? == 0 {
+            return Ok(None);
+        }
         let hmac_key = self.get_realm_hmac_key(realm_id)?;
-        let head = self.load_or_init_head(realm_id, &hmac_key)?;
-        let numbers = head.seq.saturating_sub(head.count) + 1..;
-        Ok(events
-            .iter()
-            .map(|event| event.number)
-            .eq(numbers.take(events.len())))
+        self.load_or_init_head(realm_id, &hmac_key).map(Some)
     }
 
     fn prune_events(&self, realm_id: &RealmId, events: &[EventAddress]) -> Result<u64, AuditError> {

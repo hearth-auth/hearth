@@ -15,6 +15,8 @@ Each audit event of a realm SHALL have a sequence number one higher than the eve
 ### Requirement: The chain check finds every change to the stored events
 The check SHALL answer "not ok" when an event was changed, removed, doubled or moved to another number, or when the last event does not match the signed chain head. A write that runs at the same time SHALL NOT change the answer, and the check SHALL NOT hold up writes. One check per realm SHALL run at a time.
 
+The check cannot find that a complete older state of a realm's log was put back together with its signed chain head. Regular exports outside the server show that.
+
 #### Scenario: An event is missing
 - **WHEN** one stored event of a realm was deleted outside Hearth
 - **THEN** the check answers "not ok"

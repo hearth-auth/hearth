@@ -492,8 +492,9 @@ The check alone cannot tell a split from tampering. So for each realm:
    file outside the server ([Exporting events](./auditing.md#exporting-events)).
 2. Run the check again after the upgrade.
    - It was `true` and is now `false`: this upgrade did not cause it. Treat it as possible tampering.
-   - It was `false` and is now `true`: the server's clock had been changed, which older versions
-     reported as a broken chain. Nothing is wrong.
+   - It was `false` and is now `true`: the server's clock may have been changed, which older versions
+     reported as a broken chain. The answer does not prove that this was the only reason, so compare
+     the events with an earlier export once.
    - It was `false` before and still is: compare the events with an earlier export, or with what your log system
      received. A split leaves every event as it was. A missing or changed event that your retention
      settings do not explain is a sign of tampering.

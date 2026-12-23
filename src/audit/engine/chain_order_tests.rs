@@ -1,10 +1,10 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use super::*;
 use crate::audit::AuditAction;
 use crate::core::FakeClock;
-use crate::storage::{EmbeddedStorageEngine, StorageConfig};
+use crate::storage::{EmbeddedStorageEngine, EntryVisitor, StorageConfig, StorageError};
 
 const HOUR: i64 = 3_600_000_000;
 const DAY: i64 = 24 * HOUR;
@@ -306,17 +306,146 @@ fn the_newest_events_are_shown_while_the_clock_is_behind_them() {
 fn a_check_that_overlaps_a_write_does_not_report_tampering() {
     for step in STEPS {
         let (log, engine, _) = Log::with_a_clock_step(step);
-        let checked = AtomicBool::new(false);
+        let checks = AtomicUsize::new(0);
         let broken = std::thread::scope(|scope| {
             scope.spawn(|| {
-                while !checked.load(Ordering::Relaxed) {
-                    log.append(&engine, "overlap");
+                let mut written = 0;
+                while checks.load(Ordering::Relaxed) < 20 {
+                    if written < 20 * (checks.load(Ordering::Relaxed) + 1) {
+                        log.append(&engine, "overlap");
+                        written += 1;
+                    } else {
+                        std::thread::yield_now();
+                    }
                 }
             });
-            let broken = (0..20).filter(|_| !log.verifies(&engine)).count();
-            checked.store(true, Ordering::Relaxed);
-            broken
+            let is_broken = |_: &i32| {
+                let holds = log.verifies(&engine);
+                checks.fetch_add(1, Ordering::Relaxed);
+                !holds
+            };
+            (0..20).filter(is_broken).count()
         });
         assert_eq!(broken, 0, "step {step}");
+    }
+}
+
+#[test]
+fn a_check_of_a_part_finds_an_event_whose_stored_time_was_moved_out_of_it() {
+    let (log, engine, events) = Log::with_a_clock_step(0);
+    let (address, value) = log.rows().swap_remove(4);
+    let mut event = decode_event(&value).expect("event");
+    event.timestamp = events[8].timestamp;
+    event.actor = "someone else".to_string();
+    log.put(address, &encode_event(&event).expect("encode"));
+    let part = engine
+        .verify_integrity(
+            &log.realm,
+            Some(events[3].timestamp),
+            Some(events[6].timestamp),
+        )
+        .expect("verify");
+    assert!(!part);
+}
+
+type Hook = Box<dyn FnOnce() + Send>;
+
+struct WritesDuringAListing {
+    inner: Arc<dyn StorageEngine>,
+    rows_before: AtomicUsize,
+    write: Mutex<Option<Hook>>,
+}
+
+impl StorageEngine for WritesDuringAListing {
+    fn get(&self, realm: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        self.inner.get(realm, key)
+    }
+    fn put(&self, realm: &RealmId, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+        self.inner.put(realm, key, value)
+    }
+    fn delete(&self, realm: &RealmId, key: &[u8]) -> Result<(), StorageError> {
+        self.inner.delete(realm, key)
+    }
+    fn scan(
+        &self,
+        realm: &RealmId,
+        from: &[u8],
+        to: &[u8],
+    ) -> Result<Vec<ScanEntry>, StorageError> {
+        self.inner.scan(realm, from, to)
+    }
+    fn write_batch(
+        &self,
+        realm: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<(), StorageError> {
+        self.inner.write_batch(realm, puts, deletes)
+    }
+    fn list_realms(&self) -> Result<Vec<RealmId>, StorageError> {
+        self.inner.list_realms()
+    }
+    fn begin_snapshot_restore(&self, id: &str) -> Result<(), StorageError> {
+        self.inner.begin_snapshot_restore(id)
+    }
+    fn complete_snapshot_restore(&self) -> Result<(), StorageError> {
+        self.inner.complete_snapshot_restore()
+    }
+    fn visit_entries(
+        &self,
+        realm: &RealmId,
+        from: &[u8],
+        to: &[u8],
+        visit: &mut EntryVisitor<'_>,
+    ) -> Result<(), StorageError> {
+        self.inner
+            .visit_entries(realm, from, to, &mut |key, value| {
+                let flow = visit(key, value);
+                if self.rows_before.fetch_sub(1, Ordering::Relaxed) == 1 {
+                    if let Some(write) = self.write.lock().expect("lock").take() {
+                        write();
+                    }
+                }
+                flow
+            })
+    }
+}
+
+#[test]
+fn a_prune_leaves_no_hole_when_the_clock_steps_while_it_lists_the_events() {
+    for by_count in [false, true] {
+        for rows_before in [1, 5, 10] {
+            let log = Arc::new(Log::new());
+            let writer = log.engine();
+            for i in 0..10 {
+                log.clock.advance(1_000);
+                log.append(&writer, &i.to_string());
+            }
+            let cutoff = log.clock.now().add_micros(60_000_000);
+            let during = {
+                let log = Arc::clone(&log);
+                move || {
+                    for step in [-HOUR, HOUR, 0] {
+                        log.clock.advance(step + 100);
+                        log.append(&writer, "during");
+                    }
+                }
+            };
+            let storage = WritesDuringAListing {
+                inner: Arc::clone(&log.storage),
+                rows_before: AtomicUsize::new(rows_before),
+                write: Mutex::new(Some(Box::new(during))),
+            };
+            let clock = Arc::clone(&log.clock) as Arc<dyn Clock>;
+            let engine = EmbeddedAuditEngine::new(Arc::new(storage), clock);
+            let pruned = if by_count {
+                engine.prune_oldest(&log.realm, 11)
+            } else {
+                engine.prune_before(&log.realm, cutoff)
+            };
+            let at = format!("by count: {by_count}, after row {rows_before}");
+            assert_eq!(pruned.expect("prune"), 10, "{at}");
+            assert!(log.verifies(&log.engine()), "{at}");
+        }
     }
 }
