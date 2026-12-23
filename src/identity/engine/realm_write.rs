@@ -122,7 +122,11 @@ impl EmbeddedIdentityEngine {
             };
             let mut after = before.clone();
             change(&mut after)?;
-            let mut rows = vec![(unchanged.key.clone(), Self::serialize_realm(&after)?)];
+            let row = Self::serialize_realm(&after)?;
+            if unchanged.expected.as_ref() == Some(&row) {
+                return Ok(Some((before, after)));
+            }
+            let mut rows = vec![(unchanged.key.clone(), row)];
             let mut conditions = vec![unchanged];
             let mut deletes = Vec::new();
             if after.name() != before.name() {
