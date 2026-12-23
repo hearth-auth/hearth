@@ -391,7 +391,8 @@ fn decode_pem(pem: &str) -> Option<Vec<u8>> {
     let begin = trimmed.find("-----BEGIN")?;
     let begin_end = trimmed[begin..].find('\n')? + begin;
     let end = trimmed.find("-----END")?;
-    let body: String = trimmed[begin_end..end]
+    let body: String = trimmed
+        .get(begin_end..end)?
         .chars()
         .filter(|c| !c.is_whitespace())
         .collect();
@@ -869,6 +870,17 @@ mod tests {
             matches!(err, IdentityError::Saml(SamlError::Parse { .. })),
             "wrong error: {err:?}"
         );
+    }
+
+    #[test]
+    fn a_certificate_with_its_marker_lines_out_of_order_is_an_error() {
+        for pem in [
+            "-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nAAAA",
+            "-----BEGIN CERTIFICATE-----AAAA-----END CERTIFICATE-----\nAAAA",
+        ] {
+            let error = validate_signing_cert_pem(pem).expect_err("not a certificate");
+            assert!(error.to_string().contains("invalid PEM"), "{error}");
+        }
     }
 
     #[test]
