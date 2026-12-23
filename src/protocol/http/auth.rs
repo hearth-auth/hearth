@@ -579,6 +579,9 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::AlreadyMember => (StatusCode::CONFLICT, "already a member"),
         IdentityError::NotAMember => (StatusCode::NOT_FOUND, "not a member"),
         IdentityError::LastOwner => (StatusCode::CONFLICT, "cannot remove last owner"),
+        IdentityError::OrganizationAdministrator { .. } => {
+            (StatusCode::FORBIDDEN, "member is an owner or administrator")
+        }
         IdentityError::MemberLimitReached => {
             (StatusCode::UNPROCESSABLE_ENTITY, "member limit reached")
         }
@@ -637,6 +640,10 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::DuplicateScimExternalId => {
             (StatusCode::CONFLICT, "SCIM externalId already in use")
         }
+        IdentityError::VersionMismatch => (
+            StatusCode::PRECONDITION_FAILED,
+            "resource changed since the expected version",
+        ),
         IdentityError::Saml(ref e) => match e {
             crate::identity::federation::saml::SamlError::MetadataFetch { .. } => {
                 (StatusCode::BAD_GATEWAY, "SAML metadata fetch failed")
