@@ -302,7 +302,9 @@ class TestAdminClients:
     def _admin(self):
         from hearth.admin import AdminClient
 
-        return AdminClient("http://localhost:8420", "tok", "11111111-1111-1111-1111-111111111111")
+        return AdminClient(
+            "http://localhost:8420", "tok", "11111111-1111-1111-1111-111111111111"
+        )
 
     def test_list_clients(self, respx_mock):
         respx_mock.get("http://localhost:8420/admin/applications").mock(
@@ -439,7 +441,9 @@ class TestAdminRoles:
     def _admin(self):
         from hearth.admin import AdminClient
 
-        return AdminClient("http://localhost:8420", "tok", "11111111-1111-1111-1111-111111111111")
+        return AdminClient(
+            "http://localhost:8420", "tok", "11111111-1111-1111-1111-111111111111"
+        )
 
     def test_list_roles(self, respx_mock):
         respx_mock.get("http://localhost:8420/admin/roles").mock(
@@ -500,7 +504,9 @@ class TestAdminGroups:
     def _admin(self):
         from hearth.admin import AdminClient
 
-        return AdminClient("http://localhost:8420", "tok", "11111111-1111-1111-1111-111111111111")
+        return AdminClient(
+            "http://localhost:8420", "tok", "11111111-1111-1111-1111-111111111111"
+        )
 
     def test_list_groups(self, respx_mock):
         respx_mock.get("http://localhost:8420/admin/groups").mock(
@@ -606,7 +612,9 @@ class TestAdminMutationVerbs:
     def _admin(self):
         from hearth.admin import AdminClient
 
-        return AdminClient("http://localhost:8420", "tok", "11111111-1111-1111-1111-111111111111")
+        return AdminClient(
+            "http://localhost:8420", "tok", "11111111-1111-1111-1111-111111111111"
+        )
 
     def test_update_user_sends_patch(self, respx_mock):
         from hearth.types import UpdateUserRequest

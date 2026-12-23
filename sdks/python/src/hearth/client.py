@@ -174,7 +174,9 @@ class HearthClient:
             "code_challenge": pkce.code_challenge,
             "code_challenge_method": "S256",
         }
-        authorization_url = f"{self._issuer}/authorize?" + urllib.parse.urlencode(params)
+        authorization_url = f"{self._issuer}/authorize?" + urllib.parse.urlencode(
+            params
+        )
         return LoginBeginResult(
             authorization_url=authorization_url,
             state=state,
@@ -355,7 +357,9 @@ class HearthClient:
                     else doc_issuer
                 )
                 if normalized != self._issuer:
-                    got = f'"{doc_issuer}"' if isinstance(doc_issuer, str) else "(absent)"
+                    got = (
+                        f'"{doc_issuer}"' if isinstance(doc_issuer, str) else "(absent)"
+                    )
                     raise DiscoveryError(
                         f'discovery issuer mismatch: expected "{self._issuer}", got {got}; '
                         "set the public issuer URL",
@@ -948,7 +952,9 @@ def _split_base(base: str, realm_setting: str) -> tuple[str, str, str]:
     root = base
     if len(segs) >= 2 and segs[-2] == "realms" and segs[-1]:
         url_realm = unquote(segs[-1])
-        root = urlunsplit((parts.scheme, parts.netloc, "/".join(segs[:-2]), "", "")).rstrip("/")
+        root = urlunsplit(
+            (parts.scheme, parts.netloc, "/".join(segs[:-2]), "", "")
+        ).rstrip("/")
     if url_realm is not None:
         if realm_setting and realm_setting != url_realm:
             raise ConfigurationError(

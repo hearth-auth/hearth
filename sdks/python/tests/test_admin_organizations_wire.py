@@ -166,6 +166,8 @@ def test_base_url_path_prefix_is_kept(respx_mock):
         )
     )
 
-    AdminClient("https://gw.example/hearth/", "t", "11111111-1111-1111-1111-111111111111").get_user("u-1")
+    AdminClient(
+        "https://gw.example/hearth/", "t", "11111111-1111-1111-1111-111111111111"
+    ).get_user("u-1")
 
     assert route.called

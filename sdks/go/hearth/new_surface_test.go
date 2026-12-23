@@ -159,7 +159,7 @@ func TestJwksCache_RaisesJWKSFetchErrorOnHTTPFailure(t *testing.T) {
 func TestJwksCache_RefusesAnOversizedBody(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.Write(bytes.Repeat([]byte("a"), maxMetadataBody+16))
+		_, _ = w.Write(bytes.Repeat([]byte("a"), maxMetadataBody+16))
 	}))
 	defer srv.Close()
 

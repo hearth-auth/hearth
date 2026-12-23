@@ -92,7 +92,10 @@ export async function startServer(): Promise<TestServer> {
   // The main client addresses the realm by its name under the issuer, so look
   // the name up from the realm UUID the bootstrap returns.
   const realmResp = await fetch(`${baseUrl}/admin/realms/${bootstrap.realm_id}`, {
-    headers: { Authorization: `Bearer ${bootstrap.access_token}`, "X-Realm-ID": bootstrap.realm_id },
+    headers: {
+      Authorization: `Bearer ${bootstrap.access_token}`,
+      "X-Realm-ID": bootstrap.realm_id,
+    },
   });
   if (!realmResp.ok) {
     proc.kill();

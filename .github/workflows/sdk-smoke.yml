@@ -212,7 +212,8 @@ jobs:
         working-directory: examples/go-gin
         env:
           PORT: "8081"
-          HEARTH_ISSUER: ${{ env.HEARTH_BASE_URL }}/realms/dev-realm
+          HEARTH_URL: ${{ env.HEARTH_BASE_URL }}
+          HEARTH_REALM: dev-realm
         run: |
           go run . &
           echo "GIN_PID=$!" >> $GITHUB_ENV

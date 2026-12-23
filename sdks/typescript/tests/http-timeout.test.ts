@@ -17,8 +17,10 @@ const calls: Record<string, () => Promise<unknown>> = {
   permissions: () => api.permissions("at"),
   jwks: () => api.jwks(),
   discovery: () => api.discovery(),
-  "admin() of the client": () => api.admin("at", "11111111-1111-1111-1111-111111111111").getUser("u1"),
-  AdminClient: () => new AdminClient(BASE, "11111111-1111-1111-1111-111111111111", "at", 20).listUsers(),
+  "admin() of the client": () =>
+    api.admin("at", "11111111-1111-1111-1111-111111111111").getUser("u1"),
+  AdminClient: () =>
+    new AdminClient(BASE, "11111111-1111-1111-1111-111111111111", "at", 20).listUsers(),
 };
 
 afterEach(() => vi.unstubAllGlobals());

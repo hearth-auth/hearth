@@ -38,10 +38,7 @@ export function HearthProvider(props: HearthProviderProps): React.ReactElement {
  * provider is mounted: the facade verifies the token asynchronously, and an
  * unverified answer is never `true`.
  */
-function useCheck(
-  check: (client: HearthFacade) => Promise<boolean>,
-  subject: string,
-): boolean {
+function useCheck(check: (client: HearthFacade) => Promise<boolean>, subject: string): boolean {
   const client = React.useContext(HearthContext);
   const [held, setHeld] = React.useState(false);
   const [lastSubject, setLastSubject] = React.useState(subject);

@@ -317,7 +317,11 @@ export class HearthApiClient {
   }
 
   private send(url: string, init?: RequestInit): Promise<Response> {
-    return fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(this.httpTimeout) });
+    return fetch(url, {
+      ...init,
+      redirect: "error",
+      signal: AbortSignal.timeout(this.httpTimeout),
+    });
   }
 
   private async post<T>(path: string, body: unknown, accessToken?: string): Promise<T> {

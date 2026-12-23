@@ -216,7 +216,9 @@ class AdminClient:
         self, cursor: str | None = None, limit: int = 50
     ) -> PageResponse[Realm]:
         """List realms with cursor-based pagination."""
-        resp = self._send(identity_admin_service_list_realms, _OK, **_page(cursor, limit))
+        resp = self._send(
+            identity_admin_service_list_realms, _OK, **_page(cursor, limit)
+        )
         return PageResponse[Realm](**self._decode(_gen.V1RealmPage, resp))
 
     def get_realm(self, realm_id: str) -> Realm:

@@ -225,7 +225,9 @@ def test_introspection_answer_that_does_not_count(run, answer, status, hearth):
 @every_adapter
 @pytest.mark.parametrize("allowed", [True, False])
 def test_decision_mode_asks_hearth(run, allowed, hearth):
-    route = hearth.post(f"{BASE}/realms/acme/oauth/authorize").respond(json={"allowed": allowed})
+    route = hearth.post(f"{BASE}/realms/acme/oauth/authorize").respond(
+        json={"allowed": allowed}
+    )
     status, _, _ = run(
         HearthClient(BASE, "acme"), token(permissions=["docs.edit"]), mode="decision"
     )
@@ -271,7 +273,9 @@ def test_unknown_mode_is_a_configuration_error(run):
 
 
 def test_fastapi_decision_dependency_needs_a_permission(hearth):
-    route = hearth.post(f"{BASE}/realms/acme/oauth/authorize").respond(json={"allowed": True})
+    route = hearth.post(f"{BASE}/realms/acme/oauth/authorize").respond(
+        json={"allowed": True}
+    )
     auth = HearthFastAPIDep(client=HearthClient(BASE, "acme"), mode="decision")
     with pytest.raises(ConfigurationError, match="permission"):
         auth(SimpleNamespace(headers={"authorization": f"Bearer {token()}"}))
@@ -521,7 +525,9 @@ def test_an_empty_cnf_is_refused(hearth):
 @pytest.mark.parametrize("allowed", ["true", 1, None])
 @every_adapter
 def test_decision_mode_accepts_only_a_json_true(run, allowed, hearth):
-    hearth.post(f"{BASE}/realms/acme/oauth/authorize").respond(json={"allowed": allowed})
+    hearth.post(f"{BASE}/realms/acme/oauth/authorize").respond(
+        json={"allowed": allowed}
+    )
     status, _, seen = run(HearthClient(BASE, "acme"), token(), mode="decision")
     assert (status, seen) == (403, [])
 

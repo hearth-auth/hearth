@@ -132,9 +132,7 @@ export function splitBase(
   try {
     const u = new URL(trimmed);
     if (u.search || u.hash) {
-      throw new ConfigurationError(
-        `issuerUrl "${base}" must not carry a query or fragment`,
-      );
+      throw new ConfigurationError(`issuerUrl "${base}" must not carry a query or fragment`);
     }
     const segs = u.pathname.split("/");
     if (segs.length >= 2 && segs[segs.length - 2] === "realms" && segs[segs.length - 1] !== "") {
@@ -149,9 +147,7 @@ export function splitBase(
   let realm: string | undefined;
   if (urlRealm !== undefined) {
     if (realmId && realmId !== urlRealm) {
-      throw new ConfigurationError(
-        "the realm in issuerUrl does not match the configured realmId",
-      );
+      throw new ConfigurationError("the realm in issuerUrl does not match the configured realmId");
     }
     realm = urlRealm;
   } else {
@@ -280,7 +276,9 @@ export class HearthClient {
       doc = (await readJsonCapped(resp)) as OidcConfiguration;
     } catch (err) {
       if (err instanceof ResponseTooLargeError) {
-        throw new DiscoveryError(`OIDC discovery document too large: ${err.message}`, { cause: err });
+        throw new DiscoveryError(`OIDC discovery document too large: ${err.message}`, {
+          cause: err,
+        });
       }
       throw new DiscoveryError(`OIDC discovery returned invalid JSON`, {
         cause: err,
@@ -676,7 +674,9 @@ export class HearthClient {
     const MIN_INTERVAL_MS = 5000;
     const MAX_INTERVAL_MS = 300_000;
     const clampInterval = (ms: number) =>
-      Number.isFinite(ms) ? Math.min(MAX_INTERVAL_MS, Math.max(MIN_INTERVAL_MS, ms)) : MIN_INTERVAL_MS;
+      Number.isFinite(ms)
+        ? Math.min(MAX_INTERVAL_MS, Math.max(MIN_INTERVAL_MS, ms))
+        : MIN_INTERVAL_MS;
     let currentIntervalMs = clampInterval(intervalSeconds * 1000);
     const deadline = Number.isFinite(expiresInSeconds)
       ? Date.now() + (expiresInSeconds as number) * 1000
@@ -803,7 +803,11 @@ export class HearthClient {
   /** `fetch` with the configured timeout; a network failure becomes `OAuthFlowError(0)`. */
   private async send(url: string, init: RequestInit): Promise<Response> {
     try {
-      return await fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(this.httpTimeout) });
+      return await fetch(url, {
+        ...init,
+        redirect: "error",
+        signal: AbortSignal.timeout(this.httpTimeout),
+      });
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       throw new OAuthFlowError(0, "request_failed", `Request to ${url} failed: ${detail}`);
