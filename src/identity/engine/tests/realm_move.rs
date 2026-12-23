@@ -960,6 +960,49 @@ fn the_source_keeps_a_user_whom_the_destination_no_longer_has() {
 }
 
 #[test]
+fn a_user_who_waits_again_keeps_the_password_after_a_move() {
+    let portal = Portal::new();
+    let has_password = |realm: &RealmId| {
+        let row = portal
+            .storage
+            .get(realm, &keys::encode_credential_key(&portal.user));
+        row.expect("read").is_some()
+    };
+    for status in [UserStatus::Active, UserStatus::PendingVerification] {
+        let change = UpdateUserRequest {
+            status: Some(status),
+            ..Default::default()
+        };
+        portal
+            .engine
+            .update_user(&portal.source, &portal.user, &change)
+            .expect("change the status");
+    }
+    portal
+        .engine
+        .set_password(
+            &portal.source,
+            &portal.user,
+            &CleartextPassword::from_string("a password of the user".to_string()),
+        )
+        .expect("set a password");
+
+    let report = portal.move_to(&portal.destination).expect("move");
+    assert_eq!((report.migrated, report.failed), (1, 0), "{report:?}");
+    assert!(has_password(&portal.destination));
+    let activate = UpdateUserRequest {
+        status: Some(UserStatus::Active),
+        ..Default::default()
+    };
+    portal
+        .engine
+        .update_user(&portal.destination, &portal.user, &activate)
+        .expect("activate");
+
+    assert!(has_password(&portal.destination));
+}
+
+#[test]
 fn a_disabled_user_is_not_active_in_the_destination() {
     let portal = Portal::new();
     portal.define(&portal.source, Access::Group, "docs.read");

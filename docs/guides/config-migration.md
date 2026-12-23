@@ -54,7 +54,7 @@ realms:
       on_conflict: skip
 ```
 
-A move or a copy runs at the start of Hearth only. A configuration reload (`SIGHUP`) of a file with an unfinished `migrate_from` or `copy_from` is refused and changes nothing.
+A move or a copy runs at the start of Hearth only. A configuration reload (`SIGHUP`) of a file with an unfinished `migrate_from` or `copy_from` is refused and changes nothing. If a user could not be moved, the log of the last start names the reason: remove it and start Hearth again. To give up the move, put the source realm back into the file and remove `migrate_from` or `copy_from`.
 
 One source realm goes to one destination realm. When two realms name the same source in `migrate_from` or `copy_from`, the configuration is refused and the message names both realms.
 
@@ -119,7 +119,7 @@ To see what a move will leave out, run it as `copy_from` in a copy of the data d
 
 ### A move in a cluster
 
-A node with a `cluster:` section does not run `migrate_from` or `copy_from`, whatever the number of nodes. A server whose data directory holds a `raft.db` does not either. Each node logs an error at the start that names the move, and nobody is moved. If the file no longer has the source realm, that realm is archived and its users cannot sign in: put it back.
+A node with a `cluster:` section does not run `migrate_from` or `copy_from`, whatever the number of nodes. A server whose data directory holds a `raft.db` does not either. Each node logs an error at the start that names the move, and applies nothing of `hearth.yaml`: the realms stay as they are, and people still sign in to the source realm. Put the source realm back into the file and remove `migrate_from` or `copy_from`, and the next start applies the file.
 
 Do the move on one node alone, from a backup, and build the cluster again from its store. Sign-in is not possible during this time.
 

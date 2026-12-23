@@ -16,7 +16,8 @@ use hearth::core::{Clock, PageRequest, RealmId, SystemClock};
 use hearth::identity::key_encryption::StorageKek;
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig,
+    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
+    IdentityConfig, RealmStatus,
 };
 use hearth::rbac::{prelude::*, AssignRoleRequest, EmbeddedRbacEngine, Scope, Subject};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -1246,6 +1247,15 @@ async fn a_leader_that_stopped_with_a_backlog_starts_again() {
     await_readyz(&f.client, nodes[leader].port, (200, "\"ready\""), 40, logs).await;
 }
 
+fn assert_legacy_realm_untouched(engine: &EmbeddedIdentityEngine, users: u64) {
+    let legacy = engine.get_realm_by_name("legacy").expect("read");
+    let status = legacy.map(|realm| realm.status());
+    assert_eq!(status, Some(RealmStatus::Active), "people still sign in");
+    assert_eq!(users_of(engine, "legacy"), users);
+    let portal = engine.get_realm_by_name("portal").expect("read");
+    assert!(portal.is_none(), "nothing of the file was applied");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cluster_moves_no_realm_and_one_server_alone_moves_all_users() {
     const USERS: u64 = 60;
@@ -1281,7 +1291,7 @@ async fn a_cluster_moves_no_realm_and_one_server_alone_moves_all_users() {
                 .expect("create user");
         }
     }
-    let realms = "realms:\n  legacy: {}\n  portal:\n    migrate_from: legacy\n";
+    let realms = "realms:\n  portal:\n    migrate_from: legacy\n";
     let configs: Vec<PathBuf> = cluster
         .iter()
         .map(|node| {
@@ -1312,8 +1322,7 @@ async fn a_cluster_moves_no_realm_and_one_server_alone_moves_all_users() {
             node.id
         );
         let (_storage, engine) = open_store(&dir.path().join(format!("data{}", node.id)));
-        assert_eq!(users_of(&engine, "legacy"), USERS, "node {}", node.id);
-        assert_eq!(users_of(&engine, "portal"), 0, "node {}", node.id);
+        assert_legacy_realm_untouched(&engine, USERS);
     }
 
     let alone = NodeSpec {
@@ -1326,7 +1335,7 @@ async fn a_cluster_moves_no_realm_and_one_server_alone_moves_all_users() {
     let (yaml, _) = yaml.split_once("cluster:\n").expect("cluster section");
     std::fs::write(&path, format!("{yaml}{realms}")).expect("write config");
     let of_a_node = dir.path().join("data1");
-    for (store, in_legacy) in [(&of_a_node, USERS), (&seed, 0)] {
+    for (store, moves) in [(&of_a_node, false), (&seed, true)] {
         let (servers, logs) = start_nodes(
             dir.path(),
             store,
@@ -1338,8 +1347,12 @@ async fn a_cluster_moves_no_realm_and_one_server_alone_moves_all_users() {
 
         let data = dir.path().join("data4");
         let (_storage, engine) = open_store(&data);
-        let users = (users_of(&engine, "legacy"), users_of(&engine, "portal"));
-        assert_eq!(users, (in_legacy, USERS - in_legacy), "{}", store.display());
+        if moves {
+            assert_eq!(users_of(&engine, "legacy"), 0);
+            assert_eq!(users_of(&engine, "portal"), USERS);
+        } else {
+            assert_legacy_realm_untouched(&engine, USERS);
+        }
         std::fs::remove_dir_all(&data).expect("remove the store");
     }
 }

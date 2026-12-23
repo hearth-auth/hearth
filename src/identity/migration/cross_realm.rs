@@ -707,6 +707,7 @@ fn build_user_batch(
         keys::encode_user_email(email),
         keys::encode_credential_key(user_id),
         keys::encode_credential_history_key(user_id),
+        keys::encode_left_waiting(user_id),
     ];
 
     for key in scalar_keys {
