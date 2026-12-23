@@ -1,6 +1,6 @@
 ## Why
 
-Hearth launches with three SDKs. The PHP SDK does not follow the current contract, never had a tagged release, and gets no work before the launch. The guides offer it as supported.
+Hearth launches with three SDKs. The PHP SDK does not follow the current contract, has no tagged release on Packagist, and gets no work before the launch. The guides offer it as supported.
 
 ## What Changes
 
