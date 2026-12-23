@@ -44,6 +44,7 @@ pub mod identity_providers;
 pub mod migrations;
 pub mod onboarding;
 pub mod orgs;
+mod own_admin;
 pub mod pagination;
 pub mod query;
 pub mod rbac;
@@ -67,6 +68,7 @@ pub use identity_providers::*;
 pub use migrations::*;
 pub use onboarding::*;
 pub use orgs::*;
+use own_admin::{own_admin_refusal, refuse_own_admin_loss};
 pub use pagination::{
     AdminPageParams, PaginationView, PrevNextPager, DEFAULT_PER_PAGE, PAGE_SIZES,
 };
@@ -81,6 +83,6 @@ use user_access::{
 pub use user_access::{
     AvailableOrg, AvailableRole, RoleInheritedGroup, UserPermissionGrantRow, UserRoleAssignmentRow,
 };
-use user_admin::{check_user_admin, set_user_admin};
+use user_admin::{check_admin_ends_with_the_role, check_user_admin, set_user_admin};
 pub use users::*;
 pub use webhooks::*;
