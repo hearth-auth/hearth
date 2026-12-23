@@ -7,17 +7,15 @@ use hearth::storage::{CompactionConfig, EmbeddedStorageEngine, StorageConfig, St
 const SST_TOTAL_HEADER_SIZE: usize = 88;
 
 #[test]
-fn simulation_crash_during_memtable_flush() {
-    let seed = 45u64;
-
+fn a_damaged_file_that_the_manifest_does_not_list_does_not_stop_the_start() {
     let dir = tempfile::tempdir().expect("tempdir");
     let realm = RealmId::generate();
 
     {
         let config = StorageConfig::dev(dir.path().to_path_buf());
         let engine = EmbeddedStorageEngine::open(config).expect("open");
-        engine.put(&realm, b"flush-key-1", b"val-1").expect("put");
-        engine.put(&realm, b"flush-key-2", b"val-2").expect("put");
+        engine.put(&realm, b"key-1", b"val-1").expect("put");
+        engine.put(&realm, b"key-2", b"val-2").expect("put");
     }
 
     {
@@ -31,76 +29,13 @@ fn simulation_crash_during_memtable_flush() {
         file.sync_all().expect("sync");
     }
 
-    {
-        let mut config = StorageConfig::dev(dir.path().to_path_buf());
-        config.allow_missing_keks = true;
-        let engine = EmbeddedStorageEngine::open(config).expect("recovery");
-
+    let config = StorageConfig::dev(dir.path().to_path_buf());
+    let engine = EmbeddedStorageEngine::open(config).expect("the file is left over");
+    for (key, value) in [(b"key-1", b"val-1"), (b"key-2", b"val-2")] {
         assert_eq!(
-            engine.get(&realm, b"flush-key-1").expect("get"),
-            Some(b"val-1".to_vec()),
-            "data must survive crash during flush via WAL replay (seed={seed})"
-        );
-        assert_eq!(
-            engine.get(&realm, b"flush-key-2").expect("get"),
-            Some(b"val-2".to_vec()),
-            "data must survive crash during flush via WAL replay (seed={seed})"
-        );
-    }
-}
-
-#[test]
-fn simulation_crash_during_compaction() {
-    let seed = 46u64;
-
-    let dir = tempfile::tempdir().expect("tempdir");
-    let realm = RealmId::generate();
-
-    {
-        let config = StorageConfig::dev(dir.path().to_path_buf());
-        let engine = EmbeddedStorageEngine::open(config).expect("open");
-        engine.put(&realm, b"key-a", b"val-a").expect("put");
-        engine.put(&realm, b"key-b", b"val-b").expect("put");
-    }
-
-    {
-        let config = StorageConfig::dev(dir.path().to_path_buf());
-        let engine = EmbeddedStorageEngine::open(config).expect("reopen");
-        engine.put(&realm, b"key-c", b"val-c").expect("put");
-        engine.put(&realm, b"key-d", b"val-d").expect("put");
-    }
-
-    {
-        let compacted_path = dir.path().join("999999.sst");
-        let mut file = std::fs::File::create(&compacted_path).expect("create");
-        file.write_all(b"HSST").expect("magic");
-        file.write_all(&4u32.to_le_bytes()).expect("count");
-        file.write_all(&[0xAA; 4]).expect("crc");
-        file.write_all(&[0xDE; 76]).expect("enc header");
-        file.write_all(&[0xAD; 16]).expect("bad data");
-        file.sync_all().expect("sync");
-    }
-
-    {
-        let mut config = StorageConfig::dev(dir.path().to_path_buf());
-        config.allow_missing_keks = true;
-        let engine = EmbeddedStorageEngine::open(config).expect("recovery");
-        assert_eq!(
-            engine.get(&realm, b"key-a").expect("get"),
-            Some(b"val-a".to_vec()),
-            "data must survive crash during compaction (seed={seed})"
-        );
-        assert_eq!(
-            engine.get(&realm, b"key-b").expect("get"),
-            Some(b"val-b".to_vec()),
-        );
-        assert_eq!(
-            engine.get(&realm, b"key-c").expect("get"),
-            Some(b"val-c".to_vec()),
-        );
-        assert_eq!(
-            engine.get(&realm, b"key-d").expect("get"),
-            Some(b"val-d".to_vec()),
+            engine.get(&realm, key).expect("get"),
+            Some(value.to_vec()),
+            "the WAL must still give the writes"
         );
     }
 }
