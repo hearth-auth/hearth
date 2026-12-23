@@ -41,7 +41,7 @@ func assertCall(t *testing.T, got orgCall, method, path string) {
 	if got.method != method || got.path != path {
 		t.Errorf("request = %s %s, want %s %s", got.method, got.path, method, path)
 	}
-	if got.realm != "r1" || got.auth != "Bearer tok" {
+	if got.realm != testAdminRealm || got.auth != "Bearer tok" {
 		t.Errorf("auth headers: X-Realm-ID=%q Authorization=%q", got.realm, got.auth)
 	}
 }

@@ -24,7 +24,7 @@ import "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 client := hearth.NewClient("https://hearth.example.com/realms/<your-realm>", "<your-realm>")
 ```
 
-The second argument is the realm's name or its UUID (Hearth v5.0.0+); both are accepted on every endpoint, magic link included.
+The realm is given by its name — in the address as `/realms/<name>`, or in the second argument. Every call goes under that issuer and sends no `X-Realm-ID` header. A realm UUID is refused with `*ConfigurationError`; the main client speaks realm names, not UUIDs.
 
 `Client` wraps the Hearth HTTP API for auth code flows, token management, JWKS retrieval, and live RBAC claim resolution. All methods are safe to call concurrently.
 
@@ -193,8 +193,11 @@ if err != nil {
 `AdminClient` wraps the `/admin/*` endpoints. Obtain one from any `Client` instance using a bearer token that carries the `hearth.admin` permission.
 
 ```go
-admin := client.Admin(accessToken)
+admin := client.Admin(accessToken, realmUUID)
 ```
+
+The admin API addresses a realm by its UUID (`GET /admin/realms`, or the realm page of the
+console), not by the name the main client uses; a name is a `*ConfigurationError`.
 
 `AdminClient` is a thin layer over a client generated from Hearth's OpenAPI document
 (`generated/admin`, regenerated with `make sdk-admin-gen` from the repository root; never
@@ -316,8 +319,11 @@ if err != nil {
 // resp.AccessToken  — short-lived JWT with hearth.admin permission
 // resp.RefreshToken — opaque refresh token
 
-client := hearth.NewClient("http://localhost:8420", resp.RealmID)
-admin  := client.Admin(resp.AccessToken)
+// The main client speaks the realm's NAME (use its /realms/<name> address, or
+// look the name up with admin.GetRealm(resp.RealmID)). The admin API uses the
+// realm's UUID, which the bootstrap returns.
+client := hearth.NewClient("http://localhost:8420/realms/<realm-name>", "")
+admin  := client.Admin(resp.AccessToken, resp.RealmID)
 ```
 
 ---

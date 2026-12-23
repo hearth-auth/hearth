@@ -45,7 +45,7 @@ func (c *Client) BeginLogin(ctx context.Context, redirectURI string, scopes ...s
 		scope = strings.Join(scopes, " ")
 	}
 
-	authURL, err := url.Parse(c.baseURL + "/authorize")
+	authURL, err := url.Parse(c.issuer + "/authorize")
 	if err != nil {
 		return BeginLoginResult{}, fmt.Errorf("invalid base_url: %w", err)
 	}

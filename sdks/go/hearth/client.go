@@ -16,7 +16,7 @@ import (
 	"time"
 
 	josejson "github.com/go-jose/go-jose/v4/json"
-	"github.com/google/uuid"
+	"regexp"
 )
 
 // Client is a Go client for the Hearth identity API.
@@ -125,20 +125,6 @@ func WithJWKSTTL(ttl time.Duration) ClientOption {
 	}
 }
 
-// setRealmHeader sends X-Realm-ID only when the client's realm is a UUID and
-// the request goes to a global endpoint. A realm endpoint
-// (/realms/{realm}/...) names the realm in its path, and the server refuses a
-// header that does not resolve to that realm (400 realm_mismatch). A realm
-// NAME is never a valid value.
-func (c *Client) setRealmHeader(req *http.Request) {
-	if strings.Contains(req.URL.Path, "/realms/") {
-		return
-	}
-	if _, err := uuid.Parse(c.realmID); err == nil {
-		req.Header.Set("X-Realm-ID", c.realmID)
-	}
-}
-
 // NewClient creates a new Hearth client.
 //
 // Every outbound HTTP call is bounded by DefaultHTTPTimeout; WithHTTPTimeout
@@ -161,28 +147,40 @@ func NewClient(baseURL, realmID string, opts ...ClientOption) *Client {
 }
 
 // splitBase derives (root, issuer, realm) from the configured address, once at
-// construction. An address ending in /realms/{name} (a trailing slash allowed,
-// any path before it kept as the root, {name} decoded once) gives root = the
-// rest and realm = that name; otherwise root = the address and realm = the
-// setting. A setting that is a different realm *name* is a configuration error;
-// a UUID setting may name the same realm, so the paths use the name and
-// X-Realm-ID the setting. issuer is {root}/realms/{realm}.
+// construction. The realm is given by its NAME: an address ending in
+// /realms/{name} (a trailing slash allowed, any path before it kept as the root,
+// {name} decoded once), or the root address plus the realm name. A realmID in
+// the form of a UUID is refused — the server knows no UUID in the path — as is a
+// realmID that disagrees with the address, or an address carrying a query or
+// fragment. issuer is {root}/realms/{realm}; every realm call goes under it.
 func splitBase(baseURL, realmID string) (root, issuer, realm string, cfgErr error) {
+	if isUUID(realmID) {
+		return "", "", "", &ConfigurationError{
+			Field:   "realmID",
+			Message: "realmID is a UUID; use the realm's name or its address",
+		}
+	}
 	base := strings.TrimRight(baseURL, "/")
 	root = base
 	urlRealm := ""
 	if u, err := url.Parse(base); err == nil {
+		if u.RawQuery != "" || u.Fragment != "" {
+			return "", "", "", &ConfigurationError{
+				Field:   "baseURL",
+				Message: "the base URL must not carry a query or fragment",
+			}
+		}
+		// u.Path is already unescaped once by url.Parse; do not unescape again.
 		segs := strings.Split(u.Path, "/")
 		if len(segs) >= 2 && segs[len(segs)-2] == "realms" && segs[len(segs)-1] != "" {
-			if name, derr := url.PathUnescape(segs[len(segs)-1]); derr == nil {
-				urlRealm = name
-				u.Path = strings.Join(segs[:len(segs)-2], "/")
-				root = strings.TrimRight(u.String(), "/")
-			}
+			urlRealm = segs[len(segs)-1]
+			u.Path = strings.Join(segs[:len(segs)-2], "/")
+			u.RawPath = ""
+			root = strings.TrimRight(u.String(), "/")
 		}
 	}
 	if urlRealm != "" {
-		if realmID != "" && !isUUID(realmID) && realmID != urlRealm {
+		if realmID != "" && realmID != urlRealm {
 			return "", "", "", &ConfigurationError{
 				Field:   "baseURL",
 				Message: "the realm in the base URL does not match the configured realm",
@@ -200,20 +198,12 @@ func splitBase(baseURL, realmID string) (root, issuer, realm string, cfgErr erro
 	return root, issuer, realm, nil
 }
 
-func isUUID(s string) bool {
-	_, err := uuid.Parse(s)
-	return err == nil
-}
+var hyphenatedUUID = regexp.MustCompile(
+	`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`,
+)
 
-// realmScopedBase picks the base URL for a realm-scoped root endpoint (live
-// permissions, the decision). When the realm name is known it sits in the
-// issuer path, which addresses the realm directly (setRealmHeader then sends no
-// X-Realm-ID); only a bare realm UUID keeps the root path plus the header.
-func (c *Client) realmScopedBase() string {
-	if c.realm != "" && isUUID(c.realm) {
-		return c.baseURL
-	}
-	return c.issuer
+func isUUID(s string) bool {
+	return hyphenatedUUID.MatchString(s)
 }
 
 // Bootstrap calls POST /admin/bootstrap in dev mode.
@@ -247,7 +237,8 @@ func (c *Client) RegisterClient(
 		token = accessToken[0]
 	}
 	var result OAuthClient
-	if err := c.postWithToken(ctx, "/clients", req, &result, token); err != nil {
+	path := strings.TrimPrefix(c.issuer, c.baseURL) + "/clients"
+	if err := c.postWithToken(ctx, path, req, &result, token); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -272,7 +263,8 @@ func (c *Client) Authorize(
 		token = accessToken[0]
 	}
 	var result AuthorizeResponse
-	if err := c.postWithToken(ctx, "/authorize", req, &result, token); err != nil {
+	path := strings.TrimPrefix(c.issuer, c.baseURL) + "/authorize"
+	if err := c.postWithToken(ctx, path, req, &result, token); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -418,11 +410,10 @@ func (c *Client) InOrg(ctx context.Context, token, orgID string) bool {
 // GET /v1/me/permissions. Returns the claim set as the server resolves
 // it right now — not the possibly-stale set baked into the JWT.
 func (c *Client) Permissions(ctx context.Context, token string) (*MePermissionsResponse, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, "GET", c.realmScopedBase()+"/v1/me/permissions", nil)
+	httpReq, err := http.NewRequestWithContext(ctx, "GET", c.issuer+"/v1/me/permissions", nil)
 	if err != nil {
 		return nil, err
 	}
-	c.setRealmHeader(httpReq)
 	httpReq.Header.Set("Authorization", "Bearer "+token)
 
 	var result MePermissionsResponse
@@ -443,7 +434,6 @@ func (c *Client) UserInfo(ctx context.Context, accessToken string) (*UserInfoRes
 	if err != nil {
 		return nil, err
 	}
-	c.setRealmHeader(httpReq)
 	httpReq.Header.Set("Authorization", "Bearer "+accessToken)
 
 	var result UserInfoResponse
@@ -487,7 +477,6 @@ func (c *Client) Introspect(ctx context.Context, req IntrospectRequest) (*Intros
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	c.setRealmHeader(httpReq)
 
 	var result IntrospectResponse
 	if err := doRequest(c.http, httpReq, &result); err != nil {
@@ -507,12 +496,11 @@ func (c *Client) CheckPermission(ctx context.Context, token string, req CheckPer
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.realmScopedBase()+"/oauth/authorize", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.issuer+"/oauth/authorize", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	c.setRealmHeader(httpReq)
 	httpReq.Header.Set("Authorization", "Bearer "+token)
 
 	var result CheckPermissionResponse
@@ -532,11 +520,16 @@ func (c *Client) CheckPermission(ctx context.Context, token string, req CheckPer
 	return &result, nil
 }
 
-// Admin creates an AdminClient using the given access token.
-func (c *Client) Admin(accessToken string) *AdminClient {
+// Admin creates an AdminClient for the given access token and realm.
+//
+// realmID is the realm's UUID, which the admin API reads from X-Realm-ID; the
+// main client's realm name does not work there. Find it with GET /admin/realms
+// or on the realm page of the console. A value that is not a UUID is refused on
+// the first call.
+func (c *Client) Admin(accessToken, realmID string) *AdminClient {
 	return &AdminClient{
 		baseURL:     c.baseURL,
-		realmID:     c.realmID,
+		realmID:     realmID,
 		accessToken: accessToken,
 		http:        c.http,
 	}
@@ -559,7 +552,6 @@ func (c *Client) postWithToken(ctx context.Context, path string, body, result an
 		return err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	c.setRealmHeader(httpReq)
 	if token != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+token)
 	}

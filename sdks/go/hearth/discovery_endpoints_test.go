@@ -22,9 +22,9 @@ import (
 	"testing"
 )
 
-// realmUUID is a realm id: the client sends it as X-Realm-ID, but only to an
-// endpoint whose path does not name the realm.
-const realmUUID = "e6efc997-46c2-4b55-b100-f7c125e9b39a"
+// realmName is the realm the stub's discovery advertises; every call goes under
+// its issuer, and no X-Realm-ID is ever sent from the main client.
+const realmName = "acme"
 
 // oauthDiscovery is the discovery document of a Hearth issuer: every endpoint
 // hangs off the issuer URL, as Hearth's own discovery documents advertise them.
@@ -278,7 +278,7 @@ func TestFlows_UseDiscoveredRealmEndpoints(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := newRealmStub(t)
-			c := NewClient(stub.URL(), realmUUID, WithClientCredentials("svc", "s3cret"))
+			c := NewClient(stub.URL(), realmName, WithClientCredentials("svc", "s3cret"))
 			if err := tc.call(t.Context(), c); err != nil {
 				t.Fatalf("%s: unexpected error %T: %v", tc.name, err, err)
 			}
@@ -307,11 +307,9 @@ func TestFlows_UseDiscoveredRealmEndpoints(t *testing.T) {
 	}
 }
 
-// Regression — Go sends X-Realm-ID to the token endpoint. The realm endpoints
-// name the realm in their path, so they get no header: the server answers
-// `400 realm_mismatch` to a header that does not resolve to that realm. The
-// global endpoints read the realm from the header, so a realm UUID is still
-// sent there; a realm NAME is never a valid X-Realm-ID.
+// The main client never sends X-Realm-ID: every call goes under the realm
+// issuer, whose path names the realm, whatever token endpoint discovery
+// advertises.
 func TestTokenRequest_RealmHeader(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -319,10 +317,8 @@ func TestTokenRequest_RealmHeader(t *testing.T) {
 		realm     string
 		want      string
 	}{
-		{name: "realm endpoint, realm name", tokenPath: "/realms/conformance/token", realm: "conformance"},
-		{name: "realm endpoint, realm UUID", tokenPath: "/realms/conformance/token", realm: realmUUID},
-		{name: "global endpoint, realm name", tokenPath: "/token", realm: "conformance"},
-		{name: "global endpoint, realm UUID", tokenPath: "/token", realm: realmUUID, want: realmUUID},
+		{name: "realm endpoint", tokenPath: "/realms/conformance/token", realm: "conformance"},
+		{name: "global endpoint", tokenPath: "/token", realm: "conformance"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var (
@@ -367,7 +363,7 @@ func TestTokenRequest_RealmHeader(t *testing.T) {
 // Scenario: Discovery is fetched once.
 func TestDiscovery_FetchedOncePerClient(t *testing.T) {
 	stub := newRealmStub(t)
-	c := NewClient(stub.URL(), realmUUID, WithClientCredentials("svc", "s3cret"))
+	c := NewClient(stub.URL(), realmName, WithClientCredentials("svc", "s3cret"))
 	ctx := t.Context()
 	if _, err := c.ClientCredentials(ctx); err != nil {
 		t.Fatalf("ClientCredentials: %v", err)
@@ -451,7 +447,7 @@ func TestClientCredentials_DiscoveryFailureIsDiscoveryError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, realmUUID, WithClientCredentials("svc", "s3cret"))
+	c := NewClient(srv.URL, realmName, WithClientCredentials("svc", "s3cret"))
 	_, err := c.ClientCredentials(t.Context())
 	var discErr *DiscoveryError
 	if !errors.As(err, &discErr) {

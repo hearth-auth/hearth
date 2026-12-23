@@ -948,7 +948,7 @@ func TestExchangeMagicLink_RaisesAPIErrorOnInvalidToken(t *testing.T) {
 
 func TestStartWebAuthnRegistration_ReturnsOptions(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/webauthn/register/begin" {
+		if r.URL.Path != "/realms/realm-1/webauthn/register/begin" {
 			t.Errorf("unexpected path: %q", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -984,7 +984,7 @@ func TestStartWebAuthnRegistration_ReturnsOptions(t *testing.T) {
 
 func TestFinishWebAuthnRegistration_ReturnsCredential(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/webauthn/register/complete" {
+		if r.URL.Path != "/realms/realm-1/webauthn/register/complete" {
 			t.Errorf("unexpected path: %q", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -1014,7 +1014,7 @@ func TestFinishWebAuthnRegistration_ReturnsCredential(t *testing.T) {
 
 func TestStartWebAuthnAuthentication_ReturnsOptions(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/webauthn/auth/begin" {
+		if r.URL.Path != "/realms/realm-1/webauthn/auth/begin" {
 			t.Errorf("unexpected path: %q", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -1040,7 +1040,7 @@ func TestStartWebAuthnAuthentication_ReturnsOptions(t *testing.T) {
 
 func TestFinishWebAuthnAuthentication_NamesTheUser(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/webauthn/auth/complete" {
+		if r.URL.Path != "/realms/realm-1/webauthn/auth/complete" {
 			t.Errorf("unexpected path: %q", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")

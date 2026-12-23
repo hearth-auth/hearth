@@ -61,14 +61,18 @@ All notable changes to `hearth-go` are documented here.
   roles, permissions and groups.
 
 ### Changed
-- **The base URL accepts the realm issuer or the host root.** The first argument to `NewClient`
-  may be the realm issuer Hearth advertises (e.g. `https://hearth.example.com/realms/acme`) or
-  the server root; discovery, the expected `iss` and the realm-scoped paths are derived from
-  whichever you set, so both configure every call. A realm argument that names a different realm
-  than a `/realms/{name}` base URL is a `*ConfigurationError`, surfaced from the first call.
-  `Permissions` and `CheckPermission` reach the realm by its path (no `X-Realm-ID`) when the realm
-  name is known, so one client can both verify realm tokens and run live permissions and the
-  decision; only a bare realm UUID keeps the host-root path with the header.
+- **The realm is given by its name, and every call goes under the issuer.** The first argument to
+  `NewClient` may be the realm issuer Hearth advertises (e.g. `https://hearth.example.com/realms/acme`)
+  or the server root with the realm name in the second argument; discovery, the expected `iss` and
+  every realm call are derived from whichever you set, and no request carries an `X-Realm-ID`
+  header. One client both verifies realm tokens and runs live permissions and the decision. A realm
+  argument in the form of a UUID is a `*ConfigurationError` at construction (use the realm's name or
+  its address), as is one that names a different realm than a `/realms/{name}` base URL, or a base
+  URL carrying a query or fragment.
+- **BREAKING: `Admin(accessToken, realmID)` takes the realm's UUID.** The admin API addresses a
+  realm by its UUID (`GET /admin/realms`, or the realm page of the console), not by the name the
+  main client uses; a name is a `*ConfigurationError`. `Admin` no longer derives the realm from
+  the main client.
 - **`CheckPermission` raises a `*ConfigurationError` on a `400`.** It still fails closed
   (`Allowed=false`, no error) on a network error or a `5xx`, but a `400` — a malformed request,
   e.g. a misconfigured realm — now returns an error instead of a silent denial.

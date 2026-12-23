@@ -6,7 +6,6 @@ import (
 )
 
 func TestSplitBase(t *testing.T) {
-	const uuidSetting = "11111111-1111-1111-1111-111111111111"
 	for _, tc := range []struct {
 		name       string
 		base       string
@@ -17,13 +16,9 @@ func TestSplitBase(t *testing.T) {
 	}{
 		{"root and name", "https://h.example.com", "acme",
 			"https://h.example.com", "acme", "https://h.example.com/realms/acme"},
-		{"root and UUID", "https://h.example.com", uuidSetting,
-			"https://h.example.com", uuidSetting, "https://h.example.com/realms/" + uuidSetting},
 		{"issuer and nothing", "https://h.example.com/realms/acme", "",
 			"https://h.example.com", "acme", "https://h.example.com/realms/acme"},
 		{"issuer and same name", "https://h.example.com/realms/acme", "acme",
-			"https://h.example.com", "acme", "https://h.example.com/realms/acme"},
-		{"issuer and UUID", "https://h.example.com/realms/acme", uuidSetting,
 			"https://h.example.com", "acme", "https://h.example.com/realms/acme"},
 		{"path prefix", "https://h.example.com/auth/realms/acme", "acme",
 			"https://h.example.com/auth", "acme", "https://h.example.com/auth/realms/acme"},
@@ -48,13 +43,28 @@ func TestSplitBase(t *testing.T) {
 	}
 }
 
-func TestSplitBaseRejectsAConflictingRealmName(t *testing.T) {
-	_, _, _, err := splitBase("https://h.example.com/realms/acme", "other")
-	var cfg *ConfigurationError
-	if err == nil {
-		t.Fatal("expected a configuration error for a conflicting realm name")
-	}
-	if !errors.As(err, &cfg) {
-		t.Fatalf("expected *ConfigurationError, got %T: %v", err, err)
+func TestSplitBaseRejects(t *testing.T) {
+	const uuidSetting = "11111111-1111-1111-1111-111111111111"
+	for _, tc := range []struct {
+		name    string
+		base    string
+		setting string
+	}{
+		{"a realm UUID setting", "https://h.example.com", uuidSetting},
+		{"a realm UUID even next to an address", "https://h.example.com/realms/acme", uuidSetting},
+		{"a realm name that conflicts with the address", "https://h.example.com/realms/acme", "other"},
+		{"a base URL with a query", "https://h.example.com/realms/acme?x=1", ""},
+		{"a base URL with a fragment", "https://h.example.com/realms/acme#x", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, _, err := splitBase(tc.base, tc.setting)
+			var cfg *ConfigurationError
+			if err == nil {
+				t.Fatal("expected a configuration error")
+			}
+			if !errors.As(err, &cfg) {
+				t.Fatalf("expected *ConfigurationError, got %T: %v", err, err)
+			}
+		})
 	}
 }
