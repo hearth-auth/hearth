@@ -32,7 +32,6 @@ pub(super) async fn asks_for_the_current_password(
 
 pub(super) async fn change_required_password(
     state: &Arc<WebState>,
-    headers: &HeaderMap,
     realm: &RealmId,
     user_id: &UserId,
     token: &str,
@@ -64,11 +63,8 @@ pub(super) async fn change_required_password(
         Err(crate::identity::KdfGateError::Overloaded { retry_after }) => {
             return Err(super::super::handlers::kdf_shed_html_response(
                 state,
-                headers,
                 retry_after,
-                None,
-                None,
-                None,
+                Some("/required-action/UPDATE_PASSWORD".to_string()),
             ));
         }
         Err(crate::identity::KdfGateError::Join(e)) => {
@@ -140,6 +136,15 @@ pub(super) async fn record_password_updated(
         );
     }
 
+    crate::protocol::sign_in_change_mail::notify_sign_in_change(
+        &state.identity,
+        state.email.as_ref(),
+        &state.audit,
+        realm,
+        user_id,
+        crate::identity::email::SignInChange::Password,
+    )
+    .await;
     if let Err(e) = state.audit.append(&CreateAuditEvent {
         realm_id: realm.clone(),
         actor: user_id.as_uuid().to_string(),

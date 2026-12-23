@@ -9,9 +9,9 @@ use axum::Form;
 use crate::core::{FormSecret, UserId};
 use crate::identity::SessionContext;
 use crate::identity::{IdentityError, Realm};
-use crate::protocol::client_info::{build_session_context, PeerAddr};
+use crate::protocol::client_info::PeerAddr;
 
-use super::super::auth::{issue_auth_cookies, revoke_prior_session_cookie, IssuedCookies};
+use super::super::auth::{issue_auth_cookies, IssuedCookies};
 use super::super::link_token;
 use super::super::templates::render_status;
 use super::super::WebState;
@@ -89,7 +89,7 @@ async fn magic_link_page_impl(
             state.realm_theme_url_for(realm.id()),
             true,
         ),
-        None => magic_link_expired(state, &realm, &action_prefix),
+        None => magic_link_expired(state, headers, &realm, &action_prefix),
     }
 }
 
@@ -110,7 +110,13 @@ async fn magic_link_post(
     }
 }
 
-fn magic_link_expired(state: &WebState, realm: &Realm, action_prefix: &str) -> Response {
+fn magic_link_expired(
+    state: &WebState,
+    headers: &HeaderMap,
+    realm: &Realm,
+    action_prefix: &str,
+) -> Response {
+    let token = super::auth::PageToken::of(state, headers);
     let mut tmpl = LoginTemplate::new(
         Some(
             "This sign-in link has expired or has already been used. \
@@ -127,7 +133,8 @@ fn magic_link_expired(state: &WebState, realm: &Realm, action_prefix: &str) -> R
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
     tmpl.new_magic_link_url = Some(format!("{action_prefix}/login"));
-    render_status(&tmpl, StatusCode::BAD_REQUEST)
+    tmpl.csrf = Some(token.value.clone());
+    token.keep(render_status(&tmpl, StatusCode::BAD_REQUEST))
 }
 
 async fn magic_link_redeem_impl(
@@ -145,7 +152,8 @@ async fn magic_link_redeem_impl(
         Err(resp) => return resp,
     };
 
-    let expired = |state: &Arc<WebState>| magic_link_expired(state, &realm, &action_prefix);
+    let expired =
+        |state: &Arc<WebState>| magic_link_expired(state, headers, &realm, &action_prefix);
 
     let Some(token) = token.filter(|t| !t.trim().is_empty()) else {
         return expired(&state);
@@ -153,7 +161,7 @@ async fn magic_link_redeem_impl(
 
     let session_ctx = SessionContext {
         sign_in: crate::identity::SignInMethod::Inbox,
-        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+        ..super::required_action::client_context(&state, headers, peer_addr)
     };
     let identity = state.identity_for(&session_ctx);
     let crate::identity::MagicLinkSignIn {
@@ -177,6 +185,8 @@ async fn magic_link_redeem_impl(
             return internal_error_response();
         }
     };
+    let waiting =
+        super::super::confirm_link::link_waiting_for(&state, headers, realm.name(), &user_id).await;
     let first = super::auth::FirstFactor::Inbox;
     match super::second_factor::second_factor_step(&state, &realm, &user, first).await {
         Ok(Some(step)) => {
@@ -187,7 +197,7 @@ async fn magic_link_redeem_impl(
                 step,
                 first,
                 access_generation,
-                None,
+                waiting.as_deref(),
                 secure,
             );
         }
@@ -202,7 +212,7 @@ async fn magic_link_redeem_impl(
         &state,
         realm.id(),
         &user_id,
-        None,
+        waiting.as_deref(),
         &session_ctx,
         access_generation,
         first,
@@ -215,14 +225,13 @@ async fn magic_link_redeem_impl(
         return ra_response;
     }
 
-    revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
-
     match start_magic_link_session(
         &state,
         &realm,
         &user_id,
         access_generation,
         &session_ctx,
+        waiting.as_deref().unwrap_or("/ui"),
         secure,
     )
     .await
@@ -241,6 +250,7 @@ async fn start_magic_link_session(
     user_id: &UserId,
     access_generation: uuid::Uuid,
     session_ctx: &SessionContext,
+    return_to: &str,
     secure: bool,
 ) -> Result<Response, IdentityError> {
     let session = state
@@ -254,7 +264,7 @@ async fn start_magic_link_session(
     } = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
     state.set_current_realm(realm.id().clone());
 
-    let mut response = Redirect::to("/ui").into_response();
+    let mut response = Redirect::to(return_to).into_response();
     append_cookie(&mut response, &session_cookie);
     append_cookie(&mut response, &csrf_cookie);
     append_cookie(

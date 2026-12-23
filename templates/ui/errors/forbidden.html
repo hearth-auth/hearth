@@ -6,7 +6,7 @@
     <svg class="h-8 w-8 text-warning-fg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
   </div>
   <h1 class="mb-2 font-display text-2xl font-medium text-ht-content-primary">Forbidden</h1>
-  <p class="mb-6 text-sm text-ht-content-muted">You do not have permission to view this page.</p>
-  <a href="/ui/" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Return to the dashboard</a>
+  <p class="mb-6 text-sm text-ht-content-muted">{{ detail }}</p>
+  <a href="{{ back_href }}" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">{{ back_label }}</a>
 </div>
 {% endblock %}

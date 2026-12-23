@@ -10,11 +10,9 @@ use crate::identity::Realm;
 use crate::identity::{
     AuthenticationOptions, CompleteAuthenticationParams, IdentityError, SessionContext,
 };
-use crate::protocol::client_info::{build_session_context, PeerAddr};
+use crate::protocol::client_info::PeerAddr;
 
-use super::super::auth::{
-    issue_auth_cookies, revoke_prior_session_cookie, sanitize_return_to, IssuedCookies,
-};
+use super::super::auth::{issue_auth_cookies, sanitize_return_to, IssuedCookies};
 use super::super::WebState;
 use super::dashboard::append_cookie;
 use super::realm_resolution::{resolve_admin_realm, resolve_pre_auth_realm, PreAuthRealm};
@@ -150,7 +148,7 @@ pub async fn passkey_login_complete_admin(
 
 pub(super) fn guard_ip_of(session_ctx: &SessionContext) -> Option<std::net::IpAddr> {
     session_ctx
-        .ip_address
+        .limit_address
         .as_deref()
         .and_then(|s| s.parse::<std::net::IpAddr>().ok())
 }
@@ -177,7 +175,7 @@ async fn passkey_login_complete_with_realm(
     peer_addr: SocketAddr,
 ) -> Response {
     use base64::Engine as _;
-    let session_ctx = build_session_context(&headers, peer_addr, &state.trusted_proxies);
+    let session_ctx = super::required_action::client_context(&state, &headers, peer_addr);
 
     let guard_ip = guard_ip_of(&session_ctx);
     if let Err(response) = crate::protocol::abuse_challenge::gate_api_sign_in(
@@ -292,49 +290,37 @@ async fn passkey_second_factor_gate(
             return Some(refuse());
         }
     };
-    let mfa_required = match state
-        .identity
-        .effective_mfa_requirement(realm.id(), user_id, None)
-        .await
-    {
-        Ok(required) => required,
-        Err(e) => {
-            tracing::warn!(error = %e, "passkey-login: MFA-requirement lookup failed");
-            return Some(refuse());
-        }
-    };
     let first = if user_verified {
         super::auth::FirstFactor::VerifiedPasskey
     } else {
         super::auth::FirstFactor::Passkey
     };
-    let owed = match super::second_factor::non_passkey_factor_step(state, realm, &user, first).await
-    {
-        Ok(Some(super::second_factor::SecondFactorStep::Otp(_)))
-            if !user_verified && mfa_required =>
-        {
-            None
-        }
-        Ok(step) => step,
+    let steps = async {
+        let step = super::second_factor::sign_in_step(state, realm, &user, first).await?;
+        let owed = super::second_factor::second_factor_step(state, realm, &user, first).await?;
+        Ok::<_, crate::identity::IdentityError>((step, owed))
+    };
+    let (step, owed) = match steps.await {
+        Ok(steps) => steps,
         Err(e) => {
             tracing::warn!(error = %e, "passkey-login: second-factor lookup failed");
             return Some(refuse());
         }
     };
 
-    if let Some(step) = owed {
+    if let Some(owed) = owed {
         let redirect = super::second_factor::redirect_to_second_factor(
             state,
             realm.id(),
             user_id,
-            step,
+            owed,
             first,
             auth_result.access_generation(),
             return_to,
             secure,
         );
         let mut response =
-            axum::Json(serde_json::json!({ "redirect": step.path() })).into_response();
+            axum::Json(serde_json::json!({ "redirect": owed.path() })).into_response();
         for cookie in redirect
             .headers()
             .get_all(header::SET_COOKIE)
@@ -346,7 +332,7 @@ async fn passkey_second_factor_gate(
         return Some(response);
     }
 
-    if !user_verified && mfa_required {
+    if step == crate::identity::SignInStep::VerifyPasskeyUser {
         return Some(
             (
                 StatusCode::FORBIDDEN,
@@ -446,7 +432,6 @@ async fn passkey_complete_for_user(
         return super::second_factor::redirect_as_json(&ra);
     }
 
-    revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
     start_passkey_session(state, realm, &auth_result, &session_ctx, return_to, secure).await
 }
 

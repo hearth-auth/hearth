@@ -34,6 +34,7 @@ pub mod prelude;
 pub mod ra_token;
 pub mod search;
 pub(crate) mod search_index;
+pub mod second_factors;
 pub mod sessions;
 pub mod signing_key_probe;
 pub mod step_up;
@@ -95,9 +96,13 @@ pub use operator_token::{
     OPERATOR_TOKEN_MIN_TTL,
 };
 pub use paging::{cap_page_size, credential_scan_prefix_for_migration, MAX_PAGE_SIZE};
+pub use second_factors::{
+    FactorEnrolment, OfferedMethods, SecondFactor, SecondFactors, SignInStep,
+};
 pub use step_up::{
-    has_step_up_credential, password_retry_after, totp_retry_after, verify_operator_step_up,
-    verify_step_up, SecondFactorProof, StepUpAssertion, StepUpError, StepUpProof,
+    password_retry_after, set_up_needs_new_sign_in, step_up_need, step_up_takes_a_tap,
+    totp_retry_after, verify_operator_step_up, verify_step_up, SecondFactorProof, SignedIn,
+    StepUpAssertion, StepUpError, StepUpNeed, StepUpProof,
 };
 pub use tokens::{
     decode_claims_unverified, validate_token_with_time, verify_assertion_signature,
@@ -105,23 +110,24 @@ pub use tokens::{
     JwksDocument, JwtAssertionClaims, RsaIdTokenSigningKey, SigningKey, TokenClaims, TokenConfig,
     TokenPair, RSA_ID_TOKEN_MIN_MODULUS_BITS, RSA_ID_TOKEN_MODULUS_BITS,
 };
-pub use totp::{RecoveryCodes, TotpEnrollment};
+pub use totp::{is_totp_code, RecoveryCodes, TotpEnrollment};
 pub use types::{
     canonicalize_scopes, ApprovalWebhookConfig, AttributeDefinition, AttributeDefinitions,
     AttributeType, AuthorizationScopes, BreachCheckConfig, BulkResult, CidrPolicy, ConsentDecision,
     ConsentDisclosure, ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry, ConsentRecord,
     ConsentState, ConsentSurface, CreateInvitationRequest, CreateOrganizationRequest,
-    CreateRealmRequest, CreateUserRequest, CreateWebhookRequest, CredentialExport, DcrPolicy,
-    DemoSeedOutcome, DemoSeedSpec, FederationLinkExport, ImportClientRequest, ImportRecords,
-    ImportUserRequest, InvitationStatus, MfaFactorExport, MfaProof, MigrationReport, Organization,
-    OrganizationConfig, OrganizationInvitation, OrganizationMembership, OrganizationRole,
-    OrganizationStatus, Page, PasswordEmail, PasswordEmailKind, PasswordPolicy,
-    PendingAuthorizationRequest, RawCredential, Realm, RealmConfig, RealmQuotaConfig, RealmStatus,
-    RegisterUserRequest, RegisterUserResponse, RegistrationPolicy, RequiredAction,
-    RestoredUserState, ScimMappingExport, ScimMappingKind, Session, SessionContext,
-    SessionLimitPolicy, SignInMethod, UpdateOrganizationRequest, UpdateRealmRequest,
-    UpdateUserRequest, UpdateWebhookRequest, User, UserStatus, VerificationOrigin,
-    WebAuthnAttestationPolicy, Webhook,
+    CreateRealmRequest, CreateScimUserRequest, CreateUserRequest, CreateWebhookRequest,
+    CredentialExport, DcrPolicy, DemoSeedOutcome, DemoSeedSpec, ExternalIdChange,
+    FederationLinkExport, ImportClientRequest, ImportRecords, ImportUserRequest, InvitationStatus,
+    MfaFactorExport, MfaProof, MigrationReport, Organization, OrganizationConfig,
+    OrganizationInvitation, OrganizationMembership, OrganizationRole, OrganizationStatus, Page,
+    PasswordEmail, PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest, RawCredential,
+    Realm, RealmConfig, RealmQuotaConfig, RealmStatus, RegisterUserRequest, RegisterUserResponse,
+    RegistrationPolicy, RequiredAction, RestoredUserState, ScimMappingExport, ScimMappingKind,
+    ScimMembersStored, Session, SessionContext, SessionLimitPolicy, SignInMethod,
+    UpdateOrganizationRequest, UpdateRealmRequest, UpdateScimOrganizationRequest,
+    UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest, User, UserStatus,
+    VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
     AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentCredential,
@@ -130,10 +136,10 @@ pub use types::{
     CreateAgentApiKeyResponse, CreateAgentRequest, CreateApprovalRequestInput,
     CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest, CrossRealmTrustPolicy,
     DelegationGrantEntry, DeriveAatRequest, IssueAatRequest, ListAgentsQuery, PlaintextApiKey,
-    ProtectedResource, ProtectedResourceReconcileReport, RegisterProtectedResourceRequest,
-    RetiringSigningKeyExport, RevocationExport, Rfc8693Request, Rfc8693Response,
-    StoredDelegationGrant, TransactionTokenClaims, TransactionTokenResponse, UpdateAgentRequest,
-    UpdateProtectedResourceRequest,
+    ProtectedResource, ProtectedResourceReconcileReport, RealmRestoreStart,
+    RegisterProtectedResourceRequest, RestoreRunId, RetiringSigningKeyExport, RevocationExport,
+    Rfc8693Request, Rfc8693Response, StoredDelegationGrant, TransactionTokenClaims,
+    TransactionTokenResponse, UpdateAgentRequest, UpdateProtectedResourceRequest,
 };
 pub use user_create_gate::{
     init_user_create_gate, user_create_gate, UserCreateGate, UserCreateGateConfig,
@@ -142,6 +148,7 @@ pub use user_create_gate::{
 };
 pub use validation::fuzz_validate_redirect_uri;
 pub(crate) use validation::{validate_cors_origin, validate_logout_uri, validate_realm_name};
+pub(crate) use webauthn::PASSKEY_ALGORITHMS;
 pub use webauthn::{
     fuzz_parse_webauthn, AuthenticationOptions, ClientExtensionResults,
     CompleteAuthenticationParams, LargeBlobInputs, LargeBlobOutputs, PrfInputs,

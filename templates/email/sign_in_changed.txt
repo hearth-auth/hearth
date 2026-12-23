@@ -1,0 +1,7 @@
+{{ what }} your {{ product_name }} account.
+
+If you did this, you can ignore this e-mail. If you did not, sign in, check the sign-in methods on your account page, and contact your administrator.
+{% if support_email.is_some() %}
+Need help? Contact {{ support_email.as_deref().unwrap_or_default() }}
+{% endif %}
+{% if custom_footer_text.is_some() %}{{ custom_footer_text.as_deref().unwrap_or_default() }}{% endif %}

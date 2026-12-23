@@ -7,11 +7,11 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::Router;
 
 use crate::core::{RealmId, UserId};
-use crate::identity::MfaProof;
+use crate::identity::{MfaProof, SessionContext};
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 use crate::protocol::dev_accounts::{self, DevAccounts};
 
-use super::auth::{issue_auth_cookies, revoke_prior_session_cookie, IssuedCookies};
+use super::auth::{issue_auth_cookies, IssuedCookies};
 use super::handlers::append_cookie;
 use super::templates::render;
 use super::WebState;
@@ -67,7 +67,7 @@ async fn start_session(
     state: &WebState,
     realm_id: &RealmId,
     user_id: &UserId,
-    ctx: &crate::identity::SessionContext,
+    ctx: &SessionContext,
 ) -> Result<crate::identity::Session, crate::identity::IdentityError> {
     let access_generation = state.identity.access_generation(realm_id, user_id)?;
     state
@@ -76,10 +76,15 @@ async fn start_session(
         .await
 }
 
-async fn token_pair(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> (String, String) {
-    let ctx = crate::identity::SessionContext {
+async fn token_pair(
+    state: &WebState,
+    realm_id: &RealmId,
+    user_id: &UserId,
+    client: &SessionContext,
+) -> (String, String) {
+    let ctx = SessionContext {
         mfa_proof: MfaProof::Proved,
-        ..Default::default()
+        ..client.clone()
     };
     let tokens = match start_session(state, realm_id, user_id, &ctx).await {
         Ok(session) => {
@@ -121,6 +126,7 @@ async fn account_view(
     key: &'static str,
     accounts: &DevAccounts,
     now: u64,
+    client: &SessionContext,
 ) -> Option<AccountView> {
     let (realm_id, user_id) = account_target(accounts, key)?;
     let (title, email, password, login_url) = if key == "console" {
@@ -159,18 +165,23 @@ async fn account_view(
         totp_secret,
         totp_code,
         totp_qr_svg,
-        access_token: token_pair(state, &realm_id, &user_id).await.0,
+        access_token: token_pair(state, &realm_id, &user_id, client).await.0,
     })
 }
 
-async fn console(State(state): State<Arc<WebState>>) -> Response {
+async fn console(
+    State(state): State<Arc<WebState>>,
+    PeerAddr(peer): PeerAddr,
+    headers: HeaderMap,
+) -> Response {
+    let client = build_session_context(&headers, peer, &state.trusted_proxies);
     let now = u64::try_from(state.clock.now().as_secs()).unwrap_or_default();
     let (accounts, error) =
         match dev_accounts::ensure(&state.identity, state.rbac.as_ref(), state.clock.now()).await {
             Ok(accounts) => {
                 let mut views = Vec::with_capacity(2);
                 for key in ["console", "realm"] {
-                    if let Some(view) = account_view(&state, key, &accounts, now).await {
+                    if let Some(view) = account_view(&state, key, &accounts, now, &client).await {
                         views.push(view);
                     }
                 }
@@ -232,7 +243,12 @@ async fn codes(State(state): State<Arc<WebState>>) -> Response {
     response
 }
 
-async fn credentials(State(state): State<Arc<WebState>>) -> Response {
+async fn credentials(
+    State(state): State<Arc<WebState>>,
+    PeerAddr(peer): PeerAddr,
+    headers: HeaderMap,
+) -> Response {
+    let client = build_session_context(&headers, peer, &state.trusted_proxies);
     let accounts =
         match dev_accounts::ensure(&state.identity, state.rbac.as_ref(), state.clock.now()).await {
             Ok(accounts) => accounts,
@@ -243,8 +259,9 @@ async fn credentials(State(state): State<Arc<WebState>>) -> Response {
         };
     let system = crate::identity::keys::system_realm_id();
     let (access_token, refresh_token) =
-        token_pair(&state, &accounts.realm_id, &accounts.realm_admin).await;
-    let (system_access_token, _) = token_pair(&state, &system, &accounts.system_admin).await;
+        token_pair(&state, &accounts.realm_id, &accounts.realm_admin, &client).await;
+    let (system_access_token, _) =
+        token_pair(&state, &system, &accounts.system_admin, &client).await;
     let mut response = axum::Json(serde_json::json!({
         "realm_id": accounts.realm_id.as_uuid().to_string(),
         "user_id": accounts.realm_admin.as_uuid().to_string(),
@@ -294,9 +311,8 @@ async fn sign_in(
         return StatusCode::NOT_FOUND.into_response();
     };
 
-    let mut ctx = build_session_context(&headers, peer, &state.trusted_proxies);
+    let mut ctx = super::required_action::client_context(&state, &headers, peer);
     ctx.mfa_proof = MfaProof::Proved;
-    revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
     let session = match start_session(&state, &realm_id, &user_id, &ctx).await {
         Ok(session) => session,
         Err(e) => {

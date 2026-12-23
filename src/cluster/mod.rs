@@ -1,6 +1,7 @@
 mod config;
 pub mod engine;
 pub(crate) mod error;
+mod leader_stamps;
 pub mod log_store;
 pub mod members;
 pub mod membership_plan;
@@ -39,7 +40,7 @@ pub trait MembershipAuditor: Send + Sync {
     fn record(&self, change: &members::MembershipAudit);
 }
 
-pub use config::{ClusterConfig, PeerConfig};
+pub use config::{is_wildcard_address, ClusterConfig, PeerConfig};
 pub use engine::{
     is_not_leader, ClusterBuildError, ClusterEngine, ClusterError, ClusterStorageAdapter,
     MembershipChange, StartUpReads, DEFAULT_MAX_WRITES_IN_FLIGHT,
@@ -53,8 +54,8 @@ pub use server::{
 };
 pub use state_machine::HearthStateMachine;
 pub use types::{
-    ClusterId, FollowerStamp, ForwardedWriteOutcome, HearthLogData, HearthLogResponse, HearthNode,
-    HearthRaftConfig, RaftCommand,
+    ClusterId, FollowerStamp, ForwardDeadline, ForwardedWriteOutcome, HearthLogData,
+    HearthLogResponse, HearthNode, HearthRaftConfig, RaftCommand,
 };
 pub use wire::{
     APPEND_BATCH_BYTES, MAX_COMMAND_BYTES, MAX_PEER_MESSAGE_BYTES, SNAPSHOT_CHUNK_BYTES,

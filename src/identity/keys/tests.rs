@@ -24,6 +24,26 @@ fn the_user_record_prefix_is_the_one_the_storage_engine_counts() {
 }
 
 #[test]
+fn every_rate_limit_row_has_the_prefix_of_a_node_local_row() {
+    for prefix in [
+        ATTEMPT_TRACKER_PREFIX,
+        IP_LOGIN_TRACKER_PREFIX,
+        MFA_TRACKER_PREFIX,
+        MAGIC_LINK_RL_PREFIX,
+        PASSWORD_RESET_RL_PREFIX,
+        REGISTRATION_EMAIL_RL_PREFIX,
+        PROMPT_NONE_TRACKER_PREFIX,
+    ] {
+        assert!(
+            prefix
+                .as_bytes()
+                .starts_with(crate::core::NODE_LOCAL_KEY_PREFIX),
+            "{prefix}"
+        );
+    }
+}
+
+#[test]
 fn the_live_session_prefix_is_the_one_the_storage_engine_counts() {
     assert_eq!(
         SESSION_LIVE_PREFIX.as_bytes(),

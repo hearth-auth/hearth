@@ -104,11 +104,11 @@ test = "system_realm_user_without_admin_permission_gets_403"
 cargo_args = "--test web_ui_admin"
 why = "RequireAdmin must 403 a system-realm session without the hearth.admin permission."
 find = '''
-        if is_admin {
+        if super::handlers::is_admin(&web_state, &session) {
             Ok(RequireAdmin(session))
 '''
 replace = '''
-        if is_admin || true {
+        if super::handlers::is_admin(&web_state, &session) || true {
             Ok(RequireAdmin(session))
 '''
 
@@ -181,16 +181,16 @@ test = "a_disabled_or_locked_user_gets_nothing"
 cargo_args = "--features hearth/dev-endpoints --test entry_point_invariants"
 why = "A disabled user must not get a session."
 find = '''
-            UserStatus::Disabled => return Err(IdentityError::Unauthorized),
-        }
+                UserStatus::Disabled => return Err(IdentityError::Unauthorized),
+            }
 
-        if !derived {
+            let mut change = RowChange {
 '''
 replace = '''
-            UserStatus::Disabled => {}
-        }
+                UserStatus::Disabled => {}
+            }
 
-        if !derived {
+            let mut change = RowChange {
 '''
 
 [[mutation]]

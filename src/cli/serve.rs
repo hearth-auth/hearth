@@ -101,8 +101,10 @@ pub(crate) async fn run_serve(
         .as_ref()
         .filter(|c| c.join_existing)
         .map(join_add_command);
-    let (mut engines, events) =
-        identity::load_identity(&config, &node, &joined, add_command.as_deref()).await?;
+    let (mut engines, events) = tokio::select! {
+        loaded = identity::load_identity(&config, &node, &joined, add_command.as_deref()) => loaded?,
+        reason = node.cluster.core_stopped() => return Err(raft_core_stopped(&reason)),
+    };
 
     let onboarding = setup::prepare_onboarding(&mut config, &node, &engines)?;
 
@@ -158,14 +160,13 @@ pub(crate) async fn run_serve(
     drop(node.start_up_reads);
 
     let drain_secs = config.operational.shutdown_timeout_secs;
-    spawn_shutdown_listener(shutdown_signal_tx, drain_secs);
+    let mut core_stop = drain_on_signal_or_core_stop(shutdown_signal_tx, drain_secs, &node.cluster);
 
     let mut drain_incomplete =
         serve_until_shutdown(&config, dev, protocol, &engines, tls, &shutdown_signal_rx).await?;
 
-    if !drain_peer_listeners(node.raft_server, &shutdown_signal_rx, drain_secs).await {
-        drain_incomplete = true;
-    }
+    drain_incomplete |=
+        !drain_peer_listeners(node.raft_server, &shutdown_signal_rx, drain_secs).await;
     node.cluster.shutdown().await;
 
     let _ = wh_shutdown_tx.send(());
@@ -173,6 +174,10 @@ pub(crate) async fn run_serve(
     flush_memtable_on_shutdown(node.storage.as_ref());
 
     let _ = std::fs::remove_file(&pid_file_path);
+
+    if let Ok(reason) = core_stop.try_recv() {
+        return Err(raft_core_stopped(&reason));
+    }
 
     if drain_incomplete {
         error!("Hearth server stopped with an incomplete drain");
@@ -186,16 +191,41 @@ pub(crate) async fn run_serve(
 fn spawn_shutdown_listener(
     shutdown_signal_tx: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
     drain_secs: u64,
+    core_stopped: impl std::future::Future<Output = ()> + Send + 'static,
 ) {
     let shutdown_signal = install_shutdown_signal();
     tokio::spawn(async move {
-        shutdown_signal.await;
+        let cause = tokio::select! {
+            () = shutdown_signal => "shutdown signal received",
+            () = core_stopped => "this node's Raft core stopped",
+        };
         info!(
             drain_deadline_secs = drain_secs,
-            "shutdown signal received, draining in-flight requests on every listener"
+            "{cause}, draining in-flight requests on every listener"
         );
         let _ = shutdown_signal_tx.send(Some(tokio::time::Instant::now()));
     });
+}
+
+fn drain_on_signal_or_core_stop(
+    shutdown_signal_tx: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
+    drain_secs: u64,
+    cluster: &Arc<hearth::cluster::ClusterEngine>,
+) -> tokio::sync::oneshot::Receiver<String> {
+    let (cluster, (reason_tx, reason_rx)) = (Arc::clone(cluster), tokio::sync::oneshot::channel());
+    spawn_shutdown_listener(shutdown_signal_tx, drain_secs, async move {
+        let _ = reason_tx.send(cluster.core_stopped().await);
+    });
+    reason_rx
+}
+
+fn raft_core_stopped(reason: &str) -> Box<dyn std::error::Error> {
+    format!(
+        "this node's Raft core stopped, so it can no longer take part in its cluster: {reason}. \
+         The process ends so that its supervisor starts it again. If it stops again, look for a \
+         full or failing disk under `storage.data_dir`"
+    )
+    .into()
 }
 
 async fn drain_peer_listeners(
@@ -465,6 +495,31 @@ async fn serve_until_shutdown(
 }
 
 #[cfg(unix)]
+pub(crate) async fn reload_config(
+    engine: &Arc<dyn hearth::identity::IdentityEngine>,
+    rbac: &Arc<dyn hearth::rbac::RbacEngine>,
+    config_path: Option<PathBuf>,
+    dev: bool,
+    registry: &crate::cli::tls::RegistrySwap,
+) {
+    let engine = Arc::clone(engine);
+    let rbac = Arc::clone(rbac);
+    let registry = Arc::clone(registry);
+    let reload = tokio::task::spawn_blocking(move || {
+        run_config_reconciliation(
+            engine.as_ref(),
+            rbac.as_ref(),
+            config_path.as_deref(),
+            dev,
+            &registry,
+        );
+    });
+    if let Err(e) = reload.await {
+        error!(error = %e, "configuration reload stopped before it finished");
+    }
+}
+
+#[cfg(unix)]
 fn spawn_sighup_reloader(engines: &identity::Engines<'_>, protocol: &router::Protocol, dev: bool) {
     let engine = Arc::clone(&engines.identity);
     let rbac = Arc::clone(&engines.rbac);
@@ -484,20 +539,7 @@ fn spawn_sighup_reloader(engines: &identity::Engines<'_>, protocol: &router::Pro
                     info!("programmatic reload triggered");
                 }
             }
-            let (engine, rbac) = (Arc::clone(&engine), Arc::clone(&rbac));
-            let (cfg_path, registry) = (cfg_path.clone(), Arc::clone(&registry));
-            let reload = tokio::task::spawn_blocking(move || {
-                run_config_reconciliation(
-                    engine.as_ref(),
-                    rbac.as_ref(),
-                    cfg_path.as_deref(),
-                    is_dev,
-                    &registry,
-                );
-            });
-            if let Err(e) = reload.await {
-                error!(error = %e, "configuration reload stopped");
-            }
+            reload_config(&engine, &rbac, cfg_path.clone(), is_dev, &registry).await;
         }
     });
 }
@@ -655,7 +697,7 @@ mod tests {
     #[tokio::test]
     async fn a_stop_signal_before_the_listener_task_runs_is_not_lost() {
         let (tx, mut rx) = tokio::sync::watch::channel(None);
-        spawn_shutdown_listener(tx, 0);
+        spawn_shutdown_listener(tx, 0, std::future::pending());
         let sent = std::process::Command::new("kill")
             .args(["-TERM", &std::process::id().to_string()])
             .status()

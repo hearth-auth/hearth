@@ -25,6 +25,7 @@ fn sample_manifest() -> BackupManifest {
                 ..Default::default()
             },
             audit_chain_included: false,
+            direct_grants_included: false,
         }],
         checksums: BTreeMap::new(),
         sections_encrypted: false,

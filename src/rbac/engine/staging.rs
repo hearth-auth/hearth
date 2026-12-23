@@ -1,17 +1,18 @@
-use std::collections::HashSet;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use crate::core::{Clock, ImportOutcome, RealmId, UserId};
+use crate::core::{Clock, ImportOutcome, OrganizationId, RealmId, UserId};
 use crate::storage::StorageEngine;
 
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
-use crate::rbac::store::{RbacStore, StagedRows};
+use crate::rbac::store::{RbacStore, Rows, StagedRows};
 use crate::rbac::types::{
-    AssignmentId, Group, GroupMembershipEdge, Role, RoleAssignment, RoleId, Subject,
+    AssignmentId, GroupMembershipEdge, OrganizationRoleGrant, Role, RoleAssignment, RoleId,
+    Subject, UserPermissionGrant,
 };
 
+use super::conditional::new_mark;
 use super::{EmbeddedRbacEngine, RoleReferences};
 
 impl EmbeddedRbacEngine {
@@ -19,7 +20,6 @@ impl EmbeddedRbacEngine {
         Self {
             store: RbacStore::new(storage),
             clock,
-            assign_write_lock: std::sync::Mutex::new(()),
         }
     }
 
@@ -29,33 +29,12 @@ impl EmbeddedRbacEngine {
         )))
     }
 
-    fn outcome(exists: bool) -> ImportOutcome {
+    pub(super) fn outcome(exists: bool) -> ImportOutcome {
         if exists {
             ImportOutcome::Overwritten
         } else {
             ImportOutcome::Created
         }
-    }
-
-    pub(super) fn stage_group(
-        store: &RbacStore,
-        realm_id: &RealmId,
-        group: &Group,
-        overwrite: bool,
-    ) -> Result<Option<StagedRows>, RbacError> {
-        let group_key = keys::encode_group(&group.id);
-        let exists = store.get(realm_id, &group_key)?.is_some();
-        if exists && !overwrite {
-            return Ok(None);
-        }
-        let slug_key = keys::encode_group_slug(realm_id, &group.slug);
-        Ok(Some((
-            vec![
-                (group_key, Self::ser(group)?),
-                (slug_key, Self::ser(&group.id)?),
-            ],
-            Self::outcome(exists),
-        )))
     }
 
     pub(super) fn stage_assignment(
@@ -74,14 +53,16 @@ impl EmbeddedRbacEngine {
             Subject::Group(g) => keys::encode_assign_group(g, &assignment.id),
         };
         let role_idx = keys::encode_assign_role(&assignment.role_id, &assignment.id);
-        Ok(Some((
-            vec![
-                (pri, Self::ser(assignment)?),
-                (subject_idx, Self::ser(&assignment.id)?),
-                (role_idx, Self::ser(&assignment.id)?),
-            ],
-            Self::outcome(exists),
-        )))
+        let mut rows = vec![
+            (pri, Self::ser(assignment)?),
+            (subject_idx, Self::ser(&assignment.id)?),
+            (role_idx, Self::ser(&assignment.id)?),
+            (keys::encode_role_last_use(&assignment.role_id), new_mark()),
+        ];
+        if let Subject::Group(group_id) = &assignment.subject {
+            rows.push((keys::encode_group_last_use(group_id), new_mark()));
+        }
+        Ok(Some((rows, Self::outcome(exists))))
     }
 
     pub(super) fn stage_group_membership(
@@ -100,6 +81,80 @@ impl EmbeddedRbacEngine {
             vec![
                 (forward, Self::ser(&edge.member)?),
                 (reverse, Self::ser(&edge.group_id)?),
+                (keys::GROUP_HIERARCHY.to_vec(), new_mark()),
+                (keys::encode_group_last_use(&edge.group_id), new_mark()),
+            ],
+            Self::outcome(exists),
+        )))
+    }
+
+    pub(super) fn user_permission_rows(
+        realm_id: &RealmId,
+        grant: &UserPermissionGrant,
+    ) -> Result<Rows, RbacError> {
+        let UserPermissionGrant {
+            user_id,
+            permission,
+            scope,
+            ..
+        } = grant;
+        let permission = permission.as_str();
+        Ok(vec![
+            (
+                keys::encode_user_permission(realm_id, user_id, scope, permission),
+                Self::ser(grant)?,
+            ),
+            (
+                keys::encode_user_permission_by_perm(realm_id, permission, scope, user_id),
+                Vec::new(),
+            ),
+        ])
+    }
+
+    pub(super) fn stage_user_permission(
+        store: &RbacStore,
+        realm_id: &RealmId,
+        grant: &UserPermissionGrant,
+        overwrite: bool,
+    ) -> Result<Option<StagedRows>, RbacError> {
+        let grant = UserPermissionGrant {
+            realm_id: realm_id.clone(),
+            ..grant.clone()
+        };
+        let rows = Self::user_permission_rows(realm_id, &grant)?;
+        let exists = store.get(realm_id, &rows[0].0)?.is_some();
+        if exists && !overwrite {
+            return Ok(None);
+        }
+        Ok(Some((rows, Self::outcome(exists))))
+    }
+
+    pub(super) fn stage_organization_role(
+        store: &RbacStore,
+        realm_id: &RealmId,
+        grant: &OrganizationRoleGrant,
+        overwrite: bool,
+    ) -> Result<Option<StagedRows>, RbacError> {
+        let key =
+            keys::encode_org_extra_role(realm_id, &grant.org_id, &grant.user_id, &grant.role_name);
+        let exists = store.get(realm_id, &key)?.is_some();
+        if exists && !overwrite {
+            return Ok(None);
+        }
+        let holder = store
+            .get(
+                realm_id,
+                &keys::encode_role_name(realm_id, &grant.role_name),
+            )?
+            .map(|bytes| Self::de::<RoleId>(&bytes))
+            .transpose()?;
+        let Some(role_id) = holder.filter(|role_id| Some(role_id) == grant.role_id.as_ref()) else {
+            return Err(RbacError::RoleNotFound);
+        };
+        Ok(Some((
+            vec![
+                (key, Self::ser(&grant.role_name)?),
+                (keys::encode_role_last_use(&role_id), new_mark()),
             ],
             Self::outcome(exists),
         )))
@@ -112,18 +167,18 @@ impl EmbeddedRbacEngine {
         only_user: Option<&UserId>,
     ) -> Result<usize, RbacError> {
         let end = keys::prefix_end(prefix);
-        let entries = self.store.scan(realm_id, prefix, &end)?;
         let mut removed = 0usize;
-        for entry in &entries {
+        loop {
+            let mut found = self.store.scan_keys(realm_id, prefix, &end)?;
             if let Some(user_id) = only_user {
-                if !Self::org_role_key_names_user(&entry.key, user_id) {
-                    continue;
-                }
+                found.retain(|key| Self::org_role_key_names_user(key, user_id));
             }
-            self.store.delete(realm_id, &entry.key)?;
-            removed += 1;
+            if found.is_empty() {
+                return Ok(removed);
+            }
+            removed += found.len();
+            self.store.write_batch(realm_id, &[], &found)?;
         }
-        Ok(removed)
     }
 
     fn org_role_key_names_user(key: &[u8], user_id: &UserId) -> bool {
@@ -142,6 +197,7 @@ impl EmbeddedRbacEngine {
         &self,
         realm_id: &RealmId,
         role: &Role,
+        owns_name: bool,
     ) -> Result<RoleReferences, RbacError> {
         let asgn_prefix = keys::assign_role_scan_prefix(&role.id);
         let asgn_end = keys::prefix_end(&asgn_prefix);
@@ -155,24 +211,22 @@ impl EmbeddedRbacEngine {
         let mut children = Vec::new();
         for e in self.store.scan(realm_id, &name_prefix, &name_end)? {
             let id: RoleId = Self::de(&e.value)?;
-            if let Some(r) = self.load_role(realm_id, &id)? {
-                if r.parent_roles.contains(&role.id) {
-                    children.push(r);
-                }
+            match self.load_role_row(realm_id, &id) {
+                Ok(child) if child.0.parent_roles.contains(&role.id) => children.push(child),
+                Ok(_) | Err(RbacError::RoleNotFound) => {}
+                Err(e) => return Err(e),
             }
         }
-        let org_rows = self.org_rows_named(realm_id, &role.name)?;
+        let org_rows = if owns_name {
+            self.org_rows_named(realm_id, &role.name)?
+        } else {
+            Vec::new()
+        };
         Ok(RoleReferences {
             assignments,
             children,
             org_rows,
         })
-    }
-
-    pub(super) fn lock_writes(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.assign_write_lock
-            .lock()
-            .expect("assign write lock poisoned")
     }
 
     pub(super) fn org_rows_named(
@@ -194,53 +248,18 @@ impl EmbeddedRbacEngine {
         Ok(rows)
     }
 
-    pub(super) fn store_named_role(
-        &self,
-        realm_id: &RealmId,
-        role: &Role,
-    ) -> Result<(), RbacError> {
-        let owns = |name: &str| -> Result<bool, RbacError> {
-            Ok(self.load_role_id_by_name(realm_id, name)?.as_ref() == Some(&role.id))
-        };
-        let mut puts = vec![
-            (keys::encode_role(&role.id), Self::ser(role)?),
-            (
-                keys::encode_role_name(realm_id, &role.name),
-                Self::ser(&role.id)?,
-            ),
-        ];
-        let mut deletes = Vec::new();
-        let mut moved = HashSet::new();
-        if let Some(old) = self.load_role(realm_id, &role.id)? {
-            if old.name != role.name && owns(&old.name)? {
-                deletes.push(keys::encode_role_name(realm_id, &old.name));
-                for key in self.org_rows_named(realm_id, &old.name)? {
-                    let holder = &key[..key.len() - old.name.len()];
-                    moved.insert([holder, role.name.as_bytes()].concat());
-                    deletes.push(key);
-                }
-            }
-        }
-        if !owns(&role.name)? {
-            let mut stale = self.org_rows_named(realm_id, &role.name)?;
-            stale.retain(|key| !moved.contains(key));
-            deletes.extend(stale);
-        }
-        let value = Self::ser(&role.name)?;
-        puts.extend(moved.into_iter().map(|key| (key, value.clone())));
-        self.store.write_batch(realm_id, &puts, &deletes)?;
-        Ok(())
+    pub(super) fn org_role_key_holder(key: &[u8], role_name: &str) -> Option<UserId> {
+        let (_org, user, role) = Self::org_role_key_parts(key)?;
+        (role == role_name).then_some(user)
     }
 
-    pub(super) fn org_role_key_holder(key: &[u8], role_name: &str) -> Option<UserId> {
+    pub(super) fn org_role_key_parts(key: &[u8]) -> Option<(OrganizationId, UserId, &str)> {
         let text = std::str::from_utf8(key).ok()?;
         let rest = text.strip_prefix(keys::ORG_ROLE_PREFIX)?;
-        let mut parts = rest.splitn(4, ':');
-        let (_realm, _org, user, role) = (parts.next(), parts.next(), parts.next()?, parts.next()?);
-        if role != role_name {
-            return None;
-        }
-        uuid::Uuid::parse_str(user).ok().map(UserId::new)
+        let mut parts = rest.splitn(4, ':').skip(1);
+        let org = uuid::Uuid::parse_str(parts.next()?).ok()?;
+        let user = uuid::Uuid::parse_str(parts.next()?).ok()?;
+        Some((OrganizationId::new(org), UserId::new(user), parts.next()?))
     }
 
     pub(super) fn ser<T: serde::Serialize>(v: &T) -> Result<Vec<u8>, RbacError> {

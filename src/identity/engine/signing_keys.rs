@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
-use crate::core::{ImportOutcome, RealmId, Timestamp, UserId};
+use crate::core::{ImportOutcome, LockUnpoisoned, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -289,7 +289,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         grace_period_secs: u64,
     ) -> Result<(), IdentityError> {
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
 
         let sys_realm = keys::system_realm_id();
         let old_key = self.get_or_load_realm_signing_key(realm_id)?;
@@ -421,7 +421,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
     ) -> Result<ImportOutcome, IdentityError> {
         let archived = SigningKey::from_pkcs8(pkcs8)?;
         let sys_realm = keys::system_realm_id();
-        let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
 
         let current = self.get_or_load_realm_signing_key(&sys_realm)?;
         let outcome = self.plan_system_key_import(&current, &archived, overwrite)?;
@@ -495,6 +495,8 @@ impl KeyEngine for EmbeddedIdentityEngine {
         inbox_first_factor: bool,
         sign_in: crate::identity::SignInMethod,
         access_generation: uuid::Uuid,
+        old_factor_proved: bool,
+        replaces: Option<(SessionId, RealmId)>,
         flow: Option<&str>,
         now: Timestamp,
     ) -> Result<String, IdentityError> {
@@ -508,6 +510,8 @@ impl KeyEngine for EmbeddedIdentityEngine {
             mfa_proof,
             inbox_first_factor,
             sign_in,
+            old_factor_proved,
+            replaces,
             flow.map_or_else(crate::identity::ra_token::new_flow_id, str::to_string),
             generation,
             access_generation,
@@ -578,5 +582,26 @@ impl KeyEngine for EmbeddedIdentityEngine {
             self.refuse_rotated_away_active_key(realm_id, KeyFamily::IdTokenRs256, key.key_id())?;
         }
         Ok(())
+    }
+
+    fn restorable_realm_settings(
+        &self,
+        config: &crate::identity::RealmConfig,
+    ) -> Result<crate::identity::RealmConfig, IdentityError> {
+        crate::identity::credentials::refuse_argon2_cost_above_limit(
+            config.password_memory_cost,
+            config.password_time_cost,
+        )
+        .map_err(|reason| IdentityError::InvalidInput { reason })?;
+        let mut config = config.clone();
+        if self.check_realm_argon2_floor(&config).is_err() {
+            let own = &self.config.credential;
+            let memory = config.password_memory_cost.unwrap_or(own.memory_cost_kib);
+            let time = config.password_time_cost.unwrap_or(own.time_cost);
+            config.password_memory_cost =
+                Some(memory.max(crate::identity::credentials::OWASP_ARGON2_MIN_MEMORY_KIB_T2));
+            config.password_time_cost = Some(time.max(2));
+        }
+        Ok(config)
     }
 }

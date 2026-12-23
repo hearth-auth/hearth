@@ -146,6 +146,18 @@ enum AuditAction {
   AUDIT_ACTION_CLUSTER_MEMBER_PROMOTED = 124;
   AUDIT_ACTION_CLUSTER_MEMBER_REMOVED = 125;
   AUDIT_ACTION_CLUSTER_MEMBER_REPLACED = 126;
+  // Changes to roles, webhooks and the server configuration
+  AUDIT_ACTION_ROLE_CREATED = 127;
+  AUDIT_ACTION_ROLE_UPDATED = 128;
+  AUDIT_ACTION_ROLE_DELETED = 129;
+  AUDIT_ACTION_WEBHOOK_CREATED = 130;
+  AUDIT_ACTION_WEBHOOK_UPDATED = 131;
+  AUDIT_ACTION_WEBHOOK_DELETED = 132;
+  AUDIT_ACTION_CONFIG_UPDATED = 133;
+  // An administrator had a password e-mail sent to a user
+  AUDIT_ACTION_PASSWORD_EMAIL_REQUESTED = 134;
+  // The mail about a changed sign-in method could not be sent
+  AUDIT_ACTION_SIGN_IN_NOTICE_FAILED = 135;
 }
 
 // A recorded audit event in the append-only log.

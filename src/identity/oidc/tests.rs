@@ -218,6 +218,7 @@ fn stored_authorization_code_serde_round_trip() {
         issued_session_id: None,
         auth_time: None,
         access_generation: uuid::Uuid::nil(),
+        browser_address: None,
     };
 
     let json = serde_json::to_string(&code).expect("serialize");
@@ -253,6 +254,7 @@ fn a_stored_code_without_an_authorizing_session_decodes() {
         issued_session_id: None,
         auth_time: None,
         access_generation: uuid::Uuid::nil(),
+        browser_address: None,
     };
     let json = serde_json::to_string(&code).expect("serialize");
     assert!(

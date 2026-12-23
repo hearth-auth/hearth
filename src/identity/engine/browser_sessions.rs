@@ -77,9 +77,9 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        replaces: Option<&SessionId>,
+        replaces: Option<&(SessionId, RealmId)>,
     ) -> Result<Option<Renewal>, IdentityError> {
-        let Some(replaces) = replaces else {
+        let Some((replaces, _)) = replaces.filter(|(_, realm)| realm == realm_id) else {
             return Ok(None);
         };
         let Some((old, unchanged)) = self.load_session_row(realm_id, replaces)? else {
@@ -101,18 +101,34 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        replaces: Option<&SessionId>,
+        replaces: Option<&(SessionId, RealmId)>,
     ) -> Result<(), IdentityError> {
-        let Some(replaces) = replaces else {
+        let Some((replaces, their_realm)) = replaces else {
             return Ok(());
         };
         let of_another = self
-            .load_session_raw(realm_id, replaces)?
-            .is_some_and(|session| session.user_id() != user_id);
+            .load_session_raw(their_realm, replaces)?
+            .is_some_and(|session| (their_realm, session.user_id()) != (realm_id, user_id));
         if of_another {
-            self.end_session(realm_id, replaces)?;
+            match self.end_session(their_realm, replaces) {
+                Err(IdentityError::RealmSuspended | IdentityError::RealmNotFound) | Ok(_) => {}
+                Err(e) => return Err(e),
+            }
         }
         Ok(())
+    }
+
+    pub(super) fn end_sign_in_and_keep_its_apps(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let session = self
+            .load_session_raw(realm_id, session_id)?
+            .ok_or(IdentityError::SessionNotFound)?;
+        self.end_sessions(realm_id, std::slice::from_ref(&session))?;
+        self.bump_ra_generation(realm_id, session.user_id())
     }
 
     pub(super) fn browser_of(

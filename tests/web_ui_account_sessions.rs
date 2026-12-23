@@ -87,6 +87,7 @@ fn build_rig() -> TestRig {
     let bob = seed_active_user(&*identity, realm.id(), "bob@acme.test", "Bob");
 
     let ctx_current = SessionContext {
+        limit_address: None,
         ip_address: Some("198.51.100.10".to_string()),
         user_agent_raw: Some("Mozilla/5.0 (Macintosh; Intel Mac OS X)".to_string()),
         device_label: Some("This device".to_string()),
@@ -95,6 +96,7 @@ fn build_rig() -> TestRig {
         ..SessionContext::default()
     };
     let ctx_other = SessionContext {
+        limit_address: None,
         ip_address: Some("198.51.100.20".to_string()),
         user_agent_raw: Some("Mozilla/5.0 (iPhone)".to_string()),
         device_label: Some("Other phone".to_string()),

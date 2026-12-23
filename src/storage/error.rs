@@ -53,6 +53,11 @@ pub enum StorageError {
         supported: u32,
     },
 
+    MissingStoreKey {
+        key_file: PathBuf,
+        sealed: PathBuf,
+    },
+
     MissingStoreFormat {
         data_dir: PathBuf,
         supported: u32,
@@ -174,6 +179,14 @@ impl StorageError {
                 data_dir.display(),
                 supported - 1
             ),
+            Self::MissingStoreKey { key_file, sealed } => write!(
+                f,
+                "'{}' is missing or cut short, and '{}' cannot be read without the key in it. \
+                 Nothing was changed. Put hearth.keys back from a copy of this data directory, or \
+                 restore a backup into a new one. See docs/guides/disaster-recovery.md",
+                key_file.display(),
+                sealed.display()
+            ),
             Self::MissingStoreFormat {
                 data_dir,
                 supported,
@@ -283,6 +296,7 @@ impl fmt::Display for StorageError {
             } => write_torn_restore(f, marker_path, snapshot_id, finish_error.as_deref()),
             Self::UnsupportedStoreFormat { .. }
             | Self::MissingStoreFormat { .. }
+            | Self::MissingStoreKey { .. }
             | Self::StoreFilesMismatch { .. } => self.fmt_store_format(f),
         }
     }
@@ -336,6 +350,7 @@ impl std::error::Error for StorageError {
             | Self::TornSnapshotRestore { .. }
             | Self::UnsupportedStoreFormat { .. }
             | Self::MissingStoreFormat { .. }
+            | Self::MissingStoreKey { .. }
             | Self::StoreFilesMismatch { .. }
             | Self::WalMidSegmentCorruption { .. } => None,
         }
@@ -344,6 +359,12 @@ impl std::error::Error for StorageError {
 
 pub(crate) fn u32_len(len: usize) -> Result<u32, StorageError> {
     u32::try_from(len).map_err(|_| StorageError::RecordTooLarge { len })
+}
+
+impl From<crate::core::HalfWritten> for StorageError {
+    fn from(err: crate::core::HalfWritten) -> Self {
+        Self::Io(std::io::Error::other(err))
+    }
 }
 
 impl From<std::io::Error> for StorageError {

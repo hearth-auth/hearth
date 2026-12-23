@@ -3,7 +3,7 @@ use hearth_test_support::common;
 
 use hearth_test_support::webauthn_helper;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
@@ -11,10 +11,11 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId, UserId};
 use hearth::identity::claims_config::{ClaimMapping, ClaimProfile, ClaimSource};
+use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
 use hearth::identity::{
     CleartextPassword, ClientTrustLevel, CreateRealmRequest, CreateUserRequest, DcrPolicy,
-    RealmConfig, RegisterClientRequest, RegistrationOptions, Rfc8693Request, SessionContext,
-    TokenIssuanceContext, UpdateUserRequest, UserStatus,
+    MfaProof, RealmConfig, RegisterClientRequest, RegistrationOptions, Rfc8693Request,
+    SessionContext, TokenIssuanceContext, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
@@ -31,6 +32,39 @@ struct Fixture {
     first_party: String,
     third_party_client: ClientId,
     third_party: String,
+    mail: Arc<Mailbox>,
+}
+
+#[derive(Default)]
+struct Mailbox(Mutex<Vec<String>>);
+
+impl EmailSender for Mailbox {
+    fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
+        self.0
+            .lock()
+            .expect("mailbox")
+            .push(message.text_body.clone());
+        Ok(())
+    }
+}
+
+impl Mailbox {
+    async fn wait_for(&self, needle: &str) {
+        let arrived = async {
+            while !self
+                .0
+                .lock()
+                .expect("mailbox")
+                .iter()
+                .any(|m| m.contains(needle))
+            {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), arrived)
+            .await
+            .unwrap_or_else(|_| panic!("no mail says {needle:?}"));
+    }
 }
 
 async fn setup() -> Fixture {
@@ -116,6 +150,7 @@ async fn setup() -> Fixture {
         first_party: String::new(),
         third_party_client,
         third_party: String::new(),
+        mail: Arc::default(),
     };
     f.first_party = f.token(None);
     f.third_party = f.token(Some(&f.third_party_client.clone()));
@@ -143,10 +178,18 @@ fn register(h: &common::TestHarness, realm: &RealmId, trust_level: ClientTrustLe
 
 impl Fixture {
     fn token(&self, client: Option<&ClientId>) -> String {
+        self.token_after(client, MfaProof::None)
+    }
+
+    fn token_after(&self, client: Option<&ClientId>, mfa_proof: MfaProof) -> String {
+        let context = SessionContext {
+            mfa_proof,
+            ..SessionContext::default()
+        };
         let session = self
             .h
             .identity()
-            .create_session(&self.realm, &self.user, &SessionContext::default())
+            .create_session(&self.realm, &self.user, &context)
             .expect("session");
         self.h
             .identity()
@@ -172,12 +215,24 @@ impl Fixture {
         token: &str,
         body: Option<serde_json::Value>,
     ) -> (StatusCode, serde_json::Value) {
-        let app = router(Arc::new(AppState::new(
-            self.h.identity_arc(),
-            self.h.rbac_arc(),
-            self.h.audit_arc(),
-            self.h.clock_arc(),
-        )));
+        let email = EmailService::new(
+            Arc::clone(&self.mail) as _,
+            "Hearth".to_string(),
+            None,
+            EmailBranding::default(),
+            String::new(),
+            None,
+        )
+        .expect("email service");
+        let app = router(Arc::new(
+            AppState::new(
+                self.h.identity_arc(),
+                self.h.rbac_arc(),
+                self.h.audit_arc(),
+                self.h.clock_arc(),
+            )
+            .with_email(Some(Arc::new(email))),
+        ));
         let mut req = Request::builder()
             .method(method)
             .uri(uri)
@@ -433,10 +488,20 @@ async fn passkey_removal_requires_a_step_up() {
         .await;
     assert_eq!(
         status,
+        StatusCode::FORBIDDEN,
+        "the password does not stand in for the passkey; body {body}"
+    );
+    assert_eq!(f.passkey_count(), 1);
+
+    let proved = f.token_after(None, MfaProof::ProvedWebAuthn);
+    let (status, body) = f.call("DELETE", &uri, &proved, None).await;
+    assert_eq!(
+        status,
         StatusCode::NO_CONTENT,
-        "the current password removes it; body {body}"
+        "a sign-in that just proved the passkey removes it; body {body}"
     );
     assert_eq!(f.passkey_count(), 0);
+    f.mail.wait_for("A passkey was removed from").await;
 }
 
 #[tokio::test]
@@ -565,4 +630,34 @@ async fn a_delegated_token_cannot_use_the_consent_and_passkey_endpoints() {
         }
     }
     assert!(f.has_consent(&own), "the consent must survive");
+}
+
+#[tokio::test]
+async fn the_last_passkey_of_a_user_without_a_password_stays() {
+    let mut f = setup().await;
+    let user =
+        f.h.identity()
+            .create_user(
+                &f.realm,
+                &CreateUserRequest {
+                    email: "passkey-only@example.com".to_string(),
+                    display_name: "Passkey Only".to_string(),
+                    ..Default::default()
+                },
+            )
+            .expect("create user");
+    f.user = user.id().clone();
+    let activate = UpdateUserRequest {
+        status: Some(UserStatus::Active),
+        ..Default::default()
+    };
+    f.h.identity()
+        .update_user(&f.realm, &f.user, &activate)
+        .expect("activate");
+    let uri = format!("/webauthn/credentials/{}", f.enrol_passkey());
+    let token = f.token_after(None, MfaProof::ProvedWebAuthn);
+    let (status, body) = f.call("DELETE", &uri, &token, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "body {body}");
+    assert_eq!(body["error_code"], "HEARTH_LAST_SIGN_IN_METHOD", "{body}");
+    assert_eq!(f.passkey_count(), 1);
 }

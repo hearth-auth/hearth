@@ -8,11 +8,13 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::trace::{DefaultOnResponse, MakeSpan, TraceLayer};
 use tracing::Level;
 
 use crate::abuse::shaper::{RealmKey, ShaperOutcome};
 
+mod activity;
 mod admin;
 mod advanced;
 mod agents;
@@ -45,10 +47,10 @@ pub(crate) use auth::{
 };
 
 pub(crate) use auth::{
-    check_export_capability, check_export_rate_limit, emit_export_watermark, extract_access_token,
-    extract_realm_id, identity_error_to_response, make_ip_rate_limit_response, proto_to_rest_json,
-    rbac_error_to_response, resolve_realm_by_name, token_rate_limit_outcome,
-    validate_resource_token_with_dpop, validate_user_token_with_dpop,
+    check_export_capability, check_export_rate_limit, credential_unavailable_response,
+    emit_export_watermark, extract_access_token, extract_realm_id, identity_error_to_response,
+    make_ip_rate_limit_response, proto_to_rest_json, rbac_error_to_response, resolve_realm_by_name,
+    token_rate_limit_outcome, validate_resource_token_with_dpop, validate_user_token_with_dpop,
 };
 
 const FALLBACK_PEER: std::net::SocketAddr =
@@ -130,7 +132,10 @@ pub(crate) fn user_create_shed_json_response(retry_after: std::time::Duration) -
 
 pub(crate) const DEFAULT_RETRY_AFTER_SECS: u64 = 2;
 
-async fn retry_after_on_503(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+pub(crate) async fn retry_after_on_503(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
     let mut resp = next.run(req).await;
     if resp.status() == StatusCode::SERVICE_UNAVAILABLE
         && !resp.headers().contains_key(axum::http::header::RETRY_AFTER)
@@ -228,7 +233,11 @@ async fn json_depth_guard(req: Request, next: Next) -> Response {
     }
 
     let (parts, body) = req.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, BODY_LIMIT_DEFAULT).await else {
+    let read = axum::body::to_bytes(body, BODY_LIMIT_DEFAULT);
+    let Ok(read) = tokio::time::timeout(limits::request_timeout(), read).await else {
+        return limits::timeout_response();
+    };
+    let Ok(bytes) = read else {
         return (
             axum::http::StatusCode::PAYLOAD_TOO_LARGE,
             axum::Json(serde_json::json!({"error": "request body too large"})),
@@ -259,7 +268,7 @@ async fn enforce_host_allowlist(
     req: Request,
     next: Next,
 ) -> Response {
-    if state.allowed_hosts.is_empty() || is_host_exempt_probe(req.uri().path()) {
+    if state.allowed_hosts.is_empty() || is_probe(req.uri().path()) {
         return next.run(req).await;
     }
     let header_host = req
@@ -293,7 +302,7 @@ async fn enforce_host_allowlist(
     }
 }
 
-fn is_host_exempt_probe(path: &str) -> bool {
+fn is_probe(path: &str) -> bool {
     matches!(path, "/healthz" | "/readyz")
 }
 
@@ -396,7 +405,10 @@ fn is_shaper_exempt(req: &Request) -> bool {
         .extensions()
         .get::<MatchedPath>()
         .map_or_else(|| req.uri().path(), MatchedPath::as_str);
-    path.starts_with("/ui/static/") || path == "/favicon.ico" || path == "/favicon.svg"
+    path.starts_with("/ui/static/")
+        || path == "/favicon.ico"
+        || path == "/favicon.svg"
+        || is_probe(path)
 }
 
 async fn realm_path_header_agreement(
@@ -523,6 +535,7 @@ pub fn router_with(state: Arc<AppState>, extra: Router) -> Router {
 
     base.with_state(Arc::clone(&state))
         .merge(extra)
+        .route_layer(CatchPanicLayer::custom(|_| panic_response()))
         .route_layer(axum::middleware::from_fn(track_metrics))
         .route_layer(axum::middleware::from_fn(json_depth_guard))
         .route_layer(axum::middleware::from_fn_with_state(
@@ -535,6 +548,7 @@ pub fn router_with(state: Arc<AppState>, extra: Router) -> Router {
                 .on_response(DefaultOnResponse::new().level(Level::DEBUG)),
         )
         .layer(DefaultBodyLimit::max(BODY_LIMIT_DEFAULT))
+        .layer(CatchPanicLayer::custom(|_| panic_response()))
         .layer(axum::middleware::from_fn(retry_after_on_503))
         .layer(axum::middleware::from_fn(strip_server_header))
         .layer(axum::middleware::from_fn(minimal_security_headers))
@@ -546,6 +560,15 @@ pub fn router_with(state: Arc<AppState>, extra: Router) -> Router {
             state,
             strip_untrusted_forwarded_proto,
         ))
+}
+
+fn panic_response() -> Response {
+    tracing::error!("a request handler panicked; only its request failed");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        axum::Json(serde_json::json!({"error": "internal error"})),
+    )
+        .into_response()
 }
 
 async fn strip_untrusted_forwarded_proto(

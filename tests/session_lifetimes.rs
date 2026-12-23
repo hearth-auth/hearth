@@ -135,6 +135,7 @@ impl Rig {
                 },
                 MfaProof::None,
                 Some(browser),
+                None,
             )?
             .code()
             .to_string();
@@ -452,7 +453,7 @@ async fn signing_in_again_after_an_idle_limit_takes_the_apps_over_and_keeps_thei
                 &rig.realm,
                 &rig.user,
                 &SessionContext {
-                    replaces: Some(browser),
+                    replaces: Some((browser, rig.realm.clone())),
                     ..SessionContext::default()
                 },
             )

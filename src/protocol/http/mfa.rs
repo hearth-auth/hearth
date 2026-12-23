@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::FormSecret;
 use crate::core::UserId;
-use crate::identity::{verify_step_up, StepUpError};
+use crate::identity::verify_step_up;
 use crate::identity::{ClientExtensionResults, RegistrationExtensionInputs};
 use crate::protocol::abuse_challenge::{gate_api_sign_in, ChallengedAttempt, Surface};
 use crate::protocol::client_info::PeerAddr;
-use crate::protocol::step_up::{StepUpAssertionBody, StepUpProofBody};
+use crate::protocol::step_up::{step_up_error_response, StepUpAssertionBody, StepUpProofBody};
 
 use super::{
     extract_realm_id, identity_error_to_response, make_ip_rate_limit_response,
@@ -55,36 +55,6 @@ fn b64_decode(s: &str) -> Result<Vec<u8>, (StatusCode, Json<serde_json::Value>)>
 
 fn b64_encode(data: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(data)
-}
-
-fn step_up_error_response(error: &StepUpError) -> impl IntoResponse {
-    match error {
-        StepUpError::Overloaded { retry_after } => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            [(
-                axum::http::header::RETRY_AFTER,
-                retry_after.as_secs().to_string(),
-            )],
-            Json(serde_json::json!({
-                "error": "temporarily_unavailable",
-                "error_description": "step-up verification is shedding load; retry shortly",
-            })),
-        )
-            .into_response(),
-        StepUpError::Locked { retry_after } => {
-            crate::protocol::step_up::locked_json_response(*retry_after)
-        }
-        _ => (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": "step_up_required",
-                "error_description":
-                    "supply the account password, a current TOTP code, or an assertion from an \
-                     enrolled passkey to enrol or remove a credential",
-            })),
-        )
-            .into_response(),
-    }
 }
 
 async fn pinned_origin_and_rp_id(state: &AppState) -> Result<(String, String), Response> {
@@ -238,7 +208,7 @@ async fn webauthn_register_begin(
         Ok(issuer) => format!("{issuer}{}", uri.path()),
         Err(response) => return response,
     };
-    let user_id = match super::auth::extract_first_party_user_auth(
+    let (user_id, signed_in) = match super::auth::extract_first_party_user_sign_in(
         &headers,
         &state,
         &realm_id,
@@ -259,11 +229,13 @@ async fn webauthn_register_begin(
         &state.identity,
         &realm_id,
         &user_id,
+        signed_in,
+        state.clock.now(),
         body.step_up().into_proof(&origin),
     )
     .await
     {
-        return step_up_error_response(&e).into_response();
+        return step_up_error_response(&e);
     }
     let options = crate::identity::webauthn::RegistrationOptions {
         rp_id,
@@ -354,21 +326,48 @@ async fn webauthn_register_complete(
         )
         .await
     {
-        Ok(info) => (
-            StatusCode::OK,
-            Json(WbrCompleteRes {
-                credential_id: b64_encode(info.credential_id()),
-                algorithm: info.algorithm(),
-                discoverable: info.discoverable(),
-            }),
-        )
-            .into_response(),
+        Ok(info) => {
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
+                &state.identity,
+                state.email.as_ref(),
+                &state.audit,
+                &realm_id,
+                &user_id,
+                crate::identity::email::SignInChange::Passkey,
+            )
+            .await;
+            (
+                StatusCode::OK,
+                Json(WbrCompleteRes {
+                    credential_id: b64_encode(info.credential_id()),
+                    algorithm: info.algorithm(),
+                    discoverable: info.discoverable(),
+                }),
+            )
+                .into_response()
+        }
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
 
+async fn refuse_denied_network(
+    state: &AppState,
+    realm_id: &crate::core::RealmId,
+    headers: &HeaderMap,
+    peer: std::net::SocketAddr,
+) -> Result<(), Response> {
+    let address =
+        crate::protocol::client_info::readable_client_ip(headers, peer, &state.trusted_proxies);
+    state
+        .identity
+        .check_realm_network_policy(realm_id, address.as_deref())
+        .await
+        .map_err(|e| identity_error_to_response(&e).into_response())
+}
+
 async fn webauthn_auth_begin(
     State(state): State<Arc<AppState>>,
+    PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
     Json(body): Json<WbaBeginReq>,
 ) -> impl IntoResponse {
@@ -376,6 +375,9 @@ async fn webauthn_auth_begin(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
+    if let Err(refusal) = refuse_denied_network(&state, &realm_id, &headers, peer_addr).await {
+        return refusal;
+    }
     let user_id: Option<UserId> = match body.user_id.as_deref().map(uuid::Uuid::parse_str) {
         Some(Ok(u)) => Some(UserId::new(u)),
         Some(Err(_)) => {
@@ -449,6 +451,9 @@ async fn webauthn_auth_complete(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
+    if let Err(refusal) = refuse_denied_network(&state, &realm_id, &headers, peer_addr).await {
+        return refusal;
+    }
     let guard_ip = crate::protocol::client_info::extract_client_ip(
         &headers,
         peer_addr,
@@ -510,7 +515,7 @@ async fn webauthn_auth_complete(
             crate::audit::Actor::Anonymous,
             guard_ip.map(|ip| ip.to_string()).as_deref(),
         ))
-        .complete_webauthn_authentication(&realm_id, params)
+        .sign_in_with_passkey(&realm_id, params)
         .await
     {
         Ok(result) => {
@@ -597,7 +602,7 @@ async fn webauthn_delete_credential(
         Ok(issuer) => format!("{issuer}{}", uri.path()),
         Err(response) => return response,
     };
-    let user_id = match super::auth::extract_first_party_user_auth(
+    let (user_id, signed_in) = match super::auth::extract_first_party_user_sign_in(
         &headers,
         &state,
         &realm_id,
@@ -638,18 +643,31 @@ async fn webauthn_delete_credential(
         &state.identity,
         &realm_id,
         &user_id,
+        signed_in,
+        state.clock.now(),
         step_up.into_proof(&origin),
     )
     .await
     {
-        return step_up_error_response(&e).into_response();
+        return step_up_error_response(&e);
     }
     match state
         .identity
-        .revoke_webauthn_credential(&realm_id, &user_id, &credential_id)
+        .remove_own_passkey(&realm_id, &user_id, &credential_id)
         .await
     {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
+                &state.identity,
+                state.email.as_ref(),
+                &state.audit,
+                &realm_id,
+                &user_id,
+                crate::identity::email::SignInChange::PasskeyRemoved,
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
@@ -733,17 +751,46 @@ async fn magic_link_can_sign_in(
     }
 }
 
+async fn realm_name_of(
+    state: &AppState,
+    name_or_id: String,
+) -> Result<String, crate::identity::IdentityError> {
+    let Ok(id) = uuid::Uuid::parse_str(&name_or_id) else {
+        return Ok(name_or_id);
+    };
+    if state
+        .identity
+        .get_realm_by_name(&name_or_id)
+        .await?
+        .is_some()
+    {
+        return Ok(name_or_id);
+    }
+    let realm = state
+        .identity
+        .get_realm(&crate::core::RealmId::new(id))
+        .await?;
+    Ok(realm.map_or(name_or_id, |realm| realm.name().to_string()))
+}
+
 async fn magic_link_request(
     State(state): State<Arc<AppState>>,
     PeerAddr(peer_addr): PeerAddr,
-    Path(realm_name): Path<String>,
+    Path(realm): Path<String>,
     headers: HeaderMap,
     Json(body): Json<MagicLinkRequestBody>,
 ) -> impl IntoResponse {
+    let realm_name = match realm_name_of(&state, realm).await {
+        Ok(name) => name,
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
     let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
         Ok(id) => id,
         Err(e) => return e,
     };
+    if let Err(refusal) = refuse_denied_network(&state, &realm_id, &headers, peer_addr).await {
+        return refusal;
+    }
 
     let client_ip = crate::protocol::client_info::extract_client_ip(
         &headers,

@@ -784,6 +784,7 @@ fn system_archive_with(h: &common::TestHarness, members: &[(&str, Vec<u8>)]) -> 
                 slug: SYSTEM_SLUG.to_string(),
                 record_counts: RecordCounts::default(),
                 audit_chain_included: false,
+                direct_grants_included: false,
             }],
             SystemClock.now(),
         ))
@@ -904,6 +905,7 @@ async fn a_system_realm_restore_refuses_what_the_live_api_never_creates_there() 
         portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
+        allow_new_users: false,
         apple: None,
         created_at: hearth::core::Timestamp::from_micros(0),
         updated_at: hearth::core::Timestamp::from_micros(0),

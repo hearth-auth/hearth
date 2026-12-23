@@ -30,17 +30,6 @@ const PRESETS: &[Preset] = &[
         default_scopes: &["openid", "email", "profile"],
     },
     Preset {
-        name: "microsoft",
-        kind: IdpKind::Oidc,
-        display_name: "Microsoft",
-        issuer: "https://login.microsoftonline.com/common/v2.0",
-        authorization_endpoint: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
-        token_endpoint: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
-        userinfo_endpoint: Some("https://graph.microsoft.com/oidc/userinfo"),
-        jwks_uri: Some("https://login.microsoftonline.com/common/discovery/v2.0/keys"),
-        default_scopes: &["openid", "email", "profile"],
-    },
-    Preset {
         name: "apple",
         kind: IdpKind::Apple,
         display_name: "Apple",
@@ -71,10 +60,6 @@ mod tests {
     #[test]
     fn known_presets_lookup() {
         assert_eq!(lookup("google").expect("google preset").kind, IdpKind::Oidc);
-        assert_eq!(
-            lookup("microsoft").expect("microsoft preset").kind,
-            IdpKind::Oidc
-        );
         assert_eq!(lookup("apple").expect("apple preset").kind, IdpKind::Apple);
         assert_eq!(
             lookup("github").expect("github preset").kind,
@@ -120,12 +105,5 @@ mod tests {
             p.default_scopes.contains(&"email"),
             "apple preset must include email scope"
         );
-    }
-
-    #[test]
-    fn microsoft_points_at_v2_endpoints() {
-        let p = lookup("microsoft").expect("preset");
-        assert!(p.authorization_endpoint.contains("/v2.0/authorize"));
-        assert!(p.token_endpoint.contains("/v2.0/token"));
     }
 }

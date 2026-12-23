@@ -6,6 +6,9 @@ use crate::core::Timestamp;
 
 pub const MANIFEST_VERSION: u32 = 4;
 
+pub(crate) const USER_PERMISSIONS_MEMBER: &str = "user_permissions.ndjson";
+pub(crate) const ORGANIZATION_ROLES_MEMBER: &str = "organization_roles.ndjson";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordCounts {
     pub users: u64,
@@ -22,6 +25,10 @@ pub struct RecordCounts {
     pub organizations: u64,
     #[serde(default)]
     pub organization_memberships: u64,
+    #[serde(default)]
+    pub user_permissions: u64,
+    #[serde(default)]
+    pub organization_roles: u64,
     #[serde(default)]
     pub consents: u64,
     #[serde(default)]
@@ -55,6 +62,8 @@ pub struct RealmManifest {
     pub record_counts: RecordCounts,
     #[serde(default)]
     pub audit_chain_included: bool,
+    #[serde(default)]
+    pub direct_grants_included: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +143,7 @@ mod tests {
                     ..Default::default()
                 },
                 audit_chain_included: false,
+                direct_grants_included: false,
             }],
             checksums: [("realms/acme/users.ndjson".to_string(), "abc123".to_string())]
                 .into_iter()
