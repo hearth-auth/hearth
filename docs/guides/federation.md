@@ -410,8 +410,11 @@ certificate must be there before Hearth signs with the new key. Do it in this or
    ```
 
 2. At every provider, import the SP metadata again, or add the second certificate. Keep the first.
+   How long both certificates stay in the metadata is up to you: wait until every provider has the
+   new one.
 3. Call the same address with `?step=switch`. Hearth signs with the new key, and the old one and its
-   certificate are gone.
+   certificate are gone from the metadata. In the data files the old key can stay, encrypted, until
+   the next compaction.
 4. At every provider, remove the old certificate.
 
 **If the key was stolen,** use `?step=now`. It makes a new key, signs with it and removes the old
