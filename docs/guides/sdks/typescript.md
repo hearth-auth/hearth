@@ -122,7 +122,8 @@ const client = new HearthApiClient({
 });
 
 // Verify state before exchanging the code
-if (new URLSearchParams(window.location.search).get("state") !== sessionStorage.getItem("oauth_state")) {
+const state = sessionStorage.getItem("oauth_state");
+if (!state || new URLSearchParams(window.location.search).get("state") !== state) {
   throw new Error("state mismatch");
 }
 
@@ -310,6 +311,14 @@ checks that itself and throws `TokenNotYetValidError`. The clock-skew allowance 
 after the re-fetch throws `TokenInvalidError`; `JWKSFetchError` means the JWKS
 endpoint itself failed.
 
+### ID tokens
+
+The SDK does not verify ID tokens. `verifyToken` is for access tokens; it refuses an ID token, whose
+`aud` is your client ID.
+To read who signed in, call the userinfo endpoint with the access token. If you need the
+claims of the ID token itself, verify it with an OpenID Connect library: signature, `iss`,
+`aud` (your client ID), `exp` and `nonce`.
+
 ### Audience
 
 Every access-token verification checks `aud` (RFC 9068 §4); the check cannot
@@ -427,7 +436,7 @@ app.get("/login", async (req, res) => {
 });
 
 app.get("/callback", async (req, res) => {
-  if (req.query.state !== req.session.oauth.state) {
+  if (!req.session.oauth || req.query.state !== req.session.oauth.state) {
     return res.status(400).send("state mismatch");
   }
   const tokens = await client.completeLogin(

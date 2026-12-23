@@ -76,7 +76,8 @@ func loginHandler(w http.ResponseWriter, r *http.Request) {
 // Callback handler — exchange the code for tokens
 func callbackHandler(w http.ResponseWriter, r *http.Request) {
     ctx := context.Background()
-    if r.URL.Query().Get("state") != getSession(r, "state") {
+    state := getSession(r, "state")
+    if state == "" || r.URL.Query().Get("state") != state {
         http.Error(w, "state mismatch", 400)
         return
     }
@@ -100,8 +101,7 @@ func callbackHandler(w http.ResponseWriter, r *http.Request) {
 import (
     "net/http"
 
-    hearth    "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
-    hearthgin "github.com/hearth-auth/hearth/sdks/go/v4/hearth/gin"
+    hearth "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
     "github.com/gin-gonic/gin"
 )
 
@@ -109,8 +109,8 @@ client := hearth.NewClient("http://127.0.0.1:8420", "<realm_id>",
     hearth.WithClientCredentials("<client_id>", "<client_secret>"),
 )
 r := gin.Default()
-r.Use(hearthgin.HearthMiddleware(client))
 
+// Login and callback carry no token yet: do not put HearthMiddleware in front of them.
 r.GET("/login", func(c *gin.Context) {
     result, err := client.BeginLogin(c.Request.Context(), "http://localhost:8080/callback", "openid profile email")
     if err != nil {
@@ -123,6 +123,11 @@ r.GET("/login", func(c *gin.Context) {
 })
 
 r.GET("/callback", func(c *gin.Context) {
+    state, err := c.Cookie("state")
+    if err != nil || c.Query("state") != state {
+        c.String(http.StatusBadRequest, "state mismatch")
+        return
+    }
     cv, _ := c.Cookie("code_verifier")
     tokens, err := client.CompleteLogin(c.Request.Context(),
         c.Query("code"), cv, "http://localhost:8080/callback",
@@ -144,8 +149,7 @@ See the [Gin adapter guide](./go-gin.md) for per-route and per-group middleware 
 import (
     "net/http"
 
-    hearth      "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
-    hearthecho  "github.com/hearth-auth/hearth/sdks/go/v4/hearth/echo"
+    hearth "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
     "github.com/labstack/echo/v5"
 )
 
@@ -153,8 +157,8 @@ client := hearth.NewClient("http://127.0.0.1:8420", "<realm_id>",
     hearth.WithClientCredentials("<client_id>", "<client_secret>"),
 )
 e := echo.New()
-e.Use(hearthecho.HearthMiddleware(client))
 
+// Login and callback carry no token yet: do not put HearthMiddleware in front of them.
 e.GET("/login", func(c *echo.Context) error {
     result, err := client.BeginLogin(c.Request().Context(), "http://localhost:8080/callback", "openid profile email")
     if err != nil {
@@ -166,7 +170,14 @@ e.GET("/login", func(c *echo.Context) error {
 })
 
 e.GET("/callback", func(c *echo.Context) error {
-    cv, _ := c.Cookie("code_verifier")
+    state, err := c.Cookie("state")
+    if err != nil || c.QueryParam("state") != state.Value {
+        return c.String(http.StatusBadRequest, "state mismatch")
+    }
+    cv, err := c.Cookie("code_verifier")
+    if err != nil {
+        return c.String(http.StatusBadRequest, "no login in progress")
+    }
     tokens, err := client.CompleteLogin(c.Request().Context(),
         c.QueryParam("code"), cv.Value, "http://localhost:8080/callback",
     )
@@ -236,6 +247,14 @@ checks `exp`, `nbf`, `iat`, `iss` (against the configured issuer) and `aud` with
 one 5 s clock-skew allowance. A `kid` still unknown after the re-fetch returns
 `*TokenInvalidError`; `*JWKSFetchError` means the JWKS endpoint itself failed. A
 token with an unknown `crit` header or `b64: false` is refused.
+
+### ID tokens
+
+The SDK does not verify ID tokens. `VerifyToken` is for access tokens; it refuses an ID token, whose
+`aud` is your client ID.
+To read who signed in, call the userinfo endpoint with the access token. If you need the
+claims of the ID token itself, verify it with an OpenID Connect library: signature, `iss`,
+`aud` (your client ID), `exp` and `nonce`.
 
 ### Audience
 
@@ -429,7 +448,7 @@ request when `ClientSecret` is empty.
 </TabItem>
 <TabItem value="gin" label="Gin">
 
-Use `hearthgin.HearthMiddleware` globally and `hearthgin.RequirePermission` on individual route groups. Both read the verified claims from the Gin context with `hearthgin.GetToken(c)`.
+Use `hearthgin.HearthMiddleware` globally and `hearthgin.RequirePermission` on individual route groups. A handler reads the verified claims with `hearthgin.GetClaims(c)`.
 
 ```go
 import (
@@ -447,8 +466,8 @@ r.Use(hearthgin.HearthMiddleware(client))
 // Per-group permission check — decodes claims locally, no network call
 admin := r.Group("/admin", hearthgin.RequirePermission("admin.write"))
 admin.GET("/users", func(c *gin.Context) {
-    token := hearthgin.GetToken(c)   // *hearth.Claims
-    c.JSON(200, gin.H{"user": token.Subject})
+    claims := hearthgin.GetClaims(c) // *hearth.Claims
+    c.JSON(200, gin.H{"user": claims.Subject()})
 })
 ```
 
@@ -457,7 +476,7 @@ See the [Gin adapter guide](./go-gin.md) for per-route middleware, introspection
 </TabItem>
 <TabItem value="echo" label="Echo">
 
-Use `hearthecho.HearthMiddleware` globally and `hearthecho.RequirePermission` on individual route groups. Verified claims are available via `hearthecho.GetToken(c)`.
+Use `hearthecho.HearthMiddleware` globally and `hearthecho.RequirePermission` on individual route groups. A handler reads the verified claims with `hearthecho.GetClaims(c)`.
 
 ```go
 import (
@@ -475,8 +494,8 @@ e.Use(hearthecho.HearthMiddleware(client))
 // Per-group permission check — decodes claims locally, no network call
 admin := e.Group("/admin", hearthecho.RequirePermission("admin.write"))
 admin.GET("/users", func(c *echo.Context) error {
-    token := hearthecho.GetToken(c)   // *hearth.Claims
-    return c.JSON(200, map[string]any{"user": token.Subject})
+    claims := hearthecho.GetClaims(c) // *hearth.Claims
+    return c.JSON(200, map[string]any{"user": claims.Subject()})
 })
 ```
 

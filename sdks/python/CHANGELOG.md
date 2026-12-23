@@ -33,6 +33,8 @@ All notable changes to `hearth-python` are documented here.
 - `client_id` and `client_secret` for introspection default to the `HearthClient`'s own.
 
 ### Fixed
+- **A public client can sign in** — `complete_login`, `exchange_code` and `refresh_tokens` work
+  without a client secret and then send none.
 - **Junk tokens no longer cause a key download each** — for tokens that name an unknown
   signing key, the client downloads the realm's keys at most once per 10 seconds.
 - **Passkey registration works** — `webauthn_register_begin` and

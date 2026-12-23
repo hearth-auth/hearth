@@ -440,7 +440,7 @@ class IntrospectResponse(BaseModel):
     iat: int | None = None
     token_type: str | None = None
     iss: str | None = None
-    #: Access-token authorization mode echoed from the issuing client.
+    #: Access-token authorization mode of the client that asked.
     mode: str | None = None
     #: Live-resolved permission set (introspection/decision modes only).
     permissions: list[str] | None = None

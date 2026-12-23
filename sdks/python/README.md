@@ -31,6 +31,14 @@ client.has_permission(token, "docs.write")   # verifies, then checks; False if i
 Each calls `verify_token` first and returns `False` for a token that does not
 verify.
 
+### ID tokens
+
+The SDK does not verify ID tokens. `verify_token` is for access tokens; it refuses an ID token, whose
+`aud` is your client ID.
+To read who signed in, call the userinfo endpoint with the access token. If you need the
+claims of the ID token itself, verify it with an OpenID Connect library: signature, `iss`,
+`aud` (your client ID), `exp` and `nonce`.
+
 ### Audience
 
 `verify_token` always checks `aud` (RFC 9068 §4); the check cannot be turned
@@ -215,7 +223,7 @@ def b64u(obj):
     return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
 
 def make_dpop_proof(htm: str, htu: str, nonce: str | None = None) -> str:
-    header = {"alg": "ES256", "jwk": {"crv": "EC", "kty": "EC", "x": x, "y": y}, "typ": "dpop+jwt"}
+    header = {"alg": "ES256", "jwk": {"crv": "P-256", "kty": "EC", "x": x, "y": y}, "typ": "dpop+jwt"}
     claims = {"htm": htm, "htu": htu, "iat": int(time.time()), "jti": str(uuid.uuid4())}
     if nonce:
         claims["nonce"] = nonce

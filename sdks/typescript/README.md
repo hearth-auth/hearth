@@ -59,6 +59,14 @@ await hearth.hasPermission("docs.write");
 
 `createHearth` gives you an RBAC facade over the token `getToken()` returns. Each check verifies that token against the realm JWKS (fetched once, then cached) before it reads a claim.
 
+### ID tokens
+
+The SDK does not verify ID tokens. `verifyToken` is for access tokens; it refuses an ID token, whose
+`aud` is your client ID.
+To read who signed in, call the userinfo endpoint with the access token. If you need the
+claims of the ID token itself, verify it with an OpenID Connect library: signature, `iss`,
+`aud` (your client ID), `exp` and `nonce`.
+
 ### Audience
 
 `verifyToken` always checks `aud` (RFC 9068 §4); the check cannot be turned off. The expected audience is the `audience` option, default `"hearth"` (exported as `DEFAULT_AUDIENCE`): the audience Hearth mints when a client names no resource. When `token.audience` is set in `hearth.yaml`, use that value. An API registered as a protected resource sets its resource URI. The client ID is not the audience: only ID tokens are checked against a client ID (OIDC Core). An empty `audience` throws `ConfigurationError`; a token whose `aud` does not contain the expected audience throws `TokenAudienceError`. `JwksClient` takes the same option, and `VerifyOptions.audience` overrides it for one `verify()` call.
@@ -80,7 +88,7 @@ res.redirect(authorizationUrl);
 
 // GET /callback
 const url = new URL(req.url, "https://app.example.com");
-if (url.searchParams.get("state") !== session.oauth.state) throw new Error("state mismatch");
+if (!session.oauth || url.searchParams.get("state") !== session.oauth.state) throw new Error("state mismatch");
 const tokens = await client.completeLogin(
   url.searchParams.get("code")!,
   session.oauth.codeVerifier,
@@ -854,7 +862,7 @@ const canonical = JSON.stringify({ crv: pub.crv, kty: pub.kty, x: pub.x, y: pub.
 const thumbprint = createHash("sha256").update(canonical).digest("base64url");
 
 function makeDPopProof(htm: string, htu: string, nonce?: string): string {
-  const header = { alg: "ES256", jwk: { crv: "EC", kty: "EC", x: pub.x, y: pub.y }, typ: "dpop+jwt" };
+  const header = { alg: "ES256", jwk: { crv: "P-256", kty: "EC", x: pub.x, y: pub.y }, typ: "dpop+jwt" };
   const claims: Record<string, unknown> = {
     htm, htu, iat: Math.floor(Date.now() / 1000), jti: randomUUID(),
   };

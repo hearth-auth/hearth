@@ -184,7 +184,7 @@ router.get('/login', async (req, res) => {
 
 ```ts
 router.get('/callback', async (req, res) => {
-  if (req.query.state !== req.session.oauthState) {
+  if (!req.session.oauthState || req.query.state !== req.session.oauthState) {
     return res.status(400).send('state mismatch');
   }
   const tokens = await client.completeLogin(
@@ -303,6 +303,11 @@ func loginHandler(w http.ResponseWriter, r *http.Request) {
 
 ```go
 func callbackHandler(w http.ResponseWriter, r *http.Request) {
+    state := getSession(r, "state")
+    if state == "" || r.URL.Query().Get("state") != state {
+        http.Error(w, "state mismatch", http.StatusBadRequest)
+        return
+    }
     tokens, _ := client.CompleteLogin(r.Context(),
         r.URL.Query().Get("code"),
         getSession(r, "code_verifier"),
@@ -317,18 +322,18 @@ func callbackHandler(w http.ResponseWriter, r *http.Request) {
 
 ```go
 import (
-    hearth    "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
-    hearthgin "github.com/hearth-auth/hearth/sdks/go/v4/hearth/gin"
-    "github.com/gin-gonic/gin"
     "net/http"
+
+    hearth "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+    "github.com/gin-gonic/gin"
 )
 
 client := hearth.NewClient("http://localhost:8420", "<realm-id>",
     hearth.WithClientCredentials("<client-id>", ""),
 )
 r := gin.Default()
-r.Use(hearthgin.HearthMiddleware(client))
 
+// Login and callback carry no token yet: do not put HearthMiddleware in front of them.
 r.GET("/login", func(c *gin.Context) {
     result, _ := client.BeginLogin(c.Request.Context(), "http://localhost:3000/callback", "openid")
     c.SetCookie("state", result.State, 300, "/", "", false, true)
@@ -337,6 +342,11 @@ r.GET("/login", func(c *gin.Context) {
 })
 
 r.GET("/callback", func(c *gin.Context) {
+    state, err := c.Cookie("state")
+    if err != nil || c.Query("state") != state {
+        c.String(http.StatusBadRequest, "state mismatch")
+        return
+    }
     cv, _ := c.Cookie("code_verifier")
     tokens, _ := client.CompleteLogin(c.Request.Context(),
         c.Query("code"), cv, "http://localhost:3000/callback",
@@ -352,18 +362,18 @@ See the [Gin adapter guide](/docs/sdks/go-gin) for per-route and per-group permi
 
 ```go
 import (
-    hearth      "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
-    hearthecho  "github.com/hearth-auth/hearth/sdks/go/v4/hearth/echo"
-    "github.com/labstack/echo/v5"
     "net/http"
+
+    hearth "github.com/hearth-auth/hearth/sdks/go/v4/hearth"
+    "github.com/labstack/echo/v5"
 )
 
 client := hearth.NewClient("http://localhost:8420", "<realm-id>",
     hearth.WithClientCredentials("<client-id>", ""),
 )
 e := echo.New()
-e.Use(hearthecho.HearthMiddleware(client))
 
+// Login and callback carry no token yet: do not put HearthMiddleware in front of them.
 e.GET("/login", func(c *echo.Context) error {
     result, _ := client.BeginLogin(c.Request().Context(), "http://localhost:3000/callback", "openid")
     c.SetCookie(&http.Cookie{Name: "state", Value: result.State, Path: "/", HttpOnly: true})
@@ -372,7 +382,14 @@ e.GET("/login", func(c *echo.Context) error {
 })
 
 e.GET("/callback", func(c *echo.Context) error {
-    cv, _ := c.Cookie("code_verifier")
+    state, err := c.Cookie("state")
+    if err != nil || c.QueryParam("state") != state.Value {
+        return c.String(http.StatusBadRequest, "state mismatch")
+    }
+    cv, err := c.Cookie("code_verifier")
+    if err != nil {
+        return c.String(http.StatusBadRequest, "no login in progress")
+    }
     tokens, _ := client.CompleteLogin(c.Request().Context(),
         c.QueryParam("code"), cv.Value, "http://localhost:3000/callback",
     )
@@ -404,6 +421,7 @@ from flask import Flask, redirect, session
 from hearth import HearthClient
 
 app = Flask(__name__)
+app.secret_key = "<random-secret>"  # signs the session cookie
 client = HearthClient(
     base_url="http://localhost:8420",
     realm_id="<realm-id>",
@@ -425,6 +443,9 @@ from flask import request
 
 @app.route("/callback")
 def callback():
+    state = session.pop("oauth_state", None)
+    if not state or request.args.get("state") != state:
+        return "state mismatch", 400
     tokens = client.complete_login(
         code=request.args["code"],
         code_verifier=session["code_verifier"],
@@ -440,8 +461,10 @@ def callback():
 from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, JSONResponse
 from hearth import HearthClient
+from starlette.middleware.sessions import SessionMiddleware  # needs itsdangerous
 
 app = FastAPI()
+app.add_middleware(SessionMiddleware, secret_key="<random-secret>")
 client = HearthClient(
     base_url="http://localhost:8420",
     realm_id="<realm-id>",
@@ -449,14 +472,16 @@ client = HearthClient(
 )
 
 @app.get("/login")
-async def login(request: Request):
+def login(request: Request):
     result = client.begin_login("http://localhost:3000/callback", scopes="openid")
     request.session["oauth_state"]   = result.state
     request.session["code_verifier"] = result.code_verifier
     return RedirectResponse(result.authorization_url)
 
 @app.get("/callback")
-async def callback(request: Request, code: str):
+def callback(request: Request, code: str, state: str):
+    if not state or state != request.session.pop("oauth_state", None):
+        return JSONResponse({"error": "state mismatch"}, status_code=400)
     tokens = client.complete_login(
         code=code,
         code_verifier=request.session["code_verifier"],
@@ -489,6 +514,9 @@ def login(request):
     return redirect(result.authorization_url)
 
 def callback(request):
+    state = request.session.pop("oauth_state", None)
+    if not state or request.GET.get("state") != state:
+        return JsonResponse({"error": "state mismatch"}, status=400)
     tokens = client.complete_login(
         code=request.GET["code"],
         code_verifier=request.session["code_verifier"],
