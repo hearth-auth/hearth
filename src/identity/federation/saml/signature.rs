@@ -3,11 +3,13 @@ use base64::Engine as _;
 use ring::signature::{RsaPublicKeyComponents, RSA_PKCS1_2048_8192_SHA256};
 use sha2::{Digest, Sha256};
 
-use super::c14n::{canonicalize, canonicalize_with_inherited, EnvelopedSignature};
+use std::collections::BTreeSet;
+
+use super::c14n::{canonicalize, canonicalize_in_scope, EnvelopedSignature};
 use super::xml::{
     alg, child_elements, count_child_elements, escape_attr, find_child_element_range,
     find_child_element_range_in, find_element_range, in_scope_namespaces, ns, parse_err,
-    Namespaces,
+    read_small_element, root_attr, Element, Namespaces,
 };
 use crate::identity::error::IdentityError;
 use crate::identity::federation::saml::SamlError;
@@ -102,51 +104,20 @@ pub fn verify_signed_element_with_any<S: AsRef<str>>(
 
     let element_scope = in_scope_namespaces(full_xml, &Namespaces::new(), range.0)?;
 
-    let element_id = extract_id_attr(element_bytes)?;
     let SignatureFields {
         signature_start,
-        signed_info: signed_info_bytes,
+        signed_info,
         signed_info_scope,
         signature_value: signature_value_b64,
-        reference_uri,
-        digest: digest_b64,
     } = extract_signature_fields(element_bytes, &element_scope)?;
 
-    enforce_declared_algorithms(&signed_info_bytes)?;
-
-    let expected_uri = format!("#{element_id}");
-    if reference_uri != expected_uri {
-        return Err(IdentityError::Saml(SamlError::Signature));
-    }
-
-    let canonical_element = canonicalize_with_inherited(
-        element_bytes,
-        EnvelopedSignature::RemoveAt(signature_start),
-        &element_scope,
-    )?;
-    let mut hasher = Sha256::new();
-    hasher.update(&canonical_element);
-    let actual_digest = hasher.finalize();
-    let expected_digest =
-        decode_base64_content(&digest_b64).ok_or(IdentityError::Saml(SamlError::Signature))?;
-    if actual_digest.as_slice() != expected_digest.as_slice() {
-        return Err(IdentityError::Saml(SamlError::Signature));
-    }
-
-    let si_str =
-        std::str::from_utf8(&signed_info_bytes).map_err(|_| parse_err("SignedInfo not utf8"))?;
-    if si_str.contains(alg::SHA1) || si_str.contains(alg::RSA_SHA1) {
-        return Err(IdentityError::Saml(SamlError::UnsupportedAlgorithm));
-    }
-    if !si_str.contains(alg::RSA_SHA256) || !si_str.contains(alg::SHA256) {
-        return Err(IdentityError::Saml(SamlError::UnsupportedAlgorithm));
-    }
-
-    let canonical_si = canonicalize_with_inherited(
-        &signed_info_bytes,
+    let canonical_si = canonicalize_in_scope(
+        &signed_info,
         EnvelopedSignature::Keep,
         &signed_info_scope,
+        &read_signed_info(&signed_info, &signed_info_scope)?.own_inclusive_prefixes,
     )?;
+    let signed_info = read_signed_info(&canonical_si, &Namespaces::new())?;
 
     let sig_bytes = decode_base64_content(&signature_value_b64)
         .ok_or(IdentityError::Saml(SamlError::Signature))?;
@@ -177,10 +148,25 @@ pub fn verify_signed_element_with_any<S: AsRef<str>>(
         });
     }
 
+    let canonical = canonicalize_in_scope(
+        element_bytes,
+        EnvelopedSignature::RemoveAt(signature_start),
+        &element_scope,
+        &signed_info.element_inclusive_prefixes,
+    )?;
+    if Sha256::digest(&canonical).as_slice() != signed_info.digest.as_slice() {
+        return Err(IdentityError::Saml(SamlError::Signature));
+    }
+    let id = root_attr(&canonical, "ID")?
+        .ok_or_else(|| parse_err("no ID attribute on signed element"))?;
+    if signed_info.reference_uri != format!("#{id}") {
+        return Err(IdentityError::Saml(SamlError::Signature));
+    }
+
     Ok(SignedElement {
         local_name: local_name.to_string(),
-        id: element_id,
-        canonical: canonical_element,
+        id,
+        canonical,
     })
 }
 
@@ -228,31 +214,11 @@ pub fn validate_idp_certificate_bundle(pem: &str) -> Result<usize, IdentityError
     Ok(total)
 }
 
-fn extract_id_attr(element_bytes: &[u8]) -> Result<String, IdentityError> {
-    let open_end = element_bytes
-        .iter()
-        .position(|&b| b == b'>')
-        .ok_or_else(|| parse_err("no root close"))?;
-    let header =
-        std::str::from_utf8(&element_bytes[..=open_end]).map_err(|e| parse_err(e.to_string()))?;
-    for key in [" ID=\"", " Id=\""] {
-        if let Some(start) = header.find(key) {
-            let after = &header[start + key.len()..];
-            if let Some(end) = after.find('"') {
-                return Ok(after[..end].to_string());
-            }
-        }
-    }
-    Err(parse_err("no ID attribute on signed element"))
-}
-
 struct SignatureFields {
     signature_start: usize,
     signed_info: Vec<u8>,
     signed_info_scope: Namespaces,
     signature_value: String,
-    reference_uri: String,
-    digest: String,
 }
 
 fn extract_signature_fields(
@@ -274,19 +240,11 @@ fn extract_signature_fields(
     let signed_info = sig_bytes[signed_info_range.0..signed_info_range.1].to_vec();
     let signed_info_scope = in_scope_namespaces(sig_bytes, &signature_scope, signed_info_range.0)?;
 
-    enforce_single_reference(&signed_info)?;
-
-    let reference_uri = extract_attr_of_child(&signed_info, "Reference", "URI")?;
-
-    let digest = extract_text_element(&signed_info, "DigestValue")?;
-
     Ok(SignatureFields {
         signature_start: sig_range.0,
         signed_info,
         signed_info_scope,
         signature_value,
-        reference_uri,
-        digest,
     })
 }
 
@@ -318,125 +276,100 @@ fn read_signature_children(
     }
 }
 
-const MAX_REFERENCES: usize = 1;
+const MAX_SIGNED_INFO_EVENTS: usize = 1_000;
 
-fn enforce_single_reference(signed_info: &[u8]) -> Result<(), IdentityError> {
-    let si = std::str::from_utf8(signed_info).map_err(|_| parse_err("SignedInfo not utf8"))?;
-
-    let mut seen = 0usize;
-    let mut from = 0usize;
-    while let Some(rel) = next_start_tag(&si[from..], "Reference") {
-        seen += 1;
-        if seen > MAX_REFERENCES {
-            return Err(parse_err(
-                "SignedInfo must carry exactly one <ds:Reference>; found more than one",
-            ));
-        }
-        from += rel;
-    }
-
-    if seen == 0 {
-        return Err(parse_err(
-            "SignedInfo must carry exactly one <ds:Reference>; found none",
-        ));
-    }
-    Ok(())
+struct SignedInfo {
+    own_inclusive_prefixes: BTreeSet<Vec<u8>>,
+    element_inclusive_prefixes: BTreeSet<Vec<u8>>,
+    reference_uri: String,
+    digest: Vec<u8>,
 }
 
-fn enforce_declared_algorithms(signed_info: &[u8]) -> Result<(), IdentityError> {
-    let si = std::str::from_utf8(signed_info).map_err(|_| parse_err("SignedInfo not utf8"))?;
+fn read_signed_info(xml: &[u8], scope: &Namespaces) -> Result<SignedInfo, IdentityError> {
+    let refuse = || IdentityError::Saml(SamlError::Signature);
+    let unsupported = || IdentityError::Saml(SamlError::UnsupportedAlgorithm);
 
-    if declared_c14n_method(si).as_deref() != Some(alg::EXC_C14N) {
-        return Err(IdentityError::Saml(SamlError::UnsupportedAlgorithm));
-    }
-
-    let transforms =
-        declared_transforms(si).ok_or(IdentityError::Saml(SamlError::UnsupportedAlgorithm))?;
-    let declares_enveloped = transforms.iter().any(|t| t == alg::ENVELOPED);
-    let all_supported = transforms
+    let signed_info = read_small_element(xml, scope, MAX_SIGNED_INFO_EVENTS)?;
+    let references = signed_info
+        .children
         .iter()
-        .all(|t| t == alg::ENVELOPED || t == alg::EXC_C14N);
-    if !declares_enveloped || !all_supported {
-        return Err(IdentityError::Saml(SamlError::UnsupportedAlgorithm));
+        .filter(|child| child.is(ns::DS, "Reference"))
+        .count();
+    if references != 1 {
+        return Err(parse_err(format!(
+            "SignedInfo must carry exactly one <ds:Reference>; found {references}"
+        )));
     }
-    Ok(())
-}
-
-fn declared_c14n_method(signed_info: &str) -> Option<String> {
-    let at = next_start_tag(signed_info, "CanonicalizationMethod")?;
-    tag_attr(&signed_info[at..], "Algorithm")
-}
-
-fn declared_transforms(signed_info: &str) -> Option<Vec<String>> {
-    next_start_tag(signed_info, "Transforms")?;
-    let mut out = Vec::new();
-    let mut from = 0usize;
-    while let Some(rel) = next_start_tag(&signed_info[from..], "Transform") {
-        let at = from + rel;
-        out.push(tag_attr(&signed_info[at..], "Algorithm").unwrap_or_default());
-        from = at;
+    let [c14n_method, signature_method, reference] = signed_info.children.as_slice() else {
+        return Err(refuse());
+    };
+    if !c14n_method.is(ns::DS, "CanonicalizationMethod")
+        || !signature_method.is(ns::DS, "SignatureMethod")
+        || !reference.is(ns::DS, "Reference")
+    {
+        return Err(refuse());
     }
-    Some(out)
-}
+    if c14n_method.attr("Algorithm") != Some(alg::EXC_C14N)
+        || signature_method.attr("Algorithm") != Some(alg::RSA_SHA256)
+    {
+        return Err(unsupported());
+    }
 
-fn next_start_tag(s: &str, local: &str) -> Option<usize> {
-    let mut from = 0usize;
-    while let Some(rel) = s[from..].find('<') {
-        let at = from + rel;
-        let after = &s[at + 1..];
-        let unprefixed = after.strip_prefix("ds:").unwrap_or(after);
-        if let Some(tail) = unprefixed.strip_prefix(local) {
-            if tail.starts_with([' ', '\t', '\r', '\n', '/', '>']) {
-                return Some(s.len() - tail.len());
-            }
+    let Some((transforms, digest_fields)) = reference
+        .children
+        .split_first()
+        .filter(|(first, _)| first.is(ns::DS, "Transforms"))
+    else {
+        return Err(unsupported());
+    };
+    let is_transform = |e: &Element, algorithm: &str| {
+        e.is(ns::DS, "Transform") && e.attr("Algorithm") == Some(algorithm)
+    };
+    let element_inclusive_prefixes = match transforms.children.as_slice() {
+        [enveloped] if is_transform(enveloped, alg::ENVELOPED) => BTreeSet::new(),
+        [enveloped, c14n]
+            if is_transform(enveloped, alg::ENVELOPED) && is_transform(c14n, alg::EXC_C14N) =>
+        {
+            inclusive_prefixes(c14n)?
         }
-        from = at + 1;
+        _ => return Err(unsupported()),
+    };
+
+    let [digest_method, digest_value] = digest_fields else {
+        return Err(refuse());
+    };
+    if !digest_method.is(ns::DS, "DigestMethod")
+        || !digest_value.is(ns::DS, "DigestValue")
+        || !digest_value.children.is_empty()
+    {
+        return Err(refuse());
     }
-    None
+    if digest_method.attr("Algorithm") != Some(alg::SHA256) {
+        return Err(unsupported());
+    }
+
+    Ok(SignedInfo {
+        own_inclusive_prefixes: inclusive_prefixes(c14n_method)?,
+        element_inclusive_prefixes,
+        reference_uri: reference.attr("URI").ok_or_else(refuse)?.to_string(),
+        digest: decode_base64_content(&digest_value.text).ok_or_else(refuse)?,
+    })
 }
 
-fn tag_attr(tag_tail: &str, attr_name: &str) -> Option<String> {
-    let end = tag_tail.find('>')?;
-    let header = &tag_tail[..end];
-    let key = format!("{attr_name}=\"");
-    let at = header.find(&key)?;
-    let after = &header[at + key.len()..];
-    let close = after.find('"')?;
-    Some(after[..close].to_string())
-}
-
-fn extract_text_element(bytes: &[u8], local: &str) -> Result<String, IdentityError> {
-    let s = std::str::from_utf8(bytes).map_err(|e| parse_err(e.to_string()))?;
-    for name in [format!("<ds:{local}>"), format!("<{local}>")] {
-        if let Some(start) = s.find(&name) {
-            let after = &s[start + name.len()..];
-            if let Some(end) = after.find("</") {
-                return Ok(after[..end].trim().to_string());
-            }
-        }
+fn inclusive_prefixes(exc_c14n: &Element) -> Result<BTreeSet<Vec<u8>>, IdentityError> {
+    match exc_c14n.children.as_slice() {
+        [] => Ok(BTreeSet::new()),
+        [list] if list.is(ns::EXC_C14N, "InclusiveNamespaces") => Ok(list
+            .attr("PrefixList")
+            .unwrap_or_default()
+            .split_ascii_whitespace()
+            .map(|prefix| match prefix {
+                "#default" => Vec::new(),
+                prefix => prefix.as_bytes().to_vec(),
+            })
+            .collect()),
+        _ => Err(IdentityError::Saml(SamlError::UnsupportedAlgorithm)),
     }
-    Err(parse_err(format!("{local} element not found")))
-}
-
-fn extract_attr_of_child(
-    bytes: &[u8],
-    child_local: &str,
-    attr_name: &str,
-) -> Result<String, IdentityError> {
-    let s = std::str::from_utf8(bytes).map_err(|e| parse_err(e.to_string()))?;
-    for name in [format!("<ds:{child_local} "), format!("<{child_local} ")] {
-        if let Some(start) = s.find(&name) {
-            let after = &s[start + name.len()..];
-            let attr_key = format!("{attr_name}=\"");
-            if let Some(akey) = after.find(&attr_key) {
-                let after2 = &after[akey + attr_key.len()..];
-                if let Some(end) = after2.find('"') {
-                    return Ok(after2[..end].to_string());
-                }
-            }
-        }
-    }
-    Err(parse_err(format!("{child_local}@{attr_name} not found")))
 }
 
 pub fn validate_signing_cert_pem(pem: &str) -> Result<(), IdentityError> {

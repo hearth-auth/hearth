@@ -42,61 +42,91 @@ pub fn make_reader<R: BufRead>(reader: R) -> Reader<R> {
 
 pub type Namespaces = BTreeMap<Vec<u8>, Vec<u8>>;
 
-struct NsScope {
-    base: Namespaces,
-    frames: Vec<Namespaces>,
+const MAX_NAMESPACES_IN_SCOPE: usize = 64;
+const MAX_NAMESPACE_BYTES_IN_SCOPE: usize = 4096;
+
+pub(super) struct NsScope {
+    declared: Vec<(Vec<u8>, Vec<u8>)>,
+    elements: Vec<usize>,
 }
 
 impl NsScope {
-    fn new(inherited: &Namespaces) -> Self {
+    pub(super) fn new(inherited: &Namespaces) -> Self {
         Self {
-            base: inherited.clone(),
-            frames: Vec::new(),
+            declared: inherited
+                .iter()
+                .map(|(prefix, uri)| (prefix.clone(), uri.clone()))
+                .collect(),
+            elements: Vec::new(),
         }
     }
 
-    fn current(&self) -> &Namespaces {
-        self.frames.last().unwrap_or(&self.base)
+    pub(super) fn current(&self) -> Namespaces {
+        self.declared.iter().cloned().collect()
     }
 
-    fn enter(&mut self, e: &BytesStart<'_>) -> Result<(), IdentityError> {
-        let mut scope = self.current().clone();
-        for a in e.attributes().with_checks(false) {
-            let a = a.map_err(|err| parse_err(format!("bad attribute: {err}")))?;
-            let key = a.key.as_ref();
-            let prefix = if key == b"xmlns" {
-                Some(&key[..0])
-            } else {
-                key.strip_prefix(b"xmlns:")
-            };
-            if let Some(prefix) = prefix {
-                scope.insert(prefix.to_vec(), unescape_attr_value(&a)?.into_bytes());
-            }
+    pub(super) fn get(&self, prefix: &[u8]) -> Option<&[u8]> {
+        self.declared
+            .iter()
+            .rev()
+            .find(|(declared, _)| declared == prefix)
+            .map(|(_, uri)| uri.as_slice())
+    }
+
+    pub(super) fn open(&mut self) {
+        self.elements.push(self.declared.len());
+    }
+
+    pub(super) fn declare(&mut self, prefix: &[u8], uri: Vec<u8>) -> Result<(), IdentityError> {
+        self.declared.push((prefix.to_vec(), uri));
+        let bytes: usize = self.declared.iter().map(|(p, u)| p.len() + u.len()).sum();
+        if self.declared.len() > MAX_NAMESPACES_IN_SCOPE || bytes > MAX_NAMESPACE_BYTES_IN_SCOPE {
+            return Err(parse_err("too many XML namespace declarations in scope"));
         }
-        self.frames.push(scope);
         Ok(())
     }
 
-    fn leave(&mut self) {
-        self.frames.pop();
+    pub(super) fn enter(&mut self, e: &BytesStart<'_>) -> Result<(), IdentityError> {
+        self.open();
+        for a in e.attributes().with_checks(false) {
+            let a = a.map_err(|err| parse_err(format!("bad attribute: {err}")))?;
+            if let Some(prefix) = declared_prefix(a.key.as_ref()) {
+                self.declare(prefix, unescape_attr_value(&a)?.into_bytes())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn leave(&mut self) {
+        if let Some(declared) = self.elements.pop() {
+            self.declared.truncate(declared);
+        }
     }
 
     fn is(&self, e: &BytesStart<'_>, namespace_uri: &str, local: &str) -> bool {
         e.local_name().as_ref() == local.as_bytes()
-            && element_namespace(self.current(), e) == Some(namespace_uri.as_bytes())
+            && element_namespace(self, e) == Some(namespace_uri.as_bytes())
     }
 }
 
-fn element_namespace<'s>(scope: &'s Namespaces, e: &BytesStart<'_>) -> Option<&'s [u8]> {
-    let name = e.name();
-    let qname = name.as_ref();
-    let prefix = match qname.iter().position(|&b| b == b':') {
-        Some(colon) => &qname[..colon],
-        None => &[],
-    };
+pub(super) fn declared_prefix(attribute: &[u8]) -> Option<&[u8]> {
+    if attribute == b"xmlns" {
+        Some(&attribute[..0])
+    } else {
+        attribute.strip_prefix(b"xmlns:")
+    }
+}
+
+pub(super) fn prefix_of(qname: &[u8]) -> &[u8] {
+    qname
+        .iter()
+        .position(|&b| b == b':')
+        .map_or(&[], |colon| &qname[..colon])
+}
+
+fn element_namespace<'s>(scope: &'s NsScope, e: &BytesStart<'_>) -> Option<&'s [u8]> {
     scope
-        .get(prefix)
-        .map(Vec::as_slice)
+        .get(prefix_of(e.name().as_ref()))
         .filter(|uri| !uri.is_empty())
 }
 
@@ -315,12 +345,12 @@ pub fn in_scope_namespaces(
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => {
                 if pos_before == offset {
-                    return Ok(scope.current().clone());
+                    return Ok(scope.current());
                 }
                 scope.enter(e)?;
             }
             Ok(Event::Empty(_)) if pos_before == offset => {
-                return Ok(scope.current().clone());
+                return Ok(scope.current());
             }
             Ok(Event::End(_)) => scope.leave(),
             Ok(Event::DocType(_)) => {
@@ -490,6 +520,105 @@ pub fn count_child_elements(
     }
 }
 
+pub struct Element {
+    pub namespace: Option<Vec<u8>>,
+    pub local_name: Vec<u8>,
+    pub attributes: Vec<(Vec<u8>, String)>,
+    pub children: Vec<Element>,
+    pub text: String,
+}
+
+impl Element {
+    #[must_use]
+    pub fn is(&self, namespace_uri: &str, local: &str) -> bool {
+        self.local_name == local.as_bytes()
+            && self.namespace.as_deref() == Some(namespace_uri.as_bytes())
+    }
+
+    #[must_use]
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attributes
+            .iter()
+            .find(|(key, _)| key == name.as_bytes())
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn read(scope: &NsScope, e: &BytesStart<'_>) -> Result<Self, IdentityError> {
+        let mut attributes = Vec::new();
+        for a in e.attributes() {
+            let a = a.map_err(|err| parse_err(format!("bad attribute: {err}")))?;
+            attributes.push((a.key.as_ref().to_vec(), unescape_attr_value(&a)?));
+        }
+        Ok(Self {
+            namespace: element_namespace(scope, e).map(<[u8]>::to_vec),
+            local_name: e.local_name().as_ref().to_vec(),
+            attributes,
+            children: Vec::new(),
+            text: String::new(),
+        })
+    }
+}
+
+pub fn read_small_element(
+    xml: &[u8],
+    inherited: &Namespaces,
+    max_events: usize,
+) -> Result<Element, IdentityError> {
+    let mut reader = Reader::from_reader(xml);
+    let cfg = reader.config_mut();
+    cfg.expand_empty_elements = true;
+    cfg.trim_text(false);
+
+    let mut scope = NsScope::new(inherited);
+    let mut buf = Vec::new();
+    let mut open: Vec<Element> = Vec::new();
+    for _ in 0..max_events {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(ref e)) => {
+                scope.enter(e)?;
+                open.push(Element::read(&scope, e)?);
+            }
+            Ok(Event::End(_)) => {
+                scope.leave();
+                let closed = open.pop().ok_or_else(|| parse_err("unexpected end tag"))?;
+                match open.last_mut() {
+                    Some(parent) => parent.children.push(closed),
+                    None => return Ok(closed),
+                }
+            }
+            Ok(Event::Text(ref t)) => {
+                let text = unescape_text(t).map_err(|e| parse_err(e.to_string()))?;
+                if let Some(element) = open.last_mut() {
+                    element.text.push_str(&text);
+                }
+            }
+            Ok(Event::GeneralRef(ref r)) => {
+                let text = resolve_entity_ref(r)?;
+                if let Some(element) = open.last_mut() {
+                    element.text.push_str(&text);
+                }
+            }
+            Ok(_) => {
+                return Err(parse_err(
+                    "only elements and text are allowed in this element",
+                ));
+            }
+            Err(e) => return Err(parse_err(format!("XML scan error: {e}"))),
+        }
+        buf.clear();
+    }
+    Err(parse_err("XML element holds too much content"))
+}
+
+pub fn root_attr(xml: &[u8], name: &str) -> Result<Option<String>, IdentityError> {
+    let mut reader = Reader::from_reader(xml);
+    let mut buf = Vec::new();
+    match reader.read_event_into(&mut buf) {
+        Ok(Event::Start(ref e) | Event::Empty(ref e)) => Ok(attr(e, name)),
+        _ => Err(parse_err("no root element")),
+    }
+}
+
 pub struct ChildElement {
     pub namespace: Option<Vec<u8>>,
     pub local_name: Vec<u8>,
@@ -524,7 +653,7 @@ pub fn child_elements(
                 scope.enter(e)?;
                 if depth == 2 {
                     children.push(ChildElement {
-                        namespace: element_namespace(scope.current(), e).map(<[u8]>::to_vec),
+                        namespace: element_namespace(&scope, e).map(<[u8]>::to_vec),
                         local_name: e.local_name().as_ref().to_vec(),
                         range: (pos_before, pos_before),
                         text: String::new(),
@@ -535,7 +664,7 @@ pub fn child_elements(
                 scope.enter(e)?;
                 if depth + 1 == 2 {
                     children.push(ChildElement {
-                        namespace: element_namespace(scope.current(), e).map(<[u8]>::to_vec),
+                        namespace: element_namespace(&scope, e).map(<[u8]>::to_vec),
                         local_name: e.local_name().as_ref().to_vec(),
                         range: (pos_before, byte_offset(&reader)),
                         text: String::new(),
@@ -626,7 +755,7 @@ where
                     } else {
                         let element = ElementRef {
                             start: e,
-                            namespace: element_namespace(scope.current(), e),
+                            namespace: element_namespace(&scope, e),
                         };
                         visit(XmlStep::Open { element, depth })?;
                     }
@@ -643,7 +772,7 @@ where
                 if skipping.is_none() && !scope.is(e, ns::DS, "Signature") {
                     let element = ElementRef {
                         start: e,
-                        namespace: element_namespace(scope.current(), e),
+                        namespace: element_namespace(&scope, e),
                     };
                     visit(XmlStep::Open {
                         element,
