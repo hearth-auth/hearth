@@ -113,6 +113,7 @@ pub(crate) fn run_config_reconciliation(
 
     let new_registry = build_permission_registry(&config);
     registry.store(Arc::new(new_registry));
+    crate::cli::serve::reconcile::warn_about_unmet_mfa(engine);
     info!("PermissionRegistry hot-swapped");
 }
 
