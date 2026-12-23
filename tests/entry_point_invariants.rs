@@ -405,9 +405,9 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         "src/protocol/http/session.rs",
         &[
             "GET /end_session end_session",
-            "POST /end_session end_session",
+            "POST /end_session end_session_form",
             "GET /end_session realm_end_session",
-            "POST /end_session realm_end_session",
+            "POST /end_session realm_end_session_form",
         ],
     ),
     (
@@ -525,6 +525,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /admin/reset-password admin_reset_password_submit",
             "GET / dashboard",
             "GET /device device_approve_form",
+            "GET /realms/{realm}/device device_approve_form_scoped",
             "POST /logout logout_submit",
             "GET /account account_index",
             "POST /account/password account_change_password",

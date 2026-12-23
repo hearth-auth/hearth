@@ -154,7 +154,7 @@ The primary goals are credential theft, token forgery, and denial of service.
   lockout or an administrator who reactivates the user clears an account's counter. For second
   factors the end of the lockout does not clear it, so one more wrong code locks again.
 - *Token forgery*: Ed25519 (EdDSA) for everything Hearth issues and validates — no HS256, no
-  `alg:none`. RS256 exists only for the ID tokens of clients that request it via
+  `alg:none`. RS256 exists only for the ID and logout tokens of clients that request it via
   `id_token_signed_response_alg` (OpenID Connect interop); the RSA key signs nothing else, and no
   access-token validation path accepts RS256. Because token validation
   is performed via session lookup rather than signature re-verification on the hot path, a

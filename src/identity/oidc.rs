@@ -354,6 +354,14 @@ impl OAuthClient {
         &self.redirect_uris
     }
 
+    pub fn accepts_redirect_uri(&self, uri: &str) -> bool {
+        use crate::identity::validation::loopback_redirect;
+        let any_port = |uri| loopback_redirect(uri).filter(|(host, _)| *host != "localhost");
+        self.redirect_uris.iter().any(|registered| {
+            registered == uri || any_port(uri).is_some_and(|to| any_port(registered) == Some(to))
+        })
+    }
+
     pub fn created_at(&self) -> Timestamp {
         self.created_at
     }
@@ -606,7 +614,15 @@ pub struct BackchannelTarget {
 #[derive(Debug, Clone)]
 pub struct FrontchannelTarget {
     pub uri: String,
+    pub session_id: crate::core::SessionId,
     pub client_id: crate::core::ClientId,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct LogoutTargets {
+    pub(crate) backchannel: Vec<BackchannelTarget>,
+    pub(crate) frontchannel: Vec<FrontchannelTarget>,
+    pub(crate) not_told: Vec<ClientId>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -623,8 +639,8 @@ pub struct RpLogoutResult {
     pub issuer: String,
     pub user_id: crate::core::UserId,
     pub session_id: crate::core::SessionId,
-    pub backchannel_targets: Vec<BackchannelTarget>,
     pub frontchannel_targets: Vec<FrontchannelTarget>,
+    pub clients_not_told: Vec<ClientId>,
     pub post_logout_redirect_uri: Option<String>,
     pub state: Option<String>,
 }
@@ -929,6 +945,8 @@ pub struct JarClaims {
     pub prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_age: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_token_hint: Option<String>,
 }
 
 impl JarClaims {
@@ -961,8 +979,15 @@ impl JarClaims {
             response_mode: self.response_mode,
             prompt: self.prompt,
             max_age: self.max_age,
+            id_token_hint: self.id_token_hint,
         })
     }
+}
+
+#[must_use]
+pub fn prompt_contradicts_itself(prompt: &str) -> bool {
+    let mut values = prompt.split_whitespace();
+    values.clone().count() > 1 && values.any(|value| value == "none")
 }
 
 #[derive(Debug, Clone)]
@@ -982,6 +1007,7 @@ pub struct PushedAuthorizationRequest {
     pub response_mode: Option<String>,
     pub prompt: Option<String>,
     pub max_age: Option<u32>,
+    pub id_token_hint: Option<String>,
 }
 
 impl PushedAuthorizationRequest {
@@ -1047,6 +1073,8 @@ pub struct StoredPushedAuthorizationRequest {
     pub(crate) prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) max_age: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) id_token_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) organization: Option<String>,
     pub(crate) created_at: Timestamp,
@@ -1158,6 +1186,10 @@ pub(crate) struct StoredDeviceCode {
     pub(crate) last_polled_at: Option<Timestamp>,
     #[serde(default)]
     pub(crate) mfa_proof: crate::identity::MfaProof,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) amr_values: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) auth_time: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) resource: Option<crate::core::Uri>,
 }
@@ -1182,6 +1214,8 @@ pub(crate) struct StoredGrantFamily {
     pub(crate) bound_jkt: Option<String>,
     #[serde(default)]
     pub(crate) scope_narrowed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) granted_scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]

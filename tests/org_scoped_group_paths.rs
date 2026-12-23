@@ -145,6 +145,7 @@ async fn org_context_token_emits_org_groups_paths() {
             user.id(),
             session.id(),
             &TokenIssuanceContext {
+                amr: Vec::new(),
                 oid: Some(org.id().to_string()),
                 granted_scopes: BTreeSet::new(),
                 client_id: None,

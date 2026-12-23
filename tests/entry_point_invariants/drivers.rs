@@ -1205,7 +1205,7 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                     },
                 )
                 .expect("device authorize");
-            id.approve_device_from_session(&fx.realm, &started.user_code, fx.uid(), MfaProof::None)
+            id.approve_device(&fx.realm, &started.user_code, fx.uid())
                 .expect("approve device");
             (
                 Some(fx.app_id()),
@@ -1252,6 +1252,7 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                     fx.uid(),
                     session.id(),
                     &TokenIssuanceContext {
+                        amr: Vec::new(),
                         client_id: None,
                         granted_scopes: BTreeSet::from(["openid".to_string()]),
                         oid: None,

@@ -832,6 +832,78 @@ async fn an_rs256_id_token_is_never_accepted_as_an_access_token() {
 }
 
 #[tokio::test]
+async fn an_rs256_logout_token_verifies_and_is_good_for_nothing_else() {
+    let (sent, mut notices) = tokio::sync::mpsc::unbounded_channel();
+    let dispatcher = hearth::protocol::http::BackchannelLogoutDispatcher::with_delivery(Arc::new(
+        move |_: &str, token: &str| sent.send(token.to_owned()).map_err(|e| e.to_string()),
+    ));
+    let h = common::TestHarness::in_process_with_identity(
+        |identity| identity.backchannel_logout = dispatcher,
+        Arc::new(hearth::core::SystemClock) as Arc<dyn Clock>,
+    )
+    .await
+    .unwrap();
+    let realm = h.create_realm();
+    let client = admin_register(h.identity(), &realm, Some("RS256")).unwrap();
+    h.identity()
+        .update_client(
+            &realm,
+            &client,
+            &UpdateClientRequest {
+                backchannel_logout_uri: Some(Some("https://app.example.com/bcl".to_string())),
+                ..Default::default()
+            },
+        )
+        .expect("a logout address");
+    let first = code_flow(h.identity(), &realm, &client);
+    h.identity()
+        .initiate_logout(
+            &realm,
+            &RpLogoutRequest {
+                id_token_hint: Some(first.id_token().to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("logout");
+    let logout_token = &tokio::time::timeout(std::time::Duration::from_secs(10), notices.recv())
+        .await
+        .expect("a notice within 10 s")
+        .expect("an open channel");
+    assert_eq!(header_alg(logout_token), "RS256");
+    let jwks = serde_json::to_value(h.identity().realm_jwks(&realm).unwrap()).unwrap();
+    let jwk = verify_against_jwks(logout_token, &jwks);
+    assert_eq!(jwk["kid"], header_kid(first.id_token()).as_str());
+
+    assert!(matches!(
+        h.identity().validate_token(&realm, logout_token),
+        Err(IdentityError::InvalidToken)
+    ));
+    let introspection = h
+        .identity()
+        .introspect_token(
+            &realm,
+            &TokenIntrospectionRequest {
+                token: logout_token.clone(),
+                token_type_hint: None,
+                introspecting_client_id: None,
+            },
+        )
+        .unwrap();
+    assert!(!introspection.active);
+    let as_hint = h.identity().initiate_logout(
+        &realm,
+        &RpLogoutRequest {
+            id_token_hint: Some(logout_token.clone()),
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(as_hint, Err(IdentityError::InvalidToken)),
+        "got {as_hint:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_rs256_id_token_hint_ends_the_session_and_a_forged_one_does_not() {
     let h = common::TestHarness::in_process().await.unwrap();
     let realm = h.create_realm();

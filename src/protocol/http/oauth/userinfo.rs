@@ -7,11 +7,9 @@ use axum::Json;
 use serde::Serialize;
 
 use crate::core::{RealmId, UserId};
-use crate::protocol::proto::identity::v1 as pb;
 
 use super::super::{
-    extract_realm_id, identity_error_to_response, proto_to_rest_json,
-    validate_user_token_with_dpop, AppState,
+    extract_realm_id, identity_error_to_response, validate_user_token_with_dpop, AppState,
 };
 
 #[derive(Debug, Serialize)]
@@ -53,11 +51,7 @@ pub(super) async fn userinfo(
     }
 
     match state.identity.userinfo(&realm_id, token).await {
-        Ok(info) => (
-            StatusCode::OK,
-            Json(proto_to_rest_json(&pb::UserInfoResponse::from(&info))),
-        )
-            .into_response(),
+        Ok(info) => (StatusCode::OK, Json(info)).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }

@@ -139,10 +139,11 @@ async fn refuse_interactive_request(
     state: &AppState,
     realm_id: &RealmId,
     bearer: &crate::identity::TokenClaims,
-    prompt: Option<&str>,
-    max_age: Option<u32>,
+    stored: &crate::identity::oidc::StoredPushedAuthorizationRequest,
 ) -> Result<(), Response> {
-    let error = prompt
+    let error = stored
+        .prompt
+        .as_deref()
         .unwrap_or_default()
         .split_whitespace()
         .find_map(|value| match value {
@@ -151,7 +152,19 @@ async fn refuse_interactive_request(
             "select_account" => Some("account_selection_required"),
             _ => None,
         });
-    let error = match (error, max_age) {
+    let hinted_user = match stored.id_token_hint.as_deref() {
+        Some(hint) if stored.prompt.as_deref() == Some("none") => {
+            Some(state.identity.id_token_subject(realm_id, hint).await)
+        }
+        _ => None,
+    };
+    let error = match (error, stored.max_age) {
+        (None, _)
+            if hinted_user
+                .is_some_and(|user| !user.is_ok_and(|user| user.to_string() == bearer.sub)) =>
+        {
+            Some("login_required")
+        }
         (None, Some(max_age)) if !signed_in_within(state, realm_id, bearer, max_age).await? => {
             Some("login_required")
         }
@@ -229,14 +242,7 @@ async fn non_interactive_authorization_request(
             }
         }
 
-        refuse_interactive_request(
-            state,
-            realm_id,
-            bearer,
-            stored.prompt.as_deref(),
-            stored.max_age,
-        )
-        .await?;
+        refuse_interactive_request(state, realm_id, bearer, &stored).await?;
 
         let Ok(response_mode) = stored
             .response_mode
@@ -375,6 +381,7 @@ pub(super) struct HttpParRequest {
     response_mode: Option<String>,
     prompt: Option<String>,
     max_age: Option<String>,
+    id_token_hint: Option<FormSecret>,
     #[serde(default)]
     organization: Option<String>,
 }
@@ -552,6 +559,7 @@ async fn par_handler(
         response_mode: body.response_mode,
         prompt: body.prompt,
         max_age,
+        id_token_hint: body.id_token_hint.as_deref().map(str::to_string),
     };
 
     match state

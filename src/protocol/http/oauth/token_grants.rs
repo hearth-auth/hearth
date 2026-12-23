@@ -16,7 +16,7 @@ use crate::protocol::proto::identity::v1 as pb;
 use super::{
     apply_cors_to_response, backfill_client_id, enforce_confidential_client_auth,
     exchange_magic_link, extract_realm_id, identity_error_response, invalid_client_response,
-    parse_basic_auth, proto_to_rest_json, refresh_error_to_response, resolve_client_credentials,
+    parse_basic_auth, refresh_error_to_response, resolve_client_credentials,
     screen_presented_assertion, token_error_to_response, verify_assertion_client,
     verify_endpoint_client_or_assertion, AppState, AssertionCheck, ClientAssertion,
     HttpTokenRequest, JsonOrForm, RequestBudget, GRANTS_AUTHENTICATING_CLIENT,
@@ -329,11 +329,11 @@ async fn authorization_code_grant(ctx: GrantContext<'_>, body: HttpTokenRequest)
                     ])
                     .inc();
                 crate::metrics::metrics().active_sessions.inc();
-                let mut token_resp = pb::OidcTokenResponse::from(&response);
-                if dpop_jkt.is_some() {
-                    token_resp.token_type = "DPoP".to_string();
-                }
-                (StatusCode::OK, Json(proto_to_rest_json(&token_resp))).into_response()
+                TokenResponse::answer(
+                    response.access_token(),
+                    response.id_token(),
+                    response.refresh_token(),
+                )
             }
             Err(e) => token_error_to_response(&e).into_response(),
         },
@@ -392,6 +392,7 @@ async fn refresh_token_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> G
                 dpop_jkt.as_deref(),
                 Some(&refresh_bind),
                 body.resource.as_deref(),
+                body.scope.as_deref(),
             )
             .await
         {
@@ -400,18 +401,46 @@ async fn refresh_token_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> G
                     .tokens_issued_total
                     .with_label_values(&[realm_id.as_uuid().to_string().as_str(), "refresh_token"])
                     .inc();
-                let resp = pb::OidcTokenResponse {
-                    access_token: tokens.access_token().to_string(),
-                    id_token: String::new(),
-                    token_type: if dpop_jkt.is_some() { "DPoP" } else { "Bearer" }.to_string(),
-                    expires_in: 900,
-                    refresh_token: tokens.refresh_token().to_string(),
-                };
-                (StatusCode::OK, Json(proto_to_rest_json(&resp))).into_response()
+                TokenResponse::answer(tokens.access_token(), "", tokens.refresh_token())
             }
             Err(e) => refresh_error_to_response(&e).into_response(),
         },
     )
+}
+
+#[derive(serde::Serialize)]
+struct TokenResponse<'a> {
+    access_token: &'a str,
+    token_type: &'static str,
+    expires_in: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    id_token: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    refresh_token: &'a str,
+}
+
+impl TokenResponse<'_> {
+    fn answer(access_token: &str, id_token: &str, refresh_token: &str) -> Response {
+        let claims = match crate::identity::tokens::decode_claims_unverified(access_token) {
+            Ok(claims) => claims,
+            Err(e) => return identity_error_response(&e),
+        };
+        let body = TokenResponse {
+            access_token,
+            token_type: if claims.cnf.is_some() {
+                "DPoP"
+            } else {
+                "Bearer"
+            },
+            expires_in: claims.exp - claims.iat,
+            scope: claims.scope.filter(|scope| !scope.is_empty()),
+            id_token,
+            refresh_token,
+        };
+        (StatusCode::OK, Json(body)).into_response()
+    }
 }
 
 async fn client_credentials_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> GrantOutcome {
@@ -462,11 +491,7 @@ async fn client_credentials_grant(ctx: GrantContext<'_>, body: HttpTokenRequest)
                     .tokens_issued_total
                     .with_label_values(&[realm_str.as_str(), "client_credentials"])
                     .inc();
-                let mut cc_resp = pb::ClientCredentialsResponse::from(&response);
-                if dpop_jkt.is_some() {
-                    cc_resp.token_type = "DPoP".to_string();
-                }
-                (StatusCode::OK, Json(proto_to_rest_json(&cc_resp))).into_response()
+                TokenResponse::answer(response.access_token(), "", "")
             }
             Err(e) => {
                 crate::metrics::metrics()
@@ -533,11 +558,11 @@ async fn device_code_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gra
                     ])
                     .inc();
                 crate::metrics::metrics().active_sessions.inc();
-                (
-                    StatusCode::OK,
-                    Json(proto_to_rest_json(&pb::OidcTokenResponse::from(&response))),
+                TokenResponse::answer(
+                    response.access_token(),
+                    response.id_token(),
+                    response.refresh_token(),
                 )
-                    .into_response()
             }
             Err(e) => token_error_to_response(&e).into_response(),
         },
@@ -572,18 +597,7 @@ async fn jwt_bearer_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gran
                     .tokens_issued_total
                     .with_label_values(&[realm_id.as_uuid().to_string().as_str(), "jwt_bearer"])
                     .inc();
-                let token_resp = pb::OidcTokenResponse {
-                    access_token: response.access_token().to_string(),
-                    id_token: String::new(),
-                    token_type: if dpop_jkt.is_some() {
-                        "DPoP".to_string()
-                    } else {
-                        "Bearer".to_string()
-                    },
-                    expires_in: response.expires_in(),
-                    refresh_token: String::new(),
-                };
-                (StatusCode::OK, Json(proto_to_rest_json(&token_resp))).into_response()
+                TokenResponse::answer(response.access_token(), "", "")
             }
             Err(e) => token_error_to_response(&e).into_response(),
         },
@@ -680,7 +694,7 @@ async fn magic_link_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gran
         .and_then(|v| v.to_str().ok());
     Ok(
         match exchange_magic_link(state, realm_id, &link_token, Some(client_ip), user_agent).await {
-            Ok(resp) => (StatusCode::OK, Json(resp)).into_response(),
+            Ok(tokens) => TokenResponse::answer(tokens.access_token(), "", tokens.refresh_token()),
             Err(e) => token_error_to_response(&e).into_response(),
         },
     )

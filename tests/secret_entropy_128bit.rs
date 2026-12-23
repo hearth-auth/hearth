@@ -145,6 +145,7 @@ fn par_request_uri_carries_128_bits() {
                     response_mode: None,
                     prompt: None,
                     max_age: None,
+                    id_token_hint: None,
                 },
             )
             .expect("push_authorization_request");

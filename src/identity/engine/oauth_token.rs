@@ -32,6 +32,18 @@ struct CodeGrantClaims {
     id_custom: CustomClaims,
 }
 
+pub(super) fn insert_auth_time(
+    claims: &mut CustomClaims,
+    auth_time: Option<crate::core::Timestamp>,
+) {
+    if let Some(at) = auth_time {
+        claims.insert(
+            "auth_time",
+            ClaimValue::number(at.as_micros().div_euclid(1_000_000)),
+        );
+    }
+}
+
 impl EmbeddedIdentityEngine {
     #[tracing::instrument(
         level = "info",
@@ -82,7 +94,7 @@ impl EmbeddedIdentityEngine {
 
         let family_id = uuid::Uuid::new_v4().to_string();
         let iat = now.as_micros() / 1_000_000;
-        let (access_ttl_secs, refresh_ttl_secs) = self.effective_token_ttl_secs(realm_id);
+        let (access_ttl_secs, refresh_ttl_secs) = self.token_ttl_within(realm_id, &session, now);
 
         let scope_narrowed = grant.scope_narrowed;
         let (access_claims, refresh_claims, id_token_claims) = self.code_grant_token_claims(
@@ -406,12 +418,7 @@ impl EmbeddedIdentityEngine {
             ClaimTarget::IdToken,
         );
         validate_claim_payload(ClaimTarget::IdToken, &id_roles, &id_groups, &id_permissions)?;
-        if let Some(auth_time) = stored_code.auth_time {
-            id_custom.insert(
-                "auth_time",
-                ClaimValue::number(auth_time.as_micros().div_euclid(1_000_000)),
-            );
-        }
+        insert_auth_time(&mut id_custom, stored_code.auth_time);
 
         TokenClaims::insert_client_id(&mut access_custom, &request.client_id);
 
@@ -563,6 +570,7 @@ impl EmbeddedIdentityEngine {
             amr_values: stored_code.amr_values.clone(),
             bound_jkt: request.dpop_jkt.clone(),
             scope_narrowed,
+            granted_scope: Some(stored_code.scope.clone()),
         };
         let family_bytes =
             serde_json::to_vec(&family).map_err(|e| IdentityError::Serialization {

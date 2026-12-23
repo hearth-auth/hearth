@@ -154,6 +154,7 @@ impl Env {
                     response_mode: None,
                     prompt: None,
                     max_age: None,
+                    id_token_hint: None,
                 },
             )
             .map(|_| ())

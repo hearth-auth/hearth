@@ -215,14 +215,14 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 | Discovery | `GET` | `/.well-known/openid-configuration` | OIDC Discovery 1.0 metadata |
 | Discovery | `GET` | `/jwks` | Per-realm public signing keys (aliases: `/certs`, `/.well-known/jwks.json`) |
 | OAuth/OIDC | `GET`/`POST` | `/authorize` | Authorization request — `GET` is the browser redirect entry point, `POST` the form-post variant |
-| OAuth/OIDC | `POST` | `/token` | Token exchange (code / refresh / client_credentials / device_code) |
+| OAuth/OIDC | `POST` | `/token` | Token exchange (code / refresh / client_credentials / device_code). The answer states the real `expires_in` and the granted `scope`; a refresh can send a smaller `scope` |
 | OAuth/OIDC | `POST` | `/revoke` | RFC 7009 revocation |
 | OAuth/OIDC | `POST` | `/introspect` | RFC 7662 introspection |
 | OAuth/OIDC | `GET` | `/userinfo` | OIDC UserInfo |
 | OAuth/OIDC | `POST` | `/device_authorization` | RFC 8628 device code start |
 | OAuth/OIDC | `POST` | `/register` | RFC 7591 dynamic client registration |
 | OAuth/OIDC | `POST` | `/clients` | Static client registration (used by `hearth app create`) |
-| OAuth/OIDC | `GET`/`POST` | `/end_session` | OIDC RP-initiated logout; fans out to back-channel and front-channel URIs |
+| OAuth/OIDC | `GET`/`POST` | `/end_session` | OIDC RP-initiated logout; `POST` reads query or form parameters. Notifies the back-channel and front-channel URIs of every client signed in from the same browser session |
 | Admin | `GET`/`POST` | `/admin/users` | List / create users |
 | Admin | `POST` | `/admin/users/bulk` | Bulk user creation (max 10,000 users per request) |
 | Admin | `POST` | `/admin/users/import` | Import users from JSON (max 10,000 users per request) |
@@ -444,7 +444,7 @@ Every registration surface above — and `PATCH /admin/applications/{id}` — ac
 `400` on the admin routes. When the field is omitted, **dynamic registration defaults to
 `RS256`** (OpenID Connect Registration §2) and the admin routes default to `EdDSA`; the
 registration response and the client record always report the resolved value. The setting
-affects ID tokens only — access and refresh tokens are EdDSA for every client. See [openspec/specs/oidc-provider/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/oidc-provider/spec.md).
+affects ID tokens and back-channel logout tokens only — access and refresh tokens are EdDSA for every client. See [openspec/specs/oidc-provider/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/oidc-provider/spec.md).
 
 ---
 

@@ -323,6 +323,10 @@ identity_facade! {
             user_id: &UserId,
             context: &SessionContext,
         ) -> Result<Session, IdentityError>;
+        fn sign_out(
+            realm_id: &RealmId,
+            session_id: &SessionId,
+        ) -> Result<Vec<oidc::FrontchannelTarget>, IdentityError>;
         fn revoke_session(realm_id: &RealmId, session_id: &SessionId) -> Result<(), IdentityError>;
         fn refresh_session(
             realm_id: &RealmId,
@@ -377,6 +381,7 @@ identity_facade! {
             dpop_jkt: Option<&str>,
             bind_ctx: Option<&RefreshBindContext>,
             resource: Option<&str>,
+            scope: Option<&str>,
         ) -> Result<TokenPair, IdentityError>;
         fn register_client(
             realm_id: &RealmId,
@@ -409,6 +414,7 @@ identity_facade! {
             realm_id: &RealmId,
             request: &TokenExchangeRequest,
         ) -> Result<OidcTokenResponse, IdentityError>;
+        fn id_token_subject(realm_id: &RealmId, id_token: &str) -> Result<UserId, IdentityError>;
         fn initiate_logout(
             realm_id: &RealmId,
             request: &oidc::RpLogoutRequest,
@@ -448,8 +454,7 @@ identity_facade! {
         fn approve_device_from_session(
             realm_id: &RealmId,
             user_code: &str,
-            user_id: &UserId,
-            mfa_proof: MfaProof,
+            session_id: &SessionId,
         ) -> Result<(), IdentityError>;
         fn pending_device_authorization(
             realm_id: &RealmId,

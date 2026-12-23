@@ -411,6 +411,7 @@ impl Env {
                 &self.admin,
                 session.id(),
                 &TokenIssuanceContext {
+                    amr: Vec::new(),
                     client_id: None,
                     granted_scopes: BTreeSet::from(["openid".to_string()]),
                     oid: None,
@@ -810,6 +811,7 @@ async fn a_push_keeps_the_key_for_the_browser_page() {
             &env.realm,
             &PushedAuthorizationRequest {
                 max_age: None,
+                id_token_hint: None,
                 client_id: env.public.clone(),
                 redirect_uri: REDIRECT.into(),
                 scope: "openid".into(),

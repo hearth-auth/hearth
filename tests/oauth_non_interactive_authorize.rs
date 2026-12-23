@@ -728,6 +728,7 @@ async fn realm_authorize_consumes_a_pushed_authorization_request() {
                     response_mode: None,
                     prompt: None,
                     max_age: None,
+                    id_token_hint: None,
                 },
             )
             .expect("push authorization request")
@@ -797,6 +798,7 @@ async fn json_authorize_refuses_a_pushed_request_with_an_unsupported_response_mo
                     response_mode: Some("query.jwt".into()),
                     prompt: None,
                     max_age: None,
+                    id_token_hint: None,
                 },
             )
             .expect("push authorization request")
@@ -959,6 +961,7 @@ impl Fixture {
                 &self.realm,
                 &hearth::identity::PushedAuthorizationRequest {
                     max_age: None,
+                    id_token_hint: None,
                     dpop_jkt: None,
                     organization: organization.map(String::from),
                     client_id: client.clone(),
@@ -1290,6 +1293,7 @@ async fn authorize_a_pushed_prompt(
                     response_mode: None,
                     prompt: prompt.map(str::to_string),
                     max_age: None,
+                    id_token_hint: None,
                 },
             )
             .expect("push");

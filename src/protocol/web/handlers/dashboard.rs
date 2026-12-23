@@ -183,12 +183,12 @@ pub async fn logout_submit(
 
     match state
         .identity
-        .revoke_session(&session.realm_id, &session.session_id)
+        .sign_out(&session.realm_id, &session.session_id)
         .await
     {
-        Ok(()) | Err(crate::identity::IdentityError::SessionNotFound) => {}
+        Ok(_) => {}
         Err(e) => {
-            tracing::warn!(error = %e, "logout: revoke_session failed");
+            tracing::warn!(error = %e, "logout: sign_out failed");
         }
     }
 

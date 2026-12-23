@@ -346,7 +346,7 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::ClientMismatch);
         }
 
-        if !client.redirect_uris().contains(&request.redirect_uri) {
+        if !client.accepts_redirect_uri(&request.redirect_uri) {
             return Err(IdentityError::InvalidRedirectUri);
         }
         Ok(client)
@@ -632,13 +632,22 @@ impl EmbeddedIdentityEngine {
             });
         }
         Self::check_dpop_jkt(effective.dpop_jkt.as_deref())?;
+        if effective
+            .prompt
+            .as_deref()
+            .is_some_and(crate::identity::oidc::prompt_contradicts_itself)
+        {
+            return Err(IdentityError::InvalidInput {
+                reason: "prompt=none cannot be combined with another value".to_string(),
+            });
+        }
 
         let client = self
             .get_client(realm_id, &effective.client_id)?
             .ok_or(IdentityError::ClientNotFound)?;
         Self::refuse_inactive_client(&client)?;
 
-        if !client.redirect_uris().contains(&effective.redirect_uri) {
+        if !client.accepts_redirect_uri(&effective.redirect_uri) {
             return Err(IdentityError::InvalidRedirectUri);
         }
 
@@ -775,6 +784,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
             response_mode: effective.response_mode,
             prompt: effective.prompt.filter(|p| !p.is_empty()),
             max_age: effective.max_age,
+            id_token_hint: effective.id_token_hint.filter(|h| !h.is_empty()),
             organization: effective.organization.filter(|o| !o.is_empty()),
             created_at: now,
             expires_at,

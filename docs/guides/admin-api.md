@@ -613,7 +613,7 @@ Updates a client. All fields are optional; omitted fields are unchanged.
 | `client_name` | New display name |
 | `redirect_uris` | Replacement redirect URI list. An empty list is refused with `400` for a client whose grant types need a redirect URI. |
 | `grant_types` | Replacement grant-type list. An empty list is refused with `400`. |
-| `backchannel_logout_uri` | Back-channel logout URI; `null` clears it |
+| `backchannel_logout_uri` | Back-channel logout URI; `null` clears it. The client gets a signed logout token there each time one of its sessions ends: a sign-out, an administrator revoking it, or the user being disabled or deleted. Suspending a realm sends none, and neither does ending a browser session on the console or account page |
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
 | `post_logout_redirect_uris` | Replacement post-logout redirect list |
 | `require_consent` | Whether to show the OAuth consent screen |

@@ -48,6 +48,7 @@ fn a_par_request_uri_is_consumed_once_under_concurrency() {
                     response_mode: None,
                     prompt: None,
                     max_age: None,
+                    id_token_hint: None,
                 },
             )
             .expect("push PAR");
@@ -111,6 +112,7 @@ fn a_consumed_par_marker_outlives_the_request_uri_then_is_swept() {
                 response_mode: None,
                 prompt: None,
                 max_age: None,
+                id_token_hint: None,
             },
         )
         .expect("push PAR");
