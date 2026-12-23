@@ -76,6 +76,8 @@ pub struct RaClaims {
     pub generation: u64,
     #[serde(default)]
     pub access_generation: uuid::Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<(crate::core::SessionId, crate::core::RealmId)>,
     pub iat: i64,
     pub exp: i64,
 }
@@ -141,6 +143,7 @@ pub fn generate(
         flow,
         generation,
         access_generation,
+        replaces: None,
         iat,
         exp,
     };
@@ -157,6 +160,7 @@ pub fn generate_browser(
     inbox_first_factor: bool,
     sign_in: SignInMethod,
     old_factor_proved: bool,
+    replaces: Option<(crate::core::SessionId, crate::core::RealmId)>,
     flow: String,
     generation: u64,
     access_generation: uuid::Uuid,
@@ -179,6 +183,7 @@ pub fn generate_browser(
         flow,
         generation,
         access_generation,
+        replaces,
         iat,
         exp,
     };
@@ -542,6 +547,7 @@ mod tests {
             false,
             SignInMethod::Password,
             false,
+            None,
             "flow-1".to_string(),
             0,
             uuid::Uuid::nil(),

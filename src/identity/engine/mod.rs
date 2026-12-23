@@ -12,6 +12,7 @@ pub(super) mod approval;
 mod audit_emit;
 mod audit_metadata;
 mod audit_record;
+mod browser_sessions;
 mod bulk_import;
 pub(crate) mod client_jwks;
 mod client_metadata;

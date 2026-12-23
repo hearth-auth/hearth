@@ -176,6 +176,7 @@ identity_facade! {
             sign_in: SignInMethod,
             access_generation: uuid::Uuid,
             old_factor_proved: bool,
+            replaces: Option<(SessionId, RealmId)>,
             flow: Option<&str>,
             now: Timestamp,
         ) -> Result<String, IdentityError>;
@@ -306,6 +307,10 @@ identity_facade! {
             realm_id: &RealmId,
             session_id: &SessionId,
         ) -> Result<Vec<oidc::FrontchannelTarget>, IdentityError>;
+        fn require_new_sign_in(
+            realm_id: &RealmId,
+            session_id: &SessionId,
+        ) -> Result<(), IdentityError>;
         fn revoke_session(realm_id: &RealmId, session_id: &SessionId) -> Result<(), IdentityError>;
         fn refresh_session(
             realm_id: &RealmId,

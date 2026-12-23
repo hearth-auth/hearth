@@ -426,3 +426,55 @@ async fn a_token_does_not_outlast_a_limit_that_was_lowered() {
         .expect("claims");
     assert_eq!(claims.exp - claims.iat, 5 * 60);
 }
+
+#[tokio::test]
+async fn signing_in_again_after_an_idle_limit_takes_the_apps_over_and_keeps_their_limits() {
+    for swept in [false, true] {
+        let rig = Rig::new(RealmConfig {
+            idle_timeout_secs: Some(20 * 60),
+            absolute_timeout_secs: Some(60 * 60),
+            ..RealmConfig::default()
+        })
+        .await;
+        let browser = rig.sign_in().expect("sign in");
+        let tokens = rig.open_app(&browser).expect("open the app");
+        rig.pass(15);
+        let refresh = rig.refresh(tokens.refresh_token()).expect("use the app");
+        rig.pass(10);
+        assert!(!rig.is_live(&browser));
+        if swept {
+            rig.h.identity().sweep_expired(&rig.realm).expect("sweep");
+        }
+
+        let again = rig
+            .h
+            .identity()
+            .create_session(
+                &rig.realm,
+                &rig.user,
+                &SessionContext {
+                    replaces: Some((browser, rig.realm.clone())),
+                    ..SessionContext::default()
+                },
+            )
+            .expect("sign in again")
+            .id()
+            .clone();
+        let refresh = rig.refresh(&refresh).expect("the app stays signed in");
+        rig.pass(15);
+        let refresh = rig.refresh(&refresh).expect("its idle limit runs on");
+        rig.pass(15);
+        let refresh = rig.refresh(&refresh).expect("55 minutes after the sign-in");
+        rig.pass(6);
+
+        let refused = rig.refresh(&refresh);
+        assert!(
+            matches!(refused, Err(IdentityError::InvalidGrant { .. })),
+            "swept {swept}: {refused:?}"
+        );
+        rig.h
+            .identity()
+            .sign_out(&rig.realm, &again)
+            .expect("sign out");
+    }
+}

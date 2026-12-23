@@ -3331,6 +3331,7 @@ fn mint_update_ra_token(
                 .expect("access generation"),
             false,
             None,
+            None,
             now,
         )
         .expect("mint RA token")

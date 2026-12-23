@@ -345,8 +345,6 @@ pub(super) async fn start_browser_actions(
     actions.sort_by_key(|a| a.priority());
     let first = actions[0];
 
-    super::auth::revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
-
     let token = match state
         .identity
         .generate_browser_ra_token(
@@ -359,6 +357,7 @@ pub(super) async fn start_browser_actions(
             ctx.sign_in,
             access_generation,
             scope.set_up.is_some(),
+            ctx.replaces.clone(),
             None,
             now,
         )
@@ -458,7 +457,14 @@ pub(super) fn client_context(
     headers: &HeaderMap,
     peer_addr: std::net::SocketAddr,
 ) -> SessionContext {
-    crate::protocol::client_info::build_session_context(headers, peer_addr, &state.trusted_proxies)
+    SessionContext {
+        replaces: super::auth::session_in_cookie(headers, &state.cookie_secret),
+        ..crate::protocol::client_info::build_session_context(
+            headers,
+            peer_addr,
+            &state.trusted_proxies,
+        )
+    }
 }
 
 pub(super) fn forbidden_page() -> Response {
@@ -576,6 +582,7 @@ pub async fn resume_oidc_flow(
         let ctx = SessionContext {
             mfa_proof: oidc_params.mfa_proof,
             sign_in: oidc_params.sign_in,
+            replaces: params.session_id.clone().map(|old| (old, realm.clone())),
             ..client.clone()
         };
         match state
@@ -584,12 +591,7 @@ pub async fn resume_oidc_flow(
             .await
         {
             Ok(session) => {
-                let replaced = params.session_id.replace(session.id().clone());
-                if let Some(old) = replaced.filter(|_| !oidc_params.browser_session_revoked) {
-                    if let Err(e) = state.identity.revoke_session(realm, &old).await {
-                        tracing::warn!(error = %e, "resume_oidc_flow: revoking the replaced session failed");
-                    }
-                }
+                params.session_id = Some(session.id().clone());
                 Some(issue_auth_cookies(
                     &state.cookie_secret,
                     realm,
@@ -680,6 +682,7 @@ async fn next_required_action(
                 claims.sign_in,
                 claims.access_generation,
                 claims.old_factor_proved,
+                claims.replaces,
                 Some(&claims.flow),
                 now,
             )
@@ -970,6 +973,10 @@ async fn advance_flow(
         append_cookie(&mut response, &ra_token::clear_ra_session_cookie(secure));
         return response;
     }
+    let client = &SessionContext {
+        replaces: claims.replaces,
+        ..client.clone()
+    };
     if claims.browser_return_to.is_some() {
         resume_browser_flow(
             state,

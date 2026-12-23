@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::core::{IdpId, SessionId, Timestamp, UserId};
+use crate::core::{IdpId, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::types::RealmConfig;
 
 const SECOND: i64 = 1_000_000;
@@ -14,6 +14,9 @@ pub enum SessionOrigin {
         browser: Option<SessionId>,
     },
     OperatorToken,
+    SignInAgain {
+        browser: SessionId,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -147,6 +150,7 @@ pub struct SessionContext {
     pub device_label: Option<String>,
     pub mfa_proof: MfaProof,
     pub sign_in: SignInMethod,
+    pub replaces: Option<(SessionId, RealmId)>,
 }
 
 impl SessionContext {
@@ -232,8 +236,26 @@ impl Session {
         self.last_used_at.unwrap_or(self.last_refreshed_at)
     }
 
-    pub(crate) fn origin(&self) -> &SessionOrigin {
-        &self.origin
+    pub(crate) fn is_app(&self) -> bool {
+        matches!(self.origin, SessionOrigin::App { .. })
+    }
+
+    pub(crate) fn is_sign_in(&self) -> bool {
+        matches!(
+            self.origin,
+            SessionOrigin::SignIn | SessionOrigin::SignInAgain { .. }
+        )
+    }
+
+    pub(crate) fn browser(&self) -> &SessionId {
+        match &self.origin {
+            SessionOrigin::App {
+                browser: Some(browser),
+                ..
+            }
+            | SessionOrigin::SignInAgain { browser } => browser,
+            _ => &self.id,
+        }
     }
 
     fn provider_ends_it_at(&self) -> Option<Timestamp> {

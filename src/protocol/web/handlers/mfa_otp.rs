@@ -11,11 +11,11 @@ use crate::audit::Actor;
 use crate::core::RealmId;
 use crate::identity::{IdentityError, SessionContext};
 use crate::protocol::audit_log::signing_in;
-use crate::protocol::client_info::{build_session_context, PeerAddr};
+use crate::protocol::client_info::PeerAddr;
 
 use super::super::auth::{
     clear_mfa_pending_cookie, cookie_value_from_headers, issue_auth_cookies, live_pending_sign_in,
-    revoke_prior_session_cookie, IssuedCookies, MFA_PENDING_COOKIE,
+    IssuedCookies, MFA_PENDING_COOKIE,
 };
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
@@ -297,7 +297,7 @@ pub async fn mfa_otp_challenge_submit(
     headers: HeaderMap,
     Form(form): Form<MfaOtpChallengeForm>,
 ) -> Response {
-    let session_ctx = build_session_context(&headers, peer_addr, &state.trusted_proxies);
+    let session_ctx = super::required_action::client_context(&state, &headers, peer_addr);
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
         return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
     };
@@ -501,8 +501,6 @@ async fn finish_otp_login(
     pending: &super::auth::MfaPending,
     session_ctx: SessionContext,
 ) -> Response {
-    revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
-
     let session_ctx = SessionContext {
         mfa_proof: pending.first_factor.proof_after_email_otp(),
         sign_in: pending.first_factor.sign_in_method(),

@@ -190,13 +190,13 @@ find = '''
                 UserStatus::Disabled => return Err(IdentityError::Unauthorized),
             }
 
-            let mut conditions = vec![realm_row, generation_row, user_row];
+            let mut change = RowChange {
 '''
 replace = '''
                 UserStatus::Disabled => {}
             }
 
-            let mut conditions = vec![realm_row, generation_row, user_row];
+            let mut change = RowChange {
 '''
 
 [[mutation]]

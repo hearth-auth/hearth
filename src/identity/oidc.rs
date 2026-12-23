@@ -726,6 +726,14 @@ pub(crate) struct LogoutTargets {
     pub(crate) not_told: Vec<ClientId>,
 }
 
+impl LogoutTargets {
+    pub(crate) fn add(&mut self, other: Self) {
+        self.backchannel.extend(other.backchannel);
+        self.frontchannel.extend(other.frontchannel);
+        self.not_told.extend(other.not_told);
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RpLogoutRequest {
     pub id_token_hint: Option<String>,
