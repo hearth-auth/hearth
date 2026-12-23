@@ -23,7 +23,7 @@ include those it holds only through an organization-scoped role or grant. The ru
   and of groups nested in it), `DELETE /admin/groups/{id}/members/{member_id}`,
   `DELETE /admin/groups/{id}`, `DELETE /admin/users/{id}/permissions/{permission}`,
   `DELETE /admin/organizations/{id}/members/{user_id}/roles/{role_name}`;
-- sign-out and consents: `DELETE /admin/sessions/{id}`, `POST /admin/sessions/{id}/sv-bump`,
+- sign-out and consents: `DELETE /admin/sessions/{id}`,
   `DELETE /admin/users/{id}/consents/{client_id}`;
 - organizations: `DELETE /admin/organizations/{id}` and SCIM `DELETE /Groups/{id}` (every member
   of the organization), and SCIM `PUT`/`PATCH /Groups/{id}` (every member the change

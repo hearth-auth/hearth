@@ -352,7 +352,6 @@ impl EmbeddedIdentityEngine {
                 act: subject_claims.act.clone().map(Box::new),
             }),
             amr: subject_claims.amr.clone(),
-            sv: subject_claims.sv,
             custom,
         }
     }

@@ -59,7 +59,6 @@ fn test_claims(now_secs: i64) -> TokenClaims {
         custom: CustomClaims::new(),
         act: None,
         amr: Vec::new(),
-        sv: None,
     }
 }
 
@@ -197,7 +196,6 @@ fn token_pair_refresh_has_extended_expiration() {
             custom: CustomClaims::new(),
             resource: None,
             dpop_jkt: None,
-            sv: None,
             scope: None,
             fid: None,
         })
@@ -236,7 +234,6 @@ fn token_pair_refresh_has_extended_expiration() {
             custom: CustomClaims::new(),
             resource: None,
             dpop_jkt: None,
-            sv: None,
             scope: None,
             fid: None,
         })
@@ -663,7 +660,6 @@ fn sec27_issue_token_pair_access_always_has_jti() {
             custom: CustomClaims::new(),
             resource: None,
             dpop_jkt: None,
-            sv: None,
             scope: None,
             fid: None,
         })
@@ -696,7 +692,6 @@ fn sec27_issue_token_pair_access_always_has_jti() {
             custom: CustomClaims::new(),
             resource: None,
             dpop_jkt: None,
-            sv: None,
             scope: None,
             fid: None,
         })

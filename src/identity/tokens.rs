@@ -207,8 +207,6 @@ pub struct TokenClaims {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub amr: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sv: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub act: Option<ActClaim>,
     #[serde(default, flatten)]
     pub custom: CustomClaims,
@@ -562,7 +560,6 @@ impl SigningKey {
             permissions: request.permissions.to_vec(),
             act: None,
             amr: Vec::new(),
-            sv: request.sv,
             custom: request.custom.clone(),
         };
 
@@ -591,7 +588,6 @@ impl SigningKey {
             permissions: Vec::new(),
             act: None,
             amr: Vec::new(),
-            sv: None,
             custom: CustomClaims::new(),
         };
 
@@ -621,7 +617,6 @@ pub struct IssueTokenRequest<'a> {
     pub custom: CustomClaims,
     pub resource: Option<&'a Uri>,
     pub dpop_jkt: Option<String>,
-    pub sv: Option<u64>,
     pub scope: Option<String>,
     pub fid: Option<String>,
 }

@@ -241,7 +241,6 @@ impl EmbeddedIdentityEngine {
             amr: Vec::new(),
             cnf: None,
             custom: CustomClaims::new(),
-            sv: None,
         };
         let id_token =
             id_token_signer

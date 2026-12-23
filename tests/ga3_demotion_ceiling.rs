@@ -384,7 +384,6 @@ async fn rest_sub_admin_cannot_revoke_a_superusers_sessions_or_consents() {
     let plain = f.user("plain");
     let plain_session = f.session(&plain);
     let users_admin = f.sub_admin("hearth.users.admin");
-    let realm_admin = f.sub_admin("hearth.realm.admin");
     let client = uuid::Uuid::new_v4();
 
     let revoke = f
@@ -392,13 +391,6 @@ async fn rest_sub_admin_cannot_revoke_a_superusers_sessions_or_consents() {
             "DELETE",
             &format!("/admin/sessions/{}", root_session.as_uuid()),
             &users_admin,
-        )
-        .await;
-    let bump = f
-        .rest(
-            "POST",
-            &format!("/admin/sessions/{}/sv-bump", root_session.as_uuid()),
-            &realm_admin,
         )
         .await;
     let consent = f
@@ -417,7 +409,6 @@ async fn rest_sub_admin_cannot_revoke_a_superusers_sessions_or_consents() {
         .await;
 
     assert_eq!(revoke, StatusCode::FORBIDDEN, "revoke session");
-    assert_eq!(bump, StatusCode::FORBIDDEN, "sv-bump session");
     assert_eq!(consent, StatusCode::FORBIDDEN, "revoke consent");
     assert!(
         f.h.identity()

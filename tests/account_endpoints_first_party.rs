@@ -413,24 +413,6 @@ async fn passkey_removal_refuses_a_third_party_clients_token() {
 }
 
 #[tokio::test]
-async fn session_version_feed_refuses_a_third_party_clients_token() {
-    let f = setup().await;
-    for uri in [
-        "/oauth/session-versions?since=0",
-        "/oauth/session-versions/snapshot",
-    ] {
-        let (status, body) = f.call("GET", uri, &f.first_party, None).await;
-        assert_ne!(
-            status,
-            StatusCode::FORBIDDEN,
-            "control: a first-party admin token passes the gate on {uri}; body {body}"
-        );
-        let (status, body) = f.call("GET", uri, &f.third_party, None).await;
-        assert_forbidden(status, &body, uri);
-    }
-}
-
-#[tokio::test]
 async fn dcr_initial_access_refuses_a_third_party_clients_token() {
     let f = setup().await;
     let registration = serde_json::json!({

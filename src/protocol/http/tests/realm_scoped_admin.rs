@@ -71,7 +71,6 @@ const REALM_SCOPED_ADMIN_ROUTES: &[(&str, &str, &str)] = &[
         "/users/{user}/required-actions",
         r#"{"add":[],"remove":[]}"#,
     ),
-    ("POST", "/sv-bump-all", ""),
 ];
 
 #[cfg(feature = "dev-endpoints")]

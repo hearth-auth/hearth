@@ -34,7 +34,6 @@ pub mod prelude;
 pub mod ra_token;
 pub mod search;
 pub(crate) mod search_index;
-pub mod session_version;
 pub mod sessions;
 pub mod signing_key_probe;
 pub mod step_up;
@@ -96,7 +95,6 @@ pub use operator_token::{
     OPERATOR_TOKEN_MIN_TTL,
 };
 pub use paging::{cap_page_size, credential_scan_prefix_for_migration, MAX_PAGE_SIZE};
-pub use session_version::{SessionVersionStore, SvDeltaEntry, SvDeltaResponse, SvSnapshotResponse};
 pub use step_up::{
     has_step_up_credential, password_retry_after, totp_retry_after, verify_operator_step_up,
     verify_step_up, SecondFactorProof, StepUpAssertion, StepUpError, StepUpProof,
@@ -121,9 +119,9 @@ pub use types::{
     PendingAuthorizationRequest, PreTokenWebhookConfig, PreTokenWebhookErrorPolicy, RawCredential,
     Realm, RealmConfig, RealmQuotaConfig, RealmStatus, RegisterUserRequest, RegisterUserResponse,
     RegistrationPolicy, RequiredAction, RestoredUserState, ScimMappingExport, ScimMappingKind,
-    Session, SessionContext, SessionLimitPolicy, SessionVersionConfig, SignInMethod,
-    UpdateOrganizationRequest, UpdateRealmRequest, UpdateUserRequest, UpdateWebhookRequest, User,
-    UserStatus, VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
+    Session, SessionContext, SessionLimitPolicy, SignInMethod, UpdateOrganizationRequest,
+    UpdateRealmRequest, UpdateUserRequest, UpdateWebhookRequest, User, UserStatus,
+    VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
     AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentCredential,

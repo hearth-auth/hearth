@@ -19,11 +19,11 @@ use super::{
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
     RevocationExport, ScimMappingExport, Session, SessionContext, SessionId, SignInMethod,
-    SvDeltaResponse, SvSnapshotResponse, Timestamp, TokenClaims, TokenExchangeRequest,
-    TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
-    TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
-    UpdateUserRequest, UpdateWebhookRequest, User, UserId, UserInfoResponse, VerificationOrigin,
-    WebAuthnAuthResult, WebAuthnCredentialInfo, Webhook, WebhookId,
+    Timestamp, TokenClaims, TokenExchangeRequest, TokenIntrospectionRequest, TokenIssuanceContext,
+    TokenPair, TokenRevocationRequest, TotpEnrollment, UpdateClientRequest,
+    UpdateOrganizationRequest, UpdateRealmRequest, UpdateUserRequest, UpdateWebhookRequest, User,
+    UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult, WebAuthnCredentialInfo,
+    Webhook, WebhookId,
 };
 
 mod carried;
@@ -1165,17 +1165,6 @@ identity_facade! {
             otp_hmac_key_bytes: &[u8],
             now_unix_ts: u64,
         ) -> Result<(), IdentityError>;
-        fn sv_list_deltas(
-            realm_id: &RealmId,
-            since: u64,
-            limit: usize,
-        ) -> Result<Option<SvDeltaResponse>, IdentityError>;
-        fn sv_snapshot(realm_id: &RealmId) -> Result<SvSnapshotResponse, IdentityError>;
-        fn sv_bump_session(
-            realm_id: &RealmId,
-            session_id: &SessionId,
-        ) -> Result<u64, IdentityError>;
-        fn sv_bump_all(realm_id: &RealmId) -> Result<usize, IdentityError>;
         fn check_and_record_dpop_jti(
             realm_id: &RealmId,
             jti: &str,

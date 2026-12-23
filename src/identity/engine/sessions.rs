@@ -207,12 +207,6 @@ impl EmbeddedIdentityEngine {
         evicted.revoke();
         self.persist_session(realm_id, &evicted)?;
         self.session_cache_invalidate(realm_id, evicted.id());
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if realm.config().session_version.enabled {
-                let retention = realm.config().session_version.delta_retention_seconds;
-                let _ = self.sv_store.bump(realm_id, evicted.id(), retention);
-            }
-        }
         let ctx = crate::audit::context::AuditContext {
             actor: crate::audit::context::Actor::System,
             metadata: Some(AuditMetadata::of(&audit_metadata::SessionPolicyEviction {
@@ -887,19 +881,6 @@ impl SessionEngine for EmbeddedIdentityEngine {
             }
         }
 
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if realm.config().session_version.enabled {
-                let retention = realm.config().session_version.delta_retention_seconds;
-                if let Err(e) = self.sv_store.bump(realm_id, session_id, retention) {
-                    tracing::warn!(
-                        session = %session_id.as_uuid(),
-                        error = %e,
-                        "sv bump failed on session revoke"
-                    );
-                }
-            }
-        }
-
         let audit_ctx = AuditContext {
             actor: Actor::User(session.user_id().clone()),
             metadata: None,
@@ -1088,33 +1069,5 @@ impl SessionEngine for EmbeddedIdentityEngine {
         }
 
         Ok(revoked)
-    }
-
-    fn sv_list_deltas(
-        &self,
-        realm_id: &RealmId,
-        since: u64,
-        limit: usize,
-    ) -> Result<Option<crate::identity::session_version::SvDeltaResponse>, IdentityError> {
-        self.list_sv_deltas(realm_id, since, limit)
-    }
-
-    fn sv_snapshot(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<crate::identity::session_version::SvSnapshotResponse, IdentityError> {
-        self.sv_store.snapshot(realm_id)
-    }
-
-    fn sv_bump_session(
-        &self,
-        realm_id: &RealmId,
-        session_id: &SessionId,
-    ) -> Result<u64, IdentityError> {
-        self.bump_session_sv(realm_id, session_id)
-    }
-
-    fn sv_bump_all(&self, realm_id: &RealmId) -> Result<usize, IdentityError> {
-        self.bump_realm_sv(realm_id)
     }
 }
