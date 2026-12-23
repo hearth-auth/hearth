@@ -781,11 +781,30 @@ impl FederationProviderYaml {
 #[serde(deny_unknown_fields)]
 pub struct AgentAuthCapabilities {
     #[serde(default)]
+    pub identity: Option<bool>,
+    #[serde(default)]
+    pub approval: Option<bool>,
+    #[serde(default)]
+    pub advanced: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentCapabilitySwitches {
     pub identity: bool,
-    #[serde(default)]
     pub approval: bool,
-    #[serde(default)]
     pub advanced: bool,
+}
+
+impl AgentAuthCapabilities {
+    pub fn switches(&self, dev_mode: bool) -> AgentCapabilitySwitches {
+        let identity = self.identity.unwrap_or(dev_mode);
+        let unnamed = dev_mode && identity;
+        AgentCapabilitySwitches {
+            identity,
+            approval: self.approval.unwrap_or(unnamed),
+            advanced: self.advanced.unwrap_or(unnamed),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]

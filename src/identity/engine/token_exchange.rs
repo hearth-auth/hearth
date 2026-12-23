@@ -235,6 +235,12 @@ impl EmbeddedIdentityEngine {
                 oauth_error: "invalid_grant",
             });
         }
+        if self.agent_sub_is_not_active(realm_id, &subject_claims.sub)? {
+            return Err(IdentityError::TokenExchangeRejected {
+                reason: "subject is not an active agent".to_string(),
+                oauth_error: "invalid_grant",
+            });
+        }
         let mut chain_entry = subject_claims.act.as_ref();
         while let Some(act) = chain_entry {
             if self.agent_sub_is_not_active(realm_id, &act.sub)? {

@@ -848,7 +848,7 @@ curl -s -X DELETE \
 | Status | Meaning |
 |--------|---------|
 | `204` | Realm permanently deleted |
-| `403` | Not your realm, or the target realm's cross-realm trust policy names the system realm without granting `hearth.admin` |
+| `403` | Not your realm, or the target realm's cross-realm trust policy names the system realm without granting `hearth.admin`, or has expired |
 | `404` | Realm not found |
 | `409` | Realm is not archived — remove it from `hearth.yaml` and restart first |
 

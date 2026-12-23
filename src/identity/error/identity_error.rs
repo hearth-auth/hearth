@@ -245,6 +245,8 @@ pub enum IdentityError {
     AgentNotFound,
     #[error("agent has been permanently revoked")]
     AgentRevoked,
+    #[error("the owner of the agent is not active")]
+    AgentOwnerInactive,
     #[error("agent request rate limit exceeded; agent has been suspended")]
     AgentRateLimitExceeded,
     #[error("the agent was reactivated a moment ago; retry in {} seconds", retry_after.as_secs())]

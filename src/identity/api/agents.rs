@@ -34,6 +34,12 @@ pub trait AgentEngine: Send + Sync {
         agent_id: &AgentId,
     ) -> Result<Option<types::Agent>, IdentityError>;
 
+    fn agents_not_served(
+        &self,
+        realm_id: &RealmId,
+        agents: &[types::Agent],
+    ) -> Result<Vec<Option<types::AgentNotServed>>, IdentityError>;
+
     fn update_agent(
         &self,
         realm_id: &RealmId,

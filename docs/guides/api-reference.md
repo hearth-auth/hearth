@@ -199,6 +199,33 @@ These routes are absent from the default `openapi.json` when the capabilities ar
 Enable the relevant capability in `agent_auth.capabilities` (see [docs/guides/configuration-reference.md](configuration-reference.md#agent_auth))
 before importing the spec into a client that requires them.
 
+### The owner of an agent
+
+Hearth serves an agent only while its owner is active. While the owning user is disabled, or the
+owning organization is suspended:
+
+- the agent cannot sign in or exchange a token (`invalid_client`), and its tool calls answer `403`
+  with `error_code: agent_owner_inactive`;
+- nobody can create an agent for that owner, or issue a new client secret for the agent (`403`);
+- its tokens, and the tokens users delegated to it, introspect `active: false` and are refused at
+  `/userinfo`;
+- the agent answers carry `not_served_reason: owner_disabled` (`owner_deleted` when the owner is
+  gone). The `status` of the agent does not change, and it is served again when the owner is active.
+
+A service that checks the signature of a token itself, without introspection, accepts the token
+until it expires. Use introspection, or a short token lifetime, where that matters.
+
+To give an agent a new owner, send `owner_type` and `owner_id` together to `PATCH /v1/agents/{id}`.
+The new owner must be active (`403` if not). Deleting an owner still deletes its agents, so change
+the owner first.
+
+### Trust policies
+
+A policy at `/v1/cross-realm-policies` limits what administrators of the system realm may do in your
+realm, so `source_realm_id` must be the system realm; another source answers `400`. After
+`expires_in_secs` the policy permits nothing. Delete it to return to the default, which permits
+the system realm.
+
 All `Phase A` routes require a Bearer token in the `Authorization` header. Requests without
 a valid token receive `401 Unauthorized`, not `404`.
 

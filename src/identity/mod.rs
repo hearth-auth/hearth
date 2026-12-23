@@ -123,10 +123,10 @@ pub use types::{
 };
 pub use types::{
     AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentExport,
-    AgentLoginRequest, AgentOwner, AgentStatus, ApprovalRequest, ApprovalRequestResponse,
-    ApprovalRequestStatus, CapabilityTokenInfo, CreateAgentRequest, CreateApprovalRequestInput,
-    CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest, CreatedAgent,
-    CrossRealmTrustPolicy, DelegationGrantEntry, DeriveAatRequest, IssueAatRequest,
+    AgentLoginRequest, AgentNotServed, AgentOwner, AgentStatus, ApprovalRequest,
+    ApprovalRequestResponse, ApprovalRequestStatus, CapabilityTokenInfo, CreateAgentRequest,
+    CreateApprovalRequestInput, CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest,
+    CreatedAgent, CrossRealmTrustPolicy, DelegationGrantEntry, DeriveAatRequest, IssueAatRequest,
     ListAgentsQuery, ProtectedResource, ProtectedResourceReconcileReport,
     RegisterProtectedResourceRequest, RetiringSigningKeyExport, RevocationExport, Rfc8693Request,
     Rfc8693Response, StoredDelegationGrant, TransactionTokenClaims, TransactionTokenResponse,

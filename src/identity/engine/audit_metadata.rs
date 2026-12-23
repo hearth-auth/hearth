@@ -98,6 +98,12 @@ pub(super) struct InvitationRole {
 }
 
 #[derive(Serialize)]
+pub(super) struct AgentOwnerChange {
+    pub old_owner: String,
+    pub new_owner: String,
+}
+
+#[derive(Serialize)]
 pub(super) struct AgentChange<'a> {
     pub changed: &'a [&'static str],
 }

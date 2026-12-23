@@ -331,10 +331,10 @@ impl EmbeddedIdentityEngine {
         if self.token_is_revoked(realm_id, claims) {
             return Ok(false);
         }
-        match self.active_agent_of_token(realm_id, claims) {
-            Err(IdentityError::AgentRevoked | IdentityError::AgentNotFound) => return Ok(false),
+        match self.refuse_unserved_agents(realm_id, claims) {
+            Err(IdentityError::InvalidToken) => return Ok(false),
             other => other?,
-        };
+        }
         if claims.sid != "none" {
             let sid_str = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
             if let Ok(uuid) = uuid::Uuid::parse_str(sid_str) {
@@ -424,6 +424,9 @@ impl EmbeddedIdentityEngine {
         let Ok(claims) = self.validate_resource_token(realm_id, &request.token) else {
             return DENY;
         };
+        if self.refuse_unserved_agents(realm_id, &claims).is_err() {
+            return DENY;
+        }
 
         if let Some(resource) = request.resource.as_deref() {
             let Ok(resource) = Uri::try_from(resource.to_string()) else {
@@ -778,17 +781,10 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
         access_token: &str,
     ) -> Result<crate::identity::oidc::UserInfoResponse, IdentityError> {
         let claims = self.validate_token(realm_id, access_token)?;
-        self.active_agent_of_token(realm_id, &claims)
-            .map_err(|e| match e {
-                IdentityError::AgentRevoked | IdentityError::AgentNotFound => {
-                    IdentityError::InvalidToken
-                }
-                e => e,
-            })?;
-
         if claims.token_type != "access" {
             return Err(IdentityError::InvalidToken);
         }
+        self.refuse_unserved_agents(realm_id, &claims)?;
 
         let user_id = Self::parse_user_id_claim(&claims)?;
 

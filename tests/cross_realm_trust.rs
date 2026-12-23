@@ -19,7 +19,7 @@ fn make_realm(h: &TestHarness, suffix: &str) -> RealmId {
 async fn create_cross_realm_policy_returns_policy_record() {
     let h = TestHarness::in_process().await.expect("harness init");
     let target = make_realm(&h, "target");
-    let source = make_realm(&h, "source");
+    let source = RealmId::new(uuid::Uuid::nil());
 
     let policy = h
         .identity()
@@ -44,7 +44,7 @@ async fn create_cross_realm_policy_returns_policy_record() {
 async fn get_cross_realm_policy_returns_stored_record() {
     let h = TestHarness::in_process().await.expect("harness init");
     let target = make_realm(&h, "target");
-    let source = make_realm(&h, "source");
+    let source = RealmId::new(uuid::Uuid::nil());
 
     let created = h
         .identity()
@@ -72,8 +72,8 @@ async fn get_cross_realm_policy_returns_stored_record() {
 async fn list_cross_realm_policies_returns_all_in_realm() {
     let h = TestHarness::in_process().await.expect("harness init");
     let target = make_realm(&h, "target");
-    let source_a = make_realm(&h, "src-a");
-    let source_b = make_realm(&h, "src-b");
+    let source_a = RealmId::new(uuid::Uuid::nil());
+    let source_b = RealmId::new(uuid::Uuid::nil());
 
     h.identity()
         .create_cross_realm_policy(
@@ -109,7 +109,7 @@ async fn list_cross_realm_policies_returns_all_in_realm() {
 async fn delete_cross_realm_policy_removes_record() {
     let h = TestHarness::in_process().await.expect("harness init");
     let target = make_realm(&h, "target");
-    let source = make_realm(&h, "source");
+    let source = RealmId::new(uuid::Uuid::nil());
 
     let policy = h
         .identity()
@@ -155,7 +155,7 @@ async fn delete_nonexistent_cross_realm_policy_returns_error() {
 async fn check_cross_realm_policy_returns_true_for_permitted_capability() {
     let h = TestHarness::in_process().await.expect("harness init");
     let target = make_realm(&h, "target");
-    let source = make_realm(&h, "source");
+    let source = RealmId::new(uuid::Uuid::nil());
 
     h.identity()
         .create_cross_realm_policy(
@@ -180,7 +180,7 @@ async fn check_cross_realm_policy_returns_true_for_permitted_capability() {
 async fn check_cross_realm_policy_returns_false_for_unpermitted_capability() {
     let h = TestHarness::in_process().await.expect("harness init");
     let target = make_realm(&h, "target");
-    let source = make_realm(&h, "source");
+    let source = RealmId::new(uuid::Uuid::nil());
 
     h.identity()
         .create_cross_realm_policy(
@@ -208,7 +208,7 @@ async fn check_cross_realm_policy_returns_false_for_unpermitted_capability() {
 async fn check_cross_realm_policy_returns_false_when_no_policy_exists() {
     let h = TestHarness::in_process().await.expect("harness init");
     let target = make_realm(&h, "target");
-    let source = make_realm(&h, "source");
+    let source = RealmId::new(uuid::Uuid::nil());
 
     let allowed = h
         .identity()
@@ -225,7 +225,7 @@ async fn check_cross_realm_policy_returns_false_when_no_policy_exists() {
 async fn check_cross_realm_policy_returns_false_for_expired_policy() {
     let h = TestHarness::in_process().await.expect("harness init");
     let target = make_realm(&h, "target");
-    let source = make_realm(&h, "source");
+    let source = RealmId::new(uuid::Uuid::nil());
 
     h.identity()
         .create_cross_realm_policy(
@@ -299,18 +299,24 @@ async fn system_sourced_policy_in_a_tenant_realm_is_reported() {
 }
 
 #[tokio::test]
-async fn tenant_to_tenant_policy_is_not_reported() {
+async fn a_policy_between_two_tenants_is_refused() {
     let h = TestHarness::in_process().await.expect("harness");
     let target = make_realm(&h, "t2t-target");
     let source = make_realm(&h, "t2t-source");
-    let policy_id = store_policy(&h, &target, &source, &["search:read"]);
-
-    let found = hearth::identity::find_system_sourced_cross_realm_policies(h.identity());
-    assert!(
-        !found.iter().any(|p| p.policy_id == policy_id),
-        "an ordinary tenant-to-tenant policy does not gate the operator and must \
-         not be reported; got {found:?}"
-    );
+    let err = h
+        .identity()
+        .create_cross_realm_policy(
+            &target,
+            &CreateCrossRealmPolicyRequest {
+                source_realm_id: source,
+                allowed_capabilities: vec!["*".to_string()],
+                expires_in_secs: None,
+            },
+        )
+        .expect_err("a tenant source has no effect");
+    assert!(matches!(err, IdentityError::InvalidInput { .. }), "{err:?}");
+    let stored = h.identity().list_cross_realm_policies(&target).unwrap();
+    assert!(stored.is_empty(), "{stored:?}");
 }
 
 #[tokio::test]

@@ -6,7 +6,9 @@ use crate::identity::keys;
 use crate::identity::oidc::{ApplicationStatus, GeneratedClientSecret, OAuthClient};
 use crate::identity::prelude::*;
 use crate::identity::tokens::TokenClaims;
-use crate::identity::types::{Agent, AgentLoginRequest, AgentStatus, UpdateAgentLoginRequest};
+use crate::identity::types::{
+    Agent, AgentLoginRequest, AgentNotServed, AgentStatus, UpdateAgentLoginRequest,
+};
 use crate::identity::{validation, ClientTrustLevel};
 use crate::rbac::tool_permissions::ToolGroupMap;
 use crate::rbac::{RbacError, ScopeMode, ScopeRequest};
@@ -177,6 +179,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(OAuthClient, GeneratedClientSecret), IdentityError> {
         let (_, (login, secret)) = self.modify_agent(realm_id, agent_id, |rows| {
             refuse_revoked(&rows.agent)?;
+            self.require_active_owner(realm_id, rows.agent.owner())?;
             if rows.login.is_none() {
                 self.check_client_registration_allowed(realm_id)?;
                 let none = AgentLoginRequest::default();
@@ -260,24 +263,24 @@ impl EmbeddedIdentityEngine {
             return Ok(());
         }
         let agent_id = AgentId::new(*client.client_id().as_uuid());
-        if self.config.agents_enabled {
-            return match self.require_active_agent(realm_id, &agent_id) {
-                Err(IdentityError::AgentRevoked | IdentityError::AgentNotFound) => {
-                    Err(IdentityError::InvalidClient)
-                }
-                other => other,
-            };
-        }
+        let signal = if self.config.agents_enabled {
+            let agent = self
+                .get_agent(realm_id, &agent_id)?
+                .filter(|agent| agent.status() == AgentStatus::Active)
+                .ok_or(IdentityError::InvalidClient)?;
+            match self.owner_problem(realm_id, agent.owner())? {
+                None => return Ok(()),
+                Some(AgentNotServed::OwnerDisabled) => "agent_owner_disabled",
+                Some(AgentNotServed::OwnerDeleted) => "agent_owner_deleted",
+            }
+        } else {
+            "agent_identity_off"
+        };
         let agent_id = agent_id.as_uuid().to_string();
-        tracing::warn!(
-            agent_id = %agent_id,
-            "refused the login of an agent: agent_auth.capabilities.identity is off"
-        );
+        tracing::warn!(agent_id = %agent_id, signal, "refused the login of an agent");
         let ctx = AuditContext {
             actor: Actor::System,
-            metadata: Some(AuditMetadata::of(&audit_metadata::AbuseSignal {
-                signal: "agent_identity_off",
-            })),
+            metadata: Some(AuditMetadata::of(&audit_metadata::AbuseSignal { signal })),
         };
         self.record_audit(
             realm_id,
@@ -306,10 +309,12 @@ impl EmbeddedIdentityEngine {
         let agent = self
             .get_agent(realm_id, agent_id)?
             .ok_or(IdentityError::AgentNotFound)?;
-        if agent.status() == AgentStatus::Active {
-            Ok(())
-        } else {
-            Err(IdentityError::AgentRevoked)
+        if agent.status() != AgentStatus::Active {
+            return Err(IdentityError::AgentRevoked);
+        }
+        match self.owner_problem(realm_id, agent.owner())? {
+            None => Ok(()),
+            Some(_) => Err(IdentityError::AgentOwnerInactive),
         }
     }
 
@@ -336,6 +341,12 @@ impl EmbeddedIdentityEngine {
                 Some(TokenSubject::User(_)) | None => Ok(None),
             };
         };
+        if !matches!(
+            TokenSubject::parse(&claims.sub),
+            Some(TokenSubject::User(_))
+        ) {
+            self.active_link(realm_id, &claims.sub)?;
+        }
         let current = self.active_link(realm_id, &actor.sub)?;
         let mut link = actor.act.as_deref();
         while let Some(act) = link {
@@ -343,6 +354,22 @@ impl EmbeddedIdentityEngine {
             link = act.act.as_deref();
         }
         Ok(current)
+    }
+
+    pub(super) fn refuse_unserved_agents(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+    ) -> Result<(), IdentityError> {
+        match self.active_agent_of_token(realm_id, claims) {
+            Ok(_) => Ok(()),
+            Err(
+                IdentityError::AgentRevoked
+                | IdentityError::AgentNotFound
+                | IdentityError::AgentOwnerInactive,
+            ) => Err(IdentityError::InvalidToken),
+            Err(e) => Err(e),
+        }
     }
 
     fn active_link(&self, realm_id: &RealmId, sub: &str) -> Result<Option<AgentId>, IdentityError> {

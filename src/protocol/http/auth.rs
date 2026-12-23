@@ -768,6 +768,7 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         }
         IdentityError::AgentNotFound => (StatusCode::NOT_FOUND, "agent not found"),
         IdentityError::AgentRevoked => (StatusCode::FORBIDDEN, "agent revoked"),
+        IdentityError::AgentOwnerInactive => (StatusCode::FORBIDDEN, "agent_owner_inactive"),
         IdentityError::AgentRateLimitExceeded => {
             (StatusCode::TOO_MANY_REQUESTS, "agent_rate_limit_exceeded")
         }

@@ -1324,11 +1324,6 @@ const MACHINE_GRANTS: &[&str] = &[
 ];
 
 const TRACKED: &[(&str, Invariant, &str)] = &[
-    ("aat-issue", Invariant::UserStatus, "#770"),
-    ("aat-derive", Invariant::UserStatus, "#770"),
-    ("transaction-token", Invariant::UserStatus, "#770"),
-    ("agent-create", Invariant::UserStatus, "#770"),
-    ("agent-secret", Invariant::UserStatus, "#770"),
     ("token[authorization_code]", Invariant::MfaPolicy, "#767"),
     (
         "token[authorization_code, org]",

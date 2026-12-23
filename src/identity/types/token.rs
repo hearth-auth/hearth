@@ -408,6 +408,10 @@ impl Agent {
         self.max_delegation_depth = depth;
     }
 
+    pub(crate) fn set_owner(&mut self, owner: AgentOwner) {
+        self.owner = owner;
+    }
+
     pub(crate) fn set_endpoint_url(&mut self, endpoint_url: Option<String>) {
         self.endpoint_url = endpoint_url;
     }
@@ -434,6 +438,14 @@ pub struct UpdateAgentRequest {
     pub capabilities: Option<Vec<String>>,
     pub max_delegation_depth: Option<u8>,
     pub endpoint_url: Option<String>,
+    pub owner: Option<AgentOwner>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentNotServed {
+    OwnerDisabled,
+    OwnerDeleted,
 }
 
 #[derive(Clone, Debug, Default)]

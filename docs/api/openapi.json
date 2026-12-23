@@ -4371,18 +4371,15 @@
         }
       },
       "patch": {
-        "operationId": "IdentityAdminService_UpdateAgent",
+        "summary": "Change an agent",
+        "description": "Leave out a field to keep it. `owner_type` and `owner_id` go together and give the agent a new owner. Every agent answer carries `not_served_reason` (`owner_disabled` or `owner_deleted`) while the owner of the agent keeps it from being served.",
+        "operationId": "updateAgent",
         "tags": [
-          "IdentityAdminService"
+          "Agents"
         ],
-        "parameters": [
+        "security": [
           {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
+            "bearerAuth": []
           }
         ],
         "requestBody": {
@@ -4390,34 +4387,67 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/v1UpdateAgentRequest"
+                "type": "object",
+                "properties": {
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "capabilities": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "max_delegation_depth": {
+                    "type": "integer"
+                  },
+                  "endpoint_url": {
+                    "type": "string"
+                  },
+                  "owner_type": {
+                    "type": "string",
+                    "enum": [
+                      "user",
+                      "organization"
+                    ]
+                  },
+                  "owner_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "A successful response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/v1Agent"
-                }
-              }
-            }
+            "description": "The changed agent"
           },
-          "default": {
-            "description": "An unexpected error response.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/rpcStatus"
-                }
-              }
-            }
+          "400": {
+            "description": "A field is not valid, or only one of the two owner fields is present"
+          },
+          "403": {
+            "description": "The new owner is not active"
+          },
+          "404": {
+            "description": "The agent or the new owner does not exist"
           }
         }
-      }
+      },
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/agents/{id}/login": {
       "parameters": [
@@ -4540,7 +4570,7 @@
             }
           },
           "403": {
-            "description": "The agent is revoked"
+            "description": "The agent is revoked, or its owner is not active"
           }
         }
       }

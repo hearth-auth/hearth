@@ -1157,6 +1157,8 @@ Staged capability gate for agent authentication. Features are enabled per-capabi
 
 All three capabilities default to `false` and all routes in each group return 404 (not 401) when the capability is disabled, preventing route fingerprinting (HEA-1138).
 
+With `--dev`, a capability that the configuration does not name is on. An explicit `false` stays off, and `identity: false` also leaves the unnamed `approval` and `advanced` off.
+
 ```yaml
 agent_auth:
   capabilities:

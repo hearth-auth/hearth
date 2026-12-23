@@ -1,5 +1,5 @@
 use crate::audit::{AuditAction, AuditContext, AuditMetadata};
-use crate::core::{AgentId, InvitationId, OrganizationId, RealmId, UserId};
+use crate::core::{InvitationId, OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::prelude::*;
 use crate::identity::types::{
@@ -241,6 +241,9 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             "org",
             &org_id.as_uuid().to_string(),
         )?;
+        if org.status() != OrganizationStatus::Active {
+            self.cut_off_owned_agents(realm_id, &AgentOwner::Organization(org_id.clone()))?;
+        }
         let mfa = org.config().mfa_required;
         if mfa != previous_mfa {
             let ctx = AuditContext {
@@ -276,7 +279,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         self.delete_org_invitations(realm_id, org_id)?;
         self.release_org_slug(realm_id, &org)?;
         self.delete_org_scim_link(realm_id, org_id)?;
-        self.delete_org_agents(realm_id, org_id);
+        self.delete_owned_agents(realm_id, &AgentOwner::Organization(org_id.clone()))?;
 
         self.rbac
             .purge_org_roles_for_org(realm_id, org_id)
@@ -566,23 +569,5 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
         Ok(())
-    }
-
-    fn delete_org_agents(&self, realm_id: &RealmId, org_id: &OrganizationId) {
-        let owner = AgentOwner::Organization(org_id.clone());
-        let prefix = keys::agent_owner_scan_prefix(owner.storage_tag(), &owner.uuid_str());
-        let end = keys::prefix_end(&prefix);
-        if let Ok(entries) = self.storage.scan(realm_id, &prefix, &end) {
-            for entry in &entries {
-                if let Ok(key_str) = std::str::from_utf8(&entry.key) {
-                    if let Some(uuid_str) = key_str.rsplit(':').next() {
-                        if let Ok(uuid) = uuid::Uuid::parse_str(uuid_str) {
-                            let aid = AgentId::new(uuid);
-                            let _ = self.delete_agent(realm_id, &aid, None);
-                        }
-                    }
-                }
-            }
-        }
     }
 }

@@ -11,6 +11,13 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &CreateCrossRealmPolicyRequest,
     ) -> Result<CrossRealmTrustPolicy, IdentityError> {
+        if !keys::is_system_realm(&request.source_realm_id) {
+            return Err(IdentityError::InvalidInput {
+                reason: "source_realm_id must be the system realm: a trust policy between two \
+                         tenant realms has no effect"
+                    .to_string(),
+            });
+        }
         let now = self.clock.now();
         let expires_at = request.expires_in_secs.map(|secs| {
             let exp_micros = now.as_micros() + secs * 1_000_000;

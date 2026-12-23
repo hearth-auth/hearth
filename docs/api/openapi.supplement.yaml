@@ -277,6 +277,44 @@ paths:
         "400":
           description: A field is invalid, or a scope is not declared
 
+  /v1/agents/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    patch:
+      summary: Change an agent
+      description: >-
+        Leave out a field to keep it. `owner_type` and `owner_id` go together
+        and give the agent a new owner. Every agent answer carries
+        `not_served_reason` (`owner_disabled` or `owner_deleted`) while the
+        owner of the agent keeps it from being served.
+      operationId: updateAgent
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                display_name: {type: string}
+                description: {type: string}
+                capabilities: {type: array, items: {type: string}}
+                max_delegation_depth: {type: integer}
+                endpoint_url: {type: string}
+                owner_type: {type: string, enum: [user, organization]}
+                owner_id: {type: string, format: uuid}
+      responses:
+        "200":
+          description: The changed agent
+        "400":
+          description: A field is not valid, or only one of the two owner fields is present
+        "403":
+          description: The new owner is not active
+        "404":
+          description: The agent or the new owner does not exist
+
   # ── Agent login ──────────────────────────────────────────────────────────
   /v1/agents/{id}/login:
     parameters:
@@ -344,7 +382,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/AgentLogin'}
         "403":
-          description: The agent is revoked
+          description: The agent is revoked, or its owner is not active
 
   # ── OAuth self-service ───────────────────────────────────────────────────
   /oauth/consents:

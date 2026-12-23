@@ -1030,6 +1030,10 @@ identity_facade! {
             realm_id: &RealmId,
             agent_id: &AgentId,
         ) -> Result<Option<types::Agent>, IdentityError>;
+        fn agents_not_served(
+            realm_id: &RealmId,
+            agents: &[types::Agent],
+        ) -> Result<Vec<Option<types::AgentNotServed>>, IdentityError>;
         fn update_agent(
             realm_id: &RealmId,
             agent_id: &AgentId,
