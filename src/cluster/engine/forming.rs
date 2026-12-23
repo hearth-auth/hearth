@@ -79,6 +79,7 @@ impl Forming {
         node_id: u64,
         members: &BTreeMap<u64, HearthNode>,
     ) -> Result<(), ClusterError> {
+        let mut differ = Vec::new();
         for (&peer, node) in members.iter().filter(|(id, _)| **id != node_id) {
             let why = match self.client.get(peer, &node.addr, PEER_WAIT).await {
                 Err(e) => e.to_string(),
@@ -92,9 +93,14 @@ impl Forming {
                 Ok(_) if self.holds_data() => "it holds other data, or none".to_string(),
                 Ok(_) => "it holds data, and this node holds none".to_string(),
             };
-            return Err(ClusterError::PeerDataDiffers { peer, why });
+            differ.push(format!("node {peer}: {why}"));
         }
-        Ok(())
+        if differ.is_empty() {
+            return Ok(());
+        }
+        Err(ClusterError::PeerDataDiffers {
+            peers: differ.join("; "),
+        })
     }
 
     async fn peer_in_a_cluster(

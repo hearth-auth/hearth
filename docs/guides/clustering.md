@@ -68,17 +68,21 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
     leader exists. If the lowest-ID node never starts, the other nodes wait out
     the 120 s window and exit.
   * The lowest-ID node forms the cluster only after every peer in `cluster.peers`
-    has answered, so start all nodes within the 120 s window. If a machine stays
-    away, remove it from `cluster.peers` on every node before the first start.
+    has answered, so start all nodes within the 120 s window. Its log names each
+    node that has not answered. After 120 s without a cluster, an empty node ends
+    with an error; when its supervisor starts it again, it asks again. If a
+    machine stays away, remove it from `cluster.peers` on every node before the
+    first start.
   * On a seeded or restored store the window ends at once. The nodes serve HTTP
     with no leader (seen 2026-10-06 in the Jepsen harness, `jepsen/`). Every
     write fails until a leader exists, so `/readyz` answers `503` until then.
 * **A cluster forms only of nodes that hold the same data, or none.** A
   cluster copies only what is written after it formed. So the lowest-ID node
   first asks every peer what it holds, and initialises when all of them hold the
-  same realms and the same system realm as itself, or all are empty. Until then it logs the
-  first peer that differs or does not answer, about every 30 seconds, and keeps
-  asking; `POST /admin/cluster/bootstrap` answers `409` with the same reason.
+  same realms and the same system realm as itself, or all are empty. Until then it logs every
+  peer that differs or does not answer, about every 30 seconds, and keeps
+  asking. A node with data does so without a deadline and answers `/readyz`
+  `503`; an empty one ends after the 120 s window. `POST /admin/cluster/bootstrap` answers `409` with the same reason.
   Stop the nodes, copy the data directory that holds the data, without
   `raft.db`, to every node and start them again. One limit: users and sessions
   of the other realms are not compared, so take every copy from the same stopped
@@ -96,7 +100,9 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   names the peer. If it was a member and lost its store,
   [replace it by a new node ID](#replace-a-dead-voter); if it is new, set
   `cluster.join_existing`. The check is made once, at start-up: it does not see a
-  cluster whose nodes do not answer at that moment.
+  cluster whose nodes do not answer at that moment. A member with any other ID
+  that starts on an empty data directory is not detected: it follows the leader
+  and gets the data again, but it has forgotten its votes, so never do it.
 * **`/readyz` in cluster mode** answers `503` with `"cluster": "no_leader"`
   while the node knows no leader, and with `"cluster": "no_quorum"` while it
   leads but no quorum has acknowledged it for over 3 s. A node restarted on
@@ -191,7 +197,7 @@ joint change that the next leader finishes) and
 **What did not change.** Editing `cluster.peers` and restarting still changes
 nothing. Never restart a member's node ID on an empty data directory: the node
 has forgotten its Raft vote, which Raft's safety proof does not allow for, and
-the peer checks do not catch it ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9).
+the peer checks catch it only for the lowest ID in `cluster.peers` ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9).
 Replace the node by a new node ID instead
 ([Replace a dead voter](#replace-a-dead-voter)). A node keeps its address for
 life: to move a node, replace it. Every change is an operator action; Hearth

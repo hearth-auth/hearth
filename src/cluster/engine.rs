@@ -116,13 +116,13 @@ pub enum ClusterError {
     JoinsExisting,
 
     #[error(
-        "node {peer} is not confirmed to hold the same data as this node: {why}. A cluster does \
+        "not every peer is confirmed to hold the same data as this node ({peers}). A cluster does \
          not copy data that was there before it formed, so the nodes would differ for ever. If a \
          node holds data, stop every node, copy that data directory (without raft.db) to the \
          others, and start them again. This node keeps asking and forms the cluster when every \
          peer answers and all match"
     )]
-    PeerDataDiffers { peer: u64, why: String },
+    PeerDataDiffers { peers: String },
 
     #[error("this node is already stepping down")]
     StepDownInProgress,

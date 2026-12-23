@@ -1298,9 +1298,9 @@ impl ThreeOfFour {
 async fn an_empty_cluster_forms_once_every_peer_has_answered() {
     let f = ThreeOfFour::new();
     let _first = f.start(1);
-    let _second = f.start(2);
-    f.node_1_logs(&["not formed; trying again", "node 3", "no answer"])
+    f.node_1_logs(&["node 2: no answer", "node 3: no answer"])
         .await;
+    let _second = f.start(2);
     f.no_cluster_forms().await;
 
     let _third = f.start(3);

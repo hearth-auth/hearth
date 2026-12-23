@@ -270,7 +270,8 @@ async fn a_joining_node_never_initialises_a_cluster() {
     let members = designated.initial_members().cloned().unwrap();
     let waits = designated.initialize_cluster(members).await;
     assert!(
-        matches!(waits, Err(ClusterError::PeerDataDiffers { peer: 2, .. })),
+        matches!(&waits, Err(ClusterError::PeerDataDiffers { peers })
+            if peers.contains("node 2: no answer") && peers.contains("node 3: no answer")),
         "without the key the lowest node ID asks its peers: {waits:?}"
     );
     form_without_asking(&designated).await;
