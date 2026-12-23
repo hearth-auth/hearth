@@ -111,6 +111,11 @@ impl RealmYamlConfig {
             webauthn_attestation: settings.webauthn_attestation_policy,
             registration_policy: settings.registration_policy,
             dcr_policy: settings.dcr_policy,
+            client_id_metadata_documents: self
+                .auth
+                .as_ref()
+                .and_then(|a| a.dcr.as_ref())
+                .is_some_and(|d| d.client_id_metadata_documents),
             federation_link_mode: self
                 .federation
                 .as_ref()

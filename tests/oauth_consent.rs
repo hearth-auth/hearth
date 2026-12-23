@@ -642,7 +642,7 @@ async fn unauthenticated_user_is_redirected_to_login() {
     assert!(resp.status().is_redirection());
     let loc = location_header(&resp).expect("location");
     assert!(
-        loc.contains("/ui/login"),
+        loc.starts_with("/ui/realms/acme/login"),
         "expected login redirect, got {loc}"
     );
     assert!(loc.contains("return_to="), "missing return_to in {loc}");

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::audit::{AuditEngine, AuditMetadata};
-use crate::core::RealmId;
+use crate::core::{LockUnpoisoned, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -10,6 +10,7 @@ use crate::storage::StorageEngine;
 use super::{
     audit_metadata, failure_count_is_forgotten, forget_failure_counts, parse_blob,
     prune_rate_tracker, AttemptTracker, EmbeddedIdentityEngine, RateTrackerLastFailure,
+    RecentFailures,
 };
 
 impl EmbeddedIdentityEngine {
@@ -64,38 +65,28 @@ impl EmbeddedIdentityEngine {
     fn prune_in_memory_rate_trackers(&self, now: i64) -> u64 {
         let mut pruned = 0;
         pruned += prune_rate_tracker(
-            &mut self
-                .magic_link_rate_trackers
-                .lock()
-                .expect("magic link tracker lock"),
+            &mut self.magic_link_rate_trackers.lock_unpoisoned(),
+            |t| t.last_failure_micros,
             now - Self::MAGIC_LINK_RATE_WINDOW_MICROS * 2,
         );
         pruned += prune_rate_tracker(
-            &mut self
-                .password_reset_rate_trackers
-                .lock()
-                .expect("password reset tracker lock"),
+            &mut self.password_reset_rate_trackers.lock_unpoisoned(),
+            |t| t.last_failure_micros,
             now - Self::PASSWORD_RESET_RATE_WINDOW_MICROS * 2,
         );
         pruned += prune_rate_tracker(
-            &mut self
-                .registration_email_rate_trackers
-                .lock()
-                .expect("registration email tracker lock"),
+            &mut self.registration_email_rate_trackers.lock_unpoisoned(),
+            |t| t.last_failure_micros,
             now - Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
         );
         pruned += prune_rate_tracker(
-            &mut self
-                .registration_ip_rate_trackers
-                .lock()
-                .expect("registration ip tracker lock"),
+            &mut self.registration_ip_rate_trackers.lock_unpoisoned(),
+            |t| t.last_failure_micros,
             now - Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
         );
         pruned += prune_rate_tracker(
-            &mut self
-                .ip_login_rate_trackers
-                .lock()
-                .expect("ip login tracker lock"),
+            &mut self.ip_login_rate_trackers.lock_unpoisoned(),
+            RecentFailures::last_micros,
             now - self.config.rate_limit.ip_window_micros * 2,
         );
         pruned
@@ -161,13 +152,13 @@ impl EmbeddedIdentityEngine {
     ) {
         let (max_attempts, _) = self.effective_rate_limit(realm_id);
         stats.rate_trackers_pruned += forget_failure_counts(
-            &mut self.attempt_trackers.lock().expect("tracker lock"),
+            &mut self.attempt_trackers.lock_unpoisoned(),
             &format!("{}:", realm_id.as_uuid()),
             max_attempts,
             now,
         );
         stats.rate_trackers_pruned += forget_failure_counts(
-            &mut self.mfa_attempt_trackers.lock().expect("mfa tracker lock"),
+            &mut self.mfa_attempt_trackers.lock_unpoisoned(),
             &format!("mfa:{}:", realm_id.as_uuid()),
             Self::MFA_MAX_ATTEMPTS,
             now,

@@ -117,13 +117,6 @@ impl Audience {
             .map(String::as_str)
             .find(|aud| *aud != base)
     }
-
-    pub(crate) fn base(&self) -> &str {
-        match self {
-            Self::Single(a) => a,
-            Self::Multi(list) => list.first().map_or("", String::as_str),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -243,11 +236,8 @@ impl TokenClaims {
         self.custom.text(CLIENT_ID_CLAIM)
     }
 
-    pub(crate) fn insert_client_id(custom: &mut CustomClaims, client_id: &crate::core::ClientId) {
-        custom.insert(
-            CLIENT_ID_CLAIM,
-            ClaimValue::text(issued_client_id(client_id)),
-        );
+    pub(crate) fn insert_client_id(custom: &mut CustomClaims, issued_client_id: String) {
+        custom.insert(CLIENT_ID_CLAIM, ClaimValue::text(issued_client_id));
     }
 }
 
@@ -258,7 +248,9 @@ pub(crate) fn issued_client_id(client_id: &crate::core::ClientId) -> String {
 
 #[must_use]
 pub(crate) fn parse_issued_client_id(raw: &str) -> Option<crate::core::ClientId> {
-    let uuid = Uuid::parse_str(raw).ok()?;
+    let Ok(uuid) = Uuid::parse_str(raw) else {
+        return crate::identity::client_metadata::client_id_of_url(raw);
+    };
     let client_id = crate::core::ClientId::new(uuid);
     (issued_client_id(&client_id) == raw).then_some(client_id)
 }
@@ -583,7 +575,7 @@ impl SigningKey {
             org_groups: org_groups.clone(),
             permissions: request.permissions.to_vec(),
             act: None,
-            amr: Vec::new(),
+            amr: request.amr.clone(),
             custom: request.custom.clone(),
         };
 
@@ -627,6 +619,7 @@ impl SigningKey {
 
 #[derive(Debug)]
 pub struct IssueTokenRequest<'a> {
+    pub amr: Vec<String>,
     pub sub: &'a str,
     pub sid: &'a str,
     pub tid: &'a str,
@@ -747,6 +740,7 @@ pub struct LogoutTokenClaims {
     pub sub: Option<String>,
     pub aud: Audience,
     pub iat: i64,
+    pub exp: i64,
     pub jti: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sid: Option<String>,
@@ -776,12 +770,15 @@ impl LogoutTokenClaims {
             sub: Some(sub),
             aud,
             iat,
+            exp: iat + LOGOUT_TOKEN_TTL_SECS,
             jti,
             sid: Some(sid),
             events: LogoutEvents::default(),
         }
     }
 }
+
+const LOGOUT_TOKEN_TTL_SECS: i64 = 120;
 
 const LOGOUT_TOKEN_TYPE: &str = "logout+JWT";
 
@@ -1064,9 +1061,17 @@ impl RsaIdTokenSigningKey {
                 reason: "the RSA ID-token key signs ID tokens only".to_string(),
             });
         }
+        self.sign_jwt(JWT_TYPE, claims)
+    }
+
+    pub fn issue_logout_token(&self, claims: &LogoutTokenClaims) -> Result<String, IdentityError> {
+        self.sign_jwt(LOGOUT_TOKEN_TYPE, claims)
+    }
+
+    fn sign_jwt<T: Serialize>(&self, typ: &str, claims: &T) -> Result<String, IdentityError> {
         let header = JwtHeader {
             alg: RS256_ALGORITHM.to_string(),
-            typ: JWT_TYPE.to_string(),
+            typ: typ.to_string(),
             kid: self.key_id.clone(),
         };
         let header_json =

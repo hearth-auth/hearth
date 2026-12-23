@@ -224,7 +224,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let jti_key = keys::encode_jwt_bearer_jti(jti);
         let lock = self.jwt_bearer_jti_lock(realm_id);
-        let _guard = lock.lock().expect("jwt bearer jti lock poisoned");
+        let _guard = lock.hold();
 
         if self
             .storage

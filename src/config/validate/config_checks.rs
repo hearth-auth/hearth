@@ -8,6 +8,8 @@ use super::{
     KEK_REQUIRED_IN_PROD, TLS_REQUIRED_IN_PROD,
 };
 
+const MAX_TIMEOUT_SECS: u64 = 36_500 * 86_400;
+
 impl Config {
     pub(super) fn validate_server_and_storage(&self, issues: &mut Vec<ValidationIssue>) {
         if self.server.port == 0 {
@@ -128,6 +130,24 @@ impl Config {
                 field: "operational.shutdown_timeout_secs".to_string(),
                 reason: "must be greater than 0".to_string(),
             });
+        }
+        let ops = &self.operational;
+        for (key, seconds) in [
+            ("request_timeout_secs", ops.request_timeout_secs),
+            ("shutdown_timeout_secs", ops.shutdown_timeout_secs),
+            ("header_read_timeout_secs", ops.header_read_timeout_secs),
+            ("tls_handshake_timeout_secs", ops.tls_handshake_timeout_secs),
+            (
+                "http2_keepalive_interval_secs",
+                ops.http2_keepalive_interval_secs,
+            ),
+        ] {
+            if seconds > MAX_TIMEOUT_SECS {
+                issues.push(ValidationIssue {
+                    field: format!("operational.{key}"),
+                    reason: "must be at most 100 years".to_string(),
+                });
+            }
         }
         if self.operational.max_connections == 0 {
             issues.push(ValidationIssue {

@@ -88,6 +88,7 @@ impl EmbeddedIdentityEngine {
             ],
             request_parameter_supported: true,
             request_uri_parameter_supported: false,
+            client_id_metadata_document_supported: false,
         }
     }
 }

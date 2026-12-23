@@ -353,27 +353,25 @@ fn trust_forwarded_proto_with_trusted_proxies_is_accepted() {
 }
 
 #[test]
-fn empty_trusted_proxies_warning_is_deferred_not_logged_during_validation() {
-    let server = ServerConfig {
-        bind_address: "0.0.0.0".to_string(),
-        trusted_proxies: Vec::new(),
-        ..ServerConfig::default()
-    };
-    let warnings = super::deferred_server_warnings(&server);
-    assert_eq!(warnings.len(), 1, "got: {warnings:?}");
-    assert!(
-        warnings[0].contains("trusted_proxies"),
-        "got: {}",
-        warnings[0]
-    );
-
-    let loopback = ServerConfig {
-        bind_address: "127.0.0.1".to_string(),
-        trusted_proxies: Vec::new(),
-        ..ServerConfig::default()
-    };
-    assert_eq!(
-        super::deferred_server_warnings(&loopback),
-        [] as [std::string::String; 0]
-    );
+fn empty_trusted_proxies_warns_for_every_listener() {
+    for bind_address in ["0.0.0.0", "127.0.0.1"] {
+        let mut server = ServerConfig {
+            bind_address: bind_address.to_string(),
+            trusted_proxies: Vec::new(),
+            ..ServerConfig::default()
+        };
+        let warnings = super::deferred_server_warnings(&server);
+        assert_eq!(warnings.len(), 1, "{bind_address}: {warnings:?}");
+        assert!(
+            warnings[0].contains("server.trusted_proxies") && warnings[0].contains("429"),
+            "{bind_address}: {}",
+            warnings[0]
+        );
+        server.trusted_proxies = vec!["10.0.0.7".to_string()];
+        assert_eq!(
+            super::deferred_server_warnings(&server),
+            [] as [std::string::String; 0],
+            "{bind_address}"
+        );
+    }
 }

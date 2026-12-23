@@ -6,16 +6,19 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 use crate::core::{ClientId, FormSecret, RealmId, UserId};
-use crate::protocol::client_info::PeerAddr;
+use crate::identity::client_metadata::parse_client_id;
+use crate::identity::IdentityError;
+use crate::protocol::client_info::{extract_client_ip, PeerAddr};
 use crate::protocol::convert::oauth::proto_authorize_to_domain;
 use crate::protocol::proto::identity::v1 as pb;
 
 use super::super::{extract_realm_id, identity_error_to_response, proto_to_rest_json, AppState};
 
 use super::client_auth::{
-    check_claimed_client_rate_limit, client_auth_refusal, invalid_client_response,
-    non_empty_credential, resolve_client_credentials, verify_assertion_client, ClientBudget,
+    claimed_client, client_auth_refusal, invalid_client_response, non_empty_credential,
+    resolve_client_credentials, token_error_to_response, verify_assertion_client, RequestBudget,
 };
+use super::token_grants::{current_token_dpop_nonce, proven_dpop_key, with_dpop_nonce};
 use super::{is_form_urlencoded, JsonOrForm};
 
 pub(super) async fn authorize_browser_redirect(
@@ -40,9 +43,53 @@ fn ui_authorize_redirect(path: &str, query: Option<&str>) -> Response {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct JsonAuthorizationRequest {
+    #[serde(default, alias = "clientId")]
+    client_id: String,
+    #[serde(default, alias = "redirectUri")]
+    redirect_uri: String,
+    #[serde(default)]
+    scope: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default, alias = "responseType")]
+    response_type: String,
+    #[serde(default, alias = "userId")]
+    user_id: String,
+    #[serde(alias = "codeChallenge")]
+    code_challenge: Option<String>,
+    #[serde(alias = "codeChallengeMethod")]
+    code_challenge_method: Option<String>,
+    nonce: Option<String>,
+    #[serde(alias = "requestUri")]
+    request_uri: Option<String>,
+    #[serde(alias = "dpopJkt")]
+    dpop_jkt: Option<String>,
+}
+
+impl JsonAuthorizationRequest {
+    fn split(self) -> (pb::AuthorizationRequest, Option<String>) {
+        let request = pb::AuthorizationRequest {
+            client_id: self.client_id,
+            redirect_uri: self.redirect_uri,
+            scope: self.scope,
+            state: self.state,
+            response_type: self.response_type,
+            user_id: self.user_id,
+            code_challenge: self.code_challenge,
+            code_challenge_method: self.code_challenge_method,
+            nonce: self.nonce,
+            request_uri: self.request_uri,
+        };
+        (request, self.dpop_jkt)
+    }
+}
+
 pub(super) enum AuthorizePost {
     Browser(String),
-    Json(Box<pb::AuthorizationRequest>),
+    Json(Box<JsonAuthorizationRequest>),
 }
 
 impl<S> axum::extract::FromRequest<S> for AuthorizePost
@@ -53,7 +100,7 @@ where
 
     async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, Self::Rejection> {
         if !is_form_urlencoded(req.headers()) {
-            let Json(body) = Json::<pb::AuthorizationRequest>::from_request(req, state)
+            let Json(body) = Json::<JsonAuthorizationRequest>::from_request(req, state)
                 .await
                 .map_err(IntoResponse::into_response)?;
             return Ok(Self::Json(Box::new(body)));
@@ -93,10 +140,11 @@ async fn refuse_interactive_request(
     state: &AppState,
     realm_id: &RealmId,
     bearer: &crate::identity::TokenClaims,
-    prompt: Option<&str>,
-    max_age: Option<u32>,
+    stored: &crate::identity::oidc::StoredPushedAuthorizationRequest,
 ) -> Result<(), Response> {
-    let error = prompt
+    let error = stored
+        .prompt
+        .as_deref()
         .unwrap_or_default()
         .split_whitespace()
         .find_map(|value| match value {
@@ -105,7 +153,19 @@ async fn refuse_interactive_request(
             "select_account" => Some("account_selection_required"),
             _ => None,
         });
-    let error = match (error, max_age) {
+    let hinted_user = match stored.id_token_hint.as_deref() {
+        Some(hint) if stored.prompt.as_deref() == Some("none") => {
+            Some(state.identity.id_token_subject(realm_id, hint).await)
+        }
+        _ => None,
+    };
+    let error = match (error, stored.max_age) {
+        (None, _)
+            if hinted_user
+                .is_some_and(|user| !user.is_ok_and(|user| user.to_string() == bearer.sub)) =>
+        {
+            Some("login_required")
+        }
         (None, Some(max_age)) if !signed_in_within(state, realm_id, bearer, max_age).await? => {
             Some("login_required")
         }
@@ -145,11 +205,13 @@ async fn signed_in_within(
 async fn non_interactive_authorization_request(
     state: &AppState,
     realm_id: &RealmId,
-    body: pb::AuthorizationRequest,
+    body: JsonAuthorizationRequest,
     authenticated_user_id: UserId,
     bearer: &crate::identity::TokenClaims,
 ) -> Result<crate::identity::AuthorizationRequest, Response> {
     use crate::identity::{AuthorizationRequest, IdentityError};
+
+    let (body, dpop_jkt) = body.split();
 
     if bearer.act.is_some() {
         return Err(identity_error_to_response(&IdentityError::ClientMismatch).into_response());
@@ -168,11 +230,8 @@ async fn non_interactive_authorization_request(
         };
 
         if !body.client_id.is_empty() {
-            let body_client_id = match uuid::Uuid::parse_str(&body.client_id) {
-                Ok(u) => ClientId::new(u),
-                Err(_) => {
-                    return Err(invalid_request("invalid client_id"));
-                }
+            let Some(body_client_id) = parse_client_id(&body.client_id) else {
+                return Err(invalid_request("invalid client_id"));
             };
             if body_client_id != stored.client_id {
                 return Err(invalid_request(
@@ -181,14 +240,7 @@ async fn non_interactive_authorization_request(
             }
         }
 
-        refuse_interactive_request(
-            state,
-            realm_id,
-            bearer,
-            stored.prompt.as_deref(),
-            stored.max_age,
-        )
-        .await?;
+        refuse_interactive_request(state, realm_id, bearer, &stored).await?;
 
         let Ok(response_mode) = stored
             .response_mode
@@ -200,6 +252,7 @@ async fn non_interactive_authorization_request(
         };
 
         AuthorizationRequest {
+            dpop_jkt: stored.dpop_jkt,
             organization: stored.organization,
             client_id: stored.client_id,
             redirect_uri: stored.redirect_uri,
@@ -228,6 +281,7 @@ async fn non_interactive_authorization_request(
         };
         AuthorizationRequest {
             user_id: authenticated_user_id,
+            dpop_jkt,
             ..r
         }
     })
@@ -319,11 +373,13 @@ pub(super) struct HttpParRequest {
     code_challenge: Option<String>,
     code_challenge_method: Option<String>,
     nonce: Option<String>,
+    dpop_jkt: Option<String>,
     request: Option<String>,
     request_uri: Option<String>,
     response_mode: Option<String>,
     prompt: Option<String>,
     max_age: Option<String>,
+    id_token_hint: Option<FormSecret>,
     #[serde(default)]
     organization: Option<String>,
 }
@@ -335,6 +391,7 @@ fn default_response_type() -> String {
 pub(super) async fn pushed_authorization_request(
     State(state): State<Arc<AppState>>,
     PeerAddr(peer_addr): PeerAddr,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
     JsonOrForm(body): JsonOrForm<HttpParRequest>,
 ) -> impl IntoResponse {
@@ -342,9 +399,22 @@ pub(super) async fn pushed_authorization_request(
         Ok(t) => t,
         Err(e) => return e.into_response(),
     };
-    par_handler(&state, &realm_id, &headers, body, peer_addr)
-        .await
-        .into_response()
+    let claimed = claimed_client(
+        &headers,
+        Some(body.client_id.as_str()),
+        body.client_assertion_type.as_deref(),
+        body.client_assertion.as_deref(),
+    );
+    let client_ip = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
+    let limiter = &state.par_rate_limiter;
+    let budget = match RequestBudget::open(&state, limiter, &realm_id, claimed, &client_ip).await {
+        Ok(budget) => budget,
+        Err(resp) => return resp,
+    };
+    let resp = par_handler(&state, &realm_id, uri.path(), &headers, body).await;
+    budget.settle(resp.status());
+    let nonce = current_token_dpop_nonce(&state, &realm_id, state.clock.now().as_secs()).await;
+    with_dpop_nonce(resp, &nonce)
 }
 
 async fn verify_par_client(
@@ -382,10 +452,7 @@ async fn verify_par_client(
     else {
         return Err(invalid_client_response());
     };
-    let client_id = raw_id
-        .parse::<uuid::Uuid>()
-        .map(ClientId::new)
-        .map_err(|_| invalid_client_response())?;
+    let client_id = parse_client_id(&raw_id).ok_or_else(invalid_client_response)?;
 
     if let Some(secret) = secret {
         return crate::identity::client_auth::authenticate_confidential_client(
@@ -406,25 +473,40 @@ async fn verify_par_client(
     }
 }
 
+async fn pushed_dpop_jkt(
+    state: &AppState,
+    realm_id: &RealmId,
+    path: &str,
+    headers: &HeaderMap,
+    named: Option<String>,
+) -> Result<Option<String>, Response> {
+    let refuse = |e| token_error_to_response(&e).into_response();
+    let named = named.filter(|jkt| !jkt.is_empty());
+    let now_secs = state.clock.now().as_secs();
+    let Some(proven) = proven_dpop_key(state, realm_id, path, headers, now_secs).await? else {
+        return Ok(named);
+    };
+    if named.is_some_and(|jkt| jkt != proven.jkt) {
+        return Err(refuse(IdentityError::InvalidDPopProof {
+            reason: "dpop_jkt names another key than the DPoP proof".to_string(),
+        }));
+    }
+    state
+        .identity
+        .check_and_record_dpop_jti(realm_id, &proven.jti, now_secs)
+        .await
+        .map_err(refuse)?;
+    Ok(Some(proven.jkt))
+}
+
 async fn par_handler(
     state: &AppState,
     realm_id: &crate::core::RealmId,
+    path: &str,
     headers: &HeaderMap,
     body: HttpParRequest,
-    peer_addr: std::net::SocketAddr,
-) -> impl IntoResponse {
+) -> Response {
     use crate::identity::{CodeChallengeMethod, PushedAuthorizationRequest};
-
-    if let Err(resp) = check_claimed_client_rate_limit(
-        state,
-        realm_id,
-        headers,
-        Some(body.client_id.as_str()),
-        peer_addr,
-        ClientBudget::Par,
-    ) {
-        return resp;
-    }
 
     let client_id = match verify_par_client(state, realm_id, headers, &body).await {
         Ok(id) => id,
@@ -451,8 +533,13 @@ async fn par_handler(
             Err(_) => return invalid_request("max_age must be a non-negative integer"),
         },
     };
+    let dpop_jkt = match pushed_dpop_jkt(state, realm_id, path, headers, body.dpop_jkt).await {
+        Ok(jkt) => jkt,
+        Err(resp) => return resp,
+    };
 
     let request = PushedAuthorizationRequest {
+        dpop_jkt,
         organization: body.organization.filter(|o| !o.is_empty()),
         client_id,
         redirect_uri: body.redirect_uri,
@@ -467,6 +554,7 @@ async fn par_handler(
         response_mode: body.response_mode,
         prompt: body.prompt,
         max_age,
+        id_token_hint: body.id_token_hint.as_deref().map(str::to_string),
     };
 
     match state
@@ -482,6 +570,7 @@ async fn par_handler(
             })),
         )
             .into_response(),
+        Err(crate::identity::IdentityError::InvalidInput { reason }) => invalid_request(&reason),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }

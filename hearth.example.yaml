@@ -345,8 +345,8 @@ oidc:
 #     # startup WARN and raises hearth_rate_limiters_disabled{reason="config_zero"}.
 #     # Never set 0 on a production bind.
 #     admin_per_minute: 100   # default: 100; per admin user
-#     token_per_minute: 200   # default: 200; per (realm, client) on /token,
-#                             #   /introspect, /device_authorization
+#     token_per_minute: 200   # default: 200; per confidential client, else per
+#                             #   source address, on the OAuth endpoints
 
 # --- Metrics endpoint (A-26) ------------------------------------------------
 # The /metrics Prometheus scrape endpoint is DISABLED by default. Enable it and

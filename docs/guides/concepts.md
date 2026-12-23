@@ -187,21 +187,23 @@ Four action types are supported: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`
 
 ## Multi-tenancy routing in depth
 
-Hearth exposes a flat URL namespace — there are no `/realms/{id}/` path prefixes. Realm routing is header-based:
+Each realm is its own OAuth 2.0 and OIDC issuer: `{oidc.issuer}/realms/{name}`. Configure a client library with that issuer, and it finds every endpoint through discovery:
+
+```
+https://auth.example.com/realms/acme/.well-known/openid-configuration
+https://auth.example.com/.well-known/oauth-authorization-server/realms/acme   (RFC 8414)
+https://auth.example.com/.well-known/oauth-protected-resource/realms/acme     (RFC 9728)
+```
+
+The same endpoints also exist without the `/realms/{name}` prefix. There a request names its realm with a header:
 
 ```
 X-Realm-ID: 018e4f2a-3b1c-7d8e-9f0a-1b2c3d4e5f6a
 ```
 
-This keeps URLs clean and lets you route multiple realms behind a single Hearth instance. In a multi-realm deployment:
+The realm is the same on both addresses, and so is the `iss` of the tokens. The server-level document at `/.well-known/openid-configuration` describes the host and does not follow the header, so do not configure a client library with it.
 
-```
-browser → nginx (sets X-Realm-ID from subdomain) → Hearth
-tenant-a.auth.example.com  →  realm-id-A
-tenant-b.auth.example.com  →  realm-id-B
-```
-
-Set each realm's `oidc.issuer` to its public URL (`https://tenant-a.auth.example.com`). OIDC Discovery at `/.well-known/openid-configuration` returns the issuer matching the header, so OIDC clients discover the correct metadata automatically.
+`/.well-known/oauth-protected-resource` names the issuer of `server.default_realm`, or of the only realm when there is one. With several realms and no default, use the realm's own address.
 
 ---
 

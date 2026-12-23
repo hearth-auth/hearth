@@ -605,6 +605,7 @@ fn code(h: &common::TestHarness, user: &hearth::core::UserId) -> String {
         .authorize(
             &realm(h),
             &AuthorizationRequest {
+                dpop_jkt: None,
                 client_id: deterministic_client_id("yamlcreds", "svc"),
                 redirect_uri: CALLBACK.into(),
                 response_type: "code".into(),

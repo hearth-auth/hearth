@@ -774,6 +774,43 @@ async fn audit_list_marks_the_filtered_action_as_selected() {
     );
 }
 
+async fn status_of(app: &axum::Router, request: Request<Body>) -> StatusCode {
+    app.clone()
+        .oneshot(request)
+        .await
+        .expect("test invariant")
+        .status()
+}
+
+#[tokio::test]
+async fn an_audit_date_outside_the_calendar_range_does_not_fail_the_page() {
+    let rig = build_rig();
+    let cookie = admin_cookie(&rig, "csrf-far-date");
+    let realm = &rig.tenant_realm_name;
+
+    for route in [
+        format!("/ui/admin/realms/{realm}/audit?"),
+        format!("/ui/admin/realms/{realm}/audit/export?"),
+        "/ui/admin/api/realms/system/audit/events?admin_target=system&".to_string(),
+    ] {
+        for filter in [
+            "start_date=2026-01-01&end_date=2026-01-02",
+            "start_date=300000-01-01",
+            "end_date=300000-01-01",
+            "end_date=294247-01-10",
+            "start_date=-300000-01-01",
+        ] {
+            let uri = format!("{route}{filter}");
+            let request = Request::builder()
+                .uri(&uri)
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .expect("test invariant");
+            assert_eq!(status_of(&rig.app, request).await, StatusCode::OK, "{uri}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_retention_longer_than_the_time_since_1970_deletes_nothing() {
     let rig = build_rig();

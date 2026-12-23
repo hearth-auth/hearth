@@ -2,11 +2,13 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
-use crate::core::{ImportOutcome, RealmId};
+use crate::core::{ImportOutcome, LockUnpoisoned, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{IdTokenSigningAlg, OAuthClient};
-use crate::identity::tokens::{self, Jwk, RsaIdTokenSigningKey, SigningKey, TokenClaims};
+use crate::identity::tokens::{
+    self, Jwk, LogoutTokenClaims, RsaIdTokenSigningKey, SigningKey, TokenClaims,
+};
 use crate::identity::types::RetiringSigningKeyExport;
 use crate::storage::StorageEngine;
 
@@ -29,6 +31,13 @@ impl IdTokenSigner {
         match self {
             Self::EdDsa(key) => key.issue_token(claims),
             Self::Rs256(key) => key.issue_id_token(claims),
+        }
+    }
+
+    pub(super) fn sign_logout(&self, claims: &LogoutTokenClaims) -> Result<String, IdentityError> {
+        match self {
+            Self::EdDsa(key) => key.issue_logout_token(claims),
+            Self::Rs256(key) => key.issue_logout_token(claims),
         }
     }
 }
@@ -121,7 +130,7 @@ impl EmbeddedIdentityEngine {
         let created = {
             // INVARIANT: guard held only across the sync put_if_absent; no I/O
             // beyond the storage call it serialises, no .await in scope.
-            let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+            let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
             self.storage
                 .put_if_absent(
                     &keys::system_realm_id(),

@@ -237,7 +237,9 @@ def patch_schemas(schemas: dict, patches: dict) -> dict:
     """Merge each property patch into the named proto-derived schema.
 
     For facts the proto cannot express (a string enum on a plain `string`
-    field). Fails when a patch names a schema or property that does not exist.
+    field). `set` adds a property or replaces it whole (a member that the REST
+    form has and the proto has not, or has with another type). Fails when a
+    patch names a schema or property that does not exist.
     """
     for name, patch in patches.items():
         if name not in schemas:
@@ -247,6 +249,8 @@ def patch_schemas(schemas: dict, patches: dict) -> dict:
             if prop not in props:
                 sys.exit(f"x-hearth-schema-patches: no property {name}.{prop}")
             props[prop].update(fields)
+        if "set" in patch:
+            props.update(patch["set"])
     return schemas
 
 
