@@ -38,7 +38,7 @@ A registry SHALL list every entry point that creates a session or issues a token
 - **THEN** the job fails and lists the new survivors
 
 #### Scenario: Code leaves the scope
-- **WHEN** a file or function that the budget file names no longer exists
+- **WHEN** a file, function or trait implementation that the budget file names no longer exists, or a source file next to the scoped ones is not accounted for in it
 - **THEN** the pull request check fails and names it
 
 #### Scenario: A survivor gets a test

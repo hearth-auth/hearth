@@ -73,7 +73,7 @@ confidence tool at the start of this change (2026-10-02):
    on the GitHub Free plan. The smaller scope with a fixed list of integration binaries per
    module does.
    Extended on 2026-12-23: storage, the audit log, the settings and the cluster code are in
-   scope too, as a second set of modules that runs on Sunday in place of the nightly set. The
+   scope too, in modules that each run on one night of the week, next to the nightly ones. The
    crash simulation runs for each storage and cluster mutant. Inside the engine files the scope
    is every function that is not a trait method, not a list of names: a list lost the helpers
    that were split off a listed function, and nothing reported it.

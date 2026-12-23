@@ -233,6 +233,15 @@ expect_mode fails "--check-config refuses one dead files glob beside a live one"
 expect_mode fails "--check-config refuses a function name that is no longer in the files" \
     '[modules.alpha]\nfiles = ["src/rbac/resolve.rs"]\nre = [":.*(no_such_function)( |$)"]\nshards = 1\n' \
     "\`re\` names no_such_function, which is not a function in its files" --check-config
+expect_mode fails "--check-config refuses a source file next to the scope that nobody accounts for" \
+    '[modules.alpha]\nfiles = ["src/rbac/resolve.rs"]\nshards = 1\n' \
+    "src/rbac/resolve/walk.rs is in no module and not in \`outside\`" --check-config
+expect_mode fails "--check-config refuses an outside entry that matches nothing" \
+    'outside = ["src/no_such.rs"]\n[modules.alpha]\nfiles = ["src/rbac/**"]\nshards = 1\n' \
+    "\`outside\` entry src/no_such.rs matches no file" --check-config
+expect_mode fails "--check-config refuses a trait implementation that was renamed" \
+    '[modules.alpha]\nfiles = ["src/rbac/**"]\nre = [":.*<impl NoSuchTrait for EmbeddedRbacEngine>::"]\nshards = 1\n' \
+    "\`re\` names \`impl NoSuchTrait for EmbeddedRbacEngine\`, which is not in its files" --check-config
 expect_mode fails "a re that does not compile fails" \
     '[modules.alpha]\nfiles = ["src/rbac/**"]\nre = ["("]\nshards = 1\n' "does not compile" --check-config
 expect_mode fails "a module with no shards fails" \
@@ -243,22 +252,24 @@ expect_mode passes "--matrix gives one entry for each shard" \
     '[modules.alpha]\nfiles = ["src/a/**"]\nshards = 2\n[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\n' \
     '{"include":[{"module":"alpha","shard":0,"shards":2},{"module":"alpha","shard":1,"shards":2},{"module":"beta","shard":0,"shards":1}]}' \
     --matrix
-SETS='[modules.alpha]\nfiles = ["src/a/**"]\nshards = 1\nsurvivors = 0\n[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\nsurvivors = 0\nweekly = true\n'
-expect_mode passes "--set nightly leaves the weekly modules out" "$SETS" \
-    '{"include":[{"module":"alpha","shard":0,"shards":1}]}' --matrix --set nightly
-expect_mode passes "--set weekly gives only the weekly modules" "$SETS" \
-    '{"include":[{"module":"beta","shard":0,"shards":1}]}' --matrix --set weekly
-expect_mode fails "a set with no modules fails" \
-    '[modules.alpha]\nfiles = ["src/a/**"]\nshards = 1\n' "no module is in the weekly set" \
-    --matrix --set weekly
+SETS='[modules.alpha]\nfiles = ["src/a/**"]\nshards = 1\nsurvivors = 0\n[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\nsurvivors = 0\nnight = "monday"\n'
+expect_mode passes "--set gives the nightly modules on every day" "$SETS" \
+    '{"include":[{"module":"alpha","shard":0,"shards":1}]}' --matrix --set tuesday
+expect_mode passes "--set adds the modules of that night" "$SETS" \
+    '{"include":[{"module":"alpha","shard":0,"shards":1},{"module":"beta","shard":0,"shards":1}]}' --matrix --set monday
+expect_mode fails "a day with no modules fails" \
+    '[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\nnight = "monday"\n' "no module runs on tuesday" \
+    --matrix --set tuesday
+expect_mode fails "a night that is not a day fails" \
+    '[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\nnight = "mon"\n' "must be a day of the week" --check-config
 
 d="$(case_dir)"; printf '%b' "$SETS" > "$d/b.toml"
-shard "$d/r" beta 0 1 CaughtMutant:src/b/x.rs
-expect fails "without --set, a run of one set lacks the other set's shards" "$d/b.toml" "$d/r" \
-    "alpha: no shard reported a result"
-out="$(python3 -I "$CHECK" --budget "$d/b.toml" --set weekly "$d/r" 2>&1)" \
-    && pass "--set weekly judges only the weekly modules" \
-    || fail "--set weekly refuses a complete weekly result: ${out}"
+shard "$d/r" alpha 0 1 CaughtMutant:src/a/x.rs
+expect fails "without --set, a run of one day lacks the other days' shards" "$d/b.toml" "$d/r" \
+    "beta: no shard reported a result"
+out="$(python3 -I "$CHECK" --budget "$d/b.toml" --set tuesday "$d/r" 2>&1)" \
+    && pass "--set tuesday does not ask for Monday's module" \
+    || fail "--set tuesday refuses a complete Tuesday result: ${out}"
 
 expect_mode passes "--mutants-args runs the module's own lib tests and the crash simulation" \
     '[modules.alpha]\nfiles = ["src/a.rs"]\nlib_tests = ["storage"]\ntest_packages = ["hearth-simulation"]\nshards = 1\n' \
