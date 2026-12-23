@@ -75,3 +75,25 @@ The server SHALL refuse `type: microsoft` when it reads the configuration, and S
 #### Scenario: Startup with a Microsoft connector
 - **WHEN** `hearth.yaml` contains a connector with `type: microsoft`
 - **THEN** the configuration is refused with that message
+
+### Requirement: A new account comes with its link
+The server SHALL write a new account and its link to the provider in one step, or neither. When another request made the link first, the person SHALL be signed in to the account that the link names. A first sign-in that fails SHALL NOT keep the person or an administrator from using the address later.
+
+#### Scenario: Two first sign-ins at the same moment
+- **WHEN** a new person finishes two sign-ins at the same moment
+- **THEN** both end in one account
+
+#### Scenario: The first sign-in fails
+- **WHEN** the connector changes while the account is being made
+- **THEN** no account is made, and the next sign-in works
+
+### Requirement: Answers that sign nobody in
+The server SHALL refuse a provider's answer with an empty user ID, also when the user ID comes from another claim or attribute. It SHALL refuse an answer whose address belongs to a disabled account, in every link mode, and make no other account. A refused answer, a disabled account and a suspended realm SHALL lead to the realm's login page with a message.
+
+#### Scenario: A disabled account
+- **WHEN** a provider sends the address of a disabled account and links are switched off
+- **THEN** no account is made and the login page shows a message
+
+#### Scenario: An empty user ID
+- **WHEN** the user ID in the provider's answer is empty
+- **THEN** no account is made and the login page shows a message

@@ -119,6 +119,13 @@ impl IdpConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FederatedAddress {
+    Verified,
+    Unverified,
+    Placeholder,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ExternalIdentity {
     pub idp_id: IdpId,

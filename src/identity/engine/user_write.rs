@@ -1,5 +1,6 @@
 use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
+use crate::identity::federation::ExternalIdentity;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::types::User;
@@ -62,7 +63,12 @@ impl EmbeddedIdentityEngine {
         Ok(Precondition { key, expected })
     }
 
-    pub(super) fn insert_user(&self, realm_id: &RealmId, user: &User) -> Result<(), IdentityError> {
+    pub(super) fn insert_user(
+        &self,
+        realm_id: &RealmId,
+        user: &User,
+        link: Option<&ExternalIdentity>,
+    ) -> Result<(), IdentityError> {
         let email_key = keys::encode_user_email(user.email());
         let mut puts = index_writes(None, Some(user)).0;
         puts.extend([
@@ -80,7 +86,19 @@ impl EmbeddedIdentityEngine {
             }
             let reservation = self.unreserved_email(realm_id, user.email())?;
             let deletes = [reservation.key.clone()];
-            let conditions = [Precondition::absent(email_key.clone()), reservation];
+            let mut conditions = vec![Precondition::absent(email_key.clone()), reservation];
+            let mut puts = puts.clone();
+            if let Some(ext) = link {
+                let (held, rows) = self.link_write(
+                    realm_id,
+                    user.id(),
+                    &ext.idp_id,
+                    &ext.issuer,
+                    &ext.external_sub,
+                )?;
+                conditions.extend(held);
+                puts.extend(rows);
+            }
             if self.write_if(realm_id, &conditions, &puts, &deletes)? {
                 return Ok(());
             }

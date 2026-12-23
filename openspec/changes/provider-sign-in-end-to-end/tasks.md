@@ -5,3 +5,5 @@
 - [x] 2.2 Accounts for user IDs that are not usable addresses.
 - [x] 3.1 Refuse `type: microsoft`; update the guides.
 - [x] 3.2 Keep the way back to the app through the e-mail verification of a new account.
+- [x] 3.3 Write a new account and its link in one step.
+- [x] 3.4 Refuse empty user IDs and addresses of disabled accounts.

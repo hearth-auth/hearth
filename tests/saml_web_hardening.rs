@@ -673,6 +673,33 @@ fn sp_acs_audits_completed_only_for_a_login_that_happened() {
     );
 }
 
+#[test]
+fn an_empty_saml_name_signs_nobody_in() {
+    let (app, identity, realm_id, _audit) = build_app_audited();
+    let key = hearth::identity::tokens::RsaSigningKey::generate("corp", 365, SystemClock.now())
+        .expect("key");
+    let issuer = "https://corp-idp.example";
+    let pem = cert_der_to_pem(key.cert_der());
+    let idp_id = register_saml_idp(identity.as_ref(), &realm_id, "corp", issuer, pem);
+    let sp = "http://localhost:8420/ui/realms/demo";
+    let acs = format!("{sp}/federation/saml/acs");
+    for (relay, name) in [("relay-empty", ""), ("relay-blank", " ")] {
+        seed_saml_state(identity.as_ref(), &realm_id, &idp_id, relay, "_req");
+        let answer = signed_saml_response_b64(&key, "_req", &acs, sp, issuer, name);
+        let resp = post_acs(&app, &answer, relay, &[]);
+        let at = resp.headers().get("location").and_then(|v| v.to_str().ok());
+        let at = at.unwrap_or_default();
+        assert!(
+            at.starts_with("/ui/realms/demo/login?error=federation_failed"),
+            "{name:?}: {} {at}",
+            resp.status()
+        );
+        let page = hearth::core::PageRequest::new(0, 1);
+        let users = identity.list_users(&realm_id, &page).expect("users");
+        assert_eq!(users.total, 0, "{name:?}");
+    }
+}
+
 fn csp_of(resp: &axum::http::Response<Body>) -> String {
     resp.headers()
         .get("content-security-policy")

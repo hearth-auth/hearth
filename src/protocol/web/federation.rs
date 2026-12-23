@@ -13,11 +13,11 @@ use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{FormSecret, IdpId, RealmId, UserId};
 use crate::identity::federation::{
     compute_confirm_ticket_mac, compute_federation_state_mac, verify_confirm_ticket_mac,
-    verify_federation_state_mac, ConfirmLinkTicket, ExternalIdentity, FederationOutcome,
-    FederationService, IdpKind,
+    verify_federation_state_mac, ConfirmLinkTicket, ExternalIdentity, FederatedAddress,
+    FederationOutcome, FederationService, IdpKind,
 };
 use crate::identity::SessionContext;
-use crate::identity::{CreateUserRequest, IdentityError, UserStatus};
+use crate::identity::{CreateUserRequest, IdentityError, RealmStatus, UserStatus};
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::auth;
@@ -342,6 +342,7 @@ pub(super) fn login_error(realm_name: &str, code: &str, return_to: Option<&str>)
 pub(super) fn link_error_code(error: &IdentityError) -> &'static str {
     match error {
         IdentityError::FederationAlreadyLinked => "fed_already_linked",
+        IdentityError::Unauthorized | IdentityError::RealmSuspended => "federation_account_blocked",
         _ => "federation_failed",
     }
 }
@@ -424,41 +425,30 @@ async fn provision_jit_user_and_login(
         last_name: identity.last_name.clone(),
         attributes: BTreeMap::new(),
     };
-    let created = if synthetic {
-        state.identity.create_user(realm_id, &req).await
-    } else {
-        state
-            .identity
-            .provision_federated_user(realm_id, &req, identity.email_verified)
-            .await
+    let address = match (synthetic, identity.email_verified) {
+        (true, _) => FederatedAddress::Placeholder,
+        (false, true) => FederatedAddress::Verified,
+        (false, false) => FederatedAddress::Unverified,
     };
+    let created = state
+        .identity
+        .provision_federated_user(realm_id, &req, identity, address)
+        .await;
     let new_user = match created {
         Ok(u) => u,
         Err(e) => {
-            tracing::warn!(error = %e, "JIT user create failed");
-            if matches!(e, IdentityError::DuplicateEmail) {
-                return login_error(realm_name, "federation_failed", Some(return_to));
-            }
-            return handlers_common::server_error();
+            tracing::warn!(error = %e, "no new account for a provider sign-in");
+            let linked = state
+                .identity
+                .find_user_by_external_identity(realm_id, &identity.idp_id, &identity.external_sub)
+                .await;
+            let Ok(Some(user_id)) = linked else {
+                return login_error(realm_name, link_error_code(&e), Some(return_to));
+            };
+            audit_federation_completed(state, realm_id, bag_idp_id, &user_id, false);
+            return complete_login(state, headers, peer_addr, realm_id, &user_id, return_to).await;
         }
     };
-    if let Err(e) = state
-        .identity
-        .link_external_identity(
-            realm_id,
-            new_user.id(),
-            &identity.idp_id,
-            &identity.issuer,
-            &identity.external_sub,
-        )
-        .await
-    {
-        tracing::warn!(error = %e, "JIT link failed");
-        if let Err(e) = state.identity.delete_user(realm_id, new_user.id()).await {
-            tracing::warn!(error = %e, "an account without a link stays behind");
-        }
-        return login_error(realm_name, "federation_failed", Some(return_to));
-    }
     audit_federation_jit(state, realm_id, &identity.idp_id, new_user.id());
     audit_federation_linked(state, realm_id, &identity.idp_id, new_user.id(), "initial");
     if new_user.status() == UserStatus::PendingVerification {
@@ -873,6 +863,10 @@ async fn complete_login(
         tracing::warn!("federation: realm or user lookup failed after the upstream login");
         return handlers_common::server_error();
     };
+
+    if user.status() == UserStatus::Disabled || realm.status() != RealmStatus::Active {
+        return login_error(realm.name(), "federation_account_blocked", None);
+    }
 
     let first = auth::FirstFactor::Federated;
     match super::second_factor::second_factor_step(state, &realm, &user, first).await {

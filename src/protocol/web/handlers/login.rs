@@ -158,6 +158,9 @@ fn sign_in_error_text(code: &str) -> Option<String> {
     let text = match code {
         "federation_denied" => "The sign-in was cancelled, or your provider refused it.",
         "federation_failed" => "The sign-in with your provider did not finish. Try again.",
+        "federation_account_blocked" => {
+            "You cannot sign in with this account. Ask an administrator."
+        }
         "fed_link_failed" => "The accounts were not linked. Sign in and try again.",
         "fed_already_linked" => {
             "One of these accounts is already linked to another one. Unlink it on your account \

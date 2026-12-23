@@ -260,7 +260,8 @@ identity_facade! {
         fn provision_federated_user(
             realm_id: &RealmId,
             request: &CreateUserRequest,
-            email_verified: bool,
+            identity: &federation::ExternalIdentity,
+            address: federation::FederatedAddress,
         ) -> Result<User, IdentityError>;
         fn create_admin_user(request: &CreateUserRequest) -> Result<User, IdentityError>;
         fn update_user(

@@ -482,6 +482,10 @@ any address from pre-creating — and keeping a way into — an account on someo
 A signed-in user lists and unlinks their external identities at
 `/ui/account/linked-accounts`.
 
+**A disabled account stays closed.** If the address that the provider sends belongs to a disabled
+account, the sign-in is refused in every mode, also with `disabled`: Hearth makes no second account
+for it. A disabled account and a suspended realm end on the sign-in page with a message.
+
 **One account holds one identity of each provider.** A second one, for example because the address
 moved to another person at the provider, is refused until the first is unlinked.
 

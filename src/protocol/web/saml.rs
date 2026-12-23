@@ -182,7 +182,15 @@ pub async fn sp_acs(
                 }
                 response
             }
-            SamlSpOutcome::Rejected { error } => reject_saml_response(&state, &realm, &error),
+            SamlSpOutcome::Rejected { error } => {
+                let refused = reject_saml_response(&state, &realm, &error);
+                if !matches!(error, IdentityError::FederationInvalidState) {
+                    return refused;
+                }
+                tracing::warn!(idp = %idp_cfg.name, "the provider's answer has an empty user ID");
+                let return_to = bag.return_to.as_deref();
+                super::federation::login_error(&realm_name, "federation_failed", return_to)
+            }
         }
     }
     .instrument(span)
