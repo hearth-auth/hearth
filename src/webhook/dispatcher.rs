@@ -1,3 +1,4 @@
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -40,7 +41,14 @@ pub async fn run_dispatcher(
         tokio::select! {
             result = rx.recv() => {
                 match result {
-                    Ok(event) => dispatch_event(&engine, &clock, &event),
+                    Ok(event) => {
+                        let dispatched = catch_unwind(AssertUnwindSafe(|| {
+                            dispatch_event(&engine, &clock, &event);
+                        }));
+                        if dispatched.is_err() {
+                            error!("webhook dispatch panicked; the event was not delivered");
+                        }
+                    }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
                         warn!("webhook dispatcher lagged, skipped {n} events");
                     }
@@ -379,7 +387,8 @@ mod tests {
             _query: &WebhookQuery,
         ) -> Result<Vec<super::super::types::WebhookSubscription>, super::super::WebhookError>
         {
-            Ok(Vec::new())
+            let _ = self.recorded.send(());
+            panic!("simulated panic while the subscriptions are read")
         }
         fn import(
             &self,
@@ -402,6 +411,27 @@ mod tests {
         ) -> Result<Vec<super::super::types::WebhookDelivery>, super::super::WebhookError> {
             Ok(Vec::new())
         }
+    }
+
+    #[tokio::test]
+    async fn a_panic_on_one_event_does_not_stop_the_dispatcher() {
+        let (recorded, mut listed) = tokio::sync::mpsc::unbounded_channel();
+        let (events, rx) = audit_event_channel();
+        let (_shutdown, shutdown_rx) = tokio::sync::watch::channel(());
+        let dispatcher = tokio::spawn(run_dispatcher(
+            Arc::new(SignallingWebhookEngine { recorded }),
+            Arc::new(crate::core::SystemClock),
+            rx,
+            shutdown_rx,
+        ));
+        for nth in ["first", "second"] {
+            events.send(permit_test_event()).expect("dispatcher runs");
+            tokio::time::timeout(Duration::from_secs(5), listed.recv())
+                .await
+                .expect("no dispatch within 5 s")
+                .unwrap_or_else(|| panic!("the dispatcher stopped before the {nth} event"));
+        }
+        dispatcher.abort();
     }
 
     fn permit_test_subscription() -> super::super::types::WebhookSubscription {

@@ -213,6 +213,13 @@ async fn a_joining_node_never_initialises_a_cluster() {
         Some("no_leader"),
         "a voter that cannot reach a quorum is not a learner"
     );
+
+    designated.shutdown().await;
+    assert_eq!(
+        designated.not_ready_reason(),
+        Some("raft_stopped"),
+        "the last report of a stopped Raft core says nothing about the node now"
+    );
 }
 
 async fn accepted_heartbeat(
