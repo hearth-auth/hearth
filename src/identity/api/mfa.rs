@@ -87,7 +87,7 @@ pub trait MfaEngine: Send + Sync {
         code: &str,
     ) -> Result<(), IdentityError>;
 
-    fn check_second_factor_budget(
+    fn claim_second_factor_guess(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,

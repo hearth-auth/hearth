@@ -12,6 +12,6 @@
 
 - [x] 2.1 One check for all required-action pages
 - [x] 2.2 The mails, the withdrawn authenticator app, and the realm lookup
-- [x] 2.3 At most 100,000 passkey challenges wait at a time; a new one replaces the oldest
+- [x] 2.3 At most 100,000 passkey challenges wait at a time; a new one replaces the oldest of the realm that holds the most
 - [x] 2.4 A recovery code on the account page for the app and the codes
 - [x] 2.5 The new app waits beside the old one until it is confirmed

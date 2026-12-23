@@ -240,7 +240,7 @@ pub async fn enroll_email_otp_verify_submit(
 
     if state
         .identity
-        .check_second_factor_budget(&realm, &user_id)
+        .claim_second_factor_guess(&realm, &user_id)
         .await
         .is_err()
     {

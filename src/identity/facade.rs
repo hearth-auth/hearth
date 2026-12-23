@@ -550,7 +550,7 @@ identity_facade! {
             user_id: &UserId,
             code: &str,
         ) -> Result<(), IdentityError>;
-        fn check_second_factor_budget(
+        fn claim_second_factor_guess(
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<(), IdentityError>;

@@ -815,12 +815,13 @@ impl MfaEngine for EmbeddedIdentityEngine {
         })
     }
 
-    fn check_second_factor_budget(
+    fn claim_second_factor_guess(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
-        self.check_mfa_rate_limit(realm_id, user_id)
+        self.check_mfa_rate_limit(realm_id, user_id)?;
+        self.claim_mfa_guess(realm_id, user_id)
     }
 
     fn record_second_factor_failure(&self, realm_id: &RealmId, user_id: &UserId) {
@@ -830,6 +831,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
 
     fn clear_second_factor_failures(&self, realm_id: &RealmId, user_id: &UserId) {
         self.clear_mfa_attempts(realm_id, user_id);
+        self.release_mfa_guesses(realm_id, user_id);
     }
 
     fn start_webauthn_registration(

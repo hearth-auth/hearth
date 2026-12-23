@@ -750,6 +750,9 @@ pub async fn verify_email_page(
         Ok(user_id) => user_id,
         Err(response) => return response,
     };
+    if let Some(next) = unless_pending(&claims, RequiredAction::VerifyEmail) {
+        return next;
+    }
     let secure = state.is_secure_request(&headers);
 
     let Ok(Some(user)) = state.identity.get_user(&realm, &user_id) else {
@@ -778,6 +781,11 @@ pub async fn verify_email_confirm(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
+    if let Ok((_, claims, _)) = validated_ra_session_at(&state, &headers, state.clock.now()).await {
+        if let Some(next) = unless_pending(&claims, RequiredAction::VerifyEmail) {
+            return next;
+        }
+    }
     let Some(token) = super::link_token::read(&headers) else {
         return render_verify_email_expired(&state);
     };
@@ -811,6 +819,9 @@ pub async fn verify_email_confirm_submit(
         Ok(user_id) => user_id,
         Err(response) => return response,
     };
+    if let Some(next) = unless_pending(&claims, RequiredAction::VerifyEmail) {
+        return next;
+    }
     let secure = state.is_secure_request(&headers);
 
     let Some(verify_token) =

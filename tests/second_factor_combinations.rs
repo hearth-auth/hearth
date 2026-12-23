@@ -14,6 +14,7 @@ use hearth::identity::{
     UpdateRealmRequest, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
+use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use hearth_test_support::browser::{body_text, hidden_fields, location, Browser};
 use hearth_test_support::common::TestHarness;
 use hearth_test_support::webauthn_helper::TestAuthenticator;
@@ -1320,4 +1321,110 @@ async fn a_recovery_code_gives_new_codes_that_replace_all_old_ones() {
             .verify_recovery_code(&rig.realm, &rig.user, old)
             .expect_err("an old code is refused");
     }
+}
+
+fn console_admin(rig: &Rig) -> Browser {
+    let system = RealmId::new(uuid::Uuid::nil());
+    let (identity, rbac) = (rig.h.identity(), rig.h.rbac_arc());
+    rbac.seed_realm(&system).expect("seed the system realm");
+    let admin = identity
+        .create_admin_user(&CreateUserRequest {
+            email: "root@example.com".to_string(),
+            display_name: "Root".to_string(),
+            ..Default::default()
+        })
+        .expect("admin");
+    identity
+        .update_user(
+            &system,
+            admin.id(),
+            &UpdateUserRequest {
+                status: Some(UserStatus::Active),
+                ..Default::default()
+            },
+        )
+        .expect("activate");
+    let role = rbac
+        .get_role_by_name(&system, "realm.admin")
+        .expect("role lookup")
+        .expect("seeded role");
+    rbac.assign_role(
+        &system,
+        &AssignRoleRequest {
+            subject: Subject::User(admin.id().clone()),
+            role_id: role.id,
+            scope: Scope::Realm,
+            assigned_by: None,
+        },
+    )
+    .expect("assign");
+    let context = SessionContext {
+        mfa_proof: MfaProof::Proved,
+        ..SessionContext::default()
+    };
+    let session = identity
+        .create_session(&system, admin.id(), &context)
+        .expect("session");
+    let secret = CookieSecret::from_bytes(COOKIE_SECRET);
+    let issued = web::auth::issue_auth_cookies(&secret, &system, session.id(), false);
+    let mut browser = rig.browser();
+    browser.accept_set_cookie(&issued.session_cookie, "/ui/login");
+    browser.accept_set_cookie(&issued.csrf_cookie, "/ui/login");
+    browser
+}
+
+#[tokio::test]
+async fn a_factor_removed_in_the_console_mails_the_user() {
+    let rig = rig(&["totp", "webauthn"], false).await;
+    rig.enrol_passkey(true);
+    rig.enrol_totp();
+    let mut admin = console_admin(&rig);
+    let csrf = admin.cookie("hearth_ui_csrf").expect("csrf cookie");
+    let csrf = [("_csrf".to_string(), csrf)];
+    let user = format!(
+        "/ui/admin/realms/{}/users/{}",
+        rig.realm_name,
+        rig.user.as_uuid()
+    );
+    let key = rig
+        .h
+        .identity()
+        .list_webauthn_credentials(&rig.realm, &rig.user)
+        .expect("passkeys")
+        .remove(0);
+
+    let uri = format!("{user}/webauthn/{}/revoke", key.credential_id_b64url());
+    admin.post_form(&uri, &csrf).await;
+    rig.mail_says("A passkey was removed from").await;
+    admin.post_form(&format!("{user}/disable-mfa"), &csrf).await;
+    rig.mail_says("An authenticator app was removed from").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wrong_email_codes_at_the_same_moment_are_judged_five_times() {
+    let rig = rig(&["email_otp"], false).await;
+    rig.set_password();
+    rig.enable_email_codes();
+    let (mut browser, _) = rig.password_step().await;
+    let page = body_text(browser.get(EMAIL_STEP).await).await;
+    let mut fields = hidden_fields(&page, EMAIL_STEP);
+    fields.push(("code".to_string(), "000000".to_string()));
+
+    let start = Arc::new(tokio::sync::Barrier::new(30));
+    let mut tries = Vec::new();
+    for _ in 0..30 {
+        let (mut browser, fields) = (browser.clone(), fields.clone());
+        let start = Arc::clone(&start);
+        tries.push(tokio::spawn(async move {
+            start.wait().await;
+            browser.post_form(EMAIL_STEP, &fields).await.status()
+        }));
+    }
+    let mut judged = 0;
+    for attempt in tries {
+        if attempt.await.expect("request") != StatusCode::TOO_MANY_REQUESTS {
+            judged += 1;
+        }
+    }
+    assert!(judged <= 5, "{judged} guesses were judged");
 }

@@ -1467,3 +1467,27 @@ async fn wrong_email_codes_at_set_up_count_as_failed_second_factors() {
         .expect("user");
     assert!(!account.email_otp_enabled());
 }
+
+#[tokio::test]
+async fn the_address_is_only_verified_in_a_flow_that_asks_for_it() {
+    const PAGE: &str = "/required-action/VERIFY_EMAIL";
+    let rig = build_rig(&[]);
+    let (mut browser, _) = signed_in_browser(
+        &rig,
+        "jar-verify-step@example.com",
+        vec![RequiredAction::UpdatePassword],
+    );
+    let own = start_flow(&rig, &mut browser).await;
+
+    let resp = browser.get(PAGE).await;
+    assert_eq!(location(&resp).as_deref(), Some(own.as_str()));
+    let confirm = format!("{PAGE}/confirm");
+    let resp = browser.get(&confirm).await;
+    assert_eq!(location(&resp).as_deref(), Some(own.as_str()));
+    let resp = browser.post_form(&confirm, &[]).await;
+    assert_eq!(location(&resp).as_deref(), Some(own.as_str()));
+    assert!(
+        rig.outbox.mail.lock().unwrap().is_empty(),
+        "no mail is sent for a step that is not asked for"
+    );
+}

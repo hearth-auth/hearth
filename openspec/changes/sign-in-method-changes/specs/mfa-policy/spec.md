@@ -7,18 +7,22 @@ Hearth SHALL start or finish a step of the required-action flow only while that 
 - **WHEN** a browser in a flow that asks only for `VERIFY_EMAIL` opens the page to set up an authenticator app
 - **THEN** Hearth redirects to `VERIFY_EMAIL`, and no set-up is started
 
-### Requirement: Wrong codes at the set-up of e-mail codes count
-A wrong code at the set-up of e-mail codes SHALL count as a failed second factor of the user. While the second factor is locked, Hearth SHALL answer `429` and SHALL NOT turn e-mail codes on.
+### Requirement: Wrong e-mail codes count before they are checked
+At sign-in and at the set-up of e-mail codes, Hearth SHALL count an attempt before it checks the code, SHALL count a wrong code as a failed second factor of the user, and SHALL give the attempts back after a correct one. While the second factor is locked, Hearth SHALL answer `429` and SHALL NOT turn e-mail codes on.
 
 #### Scenario: Several mails
 - **WHEN** a user types five wrong codes, spread over two mails
 - **THEN** the next code is refused, also when it is correct
 
+#### Scenario: Codes sent at the same moment
+- **WHEN** 30 wrong codes for one user arrive at the same moment
+- **THEN** at most five are checked, and the others receive `429`
+
 ### Requirement: The user learns of a removed sign-in method
 Hearth SHALL mail the user when an authenticator app or a passkey is removed from the account, and when the password is changed as a required action.
 
 #### Scenario: Passkey removed
-- **WHEN** a passkey is removed on the account page or through the API
+- **WHEN** a passkey is removed on the account page, through the API or by an administrator in the console
 - **THEN** the user gets a mail that says so
 
 ### Requirement: A withdrawn authenticator app can be removed
