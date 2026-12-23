@@ -173,14 +173,15 @@ pub async fn admin_idp_detail(
     };
 
     let realm_name = target.0.name().to_string();
-    let callback_url = state.federation_callback_url(&realm_name);
-
     match state.identity.get_idp(target.id(), &idp_id).await {
         Ok(Some(config)) => render(&IdpDetailTemplate {
+            callback_url: crate::identity::federation::connector_callback_url(
+                &state.federation_callback_url(&realm_name),
+                &config.name,
+            ),
             idp_id: idp_id.as_uuid().to_string(),
             idp: IdpDetailRow::from(config),
             realm_name,
-            callback_url,
             chrome: true,
             active: "identity_providers",
             user_email: Some(session.user_email.clone()),

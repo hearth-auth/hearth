@@ -37,7 +37,7 @@ pub fn parse_post_form_saml(b64_value: &str) -> Result<Vec<u8>, IdentityError> {
         .map_err(|e| parse_err(format!("base64 decode: {e}")))
 }
 
-fn url_encode(s: &str) -> String {
+pub(in crate::identity::federation) fn url_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     for b in s.bytes() {
         match b {

@@ -49,11 +49,11 @@ After the upstream IdP completes authentication it redirects back to the Hearth 
 
 | Redirect URI to register at the IdP |
 |---|
-| `https://auth.example.com/ui/realms/<realm>/federation/callback` |
+| `https://auth.example.com/ui/realms/<realm>/federation/callback/<name>` |
 
 Substitute `auth.example.com` with your `onboarding.base_url` (falling back to the
-server's own bind address when that is unset) and `<realm>` with the realm the
-connector is declared under.
+server's own bind address when that is unset), `<realm>` with the realm the
+connector is declared under, and `<name>` with its provider key.
 
 > **The callback URI is always realm-scoped**, including on single-realm
 > deployments. Hearth sends exactly this string as `redirect_uri`, and upstream
@@ -61,9 +61,10 @@ connector is declared under.
 > Provider page — `/ui/admin/realms/<realm>/identity-providers/<id>` — prints
 > the exact value to paste, built from the same code that transmits it.
 >
-> Before Hearth 1.7 the unscoped `…/ui/federation/callback` was transmitted
-> instead. If you registered that URI, re-register the realm-scoped one when you
-> upgrade or federated logins will fail with `redirect_uri_mismatch`.
+> **Each provider has its own callback URI.** `<name>` is the provider key. An answer that
+> arrives at the address of another provider is refused, so one provider cannot pass on a code
+> that was issued by another. If you registered the address without the provider key, register
+> the new one when you upgrade, or federated logins fail with `redirect_uri_mismatch`.
 
 ---
 
@@ -77,7 +78,7 @@ connector is declared under.
 2. Click **Create Credentials → OAuth client ID**.
 3. Application type: **Web application**.
 4. Under **Authorized redirect URIs**, add:
-   - `https://auth.example.com/ui/realms/<realm>/federation/callback`
+   - `https://auth.example.com/ui/realms/<realm>/federation/callback/google`
 5. Copy the **Client ID** and **Client secret**.
 
 ### Step 2 — Add to hearth.yaml
@@ -123,7 +124,7 @@ curl -s https://auth.example.com/ui/federation/begin?idp=google
 
 1. Open **GitHub → Settings → Developer settings → OAuth Apps → New OAuth App**.
 2. Set **Authorization callback URL** to:
-   - `https://auth.example.com/ui/realms/<realm>/federation/callback`
+   - `https://auth.example.com/ui/realms/<realm>/federation/callback/github`
 3. Copy the **Client ID** and generate a **Client secret**.
 
 ### Step 2 — Add to hearth.yaml
@@ -166,7 +167,7 @@ kill -HUP $(pidof hearth)
 
 1. Open **Azure Portal → Microsoft Entra ID → App registrations → New registration**.
 2. Under **Redirect URIs**, add:
-   - `https://auth.example.com/ui/realms/<realm>/federation/callback`
+   - `https://auth.example.com/ui/realms/<realm>/federation/callback/microsoft`
 3. Under **Certificates & secrets**, create a new **Client secret**. Copy its value.
 4. Copy the **Application (client) ID** and the **Directory (tenant) ID**.
 
@@ -217,7 +218,7 @@ See [Custom claim mappings](#custom-claim-mappings) for more detail.
 1. Open **Apple Developer Portal → Certificates, Identifiers & Profiles → Identifiers**.
 2. Create a new **Services ID** (type: Services).
 3. Under the Services ID, enable **Sign in with Apple** and add the redirect URI:
-   - `https://auth.example.com/ui/realms/<realm>/federation/callback`
+   - `https://auth.example.com/ui/realms/<realm>/federation/callback/apple`
 4. Note your **Services ID** (this is `client_id`).
 
 ### Step 2 — Download the Sign in with Apple key
@@ -274,7 +275,7 @@ built-in presets.
 
 In your IdP's admin console, create an OAuth client / application with:
 - **Grant type:** Authorization Code with PKCE
-- **Redirect URI:** `https://auth.example.com/ui/realms/<realm>/federation/callback`
+- **Redirect URI:** `https://auth.example.com/ui/realms/<realm>/federation/callback/<name>`
 
 Collect: **Client ID**, **Client secret**, and the four well-known URLs (issuer, authorization
 endpoint, token endpoint, JWKS URI). Most OIDC providers publish these at
