@@ -25,6 +25,7 @@ impl IdentityError {
             Self::InvalidMfaCode => Some("HEARTH_MFA_INVALID_CODE"),
             Self::MfaNotEnabled => Some("HEARTH_MFA_NOT_ENABLED"),
             Self::MfaAlreadyEnabled => Some("HEARTH_MFA_ALREADY_ENABLED"),
+            Self::LastSignInMethod => Some("HEARTH_LAST_SIGN_IN_METHOD"),
 
             Self::WebAuthnRegistrationFailed { .. } => Some("HEARTH_WEBAUTHN_REGISTRATION_FAILED"),
             Self::WebAuthnAuthenticationFailed { .. } => {
@@ -61,6 +62,9 @@ impl IdentityError {
             Self::SessionNotFound => Some("HEARTH_SESSION_NOT_FOUND"),
 
             Self::RealmSuspended => Some("HEARTH_REALM_SUSPENDED"),
+            Self::RealmRestoreRunning | Self::RealmRestoreLost => {
+                Some("HEARTH_REALM_RESTORE_RUNNING")
+            }
 
             Self::InvalidInput { .. } | Self::InvalidAttribute { .. } => {
                 Some("HEARTH_INVALID_INPUT")
@@ -73,7 +77,9 @@ impl IdentityError {
             Self::OrganizationSuspended => Some("HEARTH_ORG_SUSPENDED"),
             Self::AlreadyMember => Some("HEARTH_ORG_ALREADY_MEMBER"),
             Self::NotAMember => Some("HEARTH_ORG_NOT_MEMBER"),
-            Self::LastOwner => Some("HEARTH_ORG_LAST_OWNER"),
+            Self::LastOwner | Self::OrganizationAdministrator { .. } => {
+                Some("HEARTH_ORG_LAST_OWNER")
+            }
             Self::MemberLimitReached => Some("HEARTH_ORG_MEMBER_LIMIT"),
             Self::DuplicateOrgSlug => Some("HEARTH_ORG_DUPLICATE_SLUG"),
 
@@ -119,6 +125,7 @@ impl IdentityError {
             Self::FederationAlreadyLinked => Some("HEARTH_FEDERATION_ALREADY_LINKED"),
 
             Self::DuplicateScimExternalId => Some("HEARTH_DUPLICATE_SCIM_EXTERNAL_ID"),
+            Self::VersionMismatch => Some("HEARTH_VERSION_MISMATCH"),
 
             Self::Unauthorized => Some("HEARTH_FORBIDDEN"),
             Self::SystemRealmProtected { .. } => Some("HEARTH_SYSTEM_REALM_PROTECTED"),

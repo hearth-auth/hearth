@@ -2,6 +2,13 @@ use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::{CleartextPassword, IdentityError};
 
 pub trait CredentialEngine: Send + Sync {
+    fn check_new_password(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<(), IdentityError>;
+
     fn set_password(
         &self,
         realm_id: &RealmId,

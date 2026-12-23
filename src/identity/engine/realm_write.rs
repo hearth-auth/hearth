@@ -148,19 +148,30 @@ impl EmbeddedIdentityEngine {
             .is_some_and(|holder| holder == name_owner(realm_id)))
     }
 
-    pub(super) fn release_realm_name(
+    pub(super) fn remove_realm_record(
         storage: &dyn crate::storage::StorageEngine,
         realm: &Realm,
-    ) -> Result<bool, crate::storage::StorageError> {
+    ) -> Result<(), IdentityError> {
+        let sys_realm = keys::system_realm_id();
         let name_key = keys::encode_realm_name(realm.name());
-        storage.write_batch_if(
-            &keys::system_realm_id(),
-            &[Precondition::unchanged(
-                name_key.clone(),
-                name_owner(realm.id()),
-            )],
-            &[],
-            &[name_key],
-        )
+        loop {
+            let holder = storage
+                .get(&sys_realm, &name_key)
+                .map_err(Self::storage_err)?;
+            let mut deletes = vec![keys::encode_realm_id(realm.id())];
+            if holder.as_deref() == Some(name_owner(realm.id()).as_slice()) {
+                deletes.push(name_key.clone());
+            }
+            let unchanged = Precondition {
+                key: name_key.clone(),
+                expected: holder,
+            };
+            if storage
+                .write_batch_if(&sys_realm, &[unchanged], &[], &deletes)
+                .map_err(Self::storage_err)?
+            {
+                return Ok(());
+            }
+        }
     }
 }

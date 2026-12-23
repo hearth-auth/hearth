@@ -7,7 +7,8 @@ use crate::identity::client_metadata::parse_client_id;
 use crate::protocol::admin_auth::TokenRateLimiter;
 
 use super::super::{
-    identity_error_to_response, kdf_shed_json_response, token_rate_limit_outcome, AppState,
+    credential_unavailable_response, identity_error_to_response, kdf_shed_json_response,
+    token_rate_limit_outcome, AppState,
 };
 
 use super::{AssertionCheck, ClientAssertion, HttpIntrospectionBody, HttpRevocationBody};
@@ -142,7 +143,8 @@ pub(super) fn client_auth_refusal(err: &crate::identity::IdentityError) -> Respo
         crate::identity::IdentityError::KdfOverloaded { retry_after } => {
             kdf_shed_json_response(*retry_after)
         }
-        _ => invalid_client_response(),
+        _ => credential_unavailable_response(err)
+            .map_or_else(invalid_client_response, IntoResponse::into_response),
     }
 }
 
@@ -452,7 +454,7 @@ pub(super) async fn verify_assertion_client(
         .verify_client_assertion(realm_id, &client_id, assertion)
         .await
         .map(|()| client_id)
-        .map_err(|_| invalid_client_response())
+        .map_err(|e| client_auth_refusal(&e))
 }
 
 pub(super) fn backfill_client_id(
@@ -547,7 +549,11 @@ pub(crate) async fn enforce_confidential_client_auth(
         None => None,
     };
 
-    if let Some(Err(e @ crate::identity::IdentityError::KdfOverloaded { .. })) = &verified {
+    if let Some(Err(
+        e @ (crate::identity::IdentityError::KdfOverloaded { .. }
+        | crate::identity::IdentityError::Storage(_)),
+    )) = &verified
+    {
         return Err(client_auth_refusal(e));
     }
     let Some(client) = client else {

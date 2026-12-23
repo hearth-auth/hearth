@@ -572,13 +572,14 @@ async fn reset_password_submit_gated(
         Err(resp) => return resp,
     };
     let shed_state = Arc::clone(&state);
+    let retry_url = format!("{}/reset-password", prepared.action_prefix);
     match gate()
         .admitted(reset_password_submit_impl(state, form, prepared))
         .await
     {
         Ok(resp) => resp,
         Err(KdfGateError::Overloaded { retry_after }) => {
-            kdf_shed_html_response(&shed_state, &headers, retry_after, None, None, None)
+            kdf_shed_html_response(&shed_state, retry_after, Some(retry_url))
         }
         Err(KdfGateError::Join(_)) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }

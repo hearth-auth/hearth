@@ -657,7 +657,7 @@ async fn ra_enroll_mfa(fx: &Fx, v: Option<Violation>) -> bool {
     let html = open(&mut b, &page).await;
     let secret =
         fx.h.identity()
-            .load_pending_totp_secret(&fx.realm, fx.uid())
+            .load_pending_totp_secret(&fx.realm, fx.uid(), None)
             .expect("load pending secret")
             .expect("a pending enrolment");
     let mut fields = hidden_fields(&html, &page);
@@ -766,6 +766,7 @@ fn register_upstream(fx: &Fx, kind: IdpKind, trust_asserted_email: bool) -> IdpI
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email,
+            allow_new_users: true,
             apple: None,
             created_at: Timestamp::from_micros(0),
             updated_at: Timestamp::from_micros(0),
@@ -849,7 +850,7 @@ fn idp_name(fx: &Fx, idp: &IdpId) -> String {
 async fn social_callback(fx: &Fx, path: &str, post: bool, v: Option<Violation>) -> bool {
     let idp = register_upstream(fx, IdpKind::Oidc, false);
     fx.h.identity()
-        .link_external_identity(&fx.realm, fx.uid(), &idp, EXTERNAL_SUB)
+        .link_external_identity(&fx.realm, fx.uid(), &idp, UPSTREAM, EXTERNAL_SUB)
         .expect("link external identity");
     let mut b = upstream_login(fx, &idp);
     let path = &format!("{path}/{}", idp_name(fx, &idp));
@@ -897,7 +898,7 @@ async fn saml_acs(fx: &Fx, v: Option<Violation>) -> bool {
     let idp = register_upstream(fx, IdpKind::Saml, true);
     let email = fx.user.email().to_string();
     fx.h.identity()
-        .link_external_identity(&fx.realm, fx.uid(), &idp, &email)
+        .link_external_identity(&fx.realm, fx.uid(), &idp, UPSTREAM, &email)
         .expect("link external identity");
     let request_id = "_inv_req";
     fx.h.identity()

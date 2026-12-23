@@ -7,12 +7,14 @@ use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
+use crate::identity::types::UserStatus;
 use crate::identity::webauthn::{
     self, AuthenticationOptions, CeremonyType, CompleteAuthenticationParams,
     PendingWebAuthnChallenge, RegistrationOptions, StoredWebAuthnCredential, WebAuthnAuthResult,
     WebAuthnCredentialInfo,
 };
 
+use super::failed_sign_ins::{Account, Step};
 use super::EmbeddedIdentityEngine;
 
 #[derive(Deserialize)]
@@ -273,6 +275,26 @@ impl EmbeddedIdentityEngine {
         })
     }
 
+    pub(super) fn verify_passkey_sign_in(
+        &self,
+        realm_id: &RealmId,
+        params: CompleteAuthenticationParams<'_>,
+    ) -> Result<WebAuthnAuthResult, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.check_allowed_auth_method(realm_id, "passkey")?;
+        let result = self.complete_webauthn_authentication(realm_id, params)?;
+        let user = self.get_user(realm_id, result.user_id())?;
+        if user.is_none_or(|user| user.status() != UserStatus::Active) {
+            let refused = IdentityError::InvalidCredential {
+                reason: "verification failed".to_string(),
+            };
+            let account = Account::Known(result.user_id());
+            self.audit_if_refused(realm_id, account, Step::First("passkey"), &refused);
+            return Err(refused);
+        }
+        Ok(result)
+    }
+
     pub(super) fn load_webauthn_credentials(
         &self,
         realm_id: &RealmId,
@@ -319,7 +341,32 @@ impl EmbeddedIdentityEngine {
         self.end_access_with(realm_id, user_id, None, || {
             self.passkey_removal(realm_id, user_id, &cred_id_b64)
         })?;
+        self.audit_passkey_removal(realm_id, user_id)
+    }
 
+    pub(super) fn remove_passkey_but_not_the_last_way_in(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        credential_id: &[u8],
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let cred_id_b64 = URL_SAFE_NO_PAD.encode(credential_id);
+        let row = keys::encode_webauthn_credential(user_id, &cred_id_b64);
+        self.end_access_with(realm_id, user_id, None, || {
+            let mut removal = self.passkey_removal(realm_id, user_id, &cred_id_b64)?;
+            let other = self.another_way_in(realm_id, user_id, &row)?;
+            removal.conditions.extend(other);
+            Ok(removal)
+        })?;
+        self.audit_passkey_removal(realm_id, user_id)
+    }
+
+    fn audit_passkey_removal(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
         self.record_audit(
             realm_id,
             Some(&AuditContext {
@@ -330,7 +377,6 @@ impl EmbeddedIdentityEngine {
             "credential",
             &user_id.as_uuid().to_string(),
         )?;
-
         Ok(())
     }
 

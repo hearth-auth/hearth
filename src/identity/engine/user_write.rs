@@ -8,6 +8,8 @@ use crate::storage::Precondition;
 use super::access_cut::RowChange;
 use super::{EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
 
+pub(super) type Row = (Vec<u8>, Vec<u8>);
+
 impl EmbeddedIdentityEngine {
     pub(super) fn load_user_row(
         &self,
@@ -44,6 +46,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         email: &str,
+        reuse: bool,
     ) -> Result<Precondition, IdentityError> {
         let key = keys::encode_email_reserved(email);
         let expected = self
@@ -56,13 +59,19 @@ impl EmbeddedIdentityEngine {
             .is_some_and(|r| {
                 self.clock.now().as_micros() - r.reserved_at_micros < EMAIL_RESERVED_MICROS
             });
-        if reserved {
+        if reserved && !reuse {
             return Err(IdentityError::EmailReserved);
         }
         Ok(Precondition { key, expected })
     }
 
-    pub(super) fn insert_user(&self, realm_id: &RealmId, user: &User) -> Result<(), IdentityError> {
+    pub(super) fn insert_user(
+        &self,
+        realm_id: &RealmId,
+        user: &User,
+        reuse_reserved_email: bool,
+        linked: impl Fn() -> Result<RowChange, IdentityError>,
+    ) -> Result<(), IdentityError> {
         let email_key = keys::encode_user_email(user.email());
         let mut puts = index_writes(None, Some(user)).0;
         puts.extend([
@@ -78,10 +87,14 @@ impl EmbeddedIdentityEngine {
             {
                 return Err(IdentityError::DuplicateEmail);
             }
-            let reservation = self.unreserved_email(realm_id, user.email())?;
-            let deletes = [reservation.key.clone()];
-            let conditions = [Precondition::absent(email_key.clone()), reservation];
-            if self.write_if(realm_id, &conditions, &puts, &deletes)? {
+            let reservation =
+                self.unreserved_email(realm_id, user.email(), reuse_reserved_email)?;
+            let mut rows = linked()?;
+            rows.deletes.push(reservation.key.clone());
+            rows.conditions
+                .extend([Precondition::absent(email_key.clone()), reservation]);
+            rows.puts.extend(puts.clone());
+            if self.write_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)? {
                 return Ok(());
             }
         }
@@ -93,6 +106,16 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         change: impl Fn(&mut User) -> Result<(), IdentityError>,
     ) -> Result<Option<(User, User)>, IdentityError> {
+        self.modify_user_and(realm_id, user_id, change, |_, _| Ok(RowChange::default()))
+    }
+
+    pub(super) fn modify_user_and(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        change: impl Fn(&mut User) -> Result<(), IdentityError>,
+        linked: impl Fn(&User, &User) -> Result<RowChange, IdentityError>,
+    ) -> Result<Option<(User, User)>, IdentityError> {
         loop {
             let Some((before, unchanged)) = self.load_user_row(realm_id, user_id)? else {
                 return Ok(None);
@@ -101,13 +124,19 @@ impl EmbeddedIdentityEngine {
             change(&mut user)?;
             let left_open = user.status() != UserStatus::Active
                 && !self.live_sessions_of(realm_id, user_id, None)?.is_empty();
-            if user == before && !left_open {
+            let linked = linked(&before, &user)?;
+            if user == before && !left_open && linked.changes_nothing() {
                 return Ok(Some((before, user)));
             }
 
-            let mut write = RowChange::default();
+            let ends_access = linked.ends_access
+                || user.email() != before.email()
+                || user.status() != UserStatus::Active;
+            let mut write = linked;
             write.conditions.push(unchanged);
-            (write.puts, write.deletes) = index_writes(Some(&before), Some(&user));
+            let (puts, deletes) = index_writes(Some(&before), Some(&user));
+            write.puts.extend(puts);
+            write.deletes.extend(deletes);
             write
                 .puts
                 .push((keys::encode_user_id(user_id), Self::serialize_user(&user)?));
@@ -120,7 +149,7 @@ impl EmbeddedIdentityEngine {
                     .puts
                     .push((new_row.key.clone(), keys::encode_user_id_value(user_id)));
                 write.conditions.push(new_row);
-                let reservation = self.unreserved_email(realm_id, user.email())?;
+                let reservation = self.unreserved_email(realm_id, user.email(), false)?;
                 write.deletes.push(reservation.key.clone());
                 write.conditions.push(reservation);
                 let (old_row, owner) = self.email_index_row(realm_id, before.email())?;
@@ -128,7 +157,6 @@ impl EmbeddedIdentityEngine {
                     write.deletes.push(old_row.key);
                 }
             }
-            let ends_access = user.email() != before.email() || user.status() != UserStatus::Active;
             let written = if ends_access {
                 self.write_and_end_access(realm_id, user_id, None, &write)?
                     .is_some()
@@ -158,6 +186,9 @@ impl EmbeddedIdentityEngine {
                 keys::encode_ra_generation(user_id),
                 keys::encode_access_generation(user_id),
             ]);
+            let (mut conditions, factors) = self.second_factor_rows(realm_id, user_id)?;
+            conditions.push(unchanged);
+            deletes.extend(factors);
             let (email_row, owner) = self.email_index_row(realm_id, user.email())?;
             if owner.as_ref() == Some(user_id) {
                 deletes.push(email_row.key);
@@ -171,8 +202,9 @@ impl EmbeddedIdentityEngine {
                     })?,
                 ));
             }
-            if self.write_if(realm_id, &[unchanged], &puts, &deletes)? {
+            if self.write_if(realm_id, &conditions, &puts, &deletes)? {
                 self.cascade_user_rows(realm_id, user_id)?;
+                self.delete_second_factors(realm_id, user_id)?;
                 return Ok(true);
             }
         }

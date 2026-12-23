@@ -27,7 +27,7 @@ When a realm sets `client_id_metadata_documents`, Hearth SHALL accept an `https`
 - **THEN** the request is refused
 
 ### Requirement: Reading a metadata document is limited
-Hearth SHALL read a metadata document only for a signed-in user, at most 10 times in 10 minutes for each user, over `https` to public addresses, without redirects. It SHALL refuse a document over 10 KB, one whose `client_id` is not its own address, and one with a `token_endpoint_auth_method` other than `none`. It SHALL read the document again at the first sign-in after an hour, and refuse the sign-in when that fails. These rules SHALL apply however the request names the client, a pushed request included. The size SHALL be that of the unpacked answer. A server SHALL read at most 16 documents at the same time.
+Hearth SHALL read a metadata document only for a signed-in user, at most 10 times in 10 minutes for each user, over `https` to public addresses, without redirects. It SHALL refuse a document over 10 KB, one whose `client_id` is not its own address, and one with a `token_endpoint_auth_method` other than `none`. It SHALL read the document again at the first sign-in after an hour, and refuse the sign-in when that fails. These rules SHALL apply however the request names the client, a pushed request included. Hearth SHALL NOT unpack a compressed answer. A server SHALL read at most 16 documents at the same time.
 
 #### Scenario: Nobody is signed in
 - **WHEN** a browser with no session opens an authorization request with an `https` `client_id`

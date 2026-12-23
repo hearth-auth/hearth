@@ -1,5 +1,5 @@
 use crate::audit::AuditContext;
-use crate::core::{ClientId, PageRequest, PagedResult, RealmId, UserId};
+use crate::core::{ClientId, PageRequest, PagedResult, RealmId, SessionId, UserId};
 use crate::identity::{
     types, CreateRealmRequest, IdentityError, Realm, RealmStatus, UpdateRealmRequest,
 };
@@ -41,6 +41,13 @@ pub trait RealmEngine: Send + Sync {
         client_ip: Option<&str>,
     ) -> Result<(), IdentityError>;
 
+    fn check_session_network(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+        client_ip: Option<&str>,
+    ) -> Result<(), IdentityError>;
+
     fn list_realms(&self, page: &PageRequest) -> Result<PagedResult<Realm>, IdentityError>;
 
     fn search_realms(
@@ -56,7 +63,40 @@ pub trait RealmEngine: Send + Sync {
         request: &CreateRealmRequest,
         requested_id: Option<RealmId>,
         signing_key_pkcs8: Option<&[u8]>,
+        restore: Option<&types::RealmRestoreStart>,
     ) -> Result<Realm, IdentityError>;
+
+    fn continue_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        restore: &types::RealmRestoreStart,
+    ) -> Result<(), IdentityError>;
+
+    fn restart_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateRealmRequest,
+        signing_key_pkcs8: Option<&[u8]>,
+        restore: &types::RealmRestoreStart,
+    ) -> Result<(), IdentityError>;
+
+    fn renew_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        run: types::RestoreRunId,
+    ) -> Result<(), IdentityError>;
+
+    fn stop_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        run: types::RestoreRunId,
+    ) -> Result<(), IdentityError>;
+
+    fn finish_realm_restore(
+        &self,
+        realm_id: &RealmId,
+        run: types::RestoreRunId,
+    ) -> Result<(), IdentityError>;
 
     fn create_cross_realm_policy(
         &self,

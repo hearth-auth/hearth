@@ -314,6 +314,7 @@ async fn a_refused_sign_in_takes_as_long_for_an_unknown_address() {
                     phc_string: "$2b$08$abcdefghijklmnopqrstuuK5Q1w0sPcVb9nBvLw9JmUq2o6n0gN0W"
                         .to_string(),
                     created_at_micros: None,
+                    pepper_version: None,
                 }),
                 attributes: std::collections::BTreeMap::new(),
                 restored: None,

@@ -173,6 +173,7 @@ pub async fn admin_realm_detail(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath(_realm_name): AxumPath<String>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let realm_id = target.id().clone();
 
@@ -200,7 +201,7 @@ pub async fn admin_realm_detail(
                 active: "overview",
                 user_email: Some(session.user_email.clone()),
                 is_admin: true,
-                flash: None,
+                flash: super::templates::take_flash_cookie(&headers),
                 csrf: session.csrf.clone(),
                 narrow: false,
                 product_name,
@@ -237,15 +238,12 @@ pub async fn admin_realm_delete(
     let realm_id = target.id().clone();
 
     match state.identity.get_realm(&realm_id).await {
-        Ok(Some(_)) => match state.identity.delete_realm(&realm_id).await {
-            Ok(()) => {
-                audit_realm_event(&state, &session, &realm_id, "delete");
-                Redirect::to("/ui/admin/realms").into_response()
-            }
+        Ok(Some(_)) => match state.identity_as(&session).delete_realm(&realm_id).await {
+            Ok(()) => Redirect::to("/ui/admin/realms").into_response(),
             Err(IdentityError::RealmNotFound) => {
                 super::handlers_common::not_found("Realm not found")
             }
-            Err(e @ IdentityError::RealmNotArchived) => {
+            Err(e @ (IdentityError::RealmNotArchived | IdentityError::RealmRestoreRunning)) => {
                 super::handlers_common::bad_request(&e.to_string())
             }
             Err(e) => {
@@ -258,38 +256,6 @@ pub async fn admin_realm_delete(
             tracing::warn!(error = %e, "get_realm failed");
             super::handlers_common::server_error()
         }
-    }
-}
-
-fn audit_realm_event(
-    state: &Arc<WebState>,
-    session: &super::auth::UiSession,
-    realm_id: &RealmId,
-    op: &'static str,
-) {
-    use crate::audit::{AuditAction, CreateAuditEvent};
-    let action = match op {
-        "create" => AuditAction::RealmCreated,
-        "update" => AuditAction::RealmUpdated,
-        "delete" => AuditAction::RealmDeleted,
-        _ => return,
-    };
-    let scope_realm = if op == "delete" {
-        crate::identity::keys::system_realm_id()
-    } else {
-        realm_id.clone()
-    };
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: scope_realm,
-        actor: session.user_id.as_uuid().to_string(),
-        action,
-        resource_type: "realm".to_string(),
-        resource_id: realm_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({ "via": "ui" }),
-        )),
-    }) {
-        tracing::warn!(error = %e, "realm admin audit append failed");
     }
 }
 
@@ -363,16 +329,10 @@ fn escape_json_for_script(json: &str) -> String {
 
 fn resolve_realm_admins(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<RealmAdminView> {
     let mut out = Vec::new();
-
-    if let Ok(Some(role)) = state.rbac.get_role_by_name(realm_id, "realm.admin") {
-        collect_role_members(state, realm_id, &role.id, false, &mut out);
-    }
-
+    collect_realm_admins(state, realm_id, false, &mut out);
     let system_id = crate::identity::keys::system_realm_id();
-    if realm_id.as_uuid() != system_id.as_uuid() {
-        if let Ok(Some(role)) = state.rbac.get_role_by_name(&system_id, "realm.admin") {
-            collect_role_members(state, &system_id, &role.id, true, &mut out);
-        }
+    if realm_id != &system_id {
+        collect_realm_admins(state, &system_id, true, &mut out);
     }
 
     out.sort_by(|a, b| {
@@ -385,48 +345,34 @@ fn resolve_realm_admins(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<RealmA
     out
 }
 
-fn collect_role_members(
+fn collect_realm_admins(
     state: &Arc<WebState>,
     realm_id: &RealmId,
-    role_id: &crate::rbac::RoleId,
     is_system_admin: bool,
     out: &mut Vec<RealmAdminView>,
 ) {
-    let mut cursor: Option<String> = None;
-    loop {
-        let page = match state
-            .rbac
-            .list_role_members(realm_id, role_id, cursor.as_deref(), 100)
-        {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!(error = %e, "list realm admins: list_role_members failed");
-                return;
-            }
+    let Ok(holders) = crate::protocol::admin_auth::admin_holders(state.rbac.as_ref(), realm_id)
+    else {
+        return;
+    };
+    for uid in holders {
+        if !check_user_admin(state, realm_id, &uid) {
+            continue;
+        }
+        let Ok(Some(user)) = state.identity.get_user(realm_id, &uid) else {
+            continue;
         };
-        for member in page.items {
-            let crate::rbac::RoleSubject::User(uid) = member else {
-                continue;
-            };
-            let Ok(Some(user)) = state.identity.get_user(realm_id, &uid) else {
-                continue;
-            };
-            let display_name = if user.display_name().is_empty() {
-                user.email().to_string()
-            } else {
-                user.display_name().to_string()
-            };
-            out.push(RealmAdminView {
-                user_id: uid.as_uuid().to_string(),
-                display_name,
-                email: user.email().to_string(),
-                is_system_admin,
-            });
-        }
-        match page.next_cursor {
-            Some(c) => cursor = Some(c),
-            None => break,
-        }
+        let display_name = if user.display_name().is_empty() {
+            user.email().to_string()
+        } else {
+            user.display_name().to_string()
+        };
+        out.push(RealmAdminView {
+            user_id: uid.as_uuid().to_string(),
+            display_name,
+            email: user.email().to_string(),
+            is_system_admin,
+        });
     }
 }
 
@@ -488,6 +434,7 @@ pub async fn admin_realm_admin_revoke(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, uid)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<DeleteForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -509,6 +456,11 @@ pub async fn admin_realm_admin_revoke(
         return Redirect::to(&format!("/ui/admin/realms/{}", target.0.name())).into_response();
     }
 
+    let url = format!("/ui/admin/realms/{}", target.0.name());
+    if let Err(reason) = check_admin_ends_with_the_role(&state, &realm_id, &target_user) {
+        let secure = state.is_secure_request(&headers);
+        return super::templates::redirect_with_flash(&url, &reason, "error", secure);
+    }
     if let Err(e) = set_user_admin(&state, &realm_id, &target_user, false) {
         tracing::warn!(error = %e, "revoke realm admin failed");
         return super::handlers_common::server_error();
@@ -523,7 +475,7 @@ pub async fn admin_realm_admin_revoke(
         "admin",
         "admin",
     );
-    Redirect::to(&format!("/ui/admin/realms/{}", target.0.name())).into_response()
+    Redirect::to(&url).into_response()
 }
 
 pub async fn admin_api_realm_config_patch(

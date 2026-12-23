@@ -23,6 +23,13 @@ pub(super) struct RowChange {
     pub(super) conditions: Vec<Precondition>,
     pub(super) puts: Vec<(Vec<u8>, Vec<u8>)>,
     pub(super) deletes: Vec<Vec<u8>>,
+    pub(super) ends_access: bool,
+}
+
+impl RowChange {
+    pub(super) fn changes_nothing(&self) -> bool {
+        self.puts.is_empty() && self.deletes.is_empty()
+    }
 }
 
 impl RowChange {

@@ -66,6 +66,9 @@ realms:
         # browser redirects touch localhost.
         upstream:
           type: oidc
+          # Create an account at the first sign-in. Without this, the realm's
+          # registration policy decides, and it is closed by default.
+          allow_new_users: true
           issuer: "https://<your-tunnel-host>"
           authorization_endpoint: "https://<your-tunnel-host>/auth"
           token_endpoint: "https://<your-tunnel-host>/token"

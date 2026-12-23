@@ -1,5 +1,5 @@
 use crate::audit::AuditAction;
-use crate::core::{RealmId, Timestamp, UserId};
+use crate::core::{LockUnpoisoned, RealmId, Timestamp, UserId};
 use crate::identity::credentials::CleartextPassword;
 use crate::identity::error::IdentityError;
 use crate::identity::magic_link::{
@@ -84,10 +84,7 @@ impl EmbeddedIdentityEngine {
         email: &str,
     ) -> Result<(), IdentityError> {
         let key = Self::password_reset_tracker_key(realm_id, email);
-        let trackers = self
-            .password_reset_rate_trackers
-            .lock()
-            .expect("password reset tracker lock");
+        let trackers = self.password_reset_rate_trackers.lock_unpoisoned();
         if let Some(tracker) = trackers.get(&key) {
             if tracker.failed_count >= Self::PASSWORD_RESET_MAX_REQUESTS {
                 let now = self.clock.now().as_micros();
@@ -104,10 +101,7 @@ impl EmbeddedIdentityEngine {
         let key = Self::password_reset_tracker_key(realm_id, email);
         let now = self.clock.now().as_micros();
         let new_count = {
-            let mut trackers = self
-                .password_reset_rate_trackers
-                .lock()
-                .expect("password reset tracker lock");
+            let mut trackers = self.password_reset_rate_trackers.lock_unpoisoned();
             let tracker = trackers.entry(key).or_insert(AttemptTracker {
                 failed_count: 0,
                 last_failure_micros: now,
@@ -151,6 +145,7 @@ impl EmbeddedIdentityEngine {
             used: false,
             purpose,
             access_generation: self.user_access_generation(realm_id, user_id)?,
+            link_mark: self.link_mark(realm_id, user_id)?,
         };
         let stored_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -190,7 +185,8 @@ impl EmbeddedIdentityEngine {
     ) -> Result<bool, IdentityError> {
         Ok(
             stored.created_at_micros < self.password_reset_watermark(realm_id, user_id)?
-                || stored.access_generation != self.user_access_generation(realm_id, user_id)?,
+                || stored.access_generation != self.user_access_generation(realm_id, user_id)?
+                || self.link_mark(realm_id, user_id)? != stored.link_mark,
         )
     }
 
@@ -268,11 +264,41 @@ impl EmbeddedIdentityEngine {
             (PasswordEmailKind::Setup, PasswordLinkPurpose::Setup)
         };
         let token = self.issue_password_link(realm_id, user_id, &normalized, purpose)?;
+        self.record_password_email(realm_id, user_id, kind);
         Ok(PasswordEmail {
             kind,
             email: user.email().to_string(),
             token,
         })
+    }
+
+    fn record_password_email(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        kind: crate::identity::PasswordEmailKind,
+    ) {
+        use crate::audit::{Actor, AuditAction, AuditMetadata, CreateAuditEvent};
+
+        #[derive(serde::Serialize)]
+        struct Fields {
+            kind: &'static str,
+        }
+        let kind = match kind {
+            crate::identity::PasswordEmailKind::Setup => "setup",
+            crate::identity::PasswordEmailKind::Reset => "reset",
+        };
+        crate::audit::record::record(
+            self.audit.as_ref(),
+            &CreateAuditEvent {
+                realm_id: realm_id.clone(),
+                actor: Actor::System.label(),
+                action: AuditAction::PasswordEmailRequested,
+                resource_type: "user".to_string(),
+                resource_id: user_id.as_uuid().to_string(),
+                metadata: Some(AuditMetadata::of(&Fields { kind })),
+            },
+        );
     }
 
     pub(super) fn peek_password_link_kind(
@@ -346,7 +372,7 @@ impl EmbeddedIdentityEngine {
         let key = keys::encode_password_reset_token(&token_hash);
 
         let lock = self.token_redemption_lock(&token_hash);
-        let _guard = lock.lock().expect("token_redemption_lock poisoned");
+        let _guard = lock.hold();
 
         let bytes = self
             .storage

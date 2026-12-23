@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use tracing::{error, info, trace, warn};
 use uuid::Uuid;
@@ -293,26 +293,33 @@ fn reconcile_protected_resources_for_realm(
     Ok(())
 }
 
-fn reconcile_seed_users(
+fn reconcile_seed_user(
     engine: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
     realm_id: &RealmId,
     realm_name: &str,
-    seed_users: &[SeedUserYamlConfig],
-) {
-    for user_cfg in seed_users {
-        let Some(user) = create_seed_user(engine, realm_id, realm_name, user_cfg) else {
-            continue;
-        };
-        activate_seed_user(engine, realm_id, realm_name, user_cfg, &user);
-        assign_seed_user_roles(rbac, realm_id, realm_name, user_cfg, &user);
-
-        tracing::info!(
-            realm = realm_name,
-            email = %crate::identity::email::mask_email_address(&user_cfg.email),
-            "created seed user"
-        );
+    user_cfg: &SeedUserYamlConfig,
+    roles_left: &HashSet<String>,
+) -> Result<(), IdentityError> {
+    let email = crate::identity::email::mask_email_address(&user_cfg.email);
+    if let Some(role) = user_cfg.roles.iter().find(|r| roles_left.contains(*r)) {
+        if engine
+            .get_user_by_email(realm_id, &user_cfg.email)?
+            .is_some()
+        {
+            return Ok(());
+        }
+        return Err(IdentityError::InvalidInput {
+            reason: format!("{email} is not created: the role '{role}' of the file is not applied"),
+        });
     }
+    let Some(user) = create_seed_user(engine, realm_id, realm_name, user_cfg) else {
+        return Ok(());
+    };
+    activate_seed_user(engine, realm_id, realm_name, user_cfg, &user);
+    assign_seed_user_roles(rbac, realm_id, realm_name, user_cfg, &user);
+    tracing::info!(realm = realm_name, %email, "created seed user");
+    Ok(())
 }
 
 fn create_seed_user(
@@ -555,6 +562,50 @@ fn report_wedged_realm(
     true
 }
 
+pub fn warn_about_unfinished_realms(engine: &dyn IdentityEngine) -> Result<(), IdentityError> {
+    let mut offset = 0u64;
+    loop {
+        let page = engine.list_realms(&crate::core::PageRequest::new(
+            offset,
+            crate::core::MAX_PAGE_LIMIT,
+        ))?;
+        for realm in &page.items {
+            let realm_id = realm.id().as_uuid();
+            if realm.status() == RealmStatus::DeletingInProgress {
+                warn!(
+                    realm = realm.name(),
+                    %realm_id,
+                    "a delete of this realm did not finish and part of its data is still stored; \
+                     finish it with DELETE /admin/realms/{realm_id} as a system-realm admin"
+                );
+            } else if realm.unfinished_restore().is_some()
+                && realm.status() == RealmStatus::Archived
+            {
+                warn!(
+                    realm = realm.name(),
+                    %realm_id,
+                    "a restore of this archived realm did not finish and part of its data can be \
+                     missing; run the restore again, or delete the realm with DELETE \
+                     /admin/realms/{realm_id} as a system-realm admin"
+                );
+            } else if realm.unfinished_restore().is_some() {
+                warn!(
+                    realm = realm.name(),
+                    %realm_id,
+                    "a restore of this realm did not finish, so the realm is closed and part of \
+                     its data can be missing; run the restore again, or unsuspend the realm to \
+                     open it as it is"
+                );
+            }
+        }
+        let n = page.items.len() as u64;
+        if n == 0 || offset + n >= page.total {
+            return Ok(());
+        }
+        offset += n;
+    }
+}
+
 fn update_existing_realm(
     engine: &dyn IdentityEngine,
     existing: Realm,
@@ -562,7 +613,8 @@ fn update_existing_realm(
     report: &mut ReconcileReport,
 ) -> Result<Realm, IdentityError> {
     let needs_config_update = existing.config() != &realm_config;
-    let needs_unarchive = existing.status() == RealmStatus::Archived;
+    let needs_unarchive =
+        existing.status() == RealmStatus::Archived && existing.unfinished_restore().is_none();
     if !needs_config_update && !needs_unarchive {
         return Ok(existing);
     }
@@ -597,8 +649,7 @@ fn reconcile_declared_realms(
         });
     }
 
-    let yaml_names: std::collections::HashSet<&str> =
-        yaml_realms.keys().map(String::as_str).collect();
+    let yaml_names: HashSet<&str> = yaml_realms.keys().map(String::as_str).collect();
     let mut failures = Failures::default();
     let mut desired = Vec::with_capacity(yaml_realms.len());
 
@@ -625,12 +676,15 @@ fn reconcile_declared_realms(
         let Some(Some(realm_id)) = failures.keep(name, "settings", stored) else {
             continue;
         };
-        reconcile_rbac_for_realm(rbac, &realm_id, name, yaml_cfg);
+        let roles_left = reconcile_rbac_for_realm(rbac, &realm_id, name, yaml_cfg, &mut failures);
         let resources = reconcile_protected_resources_for_realm(engine, &realm_id, name, yaml_cfg);
         failures.keep(name, "protected_resources", resources);
 
         if let Some(seed_users) = yaml_cfg.seed_users.as_deref() {
-            reconcile_seed_users(engine, rbac, &realm_id, name, seed_users);
+            for user in seed_users {
+                let created = reconcile_seed_user(engine, rbac, &realm_id, name, user, &roles_left);
+                failures.keep(name, "seed_users", created);
+            }
         }
 
         let apps = declared_apps(yaml_cfg);
@@ -675,7 +729,7 @@ fn store_declared_realm(
 
 fn archive_undeclared_realms(
     engine: &dyn IdentityEngine,
-    yaml_names: &std::collections::HashSet<&str>,
+    yaml_names: &HashSet<&str>,
     report: &mut ReconcileReport,
     failures: &mut Failures,
 ) -> Result<(), IdentityError> {
@@ -820,26 +874,26 @@ pub fn apply_diff(
 
             ConfigDiff::RoleAdded { realm, name } => {
                 info!(realm, name, "config diff: role added; reconciling RBAC");
-                apply_rbac_changes(config, engine, rbac, realm);
+                apply_rbac_changes(config, engine, rbac, realm, &mut failures);
             }
             ConfigDiff::RoleRemoved { realm, name } => {
                 info!(
                     realm,
                     name, "config diff: role removed; archiving via RBAC reconciliation"
                 );
-                apply_rbac_changes(config, engine, rbac, realm);
+                apply_rbac_changes(config, engine, rbac, realm, &mut failures);
             }
 
             ConfigDiff::GroupAdded { realm, name } => {
                 info!(realm, name, "config diff: group added; reconciling groups");
-                apply_rbac_changes(config, engine, rbac, realm);
+                apply_rbac_changes(config, engine, rbac, realm, &mut failures);
             }
             ConfigDiff::GroupRemoved { realm, name } => {
                 info!(
                     realm,
                     name, "config diff: group removed; archiving via group reconciliation"
                 );
-                apply_rbac_changes(config, engine, rbac, realm);
+                apply_rbac_changes(config, engine, rbac, realm, &mut failures);
             }
 
             ConfigDiff::RealmSigningKeyRotationRequested { realm } => {
@@ -1071,6 +1125,7 @@ fn apply_rbac_changes(
     engine: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
     realm_name: &str,
+    failures: &mut Failures,
 ) {
     let Some(realm_yaml) = config.realms.as_ref().and_then(|r| r.get(realm_name)) else {
         trace!(
@@ -1093,7 +1148,7 @@ fn apply_rbac_changes(
             return;
         }
     };
-    reconcile_rbac_for_realm(rbac, realm.id(), realm_name, realm_yaml);
+    reconcile_rbac_for_realm(rbac, realm.id(), realm_name, realm_yaml, failures);
 }
 
 pub fn detect_orphaned_realms(
@@ -1147,9 +1202,7 @@ pub fn detect_orphaned_realms(
     current.into_values().collect()
 }
 
-fn resolved_orphan_slugs(config: &Config) -> std::collections::HashSet<String> {
-    use std::collections::HashSet;
-
+fn resolved_orphan_slugs(config: &Config) -> HashSet<String> {
     let mut resolved_slugs: HashSet<String> = HashSet::new();
     if let Some(yaml_realms) = config.realms.as_ref() {
         for (slug, yaml_cfg) in yaml_realms {

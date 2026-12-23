@@ -108,6 +108,7 @@ fn build_fed_rig(stub: Arc<StubFederationTransport>) -> FedRig {
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            allow_new_users: true,
             apple: None,
             created_at: Timestamp::from_micros(0),
             updated_at: Timestamp::from_micros(0),
@@ -395,7 +396,12 @@ fn verifying_in_the_browser_that_signed_in_keeps_the_federated_link() {
         pending_jit_account(&rig, &stub, "st-same", "ext-same", "same@corp.example");
 
     let resp = verify_in_browser(&rig, &token, &jar);
-    assert_eq!(resp.status(), StatusCode::OK, "{}", body_text(resp));
+    assert_eq!(resp.status(), StatusCode::OK);
+    let html = body_text(resp);
+    assert!(
+        html.contains("/ui/realms/demo/login?return_to=%2Fui%2Faccount"),
+        "the way back to where the user was going: {html}"
+    );
 
     let linked = linked_user(&rig, "ext-same");
     assert_eq!(linked.id(), user.id(), "the link survives verification");

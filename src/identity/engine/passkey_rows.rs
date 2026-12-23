@@ -97,33 +97,52 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    pub(super) fn delete_passkey_rows(
+    pub(super) fn second_factor_rows(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        cred_id_b64: &str,
-    ) -> Result<(), IdentityError> {
-        let cred_key = keys::encode_webauthn_credential(user_id, cred_id_b64);
-        let disc_key = keys::encode_webauthn_discoverable(cred_id_b64);
-        let owner = index_owner(user_id);
-        let owns_index = self
-            .storage
-            .get(realm_id, &disc_key)
-            .map_err(Self::storage_err)?
-            .is_some_and(|indexed| indexed == owner);
-        if owns_index
-            && self.write_if(
-                realm_id,
-                &[Precondition::unchanged(disc_key.clone(), owner)],
-                &[],
-                &[cred_key.clone(), disc_key],
-            )?
-        {
-            return Ok(());
+    ) -> Result<(Vec<Precondition>, Vec<Vec<u8>>), IdentityError> {
+        let mut unchanged = Vec::new();
+        let mut doomed = Vec::new();
+        let totp = self.row_as_seen(realm_id, keys::encode_mfa_totp_key(user_id))?;
+        if totp.expected.is_some() {
+            doomed.push(totp.key);
         }
-        self.storage
-            .delete(realm_id, &cred_key)
-            .map_err(Self::storage_err)
+        let prefix = keys::encode_webauthn_credentials_prefix(user_id);
+        let passkeys = self
+            .storage
+            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+            .map_err(Self::storage_err)?;
+        for row in passkeys {
+            if let Ok(stored) = serde_json::from_slice::<StoredWebAuthnCredential>(&row.value) {
+                let index = self.row_as_seen(
+                    realm_id,
+                    keys::encode_webauthn_discoverable(&stored.credential_id_b64),
+                )?;
+                if index.expected == Some(index_owner(user_id)) {
+                    doomed.push(index.key.clone());
+                    unchanged.push(index);
+                }
+            }
+            doomed.push(row.key);
+        }
+        Ok((unchanged, doomed))
+    }
+
+    pub(super) fn delete_second_factors(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<bool, IdentityError> {
+        loop {
+            let (unchanged, factors) = self.second_factor_rows(realm_id, user_id)?;
+            if factors.is_empty() {
+                return Ok(false);
+            }
+            if self.write_if(realm_id, &unchanged, &[], &factors)? {
+                return Ok(true);
+            }
+        }
     }
 
     fn serialize_passkey(stored: &StoredWebAuthnCredential) -> Result<Vec<u8>, IdentityError> {

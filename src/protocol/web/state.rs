@@ -1,3 +1,4 @@
+use crate::core::RwLockUnpoisoned;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -76,8 +77,15 @@ pub(super) fn resolve_public_origin(issuer: Option<&str>, is_secure: bool, host:
 impl WebState {
     #[must_use]
     pub(crate) fn identity_for(&self, client: &SessionContext) -> IdentityFacade {
-        self.identity
-            .acting_as(signing_in(Actor::Anonymous, client.ip_address.as_deref()))
+        self.identity.acting_as(signing_in(
+            Actor::Anonymous,
+            client.limit_address.as_deref(),
+        ))
+    }
+
+    #[must_use]
+    pub fn identity_as(&self, admin: &super::auth::UiSession) -> IdentityFacade {
+        self.identity.acting_as(admin.as_admin())
     }
 
     #[must_use]
@@ -383,14 +391,12 @@ impl WebState {
     }
 
     pub fn set_current_realm(&self, realm_id: RealmId) {
-        if let Ok(mut guard) = self.current_realm.write() {
-            *guard = Some(realm_id);
-        }
+        *self.current_realm.write_unpoisoned() = Some(realm_id);
     }
 
     #[must_use]
     pub fn current_realm(&self) -> Option<RealmId> {
-        self.current_realm.read().ok().and_then(|g| g.clone())
+        self.current_realm.read_unpoisoned().clone()
     }
 
     #[must_use]

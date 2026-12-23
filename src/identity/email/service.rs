@@ -18,11 +18,51 @@ pub struct EmailService {
     default_logo_svg: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInChange {
+    Totp,
+    TotpRemoved,
+    TotpRemovedWithRecoveryCode,
+    TotpReplacementWithRecoveryCode,
+    TotpReplaced,
+    CodesReplacedWithRecoveryCode,
+    Passkey,
+    PasskeyRemoved,
+    EmailOtp,
+    Password,
+    Unlinked,
+}
+
+impl SignInChange {
+    fn sentence(self) -> &'static str {
+        match self {
+            Self::Totp => "An authenticator app was added to",
+            Self::Passkey => "A passkey was added to",
+            Self::TotpRemoved => "An authenticator app was removed from",
+            Self::TotpRemovedWithRecoveryCode => {
+                "A recovery code was used to remove an authenticator app from"
+            }
+            Self::TotpReplacementWithRecoveryCode => {
+                "A recovery code was used to start replacing the authenticator app of"
+            }
+            Self::TotpReplaced => "The authenticator app was replaced for",
+            Self::CodesReplacedWithRecoveryCode => {
+                "A recovery code was used to make new recovery codes for"
+            }
+            Self::PasskeyRemoved => "A passkey was removed from",
+            Self::EmailOtp => "E-mail codes were turned on for",
+            Self::Password => "The password was changed for",
+            Self::Unlinked => "An outside sign-in was removed from",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum LinkKind {
     MagicLink,
     PasswordReset,
     Verification,
+    ProviderLink,
 }
 
 impl LinkKind {
@@ -31,6 +71,7 @@ impl LinkKind {
             Self::MagicLink => EmailFlow::MagicLink,
             Self::PasswordReset => EmailFlow::PasswordReset,
             Self::Verification => EmailFlow::Verification,
+            Self::ProviderLink => EmailFlow::ProviderLink,
         }
     }
 }
@@ -138,6 +179,27 @@ impl EmailService {
         self.deliver_off_request_path(LinkKind::Verification, check, email);
     }
 
+    pub fn send_provider_link_off_request_path(
+        self: &std::sync::Arc<Self>,
+        check: OutboundCheck,
+        email: LinkEmail,
+    ) {
+        self.deliver_off_request_path(LinkKind::ProviderLink, check, email);
+    }
+
+    fn send_provider_link_email(
+        &self,
+        to: &str,
+        url: &str,
+        realm_branding: Option<&EmailBranding>,
+        _stored: Option<&LocalizedEmailTemplate>,
+    ) -> Result<(), EmailError> {
+        let branding = self.resolve_branding(realm_branding);
+        let mut msg = templates::render_provider_link(url, &branding)?;
+        msg.to = to.to_string();
+        self.sender.send(&msg)
+    }
+
     fn deliver_off_request_path(
         self: &std::sync::Arc<Self>,
         kind: LinkKind,
@@ -168,6 +230,7 @@ impl EmailService {
             LinkKind::MagicLink => Self::send_magic_link_email,
             LinkKind::PasswordReset => Self::send_password_reset_email,
             LinkKind::Verification => Self::send_verification_email,
+            LinkKind::ProviderLink => Self::send_provider_link_email,
         };
         if let Err(e) = send(
             self,
@@ -186,6 +249,9 @@ impl EmailService {
                 }
                 LinkKind::Verification => {
                     tracing::warn!(error = %error, "verification email: send failed");
+                }
+                LinkKind::ProviderLink => {
+                    tracing::warn!(error = %error, "provider link email: send failed");
                 }
             }
         }
@@ -231,6 +297,35 @@ impl EmailService {
             text_body,
             html_body,
         })
+    }
+
+    pub fn send_sign_in_changed_off_request_path(
+        self: &std::sync::Arc<Self>,
+        to: String,
+        method: SignInChange,
+        realm_branding: Option<EmailBranding>,
+        on_failure: impl FnOnce() + Send + 'static,
+    ) {
+        let service = std::sync::Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = service.send_sign_in_changed(&to, method, realm_branding.as_ref()) {
+                let error = crate::telemetry::log_text::sanitize_log_text(&e.to_string());
+                tracing::warn!(error = %error, "sign-in method notice: delivery failed");
+                on_failure();
+            }
+        });
+    }
+
+    fn send_sign_in_changed(
+        &self,
+        to: &str,
+        method: SignInChange,
+        realm_branding: Option<&EmailBranding>,
+    ) -> Result<(), EmailError> {
+        let branding = self.resolve_branding(realm_branding);
+        let mut msg = templates::render_sign_in_changed(method.sentence(), &branding)?;
+        msg.to = to.to_string();
+        self.sender.send(&msg)
     }
 
     pub fn send_magic_link_email(

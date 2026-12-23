@@ -391,9 +391,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<bool, IdentityError> {
         let lock = self.grant_family_lock(realm_id, family_id);
         // INVARIANT: guard held only across the sync re-read + revoke-write window; no .await in scope.
-        let _guard = lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = lock.hold();
         let Some(bytes) = self.storage.get(realm_id, key).map_err(Self::storage_err)? else {
             return Ok(false);
         };

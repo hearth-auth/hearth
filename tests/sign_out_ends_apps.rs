@@ -181,6 +181,7 @@ impl Rig {
                 },
                 MfaProof::None,
                 Some(browser),
+                None,
             )
             .expect("authorize")
             .code()

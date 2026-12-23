@@ -205,6 +205,7 @@ impl Rig {
                 },
                 MfaProof::None,
                 Some(&self.browser),
+                None,
             )
             .map(|answer| answer.code().to_string())
     }
@@ -240,7 +241,7 @@ impl Rig {
             )
             .expect("device authorize");
         self.id()
-            .approve_device_from_session(&self.realm, &started.user_code, &self.browser)
+            .approve_device_from_session(&self.realm, &started.user_code, &self.browser, None)
             .expect("approve device");
         started.device_code
     }

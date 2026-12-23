@@ -286,7 +286,7 @@ When present, Hearth starts a Raft engine and participates in peer-to-peer log r
 |-------|------|---------|-------------|
 | `node_id` | integer | — | **Required.** This node's numeric ID. Must be unique across the cluster. Typically `1`, `2`, `3`, … |
 | `experimental_opt_in` | bool | `false` | **Required as `true`.** Cluster mode is experimental, and startup refuses a `cluster:` section without `experimental_opt_in: true`. A node cut off from the leader can serve revoked sessions, lockout counts are per node, and the audit chain can fork ([CONSISTENCY.md](../dev/CONSISTENCY.md) G1–G9). The supported deployment is one node. |
-| `peer_address` | string | `"127.0.0.1:8421"` | IP address and port this node listens on for inbound Raft RPCs from peers, for example `10.0.0.1:8421` or `[fd00::1]:8421`. The node binds it, so a host name is refused. Use a routable address in production (not loopback). |
+| `peer_address` | string | `"127.0.0.1:8421"` | IP address and port this node listens on for inbound Raft RPCs from peers, for example `10.0.0.1:8421` or `[fd00::1]:8421`. The node binds it, so a host name is refused. The node with the lowest ID also stores it as the address that the other nodes dial, so a wildcard (`0.0.0.0`, `[::]`) is refused there, and in `peers[].address` on every node. Use a routable address in production (not loopback). |
 | `peers` | list | `[]` | Known cluster peers. Each entry has `id` (integer) and `address` (string `host:port`). List all voters except this one. It seeds the cluster's first membership only: after that a node takes the membership from `raft.db`, and warns when this list names other voters (see the drift note below). |
 | `join_existing` | bool | `false` | Set `true` on a new node that joins a running cluster. It never initialises a cluster, also with the lowest node ID, does not read `peers`, answers `409` to `POST /admin/cluster/bootstrap`, and waits for a member to add it with no start-up deadline, logging the `hearth cluster members add` command every 30 s. `config validate` warns when `peers` is set too. No effect once the node has joined. See [Joining a running cluster](../guides/clustering.md#joining-a-running-cluster-clusterjoin_existing). |
 | `tls_cert_path` | path | — | **Required.** Path to this node's PEM certificate (presented to peers during mTLS). Its SAN must name the address peers dial and the URI `urn:hearth:node:<node_id>`; peers refuse a certificate without this node's ID. See [Generating Certificates](../guides/clustering.md#generating-certificates). |
@@ -396,7 +396,7 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_storage_writes_in_flight` | gauge | — | Single-node storage writes in progress: running, or waiting for an `fsync`. Each one holds a thread (#596) |
 | `hearth_storage_write_permits` | gauge | — | Configured maximum single-node storage writes in progress (`storage.max_writes_in_flight`) |
 | `hearth_storage_writes_shed_total` | counter | — | Single-node storage writes refused (`503`/`Retry-After`) because `storage.max_writes_in_flight` writes were already in progress |
-| `hearth_cluster_forwarded_writes_total` | counter | `outcome` | Cluster mode: writes this node forwarded to the Raft leader, by outcome — a fixed set: `committed`, `not_applied_locally`, `not_leader`, `unreachable`, `busy`, `rejected`, `outcome_unknown` (all present at 0). See the clustering guide (H-3) |
+| `hearth_cluster_forwarded_writes_total` | counter | `outcome` | Cluster mode: writes this node forwarded to the Raft leader, by outcome (`too_late` is counted by the leader that refused the write) — a fixed set: `committed`, `not_applied_locally`, `not_leader`, `too_late`, `unreachable`, `busy`, `rejected`, `outcome_unknown` (all present at 0). See the clustering guide (H-3) |
 
 ### `observability`
 
@@ -415,20 +415,23 @@ observability:
 
 ### `operational`
 
-Operational limits and timeouts.
+Operational limits and timeouts. Each `*_secs` value is at most 3,153,600,000 (100 years); a larger
+one is refused at start.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `request_timeout_secs` | integer | `30` | Maximum time in seconds for a single HTTP request. |
+| `request_timeout_secs` | integer | `30` | Maximum time in seconds for a single HTTP request. After it the client gets `504`; the outcome of a write is then unknown. With a `cluster:` section it must be more than 3 s longer than `cluster.write_timeout_ms` (at least `14` with the default write bound), else the server refuses the file. The same time also limits a slow client: a connection whose client takes no response bytes for this long is closed, with a warning that names the route and the bytes sent. For a successful response above 1 MiB (backups, exports) that limit is ten times as long. With the default, a client that reads 35 KB/s or more gets every small response whole, and one that reads 10 KB/s or more gets a large one. `/admin/backup` and `/admin/backup/restore` have no total limit, because an archive can take longer, but a JSON body sent to them must arrive within this time. |
 | `shutdown_timeout_secs` | integer | `10` | Drain deadline in seconds after a shutdown signal (SIGINT or SIGTERM). Every listener — HTTP(S), the HTTP→HTTPS redirect and the Raft peer server — stops accepting and starts draining at the signal, and all of them share this one deadline, so the whole drain takes at most this long. **Must be less than `terminationGracePeriodSeconds`** in Kubernetes; the Helm chart default is 60 s, leaving a 30 s buffer above the recommended production value of 30 s. |
 | `max_connections` | integer | `1024` | Maximum concurrent connections served per listener (the HTTP(S) listener and the redirect listener each have their own allowance). |
 | `queue_depth` | integer | `4096` | Connections allowed to wait for one of the `max_connections` slots; past that, new connections are closed immediately. |
 | `max_connections_per_ip` | integer | `64` | Concurrent connections one client may hold — per IPv4 address, or per IPv6 `/64`. Further connections are closed immediately. `0` disables the cap. Peers listed in `server.trusted_proxies` are exempt, because every client behind a proxy shares its address; the cap is on the TCP peer, so `X-Forwarded-For` does not affect it. |
-| `header_read_timeout_secs` | integer | `10` | Seconds a client has to send its first bytes and each complete set of HTTP/1.1 request headers. Also closes an HTTP/1.1 keep-alive connection left idle this long. Must be greater than 0. |
+| `header_read_timeout_secs` | integer | `10` | Seconds a client has to send its first bytes and each complete set of HTTP/1.1 request headers. The pause between two requests is not counted. Must be greater than 0. |
 | `tls_handshake_timeout_secs` | integer | `10` | Seconds a client has to complete the TLS handshake on the HTTPS listener. Must be greater than 0. |
 | `http2_keepalive_interval_secs` | integer | `30` | Seconds between HTTP/2 keep-alive `PING`s (HTTP(S) listener); a peer that does not acknowledge within 20 s is disconnected. `0` disables pings. |
 
-Together, `max_connections_per_ip`, `header_read_timeout_secs` and `tls_handshake_timeout_secs` stop one client from holding every connection slot with requests it never finishes (GA audit 2026-09-28, B6).
+Together, `max_connections_per_ip`, `header_read_timeout_secs`, `tls_handshake_timeout_secs` and `request_timeout_secs` stop one client from holding every connection slot with requests that it never finishes or responses that it never reads.
+
+A connection without a request for 75 seconds is closed: an HTTP/2 client gets a `GOAWAY` first, so it opens a new connection for its next request. An answered `PING` does not count as a request. A request that the server still works on, an event stream included, keeps its connection. An HTTP/2 response that the client does not take has the same time limit as over HTTP/1.1. A load balancer in front of Hearth should keep idle connections for less than 75 seconds (60 is a usual value), so that it closes them first.
 
 #### `operational.user_create`
 
@@ -652,10 +655,10 @@ agree on every endpoint. Enforcement is unconditional; advertisement is not:
 |---|---|
 | Passkey login challenge — `passkey_login_begin{,_scoped,_admin}` (`src/protocol/web/handlers/passkey_login.rs`) | Yes — reads the realm config |
 | `POST /ui/account/passkeys/register-begin` (`src/protocol/web/account.rs`) | Yes — reads the realm config |
-| `POST /ui/account/passkeys/step-up-begin` (`src/protocol/web/account.rs`) | **No — hard-codes `"preferred"`** |
+| `POST /ui/account/passkeys/step-up-begin` (`src/protocol/web/account.rs`) | `"required"`: a passkey that confirms a change of sign-in methods must verify the user. `"preferred"` in the first 5 minutes after a password sign-in, if `mfa_methods` no longer offers passkeys: the password and the key together are the proof |
 | `POST /webauthn/auth/begin` (`src/protocol/http/mfa.rs`) | **No — hard-codes `"preferred"`** |
 
-On the two hard-coded endpoints a realm set to `"required"` still refuses an unverified
+On the hard-coded endpoint a realm set to `"required"` still refuses an unverified
 assertion, so this is not an authentication bypass — but the browser is told UV is optional
 and the ceremony then fails at completion rather than prompting for the gesture up front.
 Tracked as a defect in [`reports/documentation-truth-sweep-2026-09-21.md`](https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/documentation-truth-sweep-2026-09-21.md); documented here
@@ -977,7 +980,7 @@ security:
 
 #### `security.request_shaper`
 
-Global per-client and per-realm one-second sliding-window request limiter (A-2), applied to the HTTP(S) listener. It is **on by default**: when the section is absent the defaults below apply. Set a field to `0` to turn that dimension off (for example when an upstream proxy already rate-limits). A shed request answers `429` with `{"limiter":"shaper"}`. Browser static assets (`/ui/static/*`, the favicons) are not counted.
+Global per-client and per-realm one-second sliding-window request limiter (A-2), applied to the HTTP(S) listener. It is **on by default**: when the section is absent the defaults below apply. Set a field to `0` to turn that dimension off (for example when an upstream proxy already rate-limits). A shed request answers `429` with `{"limiter":"shaper"}`. Browser static assets (`/ui/static/*`, the favicons) and the probes `/healthz` and `/readyz` are not counted.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1262,8 +1265,40 @@ Per-realm security policy.
 
 #### `realms.<name>.security.cidr_policy` (A-9)
 
-Tenant-managed network allow/deny lists, consulted on the login form before any
-password hashing. Evaluation is deny first, then allow: a `deny` match refuses
+Tenant-managed network allow/deny lists. These answer `403` to a refused address before
+they change anything:
+
+- every sign-in, sign-up and recovery page, and every pending second-factor or
+  required-action page
+- sign-in through an outside provider (OIDC and SAML), before an account is created or linked
+- the passkey and magic-link sign-in API
+- every page that needs a web session, the account and device pages, the authorization
+  endpoint and the admin console included. The session ends, and the user signs in again
+  from an allowed address. This also happens after a single request from a refused or
+  unreadable address, and when somebody else uses a copied cookie from one. A silent
+  authorization request (`prompt=none`) answers `login_required` to the app instead,
+  except a request that is signed or pushed: Hearth answers that with the `403` page.
+
+The list checks the address of the browser, never of an app's server: the code exchange,
+`client_credentials`, token exchange, SCIM and the admin API with a token are not checked by
+the caller's address. An app or device session keeps the address of the browser that approved
+it. Each refresh checks that address against the current list, so a stricter list ends the
+session at its next refresh (`invalid_grant`). An access token that is already issued works
+until a refused refresh ends its session, or until it expires. A session that holds no address
+ends too when the realm has a list.
+
+Behind a reverse proxy, list the proxy in `server.trusted_proxies` and let it send
+`X-Forwarded-For`. Without the first, every user has the proxy's address. A request from a
+trusted proxy with no client address, or with one that cannot be read, is refused in a realm
+with a list.
+
+A refusal writes a `login_failed` audit event with `metadata.reason` `network_policy` and the
+address in `metadata.ip`.
+
+**If you locked yourself out:** the list lives in `hearth.yaml`, so no sign-in is needed to
+change it. Edit `cidr_policy` on the server and restart Hearth or send `SIGHUP`.
+
+Evaluation is deny first, then allow: a `deny` match refuses
 outright; otherwise a non-empty `allow` list refuses every address it does not
 contain. Both lists empty means no network restriction. (Both lists are empty by
 default.) A `deny` entry inside an allowed range therefore carves an exception
@@ -1299,8 +1334,8 @@ realms:
           - "198.51.100.0/24"
 ```
 
-> A refused login renders the same generic page as any other failure, so the
-> policy is not an account-enumeration oracle.
+> The check runs before any account is looked up, and the `403` is the same with or
+> without an account, so the policy is not an account-enumeration oracle.
 
 ### `realms.<name>.web`
 
@@ -1326,8 +1361,8 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 | `email_code.ttl` | duration | `"10m"` | How long a sign-in code sent by e-mail is valid. From `"1s"` to `"1h"`. |
 | `email_code.max_attempts` | integer | `5` | Wrong tries before an e-mail code stops working. From 1 to 10. |
 | `passkey_requires_mfa` | bool | `false` | Whether passkey (WebAuthn) login still requires a TOTP challenge. Passkeys are inherently multi-factor, but regulated environments (healthcare, finance) may require an additional TOTP step. When `true` and the user has TOTP enrolled, passkey login redirects to the MFA challenge page. When `true` but the user has no TOTP enrolled, login proceeds normally. |
-| `mfa_methods` | list | inherits `auth.mfa_methods` | Allowed MFA methods: `"totp"`, `"webauthn"`, `"email_otp"`. When set, only the listed methods may be **enrolled or presented**; a request to enrol or verify a method not in the list is refused with `HEARTH_MFA_METHOD_NOT_ALLOWED` (HTTP 403). This applies to factors users already hold — dropping a method from the list stops it working for them, so check the list names every factor in use before narrowing it. Absent (here and globally) = all methods allowed. Unknown method names (including `"sms"`, removed in 3.0.0) are refused. When the realm requires MFA and the list is set (here or inherited), it must include `"totp"` or `"webauthn"`. A list with only `"email_otp"` is a validation error that stops startup. |
-| `allowed_auth_methods` | list | — | Allowed login methods: `"password"`, `"magic_link"`, `"passkey"`. |
+| `mfa_methods` | list | inherits `auth.mfa_methods` | Allowed MFA methods: `"totp"`, `"webauthn"`, `"email_otp"`. When set, only the listed methods may be **enrolled or presented**; a request to enrol or verify a method not in the list is refused with `HEARTH_MFA_METHOD_NOT_ALLOWED` (HTTP 403). This applies to factors users already hold: a dropped method no longer counts. A user who also holds an offered factor is asked for that one. If you drop `"totp"` and it was the user's only factor, one more authenticator or recovery code is accepted at sign-in, only to set up an offered method. When MFA is required, a passkey that you drop works the same way: Hearth asks for it once more before set-up. A user who cannot use the dropped factor any more needs an administrator to reset their second factors. Absent (here and globally) = all methods allowed. Unknown method names (including `"sms"`, removed in 3.0.0) are refused. When the realm requires MFA and the list is set (here or inherited), it must include `"totp"` or `"webauthn"`. A list with only `"email_otp"` is a validation error that stops startup. |
+| `allowed_auth_methods` | list | — | Allowed login methods: `"password"`, `"magic_link"`, `"passkey"`. This key, not `mfa_methods`, decides whether a passkey opens a sign-in, on the login page and at `POST /webauthn/auth/complete`. |
 | `webauthn_required` | bool | inherits `auth.webauthn_required` | Whether every user in this realm must hold a passkey **and** use it. When `true`, a user with no registered WebAuthn credential is intercepted by the `ENROLL_MFA` required action, which registers a user-verified passkey during login (the realm's `mfa_methods`, when set, must include `webauthn`), and `create_session` refuses any authentication whose second factor was not a user-verified WebAuthn assertion. A TOTP secret does **not** satisfy it, at enrolment or at use — the key names a passkey, and an operator setting it after a phishing incident is asking for a phishing-resistant factor specifically. |
 | `webauthn_resident_key` | string | inherits `auth.webauthn_resident_key` | `residentKey` preference sent in `authenticatorSelection` during registration: `"required"`, `"preferred"` or `"discouraged"`. An unrecognised value is refused at startup — the browser would silently ignore it and fall back to `"preferred"`. |
 | `webauthn_user_verification` | string | inherits `auth.webauthn_user_verification` | `userVerification` preference sent during registration and authentication: `"required"`, `"preferred"` or `"discouraged"`. Set `"required"` to make a passkey a genuine second factor; a ceremony that proves user *presence* only is possession alone. |
@@ -1343,6 +1378,7 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 | `require_uppercase` | bool | — | Require at least one uppercase letter. |
 | `require_number` | bool | — | Require at least one digit. |
 | `require_special` | bool | — | Require at least one special character. |
+| `max_age_days` | integer | — | A password older than this must be changed at the next sign-in. At most `36500` (100 years). |
 | `breach_check` | bool | `true` | Refuse a new password that is in the Have I Been Pwned list. Only the first 5 characters of the password's SHA-1 hash leave the server. If the service does not answer, the password is accepted and Hearth writes a `breach_check_unavailable` audit event. Set `false` on a server without internet access. |
 
 #### `realms.<name>.auth.token`
@@ -1387,7 +1423,7 @@ realms:
 
 #### `realms.<name>.auth.registration`
 
-Controls who may self-register a user account via the public sign-up UI. When this block is absent, self-registration defaults to `disabled` — only admins may create users.
+Controls who may self-register a user account via the public sign-up UI. When this block is absent, self-registration defaults to `disabled` — only admins may create users. The same policy decides whether a magic link or a first sign-in through an external provider may create an account; a provider with `allow_new_users: true` (see [`federation.providers`](#realmsnamefederationprovidersidp)) is exempt.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1506,7 +1542,7 @@ Declarative external IdP connector configuration. Reconciled with storage at sta
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `link_existing_accounts` | string | `"confirm"` | How to handle an external identity that matches an existing local user by email. One of: `disabled` (always JIT-provision a new account), `confirm` (require local-credential re-auth before linking — Keycloak-equivalent default), `auto` (auto-link on verified email match — **account-takeover risk, see the warning below**). |
+| `link_existing_accounts` | string | `"confirm"` | How to handle an external identity that matches an existing local user by email. One of: `disabled` (always JIT-provision a new account), `confirm` (require a sign-in to the local account before linking — Keycloak-equivalent default), `auto` (auto-link on verified email match — **account-takeover risk, see the warning below**). |
 | `providers` | map | `{}` | Connector definitions keyed by a slug used as the `?idp=<slug>` query parameter on the login page. |
 
 > ⚠️ **`link_existing_accounts: auto` is an account-takeover risk.** In `auto` mode Hearth
@@ -1519,7 +1555,7 @@ Declarative external IdP connector configuration. Reconciled with storage at sta
 > over the victim's existing Hearth account, including its roles, groups and permissions.
 > The setting is realm-wide, so a single low-trust connector weakens every account in the
 > realm. Use `auto` only when the realm federates to exactly one high-trust IdP that verifies
-> email addresses (Google, Microsoft Entra ID). Otherwise keep the `confirm` default.
+> email addresses (such as Google). Otherwise keep the `confirm` default.
 
 #### `realms.<name>.federation.providers.<idp>`
 
@@ -1527,11 +1563,12 @@ Each entry under `providers` declares one external identity provider. The `type`
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `type` | string | *required* | Protocol selector: `oidc` (generic), `google`, `microsoft`, `apple`, `github`, or `saml`. Presets (`google`, `microsoft`, etc.) have discovery URLs and scopes pre-filled. |
+| `type` | string | *required* | Protocol selector: `oidc` (generic), `google`, `apple`, `github`, or `saml`. Presets (`google`, `github`, etc.) have discovery URLs and scopes pre-filled. |
 | `display_name` | string | preset default | Human-readable label shown on the login button. Overrides the preset default. |
 | `client_id` | string | — | OAuth client ID registered at the upstream IdP. |
 | `client_secret` | string | — | OAuth client secret. Use `${ENV_VAR}` substitution — never commit plaintext. |
-| `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets (use to pin to a specific Azure AD tenant). |
+| `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets. |
+| `allow_new_users` | bool | `false` | Whether somebody without an account here gets one at their first sign-in through this provider. With `true`, this provider admits every user it signs in, whatever `auth.registration` says. With `false`, `auth.registration` decides: `open` admits everybody, `domain_restricted` admits addresses in `allowed_domains`, and `invite_only` and `disabled` (the default) admit nobody. A user who already has an account linked to this provider signs in either way. |
 | `scopes` | list | preset default | OAuth scopes to request. Defaults to `["openid", "email", "profile"]` for OIDC types. |
 | `claim_mappings` | map | — | Per-claim renames for IdPs that use non-standard claim names. Maps a Hearth field name (e.g. `"email"`) to the upstream claim name the IdP sends (e.g. `"upn"`). Useful for Azure AD (`"email": "upn"`) and custom Okta apps. |
 | `leeway_seconds` | integer | `60` | Clock-skew allowance in seconds applied to OIDC ID-token `exp` and `nbf` checks. The default (60 s) follows standard OIDC RP tolerance. Raise only for enterprise IdPs with known clock drift; **maximum 300 s**. |
@@ -1662,7 +1699,7 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `permissions[].description` | string | — | Optional longer explanation. |
 | `permissions[].category` | string | — | Optional tag for admin UI grouping. |
 | `roles` | array of role | `[]` | Role definitions. |
-| `roles[].name` | string | *required* | Role identifier, unique per realm. |
+| `roles[].name` | string | *required* | Role identifier, unique per realm. If a role with this name was made by hand, the file takes it over only when both grant the same permissions, parents included, and have the same `scope_kind`. Otherwise the start or reload names the role as a failure: declare it as it is, or leave it out of the file until you have renamed or deleted it. Roles of the file that have it as a parent, and new seed users that get it, wait and are named too. |
 | `roles[].scope_kind` | `realm` \| `organization` \| `any` | `realm` | Controls where this role may be assigned. Realm-kind roles cannot be assigned at org scope and vice versa; `any` accepts either. |
 | `roles[].permissions` | array of strings | `[]` | Permission names granted by this role. All must be declared in the realm's `permissions` list. |
 | `roles[].parents` | array of strings | `[]` | Parent role names. Resolution unions parent permissions (composition depth capped at 10, cycle-detected). |

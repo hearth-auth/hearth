@@ -243,6 +243,17 @@ pub enum RbacImportRecords<'a> {
     Groups(&'a [Group]),
     Assignments(&'a [RoleAssignment]),
     GroupMemberships(&'a [GroupMembershipEdge]),
+    UserPermissions(&'a [UserPermissionGrant]),
+    OrganizationRoles(&'a [OrganizationRoleGrant]),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrganizationRoleGrant {
+    pub org_id: OrganizationId,
+    pub user_id: UserId,
+    pub role_name: String,
+    #[serde(default)]
+    pub role_id: Option<RoleId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -349,6 +360,23 @@ pub struct UserPermissionGrant {
     pub scope: Scope,
     pub granted_at: Timestamp,
     pub granted_by: Option<UserId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccessRemoval {
+    Assignment(AssignmentId),
+    Permission(UserId, Permission, Scope),
+    Member(GroupId, GroupMember),
+    Group(GroupId),
+    Role(RoleId),
+    RolePermissions(RoleId, Vec<Permission>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PermissionSource {
+    Direct,
+    Role(RoleId),
+    Group(GroupId),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

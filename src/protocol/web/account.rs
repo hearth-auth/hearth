@@ -11,17 +11,23 @@ use qrcode::render::svg;
 use qrcode::QrCode;
 
 use crate::core::FormSecret;
+use crate::identity::email::SignInChange;
 use crate::identity::{
-    verify_step_up, AuthenticationOptions, CleartextPassword, IdentityError, RegistrationOptions,
-    StepUpError,
+    is_totp_code, AuthenticationOptions, CleartextPassword, FactorEnrolment, IdentityError,
+    MfaProof, RegistrationOptions, RequiredAction, SessionContext, StepUpError,
 };
-use crate::protocol::step_up::StepUpProofBody;
+use crate::protocol::client_info::{build_session_context, PeerAddr};
+use crate::protocol::step_up::{step_up_error_response, StepUpProofBody};
 
-use super::auth::{verify_csrf_form_field, CsrfToken, UiSession};
+use super::auth::{verify_csrf_form_field, CsrfToken, FirstFactor, UiSession};
+use super::handlers::{verify_code, CodeCheck};
 use super::templates::{render, Flash};
 use super::WebState;
 
 mod sessions;
+pub(super) mod step_up;
+pub(super) use step_up::sign_in_url;
+pub use step_up::ProofFields;
 
 use super::{format_ts, format_ts_iso, handlers};
 pub use sessions::{revoke_other_sessions, revoke_session, sessions_index, RevokeSessionForm};
@@ -43,6 +49,7 @@ struct AccountIndexTemplate {
     logo_url: String,
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
+    step_up: step_up::StepUpView,
 }
 
 struct PasskeyRow {
@@ -78,6 +85,7 @@ impl AccountIndexTemplate {
             logo_url,
             realm_theme_url: None,
             inline_theme_css: None,
+            step_up: step_up::StepUpView::default(),
         }
     }
 }
@@ -100,6 +108,7 @@ pub async fn account_index(State(state): State<Arc<WebState>>, session: UiSessio
         state.product_name.clone(),
         state.logo_url.clone(),
     );
+    tmpl.step_up = step_up::StepUpView::load(&state, &session, "/ui/account").await;
     tmpl.realm_theme_url = state.realm_theme_url();
     tmpl.inline_theme_css = state.inline_theme_css();
     render(&tmpl)
@@ -115,6 +124,8 @@ pub struct ChangePasswordForm {
     pub confirm_password: FormSecret,
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
+    #[serde(flatten)]
+    pub proof: step_up::ProofFields,
 }
 
 impl std::fmt::Debug for ChangePasswordForm {
@@ -147,6 +158,11 @@ pub async fn account_change_password(
         .await;
     }
 
+    let proof = form.proof.into_proof(&state.public_origin_str(&headers));
+    if let Err(e) = step_up::verify_beside_password(&state, &session, proof).await {
+        return password_step_up_refusal(&state, &session, &e).await;
+    }
+
     let current = CleartextPassword::new(form.current_password.as_bytes().to_vec());
     let new_pw = CleartextPassword::new(form.new_password.as_bytes().to_vec());
 
@@ -161,11 +177,8 @@ pub async fn account_change_password(
         Err(crate::identity::KdfGateError::Overloaded { retry_after }) => {
             return super::handlers::kdf_shed_html_response(
                 &state,
-                &headers,
                 retry_after,
-                None,
-                None,
-                None,
+                Some("/ui/account".to_string()),
             );
         }
         Err(crate::identity::KdfGateError::Join(e)) => {
@@ -184,6 +197,15 @@ pub async fn account_change_password(
             if let Err(e) = audit_password_changed(&state, &session) {
                 tracing::warn!(error = %e, "account password change audit append failed");
             }
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
+                &state.identity,
+                state.email.as_ref(),
+                &state.audit,
+                &session.realm_id,
+                &session.user_id,
+                crate::identity::email::SignInChange::Password,
+            )
+            .await;
             render_with_flash(&state, &session, Flash::success("Password changed.")).await
         }
         Err(IdentityError::InvalidCredential { .. }) => {
@@ -208,6 +230,18 @@ pub async fn account_change_password(
     }
 }
 
+async fn password_step_up_refusal(
+    state: &Arc<WebState>,
+    session: &UiSession,
+    refusal: &StepUpError,
+) -> Response {
+    if let StepUpError::Locked { retry_after } = refusal {
+        let page = render_with_password_error(state, session, LOCKED_MESSAGE).await;
+        return locked_page(page, *retry_after);
+    }
+    render_with_password_error(state, session, &refusal.to_string()).await
+}
+
 async fn render_with_password_error(
     state: &Arc<WebState>,
     session: &UiSession,
@@ -230,6 +264,7 @@ async fn render_with_password_error(
         state.product_name.clone(),
         state.logo_url.clone(),
     );
+    tmpl.step_up = step_up::StepUpView::load(state, session, "/ui/account").await;
     tmpl.realm_theme_url = state.realm_theme_url();
     tmpl.inline_theme_css = state.inline_theme_css();
     render(&tmpl)
@@ -253,6 +288,7 @@ async fn render_with_flash(state: &Arc<WebState>, session: &UiSession, flash: Fl
         state.product_name.clone(),
         state.logo_url.clone(),
     );
+    tmpl.step_up = step_up::StepUpView::load(state, session, "/ui/account").await;
     tmpl.realm_theme_url = state.realm_theme_url();
     tmpl.inline_theme_css = state.inline_theme_css();
     render(&tmpl)
@@ -316,6 +352,7 @@ struct TotpEnrollTemplate {
     logo_url: String,
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
+    step_up: step_up::StepUpView,
 }
 
 impl TotpEnrollTemplate {
@@ -350,6 +387,7 @@ impl TotpEnrollTemplate {
             logo_url,
             realm_theme_url: None,
             inline_theme_css: None,
+            step_up: step_up::StepUpView::default(),
         }
     }
 }
@@ -384,7 +422,9 @@ pub async fn totp_enroll_form(State(state): State<Arc<WebState>>, session: UiSes
     let realm_id = session.realm_id.clone();
     let user_id = session.user_id.clone();
     let identity = state.identity.clone();
-    let enroll_result = identity.enroll_totp(&realm_id, &user_id).await;
+    let enroll_result = identity
+        .enroll_totp_in_session(&realm_id, &user_id, Some(&session.session_id))
+        .await;
 
     match enroll_result {
         Ok(enrollment) => {
@@ -402,6 +442,7 @@ pub async fn totp_enroll_form(State(state): State<Arc<WebState>>, session: UiSes
                 state.logo_url.clone(),
             );
             tmpl.realm_theme_url = state.realm_theme_url();
+            tmpl.step_up = step_up::StepUpView::load(&state, &session, TOTP_PAGE).await;
             tmpl.inline_theme_css = state.inline_theme_css();
             tmpl.inline_theme_css = state.inline_theme_css();
             render(&tmpl)
@@ -454,6 +495,8 @@ pub struct ActivateTotpForm {
     pub csrf: String,
     #[serde(default)]
     pub password: FormSecret,
+    #[serde(default)]
+    pub step_up_assertion: Option<String>,
 }
 
 pub async fn totp_activate(
@@ -466,48 +509,46 @@ pub async fn totp_activate(
         return resp;
     }
 
-    let password = CleartextPassword::from_string(form.password.trim().to_string());
-    let realm_id = session.realm_id.clone();
-    let user_id = session.user_id.clone();
-    let identity = state.identity.clone();
-    let pw_result = crate::identity::gate_for_realm(&session.realm_id)
-        .admitted(identity.verify_password(&realm_id, &user_id, password))
-        .await;
-    match pw_result {
-        Ok(Ok(true)) => {}
-        Ok(Err(IdentityError::RateLimited)) => {
+    match state
+        .identity
+        .load_pending_totp_secret(
+            &session.realm_id,
+            &session.user_id,
+            Some(&session.session_id),
+        )
+        .await
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => return Redirect::to(TOTP_PAGE).into_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "totp_activate: loading the started set-up failed");
+            return super::handlers_common::server_error();
+        }
+    }
+
+    let origin = state.public_origin_str(&headers);
+    let proof = StepUpProofBody {
+        password: Some(form.password),
+        totp_code: None,
+        assertion: step_up::parse_assertion(form.step_up_assertion.as_deref()),
+    }
+    .into_proof(&origin);
+    match step_up::verify(&state, &session, proof).await {
+        Ok(()) => {}
+        Err(StepUpError::Locked { retry_after }) => {
             return locked_page(
                 render_totp_error(&state, &session, LOCKED_MESSAGE).await,
-                crate::identity::password_retry_after(
-                    &state.identity,
-                    &session.realm_id,
-                    &session.user_id,
-                ),
+                retry_after,
             );
         }
-        Ok(Ok(false) | Err(_)) => {
-            return render_totp_error(
-                &state,
-                &session,
-                "Current password is incorrect. Please try again.",
-            )
-            .await;
-        }
-        Err(crate::identity::KdfGateError::Overloaded { retry_after }) => {
+        Err(StepUpError::Overloaded { retry_after }) => {
             return super::handlers::kdf_shed_html_response(
                 &state,
-                &headers,
                 retry_after,
-                None,
-                None,
-                None,
+                Some("/ui/account/totp".to_string()),
             );
         }
-        Err(crate::identity::KdfGateError::Join(e)) => {
-            tracing::warn!(error = %e, "verify_password KDF task panicked");
-            return render_totp_error(&state, &session, "Unable to verify password right now.")
-                .await;
-        }
+        Err(e) => return render_totp_error(&state, &session, &e.to_string()).await,
     }
 
     let realm_id = session.realm_id.clone();
@@ -520,13 +561,27 @@ pub async fn totp_activate(
 
     match verify_result {
         Ok(()) => {
-            if let Err(e) = audit_mfa_event(&state, &session, "mfa_enable") {
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
+                &state.identity,
+                state.email.as_ref(),
+                &state.audit,
+                &session.realm_id,
+                &session.user_id,
+                crate::identity::email::SignInChange::Totp,
+            )
+            .await;
+            if let Err(e) = audit_mfa_event(&state, &session, "mfa_enable", None) {
                 tracing::warn!(error = %e, "totp enable audit append failed");
             }
             Redirect::to("/ui/account").into_response()
         }
         Err(IdentityError::InvalidMfaCode) => {
-            render_totp_error(&state, &session, "Invalid authentication code.").await
+            render_totp_error(
+                &state,
+                &session,
+                "Invalid authentication code. Wait for the next code in your app, then enter it.",
+            )
+            .await
         }
         Err(IdentityError::MfaNotEnabled) => Redirect::to("/ui/account/totp").into_response(),
         Err(IdentityError::MfaAlreadyEnabled) => Redirect::to("/ui/account").into_response(),
@@ -545,43 +600,166 @@ pub struct DisableTotpForm {
     pub current_totp_code: String,
 }
 
+async fn check_confirming_code(
+    state: &Arc<WebState>,
+    session: &UiSession,
+    code: &str,
+) -> Result<&'static str, Response> {
+    let code = code.trim();
+    let mut check = CodeCheck {
+        realm: &session.realm_id,
+        user: &session.user_id,
+        withdrawn: false,
+        return_to: None,
+        page: TOTP_PAGE,
+    };
+    let mut checked = verify_code(state, &check, code).await?;
+    if let Err(IdentityError::MfaMethodNotAllowed { .. }) = checked {
+        check.withdrawn = true;
+        checked = verify_code(state, &check, code).await?;
+    }
+    match checked {
+        Ok(()) if is_totp_code(code) => Ok("totp"),
+        Ok(()) => Ok("recovery_code"),
+        Err(IdentityError::RateLimited) => Err(locked_page(
+            render_disable_error(state, session, LOCKED_MESSAGE),
+            crate::identity::totp_retry_after(&state.identity, &session.realm_id, &session.user_id),
+        )),
+        Err(IdentityError::InvalidMfaCode) => Err(render_disable_error(
+            state,
+            session,
+            "Invalid authentication code. Please try again.",
+        )),
+        Err(e) => {
+            tracing::warn!(error = %e, "code check on the account page failed");
+            Err(render_disable_error(
+                state,
+                session,
+                "Unable to verify code right now.",
+            ))
+        }
+    }
+}
+
+enum Removal {
+    Remove,
+    Replace,
+    Refuse,
+}
+
+async fn what_removal_does(state: &Arc<WebState>, session: &UiSession) -> Result<Removal, ()> {
+    let (realm, user) = (&session.realm_id, &session.user_id);
+    let factors = state
+        .identity
+        .second_factors(realm, user)
+        .await
+        .map_err(|e| {
+            tracing::warn!(error = %e, "totp removal: factor lookup failed");
+        })?;
+    let required = factors.passkey_is_required()
+        || super::required_action::mfa_requirement_for(state, realm, user, None).await?;
+    Ok(if !required || factors.passkey() {
+        Removal::Remove
+    } else if factors.enrolment() == Some(FactorEnrolment::Totp) {
+        Removal::Replace
+    } else {
+        Removal::Refuse
+    })
+}
+
+async fn replace_totp(
+    state: &Arc<WebState>,
+    session: &UiSession,
+    headers: &HeaderMap,
+    peer_addr: std::net::SocketAddr,
+    proof: &'static str,
+) -> Response {
+    let (realm, user) = (&session.realm_id, &session.user_id);
+    if let Err(e) = state.identity.start_totp_replacement(realm, user).await {
+        tracing::warn!(error = %e, "start_totp_replacement failed");
+        return render_disable_error(state, session, "Unable to replace the app right now.");
+    }
+    if proof == "recovery_code" {
+        let change = SignInChange::TotpReplacementWithRecoveryCode;
+        mail_totp_change(state, session, change).await;
+    }
+    if let Err(e) = audit_mfa_event(state, session, "mfa_replace_start", Some(proof)) {
+        tracing::warn!(error = %e, "totp replacement audit append failed");
+    }
+    let access_generation = match super::required_action::generation_of_open_session(
+        state,
+        realm,
+        user,
+        Some(&session.session_id),
+    ) {
+        Ok(generation) => generation,
+        Err(response) => return response,
+    };
+    let first = FirstFactor::of_sign_in(session.sign_in);
+    let ctx = SessionContext {
+        mfa_proof: match session.mfa_proof {
+            MfaProof::Proved => first.proof(),
+            other => other,
+        },
+        sign_in: session.sign_in,
+        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+    };
+    super::required_action::start_browser_actions(
+        state,
+        &session.realm_id,
+        &session.user_id,
+        Some("/ui/account"),
+        &ctx,
+        access_generation,
+        first,
+        headers,
+        state.clock.now(),
+        &super::required_action::ActionScope {
+            set_up: Some(RequiredAction::EnrollMfa),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_or_else(|| Redirect::to("/ui/account").into_response())
+}
+
+async fn mail_totp_change(state: &Arc<WebState>, session: &UiSession, change: SignInChange) {
+    crate::protocol::sign_in_change_mail::notify_sign_in_change(
+        &state.identity,
+        state.email.as_ref(),
+        &state.audit,
+        &session.realm_id,
+        &session.user_id,
+        change,
+    )
+    .await;
+}
+
 pub async fn totp_disable(
     State(state): State<Arc<WebState>>,
     session: UiSession,
+    PeerAddr(peer_addr): PeerAddr,
+    headers: HeaderMap,
     Form(form): Form<DisableTotpForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
     }
-
-    let code = form.current_totp_code.trim().to_string();
-    let realm_id = session.realm_id.clone();
-    let user_id = session.user_id.clone();
-    let identity = state.identity.clone();
-    let totp_result = identity.verify_totp(&realm_id, &user_id, &code).await;
-    match totp_result {
-        Ok(()) => {}
-        Err(IdentityError::RateLimited) => {
-            return locked_page(
-                render_disable_error(&state, &session, LOCKED_MESSAGE),
-                crate::identity::totp_retry_after(
-                    &state.identity,
-                    &session.realm_id,
-                    &session.user_id,
-                ),
-            );
+    let removal = match what_removal_does(&state, &session).await {
+        Ok(Removal::Refuse) => {
+            return render_disable_error(&state, &session, NEEDS_ANOTHER_FACTOR);
         }
-        Err(IdentityError::InvalidMfaCode) => {
-            return render_disable_error(
-                &state,
-                &session,
-                "Invalid authentication code. Please try again.",
-            );
+        Ok(removal) => removal,
+        Err(()) => {
+            return render_disable_error(&state, &session, "Unable to disable MFA right now.");
         }
-        Err(e) => {
-            tracing::warn!(error = %e, "verify_totp in disable failed");
-            return render_disable_error(&state, &session, "Unable to verify code right now.");
-        }
+    };
+    let proof = match check_confirming_code(&state, &session, &form.current_totp_code).await {
+        Ok(proof) => proof,
+        Err(page) => return page,
+    };
+    if matches!(removal, Removal::Replace) {
+        return replace_totp(&state, &session, &headers, peer_addr, proof).await;
     }
 
     match state
@@ -590,7 +768,13 @@ pub async fn totp_disable(
         .await
     {
         Ok(()) | Err(IdentityError::MfaNotEnabled) => {
-            if let Err(e) = audit_mfa_event(&state, &session, "mfa_disable") {
+            let change = if proof == "recovery_code" {
+                SignInChange::TotpRemovedWithRecoveryCode
+            } else {
+                SignInChange::TotpRemoved
+            };
+            mail_totp_change(&state, &session, change).await;
+            if let Err(e) = audit_mfa_event(&state, &session, "mfa_disable", Some(proof)) {
                 tracing::warn!(error = %e, "totp disable audit append failed");
             }
             Redirect::to("/ui/account").into_response()
@@ -610,7 +794,11 @@ pub async fn totp_download_recovery_codes(
 
     let mfa_state = match state
         .identity
-        .load_pending_recovery_codes(&session.realm_id, &session.user_id)
+        .load_pending_recovery_codes(
+            &session.realm_id,
+            &session.user_id,
+            Some(&session.session_id),
+        )
         .await
     {
         Ok(Some(codes)) => codes,
@@ -642,35 +830,10 @@ pub async fn totp_regenerate_codes(
         return resp;
     }
 
-    let code = form.current_totp_code.trim().to_string();
-    let realm_id_v = session.realm_id.clone();
-    let user_id_v = session.user_id.clone();
-    let identity_v = state.identity.clone();
-    let totp_result = identity_v.verify_totp(&realm_id_v, &user_id_v, &code).await;
-    match totp_result {
-        Ok(()) => {}
-        Err(IdentityError::RateLimited) => {
-            return locked_page(
-                render_disable_error(&state, &session, LOCKED_MESSAGE),
-                crate::identity::totp_retry_after(
-                    &state.identity,
-                    &session.realm_id,
-                    &session.user_id,
-                ),
-            );
-        }
-        Err(IdentityError::InvalidMfaCode) => {
-            return render_disable_error(
-                &state,
-                &session,
-                "Invalid authentication code. Please try again.",
-            );
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "verify_totp in regenerate-codes failed");
-            return render_disable_error(&state, &session, "Unable to verify code right now.");
-        }
-    }
+    let proof = match check_confirming_code(&state, &session, &form.current_totp_code).await {
+        Ok(proof) => proof,
+        Err(page) => return page,
+    };
 
     let realm_id = session.realm_id.clone();
     let user_id = session.user_id.clone();
@@ -690,6 +853,17 @@ pub async fn totp_regenerate_codes(
                 .await;
         }
     };
+    if proof == "recovery_code" {
+        mail_totp_change(
+            &state,
+            &session,
+            SignInChange::CodesReplacedWithRecoveryCode,
+        )
+        .await;
+    }
+    if let Err(e) = audit_mfa_event(&state, &session, "recovery_codes_replace", Some(proof)) {
+        tracing::warn!(error = %e, "recovery-code replacement audit append failed");
+    }
 
     let admin = super::handlers::is_admin(&state, &session);
     let mut tmpl = TotpEnrollTemplate::new(
@@ -708,6 +882,14 @@ pub async fn totp_regenerate_codes(
     tmpl.inline_theme_css = state.inline_theme_css();
     render(&tmpl)
 }
+
+pub(super) const LAST_WAY_IN: &str =
+    "This is your last way to sign in. Add another way to sign in first.";
+
+const NEEDS_ANOTHER_FACTOR: &str =
+    "A second factor is required here. Add another second factor first, then remove this app.";
+
+const TOTP_PAGE: &str = "/ui/account/totp";
 
 const LOCKED_MESSAGE: &str =
     "Too many failed attempts. Your account is locked for a few minutes; try again later.";
@@ -752,13 +934,21 @@ async fn render_totp_error(state: &Arc<WebState>, session: &UiSession, msg: &str
 
     let secret_base32 = state
         .identity
-        .load_pending_totp_secret(&session.realm_id, &session.user_id)
+        .load_pending_totp_secret(
+            &session.realm_id,
+            &session.user_id,
+            Some(&session.session_id),
+        )
         .await
         .unwrap_or_default()
         .unwrap_or_default();
     let recovery_codes = state
         .identity
-        .load_pending_recovery_codes(&session.realm_id, &session.user_id)
+        .load_pending_recovery_codes(
+            &session.realm_id,
+            &session.user_id,
+            Some(&session.session_id),
+        )
         .await
         .unwrap_or_default()
         .unwrap_or_default();
@@ -790,6 +980,7 @@ async fn render_totp_error(state: &Arc<WebState>, session: &UiSession, msg: &str
         state.logo_url.clone(),
     );
     tmpl.realm_theme_url = state.realm_theme_url();
+    tmpl.step_up = step_up::StepUpView::load(state, session, TOTP_PAGE).await;
     tmpl.inline_theme_css = state.inline_theme_css();
     render(&tmpl)
 }
@@ -798,17 +989,27 @@ fn audit_mfa_event(
     state: &Arc<WebState>,
     session: &UiSession,
     op: &'static str,
+    proof: Option<&'static str>,
 ) -> Result<(), crate::audit::AuditError> {
     use crate::audit::{AuditAction, CreateAuditEvent};
+    #[derive(serde::Serialize)]
+    struct Details {
+        via: &'static str,
+        op: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        proof: Option<&'static str>,
+    }
     state.audit.append(&CreateAuditEvent {
         realm_id: session.realm_id.clone(),
         actor: session.user_id.as_uuid().to_string(),
         action: AuditAction::CredentialChanged,
         resource_type: "user".to_string(),
         resource_id: session.user_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({ "via": "ui", "op": op }),
-        )),
+        metadata: Some(crate::audit::AuditMetadata::of(&Details {
+            via: "ui",
+            op,
+            proof,
+        })),
     })?;
     Ok(())
 }
@@ -832,37 +1033,6 @@ async fn load_passkey_rows(state: &Arc<WebState>, session: &UiSession) -> Vec<Pa
         .collect()
 }
 
-fn step_up_error_response(error: &StepUpError) -> Response {
-    use axum::Json;
-    match error {
-        StepUpError::Overloaded { retry_after } => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            [(
-                axum::http::header::RETRY_AFTER,
-                retry_after.as_secs().to_string(),
-            )],
-            Json(serde_json::json!({
-                "error": "temporarily_unavailable",
-                "error_description": "step-up verification is shedding load; retry shortly",
-            })),
-        )
-            .into_response(),
-        StepUpError::Locked { retry_after } => {
-            crate::protocol::step_up::locked_json_response(*retry_after)
-        }
-        _ => (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": "step_up_required",
-                "error_description":
-                    "supply the account password, a current TOTP code, or an assertion from an \
-                     enrolled passkey to enrol or remove a passkey",
-            })),
-        )
-            .into_response(),
-    }
-}
-
 pub async fn passkey_step_up_begin(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -881,6 +1051,14 @@ pub async fn passkey_step_up_begin(
         .unwrap_or("localhost")
         .to_string();
 
+    let takes_a_tap = crate::identity::step_up_takes_a_tap(
+        &state.identity,
+        &session.realm_id,
+        &session.user_id,
+        session.signed_in(),
+        state.clock.now(),
+    )
+    .unwrap_or(false);
     let challenge = match state
         .identity
         .start_webauthn_authentication(
@@ -905,20 +1083,11 @@ pub async fn passkey_step_up_begin(
         .map(|row| serde_json::json!({ "type": "public-key", "id": row.id_b64url }))
         .collect();
 
-    let user_verification = state
-        .identity
-        .get_realm(&session.realm_id)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|r| r.config().webauthn_user_verification.clone())
-        .unwrap_or_else(|| "preferred".to_string());
-
     Json(serde_json::json!({
         "challenge": challenge,
         "rpId": rp_id,
         "allowCredentials": allow_credentials,
-        "userVerification": user_verification,
+        "userVerification": if takes_a_tap { "preferred" } else { "required" },
         "timeout": 300_000,
     }))
     .into_response()
@@ -944,14 +1113,7 @@ pub async fn passkey_register_begin(
         .unwrap_or("localhost")
         .to_string();
 
-    if let Err(e) = verify_step_up(
-        &state.identity,
-        &session.realm_id,
-        &session.user_id,
-        body.into_proof(&origin),
-    )
-    .await
-    {
+    if let Err(e) = step_up::verify(&state, &session, body.into_proof(&origin)).await {
         return step_up_error_response(&e);
     }
 
@@ -998,10 +1160,7 @@ pub async fn passkey_register_begin(
                     "name": session.user_email,
                     "displayName": session.user_email,
                 },
-                "pubKeyCredParams": [
-                    { "type": "public-key", "alg": -7 },
-                    { "type": "public-key", "alg": -257 },
-                ],
+                "pubKeyCredParams": super::handlers_common::passkey_algorithms(),
                 "authenticatorSelection": {
                     "residentKey": resident_key,
                     "userVerification": user_verification,
@@ -1091,7 +1250,16 @@ pub async fn passkey_register_complete(
                     }
                 }
             }
-            if let Err(e) = audit_mfa_event(&state, &session, "passkey_register") {
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
+                &state.identity,
+                state.email.as_ref(),
+                &state.audit,
+                &session.realm_id,
+                &session.user_id,
+                crate::identity::email::SignInChange::Passkey,
+            )
+            .await;
+            if let Err(e) = audit_mfa_event(&state, &session, "passkey_register", None) {
                 tracing::warn!(error = %e, "passkey register audit append failed");
             }
             (StatusCode::OK, "OK").into_response()
@@ -1117,25 +1285,32 @@ impl DeletePasskeyForm {
     fn step_up(&mut self) -> StepUpProofBody {
         let secret = self.step_up_secret.take();
         let (password, totp_code) = match secret {
-            Some(s) if is_totp_code(s.expose()) => (None, Some(s.expose().trim().to_string())),
+            Some(s) if is_totp_code(s.expose().trim()) => {
+                (None, Some(s.expose().trim().to_string()))
+            }
             Some(s) => (Some(s), None),
             None => (None, None),
         };
         StepUpProofBody {
             password,
             totp_code,
-            assertion: self
-                .step_up_assertion
-                .as_deref()
-                .filter(|a| !a.trim().is_empty())
-                .and_then(|a| serde_json::from_str(a).ok()),
+            assertion: step_up::parse_assertion(self.step_up_assertion.as_deref()),
         }
     }
 }
 
-fn is_totp_code(secret: &str) -> bool {
-    let secret = secret.trim();
-    secret.len() == 6 && secret.bytes().all(|b| b.is_ascii_digit())
+#[derive(serde::Serialize)]
+struct Refusal {
+    error: &'static str,
+    error_description: &'static str,
+}
+
+fn last_way_in_response() -> Response {
+    let refusal = Refusal {
+        error: "last_sign_in_method",
+        error_description: LAST_WAY_IN,
+    };
+    (StatusCode::CONFLICT, axum::Json(refusal)).into_response()
 }
 
 pub async fn passkey_delete(
@@ -1157,29 +1332,32 @@ pub async fn passkey_delete(
     };
 
     let origin = state.public_origin_str(&headers);
-    if let Err(e) = verify_step_up(
-        &state.identity,
-        &session.realm_id,
-        &session.user_id,
-        form.step_up().into_proof(&origin),
-    )
-    .await
-    {
+    if let Err(e) = step_up::verify(&state, &session, form.step_up().into_proof(&origin)).await {
         return step_up_error_response(&e);
     }
 
     match state
         .identity
-        .revoke_webauthn_credential(&session.realm_id, &session.user_id, &cred_id_bytes)
+        .remove_own_passkey(&session.realm_id, &session.user_id, &cred_id_bytes)
         .await
     {
         Ok(()) => {
-            if let Err(e) = audit_mfa_event(&state, &session, "passkey_revoke") {
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
+                &state.identity,
+                state.email.as_ref(),
+                &state.audit,
+                &session.realm_id,
+                &session.user_id,
+                crate::identity::email::SignInChange::PasskeyRemoved,
+            )
+            .await;
+            if let Err(e) = audit_mfa_event(&state, &session, "passkey_revoke", None) {
                 tracing::warn!(error = %e, "passkey revoke audit append failed");
             }
         }
+        Err(IdentityError::LastSignInMethod) => return last_way_in_response(),
         Err(e) => {
-            tracing::warn!(error = %e, "revoke_webauthn_credential failed");
+            tracing::warn!(error = %e, "remove_own_passkey failed");
         }
     }
 

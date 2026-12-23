@@ -1,16 +1,17 @@
 use secrecy::ExposeSecret;
 
 use crate::audit::AuditAction;
-use crate::core::{RealmId, Timestamp, UserId};
+use crate::core::{LockUnpoisoned, RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, CleartextPassword, CredentialConfig, StoredCredential};
 use crate::identity::error::IdentityError;
 use crate::identity::prelude::*;
-use crate::identity::types::User;
+use crate::identity::types::{User, UserStatus};
 use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
 use super::access_cut::RowChange;
 use super::failed_sign_ins::{Account, Step};
+use super::users::NewUser;
 use super::{remaining_lockout, AuditGap, EmbeddedIdentityEngine};
 
 pub(super) struct PasswordRows {
@@ -139,10 +140,7 @@ impl EmbeddedIdentityEngine {
     pub(crate) fn dummy_hash_for_realm(&self, realm_id: &RealmId) -> String {
         // INVARIANT: the cache mutex guards a HashMap only; nothing it calls
         // can panic while the lock is held, so it cannot be poisoned.
-        let mut cache = self
-            .dummy_hashes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut cache = self.dummy_hashes.lock_unpoisoned();
         let Ok(cfg) = self.credential_config_for_realm(realm_id) else {
             return self.dummy_hash.clone();
         };
@@ -162,33 +160,46 @@ impl EmbeddedIdentityEngine {
         let _ = credentials::verify_hash(password, &dummy);
     }
 
+    fn check_password_text(
+        &self,
+        realm_id: &RealmId,
+        password: &CleartextPassword,
+        display_name: &str,
+        email: &str,
+        subject: &str,
+    ) -> Result<usize, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        validation::validate_password_length(password.as_bytes())?;
+        validation::validate_password_floor(password.as_bytes())?;
+        let policy = self.password_policy_for_realm(realm_id)?;
+        if let Some(policy) = policy.as_ref() {
+            validation::validate_password_against_policy(
+                password.as_bytes(),
+                policy,
+                Some(display_name),
+                Some(email),
+            )?;
+        }
+        self.refuse_breached_password(realm_id, password, subject)?;
+        Ok(policy.as_ref().and_then(|p| p.history_depth).unwrap_or(0))
+    }
+
     pub(super) fn vet_new_password(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
         password: &CleartextPassword,
     ) -> Result<usize, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        validation::validate_password_length(password.as_bytes())?;
-        validation::validate_password_floor(password.as_bytes())?;
-
         let user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
-
-        let policy = self.password_policy_for_realm(realm_id)?;
-        if let Some(policy) = policy.as_ref() {
-            validation::validate_password_against_policy(
-                password.as_bytes(),
-                policy,
-                Some(user.display_name()),
-                Some(user.email()),
-            )?;
-        }
-
-        self.refuse_breached_password(realm_id, password, &user_id.as_uuid().to_string())?;
-
-        let history_depth = policy.as_ref().and_then(|p| p.history_depth).unwrap_or(0);
+        let history_depth = self.check_password_text(
+            realm_id,
+            password,
+            user.display_name(),
+            user.email(),
+            &user_id.as_uuid().to_string(),
+        )?;
 
         if history_depth > 0 {
             let cfg = self.credential_config_for_realm(realm_id)?;
@@ -372,7 +383,7 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
     ) -> Option<std::time::Duration> {
         let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
-        let trackers = self.attempt_trackers.lock().expect("tracker lock");
+        let trackers = self.attempt_trackers.lock_unpoisoned();
         let tracker = trackers.get(&Self::tracker_key(realm_id, user_id))?;
         remaining_lockout(
             tracker,
@@ -493,9 +504,9 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         let Some(credential) = credential else {
             return Ok(false);
         };
-        let age =
-            self.clock.now().as_micros() - Self::deserialize_credential(&credential)?.created_at;
-        Ok(age > i64::from(days) * 24 * 60 * 60 * 1_000_000)
+        let set_at = Self::deserialize_credential(&credential)?.created_at;
+        let age = self.clock.now().as_micros().saturating_sub(set_at);
+        Ok(age > i64::from(days).saturating_mul(86_400_000_000))
     }
 
     fn create_user_with_password(
@@ -504,26 +515,32 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         request: &crate::identity::CreateUserRequest,
         password: &CleartextPassword,
     ) -> Result<User, IdentityError> {
-        let is_system = keys::is_system_realm(realm_id);
-        let user = if is_system {
-            self.create_admin_user(request)?
-        } else {
-            self.create_user(realm_id, request)?
-        };
-        if let Err(refused) = self.set_password(realm_id, user.id(), password) {
-            if let Err(e) = self.delete_user(realm_id, user.id()) {
-                tracing::warn!(error = %e, "a user whose password was refused could not be removed");
-            }
-            return Err(refused);
+        if !keys::is_system_realm(realm_id) {
+            self.check_user_creation(realm_id, "create_user")?;
         }
-        self.update_user(
+        let name = if request.display_name.trim().is_empty() {
+            format!("{} {}", request.first_name, request.last_name)
+        } else {
+            request.display_name.clone()
+        };
+        self.check_password_text(realm_id, password, &name, &request.email, "new user")?;
+        let user = self.create_user_record(
             realm_id,
-            user.id(),
-            &crate::identity::UpdateUserRequest {
-                status: Some(crate::identity::UserStatus::Active),
-                ..Default::default()
+            request,
+            &NewUser {
+                password: Some(password),
+                ..NewUser::with_status(UserStatus::Active)
             },
-        )
+            None,
+        )?;
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::CredentialSet,
+            "credential",
+            &user.id().as_uuid().to_string(),
+        )?;
+        Ok(user)
     }
 
     fn change_password(
@@ -551,7 +568,7 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         let token_hash = hex::encode(sha2::Sha256::digest(ra_session_token.as_bytes()));
         let marker = keys::encode_consumed_ra_password(&token_hash);
         let lock = self.token_redemption_lock(&format!("ra-password:{token_hash}"));
-        let _guard = lock.lock().expect("token_redemption_lock poisoned");
+        let _guard = lock.hold();
         if !self.claim_single_use(realm_id, &marker, ra_expires_at)? {
             return Err(IdentityError::InvalidToken);
         }
@@ -576,6 +593,15 @@ impl CredentialEngine for EmbeddedIdentityEngine {
             }
         }
         result
+    }
+
+    fn check_new_password(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<(), IdentityError> {
+        self.vet_new_password(realm_id, user_id, password).map(drop)
     }
 
     fn set_password(

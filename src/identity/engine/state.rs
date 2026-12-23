@@ -6,7 +6,7 @@ use crate::audit::AuditEngine;
 use crate::core::{Clock, EpochCell, RealmId};
 use crate::identity::keys;
 use crate::identity::tokens::{self, SigningKey};
-use crate::identity::types::{RealmStatus, SessionLimits};
+use crate::identity::types::{RealmStatus, RestoreRunId, SessionLimits};
 use crate::identity::webauthn::WebAuthnChallengeStore;
 use crate::storage::StorageEngine;
 
@@ -25,6 +25,7 @@ pub struct EmbeddedIdentityEngine {
     pub(super) dummy_hashes: Mutex<std::collections::HashMap<RealmId, String>>,
     pub(super) orphan_audit: orphan_audit::OrphanAuditLimiter,
     pub(super) failed_sign_ins: failed_sign_ins::FailedSignInBudget,
+    pub(super) network_refusals: failed_sign_ins::FailedSignInBudget,
     pub(super) scim_page_memo: scim_paging::PositionMemo,
     pub(super) signing_key: Arc<SigningKey>,
     pub(super) realm_signing_keys: Arc<ShardedEpochMap<RealmId, Arc<SigningKey>>>,
@@ -72,6 +73,10 @@ pub struct EmbeddedIdentityEngine {
     pub(super) txn_locks: advisory_lock::AdvisoryLockMap,
     // INVARIANT: guard held for the entire sync realm lifecycle operation; released when the method returns.
     pub(super) realm_ops_lock: Mutex<()>,
+    // INVARIANT: guard held only while an id is added or removed; the id stays in the set until its cascade ends.
+    pub(super) running_realm_deletes: Arc<Mutex<std::collections::HashSet<RealmId>>>,
+    // INVARIANT: guard held only while a run is added, removed or looked up; a run is in the set from before its claim is written until it ends.
+    pub(super) running_realm_restores: Mutex<std::collections::HashSet<RestoreRunId>>,
     // INVARIANT: guard held for the entire sync org write operation; released when the method returns.
     pub(super) org_write_lock: Mutex<()>,
     pub(super) search_merge_lock: Mutex<std::collections::HashMap<RealmId, Vec<u8>>>,

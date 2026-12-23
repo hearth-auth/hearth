@@ -12,6 +12,7 @@ mod flush;
 mod hot_tier;
 mod keys_and_config;
 mod list_realms;
+mod locks_after_a_panic;
 mod prefix_counts;
 mod reader_lists;
 mod scans;

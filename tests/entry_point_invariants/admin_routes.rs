@@ -1,0 +1,351 @@
+use axum::body::{Body, Bytes};
+use hearth::core::{RealmId, UserId};
+use hearth::identity::{
+    CreateUserRequest, MfaProof, SessionContext, UpdateUserRequest, UserStatus,
+};
+use hearth::protocol::http::AppState;
+use hearth::rbac::{AssignRoleRequest, Scope, Subject};
+use hearth_test_support::common::TestHarness;
+use std::sync::Arc;
+use tower::ServiceExt as _;
+
+const ADMIN_ROUTE_FILES: [(&str, &str); 7] = [
+    ("src/protocol/http/admin.rs", "/admin"),
+    ("src/protocol/scim/routes.rs", "/scim/v2"),
+    ("src/protocol/http/users.rs", ""),
+    ("src/protocol/http/agents.rs", ""),
+    ("src/protocol/http/approval.rs", ""),
+    ("src/protocol/http/advanced.rs", ""),
+    ("src/protocol/http/oauth.rs", ""),
+];
+
+const OPEN_TO_SEVERAL_AREAS: [&str; 5] = [
+    "GET /admin/groups/{id}",
+    "GET /admin/groups/{id}/members",
+    "GET /scim/v2/ServiceProviderConfig",
+    "GET /scim/v2/ResourceTypes",
+    "GET /scim/v2/Schemas",
+];
+
+const ADMIN_BODIES: [(&str, &str); 31] = [
+    (
+        "POST /clients",
+        r#"{"client_name":"App","redirect_uris":["https://app.example.com/cb"],"grant_types":["authorization_code"]}"#,
+    ),
+    (
+        "GET /.well-known/agent.json",
+        "?agent_id=agt_00000000-0000-0000-0000-0000000000ff",
+    ),
+    ("POST /admin/groups", r#"{"name":"staff","slug":"staff"}"#),
+    (
+        "POST /admin/groups/{id}/members",
+        r#"{"type":"user","id":"00000000-0000-0000-0000-0000000000ff"}"#,
+    ),
+    (
+        "POST /admin/groups/{id}/roles",
+        r#"{"role_id":"00000000-0000-0000-0000-0000000000ff"}"#,
+    ),
+    (
+        "POST /admin/organizations",
+        r#"{"slug":"acme","display_name":"Acme"}"#,
+    ),
+    (
+        "POST /admin/organizations/{id}/members/{user_id}/roles",
+        r#"{"role_name":"org.member"}"#,
+    ),
+    ("POST /admin/roles", r#"{"name":"docs.reader"}"#),
+    (
+        "POST /admin/users/bulk",
+        r#"{"operation":"disable","user_ids":["00000000-0000-0000-0000-0000000000ff"]}"#,
+    ),
+    (
+        "POST /admin/users/import",
+        r#"{"users":[{"email":"new@example.com","display_name":"New"}]}"#,
+    ),
+    (
+        "POST /admin/users/{id}/permissions",
+        r#"{"permission":"docs.read"}"#,
+    ),
+    (
+        "POST /admin/users/{id}/roles",
+        r#"{"role_id":"00000000-0000-0000-0000-0000000000ff"}"#,
+    ),
+    (
+        "POST /admin/webhooks",
+        r#"{"url":"https://example.com/hook","secret":"0123456789abcdef0123456789abcdef"}"#,
+    ),
+    ("POST /scim/v2/Groups", r#"{"displayName":"Staff"}"#),
+    ("PUT /scim/v2/Groups/{id}", r#"{"displayName":"Staff"}"#),
+    ("POST /scim/v2/Users", r#"{"userName":"scim@example.com"}"#),
+    (
+        "PUT /scim/v2/Users/{id}",
+        r#"{"userName":"scim@example.com"}"#,
+    ),
+    (
+        "POST /v1/agents",
+        r#"{"display_name":"Agent","owner_type":"user","owner_id":"00000000-0000-0000-0000-0000000000ff"}"#,
+    ),
+    (
+        "POST /v1/agents/{id}/credentials/keys",
+        r#"{"label":"key"}"#,
+    ),
+    (
+        "POST /v1/approval-requests",
+        r#"{"agent_id":"agt_00000000-0000-0000-0000-0000000000ff","tool":"mail"}"#,
+    ),
+    (
+        "POST /admin/applications",
+        r#"{"client_name":"App","redirect_uris":["https://app.example.com/cb"],"grant_types":["authorization_code"]}"#,
+    ),
+    (
+        "POST /admin/backup/restore",
+        "--b\r\ncontent-disposition: form-data; name=\"file\"\r\n\r\nnone\r\n--b--\r\n",
+    ),
+    (
+        "POST /admin/realms/{realm_id}/cross-realm-policies",
+        r#"{"source_realm_id":"00000000-0000-0000-0000-0000000000ff","allowed_capabilities":["read"]}"#,
+    ),
+    (
+        "POST /admin/users",
+        r#"{"email":"made@example.com","display_name":"Made"}"#,
+    ),
+    (
+        "POST /users",
+        r#"{"email":"made2@example.com","display_name":"Made"}"#,
+    ),
+    (
+        "POST /v1/aats",
+        r#"{"agent_id":"00000000-0000-0000-0000-0000000000ff","tools":[],"scope":[]}"#,
+    ),
+    (
+        "POST /v1/aats/derive",
+        r#"{"parent_aat":"none","tools":[],"scope":[]}"#,
+    ),
+    ("POST /v1/aats/validate", r#"{"aat":"none"}"#),
+    (
+        "POST /v1/cross-realm-policies",
+        r#"{"source_realm_id":"00000000-0000-0000-0000-0000000000ff","allowed_capabilities":["read"]}"#,
+    ),
+    (
+        "POST /v1/transaction-tokens",
+        r#"{"requesting_agent_id":"00000000-0000-0000-0000-0000000000ff","target_agent_id":"00000000-0000-0000-0000-0000000000ff","txn_id":"txn"}"#,
+    ),
+    ("POST /v1/transaction-tokens/consume", r#"{"token":"none"}"#),
+];
+
+type Answer = (u16, Bytes);
+
+struct Rig {
+    h: TestHarness,
+    app: axum::Router,
+}
+
+struct Caller {
+    name: &'static str,
+    bearer: Option<String>,
+    realm: RealmId,
+    id: UserId,
+}
+
+impl Rig {
+    async fn new() -> Self {
+        let h = TestHarness::in_process().await.expect("harness");
+        let shaper = hearth::abuse::shaper::RequestShaper::disabled();
+        let state = AppState::new_dev(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+            .with_agent_identity(true)
+            .with_agent_approval(true)
+            .with_agent_advanced(true)
+            .with_request_shaper(Arc::new(shaper))
+            .with_rate_limiters_disabled(true);
+        let app = hearth::protocol::http::router(Arc::new(state));
+        Self { h, app }
+    }
+
+    fn user(&self, name: &'static str, realm: &RealmId, role: Option<&str>) -> Caller {
+        self.h.rbac().seed_realm(realm).expect("seed");
+        let identity = self.h.identity();
+        let request = CreateUserRequest {
+            email: format!("{}@example.com", uuid::Uuid::new_v4()),
+            display_name: name.into(),
+            ..Default::default()
+        };
+        let user = if realm.as_uuid().is_nil() {
+            identity.create_admin_user(&request)
+        } else {
+            identity.create_user(realm, &request)
+        };
+        let user = user.expect("user").id().clone();
+        let active = UpdateUserRequest {
+            status: Some(UserStatus::Active),
+            ..Default::default()
+        };
+        identity.update_user(realm, &user, &active).expect("active");
+        if let Some(role) = role {
+            let role = self.h.rbac().get_role_by_name(realm, role);
+            let assign = AssignRoleRequest {
+                subject: Subject::User(user.clone()),
+                role_id: role.expect("lookup").expect("seed role").id,
+                scope: Scope::Realm,
+                assigned_by: None,
+            };
+            self.h.rbac().assign_role(realm, &assign).expect("assign");
+        }
+        let context = SessionContext {
+            mfa_proof: MfaProof::Proved,
+            ..Default::default()
+        };
+        let session = identity.create_session(realm, &user, &context);
+        let session = session.expect("session");
+        let tokens = identity.issue_tokens(realm, &user, session.id());
+        Caller {
+            name,
+            bearer: Some(tokens.expect("tokens").access_token().to_string()),
+            realm: realm.clone(),
+            id: user,
+        }
+    }
+
+    async fn send(&self, method: &str, uri: &str, body: &str, caller: &Caller) -> Answer {
+        let (query, body) = if body.starts_with('?') {
+            (body, "")
+        } else {
+            ("", body)
+        };
+        let content_type = if body.starts_with("--b") {
+            "multipart/form-data; boundary=b"
+        } else {
+            "application/json"
+        };
+        let mut request = axum::http::Request::builder()
+            .method(method)
+            .uri(format!("{uri}{query}"))
+            .header("x-realm-id", caller.realm.as_uuid().to_string())
+            .header("content-type", content_type);
+        if let Some(bearer) = &caller.bearer {
+            request = request.header("authorization", format!("Bearer {bearer}"));
+        }
+        let request = request.body(Body::from(body.to_string())).expect("request");
+        let answer = self.app.clone().oneshot(request).await.expect("answer");
+        let status = answer.status().as_u16();
+        let text = axum::body::to_bytes(answer.into_body(), 1 << 20).await;
+        (status, text.expect("body"))
+    }
+}
+
+fn admin_routes(tenant: &RealmId) -> Vec<(String, String, String)> {
+    let missing = uuid::Uuid::from_u128(0xff).to_string();
+    let mut routes = Vec::new();
+    for route in super::walk_routes() {
+        let Some((_, prefix)) = ADMIN_ROUTE_FILES.iter().find(|(f, _)| *f == route.file) else {
+            continue;
+        };
+        if route.file.ends_with("oauth.rs") && route.path != "/clients" {
+            continue;
+        }
+        let path = format!("{prefix}{}", route.path);
+        let template = format!("{} {path}", route.method);
+        let uri: Vec<String> = path
+            .replace("{realm_id}", &tenant.as_uuid().to_string())
+            .split('/')
+            .map(|part| {
+                if part.starts_with('{') {
+                    &missing
+                } else {
+                    part
+                }
+                .to_string()
+            })
+            .collect();
+        routes.push((template, route.method, uri.join("/")));
+    }
+    routes
+}
+
+#[tokio::test]
+async fn every_admin_and_scim_route_refuses_a_request_that_would_work() {
+    let rig = Rig::new().await;
+    let system = RealmId::new(uuid::Uuid::nil());
+    let tenant = rig.h.create_realm();
+    let stranger = |name, bearer: Option<&str>| Caller {
+        name,
+        bearer: bearer.map(str::to_string),
+        realm: tenant.clone(),
+        id: UserId::new(uuid::Uuid::nil()),
+    };
+    let refused = [
+        stranger("nobody", None),
+        stranger("a bad token", Some("not-a-token")),
+        rig.user("an ordinary user", &tenant, None),
+        rig.user("an ordinary system user", &system, None),
+    ];
+    let admins = [&tenant, &system].map(|realm| rig.user("an admin", realm, Some("realm.admin")));
+    let single = ["users", "clients", "realm", "agents"]
+        .map(|area| rig.user(area, &tenant, Some(&format!("hearth.{area}.admin"))));
+
+    let routes = admin_routes(&tenant);
+    assert!(routes.len() > 100, "only {} routes found", routes.len());
+    let mut wrong = Vec::new();
+    for (template, method, uri) in routes {
+        let body = ADMIN_BODIES.iter().find(|(route, _)| *route == template);
+        let body = body.map_or("{}", |(_, body)| body);
+        let mut refusals = Vec::new();
+        for caller in &refused {
+            let (status, text) = rig.send(&method, &uri, body, caller).await;
+            if ![401, 403].contains(&status) {
+                wrong.push(format!("{template}: {} gets {status}", caller.name));
+            }
+            refusals.push(text);
+        }
+        let past_the_check = |(status, text): &Answer| match status {
+            401 => !refusals.contains(text),
+            _ => ![400, 403, 415, 422, 429].contains(status),
+        };
+        let mut areas = Vec::new();
+        for caller in &single {
+            if past_the_check(&rig.send(&method, &uri, body, caller).await) {
+                areas.push(caller.name);
+            }
+        }
+        if areas.len() > 1 && !OPEN_TO_SEVERAL_AREAS.contains(&&*template) {
+            wrong.push(format!("{template}: the admins of {areas:?} all get in"));
+        }
+        let mut answers = Vec::new();
+        for caller in &admins {
+            answers.push(rig.send(&method, &uri, body, caller).await);
+        }
+        if !answers.iter().any(past_the_check) {
+            wrong.push(format!("{template}: no admin gets in: {answers:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
+}
+
+#[tokio::test]
+async fn no_route_ends_the_callers_own_operator_account() {
+    let rig = Rig::new().await;
+    let system = RealmId::new(uuid::Uuid::nil());
+    let mut wrong = Vec::new();
+    for (template, method, uri) in admin_routes(&system) {
+        if method == "GET" {
+            continue;
+        }
+        let operator = rig.user("an operator", &system, Some("realm.admin"));
+        let id = operator.id.as_uuid().to_string();
+        let uri = uri.replace(&uuid::Uuid::from_u128(0xff).to_string(), &id);
+        for body in [
+            r#"{"status":"USER_STATUS_DISABLED"}"#.to_string(),
+            r#"{"userName":"own@example.com","active":false}"#.to_string(),
+            r#"{"Operations":[{"op":"replace","path":"active","value":false}]}"#.to_string(),
+            format!(r#"{{"operation":"disable","user_ids":["{id}"]}}"#),
+        ] {
+            let (status, _) = rig.send(&method, &uri, &body, &operator).await;
+            let user = rig.h.identity().get_user(&system, &operator.id);
+            let active = user.expect("read").map(|user| user.status());
+            if active != Some(UserStatus::Active) {
+                wrong.push(format!("{template} answers {status} to {body}"));
+                break;
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
+}

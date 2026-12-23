@@ -11,7 +11,6 @@ pub enum SessionOrigin {
     #[default]
     SignIn,
     App {
-        signed_in_at: Timestamp,
         browser: Option<SessionId>,
     },
     OperatorToken,
@@ -118,6 +117,7 @@ impl SignInMethod {
 
 #[derive(Clone, Debug, Default)]
 pub struct SessionContext {
+    pub limit_address: Option<String>,
     pub ip_address: Option<String>,
     pub user_agent_raw: Option<String>,
     pub device_label: Option<String>,
@@ -163,6 +163,8 @@ pub struct Session {
     mfa_proof: MfaProof,
     #[serde(default)]
     sign_in: SignInMethod,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signed_in_at: Option<Timestamp>,
     #[serde(default)]
     origin: SessionOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -179,14 +181,10 @@ impl Session {
         limits: SessionLimits,
         origin: SessionOrigin,
     ) -> Self {
-        let signed_in_at = match &origin {
-            SessionOrigin::App { signed_in_at, .. } => *signed_in_at,
-            _ => created_at,
-        };
         let idle_deadline = limits.idle.map(|idle| created_at.add_micros(idle));
         let absolute_deadline = limits
             .absolute
-            .map(|absolute| signed_in_at.add_micros(absolute));
+            .map(|absolute| created_at.add_micros(absolute));
         Self {
             id,
             user_id,
@@ -201,6 +199,7 @@ impl Session {
             absolute_deadline,
             mfa_proof: context.mfa_proof,
             sign_in: context.sign_in,
+            signed_in_at: Some(created_at),
             origin,
             last_used_at: None,
         }
@@ -232,11 +231,23 @@ impl Session {
         }
     }
 
-    pub(crate) fn signed_in_at(&self) -> Timestamp {
-        match &self.origin {
-            SessionOrigin::App { signed_in_at, .. } => *signed_in_at,
-            _ => self.created_at,
-        }
+    fn limited_since(&self) -> Timestamp {
+        self.signed_in_at.unwrap_or(self.created_at)
+    }
+
+    #[must_use]
+    pub(crate) fn with_sign_in_time(mut self, signed_in_at: Option<Timestamp>) -> Self {
+        let counted_from = self.limited_since();
+        self.signed_in_at = signed_in_at;
+        let shift = self.limited_since().as_micros() - counted_from.as_micros();
+        self.absolute_deadline = self
+            .absolute_deadline
+            .map(|deadline| deadline.add_micros(shift));
+        self
+    }
+
+    pub fn signed_in_at(&self) -> Option<Timestamp> {
+        self.signed_in_at
     }
 
     pub fn mfa_proof(&self) -> MfaProof {
@@ -267,7 +278,7 @@ impl Session {
         let absolute = limits
             .absolute
             .filter(|_| self.origin != SessionOrigin::OperatorToken)
-            .map(|limit| self.signed_in_at().add_micros(limit));
+            .map(|limit| self.limited_since().add_micros(limit));
         let ends_at = [self.idle_deadline, self.absolute_deadline, absolute]
             .into_iter()
             .flatten()
@@ -342,7 +353,11 @@ impl Session {
         if past(self.idle_deadline, self.last_used_at(), limits.idle) {
             return Some("idle_timeout");
         }
-        if past(self.absolute_deadline, self.signed_in_at(), limits.absolute) {
+        if past(
+            self.absolute_deadline,
+            self.limited_since(),
+            limits.absolute,
+        ) {
             return Some("absolute_timeout");
         }
         None
@@ -375,6 +390,7 @@ impl Session {
             absolute_deadline: self.absolute_deadline,
             mfa_proof: self.mfa_proof,
             sign_in: self.sign_in,
+            signed_in_at: self.signed_in_at,
             origin: self.origin.clone(),
             last_used_at: self.last_used_at,
         }
@@ -395,6 +411,7 @@ impl Session {
             absolute_deadline: r.absolute_deadline,
             mfa_proof: r.mfa_proof,
             sign_in: r.sign_in,
+            signed_in_at: r.signed_in_at,
             origin: r.origin,
             last_used_at: r.last_used_at,
         }
@@ -416,6 +433,7 @@ pub(crate) struct SessionStorageRecord {
     pub(crate) absolute_deadline: Option<Timestamp>,
     pub(crate) mfa_proof: MfaProof,
     pub(crate) sign_in: SignInMethod,
+    pub(crate) signed_in_at: Option<Timestamp>,
     pub(crate) origin: SessionOrigin,
     pub(crate) last_used_at: Option<Timestamp>,
 }
@@ -423,6 +441,25 @@ pub(crate) struct SessionStorageRecord {
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
 struct PreOriginSessionStorageRecord {
+    id: SessionId,
+    user_id: UserId,
+    created_at: Timestamp,
+    expires_at: Timestamp,
+    last_refreshed_at: Timestamp,
+    revoked: bool,
+    ip_address: Option<String>,
+    user_agent_raw: Option<String>,
+    device_label: Option<String>,
+    idle_deadline: Option<Timestamp>,
+    absolute_deadline: Option<Timestamp>,
+    mfa_proof: MfaProof,
+    sign_in: SignInMethod,
+    signed_in_at: Option<Timestamp>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct PreSignInTimeSessionStorageRecord {
     id: SessionId,
     user_id: UserId,
     created_at: Timestamp,
@@ -491,6 +528,27 @@ pub(crate) fn decode_session_record(bytes: &[u8]) -> Result<SessionStorageRecord
             absolute_deadline: r.absolute_deadline,
             mfa_proof: r.mfa_proof,
             sign_in: r.sign_in,
+            signed_in_at: r.signed_in_at,
+            origin: SessionOrigin::SignIn,
+            last_used_at: None,
+        });
+    }
+    if let Ok(r) = crate::codec::decode::<PreSignInTimeSessionStorageRecord>(bytes) {
+        return Ok(SessionStorageRecord {
+            id: r.id,
+            user_id: r.user_id,
+            created_at: r.created_at,
+            expires_at: r.expires_at,
+            last_refreshed_at: r.last_refreshed_at,
+            revoked: r.revoked,
+            ip_address: r.ip_address,
+            user_agent_raw: r.user_agent_raw,
+            device_label: r.device_label,
+            idle_deadline: r.idle_deadline,
+            absolute_deadline: r.absolute_deadline,
+            mfa_proof: r.mfa_proof,
+            sign_in: r.sign_in,
+            signed_in_at: None,
             origin: SessionOrigin::SignIn,
             last_used_at: None,
         });
@@ -510,6 +568,7 @@ pub(crate) fn decode_session_record(bytes: &[u8]) -> Result<SessionStorageRecord
             absolute_deadline: r.absolute_deadline,
             mfa_proof: r.mfa_proof,
             sign_in: SignInMethod::Unknown,
+            signed_in_at: None,
             origin: SessionOrigin::SignIn,
             last_used_at: None,
         });
@@ -529,6 +588,7 @@ pub(crate) fn decode_session_record(bytes: &[u8]) -> Result<SessionStorageRecord
             absolute_deadline: r.absolute_deadline,
             mfa_proof: MfaProof::None,
             sign_in: SignInMethod::Unknown,
+            signed_in_at: None,
             origin: SessionOrigin::SignIn,
             last_used_at: None,
         })
@@ -573,12 +633,9 @@ mod tests {
         prop_oneof![
             Just(SessionOrigin::SignIn),
             Just(SessionOrigin::OperatorToken),
-            (arb_timestamp(), proptest::option::of(arb_uuid())).prop_map(
-                |(signed_in_at, browser)| SessionOrigin::App {
-                    signed_in_at,
-                    browser: browser.map(SessionId::new),
-                }
-            ),
+            proptest::option::of(arb_uuid()).prop_map(|browser| SessionOrigin::App {
+                browser: browser.map(SessionId::new),
+            }),
         ]
     }
 
@@ -599,6 +656,7 @@ mod tests {
             ),
             arb_mfa_proof(),
             arb_sign_in(),
+            proptest::option::of(arb_timestamp()),
             arb_origin(),
             proptest::option::of(arb_timestamp()),
         )
@@ -619,6 +677,7 @@ mod tests {
                     ),
                     mfa_proof,
                     sign_in,
+                    signed_in_at,
                     origin,
                     last_used_at,
                 )| SessionStorageRecord {
@@ -635,6 +694,7 @@ mod tests {
                     absolute_deadline,
                     mfa_proof,
                     sign_in,
+                    signed_in_at,
                     origin,
                     last_used_at,
                 },
@@ -704,6 +764,30 @@ mod tests {
         assert_eq!(decoded.idle_deadline, Some(Timestamp::from_micros(4)));
         assert_eq!(decoded.mfa_proof, MfaProof::ProvedWebAuthn);
         assert_eq!(decoded.sign_in, SignInMethod::Unknown);
+    }
+
+    #[test]
+    fn a_session_record_without_a_sign_in_time_has_none() {
+        let old = PreSignInTimeSessionStorageRecord {
+            id: SessionId::new(Uuid::new_v4()),
+            user_id: UserId::new(Uuid::new_v4()),
+            created_at: Timestamp::from_micros(1),
+            expires_at: Timestamp::from_micros(2),
+            last_refreshed_at: Timestamp::from_micros(1),
+            revoked: false,
+            ip_address: None,
+            user_agent_raw: None,
+            device_label: None,
+            idle_deadline: None,
+            absolute_deadline: None,
+            mfa_proof: MfaProof::Proved,
+            sign_in: SignInMethod::Password,
+        };
+        let bytes = crate::codec::encode(&old).expect("encode");
+        let decoded = decode_session_record(&bytes).expect("the old record must decode");
+        assert_eq!(decoded.sign_in, SignInMethod::Password);
+        assert_eq!(decoded.mfa_proof, MfaProof::Proved);
+        assert_eq!(decoded.signed_in_at, None);
     }
 
     #[test]
@@ -879,6 +963,32 @@ mod tests {
     }
 
     #[test]
+    fn the_absolute_limit_of_an_app_counts_from_the_sign_in() {
+        let limits = SessionLimits {
+            absolute: Some(5 * SECOND),
+            ..SessionLimits::default()
+        };
+        let at = |second: i64| Timestamp::from_micros(second * SECOND);
+        let app = Session::new(
+            SessionId::new(Uuid::new_v4()),
+            UserId::new(Uuid::new_v4()),
+            at(10),
+            at(100),
+            &SessionContext::default(),
+            limits,
+            SessionOrigin::App { browser: None },
+        );
+        assert_eq!(app.absolute_deadline, Some(at(15)));
+        let app = app.with_sign_in_time(Some(at(7)));
+        for limits in [limits, SessionLimits::default()] {
+            assert!(app.is_live(at(11), limits));
+            assert!(!app.is_live(at(12), limits));
+        }
+        let unknown = app.with_sign_in_time(None);
+        assert_eq!(unknown.absolute_deadline, Some(at(15)));
+    }
+
+    #[test]
     fn a_session_record_from_before_the_origin_counts_as_a_sign_in() {
         let old = PreOriginSessionStorageRecord {
             id: SessionId::new(Uuid::new_v4()),
@@ -894,9 +1004,11 @@ mod tests {
             absolute_deadline: None,
             mfa_proof: MfaProof::Proved,
             sign_in: SignInMethod::Passkey,
+            signed_in_at: Some(Timestamp::from_micros(1)),
         };
         let bytes = crate::codec::encode(&old).expect("encode");
         let decoded = decode_session_record(&bytes).expect("an older record must decode");
+        assert_eq!(decoded.signed_in_at, Some(Timestamp::from_micros(1)));
         assert_eq!(decoded.sign_in, SignInMethod::Passkey);
         assert_eq!(decoded.origin, SessionOrigin::SignIn);
         assert_eq!(

@@ -444,6 +444,8 @@ paths:
         - name: realm
           in: path
           required: true
+          description: >
+            The name or the ID of the realm. A realm with that name wins.
           schema:
             type: string
       requestBody:
@@ -471,6 +473,8 @@ paths:
           description: >
             The caller is challenged: resend with a solved `captcha_token`.
             `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`.
+            Or the realm's network list refuses the caller's address: the body
+            has no such code, and a `captcha_token` does not help.
         "429":
           description: >
             Rate limited (`HEARTH_RATE_LIMITED`); retry after `Retry-After`
@@ -484,9 +488,11 @@ paths:
         First-party tokens only: a token issued to a third-party client is
         refused with 403 `forbidden`. Requires a step-up proof. An access
         token alone is one factor, so enrolling with it would turn a stolen
-        token into a permanent credential. Supply exactly one of `password`,
-        `totp_code`, or `assertion`. An account that holds none of those
-        credentials needs no proof.
+        token into a permanent credential. An account that holds TOTP or a
+        passkey supplies `totp_code`, or an `assertion` that verified the user;
+        an account that holds only a password supplies `password`. An account
+        that holds none of them, or whose user proved a second factor at
+        sign-in, needs no field within 5 minutes of the sign-in.
       operationId: webauthnRegisterBegin
       tags: [Auth]
       security:
@@ -614,6 +620,8 @@ paths:
       responses:
         "200":
           description: PublicKeyCredentialRequestOptions JSON
+        "403":
+          description: The realm's network list refuses the caller's address
 
   /webauthn/auth/complete:
     post:
@@ -673,10 +681,16 @@ paths:
                   sign_count:
                     type: integer
                     format: int64
+        "401":
+          description: The user is not active.
         "403":
           description: >
-            The caller is challenged: resend with a solved `captcha_token`.
-            `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`.
+            The realm is suspended or does not allow sign-in with a passkey,
+            or the caller is challenged: then `error_code` is
+            `HEARTH_ABUSE_CHALLENGE_REQUIRED`, and the caller resends with a
+            solved `captcha_token`. Or the realm's network list refuses the
+            caller's address: the body has no such code, and a `captcha_token`
+            does not help.
         "429":
           description: >
             Rate limited (`HEARTH_RATE_LIMITED`); retry after `Retry-After`
@@ -702,10 +716,11 @@ paths:
     delete:
       summary: Delete a WebAuthn credential
       description: >-
-        First-party tokens only. The body MUST carry a step-up proof — the
-        account password, a current TOTP code, or an assertion from an
-        enrolled passkey — as enrolment does; without one the answer is
-        403 step_up_required.
+        First-party tokens only. The body MUST carry the same step-up proof
+        as enrolment: a current TOTP code, or an assertion from an enrolled
+        passkey that verified the user. Without one the answer is
+        403 step_up_required, unless the user proved a second factor at a
+        sign-in within the last 5 minutes.
       operationId: webauthnDeleteCredential
       tags: [Auth]
       security:
@@ -745,6 +760,11 @@ paths:
           description: Credential deleted
         "403":
           description: Missing or wrong step-up proof (step_up_required), or a third-party client's token
+        "409":
+          description: >
+            The passkey is the last way to sign in to the account
+            (`error_code` `HEARTH_LAST_SIGN_IN_METHOD`). Add a password,
+            another passkey or an outside sign-in first.
         "429":
           description: >
             `too_many_attempts` (`error_code` `HEARTH_RATE_LIMITED`) — the
@@ -896,7 +916,9 @@ paths:
         "404":
           description: Realm not found
         "409":
-          description: The realm is archived or being deleted (HEARTH_REALM_ARCHIVED)
+          description: >-
+            The realm is archived or being deleted (HEARTH_REALM_ARCHIVED), or a
+            backup restore works on it (HEARTH_REALM_RESTORE_RUNNING)
 
   /admin/realms/{id}/unsuspend:
     post:
@@ -927,7 +949,9 @@ paths:
         "404":
           description: Realm not found
         "409":
-          description: The realm is archived or being deleted (HEARTH_REALM_ARCHIVED)
+          description: >-
+            The realm is archived or being deleted (HEARTH_REALM_ARCHIVED), or a
+            backup restore works on it (HEARTH_REALM_RESTORE_RUNNING)
 
   /admin/realms/{id}/branding:
     get:
@@ -1142,6 +1166,8 @@ paths:
       responses:
         "200":
           description: Backup archive
+        "503":
+          description: HEARTH_BACKUP_PASSPHRASE is not set on the server
 
   /admin/backup/restore:
     post:
@@ -1157,7 +1183,24 @@ paths:
               format: binary
       responses:
         "200":
-          description: Restore complete
+          description: >-
+            The restore ran. counts holds the created, skipped, overwritten and
+            errored records of each realm, records_not_restored the number that
+            was refused, returned the users and rights that the live realm did
+            not have, and errors the reasons. A realm with refused records stays
+            suspended when this restore created it.
+        "409":
+          description: >-
+            A realm of the archive cannot be restored now: it is live, being
+            deleted, already restored by this archive (mode=overwrite), or
+            another restore of it runs. When a part of the archive was restored,
+            the body holds the same fields as the 200 answer
+        "503":
+          description: HEARTH_BACKUP_PASSPHRASE is not set on the server
+        "507":
+          description: >-
+            The server has too little free space for the uploaded archive, or for
+            the records in its data directory. Nothing was restored
 
   # ── Admin — cluster ───────────────────────────────────────────────────────
   /admin/cluster/bootstrap:
@@ -1166,7 +1209,8 @@ paths:
       description: >-
         Accepted only on the lowest node ID of cluster.peers, while the node is
         not initialised. Any other node, an initialised node and a node with
-        cluster.join_existing answer 409.
+        cluster.join_existing answer 409. So does a node that holds data while
+        a peer is not confirmed to hold the same data.
       operationId: adminClusterBootstrap
       tags: [Cluster]
       responses:
@@ -1206,7 +1250,7 @@ paths:
         "400":
           description: Body is not valid JSON or contains an unknown field
         "409":
-          description: This node is not the leader
+          description: This node is not the leader, or it is already stepping down
         "422":
           description: target_node_id was supplied; targeted leadership transfer is not supported
         "503":
@@ -1491,7 +1535,7 @@ paths:
         content: {application/json: {schema: {$ref: '#/components/schemas/AdminAddAdditionalRoleRequest'}}}
       responses:
         "204": {description: Added}
-        "403": {description: The role holds permissions the caller lacks}
+        "403": {description: "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"}
         "404": {description: "No such organization, user or role"}
         "409": {description: The user is not a member of the organization}
   /admin/organizations/{id}/members/{user_id}/roles/{role_name}:
@@ -1560,6 +1604,7 @@ paths:
           description: The updated role
           content: {application/json: {schema: {$ref: '#/components/schemas/AdminRole'}}}
         "400": {description: "Invalid field, or `cycle_detected`: the role would inherit from itself"}
+        "403": {description: "The role would hold permissions the caller lacks, or the change takes an admin permission from somebody who outranks the caller, or takes such a holder over a token limit"}
         "404": {description: No such role in the realm}
         "413": {description: "`resource_exhausted`: the chain of parent roles would be more than 10 levels deep"}
     delete:
@@ -1687,7 +1732,7 @@ paths:
           description: The new assignment
           content: {application/json: {schema: {$ref: '#/components/schemas/AdminRoleAssignment'}}}
         "400": {description: The user is not a member of the organization that `org_id` names}
-        "403": {description: The role holds permissions the caller lacks}
+        "403": {description: "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"}
         "404": {description: No such user or role in the realm}
   /admin/audit:
     get:
@@ -1735,7 +1780,7 @@ paths:
         - {name: id, in: path, required: true, schema: {type: string}}
       responses:
         "201": {description: The role assignment}
-        "403": {description: The role holds permissions the caller lacks}
+        "403": {description: "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"}
         "404": {description: No such group or organization}
   /admin/roles/{id}/members:
     get:
@@ -1765,7 +1810,7 @@ paths:
       responses:
         "201": {description: The grant}
         "400": {description: The user is not a member of the organization that `org_id` names}
-        "403": {description: The caller does not hold the permission}
+        "403": {description: "The caller does not hold the permission, or the user holds admin permissions the caller lacks"}
         "404": {description: No such user or organization}
   /admin/users/{id}/permissions/{permission}:
     delete:

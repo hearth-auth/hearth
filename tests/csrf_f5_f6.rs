@@ -165,6 +165,7 @@ async fn make_session_cookie_header(state: &WebState) -> String {
                 .access_generation(realm.id(), user.id())
                 .expect("access generation"),
             &SessionContext {
+                limit_address: None,
                 ip_address: None,
                 user_agent_raw: None,
                 device_label: None,

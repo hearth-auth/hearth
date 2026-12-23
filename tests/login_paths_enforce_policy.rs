@@ -328,15 +328,8 @@ async fn step_up_grant(
     (status, body_text(response).await)
 }
 
-async fn passkey_login(
-    h: &common::TestHarness,
-    realm_name: &str,
-    user: &User,
-    authenticator: &webauthn_helper::TestAuthenticator,
-) -> axum::response::Response {
-    let app = build_web_app(h);
-    let begin = app
-        .clone()
+async fn passkey_begin(h: &common::TestHarness, realm_name: &str) -> axum::response::Response {
+    build_web_app(h)
         .oneshot(
             Request::builder()
                 .method("GET")
@@ -346,15 +339,34 @@ async fn passkey_login(
                 .expect("build begin"),
         )
         .await
-        .expect("begin");
+        .expect("begin")
+}
+
+async fn passkey_login(
+    h: &common::TestHarness,
+    realm_name: &str,
+    user: &User,
+    authenticator: &webauthn_helper::TestAuthenticator,
+) -> axum::response::Response {
+    let begin = passkey_begin(h, realm_name).await;
     assert_eq!(begin.status(), StatusCode::OK);
     let begin_json: serde_json::Value =
         serde_json::from_str(&body_text(begin).await).expect("begin JSON");
     let challenge = URL_SAFE_NO_PAD
         .decode(begin_json["challenge"].as_str().expect("challenge"))
         .expect("base64url");
+    passkey_complete(h, realm_name, user, authenticator, &challenge).await
+}
+
+async fn passkey_complete(
+    h: &common::TestHarness,
+    realm_name: &str,
+    user: &User,
+    authenticator: &webauthn_helper::TestAuthenticator,
+    challenge: &[u8],
+) -> axum::response::Response {
     let (cdj, auth_data, sig, _) = authenticator.build_verified_authentication_response(
-        &challenge,
+        challenge,
         ORIGIN,
         1,
         Some(&user.id().as_uuid().to_string()),
@@ -366,17 +378,18 @@ async fn passkey_login(
         "signature": URL_SAFE_NO_PAD.encode(&sig),
         "user_handle": URL_SAFE_NO_PAD.encode(user.id().as_uuid().to_string().as_bytes()),
     });
-    app.oneshot(
-        Request::builder()
-            .method("POST")
-            .uri(format!("/ui/realms/{realm_name}/login/passkey-complete"))
-            .header("host", RP_ID)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .expect("build complete"),
-    )
-    .await
-    .expect("complete")
+    build_web_app(h)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/ui/realms/{realm_name}/login/passkey-complete"))
+                .header("host", RP_ID)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("build complete"),
+        )
+        .await
+        .expect("complete")
 }
 
 #[tokio::test]
@@ -491,14 +504,15 @@ async fn a_deny_exception_inside_an_allowed_range_is_refused() {
 }
 
 #[tokio::test]
-async fn step_up_grant_from_a_denied_network_is_refused() {
+async fn the_removed_step_up_grant_opens_nothing() {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let (realm, _) = create_realm(&h, loopback_denied());
+    let (realm, _) = create_realm(&h, RealmConfig::default());
     let user = create_user(&h, &realm);
     let secret = enrol_totp(&h, &realm, &user);
 
     let (status, text) = step_up_grant(&h, &realm, &user, &secret).await;
-    assert_ne!(status, StatusCode::OK, "body: {text}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {text}");
+    assert!(text.contains("unsupported_grant_type"), "body: {text}");
     assert!(!text.contains("access_token"), "no tokens: {text}");
 }
 
@@ -524,7 +538,71 @@ async fn passkey_login_from_a_denied_network_is_refused() {
     let user = create_user(&h, &realm);
     let authenticator = enrol_passkey(&h, &realm, &user);
 
-    let response = passkey_login(&h, &realm_name, &user, &authenticator).await;
+    let begin = passkey_begin(&h, &realm_name).await;
+    assert_eq!(begin.status(), StatusCode::FORBIDDEN);
+
+    let options = hearth::identity::AuthenticationOptions {
+        rp_id: RP_ID.to_string(),
+    };
+    let challenge = h
+        .identity()
+        .start_webauthn_authentication(&realm, None, &options)
+        .expect("challenge");
+    let response = passkey_complete(&h, &realm_name, &user, &authenticator, &challenge).await;
     let cookies = set_cookies(&response);
     assert!(!has_session_cookie(&cookies), "no session: {cookies:?}");
+}
+
+#[tokio::test]
+async fn a_closed_realm_answers_the_same_to_every_password() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let (realm, realm_name) = create_realm(&h, RealmConfig::default());
+    let user = create_user(&h, &realm);
+    let app = build_web_app(&h);
+    h.identity()
+        .set_realm_suspended(
+            &realm,
+            true,
+            &hearth::audit::AuditContext {
+                actor: hearth::audit::Actor::System,
+                metadata: None,
+            },
+        )
+        .expect("suspend");
+    let uri = format!("/ui/realms/{realm_name}/login");
+
+    let mut answers = Vec::new();
+    for form in [None, Some(password()), Some("not-the-password".to_string())] {
+        let mut request = match form {
+            None => Request::builder().uri(&uri).body(Body::empty()),
+            Some(password) => Request::builder()
+                .method("POST")
+                .uri(&uri)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "email={}&password={password}",
+                    user.email()
+                ))),
+        }
+        .expect("request");
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+                [127, 0, 0, 1],
+                40_000,
+            ))));
+        let response = app.clone().oneshot(request).await.expect("response");
+        let cookies = set_cookies(&response);
+        assert!(!has_session_cookie(&cookies), "{cookies:?}");
+        answers.push((response.status(), body_text(response).await));
+    }
+
+    for (status, body) in &answers {
+        assert_eq!(*status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            body.contains("Sign-in is not available right now"),
+            "{body}"
+        );
+    }
+    assert_eq!(answers[1].1, answers[2].1);
 }

@@ -128,8 +128,10 @@ fn an_app_opened_while_its_browser_signs_out_gets_no_session() {
         &f.realm,
         &user,
         crate::identity::MfaProof::None,
+        None,
         generation,
         Some(&browser),
+        None,
     );
 
     f.assert_hook_ran();

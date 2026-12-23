@@ -1,17 +1,18 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use openraft::Membership;
 use tokio::sync::Notify;
-use tracing::{debug, error};
+use tracing::{debug, error, warn};
 
 use crate::cluster::engine::ELECTION_TIMEOUT_MAX_MS;
 use crate::cluster::log_store::RemovedMark;
 use crate::cluster::network::NodeInfoClient;
 use crate::cluster::state_machine::RetiredNodes;
 use crate::cluster::types::{HearthNode, HearthRaftConfig};
+use crate::core::LockUnpoisoned;
 
 const SILENCE_MS: u64 = 2 * ELECTION_TIMEOUT_MAX_MS;
 
@@ -22,7 +23,7 @@ const ASK_WAIT: Duration = Duration::from_millis(ELECTION_TIMEOUT_MAX_MS);
 #[derive(Debug)]
 pub(crate) struct Removal {
     removed: AtomicBool,
-    told: AtomicBool,
+    told: Mutex<BTreeSet<u64>>,
     wake: Notify,
     heard_ms: AtomicU64,
     origin: Instant,
@@ -32,7 +33,7 @@ impl Removal {
     pub(crate) fn new(removed: bool) -> Self {
         Self {
             removed: AtomicBool::new(removed),
-            told: AtomicBool::new(false),
+            told: Mutex::new(BTreeSet::new()),
             wake: Notify::new(),
             heard_ms: AtomicU64::new(0),
             origin: Instant::now(),
@@ -51,17 +52,25 @@ impl Removal {
         self.removed.load(Ordering::Acquire)
     }
 
-    pub(crate) fn told(&self) {
-        if !self.told.swap(true, Ordering::AcqRel) {
+    pub(crate) fn told(&self, peer: u64) {
+        let mut told = self.told.lock_unpoisoned();
+        if told.insert(peer) {
             self.wake.notify_one();
         }
     }
 
-    pub(crate) async fn wait_told(&self) {
-        while !self.told.load(Ordering::Acquire) {
-            self.wake.notified().await;
-        }
+    pub(crate) fn told_by(&self) -> BTreeSet<u64> {
+        self.told.lock_unpoisoned().clone()
     }
+}
+
+fn voters_agree(id: u64, told_by: &BTreeSet<u64>, voters: &BTreeSet<u64>) -> bool {
+    let others = voters.iter().filter(|voter| **voter != id).count();
+    let agree = told_by
+        .iter()
+        .filter(|peer| **peer != id && (others == 0 || voters.contains(peer)))
+        .count();
+    agree > others / 2
 }
 
 pub(crate) fn applied_removal(
@@ -72,9 +81,9 @@ pub(crate) fn applied_removal(
     retired.contains(&id) && committed.nodes().next().is_some() && committed.get_node(&id).is_none()
 }
 
-fn should_ask(now_ms: u64, heard_ms: u64, asked_ms: Option<u64>, knows_a_leader: bool) -> bool {
+fn should_ask(now_ms: u64, heard_ms: u64, asked_ms: Option<u64>, told: bool) -> bool {
     let quiet_since = |at: u64| now_ms.saturating_sub(at) >= SILENCE_MS;
-    knows_a_leader && quiet_since(heard_ms) && asked_ms.is_none_or(quiet_since)
+    (told || quiet_since(heard_ms)) && asked_ms.is_none_or(quiet_since)
 }
 
 pub(crate) fn start(
@@ -114,46 +123,47 @@ async fn ask_when_silent(
     let reports = raft.metrics();
     let mut ticks = tokio::time::interval(SILENCE_TICK);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut last_leader: Option<(u64, String)> = None;
     let mut asked_ms = None;
     loop {
         ticks.tick().await;
         if removal.is_removed() || reports.has_changed().is_err() {
             return;
         }
-        let (leads, leader) = {
+        let (leads, voters) = {
             let m = reports.borrow();
-            let leader = m.current_leader.filter(|l| *l != id).and_then(|l| {
-                let node = m.membership_config.membership().get_node(&l)?;
-                Some((l, node.addr.clone()))
-            });
-            (m.current_leader == Some(id), leader)
+            let membership = m.membership_config.membership();
+            let voters: Vec<(u64, String)> = membership
+                .voter_ids()
+                .filter(|voter| *voter != id)
+                .filter_map(|voter| Some((voter, membership.get_node(&voter)?.addr.clone())))
+                .collect();
+            (m.current_leader == Some(id), voters)
         };
-        if leads {
+        let told_by = removal.told_by();
+        if leads && told_by.is_empty() {
             removal.heard_from_leader();
             continue;
         }
-        if leader.is_some() {
-            last_leader = leader;
-        }
         let now_ms = removal.now_ms();
         let heard_ms = removal.heard_ms.load(Ordering::Acquire);
-        if !should_ask(now_ms, heard_ms, asked_ms, last_leader.is_some()) {
+        if !should_ask(now_ms, heard_ms, asked_ms, !told_by.is_empty()) {
             continue;
         }
-        let Some((leader, addr)) = last_leader.as_ref() else {
-            continue;
-        };
         asked_ms = Some(now_ms);
-        if let Err(e) = node_info.get(*leader, addr, ASK_WAIT).await {
-            debug!(
-                node_id = id,
-                leader = *leader,
-                error = %e,
-                "no AppendEntries from the leader for two election timeouts; asked it whether this \
-                 node was removed"
-            );
+        for (voter, addr) in voters.iter().filter(|(v, _)| !told_by.contains(v)) {
+            ask(id, *voter, addr, &node_info).await;
         }
+    }
+}
+
+async fn ask(id: u64, voter: u64, addr: &str, node_info: &NodeInfoClient) {
+    if let Err(e) = node_info.get(voter, addr, ASK_WAIT).await {
+        debug!(
+            node_id = id,
+            voter,
+            error = %e,
+            "asked a voter whether this node was removed"
+        );
     }
 }
 
@@ -165,9 +175,29 @@ async fn watch(
     retired: Arc<RetiredNodes>,
 ) {
     let mut reports = raft.metrics();
+    let mut warned_of = 0;
     let cause = loop {
-        if removal.told.load(Ordering::Acquire) {
-            break "a peer answered it REMOVED";
+        let told_by = removal.told_by();
+        if !told_by.is_empty() {
+            let voters = reports
+                .borrow()
+                .membership_config
+                .membership()
+                .voter_ids()
+                .collect();
+            if voters_agree(id, &told_by, &voters) {
+                break "a majority of the other voters answered it REMOVED";
+            }
+            if told_by.len() > warned_of {
+                warned_of = told_by.len();
+                warn!(
+                    node_id = id,
+                    ?told_by,
+                    ?voters,
+                    "a peer answered that this node was removed; it stays a member until a \
+                     majority of the other voters say so"
+                );
+            }
         }
         let set = retired.load();
         if set.contains(&id) {
@@ -183,7 +213,7 @@ async fn watch(
             }
         }
         tokio::select! {
-            () = removal.wait_told() => {}
+            () = removal.wake.notified() => {}
             changed = reports.changed() => {
                 if changed.is_err() {
                     return;
@@ -257,26 +287,32 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_node_asks_its_leader_at_most_once_per_two_election_timeouts() {
+    fn a_silent_node_asks_the_voters_at_most_once_per_two_election_timeouts() {
         let s = SILENCE_MS;
         assert!(
-            !should_ask(s - 1, 0, None, true),
+            !should_ask(s - 1, 0, None, false),
             "AppendEntries arrived recently"
         );
         assert!(
-            should_ask(s, 0, None, true),
+            should_ask(s, 0, None, false),
             "two election timeouts of silence"
         );
-        assert!(!should_ask(s, 0, None, false), "no leader known");
         assert!(
-            !should_ask(10 * s, 10 * s - 100, None, true),
+            should_ask(1, 0, None, true),
+            "a peer said REMOVED: asks the others at once"
+        );
+        assert!(
+            !should_ask(10 * s, 10 * s - 100, None, false),
             "AppendEntries arrive: never asks"
         );
         assert!(
             !should_ask(2 * s - 1, 0, Some(s), true),
             "asked within two election timeouts"
         );
-        assert!(should_ask(2 * s, 0, Some(s), true), "asks again after them");
+        assert!(
+            should_ask(2 * s, 0, Some(s), false),
+            "asks again after them"
+        );
     }
 
     #[tokio::test]
@@ -288,14 +324,40 @@ mod tests {
         assert!(removal.heard_ms.load(Ordering::Acquire) >= 5);
     }
 
+    #[test]
+    fn a_majority_of_the_other_voters_must_agree_that_a_node_was_removed() {
+        let agree = |id, told: &[u64], voters: &[u64]| {
+            voters_agree(
+                id,
+                &told.iter().copied().collect(),
+                &voters.iter().copied().collect(),
+            )
+        };
+        assert!(!agree(1, &[3], &[1, 2, 3]), "one voter of three");
+        assert!(agree(1, &[2, 3], &[1, 2, 3]));
+        assert!(!agree(4, &[3], &[1, 2, 3]), "a learner, told by one voter");
+        assert!(agree(4, &[1, 3], &[1, 2, 3]));
+        assert!(!agree(1, &[2, 3], &[1, 2, 3, 4, 5]));
+        assert!(agree(1, &[2, 3, 4], &[1, 2, 3, 4, 5]));
+        assert!(!agree(1, &[7, 8, 9], &[1, 2, 3]), "nodes that do not vote");
+        assert!(agree(1, &[2], &[1, 2]), "the only other voter");
+        assert!(agree(4, &[2], &[]), "no membership yet");
+    }
+
     #[tokio::test]
-    async fn a_peer_answer_wakes_the_watch() {
+    async fn each_new_peer_that_answers_removed_wakes_the_watch_once() {
         let removal = Removal::new(false);
-        removal.told();
-        removal.told();
-        tokio::time::timeout(std::time::Duration::from_secs(1), removal.wait_told())
-            .await
-            .expect("told before the wait");
+        let woken = || {
+            let wait = Duration::from_millis(20);
+            tokio::time::timeout(wait, removal.wake.notified())
+        };
+        for peer in [2, 3] {
+            removal.told(peer);
+            woken().await.expect("a new peer wakes the watch");
+            removal.told(peer);
+            assert!(woken().await.is_err(), "the same peer again does not");
+        }
+        assert_eq!(removal.told_by(), BTreeSet::from([2, 3]));
         assert!(!removal.is_removed(), "the watch, not the answer, sets it");
     }
 }

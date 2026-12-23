@@ -91,8 +91,10 @@ impl EmbeddedIdentityEngine {
             realm_id,
             &stored_code.user_id,
             stored_code.mfa_proof,
+            stored_code.auth_time,
             stored_code.access_generation,
             stored_code.authorizing_session_id.as_ref(),
+            stored_code.browser_address.clone(),
         )?;
 
         let family_id = uuid::Uuid::new_v4().to_string();
@@ -250,7 +252,7 @@ impl EmbeddedIdentityEngine {
         code_key: &[u8],
     ) -> Result<(StoredAuthorizationCode, Precondition), IdentityError> {
         let lock = self.code_exchange_lock(code_hash);
-        let _guard = lock.lock().expect("code_exchange_lock poisoned");
+        let _guard = lock.hold();
 
         let code_bytes = self
             .storage

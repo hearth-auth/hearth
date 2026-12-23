@@ -1,5 +1,6 @@
 use crate::core::{OrganizationId, RealmId, UserId};
 use crate::rbac::{Permission, RbacError, Scope, UserPermissionGrant};
+use crate::storage::Precondition;
 
 pub trait UserGrantEngine: Send + Sync {
     fn grant_user_permission(
@@ -37,6 +38,15 @@ pub trait UserGrantEngine: Send + Sync {
         role_name: &str,
         granted_by: Option<&UserId>,
     ) -> Result<(), RbacError>;
+
+    fn add_additional_role_while(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+        role_name: &str,
+        unchanged: &[Precondition],
+    ) -> Result<bool, RbacError>;
 
     fn remove_additional_role(
         &self,

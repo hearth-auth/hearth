@@ -1,4 +1,5 @@
 use crate::core::{OrganizationId, RealmId, UserId};
+pub(crate) use crate::storage::prefix_scan_end as prefix_end;
 
 use super::types::{AssignmentId, GroupId, GroupMember, RoleId, Scope};
 
@@ -6,6 +7,10 @@ pub(crate) const RBAC_KEY_PREFIX: &[u8] = b"rba:";
 
 pub(crate) const ROLE_PREFIX: &str = "rba:role:";
 pub(crate) const ROLE_NAME_PREFIX: &str = "rba:role:name:";
+pub(crate) const ROLE_LAST_USE_PREFIX: &str = "rba:role_use:";
+pub(crate) const GROUP_LAST_USE_PREFIX: &str = "rba:group_use:";
+pub(crate) const ROLE_HIERARCHY: &[u8] = b"rba:hierarchy:role";
+pub(crate) const GROUP_HIERARCHY: &[u8] = b"rba:hierarchy:group";
 pub(crate) const GROUP_PREFIX: &str = "rba:group:";
 pub(crate) const GROUP_SLUG_PREFIX: &str = "rba:group:slug:";
 pub(crate) const ASSIGN_USER_PREFIX: &str = "rba:assign:user:";
@@ -22,6 +27,14 @@ pub(crate) const ORG_ROLE_PREFIX: &str = "rba:org_role:";
 
 pub(crate) fn encode_role(role_id: &RoleId) -> Vec<u8> {
     format!("{ROLE_PREFIX}{}", role_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn encode_role_last_use(role_id: &RoleId) -> Vec<u8> {
+    format!("{ROLE_LAST_USE_PREFIX}{}", role_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn encode_group_last_use(group_id: &GroupId) -> Vec<u8> {
+    format!("{GROUP_LAST_USE_PREFIX}{}", group_id.as_uuid()).into_bytes()
 }
 
 pub(crate) fn role_scan_prefix() -> &'static [u8] {
@@ -229,6 +242,16 @@ pub(crate) fn encode_org_extra_role(
     .into_bytes()
 }
 
+pub(crate) fn decode_org_extra_role(key: &[u8]) -> Option<(OrganizationId, UserId, &str)> {
+    let rest = std::str::from_utf8(key)
+        .ok()?
+        .strip_prefix(ORG_ROLE_PREFIX)?;
+    let mut parts = rest.splitn(4, ':').skip(1);
+    let org = uuid::Uuid::parse_str(parts.next()?).ok()?;
+    let user = uuid::Uuid::parse_str(parts.next()?).ok()?;
+    Some((OrganizationId::new(org), UserId::new(user), parts.next()?))
+}
+
 pub(crate) fn org_extra_role_org_scan_prefix(
     realm_id: &RealmId,
     org_id: &OrganizationId,
@@ -257,14 +280,6 @@ pub(crate) fn org_extra_role_scan_prefix(
         user_id.as_uuid()
     )
     .into_bytes()
-}
-
-pub(crate) fn prefix_end(prefix: &[u8]) -> Vec<u8> {
-    let mut end = prefix.to_vec();
-    if let Some(last) = end.last_mut() {
-        *last = last.saturating_add(1);
-    }
-    end
 }
 
 #[cfg(test)]

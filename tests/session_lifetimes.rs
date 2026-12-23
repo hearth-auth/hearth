@@ -135,6 +135,7 @@ impl Rig {
                 },
                 MfaProof::None,
                 Some(browser),
+                None,
             )?
             .code()
             .to_string();
