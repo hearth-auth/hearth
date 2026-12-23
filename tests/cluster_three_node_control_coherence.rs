@@ -1763,6 +1763,7 @@ async fn a_par_request_uri_is_consumed_once_across_a_leader_change() {
                 request: None,
                 response_mode: None,
                 prompt: None,
+                max_age: None,
             },
         )
         .unwrap();
@@ -1866,6 +1867,7 @@ async fn a_device_code_is_redeemed_once_across_a_leader_change() {
             &hearth::identity::DeviceAuthorizationRequest {
                 client_id: client.clone(),
                 scope: Some("openid".to_string()),
+                resource: None,
             },
         )
         .unwrap();
@@ -1879,7 +1881,7 @@ async fn a_device_code_is_redeemed_once_across_a_leader_change() {
     let device_code = issued.device_code.clone();
     let redeem: Redeem = Arc::new(move |identity: &EmbeddedIdentityEngine| {
         identity
-            .poll_device_token(&realm, &device_code, &client, None)
+            .poll_device_token(&realm, &device_code, &client, None, None)
             .is_ok()
     });
     let wins =

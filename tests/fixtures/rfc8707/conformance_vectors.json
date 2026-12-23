@@ -7,15 +7,15 @@
     "name": "resource",
     "format": "absolute URI without fragment component",
     "repeatable": true,
-    "note": "If present, the aud claim in the issued token MUST include the resource URI"
+    "note": "If present, the aud claim in the issued token MUST be the resource URI"
   },
   "aud_binding_vectors": [
     {
       "id": "RES-01",
-      "description": "Authorization with resource indicator → aud is [base_audience, resource_uri]",
+      "description": "Authorization with resource indicator → aud is the resource URI alone",
       "spec": "RFC 8707 §2",
       "input": { "resource": "https://api.example.com" },
-      "expected_aud_type": "multi",
+      "expected_aud_type": "single",
       "expected_aud_contains": ["https://api.example.com"]
     },
     {
@@ -31,7 +31,7 @@
       "description": "Resource indicator preserved through token refresh rotation",
       "spec": "RFC 8707 §2 — resource binding MUST persist across token refresh",
       "input": { "resource": "https://mcp.example.com" },
-      "expected_aud_type": "multi",
+      "expected_aud_type": "single",
       "expected_aud_contains": ["https://mcp.example.com"],
       "verify_after_refresh": true
     }

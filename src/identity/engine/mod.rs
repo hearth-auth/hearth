@@ -63,7 +63,6 @@ mod scim_ids;
 mod scim_paging;
 mod scope_grant;
 mod search_merge;
-mod session_versions;
 mod sessions;
 mod sharded_cache;
 mod signing_keys;

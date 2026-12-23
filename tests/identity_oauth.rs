@@ -319,6 +319,7 @@ fn device_authorize_returns_valid_codes() {
             &DeviceAuthorizationRequest {
                 client_id: client.client_id().clone(),
                 scope: Some("openid".to_string()),
+                resource: None,
             },
         )
         .expect("device_authorize should succeed");
@@ -921,6 +922,7 @@ fn adversarial_device_polling_rate_limit() {
             &DeviceAuthorizationRequest {
                 client_id: client.client_id().clone(),
                 scope: Some("openid".to_string()),
+                resource: None,
             },
         )
         .expect("device authorize");
@@ -929,6 +931,7 @@ fn adversarial_device_polling_rate_limit() {
         &realm_id,
         &device_resp.device_code,
         client.client_id(),
+        None,
         None,
     );
     assert!(
@@ -940,6 +943,7 @@ fn adversarial_device_polling_rate_limit() {
         &realm_id,
         &device_resp.device_code,
         client.client_id(),
+        None,
         None,
     );
     assert!(

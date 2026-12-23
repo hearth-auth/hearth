@@ -228,6 +228,7 @@ impl Env {
                 &DeviceAuthorizationRequest {
                     client_id: self.client.clone(),
                     scope: None,
+                    resource: None,
                 },
             )
             .expect("device authorize")

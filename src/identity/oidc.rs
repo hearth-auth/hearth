@@ -922,6 +922,41 @@ pub struct JarClaims {
     pub response_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<u32>,
+}
+
+impl JarClaims {
+    pub(crate) fn into_request(
+        self,
+        client_id: ClientId,
+    ) -> Result<PushedAuthorizationRequest, crate::identity::IdentityError> {
+        let code_challenge_method = match self.code_challenge_method.as_deref() {
+            None => None,
+            Some("S256") => Some(CodeChallengeMethod::S256),
+            Some(_) => {
+                return Err(crate::identity::IdentityError::InvalidJar {
+                    reason: "code_challenge_method must be S256".to_string(),
+                })
+            }
+        };
+        Ok(PushedAuthorizationRequest {
+            client_id,
+            redirect_uri: self.redirect_uri.unwrap_or_default(),
+            scope: self.scope.unwrap_or_default(),
+            state: self.state.unwrap_or_default(),
+            resource: self.resource,
+            organization: self.organization,
+            response_type: self.response_type.unwrap_or_default(),
+            code_challenge: self.code_challenge.filter(|c| !c.is_empty()),
+            code_challenge_method,
+            nonce: self.nonce,
+            request: None,
+            response_mode: self.response_mode,
+            prompt: self.prompt,
+            max_age: self.max_age,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -939,6 +974,39 @@ pub struct PushedAuthorizationRequest {
     pub request: Option<String>,
     pub response_mode: Option<String>,
     pub prompt: Option<String>,
+    pub max_age: Option<u32>,
+}
+
+impl PushedAuthorizationRequest {
+    pub(crate) fn into_authorization_request(
+        self,
+        user_id: crate::core::UserId,
+    ) -> Result<AuthorizationRequest, crate::identity::IdentityError> {
+        let response_mode = self
+            .response_mode
+            .as_deref()
+            .map(str::parse::<ResponseMode>)
+            .transpose()
+            .map_err(|()| crate::identity::IdentityError::InvalidInput {
+                reason: "unsupported_response_mode".to_string(),
+            })?;
+        Ok(AuthorizationRequest {
+            client_id: self.client_id,
+            redirect_uri: self.redirect_uri,
+            scope: self.scope,
+            state: self.state,
+            resource: self.resource,
+            organization: self.organization,
+            response_type: self.response_type,
+            user_id,
+            code_challenge: self.code_challenge,
+            code_challenge_method: self.code_challenge_method,
+            nonce: self.nonce,
+            amr_values: Vec::new(),
+            response_mode,
+            request: None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -968,6 +1036,8 @@ pub struct StoredPushedAuthorizationRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) max_age: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) organization: Option<String>,
     pub(crate) created_at: Timestamp,
     pub(crate) expires_at: Timestamp,
@@ -989,6 +1059,7 @@ pub struct JwtBearerRequest {
     pub client_id: ClientId,
     pub assertion: String,
     pub scope: Option<String>,
+    pub resource: Option<String>,
     pub dpop_jkt: Option<String>,
 }
 
@@ -1036,12 +1107,14 @@ impl ClientCredentialsResponse {
 pub struct PendingDeviceAuthorization {
     pub client_id: ClientId,
     pub scope: Option<String>,
+    pub resource: Option<crate::core::Uri>,
 }
 
 #[derive(Debug, Clone)]
 pub struct DeviceAuthorizationRequest {
     pub client_id: ClientId,
     pub scope: Option<String>,
+    pub resource: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1075,6 +1148,8 @@ pub(crate) struct StoredDeviceCode {
     pub(crate) last_polled_at: Option<Timestamp>,
     #[serde(default)]
     pub(crate) mfa_proof: crate::identity::MfaProof,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resource: Option<crate::core::Uri>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
