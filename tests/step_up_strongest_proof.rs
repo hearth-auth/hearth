@@ -668,6 +668,7 @@ fn provider(realm: &RealmId, idp: &IdpId) -> IdpConfig {
         leeway_seconds: IdpConfig::default_leeway_seconds(),
         want_assertions_signed: false,
         trust_asserted_email: false,
+        allow_new_users: false,
         apple: None,
         created_at: SystemClock.now(),
         updated_at: SystemClock.now(),

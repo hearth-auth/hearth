@@ -41,6 +41,7 @@ impl NotFoundTemplate {
 #[derive(Template)]
 #[template(path = "ui/errors/forbidden.html")]
 pub(crate) struct ForbiddenTemplate {
+    pub(crate) message: &'static str,
     pub(crate) chrome: bool,
     pub(crate) active: &'static str,
     pub(crate) user_email: Option<String>,
@@ -57,6 +58,7 @@ pub(crate) struct ForbiddenTemplate {
 impl ForbiddenTemplate {
     pub(crate) fn new(user_email: Option<String>) -> Self {
         Self {
+            message: "You do not have permission to view this page.",
             chrome: true,
             active: "",
             user_email,
@@ -159,6 +161,17 @@ pub(crate) fn not_found_authed(
             inline_theme_css: state.inline_theme_css(),
         },
         StatusCode::NOT_FOUND,
+    )
+}
+
+pub(crate) fn forbidden(message: &'static str) -> Response {
+    render_status(
+        &ForbiddenTemplate {
+            message,
+            chrome: false,
+            ..ForbiddenTemplate::new(None)
+        },
+        StatusCode::FORBIDDEN,
     )
 }
 

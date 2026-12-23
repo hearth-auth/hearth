@@ -29,6 +29,6 @@ pub use state::{
     verify_federation_state_mac,
 };
 pub use types::{
-    AppleConfig, ConfirmLinkTicket, ExternalIdentity, FederationSecret, IdpConfig, IdpKind,
-    LinkMode, StateBag,
+    AppleConfig, ConfirmLinkTicket, ExternalIdentity, FederatedAddress, FederationSecret,
+    IdpConfig, IdpKind, LinkMode, StateBag,
 };
