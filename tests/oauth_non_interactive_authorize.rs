@@ -722,6 +722,7 @@ async fn realm_authorize_consumes_a_pushed_authorization_request() {
                     request: None,
                     response_mode: None,
                     prompt: None,
+                    max_age: None,
                 },
             )
             .expect("push authorization request")
@@ -789,6 +790,7 @@ async fn json_authorize_refuses_a_pushed_request_with_an_unsupported_response_mo
                     request: None,
                     response_mode: Some("query.jwt".into()),
                     prompt: None,
+                    max_age: None,
                 },
             )
             .expect("push authorization request")
@@ -950,6 +952,7 @@ impl Fixture {
             .push_authorization_request(
                 &self.realm,
                 &hearth::identity::PushedAuthorizationRequest {
+                    max_age: None,
                     organization: organization.map(String::from),
                     client_id: client.clone(),
                     redirect_uri: REDIRECT_URI.into(),
@@ -1266,6 +1269,7 @@ async fn authorize_a_pushed_prompt(
                     request: None,
                     response_mode: None,
                     prompt: prompt.map(str::to_string),
+                    max_age: None,
                 },
             )
             .expect("push");
@@ -1329,5 +1333,58 @@ async fn json_authorize_refuses_a_user_with_a_pending_required_action() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
         assert_eq!(body["error"], "required_actions_pending", "{uri}");
         assert!(body.get("code").is_none(), "{uri}: no code may be issued");
+    }
+}
+
+async fn push_form(
+    f: &Fixture,
+    client: &ClientId,
+    max_age: &str,
+) -> (StatusCode, serde_json::Value) {
+    let form = form_urlencoded::Serializer::new(String::new())
+        .append_pair("client_id", &client.as_uuid().to_string())
+        .append_pair("redirect_uri", REDIRECT_URI)
+        .append_pair("response_type", "code")
+        .append_pair("scope", "openid")
+        .append_pair("state", "s")
+        .append_pair("code_challenge", PKCE_CHALLENGE)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("max_age", max_age)
+        .finish();
+    let request = Request::builder()
+        .method("POST")
+        .uri("/as/par")
+        .header("x-realm-id", f.realm.as_uuid().to_string())
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(form))
+        .expect("request");
+    let resp = f.app().oneshot(request).await.expect("response");
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+    (status, serde_json::from_slice(&bytes).expect("JSON"))
+}
+
+#[tokio::test]
+async fn json_authorize_refuses_a_sign_in_older_than_max_age() {
+    let f = setup().await;
+    let client = f.register(ClientTrustLevel::FirstParty, false);
+    for (max_age, expected) in [("3600", StatusCode::OK), ("0", StatusCode::BAD_REQUEST)] {
+        let (status, pushed) = push_form(&f, &client, max_age).await;
+        assert_eq!(status, StatusCode::CREATED, "{pushed}");
+        let pushed = serde_json::json!({
+            "client_id": client.as_uuid().to_string(),
+            "request_uri": pushed["request_uri"],
+        })
+        .to_string();
+        let (status, body) = post_authorize(&f, "/authorize", &f.token, pushed, None).await;
+        assert_eq!(status, expected, "{max_age}: {body}");
+        if expected == StatusCode::BAD_REQUEST {
+            assert_eq!(body["error"], "login_required", "{body}");
+        }
+    }
+    for bad in ["-1", "soon"] {
+        let (status, body) = push_form(&f, &client, bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+        assert_eq!(body["error"], "invalid_request", "{bad}: {body}");
     }
 }

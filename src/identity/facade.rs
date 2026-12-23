@@ -414,6 +414,10 @@ identity_facade! {
             client_id: &ClientId,
             assertion: &str,
         ) -> Result<(), IdentityError>;
+        fn session_signed_in_at(
+            realm_id: &RealmId,
+            session_id: &SessionId,
+        ) -> Result<Option<crate::core::Timestamp>, IdentityError>;
         fn verify_jar(
             realm_id: &RealmId,
             client_id: &ClientId,

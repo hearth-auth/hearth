@@ -89,23 +89,57 @@ fn invalid_request(description: &str) -> Response {
         .into_response()
 }
 
-fn refuse_interactive_prompt(prompt: Option<&str>) -> Option<Response> {
-    let error = prompt?.split_whitespace().find_map(|value| match value {
-        "login" => Some("login_required"),
-        "consent" => Some("consent_required"),
-        "select_account" => Some("account_selection_required"),
-        _ => None,
-    })?;
-    Some(
-        (
+async fn refuse_interactive_request(
+    state: &AppState,
+    realm_id: &RealmId,
+    bearer: &crate::identity::TokenClaims,
+    prompt: Option<&str>,
+    max_age: Option<u32>,
+) -> Result<(), Response> {
+    let error = prompt
+        .unwrap_or_default()
+        .split_whitespace()
+        .find_map(|value| match value {
+            "login" => Some("login_required"),
+            "consent" => Some("consent_required"),
+            "select_account" => Some("account_selection_required"),
+            _ => None,
+        });
+    let error = match (error, max_age) {
+        (None, Some(max_age)) if !signed_in_within(state, realm_id, bearer, max_age).await? => {
+            Some("login_required")
+        }
+        (error, _) => error,
+    };
+    error.map_or(Ok(()), |error| {
+        Err((
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
                 "error": error,
-                "error_description": "the pushed prompt needs the browser authorization page",
+                "error_description": "the request needs the browser authorization page",
             })),
         )
-            .into_response(),
-    )
+            .into_response())
+    })
+}
+
+async fn signed_in_within(
+    state: &AppState,
+    realm_id: &RealmId,
+    bearer: &crate::identity::TokenClaims,
+    max_age: u32,
+) -> Result<bool, Response> {
+    let Ok(session_id) = bearer.sid.parse::<crate::core::SessionId>() else {
+        return Ok(false);
+    };
+    let signed_in_at = state
+        .identity
+        .session_signed_in_at(realm_id, &session_id)
+        .await
+        .map_err(|e| identity_error_to_response(&e).into_response())?;
+    let limit = i64::from(max_age) * 1_000_000;
+    Ok(signed_in_at
+        .is_some_and(|at| state.clock.now().as_micros().saturating_sub(at.as_micros()) <= limit))
 }
 
 async fn non_interactive_authorization_request(
@@ -147,9 +181,14 @@ async fn non_interactive_authorization_request(
             }
         }
 
-        if let Some(refusal) = refuse_interactive_prompt(stored.prompt.as_deref()) {
-            return Err(refusal);
-        }
+        refuse_interactive_request(
+            state,
+            realm_id,
+            bearer,
+            stored.prompt.as_deref(),
+            stored.max_age,
+        )
+        .await?;
 
         let Ok(response_mode) = stored
             .response_mode
@@ -284,6 +323,7 @@ pub(super) struct HttpParRequest {
     request_uri: Option<String>,
     response_mode: Option<String>,
     prompt: Option<String>,
+    max_age: Option<String>,
     #[serde(default)]
     organization: Option<String>,
 }
@@ -404,6 +444,14 @@ async fn par_handler(
         None => None,
     };
 
+    let max_age = match body.max_age.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(secs) => match secs.parse::<u32>() {
+            Ok(secs) => Some(secs),
+            Err(_) => return invalid_request("max_age must be a non-negative integer"),
+        },
+    };
+
     let request = PushedAuthorizationRequest {
         organization: body.organization.filter(|o| !o.is_empty()),
         client_id,
@@ -418,6 +466,7 @@ async fn par_handler(
         request: body.request,
         response_mode: body.response_mode,
         prompt: body.prompt,
+        max_age,
     };
 
     match state

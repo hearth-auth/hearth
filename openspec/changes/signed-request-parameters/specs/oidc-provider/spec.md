@@ -61,3 +61,14 @@ Beside a `request` JWT, Hearth SHALL ignore the same parameters in the query or 
 #### Scenario: A pending password change
 - **WHEN** a user who must change their password is named by the bearer token
 - **THEN** the answer is `400` with `error: "required_actions_pending"` and no code
+
+### Requirement: Every form of an authorization request can carry max_age
+`max_age` SHALL count in the query, in a request object, in a pushed form and in a pushed request object. A pushed `max_age` that is not a non-negative integer SHALL be refused with `400 invalid_request`. The browser page SHALL ask for a new sign-in when the last one is older, and SHALL finish the same request afterwards, also when it came from a single-use `request_uri` or request object. `POST /authorize` with a JSON body SHALL answer `400 login_required` instead.
+
+#### Scenario: A pushed max_age and an older sign-in
+- **WHEN** a signed-in browser opens a pushed request with `max_age=0`
+- **THEN** the user signs in again and the app gets a code
+
+#### Scenario: The JSON endpoint and an older sign-in
+- **WHEN** a client pushes `max_age=0` and sends the `request_uri` to the JSON endpoint
+- **THEN** the answer is `400` with `error: "login_required"` and no code

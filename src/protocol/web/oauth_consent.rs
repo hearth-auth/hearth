@@ -186,13 +186,15 @@ async fn authorize_get_impl(
     else {
         return super::reauthentication::invalid_max_age(state, realm, &params).await;
     };
+    let single_use = (q.request.is_some() || q.request_uri.is_some())
+        .then(|| super::reauthentication::plain_query(&params, max_age.as_deref()));
     if let Some(resp) = super::reauthentication::reauthentication_gate(
         state,
         realm,
         session,
         &params,
         freshness,
-        raw_query.unwrap_or_default(),
+        single_use.as_deref().or(raw_query).unwrap_or_default(),
         now,
     )
     .await
@@ -227,8 +229,7 @@ async fn authorize_params(
         ));
     }
     if let Some(ref request_uri) = q.request_uri {
-        let params = par_params(state, realm, q, request_uri).await?;
-        return Ok((params, None));
+        return par_params(state, realm, q, request_uri).await;
     }
 
     let Ok(client_uuid) = uuid::Uuid::parse_str(&q.client_id) else {
@@ -356,7 +357,7 @@ async fn par_params(
     realm: &RealmId,
     q: &AuthorizeQuery,
     request_uri: &str,
-) -> Result<AuthorizeParams, Response> {
+) -> Result<(AuthorizeParams, Option<String>), Response> {
     let stored = match state.identity.consume_par(realm, request_uri).await {
         Ok(s) => s,
         Err(IdentityError::InvalidPushedAuthorizationRequest) => {
@@ -390,7 +391,8 @@ async fn par_params(
         Some(r) => Some(registered_resource_or_refusal(state, realm, r).await?),
     };
 
-    Ok(AuthorizeParams {
+    let max_age = stored.max_age.map(|secs| secs.to_string());
+    let params = AuthorizeParams {
         client_id: stored.client_id,
         redirect_uri: stored.redirect_uri,
         scope: stored.scope,
@@ -405,7 +407,8 @@ async fn par_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
-    })
+    };
+    Ok((params, max_age))
 }
 
 fn pending_consent_key(

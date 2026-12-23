@@ -9,7 +9,8 @@ dropped a pushed `prompt` and a pending required action.
 
 - **BREAKING** Parameters beside `request` are ignored, at `/authorize` and at `/as/par`.
 - **BREAKING** `request` together with `request_uri` is refused, and `request_uri` cannot be pushed.
-- `max_age` in a request object sent to `/authorize` is honoured.
+- `max_age` is honoured in a request object and in a pushed request, also when a `request_uri` goes to the JSON endpoint.
+- A pushed request that needs a new sign-in finishes after it.
 - A push may carry its parameters in the request object alone.
 - The JSON authorization endpoint refuses a pushed `prompt` that needs a page, and a user with a
   pending required action.
@@ -17,7 +18,7 @@ dropped a pushed `prompt` and a pending required action.
 ## Capabilities
 
 ### Modified Capabilities
-- `oidc-provider`: the request-object rules, and two new requirements.
+- `oidc-provider`: the request-object rules, and four new requirements.
 
 ## Impact
 

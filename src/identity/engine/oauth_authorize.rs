@@ -289,35 +289,12 @@ impl EmbeddedIdentityEngine {
         };
         let signed = self
             .verify_jar(realm_id, &request.client_id, jar_jwt)?
-            .into_request(request.client_id.clone())?;
-        let response_mode = Self::supported_response_mode(signed.response_mode.as_deref())?;
-
+            .into_request(request.client_id.clone())?
+            .into_authorization_request(request.user_id.clone())?;
         Ok(Some(AuthorizationRequest {
-            organization: signed.organization,
-            client_id: signed.client_id,
-            redirect_uri: signed.redirect_uri,
-            scope: signed.scope,
-            state: signed.state,
-            resource: signed.resource,
-            response_type: signed.response_type,
-            user_id: request.user_id.clone(),
-            code_challenge: signed.code_challenge,
-            code_challenge_method: signed.code_challenge_method,
-            nonce: signed.nonce,
             amr_values: request.amr_values.clone(),
-            response_mode,
-            request: None,
+            ..signed
         }))
-    }
-
-    fn supported_response_mode(mode: Option<&str>) -> Result<Option<ResponseMode>, IdentityError> {
-        mode.map(|mode| {
-            mode.parse::<ResponseMode>()
-                .map_err(|()| IdentityError::InvalidInput {
-                    reason: "unsupported_response_mode".to_string(),
-                })
-        })
-        .transpose()
     }
 
     fn authorization_client(
@@ -477,7 +454,10 @@ impl EmbeddedIdentityEngine {
         browser_session: Option<&SessionId>,
     ) -> Result<(Option<SessionId>, Option<crate::core::Timestamp>), IdentityError> {
         Ok(match (bearer_session, browser_session) {
-            (Some(sid), _) => (Some(sid), None),
+            (Some(sid), _) => {
+                let signed_in_at = self.session_signed_in_at(realm_id, &sid)?;
+                (Some(sid), signed_in_at)
+            }
             (None, Some(sid)) => self
                 .get_session(realm_id, sid)?
                 .filter(|s| s.user_id() == &request.user_id)
@@ -663,6 +643,18 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         }
     }
 
+    fn session_signed_in_at(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<crate::core::Timestamp>, IdentityError> {
+        let mut first = session_id.clone();
+        while let Some(parent) = self.session_parent(realm_id, &first)? {
+            first = parent;
+        }
+        Ok(self.get_session(realm_id, &first)?.map(|s| s.created_at()))
+    }
+
     fn verify_jar(
         &self,
         realm_id: &RealmId,
@@ -753,6 +745,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
             nonce: effective.nonce,
             response_mode: effective.response_mode,
             prompt: effective.prompt.filter(|p| !p.is_empty()),
+            max_age: effective.max_age,
             organization: effective.organization.filter(|o| !o.is_empty()),
             created_at: now,
             expires_at,
