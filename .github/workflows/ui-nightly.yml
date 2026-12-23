@@ -196,6 +196,12 @@ jobs:
 
       # ── Reporting (all legs) ────────────────────────────────────────────────
 
+      - name: Show the server's log
+        if: failure()
+        run: |
+          grep -a "refusing connection" hearth.log | tail -n 20 || true
+          tail -n 200 hearth.log
+
       - name: Upload Playwright report (${{ matrix.browser }})
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
