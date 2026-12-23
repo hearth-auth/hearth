@@ -44,6 +44,7 @@ pub struct SamlResponse {
     pub destination: Option<String>,
     pub issuer: String,
     pub status_code: String,
+    pub status_detail: Option<String>,
     pub assertions: Vec<Assertion>,
 }
 
@@ -149,6 +150,7 @@ enum Node {
     Response,
     Status,
     StatusCode,
+    StatusDetail,
     ResponseIssuer,
     Assertion,
     AssertionIssuer,
@@ -176,6 +178,7 @@ impl Node {
             Some(Node::Response) if is(ns::SAML, "Assertion") => Node::Assertion,
             Some(Node::Response) if is(ns::SAML, "EncryptedAssertion") => Node::Encrypted,
             Some(Node::Status) if is(ns::SAMLP, "StatusCode") => Node::StatusCode,
+            Some(Node::StatusCode) if is(ns::SAMLP, "StatusCode") => Node::StatusDetail,
             Some(Node::Assertion) if is(ns::SAML, "Issuer") => Node::AssertionIssuer,
             Some(Node::Assertion) if is(ns::SAML, "Subject") => Node::Subject,
             Some(Node::Assertion) if is(ns::SAML, "Conditions") => Node::Conditions,
@@ -235,6 +238,7 @@ struct ResponseParser {
     destination: Option<String>,
     response_issuer: Option<String>,
     status_code: Option<String>,
+    status_detail: Option<String>,
     seen_response_issuer: bool,
     seen_status: bool,
     seen_status_code: bool,
@@ -277,6 +281,7 @@ impl ResponseParser {
                 once(&mut self.seen_status_code, "<samlp:StatusCode> in Status")?;
                 self.status_code = e.attr("Value");
             }
+            Node::StatusDetail => self.status_detail = e.attr("Value"),
             Node::ResponseIssuer => {
                 once(&mut self.seen_response_issuer, "<saml:Issuer> in Response")?;
             }
@@ -437,6 +442,7 @@ impl ResponseParser {
             status_code: self
                 .status_code
                 .ok_or_else(|| parse_err("missing StatusCode"))?,
+            status_detail: self.status_detail,
             assertions: self.assertions,
         })
     }
@@ -456,25 +462,42 @@ impl SamlResponse {
     pub fn is_success(&self) -> bool {
         self.status_code.ends_with("status:Success")
     }
+
+    pub(super) fn assertions_of_success(&self) -> Result<&[Assertion], IdentityError> {
+        if !self.is_success() {
+            let codes = [Some(&self.status_code), self.status_detail.as_ref()];
+            let names: Vec<&str> = codes
+                .into_iter()
+                .flatten()
+                .map(|c| status_name(c))
+                .collect();
+            return Err(IdentityError::Saml(SamlError::ProviderRefused {
+                status: names.join(", "),
+            }));
+        }
+        if self.assertions.is_empty() {
+            return Err(parse_err("no assertion in Response"));
+        }
+        Ok(&self.assertions)
+    }
+}
+
+fn status_name(code: &str) -> &str {
+    code.strip_prefix("urn:oasis:names:tc:SAML:2.0:status:")
+        .filter(|name| {
+            (1..=40).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+        .unwrap_or("unknown status")
 }
 
 pub fn extract_and_validate_assertion(
     resp: &SamlResponse,
     p: &ValidateParams<'_>,
 ) -> Result<Assertion, IdentityError> {
-    if !resp.is_success() {
-        return Err(IdentityError::Saml(SamlError::InvalidAuthnRequest {
-            reason: format!("non-success status: {}", resp.status_code),
-        }));
-    }
-
-    if resp.assertions.is_empty() {
-        return Err(parse_err("no assertions in Response"));
-    }
-    if resp.assertions.len() > 1 {
+    let [a] = resp.assertions_of_success()? else {
         return Err(parse_err("multiple assertions not supported"));
-    }
-    let a = resp.assertions[0].clone();
+    };
+    let a = a.clone();
 
     if let Some(ref d) = resp.destination {
         if d != p.acs_url {
