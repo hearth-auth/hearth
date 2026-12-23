@@ -63,7 +63,7 @@ pub(super) fn build_router(
         Arc::clone(&engines.rbac),
         Arc::clone(&audit_chain.audit),
         Arc::clone(&onboarding_service),
-        web::CookieSecret::random(),
+        web::CookieSecret::from_bytes(engines.identity.web_cookie_secret()?),
         Some(Arc::clone(&onboarding.email_service)),
         Arc::clone(&node.clock),
     )
@@ -385,6 +385,9 @@ fn server_limits(config: &Config, per_ip_exempt: TrustedProxies) -> http::limits
         per_ip_exempt,
         http2_keepalive_interval: (config.operational.http2_keepalive_interval_secs > 0)
             .then(|| Duration::from_secs(config.operational.http2_keepalive_interval_secs)),
+        max_restore_upload_bytes: usize::try_from(config.operational.max_restore_upload_mb)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(1024 * 1024),
         idle_timeout: http::limits::IDLE_TIMEOUT,
     }
 }

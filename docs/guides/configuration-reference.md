@@ -174,7 +174,7 @@ Embedded storage engine tuning. These control WAL, memtable, and hot tier behavi
 | `data_dir` | string | `"./data"` | Directory for WAL files, SSTs, and metadata. Created if it does not exist. In `--dev` mode the effective data directory follows a three-level precedence rule — see [`--dev` mode and `HEARTH_DEV_DATA_DIR`](#--dev-mode-and-hearth_dev_data_dir) below. |
 | `wal_max_size_bytes` | integer | `268435456` (256 MiB) | WAL file rotation threshold. A rotation first flushes the memtable to an SST, and writes wait for that flush. So that this flush is small, the memtable is also flushed, without stopping writes, when the WAL reaches 1/32 of this size before the threshold (8 MiB before it at the default). |
 | `memtable_flush_bytes` | integer | `67108864` (64 MiB) | Memtable size threshold before flushing to an SST file. |
-| `hot_tier_capacity` | integer | auto | When set, uses this exact number of hot tier entries. When omitted, auto-sizes from system memory (or `hot_tier_max_memory` if set). |
+| `hot_tier_capacity` | integer | auto | When set, uses this exact number of hot tier entries. When omitted, auto-sizes from the available memory, or from the memory limit of the container when that is smaller (or from `hot_tier_max_memory` if set). |
 | `hot_tier_max_memory` | integer | none | Maximum bytes to allocate for the hot tier. Overrides system memory detection during auto-sizing. Ignored when `hot_tier_capacity` is explicitly set. |
 | `hot_tier_per_realm_metrics` | bool | `true` | Export `hearth_storage_hot_tier_evictions_by_realm_total` and `hearth_storage_hot_tier_promotions_by_realm_total` with a `realm` label. The hot tier is one cache shared by every tenant, so the unlabelled totals cannot name the realm whose working set the tier holds, nor the realm evicting the others. Costs one Prometheus series per realm on each of the two counters; set `false` when the realm count makes that too expensive. The unlabelled totals are kept either way. |
 | `fsync` | bool | `true` | Whether to `fsync` WAL writes. **MUST be `true` in production.** Dev mode disables this for faster iteration. |
@@ -428,6 +428,7 @@ one is refused at start.
 | `header_read_timeout_secs` | integer | `10` | Seconds a client has to send its first bytes and each complete set of HTTP/1.1 request headers. The pause between two requests is not counted. Must be greater than 0. |
 | `tls_handshake_timeout_secs` | integer | `10` | Seconds a client has to complete the TLS handshake on the HTTPS listener. Must be greater than 0. |
 | `http2_keepalive_interval_secs` | integer | `30` | Seconds between HTTP/2 keep-alive `PING`s (HTTP(S) listener); a peer that does not acknowledge within 20 s is disconnected. `0` disables pings. |
+| `max_restore_upload_mb` | integer | `1024` | Largest upload in MiB that `POST /admin/backup/restore` accepts; a larger one is answered with `413`. The upload is written to the temporary directory (`$TMPDIR`, else `/tmp`), which needs that much free space. Must be greater than 0. `hearth backup restore` has no such limit. |
 
 Together, `max_connections_per_ip`, `header_read_timeout_secs`, `tls_handshake_timeout_secs` and `request_timeout_secs` stop one client from holding every connection slot with requests that it never finishes or responses that it never reads.
 
@@ -568,9 +569,9 @@ email:
 ```
 
 > **Email OTP key.** Email OTP codes are HMAC'd under a key derived (domain-separated) from
-> the process's random cookie secret, so the key is always secret and no dedicated variable is
-> needed. An email OTP verifies only on the process that issued it — the same scope as the
-> login cookies it completes.
+> the server's random cookie secret, so the key is always secret and no dedicated variable is
+> needed. The server makes the cookie secret at its first start and stores it, sealed with the
+> storage key when one is set. It is the same after a restart and on every node of a cluster.
 
 ### `sms` (removed)
 
@@ -2156,6 +2157,7 @@ Every field's default value at a glance.
 | `operational` | `header_read_timeout_secs` | `10` |
 | `operational` | `tls_handshake_timeout_secs` | `10` |
 | `operational` | `http2_keepalive_interval_secs` | `30` |
+| `operational` | `max_restore_upload_mb` | `1024` |
 | `operational.user_create` | `max_in_flight` | `64` |
 | `operational.user_create` | `max_queue_wait_ms` | `250` |
 | `operational.user_create` | `retry_after_secs` | `1` |

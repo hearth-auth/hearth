@@ -56,6 +56,7 @@ struct KeyValues {
     jwks: String,
     saml_certificate: Vec<u8>,
     dpop_nonce_secret: [u8; 32],
+    web_cookie_secret: [u8; 32],
 }
 
 fn key_values(engine: &Arc<dyn IdentityEngine>, realm: &RealmId) -> KeyValues {
@@ -69,6 +70,7 @@ fn key_values(engine: &Arc<dyn IdentityEngine>, realm: &RealmId) -> KeyValues {
         dpop_nonce_secret: engine
             .get_realm_dpop_nonce_secret(realm)
             .expect("dpop nonce secret"),
+        web_cookie_secret: engine.web_cookie_secret().expect("cookie secret"),
     }
 }
 

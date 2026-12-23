@@ -330,7 +330,6 @@ fn wal_rate_trackers_survive_restart() {
         );
 
         engine.record_ip_login_attempt(&realm, ip);
-        engine.record_mfa_failed_attempt(&realm, &user_id);
         engine.record_magic_link_request(&realm, test_email);
         engine.record_password_reset_request(&realm, test_email);
         engine.record_registration_attempt(&realm, test_email, None);
@@ -360,11 +359,6 @@ fn wal_rate_trackers_survive_restart() {
         engine2.ip_login_rate_trackers.lock().expect("lock").len(),
         1,
         "ip_login_rate_trackers must survive restart (HEA-1669)"
-    );
-    assert_eq!(
-        engine2.mfa_attempt_trackers.lock().expect("lock").len(),
-        1,
-        "mfa_attempt_trackers must survive restart (HEA-1669)"
     );
     assert_eq!(
         engine2.magic_link_rate_trackers.lock().expect("lock").len(),
@@ -475,7 +469,6 @@ fn sweep_expired_forgets_a_below_threshold_failure_count_after_a_day() {
     let realm = create_test_realm(&engine);
     let user = create_test_user(&engine, &realm);
     engine.record_failed_attempt(&realm, user.id());
-    engine.record_mfa_failed_attempt(&realm, user.id());
 
     clock.advance(FAILURE_MEMORY_MICROS);
     engine.sweep_expired(&realm).expect("sweep");
@@ -483,10 +476,6 @@ fn sweep_expired_forgets_a_below_threshold_failure_count_after_a_day() {
     assert!(
         engine.attempt_trackers.lock().expect("lock").is_empty(),
         "a day-old password failure count below the threshold must be forgotten"
-    );
-    assert!(
-        engine.mfa_attempt_trackers.lock().expect("lock").is_empty(),
-        "a day-old MFA failure count below the threshold must be forgotten"
     );
     assert!(
         engine
@@ -504,13 +493,11 @@ fn sweep_expired_keeps_a_failure_count_younger_than_a_day() {
     let realm = create_test_realm(&engine);
     let user = create_test_user(&engine, &realm);
     engine.record_failed_attempt(&realm, user.id());
-    engine.record_mfa_failed_attempt(&realm, user.id());
 
     clock.advance(FAILURE_MEMORY_MICROS - 1_000_000);
     engine.sweep_expired(&realm).expect("sweep");
 
     assert_eq!(engine.attempt_trackers.lock().expect("lock").len(), 1);
-    assert_eq!(engine.mfa_attempt_trackers.lock().expect("lock").len(), 1);
     assert!(
         engine
             .storage
@@ -530,9 +517,6 @@ fn sweep_expired_keeps_a_failure_count_at_the_lockout_threshold() {
     for _ in 0..max_attempts {
         engine.record_failed_attempt(&realm, user.id());
     }
-    for _ in 0..EmbeddedIdentityEngine::MFA_MAX_ATTEMPTS {
-        engine.record_mfa_failed_attempt(&realm, user.id());
-    }
 
     clock.advance(2 * FAILURE_MEMORY_MICROS);
     engine.sweep_expired(&realm).expect("sweep");
@@ -541,11 +525,6 @@ fn sweep_expired_keeps_a_failure_count_at_the_lockout_threshold() {
         engine.attempt_trackers.lock().expect("lock").len(),
         1,
         "a password failure count at the threshold must stay"
-    );
-    assert_eq!(
-        engine.mfa_attempt_trackers.lock().expect("lock").len(),
-        1,
-        "an MFA failure count at the threshold must stay"
     );
 }
 

@@ -124,7 +124,8 @@ spec:
               mountPath: /etc/hearth/tls
               readOnly: true
             {{- end }}
-            # readOnlyRootFilesystem requires a writable /tmp
+            # readOnlyRootFilesystem requires a writable /tmp; a backup or a
+            # restore writes its archive there
             - name: tmp
               mountPath: /tmp
           # httpGet.scheme follows the TLS setting (HTTPS when the listener
@@ -156,7 +157,8 @@ spec:
                 path: tls.key
         {{- end }}
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: {{ .Values.tmpSizeLimit }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

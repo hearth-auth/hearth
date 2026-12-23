@@ -204,6 +204,7 @@ impl StorageEngine for HookedStorage {
         key: &[u8],
         value: &[u8],
     ) -> Result<bool, StorageError> {
+        self.run_hook(Moment::BeforeWrite, key);
         let done = self.inner.put_if_absent(realm_id, key, value);
         if done.is_ok() {
             self.run_hook(Moment::AfterWrite, key);
