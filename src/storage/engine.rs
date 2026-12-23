@@ -610,6 +610,32 @@ impl EmbeddedStorageEngine {
         }
     }
 
+    fn enqueue_checked(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        let mut unmet = false;
+        let enqueued = self.enqueue_applying(realm_id, puts, deletes, || {
+            for condition in conditions {
+                let stored = self.get_uncached(realm_id, &condition.key)?;
+                if !condition.holds(stored.as_deref()) {
+                    unmet = true;
+                    return Err(StorageError::Io(std::io::Error::other(
+                        "a precondition of the batch does not hold",
+                    )));
+                }
+            }
+            Ok(())
+        });
+        if unmet {
+            return Ok(None);
+        }
+        enqueued.map(Some)
+    }
+
     fn batch_entry(
         &self,
         realm_id: &RealmId,
@@ -1047,23 +1073,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         #[cfg(any(test, feature = "test-hooks"))]
         Self::run_hook(&self.pre_wal_hook);
 
-        let mut unmet = false;
-        let enqueued = self.enqueue_applying(realm_id, puts, deletes, || {
-            for condition in conditions {
-                let stored = self.get_uncached(realm_id, &condition.key)?;
-                if !condition.holds(stored.as_deref()) {
-                    unmet = true;
-                    return Err(StorageError::Io(std::io::Error::other(
-                        "a precondition of the batch does not hold",
-                    )));
-                }
-            }
-            Ok(())
-        });
-        if unmet {
-            return Ok(None);
-        }
-        enqueued.map(Some)
+        self.enqueue_checked(realm_id, conditions, puts, deletes)
     }
 
     fn increment_u64(&self, realm_id: &RealmId, key: &[u8]) -> Result<u64, StorageError> {
@@ -1072,10 +1082,21 @@ impl StorageEngine for EmbeddedStorageEngine {
                 "increment_u64 mutex poisoned",
             )));
         };
-        let next =
-            super::decode_u64_counter(self.get(realm_id, key)?.as_deref())?.saturating_add(1);
-        self.put(realm_id, key, &next.to_le_bytes())?;
-        Ok(next)
+        loop {
+            let expected = self.get_uncached(realm_id, key)?;
+            let next = super::decode_u64_counter(expected.as_deref())?.saturating_add(1);
+            #[cfg(any(test, feature = "test-hooks"))]
+            Self::run_hook(&self.pre_wal_hook);
+            let condition = Precondition {
+                key: key.to_vec(),
+                expected,
+            };
+            let row = (key.to_vec(), next.to_le_bytes().to_vec());
+            if let Some(handle) = self.enqueue_checked(realm_id, &[condition], &[row], &[])? {
+                self.await_batch_durable(handle)?;
+                return Ok(next);
+            }
+        }
     }
 
     fn write_batch(

@@ -85,6 +85,30 @@ fn increment_u64_does_not_wait_for_the_put_if_absent_lock() {
 }
 
 #[test]
+fn increment_u64_keeps_a_conditional_write_that_lands_just_before_its_log_record() {
+    let (_dir, engine) = setup_engine();
+    let engine = Arc::new(engine);
+    let realm = RealmId::generate();
+    let once = std::sync::atomic::AtomicBool::new(true);
+    let (inner, key_realm) = (Arc::downgrade(&engine), realm.clone());
+    engine.set_pre_wal_hook(Arc::new(move || {
+        if once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let inner = inner.upgrade().expect("engine");
+            assert!(inner
+                .write_batch_if(
+                    &key_realm,
+                    &[Precondition::absent(b"ctr".to_vec())],
+                    &[(b"ctr".to_vec(), 41_u64.to_le_bytes().to_vec())],
+                    &[],
+                )
+                .expect("conditional write"));
+        }
+    }));
+
+    assert_eq!(engine.increment_u64(&realm, b"ctr").expect("increment"), 42);
+}
+
+#[test]
 fn increment_u64_refuses_a_corrupted_counter() {
     let (_dir, engine) = setup_engine();
     let realm = RealmId::generate();

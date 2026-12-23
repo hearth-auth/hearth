@@ -489,6 +489,13 @@ Raft messages. The `CHANGELOG.md` entry of such a release says so. Before a full
 restart, copy each node's whole data directory (including `raft.db`) aside, so that you can roll
 back.
 
+### Upgrading a cluster to conditional writes
+
+The release after v4.18.6 adds a Raft command, the conditional batch write. An older node cannot
+read it: once a newer leader sends one, replication to that node stops until the node is
+upgraded. Stop all nodes, upgrade all of them, then start them. A rollback after the first such
+write needs the copied data directories.
+
 <a id="cluster-purged-log-upgrade"></a>
 
 ### Upgrading a cluster whose Raft logs were purged

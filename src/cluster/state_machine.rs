@@ -569,7 +569,9 @@ impl HearthStateMachine {
 
         let (e_realm, e_puts, e_deletes) = (realm.clone(), puts.clone(), deletes.clone());
         let success = spawn_blocking(move || {
-            for condition in &conditions {
+            let marker = conditional_marker_key(log_index);
+            let replayed = !conditions.is_empty() && engine.get(&e_realm, &marker)?.is_some();
+            for condition in conditions.iter().filter(|_| !replayed) {
                 if !condition.holds(engine.get(&e_realm, &condition.key)?.as_deref()) {
                     engine.write_batch(&e_realm, &[(SM_APPLIED_KEY.to_vec(), applied_row)], &[])?;
                     return Ok(false);
@@ -582,9 +584,14 @@ impl HearthStateMachine {
                 log_index,
             )?;
             let mut rows = e_puts;
+            let mut stale = e_deletes;
+            if !conditions.is_empty() {
+                stale.extend(engine.scan_keys(&e_realm, SM_CONDITIONAL_PREFIX, &marker)?);
+                rows.push((marker, Vec::new()));
+            }
             rows.extend(moved);
             rows.push((SM_APPLIED_KEY.to_vec(), applied_row));
-            engine.write_batch(&e_realm, &rows, &e_deletes)?;
+            engine.write_batch(&e_realm, &rows, &stale)?;
             Ok::<bool, crate::storage::StorageError>(true)
         })
         .await
@@ -675,6 +682,12 @@ const SM_APPLIED_KEY: &[u8] = b"\0raft:sm:applied";
 const SM_MEMBERSHIP_KEY: &[u8] = b"\0raft:sm:membership";
 
 const SM_RETIRED_KEY: &[u8] = b"\0raft:retired";
+
+const SM_CONDITIONAL_PREFIX: &[u8] = b"\0raft:cond:";
+
+fn conditional_marker_key(log_index: u64) -> Vec<u8> {
+    [SM_CONDITIONAL_PREFIX, &log_index.to_be_bytes()].concat()
+}
 
 fn meta_realm() -> RealmId {
     RealmId::new(uuid::Uuid::nil())
