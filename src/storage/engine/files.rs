@@ -187,6 +187,7 @@ impl SstFiles {
         let merged = self.replace_run(&mut manifest, run, number, &tmp_path, &dek, &header);
         if merged.is_err() {
             manifest.retire(number);
+            sst::remove_failed_output(&*self.fs, &tmp_path);
         }
         merged
     }

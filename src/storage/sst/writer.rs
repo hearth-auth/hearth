@@ -135,6 +135,17 @@ impl SstWriter {
     }
 }
 
+pub(crate) fn remove_failed_output(fs: &dyn Fs, output: &Path) {
+    match fs.remove_file(output) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => tracing::warn!(
+            path = %output.display(),
+            error = %e,
+            "failed to remove the partial output of a failed SST write"
+        ),
+        _ => {}
+    }
+}
+
 fn removing_failed_output<T>(
     fs: &dyn Fs,
     output: &Path,
@@ -142,14 +153,7 @@ fn removing_failed_output<T>(
 ) -> Result<T, StorageError> {
     let result = write();
     if result.is_err() {
-        match fs.remove_file(output) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => tracing::warn!(
-                path = %output.display(),
-                error = %e,
-                "failed to remove the partial output of a failed SST write"
-            ),
-            _ => {}
-        }
+        remove_failed_output(fs, output);
     }
     result
 }

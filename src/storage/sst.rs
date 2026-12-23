@@ -20,7 +20,7 @@ mod writer;
 #[cfg(test)]
 pub(crate) use merge::compact;
 pub(crate) use merge::compact_with_fs_opts;
-pub(crate) use writer::SstWriter;
+pub(crate) use writer::{remove_failed_output, SstWriter};
 
 const SST_MAGIC: &[u8; 4] = b"HSST";
 

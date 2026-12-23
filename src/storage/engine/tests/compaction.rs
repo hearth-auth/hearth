@@ -686,3 +686,31 @@ fn tier_run_counts_only_near_equal_ssts_and_takes_in_small_ones() {
     assert_eq!(select_tier_run(&[100, 10, 10, 10, 10], 4), Some((1, 4)));
     assert_eq!(select_tier_run(&[], 4), None);
 }
+
+#[test]
+fn a_compaction_whose_rename_fails_leaves_no_temporary_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let realm = RealmId::generate();
+    let engine = EmbeddedStorageEngine::open(StorageConfig::test_config(dir.path().to_path_buf()))
+        .expect("open");
+    for value in [b"one", b"two"] {
+        engine.put(&realm, b"key", value).expect("put");
+        engine.trigger_flush().expect("flush");
+    }
+    std::fs::create_dir(dir.path().join("000003.sst")).expect("block the name of the output");
+
+    engine
+        .compact_ssts(2)
+        .expect_err("the output cannot take its name");
+
+    let left: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("read dir")
+        .map(|e| e.expect("entry").path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "tmp"))
+        .collect();
+    assert_eq!(left, Vec::<std::path::PathBuf>::new());
+    assert_eq!(
+        engine.get(&realm, b"key").expect("get"),
+        Some(b"two".to_vec())
+    );
+}
