@@ -806,11 +806,13 @@ where
             ));
         }
 
-        if crate::protocol::admin_auth::holds_admin(
+        let is_admin = crate::protocol::admin_auth::holds_admin(
             web_state.rbac.as_ref(),
             &session.realm_id,
             &session.user_id,
-        ) {
+        );
+
+        if is_admin {
             Ok(RequireAdmin(session))
         } else {
             Err(render_status(

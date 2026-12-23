@@ -77,6 +77,10 @@ Let another operator make the change. This is one check before the change. Two o
 each other at the same moment can both succeed, and so can one operator who sends two removals of
 their own rights at the same moment. Keep at least two operators.
 
+The limits on the size of a token (100 permissions, 50 roles, 50 groups) do not close the console to an
+operator, but an operator over one of them gets no access token. An operator in more than 1,000 groups
+is locked out of the console too, until another operator takes them out of some.
+
 ### List users
 
 `GET /admin/users`
