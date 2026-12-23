@@ -9,6 +9,8 @@ use hearth::identity::{CreateRealmRequest, CreateUserRequest, IdentityError};
 use common::TestHarness;
 use proptest::prelude::*;
 
+const ISSUER: &str = "https://idp.example";
+
 fn oidc_config(realm_id: &RealmId, idp_id: &IdpId, name: &str) -> IdpConfig {
     IdpConfig {
         id: idp_id.clone(),
@@ -16,7 +18,7 @@ fn oidc_config(realm_id: &RealmId, idp_id: &IdpId, name: &str) -> IdpConfig {
         name: name.to_string(),
         kind: IdpKind::Oidc,
         display_name: name.to_string(),
-        issuer: "https://idp.example".to_string(),
+        issuer: ISSUER.to_string(),
         authorization_endpoint: "https://idp.example/auth".to_string(),
         token_endpoint: "https://idp.example/token".to_string(),
         userinfo_endpoint: None,
@@ -86,7 +88,7 @@ proptest! {
                         attributes: BTreeMap::new(),
             }).unwrap();
 
-            h.identity().link_external_identity(&realm, user.id(), &idp, &sub).unwrap();
+            h.identity().link_external_identity(&realm, user.id(), &idp, ISSUER, &sub).unwrap();
 
             let found = h.identity().find_user_by_external_identity(&realm, &idp, &sub).unwrap();
             prop_assert_eq!(found.as_ref(), Some(user.id()));
@@ -124,7 +126,7 @@ proptest! {
                 "another-way-to-sign-in".to_string(),
             )).unwrap();
 
-            h.identity().link_external_identity(&realm, user.id(), &idp, &sub).unwrap();
+            h.identity().link_external_identity(&realm, user.id(), &idp, ISSUER, &sub).unwrap();
             h.identity().unlink_external_identity(&realm, user.id(), &idp).unwrap();
 
             prop_assert!(h.identity()
@@ -139,7 +141,7 @@ proptest! {
                 last_name: String::new(),
                         attributes: BTreeMap::new(),
             }).unwrap();
-            h.identity().link_external_identity(&realm, user2.id(), &idp, &sub).unwrap();
+            h.identity().link_external_identity(&realm, user2.id(), &idp, ISSUER, &sub).unwrap();
             let found = h.identity().find_user_by_external_identity(&realm, &idp, &sub).unwrap();
             prop_assert_eq!(found.as_ref(), Some(user2.id()));
             Ok(())
@@ -174,11 +176,11 @@ proptest! {
                         attributes: BTreeMap::new(),
             }).unwrap();
 
-            h.identity().link_external_identity(&realm, alice.id(), &idp, &sub).unwrap();
+            h.identity().link_external_identity(&realm, alice.id(), &idp, ISSUER, &sub).unwrap();
             let err = h.identity()
-                .link_external_identity(&realm, bob.id(), &idp, &sub).unwrap_err();
+                .link_external_identity(&realm, bob.id(), &idp, ISSUER, &sub).unwrap_err();
             prop_assert!(matches!(err, IdentityError::FederationAlreadyLinked));
-            h.identity().link_external_identity(&realm, alice.id(), &idp, &sub).unwrap();
+            h.identity().link_external_identity(&realm, alice.id(), &idp, ISSUER, &sub).unwrap();
             Ok(())
         }).unwrap();
     }

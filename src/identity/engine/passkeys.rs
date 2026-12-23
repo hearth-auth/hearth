@@ -364,7 +364,7 @@ impl EmbeddedIdentityEngine {
             realm_id,
             user_id,
             &keys::encode_webauthn_credential(user_id, &cred_id_b64),
-            index.as_slice(),
+            |_| Ok(index.iter().cloned().collect()),
             || IdentityError::WebAuthnCredentialNotFound,
         )?;
         self.audit_passkey_removal(realm_id, user_id)

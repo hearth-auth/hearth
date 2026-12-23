@@ -905,7 +905,7 @@ apply the same realm-scope rule, trust policies included.
 
 ## Identity Providers (Federation)
 
-Federation connectors (Google, GitHub, Microsoft, Apple, generic OIDC, SAML) are **not managed through the Admin API or Admin UI**. They are declared in `hearth.yaml` and reconciled at startup.
+Federation connectors (Google, GitHub, Apple, generic OIDC, SAML) are **not managed through the Admin API or Admin UI**. They are declared in `hearth.yaml` and reconciled at startup.
 
 The Admin UI's **Identity Providers** page is a read-only inspection surface — it shows which connectors are active but does not allow adding, editing, or deleting them.
 
@@ -914,5 +914,5 @@ To manage federation providers:
 1. Edit `realms.<name>.federation.providers` in `hearth.yaml`.
 2. Reload: restart the server, or send `SIGHUP` for a hot reload.
 
-→ See [Federation examples](hearth-yaml-examples/federation.md) for YAML configuration for Google, GitHub, Microsoft, Apple, SAML, and generic OIDC.
+→ See [Federation examples](hearth-yaml-examples/federation.md) for YAML configuration for Google, GitHub, Apple, SAML, and generic OIDC.
 → See [Configuration reference](configuration-reference.md#realmsnamefederation) for the full field reference.
