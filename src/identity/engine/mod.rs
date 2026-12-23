@@ -77,6 +77,7 @@ mod token_exchange;
 mod token_issue;
 mod token_validation;
 pub(super) mod txn;
+mod unproven_sign_in;
 mod user_search;
 mod user_walk;
 mod user_write;

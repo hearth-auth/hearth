@@ -95,12 +95,11 @@ impl RbacStore {
         realm_id: &RealmId,
         (row_key, row): (Vec<u8>, Vec<u8>),
         (name_key, id): (Vec<u8>, Vec<u8>),
-        stale: &[Vec<u8>],
     ) -> Result<bool, StorageError> {
         let unused = [Precondition::absent(name_key.clone())];
         let rows = [(row_key, row), (name_key, id)];
         self.write_then_invalidate(realm_id, || {
-            self.storage.write_batch_if(realm_id, &unused, &rows, stale)
+            self.storage.write_batch_if(realm_id, &unused, &rows, &[])
         })
     }
 
@@ -112,6 +111,19 @@ impl RbacStore {
     ) -> Result<(), StorageError> {
         self.write_then_invalidate(realm_id, || {
             self.storage.write_batch(realm_id, puts, deletes)
+        })
+    }
+
+    pub(super) fn write_batch_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<bool, StorageError> {
+        self.write_then_invalidate(realm_id, || {
+            self.storage
+                .write_batch_if(realm_id, conditions, puts, deletes)
         })
     }
 

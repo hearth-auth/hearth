@@ -224,18 +224,7 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
         role: &Role,
         overwrite: bool,
     ) -> Result<ImportOutcome, RbacError> {
-        let _guard = self.lock_writes();
-        let role_key = keys::encode_role(&role.id);
-        let exists = self.store.get(realm_id, &role_key)?.is_some();
-        if exists && !overwrite {
-            return Ok(ImportOutcome::Skipped);
-        }
-        self.store_named_role(realm_id, role)?;
-        Ok(if exists {
-            ImportOutcome::Overwritten
-        } else {
-            ImportOutcome::Created
-        })
+        self.restore_role(realm_id, role, overwrite)
     }
 
     fn import_permission(
@@ -334,7 +323,7 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
         match records {
             RbacImportRecords::Groups(groups) => {
                 self.store.import_staged(realm_id, groups, |group| {
-                    Self::stage_group(&self.store, realm_id, group, overwrite)
+                    self.stage_group(realm_id, group, overwrite)
                 })
             }
             RbacImportRecords::Assignments(assignments) => {
