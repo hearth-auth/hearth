@@ -70,7 +70,6 @@ pub struct EmbeddedIdentityEngine {
     // INVARIANT: guard held only while a run is added, removed or looked up; a run is in the set from before its claim is written until it ends.
     pub(super) running_realm_restores: Mutex<std::collections::HashSet<RestoreRunId>>,
     // INVARIANT: guard held for the entire sync org write operation; released when the method returns.
-    pub(super) org_write_lock: Mutex<()>,
     pub(super) search_merge_lock: Mutex<std::collections::HashMap<RealmId, Vec<u8>>>,
     pub(super) hibp: Arc<crate::identity::hibp::HibpClient>,
     pub(super) session_cache: Arc<control::SessionCache>,

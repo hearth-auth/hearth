@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
@@ -10,8 +12,10 @@ use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSend
 use hearth::identity::hibp::{HibpError, HibpTransport};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, RegistrationPolicy, User,
+    init_user_create_gate, user_create_gate, CleartextPassword, CreateInvitationRequest,
+    CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, CredentialConfig,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, OrganizationRole, RealmConfig,
+    RegistrationPolicy, UpdateRealmRequest, User, UserCreateGateConfig, UserCreatePermit,
     UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -20,19 +24,28 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tower::ServiceExt;
 
 const OWNER: &str = "owner@example.com";
+const NO_PASSWORD: &str = "No password is set for this account.";
 const REGISTERED: &str = "chosen-at-registration-1";
 const NEW: &str = "chosen-on-the-page-2";
 const PAGE: &str = "/ui/realms/acme/verify-email";
 
-struct NoLookups;
+#[derive(Default)]
+struct Lookup {
+    fills_the_server: AtomicBool,
+    place: Mutex<Option<UserCreatePermit>>,
+}
 
-impl HibpTransport for NoLookups {
+impl HibpTransport for Lookup {
     fn get_range(
         &self,
         _prefix: &str,
         _api_key: Option<&str>,
-        _timeout: std::time::Duration,
+        _timeout: Duration,
     ) -> Result<String, HibpError> {
+        if self.fills_the_server.load(Ordering::SeqCst) {
+            let place = user_create_gate().try_admit().expect("a free place");
+            *self.place.lock().expect("place") = Some(place);
+        }
         Ok(String::new())
     }
 }
@@ -56,6 +69,7 @@ struct Rig {
     identity: Arc<dyn IdentityEngine>,
     realm: RealmId,
     outbox: Arc<Outbox>,
+    lookup: Arc<Lookup>,
     _dir: tempfile::TempDir,
 }
 
@@ -79,6 +93,7 @@ fn rig() -> Rig {
         Arc::clone(&storage),
         Arc::clone(&clock),
     )) as Arc<dyn AuditEngine>;
+    let lookup = Arc::new(Lookup::default());
     let config = IdentityConfig {
         credential: CredentialConfig::fast_for_testing(),
         ..IdentityConfig::default()
@@ -91,7 +106,7 @@ fn rig() -> Rig {
             Arc::clone(&audit),
         )
         .expect("identity")
-        .with_hibp_transport(Arc::new(NoLookups)),
+        .with_hibp_transport(Arc::clone(&lookup) as Arc<dyn HibpTransport>),
     ) as Arc<dyn IdentityEngine>;
     let rbac =
         Arc::new(EmbeddedRbacEngine::new(storage, Arc::clone(&clock))) as Arc<dyn RbacEngine>;
@@ -139,6 +154,7 @@ fn rig() -> Rig {
         identity,
         realm,
         outbox,
+        lookup,
         _dir: dir,
     }
 }
@@ -408,10 +424,8 @@ async fn a_registration_answers_the_same_for_a_free_a_waiting_a_taken_and_a_dele
         "taken@example.com",
         "gone@example.com",
     ];
-    for (n, email) in addresses.into_iter().enumerate() {
+    for email in addresses {
         let answer = Browser::default().register(&rig, email).await;
-        let mails = rig.mails(n + 1).await;
-        assert_eq!(mails[n].to, email);
         let cookies: Vec<(String, String)> = answer
             .cookies
             .iter()
@@ -428,4 +442,184 @@ async fn a_registration_answers_the_same_for_a_free_a_waiting_a_taken_and_a_dele
     for (answer, email) in answers.iter().zip(addresses).skip(1) {
         assert_eq!(answer, &answers[0], "{email}");
     }
+    Browser::default().register(&rig, "last@example.com").await;
+    let mails = rig.mails(4).await;
+    let mut to: Vec<&str> = mails.iter().map(|mail| mail.to.as_str()).collect();
+    to.sort_unstable();
+    let expected = [
+        "free@example.com",
+        "free@example.com",
+        "last@example.com",
+        "taken@example.com",
+    ];
+    assert_eq!(to, expected, "a deleted address gets no mail");
+}
+
+async fn use_link(
+    rig: &Rig,
+    browser: &mut Browser,
+    page: &str,
+    token: &str,
+    fields: &[(&str, &str)],
+) -> Answer {
+    let link = format!("{page}?token={token}");
+    let first = browser.send(rig, "GET", &link, &[]).await;
+    assert_eq!(first.status, StatusCode::SEE_OTHER);
+    let html = browser.send(rig, "GET", page, &[]).await.body;
+    let binding = hidden(&html, "link_binding");
+    let csrf = hidden(&html, "_csrf");
+    let mut form = vec![("link_binding", binding.as_str()), ("_csrf", csrf.as_str())];
+    form.extend_from_slice(fields);
+    browser.send(rig, "POST", page, &form).await
+}
+
+fn signs_in(answer: &Answer) -> bool {
+    answer
+        .cookies
+        .iter()
+        .any(|line| line.starts_with("hearth_ui_session=") && !line.contains("Max-Age=0"))
+}
+
+#[tokio::test]
+async fn a_magic_link_opens_an_account_whose_first_mail_was_lost() {
+    let rig = rig();
+    rig.registered().await;
+    let mailed = rig.identity.request_magic_link(&rig.realm, OWNER);
+    let mailed = mailed.expect("magic link");
+
+    let page = "/ui/realms/acme/magic-link";
+    let mut browser = Browser::default();
+    let answer = use_link(&rig, &mut browser, page, mailed.token(), &[]).await;
+
+    assert!(signs_in(&answer), "{} {}", answer.status, answer.body);
+    assert_eq!(rig.user().status(), UserStatus::Active);
+    assert!(rig.user().email_verified());
+    assert!(!rig.opens(REGISTERED));
+
+    let account = browser.send(&rig, "GET", "/ui/account", &[]).await.body;
+    assert!(account.contains(NO_PASSWORD), "{account}");
+    assert!(!account.contains("Current password"), "{account}");
+    let set_page = "/ui/realms/acme/forgot-password";
+    assert!(
+        account.contains(&format!("href=\"{set_page}\"")),
+        "{account}"
+    );
+
+    let asked = browser.send(&rig, "GET", set_page, &[]).await;
+    assert_eq!(asked.status, StatusCode::OK);
+    let mailed = rig.identity.request_password_reset(&rig.realm, OWNER);
+    let mailed = mailed.expect("reset").expect("a link");
+    let page = "/ui/realms/acme/reset-password";
+    let chosen = [("password", NEW), ("password_confirm", NEW)];
+    use_link(&rig, &mut browser, page, &mailed, &chosen).await;
+    assert!(rig.opens(NEW));
+
+    let mut browser = Browser::default();
+    let signed_in = sign_in(&rig, &mut browser, NEW).await;
+    assert!(signs_in(&signed_in), "{}", signed_in.body);
+    let account = browser.send(&rig, "GET", "/ui/account", &[]).await.body;
+    assert!(!account.contains(NO_PASSWORD), "{account}");
+    assert!(account.contains("Current password"), "{account}");
+}
+
+#[tokio::test]
+async fn a_realm_without_passwords_does_not_offer_to_set_one() {
+    let rig = rig();
+    let config = RealmConfig {
+        registration_policy: Some(RegistrationPolicy::Open),
+        allowed_auth_methods: Some(vec!["magic_link".to_string()]),
+        ..RealmConfig::default()
+    };
+    let request = UpdateRealmRequest {
+        config: Some(config),
+        ..UpdateRealmRequest::default()
+    };
+    let changed = rig.identity.update_realm(&rig.realm, &request);
+    changed.expect("only magic links");
+    let mailed = rig.identity.request_magic_link(&rig.realm, OWNER);
+    let mailed = mailed.expect("magic link");
+
+    let mut browser = Browser::default();
+    let page = "/ui/realms/acme/magic-link";
+    let answer = use_link(&rig, &mut browser, page, mailed.token(), &[]).await;
+    assert!(signs_in(&answer), "{} {}", answer.status, answer.body);
+    let account = browser.send(&rig, "GET", "/ui/account", &[]).await;
+    assert_eq!(account.status, StatusCode::OK);
+    assert!(!account.body.contains(NO_PASSWORD), "{}", account.body);
+}
+
+async fn sign_in(rig: &Rig, browser: &mut Browser, password: &str) -> Answer {
+    let login = "/ui/realms/acme/login";
+    let html = browser.send(rig, "GET", login, &[]).await.body;
+    let csrf = hidden(&html, "_csrf");
+    let form = [
+        ("email", OWNER),
+        ("password", password),
+        ("_csrf", csrf.as_str()),
+    ];
+    browser.send(rig, "POST", login, &form).await
+}
+
+#[tokio::test]
+async fn a_password_reset_opens_an_account_whose_first_mail_was_lost() {
+    let rig = rig();
+    rig.registered().await;
+    let mailed = rig.identity.request_password_reset(&rig.realm, OWNER);
+    let mailed = mailed.expect("reset").expect("a link");
+
+    let page = "/ui/realms/acme/reset-password";
+    let chosen = [("password", NEW), ("password_confirm", NEW)];
+    use_link(&rig, &mut Browser::default(), page, &mailed, &chosen).await;
+
+    let answer = sign_in(&rig, &mut Browser::default(), NEW).await;
+    assert!(signs_in(&answer), "{} {}", answer.status, answer.body);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_server_refuses_an_invited_person_and_leaves_the_link_valid() {
+    init_user_create_gate(UserCreateGateConfig {
+        max_in_flight: 1,
+        max_queue_wait: Duration::from_millis(50),
+        retry_after: Duration::from_secs(1),
+    });
+    let rig = rig();
+    let request = CreateUserRequest {
+        email: "inviter@example.com".to_string(),
+        display_name: "Inviter".to_string(),
+        ..Default::default()
+    };
+    let inviter = rig.identity.create_user(&rig.realm, &request);
+    let request = CreateOrganizationRequest {
+        name: "Harbour".to_string(),
+        slug: "harbour".to_string(),
+        ..Default::default()
+    };
+    let org = rig.identity.create_organization(&rig.realm, &request);
+    let request = CreateInvitationRequest {
+        org_id: org.expect("organization").id().clone(),
+        email: OWNER.to_string(),
+        role: OrganizationRole::Member,
+        invited_by: inviter.expect("inviter").id().clone(),
+    };
+    let sent = rig.identity.create_invitation(&rig.realm, &request);
+    let token = sent.expect("invitation").1;
+    let page = "/ui/realms/acme/accept-invitation";
+    let account = [
+        ("first_name", "Ada"),
+        ("last_name", "Example"),
+        ("password", NEW),
+        ("password_confirm", NEW),
+    ];
+
+    rig.lookup.fills_the_server.store(true, Ordering::SeqCst);
+    let refused = use_link(&rig, &mut Browser::default(), page, &token, &account).await;
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    let created = rig.identity.get_user_by_email(&rig.realm, OWNER);
+    assert!(created.expect("lookup").is_none());
+
+    rig.lookup.fills_the_server.store(false, Ordering::SeqCst);
+    rig.lookup.place.lock().expect("place").take();
+    let joined = use_link(&rig, &mut Browser::default(), page, &token, &account).await;
+    assert!(joined.body.contains("joined Harbour"), "{}", joined.body);
+    assert!(rig.opens(NEW));
 }

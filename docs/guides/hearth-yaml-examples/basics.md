@@ -184,7 +184,7 @@ Valid `registration.mode` values:
 |-------|----------|
 | `disabled` | No self-registration; admins create users (default) |
 | `open` | Anyone may register |
-| `invite_only` | Must present a valid organization invitation |
+| `invite_only` | Must present a valid organization invitation, which also adds the user to the organization |
 | `domain_restricted` | Email must match `allowed_domains` |
 
 For `domain_restricted`, add:

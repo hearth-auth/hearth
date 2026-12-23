@@ -49,16 +49,20 @@ impl EmbeddedIdentityEngine {
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected { operation });
         }
-        self.require_active_realm(realm_id)?;
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if let Some(quotas) = &realm.config().quotas {
-                if let Some(max) = quotas.max_users {
-                    let prefix = keys::user_id_scan_prefix();
-                    self.check_resource_quota(realm_id, "users", &prefix, max)?;
-                }
+        self.require_active_realm(realm_id)
+    }
+
+    pub(super) fn check_user_quota(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+        let quotas = self
+            .get_realm(realm_id)?
+            .and_then(|r| r.config().quotas.clone());
+        match quotas.and_then(|q| q.max_users) {
+            Some(max) => {
+                let prefix = keys::user_id_scan_prefix();
+                self.check_resource_quota(realm_id, "users", &prefix, max)
             }
+            None => Ok(()),
         }
-        Ok(())
     }
 
     pub(super) fn create_user_with_status(
@@ -78,55 +82,8 @@ impl EmbeddedIdentityEngine {
         new: &NewUser<'_>,
         audit_ctx: Option<&AuditContext>,
     ) -> Result<User, IdentityError> {
-        let email = validation::validate_email(&request.email)?;
-        let first_name = validation::validate_name_part(&request.first_name, "First name")?;
-        let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
-        let display_name = if request.display_name.trim().is_empty() {
-            let synthesized = format!("{first_name} {last_name}").trim().to_string();
-            if synthesized.is_empty() {
-                return Err(IdentityError::InvalidInput {
-                    reason: "Display name or first/last name is required".to_string(),
-                });
-            }
-            validation::validate_display_name(&synthesized)?
-        } else {
-            validation::validate_display_name(&request.display_name)?
-        };
-
-        let user_id = UserId::generate();
-        let now = self.clock.now();
-
-        let realm_config = self
-            .get_realm(realm_id)?
-            .map(|r| r.config().clone())
-            .unwrap_or_default();
-
-        let required_actions = realm_config.default_required_actions.clone();
-
-        let mut user = User::new(
-            user_id.clone(),
-            email.clone(),
-            display_name,
-            first_name,
-            last_name,
-            new.status,
-            required_actions,
-            now,
-            now,
-        );
-
-        let user_attr_defs = realm_config
-            .attribute_definitions
-            .as_ref()
-            .map(|d| d.users.as_slice());
-        validation::validate_attributes(&request.attributes, user_attr_defs)?;
-        if !request.attributes.is_empty() {
-            user.set_attributes(request.attributes.clone());
-        }
-        if new.email_verified {
-            user.set_email_verified(true);
-        }
-
+        let user = self.new_user(realm_id, request, new)?;
+        let user_id = user.id().clone();
         let password = self.password_row(realm_id, &user_id, new.password)?;
         self.insert_user(realm_id, &user, new.reuse_reserved_email, || {
             let subject = ScimSubject::User(&user_id);
@@ -153,7 +110,63 @@ impl EmbeddedIdentityEngine {
         Ok(user)
     }
 
-    fn password_row(
+    pub(super) fn new_user(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateUserRequest,
+        new: &NewUser<'_>,
+    ) -> Result<User, IdentityError> {
+        let email = validation::validate_email(&request.email)?;
+        let first_name = validation::validate_name_part(&request.first_name, "First name")?;
+        let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
+        let display_name = if request.display_name.trim().is_empty() {
+            let synthesized = format!("{first_name} {last_name}").trim().to_string();
+            if synthesized.is_empty() {
+                return Err(IdentityError::InvalidInput {
+                    reason: "Display name or first/last name is required".to_string(),
+                });
+            }
+            validation::validate_display_name(&synthesized)?
+        } else {
+            validation::validate_display_name(&request.display_name)?
+        };
+
+        let now = self.clock.now();
+
+        let realm_config = self
+            .get_realm(realm_id)?
+            .map(|r| r.config().clone())
+            .unwrap_or_default();
+
+        let required_actions = realm_config.default_required_actions.clone();
+
+        let mut user = User::new(
+            UserId::generate(),
+            email,
+            display_name,
+            first_name,
+            last_name,
+            new.status,
+            required_actions,
+            now,
+            now,
+        );
+
+        let user_attr_defs = realm_config
+            .attribute_definitions
+            .as_ref()
+            .map(|d| d.users.as_slice());
+        validation::validate_attributes(&request.attributes, user_attr_defs)?;
+        if !request.attributes.is_empty() {
+            user.set_attributes(request.attributes.clone());
+        }
+        if new.email_verified {
+            user.set_email_verified(true);
+        }
+        Ok(user)
+    }
+
+    pub(super) fn password_row(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -649,6 +662,30 @@ impl UserEngine for EmbeddedIdentityEngine {
         self.create_user_with_status(realm_id, request, self.config.default_status, None)
     }
 
+    fn create_user_with_password(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateUserRequest,
+        password: &CleartextPassword,
+        status: UserStatus,
+    ) -> Result<User, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let new = NewUser {
+            password: Some(password),
+            ..NewUser::with_status(status)
+        };
+        self.vet_first_password(realm_id, &self.new_user(realm_id, request, &new)?, password)?;
+        let user = self.create_user_record(realm_id, request, &new, None)?;
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::CredentialSet,
+            "credential",
+            &user.id().as_uuid().to_string(),
+        )?;
+        Ok(user)
+    }
+
     fn provision_federated_user(
         &self,
         realm_id: &RealmId,
@@ -869,20 +906,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         request: &CreateUserRequest,
         audit_ctx: &AuditContext,
     ) -> Result<User, IdentityError> {
-        if keys::is_system_realm(realm_id) {
-            return Err(IdentityError::SystemRealmProtected {
-                operation: "create_user_attributed",
-            });
-        }
-        self.require_active_realm(realm_id)?;
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if let Some(quotas) = &realm.config().quotas {
-                if let Some(max) = quotas.max_users {
-                    let prefix = keys::user_id_scan_prefix();
-                    self.check_resource_quota(realm_id, "users", &prefix, max)?;
-                }
-            }
-        }
+        self.check_user_creation(realm_id, "create_user_attributed")?;
         self.create_user_with_status(
             realm_id,
             request,

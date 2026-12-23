@@ -281,14 +281,15 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        password: &CleartextPassword,
-        history_depth: usize,
+        (password, history_depth): (&CleartextPassword, usize),
         seen: PasswordRows,
+        mut change: RowChange,
     ) -> Result<Option<uuid::Uuid>, IdentityError> {
         let now = self.clock.now().as_micros();
         let credential_cfg = self.credential_config_for_realm(realm_id)?;
         let cred = credentials::hash_password(password, &credential_cfg, now)?;
-        let mut change = RowChange::default();
+        change.deletes.retain(|key| *key != seen.credential.key);
+        let keeps_history = history_depth > 0 && !change.deletes.contains(&seen.history.key);
         change.puts.push((
             seen.credential.key.clone(),
             Self::serialize_credential(&cred)?,
@@ -297,7 +298,7 @@ impl EmbeddedIdentityEngine {
             .credential
             .expected
             .as_deref()
-            .filter(|_| history_depth > 0)
+            .filter(|_| keeps_history)
         {
             let mut history = match &seen.history.expected {
                 Some(bytes) => Self::deserialize_credential_history(bytes)?,
@@ -315,7 +316,9 @@ impl EmbeddedIdentityEngine {
         {
             change.puts.push((seen.watermark.key.clone(), watermark));
         }
-        change.conditions = vec![seen.user, seen.credential, seen.history, seen.watermark];
+        change
+            .conditions
+            .extend([seen.user, seen.credential, seen.history, seen.watermark]);
         change.conditions.extend(seen.access);
         let Some(ended) = self.write_and_end_access(realm_id, user_id, Ending::All, &change)?
         else {
@@ -349,9 +352,13 @@ impl EmbeddedIdentityEngine {
                 });
             }
             let history_depth = self.vet_new_password(realm_id, user_id, new_password)?;
-            if let Some(generation) =
-                self.store_vetted_password(realm_id, user_id, new_password, history_depth, seen)?
-            {
+            if let Some(generation) = self.store_vetted_password(
+                realm_id,
+                user_id,
+                (new_password, history_depth),
+                seen,
+                RowChange::default(),
+            )? {
                 break generation;
             }
         };
@@ -375,9 +382,13 @@ impl EmbeddedIdentityEngine {
         loop {
             let seen = self.password_rows(realm_id, user_id, proved_under)?;
             let history_depth = self.vet_new_password(realm_id, user_id, password)?;
-            if let Some(generation) =
-                self.store_vetted_password(realm_id, user_id, password, history_depth, seen)?
-            {
+            if let Some(generation) = self.store_vetted_password(
+                realm_id,
+                user_id,
+                (password, history_depth),
+                seen,
+                RowChange::default(),
+            )? {
                 return Ok(generation);
             }
         }

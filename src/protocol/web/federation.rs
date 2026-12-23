@@ -889,7 +889,7 @@ async fn await_email_verification(
                 &realm,
                 recipient,
                 &token,
-                &action_prefix,
+                &format!("{action_prefix}/verify-email"),
             );
             Some(token)
         }

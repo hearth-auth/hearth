@@ -648,3 +648,15 @@ impl ListedExchange for dyn IdentityEngine + '_ {
         self.rfc8693_token_exchange(realm, request)
     }
 }
+
+#[must_use]
+pub fn new_member() -> hearth::identity::InvitationAcceptor {
+    hearth::identity::InvitationAcceptor::NewMember(hearth::identity::NewMember {
+        display_name: "New Member".to_string(),
+        first_name: String::new(),
+        last_name: String::new(),
+        password: hearth::identity::CleartextPassword::from_string(
+            "correct horse battery 42".to_string(),
+        ),
+    })
+}
