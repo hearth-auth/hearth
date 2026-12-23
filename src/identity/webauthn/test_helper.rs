@@ -1,4 +1,5 @@
 use super::*;
+use ring::rand::SecureRandom as _;
 use ring::rand::SystemRandom;
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 

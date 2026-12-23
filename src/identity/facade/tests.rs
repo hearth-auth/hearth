@@ -32,6 +32,7 @@ const NOT_ON_FACADE: &[&str] = &[
     "remove_client_for_import",
     "sweep_approval_requests",
     "validate_magic_link",
+    "web_cookie_secret",
 ];
 
 fn trait_methods() -> BTreeSet<String> {

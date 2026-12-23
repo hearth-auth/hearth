@@ -12,9 +12,12 @@ Hearth includes a partial Raft consensus implementation (`src/cluster/` via `ope
 
 **Single-node mode is the default and only production-supported configuration.** Omit the `cluster:` YAML section entirely. There is zero overhead — no extra port, no Raft log, no election timers.
 
-**State that is per node, not replicated** (GA audit 2026-09-28): the session-cookie secret and
-the DPoP nonce secret are generated per process when not configured, rate limiters and the KDF
-admission gate count per node, and MFA / IP attempt counters are node-local. Peer mTLS accepts a
+**Limits that each node counts for itself**: requests per address and per realm, wrong passwords,
+sign-in links, reset mails and registrations, and the number of password checks at the same time.
+A cluster of N nodes allows up to N times each limit: with three nodes and a limit of 5 wrong
+passwords, up to 15 before every node refuses. The lock after 5 wrong second-factor codes is one
+count for all nodes. The secret that signs the browser cookies and the DPoP nonce secret are the
+same on every node: the first node that starts makes them and they are replicated. Peer mTLS accepts a
 certificate issued by the cluster CA only when it names the node ID its RPCs claim (URI SAN
 `urn:hearth:node:<id>`, see [Generating Certificates](#generating-certificates)).
 
@@ -399,7 +402,7 @@ Before enabling cluster mode in a test environment:
 
 4. **Separate `data_dir` per node.** The exclusive directory lock means no two nodes may share a `data_dir`.
 
-5. **The same `HEARTH_MASTER_KEY` and key-encryption key on every node.** Both wrap data that *replicates*: a row encrypted by one node must be decryptable by the others. Generate each value **once** for the whole cluster and distribute it — do not run `openssl rand -hex 32` per node. Every node also needs the full set of settings that are [mandatory in production](configuration-reference.md#mandatory-in-production):
+5. **The same `HEARTH_MASTER_KEY` and key-encryption key on every node.** Both wrap data that *replicates*: a row encrypted by one node must be decryptable by the others. Generate each value **once** for the whole cluster and distribute it — do not run `openssl rand -hex 32` per node. With another key-encryption key than the one its data was written with, for example after a restored data directory, a node does not start and names `HEARTH_KEK` in the error: set the old key again, or [rotate the key](./config-migration.md#key-encryption-key-hearth_kek-rotation). Every node also needs the full set of settings that are [mandatory in production](configuration-reference.md#mandatory-in-production):
 
    | Setting | Where | Must match across nodes? |
    |---|---|---|
@@ -616,8 +619,10 @@ the Jepsen `revocation-isolated` test (2026-10-06), the cut-off node accepted a 
 the whole 4 s it was watched.
 On a follower both the console login and the mint are writes that the follower forwards to the
 leader ([H-3](#h-3--writes-to-a-follower-forwarded-to-the-leader-fixed)), so they work there too.
-Keep the whole console session on one node, though: the session-cookie secret is per node unless
-you configure it (see the per-node state note at the top).
+A browser that signed in on one node is signed in on every node, because all nodes sign the
+session cookie with the same secret. A passkey sign-in may start on one node and end on
+another. One thing stays with its node: a new client secret is shown once, by the node that made
+it. If another node answers, the page opens without the secret; make another one.
 
 **For a stopped node, use `hearth admin token`.** It mints on the host from a **stopped** node's
 data directory, and on a cluster node it is limited:

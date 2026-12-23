@@ -300,6 +300,16 @@ impl TokenEngine for EmbeddedIdentityEngine {
         }
     }
 
+    fn web_cookie_secret(&self) -> Result<[u8; 32], IdentityError> {
+        let kek = self.config.key_encryption_key.as_ref();
+        crate::storage::kek::existing_or_new_secret(
+            self.storage.as_ref(),
+            &keys::system_realm_id(),
+            &keys::web_cookie_secret_key(),
+            kek.map(crate::storage::kek::StorageKek::as_bytes),
+        )
+    }
+
     fn get_realm_dpop_nonce_secret(&self, realm_id: &RealmId) -> Result<[u8; 32], IdentityError> {
         {
             let cache = self.dpop_nonce_cache.lock_unpoisoned();

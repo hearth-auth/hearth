@@ -7,7 +7,6 @@ use crate::core::{Clock, EpochCell, LockUnpoisoned, RealmId};
 use crate::identity::keys;
 use crate::identity::tokens::{self, SigningKey};
 use crate::identity::types::{RealmStatus, RestoreRunId};
-use crate::identity::webauthn::WebAuthnChallengeStore;
 use crate::storage::StorageEngine;
 
 use super::{
@@ -43,8 +42,6 @@ pub struct EmbeddedIdentityEngine {
     // INVARIANT: guard is always released inside a scoped block before any I/O or storage call.
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) attempt_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    pub(super) mfa_attempt_trackers: Mutex<HashMap<String, AttemptTracker>>,
     // INVARIANT: guard released before method returns; no .await in scope.
     pub(super) mfa_dek_cache: Mutex<HashMap<RealmId, [u8; 32]>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
@@ -57,7 +54,6 @@ pub struct EmbeddedIdentityEngine {
     pub(super) registration_ip_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) ip_login_rate_trackers: Mutex<HashMap<String, RecentFailures>>,
-    pub(super) webauthn_challenges: WebAuthnChallengeStore,
     // INVARIANT: inner (per-user) guard held only across the sync count-check + create window; no .await in scope.
     pub(super) session_limit_locks: advisory_lock::AdvisoryLockMap,
     pub(super) token_redemption_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
