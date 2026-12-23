@@ -500,6 +500,7 @@ pub async fn admin_org_member_unassign_role(
                 org_redirect_flash(&org_id, target.0.name(), "Role removed", "success", secure)
             }
         }
+        Err(super::RoleNotRemoved::OwnRights) => own_admin_refusal(&headers),
         Err(super::RoleNotRemoved::NotHeld) => {
             super::handlers_common::not_found("Assignment not found")
         }
@@ -634,6 +635,11 @@ pub async fn admin_org_member_revoke_perm(
             org_id: org_id.clone(),
         },
     };
+    let removal =
+        crate::rbac::AccessRemoval::Permission(user_id.clone(), permission.clone(), scope.clone());
+    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
+        return refusal;
+    }
     match state
         .rbac
         .revoke_user_permission(target.id(), &user_id, &permission, &scope)
@@ -1152,6 +1158,7 @@ pub async fn admin_role_edit_submit(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, rid)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<RoleEditForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -1183,6 +1190,10 @@ pub async fn admin_role_edit_submit(
         }
     };
 
+    let removal = crate::rbac::AccessRemoval::RolePermissions(role_id.clone(), permissions.clone());
+    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
+        return refusal;
+    }
     let req = UpdateRoleRequest {
         name: if form.name.is_empty() {
             None
@@ -1269,6 +1280,10 @@ pub async fn admin_role_delete(
 
     let realm_name = target.0.name().to_string();
 
+    let removal = crate::rbac::AccessRemoval::Role(role_id.clone());
+    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
+        return refusal;
+    }
     match state.rbac.delete_role(target.id(), &role_id, true) {
         Ok(()) => {
             super::record_change(

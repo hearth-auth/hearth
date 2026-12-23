@@ -124,8 +124,10 @@ pub async fn authorize_get_scoped(
     axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
     Query(q): Query<AuthorizeQuery>,
 ) -> Response {
-    let Ok(Some(realm)) = state.identity.get_realm_by_name(&realm_name).await else {
-        return handlers_common::not_found("Realm not found");
+    let realm = match state.identity.get_realm_by_name(&realm_name).await {
+        Ok(Some(realm)) => realm,
+        Ok(None) => return handlers_common::not_found("Realm not found"),
+        Err(e) => return handlers_common::lookup_failed(&e),
     };
     let cookie_realm = realm_of_session_cookie(&state, &headers).await;
     let same_realm = cookie_realm.is_some_and(|r| r.id() == realm.id());

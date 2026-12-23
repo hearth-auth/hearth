@@ -3,14 +3,17 @@ use crate::core::{InvitationId, OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    AgentOwner, CreateInvitationRequest, CreateOrganizationRequest, Organization,
+    AgentOwner, CreateInvitationRequest, CreateOrganizationRequest, ExternalIdChange, Organization,
     OrganizationInvitation, OrganizationMembership, OrganizationRole, OrganizationStatus, Page,
-    UpdateOrganizationRequest,
+    ScimMembersStored, UpdateOrganizationRequest, UpdateScimOrganizationRequest,
 };
 use crate::identity::{keys, validation};
 use crate::rbac::RbacError;
 use crate::storage::Precondition;
 
+use super::memberships::MemberStep;
+use super::scim_ids::ScimSubject;
+use super::user_write::LinkedRows;
 use super::{audit_metadata, EmbeddedIdentityEngine, StoredSlugReservation};
 
 impl EmbeddedIdentityEngine {
@@ -18,7 +21,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &CreateOrganizationRequest,
-        scim_provisioned: bool,
+        scim_external_id: Option<&ExternalIdChange>,
     ) -> Result<Organization, IdentityError> {
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
@@ -67,17 +70,20 @@ impl EmbeddedIdentityEngine {
             now,
         );
         org.set_attributes(request.attributes.clone());
-        if scim_provisioned {
+        if scim_external_id.is_some() {
             org.mark_scim_provisioned();
         }
-
+        let link = || {
+            let change = scim_external_id.unwrap_or(&ExternalIdChange::Keep);
+            self.external_id_rows(realm_id, ScimSubject::Group(&org_id), change)
+        };
         let id_key = keys::encode_org_id(&org_id);
         let org_bytes = serde_json::to_vec(&org).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),
         })?;
         let slug_key = keys::encode_org_slug(&slug);
         let reservation_key = keys::encode_org_slug_reservation(realm_id, &slug);
-        let rows = [
+        let puts = [
             (id_key, org_bytes),
             (slug_key.clone(), org_id.as_uuid().as_bytes().to_vec()),
         ];
@@ -97,15 +103,18 @@ impl EmbeddedIdentityEngine {
             if self.slug_in_cooldown(reserved.as_deref()) {
                 return Err(IdentityError::SlugInCooldown { slug });
             }
-            let expired: Vec<_> = reserved.iter().map(|_| reservation_key.clone()).collect();
-            let conditions = [
+            let mut rows = link()?;
+            rows.puts.extend(puts.clone());
+            rows.deletes
+                .extend(reserved.iter().map(|_| reservation_key.clone()));
+            rows.conditions.extend([
                 Precondition::absent(slug_key.clone()),
                 Precondition {
                     key: reservation_key.clone(),
                     expected: reserved,
                 },
-            ];
-            if self.write_if(realm_id, &conditions, &rows, &expired)? {
+            ]);
+            if self.write_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)? {
                 break;
             }
         }
@@ -180,18 +189,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 operation: "update_organization",
             });
         }
-        let id_key = keys::encode_org_id(org_id);
-        let (org, previous_mfa) = loop {
-            let seen = self
-                .storage
-                .get(realm_id, &id_key)
-                .map_err(Self::storage_err)?
-                .ok_or(IdentityError::OrganizationNotFound)?;
-            let mut org: Organization =
-                serde_json::from_slice(&seen).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-
+        let change = |org: &mut Organization| {
             if let Some(ref name) = request.name {
                 let validated = validation::validate_display_name(name)?;
                 org.set_name(validated);
@@ -202,7 +200,6 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             if let Some(status) = request.status {
                 org.set_status(status);
             }
-            let previous_mfa = org.config().mfa_required;
             if let Some(ref config) = request.config {
                 org.set_config(config.clone());
             }
@@ -218,22 +215,11 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 validation::validate_attributes(attrs, org_attr_defs)?;
                 org.set_attributes(attrs.clone());
             }
-
-            let now = self.clock.now();
-            org.set_updated_at(now);
-
-            let org_bytes = serde_json::to_vec(&org).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-            if self.write_if(
-                realm_id,
-                &[Precondition::unchanged(id_key.clone(), seen)],
-                &[(id_key.clone(), org_bytes)],
-                &[],
-            )? {
-                break (org, previous_mfa);
-            }
+            Ok(())
         };
+        let (before, org) =
+            self.modify_organization(realm_id, org_id, change, |_| Ok(LinkedRows::default()))?;
+        let previous_mfa = before.config().mfa_required;
 
         self.record_audit(
             realm_id,
@@ -276,10 +262,8 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             .get_organization(realm_id, org_id)?
             .ok_or(IdentityError::OrganizationNotFound)?;
 
-        self.delete_org_memberships(realm_id, org_id)?;
         self.delete_org_invitations(realm_id, org_id)?;
         self.release_org_slug(realm_id, &org)?;
-        self.delete_org_scim_link(realm_id, org_id)?;
         self.delete_owned_agents(realm_id, &AgentOwner::Organization(org_id.clone()))?;
 
         self.rbac
@@ -288,10 +272,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 reason: format!("rbac cascade failed during delete_organization: {e}"),
             })?;
 
-        let id_key = keys::encode_org_id(org_id);
-        self.storage
-            .delete(realm_id, &id_key)
-            .map_err(Self::storage_err)?;
+        self.delete_org_row(realm_id, org_id)?;
 
         self.record_audit(
             realm_id,
@@ -336,8 +317,66 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &CreateOrganizationRequest,
+        external_id: Option<&str>,
     ) -> Result<Organization, IdentityError> {
-        self.create_organization_impl(realm_id, request, true)
+        let external_id = external_id.map_or(ExternalIdChange::Keep, |id| {
+            ExternalIdChange::Set(id.to_string())
+        });
+        self.create_organization_impl(realm_id, request, Some(&external_id))
+    }
+
+    fn update_scim_organization(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        request: &UpdateScimOrganizationRequest,
+    ) -> Result<ScimMembersStored, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let mut step = MemberStep::default();
+        self.modify_organization(
+            realm_id,
+            org_id,
+            |org| {
+                if request
+                    .expected_updated_at
+                    .is_some_and(|expected| expected != org.updated_at())
+                {
+                    return Err(IdentityError::VersionMismatch);
+                }
+                if let Some(name) = &request.name {
+                    org.set_name(validation::validate_display_name(name)?);
+                }
+                Ok(())
+            },
+            |org| {
+                let mut rows = self.external_id_rows(
+                    realm_id,
+                    ScimSubject::Group(org_id),
+                    &request.external_id,
+                )?;
+                step = self.plan_member_changes(
+                    realm_id,
+                    org,
+                    &request.add_members,
+                    &request.remove_members,
+                    &mut rows,
+                )?;
+                Ok(rows)
+            },
+        )?;
+        self.record_member_changes(realm_id, &step)?;
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::OrgUpdated,
+            "org",
+            &org_id.as_uuid().to_string(),
+        )?;
+        Ok(if step.complete {
+            ScimMembersStored::All
+        } else {
+            ScimMembersStored::Part
+        })
     }
 
     fn create_organization(
@@ -345,7 +384,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &CreateOrganizationRequest,
     ) -> Result<Organization, IdentityError> {
-        self.create_organization_impl(realm_id, request, false)
+        self.create_organization_impl(realm_id, request, None)
     }
 
     fn add_member(
@@ -476,6 +515,27 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
+    fn delete_org_row(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+    ) -> Result<(), IdentityError> {
+        let id_key = keys::encode_org_id(org_id);
+        while let Some(row) = self
+            .storage
+            .get(realm_id, &id_key)
+            .map_err(Self::storage_err)?
+        {
+            self.delete_org_memberships(realm_id, org_id)?;
+            self.delete_org_scim_link(realm_id, org_id)?;
+            let unchanged = Precondition::unchanged(id_key.clone(), row);
+            if self.write_if(realm_id, &[unchanged], &[], std::slice::from_ref(&id_key))? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn delete_org_memberships(
         &self,
         realm_id: &RealmId,

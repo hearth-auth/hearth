@@ -1,6 +1,8 @@
 use hearth_test_support::common;
 
 use hearth_test_support::browser;
+#[path = "entry_point_invariants/admin_routes.rs"]
+mod admin_routes;
 #[path = "entry_point_invariants/drivers.rs"]
 mod drivers;
 #[path = "entry_point_invariants/fixture.rs"]
