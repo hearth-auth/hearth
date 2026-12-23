@@ -7,7 +7,8 @@ not do its token-kind check, and refused every Hearth access token.
 ## What Changes
 
 - **BREAKING** An access token carries the header `typ` `at+jwt` (RFC 9068 §2.1), whatever grant
-  issued it. A refresh token carries `rt+jwt`. An ID token keeps `JWT`.
+  issued it. A refresh token carries `rt+jwt`. A capability token carries `cap+jwt`.
+  An ID token keeps `JWT`.
 - `client_credentials` and JWT-bearer access tokens carry the `client_id` claim, as the
   `client-authentication` spec already asks.
 - **BREAKING** Hearth refuses a token whose header does not match its `token_type` claim. That
@@ -18,6 +19,7 @@ not do its token-kind check, and refused every Hearth access token.
 
 ### Modified Capabilities
 - `rbac-token-claims`: a new requirement for the header `typ`.
+- `rp-initiated-logout`: `id_token_hint` takes an ID token only.
 
 ## Impact
 

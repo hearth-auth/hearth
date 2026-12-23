@@ -1043,6 +1043,8 @@ fn a_header_type_that_contradicts_the_token_type_is_refused() {
         ("access", "at+jwt", true),
         ("refresh", "rt+jwt", true),
         ("id_token", "JWT", true),
+        ("capability", "cap+jwt", true),
+        ("capability", "JWT", false),
         ("access", "JWT", false),
         ("refresh", "JWT", false),
         ("refresh", "at+jwt", false),

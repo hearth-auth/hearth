@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The token header names the kind of token
-The JOSE header of every access token Hearth issues SHALL carry `typ` `at+jwt` (RFC 9068 §2.1), for every grant, token exchange included. A refresh token's header SHALL carry `rt+jwt`, and an ID token's SHALL carry `JWT`. An API that verifies tokens locally SHOULD accept only `at+jwt` (RFC 9068 §4), so a refresh token never works as an access token. Hearth SHALL refuse a token whose header `typ` is not the one for its `token_type` claim.
+The JOSE header of every access token Hearth issues SHALL carry `typ` `at+jwt` (RFC 9068 §2.1), for every grant, token exchange included. A refresh token's header SHALL carry `rt+jwt`, an ID token's `JWT`, and a capability token's `cap+jwt`. An API that verifies tokens locally SHOULD accept only `at+jwt` (RFC 9068 §4), so a refresh token never works as an access token. Hearth SHALL refuse a token whose header `typ` is not the one for its `token_type` claim.
 
 #### Scenario: A code exchange
 - **WHEN** a client exchanges an authorization code with the scope `openid`

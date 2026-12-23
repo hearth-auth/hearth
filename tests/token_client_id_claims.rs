@@ -77,6 +77,28 @@ fn header_type(jwt: &str) -> String {
     header["typ"].as_str().expect("typ").to_string()
 }
 
+impl Env {
+    fn with_header_type(&self, jwt: &str, header_type: &str) -> String {
+        let key = self
+            .h
+            .identity()
+            .export_realm_signing_key_pkcs8(&self.realm)
+            .expect("the realm's key");
+        let key = ring::signature::Ed25519KeyPair::from_pkcs8_maybe_unchecked(&key).expect("key");
+        let mut parts = jwt.split('.');
+        let header = URL_SAFE_NO_PAD.decode(parts.next().unwrap()).unwrap();
+        let mut header: serde_json::Value = serde_json::from_slice(&header).unwrap();
+        header["typ"] = header_type.into();
+        let signed = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header.to_string()),
+            parts.next().expect("claims")
+        );
+        let signature = URL_SAFE_NO_PAD.encode(key.sign(signed.as_bytes()));
+        format!("{signed}.{signature}")
+    }
+}
+
 fn issued(client: &OAuthClient) -> String {
     client.client_id().as_uuid().to_string()
 }
@@ -297,6 +319,7 @@ async fn only_an_access_token_works_as_a_bearer_token() {
         let app = app.clone();
         async move { app.oneshot(request).await.expect("response").status() }
     };
+    let unnamed = env.with_header_type(tokens.access_token(), "JWT");
     for (method, path) in [
         ("GET", "/userinfo"),
         ("GET", "/v1/me/permissions"),
@@ -313,11 +336,12 @@ async fn only_an_access_token_works_as_a_bearer_token() {
         for (kind, token) in [
             ("refresh", tokens.refresh_token()),
             ("ID", tokens.id_token()),
+            ("access token under typ JWT", unnamed.as_str()),
         ] {
             assert_eq!(
                 send(method, path, token).await,
                 StatusCode::UNAUTHORIZED,
-                "{path}: a {kind} token"
+                "{path}: {kind}"
             );
         }
     }
@@ -396,14 +420,15 @@ async fn only_an_access_token_can_be_introspected_or_exchanged() {
             .unwrap_or_default()
     };
     let access = tokens.access_token();
-    for wrong in [tokens.refresh_token(), tokens.id_token()] {
+    let unnamed = env.with_header_type(access, "JWT");
+    for wrong in [tokens.refresh_token(), tokens.id_token(), &unnamed] {
         assert!(
             refusal(wrong, &actor).contains("invalid or expired subject_token"),
             "as the subject: {}",
             refusal(wrong, &actor)
         );
         assert!(
-            refusal(access, wrong).contains("actor_token must be an access token"),
+            refusal(access, wrong).contains("actor_token "),
             "as the actor: {}",
             refusal(access, wrong)
         );
@@ -422,4 +447,34 @@ async fn only_an_access_token_can_be_introspected_or_exchanged() {
         assert!(!answer.active);
     }
     assert_eq!(refusal(access, &actor), "", "the control exchange works");
+}
+
+#[tokio::test]
+async fn only_an_id_token_ends_a_session() {
+    let env = env().await;
+    let tokens = env.code_exchange();
+    let logout = |hint: &str| {
+        env.h.identity().initiate_logout(
+            &env.realm,
+            &hearth::identity::oidc::RpLogoutRequest {
+                id_token_hint: Some(hint.to_string()),
+                ..Default::default()
+            },
+        )
+    };
+    for (kind, hint) in [
+        ("access", tokens.access_token()),
+        ("refresh", tokens.refresh_token()),
+    ] {
+        let refused = logout(hint).err();
+        assert!(
+            matches!(refused, Some(hearth::identity::IdentityError::InvalidToken)),
+            "{kind}: {refused:?}"
+        );
+        env.h
+            .identity()
+            .validate_token(&env.realm, tokens.access_token())
+            .unwrap_or_else(|e| panic!("the session is still there after the {kind} token: {e}"));
+    }
+    logout(tokens.id_token()).expect("the ID token ends the session");
 }

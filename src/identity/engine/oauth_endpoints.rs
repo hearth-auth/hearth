@@ -551,6 +551,9 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(SessionId, crate::core::UserId, Option<ClientId>), IdentityError> {
         let subject = if let Some(hint) = &request.id_token_hint {
             let claims = self.verify_realm_issued_id_token(realm_id, hint)?;
+            if claims.token_type != crate::identity::tokens::ID_TOKEN_TYPE {
+                return Err(IdentityError::InvalidToken);
+            }
             if let Some(ref client_id) = request.client_id {
                 if !claims.aud.contains(issued_client_id(client_id).as_str()) {
                     return Err(IdentityError::ClientMismatch);

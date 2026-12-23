@@ -29,10 +29,13 @@ pub const ACCESS_TOKEN_HEADER_TYPE: &str = "at+jwt";
 
 const REFRESH_TOKEN_HEADER_TYPE: &str = "rt+jwt";
 
+const CAPABILITY_TOKEN_HEADER_TYPE: &str = "cap+jwt";
+
 fn header_type_for(token_type: &str) -> &'static str {
     match token_type {
         "access" => ACCESS_TOKEN_HEADER_TYPE,
         "refresh" => REFRESH_TOKEN_HEADER_TYPE,
+        "capability" => CAPABILITY_TOKEN_HEADER_TYPE,
         _ => JWT_TYPE,
     }
 }

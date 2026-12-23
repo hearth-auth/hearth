@@ -135,6 +135,7 @@ The `typ` in a token's header says what kind of token it is:
 | Access token, from every grant | `at+jwt` (RFC 9068) | `access` |
 | Refresh token | `rt+jwt` | `refresh` |
 | ID token | `JWT` | `id_token` |
+| Capability token, for one approved tool call | `cap+jwt` | `capability` |
 
 An API that verifies tokens itself must accept only `at+jwt`. A refresh token or an ID token is
 signed with a key of the same realm, so a signature check alone does not tell them apart.
