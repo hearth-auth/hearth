@@ -781,6 +781,13 @@ impl Wal {
     }
 
     pub fn is_fenced(&self) -> bool {
+        if self.file.is_poisoned()
+            || self.group.is_poisoned()
+            || self.rotation.is_poisoned()
+            || self.commit_signal.0.is_poisoned()
+        {
+            self.engage_fence("panic_in_log_write");
+        }
         self.fenced.load(Ordering::Acquire)
     }
 
@@ -794,7 +801,7 @@ impl Wal {
         A: FnOnce() -> Result<(), StorageError>,
         F: FnOnce() -> Result<(), StorageError>,
     {
-        if self.fenced.load(Ordering::Acquire) {
+        if self.is_fenced() {
             return Err(StorageError::Io(std::io::Error::other(
                 "WAL fenced after write fault — all subsequent writes rejected",
             )));
@@ -878,7 +885,7 @@ impl Wal {
         A: FnOnce() -> Result<(), StorageError>,
         F: FnOnce() -> Result<(), StorageError>,
     {
-        if self.fenced.load(Ordering::Acquire) {
+        if self.is_fenced() {
             return Err(StorageError::Io(std::io::Error::other(
                 "WAL fenced after write fault — all subsequent writes rejected",
             )));
