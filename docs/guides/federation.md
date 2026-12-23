@@ -490,8 +490,13 @@ realms:
 | Value | Behavior | When to use |
 |---|---|---|
 | `disabled` | Never link — a new account, even if a verified email matches | Strict isolation; users get separate accounts per IdP |
-| `confirm` | Ask the user to prove that the local account is theirs: with its password, or by signing in to it with a passkey, a magic link or a provider that is already linked. An account without a password or passkey, for example that of an invited person, also gets a link by email **(default; Keycloak-equivalent safety posture)** | Any public-facing realm |
+| `confirm` | Ask the user to prove that the local account is theirs, with the strongest proof it has: an authenticator code or a passkey, otherwise the password. An account without a password or passkey, for example that of an invited person, also gets a link by email **(default; Keycloak-equivalent safety posture)** | Any public-facing realm |
 | `auto` | Silently link on verified email match — no re-auth step, except for the account of an administrator of the realm or of an organization, which always asks as `confirm` does | Single high-trust IdP where the IdP verifies email (such as Google) — **account-takeover risk otherwise** |
+
+**An account with an authenticator app or a passkey is linked after a sign-in.** Its password alone
+does not link it. The page sends the user to sign in, and the link can be made in the five minutes
+after a sign-in that proved the second factor. After any other sign-in the page asks for a code or a
+passkey. This is the rule for every change of sign-in methods.
 
 **An account without a password or passkey confirms by email.** Hearth sends a link to the
 account's own address. It works once, for 10 minutes, and only in the browser where the person

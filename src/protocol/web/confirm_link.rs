@@ -3,18 +3,22 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
 use serde::Deserialize;
 
-use crate::core::{FormSecret, RealmId, UserId};
+use crate::core::{RealmId, UserId};
 use crate::identity::federation::{
     compute_confirm_ticket_mac, verify_confirm_ticket_mac, ConfirmLinkTicket,
 };
-use crate::identity::{IdentityError, UserStatus};
+use crate::identity::{
+    step_up_need, verify_step_up, CleartextPassword, IdentityError, SignedIn, StepUpError,
+    StepUpNeed, StepUpProof, UserStatus,
+};
 use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
+use super::account::step_up::{ProofFields, StepUpView};
 use super::auth;
 use super::federation::{
     audit_federation_completed, audit_federation_linked, complete_login, cookie_secret_32,
@@ -31,12 +35,15 @@ const MAILED_LINK_COPY: &str = "Open the link in the same browser where you star
      It works once, for 10 minutes. To get a new link, sign in with your provider again.";
 
 enum AccountProof {
+    StepUp(SignedIn, StepUpNeed),
+    SignIn,
     Password,
     MailedLink { recipient: String, token: String },
 }
 
-async fn required_proof(
+fn required_proof(
     state: &WebState,
+    signed_in: Option<SignedIn>,
     ticket: &ConfirmLinkTicket,
 ) -> Result<AccountProof, IdentityError> {
     let (realm_id, user_id) = (&ticket.realm_id, &ticket.user_id);
@@ -44,17 +51,15 @@ async fn required_proof(
         .identity
         .get_user(realm_id, user_id)?
         .ok_or(IdentityError::UserNotFound)?;
-    let signs_in_here = state
-        .identity
-        .has_password_credential(realm_id, user_id)
-        .await?
-        || !state
-            .identity
-            .list_webauthn_credentials(realm_id, user_id)
-            .await?
-            .is_empty();
-    if signs_in_here || user.status() != UserStatus::Active {
-        return Ok(AccountProof::Password);
+    let now = state.clock.now();
+    let need = |by| step_up_need(&state.identity, realm_id, user_id, by, now);
+    if let Some(signed_in) = signed_in {
+        return Ok(AccountProof::StepUp(signed_in, need(signed_in)?));
+    }
+    match need(SignedIn::never())? {
+        StepUpNeed::Password => return Ok(AccountProof::Password),
+        StepUpNeed::SignInAgain if user.status() == UserStatus::Active => {}
+        _ => return Ok(AccountProof::SignIn),
     }
     let token = super::link_token::keyed_binding(
         &state.cookie_secret,
@@ -77,7 +82,7 @@ async fn mail_provider_link(
     realm_name: &str,
     ticket: &ConfirmLinkTicket,
 ) -> Result<(), IdentityError> {
-    let AccountProof::MailedLink { recipient, token } = required_proof(state, ticket).await? else {
+    let AccountProof::MailedLink { recipient, token } = required_proof(state, None, ticket)? else {
         return Ok(());
     };
     let realm = state
@@ -138,13 +143,13 @@ pub(super) async fn confirm_link_redirect(
         .into_response()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct ConfirmLinkForm {
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
     pub ticket: String,
-    #[serde(default)]
-    pub password: FormSecret,
+    #[serde(flatten)]
+    pub proof: ProofFields,
 }
 
 #[derive(Template)]
@@ -152,10 +157,10 @@ pub struct ConfirmLinkForm {
 struct ConfirmLinkPage {
     ticket: String,
     form_action: String,
+    error: Option<String>,
     signed_in: bool,
-    has_password: bool,
+    step_up: StepUpView,
     login_url: String,
-    sign_in_url: String,
     external_email: String,
     idp_display_name: String,
     proven_by_mail: bool,
@@ -178,11 +183,11 @@ pub async fn confirm_link_page_scoped(
     Path(realm_name): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    confirm_link_page_impl(state, Some(realm_name), headers).await
+    confirm_link_page_impl(&state, Some(&realm_name), &headers, None).await
 }
 
 pub async fn confirm_link_page(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
-    confirm_link_page_impl(state, None, headers).await
+    confirm_link_page_impl(&state, None, &headers, None).await
 }
 
 fn login_page(realm_name: Option<&str>) -> String {
@@ -192,46 +197,57 @@ fn login_page(realm_name: Option<&str>) -> String {
     }
 }
 
-fn signed_in_since(state: &WebState, headers: &HeaderMap, ticket: &ConfirmLinkTicket) -> bool {
+fn signed_in_since(
+    state: &WebState,
+    headers: &HeaderMap,
+    ticket: &ConfirmLinkTicket,
+) -> Option<SignedIn> {
     auth::cookie_value_from_headers(headers, auth::SESSION_COOKIE)
         .and_then(|cookie| auth::parse_session_cookie(&state.cookie_secret, cookie))
         .filter(|(_, realm_id)| *realm_id == ticket.realm_id)
         .and_then(|(session_id, realm_id)| {
             auth::resolve_session(&state.identity, &realm_id, &session_id)
         })
-        .is_some_and(|session| {
+        .filter(|session| {
             *session.user_id() == ticket.user_id
                 && session.created_at().as_micros() >= ticket.issued_at().as_micros()
         })
+        .map(|session| SignedIn::from(&session))
 }
 
 async fn confirm_link_page_impl(
-    state: Arc<WebState>,
-    realm_name: Option<String>,
-    headers: HeaderMap,
+    state: &Arc<WebState>,
+    realm_name: Option<&str>,
+    headers: &HeaderMap,
+    error: Option<String>,
 ) -> Response {
-    let login_url = login_page(realm_name.as_deref());
-    let offered = match ticket_in_cookie(&headers) {
-        Some(ticket) => offered_ticket(&state, realm_name.as_deref(), &headers, ticket).await,
+    let login_url = login_page(realm_name);
+    let offered = match ticket_in_cookie(headers) {
+        Some(ticket) => offered_ticket(state, realm_name, headers, ticket).await,
         None => None,
     };
     let Some((realm_id, _, ticket_rec)) = offered else {
-        if super::link_token::read(&headers).is_some() {
+        if super::link_token::read(headers).is_some() {
             return super::link_token::mark_spent(handlers_common::bad_request(MAILED_LINK_COPY));
         }
         return Redirect::to(&login_url).into_response();
     };
-    let signed_in = signed_in_since(&state, &headers, &ticket_rec);
-    let (proven_by_mail, awaits_mail) = match required_proof(&state, &ticket_rec).await {
-        Ok(AccountProof::Password) => (false, false),
-        Ok(AccountProof::MailedLink { token, .. }) => {
-            let held = holds_mailed_link(&headers, &token);
-            (held, !signed_in && !held)
-        }
+    let signed_in = signed_in_since(state, headers, &ticket_rec);
+    let proof = match required_proof(state, signed_in, &ticket_rec) {
+        Ok(proof) => proof,
         Err(e) => {
             tracing::warn!(error = %e, "federation: could not read the account to link");
             return handlers_common::server_error();
         }
+    };
+    let (need, proven_by_mail, awaits_mail) = match proof {
+        AccountProof::StepUp(_, need) => (need, false, false),
+        AccountProof::Password => (StepUpNeed::Password, false, false),
+        AccountProof::SignIn => (StepUpNeed::SignInAgain, false, false),
+        AccountProof::MailedLink { token, .. } if holds_mailed_link(headers, &token) => {
+            (StepUpNeed::Nothing, true, false)
+        }
+        AccountProof::MailedLink { .. } => (StepUpNeed::SignInAgain, false, true),
     };
     let idp = state
         .identity
@@ -239,24 +255,15 @@ async fn confirm_link_page_impl(
         .await
         .ok()
         .flatten();
-    let form_action = confirm_link_path(realm_name.as_deref());
-    let sign_in_url = {
-        let back = form_urlencoded::byte_serialize(form_action.as_bytes()).collect::<String>();
-        format!("{login_url}?return_to={back}")
-    };
-    let has_password = state
-        .identity
-        .has_password_credential(&realm_id, &ticket_rec.user_id)
-        .await
-        .unwrap_or(false);
-    let (csrf_value, csrf_cookie) = auth::fresh_csrf_cookie(state.is_secure_request(&headers));
+    let form_action = confirm_link_path(realm_name);
+    let (csrf_value, csrf_cookie) = auth::fresh_csrf_cookie(state.is_secure_request(headers));
     let tmpl = ConfirmLinkPage {
         ticket: ticket_rec.ticket.clone(),
+        error,
+        signed_in: signed_in.is_some(),
+        step_up: StepUpView::of(state, &realm_id, need, &form_action).await,
         form_action,
-        signed_in,
-        has_password,
         login_url,
-        sign_in_url,
         external_email: ticket_rec.identity.email.clone(),
         idp_display_name: idp.map_or_else(|| "external IdP".to_string(), |c| c.display_name),
         proven_by_mail,
@@ -306,38 +313,16 @@ fn confirm_link_path(realm_name: Option<&str>) -> String {
     }
 }
 
-async fn prove_account(
-    state: &Arc<WebState>,
-    headers: &HeaderMap,
-    realm_name: &str,
-    ticket: &ConfirmLinkTicket,
-    password: &FormSecret,
-) -> Result<(), Response> {
-    match required_proof(state, ticket).await {
-        Ok(AccountProof::Password) => {
-            let (realm_id, user_id) = (&ticket.realm_id, &ticket.user_id);
-            verify_link_password(state, realm_id, realm_name, user_id, password).await
-        }
-        Ok(AccountProof::MailedLink { token, .. }) if holds_mailed_link(headers, &token) => Ok(()),
-        Ok(AccountProof::MailedLink { .. }) => Err(handlers_common::bad_request(MAILED_LINK_COPY)),
-        Err(e) => {
-            tracing::warn!(error = %e, "federation: could not read the account to link");
-            Err(handlers_common::server_error())
-        }
-    }
-}
-
 async fn verify_link_password(
     state: &Arc<WebState>,
     realm_id: &RealmId,
     realm_name: &str,
     user_id: &UserId,
-    password: &FormSecret,
+    password: CleartextPassword,
 ) -> Result<(), Response> {
-    let cleartext = crate::identity::CleartextPassword::new(password.as_bytes().to_vec());
     match state
         .identity
-        .verify_password(realm_id, user_id, cleartext)
+        .verify_password(realm_id, user_id, password)
         .await
     {
         Ok(true) => Ok(()),
@@ -346,25 +331,95 @@ async fn verify_link_password(
     }
 }
 
-async fn take_confirmed_ticket(
+async fn step_up_refused(
+    state: &Arc<WebState>,
+    realm_name: Option<&str>,
+    headers: &HeaderMap,
+    refusal: &StepUpError,
+) -> Response {
+    let why = Some(refusal.to_string());
+    let mut page = confirm_link_page_impl(state, realm_name, headers, why).await;
+    if page.status() != StatusCode::OK {
+        return page;
+    }
+    *page.status_mut() = StatusCode::FORBIDDEN;
+    if let StepUpError::Locked { retry_after } | StepUpError::Overloaded { retry_after } = refusal {
+        *page.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+        crate::protocol::step_up::set_retry_after(&mut page, *retry_after);
+    }
+    page
+}
+
+async fn take_proven_ticket(
     state: &Arc<WebState>,
     headers: &HeaderMap,
+    page_realm: Option<&str>,
+    realm: &str,
+    offered: &ConfirmLinkTicket,
+    sent: StepUpProof,
+) -> Result<(ConfirmLinkTicket, bool), Response> {
+    let (realm_id, user_id) = (&offered.realm_id, &offered.user_id);
+    let signed_in = signed_in_since(state, headers, offered);
+    let needed = match required_proof(state, signed_in, offered) {
+        Ok(needed) => needed,
+        Err(e) => {
+            tracing::warn!(error = %e, "federation: could not read the account to link");
+            return Err(handlers_common::server_error());
+        }
+    };
+    let take = || take_ticket(state, realm_id, realm, &offered.ticket);
+    match (needed, sent) {
+        (AccountProof::StepUp(signed_in, _), sent) => {
+            let now = state.clock.now();
+            if let Err(refusal) =
+                verify_step_up(&state.identity, realm_id, user_id, signed_in, now, sent).await
+            {
+                return Err(step_up_refused(state, page_realm, headers, &refusal).await);
+            }
+            Ok((take().await?, true))
+        }
+        (AccountProof::MailedLink { token, .. }, _) if holds_mailed_link(headers, &token) => {
+            Ok((take().await?, false))
+        }
+        (AccountProof::Password, StepUpProof::Password(password)) => {
+            let taken = crate::identity::gate()
+                .admitted(async {
+                    let ticket = take().await?;
+                    verify_link_password(state, realm_id, realm, user_id, password).await?;
+                    Ok((ticket, false))
+                })
+                .await;
+            match taken {
+                Ok(proven) => proven,
+                Err(crate::identity::KdfGateError::Overloaded { retry_after }) => {
+                    let page = confirm_link_path(page_realm);
+                    Err(super::handlers::kdf_shed_html_response(
+                        state,
+                        retry_after,
+                        Some(page),
+                    ))
+                }
+                Err(crate::identity::KdfGateError::Join(e)) => {
+                    tracing::warn!(error = %e, "confirm-link verify_password KDF task panicked");
+                    Err(handlers_common::server_error())
+                }
+            }
+        }
+        _ => Err(Redirect::to(&confirm_link_path(Some(realm))).into_response()),
+    }
+}
+
+async fn take_ticket(
+    state: &Arc<WebState>,
     realm_id: &RealmId,
     realm_name: &str,
-    form: &ConfirmLinkForm,
-) -> Result<(ConfirmLinkTicket, bool), Response> {
-    let Ok(ticket) = state
+    ticket: &str,
+) -> Result<ConfirmLinkTicket, Response> {
+    let taken = state
         .identity
-        .take_confirm_link_ticket(realm_id, &form.ticket)
-        .await
-    else {
-        return Err(Redirect::to(&login_page(Some(realm_name))).into_response());
-    };
-    let signed_in = signed_in_since(state, headers, &ticket);
-    if !signed_in {
-        prove_account(state, headers, realm_name, &ticket, &form.password).await?;
-    }
-    Ok((ticket, signed_in))
+        .take_confirm_link_ticket(realm_id, ticket)
+        .await;
+    taken.map_err(|_| Redirect::to(&login_page(Some(realm_name))).into_response())
 }
 
 fn locked_account_response(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> Response {
@@ -450,37 +505,13 @@ async fn confirm_link_submit_impl(
     {
         return login_error(&realm, "fed_link_failed", None);
     }
-    if form.password.is_empty() && !signed_in_since(&state, &headers, &ticket_rec) {
-        let mailed = match required_proof(&state, &ticket_rec).await {
-            Ok(AccountProof::Password) => false,
-            Ok(AccountProof::MailedLink { token, .. }) => holds_mailed_link(&headers, &token),
-            Err(e) => {
-                tracing::warn!(error = %e, "federation: could not read the account to link");
-                return handlers_common::server_error();
-            }
+    let sent = form.proof.into_proof(&state.public_origin_str(&headers));
+    let page = realm_name.as_deref();
+    let (ticket_rec, signed_in) =
+        match take_proven_ticket(&state, &headers, page, &realm, &ticket_rec, sent).await {
+            Ok(proven) => proven,
+            Err(refusal) => return refusal,
         };
-        if !mailed {
-            let confirm_page = confirm_link_path(Some(&realm));
-            return Redirect::to(&confirm_page).into_response();
-        }
-    }
-    let taken = crate::identity::gate()
-        .admitted(take_confirmed_ticket(
-            &state, &headers, &realm_id, &realm, &form,
-        ))
-        .await;
-    let (ticket_rec, signed_in) = match taken {
-        Ok(Ok(proven)) => proven,
-        Ok(Err(refusal)) => return refusal,
-        Err(crate::identity::KdfGateError::Overloaded { retry_after }) => {
-            let page = confirm_link_path(realm_name.as_deref());
-            return super::handlers::kdf_shed_html_response(&state, retry_after, Some(page));
-        }
-        Err(crate::identity::KdfGateError::Join(e)) => {
-            tracing::warn!(error = %e, "confirm-link verify_password KDF task panicked");
-            return handlers_common::server_error();
-        }
-    };
     if let Err(e) = state
         .identity
         .link_external_identity(
@@ -571,9 +602,12 @@ mod tests {
     fn confirm_link_form_password_is_zeroized_and_redacted() {
         let form: ConfirmLinkForm =
             serde_urlencoded::from_str("ticket=t&password=CANARY-pw").expect("form parses");
-        crate::core::secrets::assert_zeroize_on_drop(&form.password);
-        assert_eq!(form.password.expose(), "CANARY-pw");
-        let dbg = format!("{form:?}");
+        crate::core::secrets::assert_zeroize_on_drop(&form.proof.password);
+        let StepUpProof::Password(password) = form.proof.into_proof("") else {
+            panic!("the password is the proof");
+        };
+        assert_eq!(password.as_bytes(), b"CANARY-pw");
+        let dbg = format!("{password:?}");
         assert!(!dbg.contains("CANARY"), "Debug leaked a secret: {dbg}");
     }
 }
