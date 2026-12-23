@@ -209,7 +209,8 @@ impl StorageEngine for ClusterStorageAdapter {
         let key = key.to_vec();
         let value = value.to_vec();
         tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current()
+            self.engine
+                .runtime()
                 .block_on(async move { engine.put(&realm_id, &key, &value).await })
         })
         .map_err(cluster_to_storage_err)
@@ -223,7 +224,8 @@ impl StorageEngine for ClusterStorageAdapter {
         let realm_id = realm_id.clone();
         let key = key.to_vec();
         tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current()
+            self.engine
+                .runtime()
                 .block_on(async move { engine.delete(&realm_id, &key).await })
         })
         .map_err(cluster_to_storage_err)
@@ -327,7 +329,8 @@ impl StorageEngine for ClusterStorageAdapter {
         let realm_id = realm_id.clone();
         let entries = entries.to_vec();
         tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current()
+            self.engine
+                .runtime()
                 .block_on(async move { engine.put_batch(&realm_id, &entries).await })
         })
         .map_err(cluster_to_storage_err)
@@ -404,7 +407,8 @@ impl StorageEngine for ClusterStorageAdapter {
         let puts = puts.to_vec();
         let deletes = deletes.to_vec();
         tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current()
+            self.engine
+                .runtime()
                 .block_on(async move { engine.write_batch(&realm_id, &puts, &deletes).await })
         })
         .map_err(cluster_to_storage_err)
@@ -432,7 +436,8 @@ impl StorageEngine for ClusterStorageAdapter {
         let key = key.to_vec();
         let value = value.to_vec();
         tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current()
+            self.engine
+                .runtime()
                 .block_on(async move { engine.put_if_absent(&realm_id, &key, &value).await })
         })
         .map_err(cluster_to_storage_err)
@@ -469,7 +474,7 @@ impl StorageEngine for ClusterStorageAdapter {
             return done;
         }
         let written = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(
+            self.engine.runtime().block_on(
                 self.engine
                     .write_batch_if(realm_id, conditions, puts, deletes),
             )
@@ -492,7 +497,8 @@ impl StorageEngine for ClusterStorageAdapter {
         let realm_id = realm_id.clone();
         let key = key.to_vec();
         tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current()
+            self.engine
+                .runtime()
                 .block_on(async move { engine.increment_u64(&realm_id, &key).await })
         })
         .map_err(cluster_to_storage_err)

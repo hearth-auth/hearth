@@ -14,6 +14,7 @@ use crate::cluster::peer_identity::PeerStanding;
 use crate::cluster::peers_drift;
 use crate::cluster::read_gate::{ReadGate, Refusal};
 use crate::cluster::removal::{self, Removal};
+use crate::cluster::runtime::ClusterRuntime;
 use crate::cluster::server::{IncomingRpcDispatch, LeaderRpcAnswer};
 use crate::cluster::state_machine::{HearthStateMachine, RetiredNodes};
 use crate::cluster::types::{ClusterId, FollowerStamp, HearthNode, HearthRaftConfig, RaftCommand};
@@ -207,6 +208,7 @@ pub struct ClusterEngine {
     join_existing: bool,
     peers_drift: Option<Arc<std::sync::atomic::AtomicBool>>,
     stepping_down: tokio::sync::watch::Sender<bool>,
+    runtime: Option<ClusterRuntime>,
 }
 
 impl ClusterEngine {
@@ -232,6 +234,7 @@ impl ClusterEngine {
             join_existing: false,
             peers_drift: None,
             stepping_down: tokio::sync::watch::Sender::new(false),
+            runtime: None,
         }
     }
 
@@ -272,7 +275,7 @@ impl ClusterEngine {
         config: &ClusterConfig,
         storage_config: &StorageConfig,
     ) -> Result<Self, ClusterBuildError> {
-        Self::build_clustered_inner(inner, config, storage_config, None).await
+        Self::build_on_its_runtime(inner, config, storage_config, None).await
     }
 
     pub async fn build_clustered_with_peer_faults(
@@ -281,7 +284,35 @@ impl ClusterEngine {
         storage_config: &StorageConfig,
         faults: Arc<PeerFaults>,
     ) -> Result<Self, ClusterBuildError> {
-        Self::build_clustered_inner(inner, config, storage_config, Some(faults)).await
+        Self::build_on_its_runtime(inner, config, storage_config, Some(faults)).await
+    }
+
+    async fn build_on_its_runtime(
+        inner: Arc<EmbeddedStorageEngine>,
+        config: &ClusterConfig,
+        storage_config: &StorageConfig,
+        faults: Option<Arc<PeerFaults>>,
+    ) -> Result<Self, ClusterBuildError> {
+        let runtime = ClusterRuntime::start()
+            .map_err(|e| ClusterBuildError::RaftInit(format!("cannot start its threads: {e}")))?;
+        let (config, storage_config) = (config.clone(), storage_config.clone());
+        let built = runtime
+            .handle()
+            .spawn(async move {
+                Self::build_clustered_inner(inner, &config, &storage_config, faults).await
+            })
+            .await
+            .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))??;
+        Ok(Self {
+            runtime: Some(runtime),
+            ..built
+        })
+    }
+
+    pub fn runtime(&self) -> tokio::runtime::Handle {
+        self.runtime
+            .as_ref()
+            .map_or_else(tokio::runtime::Handle::current, ClusterRuntime::handle)
     }
 
     async fn build_clustered_inner(
@@ -390,6 +421,7 @@ impl ClusterEngine {
             join_existing: config.join_existing,
             peers_drift: Some(peers_drift),
             stepping_down: tokio::sync::watch::Sender::new(false),
+            runtime: None,
         })
     }
 

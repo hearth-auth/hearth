@@ -268,3 +268,32 @@ async fn a_change_made_through_an_acting_facade_names_the_person() {
     .map(|(user, actor)| (user.as_uuid().to_string(), actor));
     assert_eq!(written, expected.into());
 }
+
+#[tokio::test]
+async fn a_call_over_the_limit_waits_and_a_full_queue_refuses_it() {
+    use super::{
+        off_thread, ADMITTED_CALLS, MAX_IDENTITY_CALLS, MAX_WAITING_IDENTITY_CALLS, RUNNING_CALLS,
+    };
+    let running = RUNNING_CALLS
+        .try_acquire_many(u32::try_from(MAX_IDENTITY_CALLS).unwrap())
+        .unwrap();
+    let mut waiting = Box::pin(off_thread("test", None, || Ok(7)));
+    let soon = std::time::Duration::from_millis(50);
+    assert!(matches!(
+        tokio::time::timeout(soon, waiting.as_mut()).await,
+        Err(tokio::time::error::Elapsed { .. })
+    ));
+
+    let rest = MAX_IDENTITY_CALLS + MAX_WAITING_IDENTITY_CALLS - 1;
+    let queue = ADMITTED_CALLS
+        .try_acquire_many(u32::try_from(rest).unwrap())
+        .unwrap();
+    let refused = off_thread("test", None, || Ok(8)).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("identity calls run"),
+        "{refused}"
+    );
+
+    drop((queue, running));
+    assert_eq!(waiting.await.unwrap(), 7);
+}

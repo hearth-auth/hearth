@@ -16,7 +16,8 @@ use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::key_encryption::StorageKek;
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig,
+    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
+    IdentityConfig, OidcConfig, SessionContext, TokenConfig,
 };
 use hearth::rbac::{prelude::*, AssignRoleRequest, EmbeddedRbacEngine, Scope, Subject};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -139,7 +140,7 @@ fn write_certs(dir: &Path) -> String {
     ca.pem()
 }
 
-fn seed_operator(data_dir: &Path) {
+fn open_seed(data_dir: &Path) -> (Arc<EmbeddedRbacEngine>, EmbeddedIdentityEngine) {
     std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
     std::env::remove_var("HEARTH_KEK");
     let storage: Arc<dyn StorageEngine> = Arc::new(
@@ -168,6 +169,14 @@ fn seed_operator(data_dir: &Path) {
         clock,
         IdentityConfig {
             credential: CredentialConfig::fast_for_testing(),
+            token: TokenConfig {
+                issuer: ISSUER.to_string(),
+                ..TokenConfig::default()
+            },
+            oidc: OidcConfig {
+                issuer: ISSUER.to_string(),
+                ..OidcConfig::default()
+            },
             key_encryption_key: Some(StorageKek::new(kek)),
             ..IdentityConfig::default()
         },
@@ -175,7 +184,11 @@ fn seed_operator(data_dir: &Path) {
         audit as Arc<dyn AuditEngine>,
     )
     .expect("identity engine");
+    (rbac, identity)
+}
 
+fn seed_operator(data_dir: &Path) {
+    let (rbac, identity) = open_seed(data_dir);
     let sys = RealmId::new(uuid::Uuid::nil());
     rbac.seed_realm(&sys).expect("seed system realm roles");
     let role = rbac
@@ -199,6 +212,52 @@ fn seed_operator(data_dir: &Path) {
         },
     )
     .expect("grant realm.admin");
+}
+
+fn seed_realm_admin(data_dir: &Path) -> (String, String) {
+    let (rbac, identity) = open_seed(data_dir);
+    let realm = identity
+        .create_realm(&CreateRealmRequest {
+            name: "busy".to_string(),
+            config: None,
+        })
+        .expect("realm");
+    let realm = realm.id();
+    rbac.seed_realm(realm).expect("seed the realm's roles");
+    let role = rbac
+        .get_role_by_name(realm, "realm.admin")
+        .expect("look up realm.admin")
+        .expect("realm.admin seeded");
+    let user = identity
+        .create_user(
+            realm,
+            &CreateUserRequest {
+                email: "admin@hearth.example".into(),
+                display_name: "Realm admin".into(),
+                ..Default::default()
+            },
+        )
+        .expect("the realm's admin");
+    rbac.assign_role(
+        realm,
+        &AssignRoleRequest {
+            subject: Subject::User(user.id().clone()),
+            role_id: role.id.clone(),
+            scope: Scope::Realm,
+            assigned_by: None,
+        },
+    )
+    .expect("grant realm.admin");
+    let session = identity
+        .create_session(realm, user.id(), &SessionContext::default())
+        .expect("session");
+    let tokens = identity
+        .issue_tokens(realm, user.id(), session.id())
+        .expect("tokens");
+    (
+        realm.as_uuid().to_string(),
+        tokens.access_token().to_string(),
+    )
 }
 
 #[derive(Clone)]
@@ -1209,4 +1268,171 @@ async fn a_leader_that_stopped_with_a_backlog_starts_again() {
     let _restarted = spawn_node(f.path(), &nodes[leader], &configs[leader]);
 
     await_readyz(&f.client, nodes[leader].port, (200, "\"ready\""), 40, logs).await;
+}
+
+const BURST: usize = 700;
+
+fn without_rate_limits(config: &Path) {
+    let yaml = std::fs::read_to_string(config).expect("read config");
+    let yaml = yaml.replace(
+        "security:\n",
+        "security:\n  rate_limiting:\n    admin_per_minute: 0\n  request_shaper:\n    ip_rps: 0\n",
+    );
+    std::fs::write(config, yaml).expect("write config");
+}
+
+fn clients_on_many_addresses(ca_pem: &Path) -> Vec<reqwest::Client> {
+    let ca = std::fs::read(ca_pem).expect("read the CA");
+    (1..=30)
+        .map(|host| {
+            reqwest::Client::builder()
+                .add_root_certificate(reqwest::Certificate::from_pem(&ca).expect("ca"))
+                .local_address(std::net::IpAddr::from([127, 0, 1, host]))
+                .http1_only()
+                .timeout(Duration::from_secs(60))
+                .build()
+                .expect("client")
+        })
+        .collect()
+}
+
+async fn burst(
+    f: &FourNodes,
+    node: &NodeSpec,
+    token: &str,
+    request: impl Fn(&reqwest::Client, usize) -> reqwest::RequestBuilder,
+) -> Vec<u16> {
+    let clients = clients_on_many_addresses(&f.path().join("ca.crt"));
+    let mut calls = tokio::task::JoinSet::new();
+    for n in 0..BURST {
+        let request = request(&clients[n % clients.len()], n);
+        calls.spawn(async move {
+            match request.send().await {
+                Ok(answer) => answer.status().as_u16(),
+                Err(_) => 0,
+            }
+        });
+    }
+    let prober = reqwest::Client::builder()
+        .add_root_certificate(
+            reqwest::Certificate::from_pem(
+                &std::fs::read(f.path().join("ca.crt")).expect("read the CA"),
+            )
+            .expect("ca"),
+        )
+        .timeout(Duration::from_secs(5))
+        .build()
+        .expect("client");
+    let status_url = node_url(node, "/admin/cluster/status");
+    let mut answers = Vec::new();
+    let mut ticks = tokio::time::interval(Duration::from_millis(500));
+    while answers.len() < BURST {
+        tokio::select! {
+            Some(answer) = calls.join_next() => answers.push(answer.expect("the call ends")),
+            _ = ticks.tick() => {
+                let ready = readyz_of(&prober, node.port).await;
+                assert!(ready.is_some(), "/readyz does not answer in the burst");
+                let (code, body) =
+                    admin_json(&prober, reqwest::Method::GET, &status_url, token, None).await;
+                assert!(matches!(code, 200 | 503), "a call with a token: {code} {body}");
+            }
+        }
+    }
+    answers
+}
+
+async fn applied_on(f: &FourNodes, node: &NodeSpec, token: &str) -> Option<u64> {
+    let url = node_url(node, "/admin/cluster/status");
+    let (_, status) = admin_json(&f.client, reqwest::Method::GET, &url, token, None).await;
+    status["last_applied_index"].as_u64()
+}
+
+async fn group_count(f: &FourNodes, node: &NodeSpec, realm: &str, admin: &str) -> u64 {
+    let mut count = 0;
+    let mut cursor = String::new();
+    loop {
+        let url = node_url(node, &format!("/admin/groups?limit=100{cursor}"));
+        let page = f.client.get(url).bearer_auth(admin);
+        let page = page.header("X-Realm-ID", realm).send().await;
+        let page: serde_json::Value = page.expect("a page").json().await.expect("JSON");
+        let items = page["items"].as_array().expect("items");
+        count += items
+            .iter()
+            .filter(|g| g["name"].as_str().is_some_and(|n| n.starts_with("burst-")))
+            .count() as u64;
+        match page["next_cursor"].as_str() {
+            Some(next) => cursor = format!("&cursor={next}"),
+            None => return count,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_burst_of_requests_does_not_stop_a_node() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    configs.iter().for_each(|c| without_rate_limits(c));
+    let (realm, admin) = seed_realm_admin(&f.seed);
+    let token = mint_token(&f.seed, &configs[0]);
+    let logs = || f.logs();
+    let (_servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    for node in nodes {
+        await_readyz(&f.client, node.port, (200, "\"ready\""), 40, logs).await;
+    }
+
+    let mut leads = Vec::new();
+    for node in nodes {
+        let url = node_url(node, "/admin/cluster/status");
+        let (_, status) = admin_json(&f.client, reqwest::Method::GET, &url, &token, None).await;
+        leads.push(status["role"] == "leader");
+    }
+    let leader = leads.iter().position(|leads| *leads).expect("a leader");
+    let follower = &nodes[(leader + 1) % nodes.len()];
+
+    let mut created = 0;
+    for (n, node) in [&nodes[leader], follower].into_iter().enumerate() {
+        let groups = node_url(node, "/admin/groups");
+        let answers = burst(&f, node, &token, |client, i| {
+            let name = format!("burst-{n}-{i}");
+            client
+                .post(&groups)
+                .bearer_auth(&admin)
+                .header("X-Realm-ID", &realm)
+                .json(&serde_json::json!({"name": name, "slug": name}))
+        })
+        .await;
+        created += answers.iter().filter(|code| **code == 201).count() as u64;
+        assert!(created > 0, "{answers:?}");
+
+        let forgot = node_url(node, "/ui/realms/busy/forgot-password");
+        let answers = burst(&f, node, &token, |client, _| {
+            client
+                .post(&forgot)
+                .form(&[("email", "admin@hearth.example")])
+        })
+        .await;
+        assert!(answers.contains(&200), "{answers:?}");
+    }
+
+    poll::eventually(Duration::from_secs(30), async || {
+        let mut applied = Vec::new();
+        for node in nodes {
+            applied.push(applied_on(&f, node, &token).await);
+        }
+        let agree = applied[0].is_some() && applied.iter().all(|index| *index == applied[0]);
+        agree.then_some(()).ok_or(format!("{applied:?}"))
+    })
+    .await;
+    for node in nodes {
+        let held = group_count(&f, node, &realm, &admin).await;
+        assert!(
+            held >= created,
+            "node {} lost groups: {held} < {created}",
+            node.id
+        );
+    }
 }

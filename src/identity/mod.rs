@@ -72,7 +72,7 @@ pub use engine::{
     TokenIssuanceContext,
 };
 pub use error::IdentityError;
-pub use facade::IdentityFacade;
+pub use facade::{IdentityFacade, MAX_IDENTITY_CALLS};
 pub use kdf_gate::{
     admin_gate, gate, gate_for_realm, init_admin_gate, init_gate, KdfGate, KdfGateConfig,
     KdfGateError, KdfPermit, DEFAULT_ADMIN_MAX_IN_FLIGHT, DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS,

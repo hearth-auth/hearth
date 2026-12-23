@@ -125,13 +125,14 @@ async fn a_store_with_cluster_state_does_not_start_without_its_raft_log() {
 #[tokio::test]
 async fn a_retired_node_id_stands_as_retired() {
     use crate::cluster::server::IncomingRpcDispatch;
+    use crate::cluster::test_fs::eventually;
 
     let dir = tempdir().unwrap();
     let engine = clustered_node(dir.path(), 1, &[]).await;
     assert_eq!(engine.peer_standing(7), PeerStanding::Pristine);
     let members = engine.initial_members().cloned().unwrap();
     engine.initialize_cluster(members).await.unwrap();
-    assert_eq!(engine.peer_standing(7), PeerStanding::NotAMember);
+    assert!(eventually(|| engine.peer_standing(7) == PeerStanding::NotAMember).await);
 
     for node_id in [7, 1] {
         engine

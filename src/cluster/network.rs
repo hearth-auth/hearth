@@ -43,6 +43,7 @@ pub(crate) struct TlsCredentials {
     pub(crate) cert: Vec<u8>,
     pub(crate) key: Vec<u8>,
     pub(crate) ca: Vec<u8>,
+    pub(crate) runtime: tokio::runtime::Handle,
 }
 
 #[derive(Debug, Default)]
@@ -318,6 +319,7 @@ impl HearthNetworkFactory {
                 cert: cert_pem,
                 key: key_pem,
                 ca: ca_pem,
+                runtime: tokio::runtime::Handle::current(),
             }),
             local: Arc::new(LocalIdentity {
                 node_id,
@@ -860,16 +862,19 @@ async fn connect_mtls(
     let endpoint = format!("https://{addr}");
     debug!(node_id = target, addr = %endpoint, "connecting to peer over mTLS");
 
-    Channel::from_shared(endpoint.clone())
+    let connect = Channel::from_shared(endpoint.clone())
         .map_err(|e| TransportError::Connect(Box::new(e)))?
         .connect_timeout(PEER_SILENCE_LIMIT)
         .http2_keep_alive_interval(PEER_PING_INTERVAL)
         .keep_alive_timeout(PEER_SILENCE_LIMIT)
         .keep_alive_while_idle(true)
         .tls_config_with_verifier(tls, Arc::new(verifier))
-        .map_err(|e| TransportError::Tls(e.to_string()))?
-        .connect()
+        .map_err(|e| TransportError::Tls(e.to_string()))?;
+    creds
+        .runtime
+        .spawn(async move { connect.connect().await })
         .await
+        .map_err(|e| TransportError::Connect(Box::new(e)))?
         .map_err(|e| {
             let error = error_chain(&e);
             warn!(node_id = target, addr = %endpoint, %error, "peer connection failed");
