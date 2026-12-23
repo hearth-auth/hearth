@@ -262,7 +262,7 @@ In `embedded` mode, revoking a session or role takes effect only after the acces
 
 - Use `decision` or `introspection` mode on affected clients, or
 - Shorten the access token TTL (`access_token_ttl` in client config), or
-- Use the session-version feed: the TypeScript SDK's `SessionVersionCache` follows it and refuses a token whose `sv` claim is below the session's minimum. Without it, subscribe to `session_revoked` webhooks and keep a local blocklist.
+- Subscribe to `session_revoked` webhooks and keep a local blocklist.
 
 ## Configuring the mode
 

@@ -65,8 +65,6 @@ POST /realms/{id}/rotate-signing-key admin_rotate_realm_signing_key
 POST /realms/{id}/suspend admin_suspend_realm
 POST /realms/{id}/unsuspend admin_unsuspend_realm
 POST /realms/{realm_id}/cross-realm-policies admin_create_cross_realm_policy
-POST /realms/{realm_id}/sv-bump-all admin_sv_bump_all
-POST /sessions/{session_id}/sv-bump admin_sv_bump_session
 POST /users admin_create_user
 POST /users/bulk admin_bulk_users
 POST /users/import admin_import_users

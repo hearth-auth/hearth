@@ -107,7 +107,6 @@ impl TokenEngine for EmbeddedIdentityEngine {
         } else {
             &empty_perm_strs
         };
-        let sv_claim = self.session_version_claim(realm_id, session_id);
         let realm_signing_key = self.get_signing_key_or_default(realm_id);
         let family_id = uuid::Uuid::new_v4().to_string();
         let pair = realm_signing_key.issue_token_pair(&IssueTokenRequest {
@@ -125,7 +124,6 @@ impl TokenEngine for EmbeddedIdentityEngine {
             custom,
             resource: ctx.resource.as_ref(),
             dpop_jkt: ctx.dpop_jkt.clone(),
-            sv: sv_claim,
             scope: if scope_str.is_empty() {
                 None
             } else {

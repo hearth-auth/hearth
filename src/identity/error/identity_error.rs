@@ -22,8 +22,6 @@ pub enum IdentityError {
     InvalidCredential { reason: String },
     #[error("session not found")]
     SessionNotFound,
-    #[error("session versioning is not enabled for this realm")]
-    SessionVersionDisabled,
     #[error("invalid token")]
     InvalidToken,
     #[error("token expired")]

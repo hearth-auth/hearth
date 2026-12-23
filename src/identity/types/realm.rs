@@ -170,8 +170,6 @@ pub struct RealmConfig {
     pub default_required_actions: Vec<RequiredAction>,
     #[serde(default)]
     pub breach_check: BreachCheckConfig,
-    #[serde(default)]
-    pub session_version: SessionVersionConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent_sessions: Option<u32>,
     #[serde(default)]
@@ -277,29 +275,6 @@ impl Default for WebAuthnAttestationPolicy {
             aaguid_allowlist: Vec::new(),
             require_prf: false,
             require_large_blob: false,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SessionVersionConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "SessionVersionConfig::default_delta_retention_seconds")]
-    pub delta_retention_seconds: u64,
-}
-
-impl SessionVersionConfig {
-    fn default_delta_retention_seconds() -> u64 {
-        3600
-    }
-}
-
-impl Default for SessionVersionConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            delta_retention_seconds: Self::default_delta_retention_seconds(),
         }
     }
 }

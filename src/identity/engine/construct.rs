@@ -9,7 +9,6 @@ use crate::core::Clock;
 use crate::identity::credentials;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::session_version::SessionVersionStore;
 use crate::identity::tokens::SigningKey;
 use crate::identity::types::{Realm, RealmStatus};
 use crate::identity::webauthn::WebAuthnChallengeStore;
@@ -66,10 +65,6 @@ impl EmbeddedIdentityEngine {
         dummy_hash: String,
         signing_key: Arc<SigningKey>,
     ) -> Self {
-        let sv_store = Arc::new(SessionVersionStore::new(
-            Arc::clone(&storage),
-            Arc::clone(&clock),
-        ));
         let caches = control::ControlCaches::new(config.token.claims_cache_max);
         let control =
             control::ControlPlane::new(Arc::clone(&storage), Arc::clone(&clock), caches.clone());
@@ -140,7 +135,6 @@ impl EmbeddedIdentityEngine {
             approval_client: Arc::new(
                 crate::identity::approval_notifier::ApprovalWebhookClient::new(),
             ),
-            sv_store,
             session_cache: Arc::clone(&caches.sessions),
             session_cache_gen: Arc::clone(&caches.session_gen),
             token_claims_cache: Arc::clone(&caches.claims),
@@ -164,10 +158,6 @@ impl EmbeddedIdentityEngine {
         audit: Arc<dyn AuditEngine>,
     ) -> Self {
         let dummy_hash = credentials::compute_dummy_hash(&config.credential);
-        let sv_store = Arc::new(SessionVersionStore::new(
-            Arc::clone(&storage),
-            Arc::clone(&clock),
-        ));
         let caches = control::ControlCaches::new(config.token.claims_cache_max);
         let control =
             control::ControlPlane::new(Arc::clone(&storage), Arc::clone(&clock), caches.clone());
@@ -238,7 +228,6 @@ impl EmbeddedIdentityEngine {
             approval_client: Arc::new(
                 crate::identity::approval_notifier::ApprovalWebhookClient::new(),
             ),
-            sv_store,
             session_cache: Arc::clone(&caches.sessions),
             session_cache_gen: Arc::clone(&caches.session_gen),
             token_claims_cache: Arc::clone(&caches.claims),

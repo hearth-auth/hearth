@@ -701,23 +701,6 @@ export interface paths {
         patch: operations["adminPatchRealmConfig"];
         trace?: never;
     };
-    "/admin/realms/{realm_id}/sv-bump-all": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Bump all session versions in a realm */
-        post: operations["adminSvBumpAll"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/admin/realms/{realm_id}/users/{user_id}/required-actions": {
         parameters: {
             query?: never;
@@ -791,23 +774,6 @@ export interface paths {
         get: operations["adminListRoleMembers"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/admin/sessions/{session_id}/sv-bump": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Bump session version (invalidates existing tokens) */
-        post: operations["adminSvBumpSession"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3328,26 +3294,6 @@ export interface operations {
             };
         };
     };
-    adminSvBumpAll: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                realm_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description All session versions bumped */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
     adminPatchUserRequiredActions: {
         parameters: {
             query?: never;
@@ -3549,26 +3495,6 @@ export interface operations {
         responses: {
             /** @description `{items: [{subject_type, subject_id}], next_cursor}` */
             200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    adminSvBumpSession: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Session version bumped */
-            204: {
                 headers: {
                     [name: string]: unknown;
                 };

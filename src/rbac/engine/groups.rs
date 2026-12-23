@@ -228,11 +228,6 @@ impl GroupEngine for EmbeddedRbacEngine {
             ],
         )?;
 
-        match member {
-            GroupMember::User(uid) => self.bump_sv_for_user(realm_id, uid),
-            GroupMember::Group(gid) => self.bump_sv_for_group_members(realm_id, gid),
-        }
-
         Ok(membership)
     }
 
@@ -246,11 +241,6 @@ impl GroupEngine for EmbeddedRbacEngine {
             .delete(realm_id, &keys::encode_gm_forward(group_id, member))?;
         self.store
             .delete(realm_id, &keys::encode_gm_reverse(member, group_id))?;
-
-        match member {
-            GroupMember::User(uid) => self.bump_sv_for_user(realm_id, uid),
-            GroupMember::Group(gid) => self.bump_sv_for_group_members(realm_id, gid),
-        }
 
         Ok(())
     }

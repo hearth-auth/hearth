@@ -99,20 +99,17 @@ survivors = 103
 [modules.sessions]
 files = [
     "src/identity/sessions.rs",
-    "src/identity/session_version.rs",
     "src/identity/types/session.rs",
     "src/identity/engine/users.rs",
     "src/identity/engine/sessions.rs",
-    "src/identity/engine/session_versions.rs",
     "src/identity/engine/token_validation.rs",
 ]
 re = [
-    '^src/identity/(sessions|session_version|types/session)\.rs:',
-    '^src/identity/engine/(users|sessions|session_versions|token_validation)\.rs:.*[: ](create_session_gated|create_derived_session|refresh_session|get_session|get_session_arc|get_session_sv|revoke_session|revoke_all_user_sessions|bulk_revoke_sessions|sweep_expired_sessions|cascade_user_sessions_and_memberships|persist_session|persist_session_with|serialize_session|deserialize_session|load_session_raw|session_cache_insert|session_cache_fill|session_cache_evict|session_cache_invalidate|evict_session_by_policy|parse_session_id_claim|sv_bump_session|bump_session_sv|bump_user_sessions)( |$)',
+    '^src/identity/(sessions|types/session)\.rs:',
+    '^src/identity/engine/(users|sessions|token_validation)\.rs:.*[: ](create_session_gated|create_derived_session|refresh_session|get_session|get_session_arc|revoke_session|revoke_all_user_sessions|bulk_revoke_sessions|sweep_expired_sessions|cascade_user_sessions_and_memberships|persist_session|persist_session_with|serialize_session|deserialize_session|load_session_raw|session_cache_insert|session_cache_fill|session_cache_evict|session_cache_invalidate|evict_session_by_policy|parse_session_id_claim)( |$)',
 ]
 tests = [
     "sessions",
-    "session_version",
     "session_limits",
     "hea_1752_session_invalidation",
     "logout_ends_sso_session",

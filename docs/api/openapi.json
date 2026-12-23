@@ -2017,30 +2017,6 @@
         }
       }
     },
-    "/admin/realms/{realm_id}/sv-bump-all": {
-      "post": {
-        "summary": "Bump all session versions in a realm",
-        "operationId": "adminSvBumpAll",
-        "tags": [
-          "Admin"
-        ],
-        "parameters": [
-          {
-            "name": "realm_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "All session versions bumped"
-          }
-        }
-      }
-    },
     "/admin/realms/{realm_id}/users/{user_id}/required-actions": {
       "patch": {
         "summary": "Patch required actions for a user",
@@ -2287,30 +2263,6 @@
         "responses": {
           "200": {
             "description": "`{items: [{subject_type, subject_id}], next_cursor}`"
-          }
-        }
-      }
-    },
-    "/admin/sessions/{session_id}/sv-bump": {
-      "post": {
-        "summary": "Bump session version (invalidates existing tokens)",
-        "operationId": "adminSvBumpSession",
-        "tags": [
-          "Admin"
-        ],
-        "parameters": [
-          {
-            "name": "session_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Session version bumped"
           }
         }
       }
@@ -3503,34 +3455,6 @@
         "responses": {
           "204": {
             "description": "Consent revoked"
-          }
-        }
-      }
-    },
-    "/oauth/session-versions": {
-      "get": {
-        "summary": "Session-version delta feed",
-        "operationId": "oauthSvDeltaFeed",
-        "tags": [
-          "OAuth"
-        ],
-        "responses": {
-          "200": {
-            "description": "Delta feed of session-version changes"
-          }
-        }
-      }
-    },
-    "/oauth/session-versions/snapshot": {
-      "get": {
-        "summary": "Session-version snapshot",
-        "operationId": "oauthSvSnapshot",
-        "tags": [
-          "OAuth"
-        ],
-        "responses": {
-          "200": {
-            "description": "Full session-version snapshot"
           }
         }
       }

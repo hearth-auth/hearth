@@ -59,7 +59,6 @@ impl IdentityError {
             | Self::ConsentNotFound
             | Self::DelegationGrantNotFound => Some("HEARTH_NOT_FOUND"),
             Self::SessionNotFound => Some("HEARTH_SESSION_NOT_FOUND"),
-            Self::SessionVersionDisabled => Some("HEARTH_SESSION_VERSION_DISABLED"),
 
             Self::RealmSuspended => Some("HEARTH_REALM_SUSPENDED"),
 

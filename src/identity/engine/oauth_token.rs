@@ -458,7 +458,6 @@ impl EmbeddedIdentityEngine {
 
         let org_groups = self.code_grant_org_groups(realm_id, stored_code, &grant.access_groups)?;
 
-        let sv_claim = self.session_version_claim(realm_id, session_id);
         let scope = (!grant.scope_value.is_empty()).then(|| grant.scope_value.clone());
         let cnf = request
             .dpop_jkt
@@ -490,7 +489,6 @@ impl EmbeddedIdentityEngine {
             amr: stored_code.amr_values.clone(),
             cnf: cnf.clone(),
             custom: grant.access_custom,
-            sv: sv_claim,
         };
         let refresh_claims = TokenClaims {
             sub: stored_code.user_id.to_string(),
@@ -516,7 +514,6 @@ impl EmbeddedIdentityEngine {
             amr: Vec::new(),
             cnf,
             custom: access_claims.custom.clone(),
-            sv: None,
         };
         let id_token_claims = TokenClaims {
             sub: stored_code.user_id.to_string(),
@@ -542,26 +539,8 @@ impl EmbeddedIdentityEngine {
             amr: stored_code.amr_values.clone(),
             cnf: None,
             custom: grant.id_custom,
-            sv: None,
         };
         Ok((access_claims, refresh_claims, id_token_claims))
-    }
-
-    pub(super) fn session_version_claim(
-        &self,
-        realm_id: &RealmId,
-        session_id: &SessionId,
-    ) -> Option<u64> {
-        let enabled = self
-            .get_realm(realm_id)
-            .ok()
-            .flatten()
-            .is_some_and(|r| r.config().session_version.enabled);
-        if enabled {
-            Some(self.get_session_sv(realm_id, session_id))
-        } else {
-            None
-        }
     }
 
     fn store_code_grant_family(
@@ -991,7 +970,6 @@ impl EmbeddedIdentityEngine {
                 jkt: jkt.to_string(),
             }),
             custom: CustomClaims::new(),
-            sv: None,
         }
     }
 }

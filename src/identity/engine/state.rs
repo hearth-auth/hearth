@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use crate::audit::AuditEngine;
 use crate::core::{Clock, EpochCell, RealmId};
 use crate::identity::keys;
-use crate::identity::session_version::SessionVersionStore;
 use crate::identity::tokens::{self, SigningKey};
 use crate::identity::types::RealmStatus;
 use crate::identity::webauthn::WebAuthnChallengeStore;
@@ -77,7 +76,6 @@ pub struct EmbeddedIdentityEngine {
     pub(super) hibp: Arc<crate::identity::hibp::HibpClient>,
     pub(super) pre_token_client: Arc<crate::identity::pre_token_webhook::PreTokenWebhookClient>,
     pub(super) approval_client: Arc<crate::identity::approval_notifier::ApprovalWebhookClient>,
-    pub(super) sv_store: Arc<SessionVersionStore>,
     pub(super) session_cache: Arc<control::SessionCache>,
     pub(super) session_cache_gen: Arc<AtomicU64>,
     pub(super) token_claims_cache: Arc<control::ClaimsCache>,
