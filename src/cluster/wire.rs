@@ -139,6 +139,34 @@ pub(crate) mod byte_pairs {
     }
 }
 
+pub(crate) mod preconditions {
+    use super::{ByteBuf, ByteStr};
+    use crate::storage::Precondition;
+    use serde::ser::SerializeSeq;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(crate) fn serialize<S: Serializer>(v: &[Precondition], s: S) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(Some(v.len()))?;
+        for c in v {
+            seq.serialize_element(&(ByteStr(&c.key), c.expected.as_deref().map(ByteStr)))?;
+        }
+        seq.end()
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Vec<Precondition>, D::Error> {
+        Vec::<(ByteBuf, Option<ByteBuf>)>::deserialize(d).map(|v| {
+            v.into_iter()
+                .map(|(key, expected)| Precondition {
+                    key: key.0,
+                    expected: expected.map(|b| b.0),
+                })
+                .collect()
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct WireInstallSnapshot {
     vote: openraft::Vote<u64>,
@@ -181,6 +209,7 @@ mod tests {
     use super::*;
     use crate::cluster::types::{HearthLogResponse, RaftCommand};
     use crate::core::RealmId;
+    use crate::storage::Precondition;
 
     fn sample() -> RaftCommand {
         RaftCommand::WriteBatch {
@@ -190,6 +219,20 @@ mod tests {
                 (b"k1".to_vec(), vec![0xFF; 300]),
                 (b"k2".to_vec(), Vec::new()),
             ],
+            deletes: vec![b"gone".to_vec()],
+        }
+    }
+
+    fn conditional_sample() -> RaftCommand {
+        RaftCommand::WriteBatchIf {
+            leader_timestamp: 42,
+            realm: RealmId::new(uuid::Uuid::nil()),
+            conditions: vec![
+                Precondition::unchanged(b"row".to_vec(), vec![0xFF; 300]),
+                Precondition::unchanged(b"empty".to_vec(), Vec::new()),
+                Precondition::absent(b"index".to_vec()),
+            ],
+            puts: vec![(b"row".to_vec(), vec![1; 300])],
             deletes: vec![b"gone".to_vec()],
         }
     }
@@ -214,10 +257,14 @@ mod tests {
 
     #[test]
     fn cbor_round_trips_every_byte_field_shape() {
-        let cmd = sample();
-        let back: RaftCommand = decode(&encode(&cmd).unwrap()).unwrap();
-        assert_eq!(format!("{back:?}"), format!("{cmd:?}"));
-        assert!(cmd.wire_size_estimate() >= encode(&cmd).unwrap().len());
+        for cmd in [sample(), conditional_sample()] {
+            let back: RaftCommand = decode(&encode(&cmd).unwrap()).unwrap();
+            assert_eq!(format!("{back:?}"), format!("{cmd:?}"));
+            assert!(cmd.wire_size_estimate() >= encode(&cmd).unwrap().len());
+            let logged: RaftCommand =
+                serde_json::from_str(&serde_json::to_string(&cmd).unwrap()).unwrap();
+            assert_eq!(format!("{logged:?}"), format!("{cmd:?}"));
+        }
         let resp = HearthLogResponse {
             success: false,
             payload: vec![1, 2, 3],
