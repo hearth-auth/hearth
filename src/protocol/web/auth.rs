@@ -554,6 +554,15 @@ impl UiSession {
             sign_in: self.sign_in,
         }
     }
+
+    pub(crate) fn as_admin(&self) -> crate::audit::AuditContext {
+        crate::audit::AuditContext {
+            actor: crate::audit::Actor::User(self.user_id.clone()),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "via": "ui" }),
+            )),
+        }
+    }
 }
 
 #[must_use]
