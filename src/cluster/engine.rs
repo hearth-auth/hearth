@@ -37,6 +37,7 @@ mod adapter;
 mod clock_offset;
 mod forwarding;
 mod lag_monitor;
+mod step_down;
 
 #[cfg(test)]
 pub(crate) use adapter::cluster_to_storage_err;
@@ -110,6 +111,9 @@ pub enum ClusterError {
          initialises one. Add it from a member with `hearth cluster members add`"
     )]
     JoinsExisting,
+
+    #[error("this node is already stepping down")]
+    StepDownInProgress,
 
     #[error("membership change refused: {0:?}")]
     MembershipRefused(crate::cluster::membership_plan::Refusal),
@@ -192,11 +196,10 @@ pub struct ClusterEngine {
     removal: Option<Arc<Removal>>,
     join_existing: bool,
     peers_drift: Option<Arc<std::sync::atomic::AtomicBool>>,
+    stepping_down: tokio::sync::watch::Sender<bool>,
 }
 
 impl ClusterEngine {
-    const STEP_DOWN_WAIT: Duration = Duration::from_secs(20);
-
     pub fn single_node(inner: Arc<EmbeddedStorageEngine>) -> Self {
         Self {
             clock: inner.clock(),
@@ -217,6 +220,7 @@ impl ClusterEngine {
             removal: None,
             join_existing: false,
             peers_drift: None,
+            stepping_down: tokio::sync::watch::Sender::new(false),
         }
     }
 
@@ -380,6 +384,7 @@ impl ClusterEngine {
 
     async fn self_initialise_if_designated(
         raft: &openraft::Raft<HearthRaftConfig>,
+            stepping_down: tokio::sync::watch::Sender::new(false),
         cluster_identity: &ClusterIdentity,
         config: &ClusterConfig,
         initial_members: &BTreeMap<u64, HearthNode>,
@@ -525,54 +530,6 @@ impl ClusterEngine {
 
     pub fn initial_members(&self) -> Option<&BTreeMap<u64, HearthNode>> {
         self.initial_members.as_ref()
-    }
-
-    pub async fn transfer_leadership(&self) -> Result<u64, ClusterError> {
-        let raft = self.raft.as_ref().ok_or_else(|| {
-            ClusterError::Raft("transfer_leadership called on single-node engine".to_string())
-        })?;
-
-        let my_id = {
-            let metrics = raft.metrics().borrow().clone();
-            if metrics.state != ServerState::Leader {
-                return Err(ClusterError::NotLeader {
-                    leader_addr: self.current_leader_addr(),
-                });
-            }
-            metrics.id
-        };
-
-        raft.runtime_config().heartbeat(false);
-        raft.runtime_config().elect(false);
-
-        let result = tokio::time::timeout(Self::STEP_DOWN_WAIT, async {
-            loop {
-                tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-                let metrics = raft.metrics().borrow().clone();
-                if metrics.state == ServerState::Leader {
-                    continue;
-                }
-                if let Some(leader_id) = metrics.current_leader {
-                    if leader_id != my_id {
-                        return leader_id;
-                    }
-                }
-            }
-        })
-        .await;
-
-        raft.runtime_config().elect(true);
-        raft.runtime_config().heartbeat(true);
-
-        result.map_err(|_| {
-            ClusterError::Raft(format!(
-                "leadership step-down did not complete within {} s: this node is still the \
-                 leader and no replacement was elected. A voter must be reachable and \
-                 up-to-date enough to win an election; check /admin/cluster/status for \
-                 unhealthy peers",
-                Self::STEP_DOWN_WAIT.as_secs()
-            ))
-        })
     }
 
     pub async fn compact_log(&self) -> Result<u64, ClusterError> {

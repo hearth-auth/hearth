@@ -351,7 +351,8 @@ What this does not cover:
   has no PreVote, so a forged `Vote` with a higher term can force a step-down. The owner
   accepted this on 2026-12-01: a stolen node certificate is already a compromised node.
 - `POST /admin/cluster/transfer-leadership` is an untargeted step-down: openraft 0.9.25 has no
-  targeted transfer. Shutdown does not call it (G6).
+  targeted transfer. While the node steps down it takes no new proposals: its own writes wait,
+  and it answers forwarded ones "not the leader". Shutdown does not call it (G6).
 
 ---
 

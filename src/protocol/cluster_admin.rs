@@ -203,6 +203,11 @@ pub(crate) async fn admin_cluster_transfer_leadership(
             Json(serde_json::json!({"error": "this node is not the leader"})),
         )
             .into_response(),
+        Err(e @ ClusterError::StepDownInProgress) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error": e.to_string()})),
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({"error": e.to_string()})),

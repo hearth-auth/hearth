@@ -936,7 +936,7 @@
             "description": "Body is not valid JSON or contains an unknown field"
           },
           "409": {
-            "description": "This node is not the leader"
+            "description": "This node is not the leader, or it is already stepping down"
           },
           "422": {
             "description": "target_node_id was supplied; targeted leadership transfer is not supported"
