@@ -348,7 +348,8 @@ async fn the_file_does_not_take_over_a_role_made_by_hand_with_other_rights() {
 async fn the_file_takes_over_a_role_made_by_hand_with_the_same_rights() {
     let h = common::TestHarness::in_process().await.unwrap();
     let realm = RealmId::generate();
-    let base = made_by_hand(&h, &realm, "base", &["till.open"], &[]);
+    let ground = made_by_hand(&h, &realm, "ground", &["till.open"], &[]);
+    let base = made_by_hand(&h, &realm, "base", &[], &[&ground]);
     let role = made_by_hand(&h, &realm, "cashier", &["payments.refund"], &[&base]);
 
     h.rbac()
@@ -397,6 +398,10 @@ async fn a_role_that_left_the_file_and_was_changed_by_hand_is_not_taken_over() {
     assert_refused(
         &h.rbac()
             .reconcile_roles(&realm, &[cashier(&["payments.refund"], &[])]),
+    );
+    assert_refused(
+        &h.rbac()
+            .reconcile_roles(&realm, &[cashier(&["till.open"], &[])]),
     );
 }
 
