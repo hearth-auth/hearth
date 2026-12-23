@@ -549,8 +549,9 @@ What to do:
    that holds one.
 
 The signing keys stay, so applications and APIs need no new key set. Client secrets and the SCIM
-token of `hearth.yaml` also keep working, and an ID token from before the upgrade still works as
-`id_token_hint` at sign-out.
+token of `hearth.yaml` also keep working. An ID token from before the upgrade still works as
+`id_token_hint` at sign-out. Links in password reset and email verification mails keep working until
+they expire.
 
 ### Objects stored twice under one name
 
