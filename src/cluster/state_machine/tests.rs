@@ -1473,18 +1473,27 @@ async fn a_conditional_entry_keeps_the_stored_count_right() {
     assert_eq!(sm.engine.count_prefix(&realm, prefix, 1_000).unwrap(), 2);
 }
 
-#[test]
-fn an_entry_never_names_its_own_marker_as_an_older_one() {
+#[tokio::test]
+async fn a_conditional_entry_applied_twice_gives_its_first_answer_twice() {
     let dir = tempdir().unwrap();
-    let sm = open_sm(dir.path().join("data").as_path());
+    let mut sm = open_sm(dir.path().join("data").as_path());
     let realm = make_realm();
-    let markers = NewestMarkers::default();
-    let older = |newest: u64| {
-        markers.locked().insert(realm.clone(), newest);
-        let own = conditional_marker_key(5);
-        markers.take_older(&*sm.engine, &realm, &own).unwrap()
+    let claim = || Entry {
+        log_id: make_log_id(5),
+        payload: EntryPayload::Normal(RaftCommand::WriteBatchIf {
+            leader_timestamp: 0,
+            realm: realm.clone(),
+            conditions: vec![Precondition::absent(b"name".to_vec())],
+            puts: vec![(b"name".to_vec(), b"owner".to_vec())],
+            deletes: Vec::new(),
+        }),
     };
 
-    assert_eq!(older(4), [conditional_marker_key(4)]);
-    assert_eq!(older(5), [] as [Vec<u8>; 0]);
+    for time in ["first", "second", "third"] {
+        let answers = sm.apply([claim()]).await.unwrap();
+
+        assert!(answers[0].success, "{time}");
+        let marker = sm.engine.get(&realm, &conditional_marker_key(5)).unwrap();
+        assert_eq!(marker, Some(Vec::new()), "{time}");
+    }
 }
