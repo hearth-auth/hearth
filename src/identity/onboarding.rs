@@ -86,7 +86,9 @@ fn setup_is_closed(
     let system = crate::identity::keys::system_realm_id();
     if let Some(first) = rbac.first_administrator(&system).map_err(authz)? {
         let first = engine.get_user(&system, &first)?;
-        return Ok(first.is_none_or(|u| u.status() != UserStatus::PendingVerification));
+        if first.is_none_or(|u| u.status() != UserStatus::PendingVerification) {
+            return Ok(true);
+        }
     }
     let Some(active) = active_admin(engine)? else {
         return Ok(false);

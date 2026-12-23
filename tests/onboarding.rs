@@ -1064,3 +1064,33 @@ fn setup_stays_closed_after_the_administrator_that_it_made_was_deleted() {
         .expect("delete");
     assert_eq!(env.start(env.data_dir()), None, "setup opens only once");
 }
+
+#[test]
+fn an_administrator_made_on_the_host_closes_a_setup_that_never_finished() {
+    let env = TestEnv::new();
+    env.start(env.data_dir()).expect("setup is open");
+    submit(&env, &env.service, "waiting@example.com").expect("the first submit");
+    env.start(env.data_dir())
+        .expect("the waiting administrator can ask for a new link");
+
+    let request = CreateUserRequest {
+        email: "host@example.com".to_string(),
+        display_name: "Host".to_string(),
+        ..CreateUserRequest::default()
+    };
+    let password = CleartextPassword::new(b"correct-horse-battery-staple".to_vec());
+    env.identity
+        .create_user_with_password(
+            &hearth::core::RealmId::new(uuid::Uuid::nil()),
+            &request,
+            &password,
+            UserStatus::Active,
+        )
+        .expect("the administrator from the host");
+
+    assert_eq!(env.start(env.data_dir()), None);
+    assert!(matches!(
+        submit(&env, &env.service, "waiting@example.com"),
+        Err(OnboardingError::InvalidSetupToken | OnboardingError::AlreadyConfigured)
+    ));
+}
