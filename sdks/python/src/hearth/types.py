@@ -109,12 +109,6 @@ class UpdateRealmRequest(BaseModel):
     status: str | None = None
 
 
-class AuthorizeResponse(BaseModel):
-    code: str
-    state: str
-    redirect_uri: str | None = None
-
-
 class LoginBeginResult(BaseModel):
     """Result of :meth:`~hearth.HearthClient.begin_login`.
 

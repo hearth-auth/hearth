@@ -50,7 +50,6 @@ from .middleware import RequirePermissionMiddleware, WsgiPermissionMiddleware
 from .pkce import PkcePair, generate_pkce_pair
 from .types import (
     AccessTokenAuthorizationMode,
-    AuthorizeResponse,
     BootstrapResponse,
     CheckPermissionRequest,
     CheckPermissionResponse,
@@ -123,7 +122,6 @@ __all__ = [  # noqa: RUF022
     "Realm",
     "UpdateRealmRequest",
     "PageResponse",
-    "AuthorizeResponse",
     "TokenResponse",
     "UserInfoResponse",
     "MePermissionsResponse",

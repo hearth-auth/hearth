@@ -21,7 +21,6 @@ from .errors import (
 )
 from .jwks import JwksCache
 from .types import (
-    AuthorizeResponse,
     BootstrapResponse,
     CheckPermissionResponse,
     DeviceAuthorizationResponse,
@@ -195,30 +194,6 @@ class HearthClient:
         return self.exchange_code(
             code, self._client_id, self._client_secret, redirect_uri, code_verifier
         )
-
-    def authorize(
-        self,
-        client_id: str,
-        redirect_uri: str,
-        scope: str = "openid",
-        state: str = "",
-        resource: str | None = None,
-    ) -> AuthorizeResponse:
-        """Initiate an OAuth 2.0 authorization code request."""
-        params = {
-            "client_id": client_id,
-            "redirect_uri": redirect_uri,
-            "response_type": "code",
-            "scope": scope,
-            "state": state,
-        }
-        if resource:
-            params["resource"] = resource
-
-        resp = self._http.get(f"{self._base}/authorize", params=params)
-        if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
-        return AuthorizeResponse(**resp.json())
 
     def exchange_code(
         self,

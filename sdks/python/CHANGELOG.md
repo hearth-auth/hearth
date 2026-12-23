@@ -32,6 +32,10 @@ All notable changes to `hearth-python` are documented here.
   token.
 
 ### Removed
+- **Breaking: `HearthClient.authorize()` and `AuthorizeResponse`.** The method did a `GET
+  /authorize` and parsed a JSON body, but the server answers that endpoint with a `303`
+  redirect to the sign-in page, so the call never worked. Use `begin_login()`, which builds the
+  authorization URL (with PKCE) for the browser to open.
 - **Breaking: the session-version feed**, together with the server feature —
   `HearthClient.sv_snapshot()` and `sv_delta()`, `SvSnapshotResponse`, `SvDeltaResponse` and
   `SvDeltaEntry`. To see a revoked session at once, use introspection or decision mode.
