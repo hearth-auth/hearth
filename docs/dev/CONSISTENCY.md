@@ -430,6 +430,14 @@ Last full runs: three consecutive `make jepsen` runs with a 300 s fault phase pe
 main's fixes for #988 and #991: each 11 pass, 0 fail, 1 xfail (`audit` G4), 0 xpass. They are
 the proof runs for `membership` and `replace` (`cluster-membership-changes` task 4.3).
 
+Two tests ran again on 2026-12-23 on `main` (dc654478) with a 600 s fault phase: `same-node` and
+`snapshot`, both pass. Two earlier nightly runs were red. In one, `same-node` read an old value
+after a newer acknowledged write: a write with an unknown outcome (W3) committed late and replaced
+the user record. Since then a change of a user names the record that it read (W9), and the leader
+refuses it when the record has changed. In the other, `snapshot` found one node behind for more
+than 60 s after a partition. Its cause is not proven; a peer connection that went silent could
+hold up the last part of a snapshot, and is now closed after 15 seconds.
+
 Before that, on 2026-11-27, `make jepsen` with a 300 s fault phase per test, on the
 `cluster-read-fencing` branch: 9 pass, 0 fail, 2 xfail (`audit` G4, `replace` G9), 0 xpass.
 In that run the staleness writer was found to record a write as failed when its first
