@@ -198,7 +198,7 @@ pub async fn old_passkey_complete(
         Err(response) => return response,
     };
     let client = client_context(&state, &headers, peer_addr);
-    let ip = client.ip_address.as_deref();
+    let ip = client.limit_address.as_deref();
     match verify_passkey_assertion(&state, &headers, ip, &owed.realm, &owed.user, &body).await {
         Ok(_) => redirect_as_json(&go_on(&state, &headers, owed).await),
         Err(response) => response,

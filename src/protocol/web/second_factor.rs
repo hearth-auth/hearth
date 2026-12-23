@@ -463,7 +463,7 @@ pub async fn mfa_passkey_challenge_complete(
     };
 
     let client = build_session_context(&headers, peer_addr, &state.trusted_proxies);
-    let ip = client.ip_address.as_deref();
+    let ip = client.limit_address.as_deref();
     let result =
         match verify_passkey_assertion(&state, &headers, ip, realm.id(), user.id(), &body).await {
             Ok(r) => r,

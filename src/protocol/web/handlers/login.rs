@@ -567,7 +567,7 @@ async fn login_prepare(
         inline_theme_css: state.inline_theme_css(),
     };
 
-    let client_ip = session_ctx.ip_address.clone().unwrap_or_default();
+    let client_ip = session_ctx.limit_address.clone().unwrap_or_default();
 
     check_login_request_allowed(state, headers, form, &realm, &render_ctx, &email)?;
 

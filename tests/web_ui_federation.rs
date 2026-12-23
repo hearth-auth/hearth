@@ -1462,3 +1462,101 @@ fn a_posted_answer_that_names_another_issuer_is_refused() {
         .expect("request");
     refused_without_an_exchange(&rig, &stub, req);
 }
+
+fn refuse_every_address(rig: &Rig, mode: LinkMode, refuse: bool) {
+    let deny = if refuse {
+        vec!["0.0.0.0/0".to_string(), "::/0".to_string()]
+    } else {
+        Vec::new()
+    };
+    rig.identity
+        .update_realm(
+            &rig.realm_id,
+            &UpdateRealmRequest {
+                config: Some(RealmConfig {
+                    federation_link_mode: Some(mode),
+                    cidr_policy: Some(hearth::identity::CidrPolicy {
+                        allow: Vec::new(),
+                        deny,
+                    }),
+                    ..RealmConfig::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("update realm");
+}
+
+#[test]
+fn a_refused_address_links_no_account_and_the_provider_answer_stays_usable() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    let existing = rig
+        .identity
+        .create_user(
+            &rig.realm_id,
+            &CreateUserRequest {
+                email: "alice@example.com".to_string(),
+                display_name: "Alice".to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("create user");
+    seed_state(&rig, "state-net", "nonce-net");
+    stub_successful_oidc_callback(
+        &stub,
+        "code-net",
+        "nonce-net",
+        "ext-net",
+        "alice@example.com",
+        true,
+    );
+    let callback = || {
+        send(
+            &rig.app,
+            Request::builder()
+                .header("cookie", fed_bind_cookie("state-net"))
+                .uri("/ui/realms/demo/federation/callback/upstream?state=state-net&code=code-net")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .status()
+    };
+    let linked = || {
+        rig.identity
+            .find_user_by_external_identity(&rig.realm_id, &rig.idp_id, "ext-net")
+            .expect("lookup link")
+    };
+
+    refuse_every_address(&rig, LinkMode::Auto, true);
+    assert_eq!(callback(), StatusCode::FORBIDDEN);
+    assert_eq!(linked(), None);
+    refuse_every_address(&rig, LinkMode::Auto, false);
+    assert_eq!(callback(), StatusCode::SEE_OTHER);
+    assert_eq!(linked(), Some(existing.id().clone()));
+}
+
+#[test]
+fn a_refused_address_does_not_spend_the_confirm_ticket() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    add_second_realm(&rig);
+    let (uri, cookie_header, csrf, ticket) = confirm_page_context(&rig, &stub);
+    refuse_every_address(&rig, LinkMode::Confirm, true);
+    let resp = send(
+        &rig.app,
+        Request::builder()
+            .method("POST")
+            .header("cookie", cookie_header)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .uri(&uri)
+            .body(Body::from(format!(
+                "ticket={ticket}&password=not-the-password&_csrf={csrf}"
+            )))
+            .unwrap(),
+    );
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    rig.identity
+        .take_confirm_link_ticket(&rig.realm_id, &ticket)
+        .expect("the ticket is still there");
+}
