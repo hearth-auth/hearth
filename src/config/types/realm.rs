@@ -3,7 +3,7 @@ use serde::{Deserialize, Deserializer};
 use super::RealmWebYaml;
 use crate::core::ClaimValue;
 use crate::identity::claims_config::{CanonicalUserField, ClaimMapping, ClaimSource};
-use crate::identity::email::{branding_from_yaml, EmailBranding, LocalizedEmailTemplate};
+use crate::identity::email::{branding_from_yaml, EmailBranding, EmailTemplateBody};
 use crate::identity::migration::MigrateConflictPolicy;
 use crate::identity::{AccessTokenAuthorization, ClientTrustLevel, RequiredAction};
 
@@ -450,7 +450,7 @@ pub struct RealmEmailYaml {
     #[serde(default, deserialize_with = "branding_from_yaml")]
     pub branding: Option<EmailBranding>,
     #[serde(default)]
-    pub templates: std::collections::HashMap<String, LocalizedEmailTemplate>,
+    pub templates: std::collections::HashMap<String, EmailTemplateBody>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

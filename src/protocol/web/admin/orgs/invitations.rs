@@ -44,7 +44,6 @@ pub(super) async fn send_resent_invitation_email(
             &session.user_email,
             realm_branding.as_ref(),
             stored_invitation.as_ref(),
-            None,
         ) {
             tracing::warn!(
                 error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
@@ -141,7 +140,6 @@ pub async fn admin_org_invite(
                     &session.user_email,
                     realm_branding.as_ref(),
                     stored_invitation.as_ref(),
-                    None,
                 ) {
                     tracing::warn!(
                         error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),

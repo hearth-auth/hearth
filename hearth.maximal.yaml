@@ -266,12 +266,9 @@ realms:
       # A part that is left out keeps the built-in text. A body must hold its link.
       templates:
         verification:                       # verification | password_reset | welcome | invitation
-          default:
-            subject: "Confirm your e-mail address"
-            html_body: '<p><a href="{{verification_url}}">Confirm</a></p>'
-            text_body: "Confirm: {{verification_url}}"
-          locales:
-            fr: { subject: "Confirmez votre adresse" }
+          subject: "Confirm your e-mail address"
+          html_body: '<p><a href="{{verification_url}}">Confirm</a></p>'
+          text_body: "Confirm: {{verification_url}}"
     audit:
       retention_days: 365                   # 0 keeps events for ever; default 90
     web:

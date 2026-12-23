@@ -428,20 +428,14 @@ async fn send_onboarding_invitation(
         );
 
         if let Some(ref email_service) = state.email {
-            let realm_branding = state
-                .identity
-                .get_realm(realm_id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|r| r.config().email_branding.clone());
+            let realm = state.identity.get_realm(realm_id).await.ok().flatten();
+            let config = realm.as_ref().map(crate::identity::Realm::config);
 
             if let Err(e) = email_service.send_password_reset_email(
                 email,
                 &reset_url,
-                realm_branding.as_ref(),
-                None,
-                None,
+                config.and_then(|c| c.email_branding.as_ref()),
+                config.and_then(|c| c.email_templates.get("password_reset")),
             ) {
                 tracing::warn!(
                     error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),

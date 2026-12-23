@@ -45,6 +45,10 @@ impl RealmFileSettings {
         for (kind, template) in &email_templates {
             check_email_template(kind, template, errors);
         }
+        let email_templates = email_templates
+            .into_iter()
+            .map(|(kind, default)| (kind, LocalizedEmailTemplate { default }))
+            .collect();
 
         let primary_color = web.and_then(|w| w.primary_color.clone());
         if let Some(color) = primary_color.as_deref().filter(|c| !is_hex_color(c)) {
@@ -127,30 +131,14 @@ fn required_link(kind: &str) -> Option<&'static str> {
     }
 }
 
-fn check_email_template(
-    kind: &str,
-    template: &LocalizedEmailTemplate,
-    errors: &mut Vec<RegistryError>,
-) {
-    check_email_template_body(kind, "default", &template.default, errors);
-    for (locale, body) in &template.locales {
-        check_email_template_body(kind, &format!("locales.{locale}"), body, errors);
-    }
-}
-
-fn check_email_template_body(
-    kind: &str,
-    place: &str,
-    body: &EmailTemplateBody,
-    errors: &mut Vec<RegistryError>,
-) {
+fn check_email_template(kind: &str, body: &EmailTemplateBody, errors: &mut Vec<RegistryError>) {
     for (part, text, carries_link) in [
         ("subject", &body.subject, false),
         ("html_body", &body.html_body, true),
         ("text_body", &body.text_body, true),
     ] {
         let Some(text) = text else { continue };
-        let field = format!("email.templates.{kind}.{place}.{part}");
+        let field = format!("email.templates.{kind}.{part}");
         if let Err(e) = validate_email_template(kind, text) {
             errors.push(invalid(&field, text, &e.to_string()));
         } else if let Some(link) =

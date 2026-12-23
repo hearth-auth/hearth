@@ -11,7 +11,6 @@ const NAMED_ENTRY_MAPS: &[&str] = &[
     "realms.*.applications",
     "realms.*.oauth_clients",
     "realms.*.email.templates",
-    "realms.*.email.templates.*.locales",
     "realms.*.federation.providers",
     "realms.*.federation.providers.*.attribute_map",
     "realms.*.federation.providers.*.claim_mappings",
@@ -45,11 +44,9 @@ email:
   branding: { accent_color: "#2563EB", support_email: help@example.com, custom_footer_text: Bye }
   templates:
     verification:
-      default:
-        subject: Confirm
-        html_body: "<a href='{{verification_url}}'>x</a>"
-        text_body: "{{verification_url}}"
-      locales: { fr: { subject: Confirmez } }
+      subject: Confirm
+      html_body: "<a href='{{verification_url}}'>x</a>"
+      text_body: "{{verification_url}}"
 web:
   theme: cloud
   custom_css: /etc/hearth/a.css
@@ -384,19 +381,19 @@ fn a_realm_that_cannot_be_applied_fails_the_shared_check() {
         ("{ web: { logo_file: /nonexistent/logo.svg } }", "web.logo_file"),
         ("{ web: { logo_file: /etc/passwd } }", "web.logo_file"),
         (
-            "{ email: { templates: { newsletter: { default: { subject: Hi } } } } }",
+            "{ email: { templates: { newsletter: { subject: Hi } } } }",
             "email.templates.newsletter",
         ),
         (
-            "{ email: { templates: { password_reset: { default: { subject: '{{token}}' } } } } }",
+            "{ email: { templates: { password_reset: { subject: '{{token}}' } } } }",
             "{{token}}",
         ),
         (
-            "{ email: { templates: { password_reset: { default: { html_body: Hello } } } } }",
+            "{ email: { templates: { password_reset: { html_body: Hello } } } }",
             "{{reset_url}}",
         ),
         (
-            "{ email: { templates: { invitation: { locales: { fr: { text_body: Bonjour } } } } } }",
+            "{ email: { templates: { invitation: { text_body: Hello } } } }",
             "{{accept_url}}",
         ),
     ] {
