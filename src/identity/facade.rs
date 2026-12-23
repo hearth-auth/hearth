@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use super::prelude::*;
+use super::RealmConfig;
 use super::{
     email, federation, oidc, ra_token, types, AgentExport, AgentId, AuditContext,
     AuthenticationOptions, AuthorizationRequest, AuthorizationResponse, AuthorizationScopes,
@@ -938,7 +939,30 @@ identity_facade! {
             request: &CreateRealmRequest,
             requested_id: Option<RealmId>,
             signing_key_pkcs8: Option<&[u8]>,
+            restore: Option<&types::RealmRestoreStart>,
         ) -> Result<Realm, IdentityError>;
+        fn continue_realm_restore(
+            realm_id: &RealmId,
+            restore: &types::RealmRestoreStart,
+        ) -> Result<(), IdentityError>;
+        fn restart_realm_restore(
+            realm_id: &RealmId,
+            request: &CreateRealmRequest,
+            signing_key_pkcs8: Option<&[u8]>,
+            restore: &types::RealmRestoreStart,
+        ) -> Result<(), IdentityError>;
+        fn renew_realm_restore(
+            realm_id: &RealmId,
+            run: types::RestoreRunId,
+        ) -> Result<(), IdentityError>;
+        fn stop_realm_restore(
+            realm_id: &RealmId,
+            run: types::RestoreRunId,
+        ) -> Result<(), IdentityError>;
+        fn finish_realm_restore(
+            realm_id: &RealmId,
+            run: types::RestoreRunId,
+        ) -> Result<(), IdentityError>;
         fn import_user(
             realm_id: &RealmId,
             request: &ImportUserRequest,
@@ -957,6 +981,7 @@ identity_facade! {
             signing_key_pkcs8: Option<&[u8]>,
             id_token_rsa_pkcs8: Option<&[u8]>,
         ) -> Result<(), IdentityError>;
+        fn restorable_realm_settings(config: &RealmConfig) -> Result<RealmConfig, IdentityError>;
         fn import_client(
             realm_id: &RealmId,
             request: &ImportClientRequest,
@@ -1347,6 +1372,7 @@ identity_facade! {
         fn flush_approval_webhook_outbox(realm_id: &RealmId) -> (u64, u64);
         fn is_storage_healthy() -> bool;
         fn is_write_fenced() -> bool;
+        fn password_pepper_versions() -> Vec<u32>;
     }
     own_error {
         fn validate_ra_token(

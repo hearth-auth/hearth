@@ -597,6 +597,7 @@ async fn legacy_verify_rehash_uses_realm_argon2_parameters_and_keeps_age() {
                 credential: Some(RawCredential {
                     phc_string: legacy_hash,
                     created_at_micros: Some(imported_created_at),
+                    pepper_version: None,
                 }),
                 attributes: BTreeMap::new(),
                 restored: None,
