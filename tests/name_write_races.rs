@@ -451,7 +451,7 @@ fn whole_file() -> Config {
     gateway.seed_users = Some(vec![SeedUserYamlConfig {
         email: "seed@example.com".to_string(),
         display_name: "Seed".to_string(),
-        password: "correct horse battery staple".to_string(),
+        password: "a seed password of these tests, 7f3c".to_string(),
         roles: vec!["service.client".to_string()],
         email_verified: true,
     }]);
