@@ -493,6 +493,32 @@ fn a_passkey_check_opens_a_session_only_while_the_access_is_unchanged() {
 }
 
 #[test]
+fn a_passkey_check_that_meets_the_end_of_the_access_opens_no_session() {
+    let f = Fixture::new();
+    let key = TestAuthenticator::new(RP_ID);
+    f.enroll_passkey(&f.user, &key).unwrap();
+    f.during_next_read("webauthn:cred:", |engine, realm, user| {
+        engine.revoke_all_user_sessions(realm, user, None).unwrap();
+    });
+
+    let proof = f.passkey_proof(None, &f.user, &key, 1).unwrap();
+
+    f.storage.assert_hook_ran();
+    assert!(matches!(
+        f.engine.start_session(
+            &f.realm,
+            &f.user,
+            proof.access_generation(),
+            &SessionContext {
+                mfa_proof: MfaProof::ProvedWebAuthn,
+                ..SessionContext::default()
+            },
+        ),
+        Err(IdentityError::Unauthorized)
+    ));
+}
+
+#[test]
 fn a_passkey_removed_during_a_sign_in_or_a_rename_stays_removed() {
     for rename in [false, true] {
         let f = Fixture::new();

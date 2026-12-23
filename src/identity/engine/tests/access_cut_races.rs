@@ -255,6 +255,85 @@ fn sign_ins_without_a_pause_do_not_hold_off_a_cut_off() {
 }
 
 #[test]
+fn a_disable_that_left_a_session_open_ends_it_when_it_is_repeated() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    sign_in_at_every_reading_of(&f, &keys::encode_ra_generation(&user), &user, 4);
+    f.storage.fail_plain_batch.store(true, Ordering::SeqCst);
+    let request = UpdateUserRequest {
+        status: Some(UserStatus::Disabled),
+        ..UpdateUserRequest::default()
+    };
+
+    assert!(matches!(
+        f.engine.update_user(&f.realm, &user, &request),
+        Err(IdentityError::Storage(_))
+    ));
+    assert_eq!(live_sessions(&f, &user), 1);
+    f.engine
+        .update_user(&f.realm, &user, &request)
+        .expect("repeat");
+
+    assert_eq!(live_sessions(&f, &user), 0);
+}
+
+#[test]
+fn a_password_change_that_left_a_session_open_says_so_and_the_next_cut_off_ends_it() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    f.engine
+        .set_password(&f.realm, &user, &password(OLD))
+        .expect("set password");
+    sign_in_at_every_reading_of(&f, &keys::encode_ra_generation(&user), &user, 4);
+    f.storage.fail_plain_batch.store(true, Ordering::SeqCst);
+
+    assert!(matches!(
+        f.engine
+            .change_password(&f.realm, &user, &password(OLD), &password(NEW)),
+        Err(IdentityError::Storage(_))
+    ));
+    assert_eq!(live_sessions(&f, &user), 1);
+    f.engine
+        .change_password(&f.realm, &user, &password(NEW), &password(OLD))
+        .expect("the change itself was stored");
+
+    assert_eq!(live_sessions(&f, &user), 0);
+}
+
+#[test]
+fn a_password_is_not_stored_under_access_that_ends_meanwhile() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    f.engine
+        .set_password(&f.realm, &user, &password(OLD))
+        .expect("set password");
+    let proved_under = generation(&f, &user);
+    let target = user.clone();
+    f.after_reading(keys::encode_credential_key(&user), move |engine, realm| {
+        engine
+            .revoke_all_user_sessions(realm, &target, None)
+            .expect("end all sessions");
+    });
+
+    let stored = f.engine.complete_required_password_update(
+        &f.realm,
+        &user,
+        "a-required-action-session",
+        Timestamp::from_micros(900_000_000),
+        proved_under,
+        &password(OLD),
+        &password(NEW),
+    );
+
+    f.assert_hook_ran();
+    assert!(matches!(stored, Err(IdentityError::InvalidToken)));
+    assert!(f
+        .engine
+        .verify_password(&f.realm, &user, &password(OLD))
+        .expect("verify"));
+}
+
+#[test]
 fn a_code_redeemed_while_its_app_loses_access_gives_nothing() {
     let f = Fixture::new();
     let user = f.create(EMAIL).expect("user");
@@ -282,10 +361,12 @@ fn a_code_redeemed_while_its_app_loses_access_gives_nothing() {
     assert_eq!(live_sessions(&f, user.id()), 0);
 }
 
-#[test]
-fn a_device_code_redeemed_while_its_app_loses_access_gives_nothing() {
-    let f = Fixture::new();
-    let user = f.create(EMAIL).expect("user").id().clone();
+fn device_sign_in(
+    f: &Fixture,
+) -> (
+    crate::core::ClientId,
+    crate::identity::oidc::DeviceAuthorizationResponse,
+) {
     let client = f
         .engine
         .register_client(
@@ -311,6 +392,57 @@ fn a_device_code_redeemed_while_its_app_loses_access_gives_nothing() {
             },
         )
         .expect("device authorize");
+    (client, started)
+}
+
+#[test]
+fn a_device_approval_that_meets_the_end_of_the_apps_access_is_not_stored() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let (client, started) = device_sign_in(&f);
+    let app = client.clone();
+    f.after_reading(keys::encode_oauth_client(&client), move |engine, realm| {
+        engine
+            .end_client_grants(realm, None, Some(&app))
+            .expect("end the access of the app");
+    });
+
+    let approved = f.engine.approve_device(&f.realm, &started.user_code, &user);
+
+    f.assert_hook_ran();
+    assert!(matches!(approved, Err(IdentityError::DeviceCodeExpired)));
+    assert!(matches!(
+        f.engine
+            .poll_device_token(&f.realm, &started.device_code, &client, None, None),
+        Err(IdentityError::DeviceCodeExpired)
+    ));
+}
+
+#[test]
+fn a_poll_does_not_bring_back_a_device_code_that_ended() {
+    let f = Fixture::new();
+    let (client, started) = device_sign_in(&f);
+    let app = client.clone();
+    f.after_reading(keys::encode_oauth_client(&client), move |engine, realm| {
+        engine
+            .end_client_grants(realm, None, Some(&app))
+            .expect("end the access of the app");
+    });
+    let poll = || {
+        f.engine
+            .poll_device_token(&f.realm, &started.device_code, &client, None, None)
+    };
+
+    assert!(matches!(poll(), Err(IdentityError::AuthorizationPending)));
+    f.assert_hook_ran();
+    assert!(matches!(poll(), Err(IdentityError::DeviceCodeExpired)));
+}
+
+#[test]
+fn a_device_code_redeemed_while_its_app_loses_access_gives_nothing() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let (client, started) = device_sign_in(&f);
     f.engine
         .approve_device(&f.realm, &started.user_code, &user)
         .expect("approve");

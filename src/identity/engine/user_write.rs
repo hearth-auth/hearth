@@ -99,7 +99,9 @@ impl EmbeddedIdentityEngine {
             };
             let mut user = before.clone();
             change(&mut user)?;
-            if user == before {
+            let left_open = user.status() != UserStatus::Active
+                && !self.live_sessions_of(realm_id, user_id, None)?.is_empty();
+            if user == before && !left_open {
                 return Ok(Some((before, user)));
             }
 

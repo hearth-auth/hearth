@@ -196,7 +196,7 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
-    fn live_sessions_of(
+    pub(super) fn live_sessions_of(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,

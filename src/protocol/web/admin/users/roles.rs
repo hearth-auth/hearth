@@ -331,7 +331,14 @@ pub async fn admin_user_grant_permission(
         granted_at: Timestamp::from_micros(0),
         granted_by: Some(session.user_id.clone()),
     };
-    match state.rbac.grant_user_permission(target.id(), &grant) {
+    match crate::protocol::admin_auth::grant_permission_to_user(
+        &state.identity,
+        state.rbac.as_ref(),
+        target.id(),
+        &grant,
+    )
+    .await
+    {
         Ok(_) => {
             use crate::audit::{AuditAction, CreateAuditEvent};
             if let Err(e) = state.audit.append(&CreateAuditEvent {

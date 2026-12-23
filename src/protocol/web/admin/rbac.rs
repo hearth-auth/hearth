@@ -565,7 +565,14 @@ pub async fn admin_org_member_grant_perm(
         granted_at: state.clock.now(),
         granted_by: Some(session.user_id.clone()),
     };
-    match state.rbac.grant_user_permission(target.id(), &grant) {
+    match crate::protocol::admin_auth::grant_permission_to_user(
+        &state.identity,
+        state.rbac.as_ref(),
+        target.id(),
+        &grant,
+    )
+    .await
+    {
         Ok(_) => {
             if is_htmx_request(&headers) {
                 if let Ok(Some(m)) = state
