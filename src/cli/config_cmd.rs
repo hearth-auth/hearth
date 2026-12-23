@@ -249,10 +249,13 @@ pub(crate) fn run_config_reload(
             pid_path.display()
         )
     })?;
-    let pid: u32 = pid_str
+    let pid = pid_str
         .trim()
         .parse()
-        .map_err(|e| format!("invalid PID in '{}': {e}", pid_path.display()))?;
+        .ok()
+        .filter(|pid| *pid > 0)
+        .and_then(rustix::process::Pid::from_raw)
+        .ok_or_else(|| format!("'{}' holds no process number", pid_path.display()))?;
     if !server_holds_data_dir(&pid_path)? {
         return Err(format!(
             "no server is running: '{}' is left over from one that did not stop cleanly",
@@ -260,13 +263,8 @@ pub(crate) fn run_config_reload(
         )
         .into());
     }
-    let status = std::process::Command::new("kill")
-        .args(["-HUP", &pid.to_string()])
-        .status()
-        .map_err(|e| format!("failed to execute kill: {e}"))?;
-    if !status.success() {
-        return Err(format!("failed to send SIGHUP to process {pid}").into());
-    }
+    rustix::process::kill_process(pid, rustix::process::Signal::HUP)
+        .map_err(|e| format!("could not send SIGHUP to process {pid}: {e}"))?;
     writeln!(
         std::io::stdout().lock(),
         "Asked Hearth (process {pid}) to reload. Its log says whether the new configuration \
@@ -285,12 +283,14 @@ pub(crate) fn run_config_reload(
 }
 
 #[cfg(unix)]
-fn server_holds_data_dir(pid_path: &std::path::Path) -> std::io::Result<bool> {
-    let lock = match std::fs::File::open(pid_path.with_file_name("LOCK")) {
-        Ok(lock) => lock,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-        Err(e) => return Err(e),
-    };
+fn server_holds_data_dir(pid_path: &std::path::Path) -> Result<bool, String> {
+    let lock = std::fs::File::open(pid_path.with_file_name("LOCK")).map_err(|e| {
+        format!(
+            "no `LOCK` of a running server beside '{}' ({e}), so no signal was sent. Name the \
+             `hearth.pid` in the server's data directory",
+            pid_path.display()
+        )
+    })?;
     Ok(fs2::FileExt::try_lock_exclusive(&lock).is_err())
 }
 

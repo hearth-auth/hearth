@@ -538,6 +538,7 @@ fn reload_in(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
     Command::new(hearth_bin())
         .args(["config", "reload"])
         .args(args)
+        .env("PATH", "")
         .current_dir(dir)
         .output()
         .expect("run hearth config reload")
@@ -562,6 +563,13 @@ fn reload_finds_the_server_through_the_configured_data_dir() {
     let mut server = Command::new("sleep").arg("60").spawn().expect("stand-in");
     std::fs::write(store.join("hearth.pid"), server.id().to_string()).expect("pid file");
     let lock = std::fs::File::create(store.join("LOCK")).expect("lock file");
+
+    std::fs::write(dir.path().join("copy.pid"), server.id().to_string()).expect("pid file");
+    let unknown = ["--config", "custom.yaml", "--pid-file", "copy.pid"];
+    let unknown = reload_in(dir.path(), &unknown);
+    assert_eq!(unknown.status.code(), Some(1));
+    let message = String::from_utf8_lossy(&unknown.stderr);
+    assert!(message.contains("no `LOCK`"), "{message}");
 
     let stale = reload_in(dir.path(), &["--config", "custom.yaml"]);
     assert_eq!(stale.status.code(), Some(1));
