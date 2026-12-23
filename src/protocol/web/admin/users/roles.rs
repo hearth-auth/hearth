@@ -41,7 +41,7 @@ pub(super) async fn render_roles_tab(
     let role_assignments = build_role_assignment_rows(state, realm_id, user_id).await;
     let available_roles: Vec<AvailableRole> = state
         .rbac
-        .list_roles(realm_id, None, 200)
+        .list_roles(realm_id, None, usize::MAX)
         .map(|p| p.items)
         .unwrap_or_default()
         .into_iter()

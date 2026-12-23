@@ -208,7 +208,12 @@ impl EmbeddedIdentityEngine {
         .any(|client| self.is_client_uuid_cut_off(realm_id, client, claims.iat))
     }
 
-    fn is_client_uuid_cut_off(&self, realm_id: &RealmId, client: uuid::Uuid, iat: i64) -> bool {
+    pub(super) fn is_client_uuid_cut_off(
+        &self,
+        realm_id: &RealmId,
+        client: uuid::Uuid,
+        iat: i64,
+    ) -> bool {
         use std::fmt::Write as _;
         let mut key = StackKeyBuf::new();
         let written = write!(

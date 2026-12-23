@@ -1,3 +1,5 @@
+mod chains;
+
 use super::*;
 use crate::core::{FakeClock, OrganizationId, RealmId, Timestamp, UserId};
 use crate::rbac::error::RbacError;
