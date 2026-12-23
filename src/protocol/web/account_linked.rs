@@ -2,18 +2,24 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
 use serde::Deserialize;
 
 use crate::core::IdpId;
-use crate::identity::IdentityError;
+use crate::identity::email::SignInChange;
+use crate::identity::{IdentityError, StepUpError};
 
+use super::account::step_up::{self, ProofFields, StepUpView};
+use super::account::LAST_WAY_IN;
 use super::auth::{verify_csrf_form_field, UiSession};
 use super::federation::audit_federation_unlinked;
 use super::handlers_common;
 use super::templates::render;
 use super::WebState;
+
+const PAGE: &str = "/ui/account/linked-accounts";
 
 struct LinkedRow {
     idp_id: String,
@@ -25,6 +31,8 @@ struct LinkedRow {
 #[template(path = "ui/account/linked_accounts.html")]
 struct LinkedAccountsPage {
     linked: Vec<LinkedRow>,
+    error: Option<String>,
+    step_up: StepUpView,
     chrome: bool,
     active: &'static str,
     narrow: bool,
@@ -41,6 +49,14 @@ struct LinkedAccountsPage {
 pub async fn linked_accounts_index(
     State(state): State<Arc<WebState>>,
     session: UiSession,
+) -> Response {
+    linked_accounts_page(&state, &session, None).await
+}
+
+async fn linked_accounts_page(
+    state: &Arc<WebState>,
+    session: &UiSession,
+    error: Option<String>,
 ) -> Response {
     let pairs = state
         .identity
@@ -64,10 +80,12 @@ pub async fn linked_accounts_index(
     }
     let tmpl = LinkedAccountsPage {
         linked: rows,
+        error,
+        step_up: StepUpView::load(state, session, PAGE).await,
         chrome: true,
         active: "account",
         narrow: true,
-        is_admin: super::handlers::is_admin(state.as_ref(), &session),
+        is_admin: super::handlers::is_admin(state.as_ref(), session),
         user_email: Some(session.user_email.clone()),
         flash: None,
         csrf: session.csrf.clone(),
@@ -79,17 +97,20 @@ pub async fn linked_accounts_index(
     render(&tmpl)
 }
 
-#[derive(Debug, Deserialize)]
-pub struct CsrfOnlyForm {
+#[derive(Deserialize)]
+pub struct UnlinkForm {
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
+    #[serde(flatten)]
+    pub proof: ProofFields,
 }
 
 pub async fn unlink(
     State(state): State<Arc<WebState>>,
     session: UiSession,
     Path(idp_id_str): Path<String>,
-    Form(form): Form<CsrfOnlyForm>,
+    headers: HeaderMap,
+    Form(form): Form<UnlinkForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -98,6 +119,16 @@ pub async fn unlink(
         return handlers_common::not_found("Linked account not found");
     };
     let idp_id = IdpId::new(uuid);
+    let proof = form.proof.into_proof(&state.public_origin_str(&headers));
+    if let Err(e) = step_up::verify(&state, &session, proof).await {
+        let mut page = linked_accounts_page(&state, &session, Some(e.to_string())).await;
+        *page.status_mut() = StatusCode::FORBIDDEN;
+        if let StepUpError::Locked { retry_after } | StepUpError::Overloaded { retry_after } = e {
+            *page.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+            crate::protocol::step_up::set_retry_after(&mut page, retry_after);
+        }
+        return page;
+    }
     match state
         .identity
         .unlink_external_identity(&session.realm_id, &session.user_id, &idp_id)
@@ -105,7 +136,22 @@ pub async fn unlink(
     {
         Ok(()) => {
             audit_federation_unlinked(&state, &session.realm_id, &idp_id, &session.user_id, "self");
-            Redirect::to("/ui/account/linked-accounts").into_response()
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
+                &state.identity,
+                state.email.as_ref(),
+                &state.audit,
+                &session.realm_id,
+                &session.user_id,
+                SignInChange::Unlinked,
+            )
+            .await;
+            Redirect::to(PAGE).into_response()
+        }
+        Err(IdentityError::LastSignInMethod) => {
+            let why = Some(LAST_WAY_IN.to_string());
+            let mut page = linked_accounts_page(&state, &session, why).await;
+            *page.status_mut() = StatusCode::CONFLICT;
+            page
         }
         Err(IdentityError::FederationNotLinked) => {
             handlers_common::not_found("Linked account not found")

@@ -144,7 +144,8 @@ opentelemetry-otlp = { version = "0.32", default-features = false, features = [
     "internal-logs",
 ] }
 opentelemetry-semantic-conventions = "0.32"
-ureq = { version = "3", features = ["json"] }
+# Without "gzip" and "brotli": Hearth takes no compressed answers.
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 woothee = "0.13"

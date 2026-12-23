@@ -150,9 +150,16 @@ pub(super) struct TokenExchanged<'a> {
 }
 
 #[derive(Serialize)]
-pub(super) struct UserReason {
+pub(super) struct UserReason<'a> {
     pub user_id: String,
-    pub reason: &'static str,
+    pub reason: &'a str,
+}
+
+#[derive(Serialize)]
+pub(super) struct SignInMethodsRemoved<'a> {
+    pub user_id: String,
+    pub reason: &'a str,
+    pub removed: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -208,4 +215,9 @@ pub(super) struct OperatorTokenIssued {
     pub operator_user_id: String,
     pub ttl_secs: u64,
     pub jti: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(super) struct ImportedPassword {
+    pub password: &'static str,
 }

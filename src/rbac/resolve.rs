@@ -524,36 +524,24 @@ fn expand_role<R: Resolver + ?Sized>(
     Ok(())
 }
 
-pub(crate) fn expand_role_permissions<R: Resolver + ?Sized>(
+pub(crate) fn permissions_on_record<R: Resolver + ?Sized>(
     resolver: &R,
     realm_id: &RealmId,
     role_id: &RoleId,
 ) -> Result<BTreeSet<Permission>, RbacError> {
-    let mut role_names = BTreeSet::new();
-    let mut perms = BTreeSet::new();
-    let mut visited = HashSet::new();
-    let mut path = HashSet::new();
-    let mut orphans = BTreeSet::new();
-    expand_role(
-        resolver,
-        realm_id,
-        role_id,
-        &mut RoleWalk {
-            role_names: &mut role_names,
-            perms: &mut perms,
-            visited: &mut visited,
-            path: &mut path,
-            orphans: &mut orphans,
-        },
-        0,
-    )?;
-    let mut granted = BTreeSet::new();
-    for p in perms {
-        if !resolver.permission_archived(realm_id, &p)? {
-            granted.insert(p);
+    let mut permissions = BTreeSet::new();
+    let mut seen = HashSet::new();
+    let mut queue = vec![role_id.clone()];
+    while let Some(id) = queue.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        if let Some(role) = resolver.get_role(realm_id, &id)? {
+            permissions.extend(role.permissions);
+            queue.extend(role.parent_roles);
         }
     }
-    Ok(granted)
+    Ok(permissions)
 }
 
 fn narrow_by_scope<R: Resolver + ?Sized>(

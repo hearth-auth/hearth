@@ -164,7 +164,7 @@ SCIM provisioning tokens (bearer-token auth) cannot modify or delete admin princ
 
 Requests authenticated with an admin JWT (the fallback path above) are subject to the same privilege ceiling as the REST admin API: the caller may not modify or delete a user who holds an admin permission the caller lacks. `hearth.admin` outranks everyone; a `hearth.users.admin` sub-admin may act only on users whose admin permissions it holds itself.
 
-The same rule covers Groups: `PUT` or `PATCH /Groups/{id}` that removes a member holding an admin permission the caller lacks (organization-scoped admin permissions included), and `DELETE /Groups/{id}` of an organization with such a member, answer `403` before anything is written. The provisioning token holds no admin permission, so it may not remove an admin principal from a group or delete a group that has one as a member.
+The same rule covers Groups: `POST /Groups`, and `PUT` or `PATCH /Groups/{id}`, that add or remove a member holding an admin permission the caller lacks (organization-scoped admin permissions included), and `DELETE /Groups/{id}` of an organization with such a member, answer `403` before anything is written. The provisioning token holds no admin permission, so it may not add an admin principal to a group, remove one, or delete a group that has one as a member.
 
 If you need to deprovision or demote an admin user via SCIM:
 1. Remove the admin role from the user through the Admin API or Admin UI first.
@@ -320,7 +320,7 @@ The following SCIM features are deferred to a future hardening release:
 | Symptom | Likely cause |
 |---------|-------------|
 | `403 Forbidden` on auth | Wrong realm UUID in `X-Realm-ID` (header base URL), realm not active, or — on the admin-JWT fallback — the token lacks `hearth.users.admin` (`/Users`) / `hearth.realm.admin` (`/Groups`) and `hearth.admin`. |
-| `403 Forbidden` on PATCH / PUT / DELETE | Target user holds an admin permission (`hearth.admin` or any `hearth.*.admin`) the caller lacks. SCIM bearer tokens cannot mutate admin principals at all. Remove the admin role first, or use an admin JWT that outranks the target. |
+| `403 Forbidden` on PATCH / PUT / DELETE, or on `POST /Groups` | The target user, or a member the request adds or removes, holds an admin permission (`hearth.admin` or any `hearth.*.admin`) the caller lacks. SCIM bearer tokens cannot mutate admin principals at all. Remove the admin role first, or use an admin JWT that outranks the target. |
 | `403 Forbidden` on `PUT` / `PATCH` / `DELETE /Groups/{id}` with the bearer token | The organization was not created through SCIM; the provisioning token may modify only organizations it created. |
 | `401 Unauthorized` | Bearer token mismatch, or the token belongs to another realm than the base URL names. |
 | `400 Bad Request` / `invalidValue` | Header base URL (`/scim/v2`) only: missing `X-Realm-ID` header, or non-UUID value. Use the realm base URL instead. |
