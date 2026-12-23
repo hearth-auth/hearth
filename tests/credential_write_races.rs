@@ -901,6 +901,44 @@ fn a_user_who_is_deleted_during_a_link_leaves_no_link() {
 }
 
 #[test]
+fn sessions_end_before_the_link_goes_and_once_more_after_it() {
+    type End = fn(&EmbeddedIdentityEngine, &RealmId, &UserId, &IdpId);
+    let ends: [(&str, End); 2] = [
+        ("unlink", |engine, realm, user, idp| {
+            engine.unlink_external_identity(realm, user, idp).unwrap();
+        }),
+        ("connector removed", |engine, realm, _, idp| {
+            engine.delete_idp(realm, idp).unwrap();
+        }),
+    ];
+    for (name, end) in ends {
+        let f = Fixture::new();
+        let idp = connector(&f).id;
+        link(&f, &idp, "sub-a").unwrap();
+        let context = SessionContext {
+            sign_in: SignInMethod::FederatedBy(ProviderSignIn::new(&idp, None)),
+            ..SessionContext::default()
+        };
+        let first = f.engine.create_session(&f.realm, &f.user, &context);
+        let first = first.unwrap().id().clone();
+        let (late, began) = std::sync::mpsc::channel();
+        f.before_next_write("fed:ext_fwd:", move |engine, realm, user| {
+            let ended = engine.get_session(realm, &first).unwrap().is_none();
+            let session = engine.create_session(realm, user, &context).unwrap();
+            late.send((ended, session.id().clone())).unwrap();
+        });
+
+        end(&f.engine, &f.realm, &f.user, &idp);
+
+        f.storage.assert_hook_ran();
+        let (first_ended, second) = began.recv().unwrap();
+        assert!(first_ended, "{name}: a crash here leaves no session");
+        let second = f.engine.get_session(&f.realm, &second).unwrap();
+        assert!(second.is_none(), "{name}: a session made meanwhile");
+    }
+}
+
+#[test]
 fn a_sign_in_that_loses_its_link_gets_no_session() {
     let f = Fixture::new();
     let idp = connector(&f).id;

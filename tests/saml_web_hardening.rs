@@ -735,6 +735,33 @@ fn an_empty_saml_name_signs_nobody_in() {
     }
 }
 
+#[test]
+fn a_realm_whose_methods_leave_out_federation_starts_no_saml_sign_in() {
+    let (app, identity, realm_id, _audit) = build_app_audited();
+    let key = hearth::identity::tokens::RsaSigningKey::generate("corp", 365, SystemClock.now())
+        .expect("key");
+    let pem = cert_der_to_pem(key.cert_der());
+    let issuer = "https://corp-idp.example";
+    register_saml_idp(identity.as_ref(), &realm_id, "corp", issuer, pem);
+    let begin = || {
+        let resp = get(&app, "/ui/realms/demo/federation/saml/begin?idp=corp");
+        let to = resp.headers().get("location").expect("a redirect");
+        to.to_str().expect("text").to_string()
+    };
+    assert!(begin().starts_with(issuer), "{}", begin());
+
+    let request = hearth::identity::UpdateRealmRequest {
+        config: Some(RealmConfig {
+            allowed_auth_methods: Some(vec!["password".to_string()]),
+            ..RealmConfig::default()
+        }),
+        ..Default::default()
+    };
+    identity.update_realm(&realm_id, &request).expect("update");
+    let refused = "/ui/realms/demo/login?error=federation_not_allowed";
+    assert!(begin().starts_with(refused), "{}", begin());
+}
+
 fn csp_of(resp: &axum::http::Response<Body>) -> String {
     resp.headers()
         .get("content-security-policy")

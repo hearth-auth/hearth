@@ -597,6 +597,28 @@ mod tests {
     }
 
     #[test]
+    fn the_earliest_session_end_counts() {
+        let xml = build_response_xml(&sample_builder());
+        let ends = [
+            "2023-11-14T03:00:00Z",
+            "2023-11-14T01:00:00Z",
+            "2023-11-14T02:00:00Z",
+        ];
+        let statements = ends.map(|end| {
+            format!(r#"<saml:AuthnStatement SessionNotOnOrAfter="{end}"></saml:AuthnStatement>"#)
+        });
+        let xml = xml.replace(
+            "</saml:Assertion>",
+            &format!("{}</saml:Assertion>", statements.concat()),
+        );
+        let parsed = parse_response(xml.as_bytes()).expect("parse");
+        assert_eq!(
+            parsed.assertions[0].session_until,
+            parse_xsd_datetime(ends[1])
+        );
+    }
+
+    #[test]
     fn parse_preserves_escaped_entities_in_text() {
         let xml = concat!(
             r#"<samlp:Response xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" "#,
