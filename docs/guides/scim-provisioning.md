@@ -1,6 +1,6 @@
 # SCIM Provisioning Guide
 
-**Audience:** operators integrating an external identity provider (Okta, Azure AD / Entra ID, Google Workspace, JumpCloud) for automated user provisioning and deprovisioning.
+**Audience:** operators integrating an external identity provider (Okta and other SCIM 2.0 clients) for automated user provisioning and deprovisioning.
 
 Hearth implements SCIM 2.0 (RFC 7643 + RFC 7644) for each realm at `/realms/<realm-name>/scim/v2`. When you configure your IdP to point at this endpoint, it can push user and group changes to Hearth automatically — creating accounts, updating profiles, suspending leavers, and syncing group memberships.
 
@@ -85,6 +85,16 @@ A token of one realm does not work on another realm's base URL (`401`).
 
 Rate limit: 100 requests per minute per realm, applied to both the SCIM bearer-token path and the admin-JWT fallback path.
 
+## What Hearth does with a request it cannot carry out
+
+Hearth carries out a request in full or answers a SCIM error (RFC 7644 §3.12) and changes nothing. The error names the reason in `scimType` and `detail`. This includes a body that is not valid JSON, an empty or misspelled `Operations` list (`400 invalidSyntax`), and a PATCH path that Hearth does not support (`400 invalidPath`).
+
+There is one exception: a group request that adds and removes more than 1,000 members together is stored in steps of 1,000. If a later step fails, the error says that a part is stored. Send the same request again to finish it (see [Group provisioning](#group-provisioning)).
+
+`POST` and `PUT` ignore attributes that Hearth does not store, for example `title`, `phoneNumbers` or `password`, and `meta`, which only Hearth writes.
+
+Attribute names are read in any letter case, with or without the schema URN in front, for example `urn:ietf:params:scim:schemas:core:2.0:User:active`. A request that names one attribute twice in different spellings answers `400 invalidSyntax`.
+
 ## Endpoints
 
 All paths are relative to the base URL.
@@ -121,9 +131,19 @@ curl -X POST "$SCIM_BASE/Users" \
   }'
 ```
 
+A user has one address. `userName` and the primary email must be the same address; otherwise Hearth answers `400 invalidValue`. Hearth does not store other email addresses that stand next to the primary one.
+
+Without `displayName`, Hearth uses the first and last name, and then the address. Without `active`, a new user is active.
+
+With the provisioning token, you can create a user again under the address of a user that was deleted. The new user has a new `id` and nothing of the old account. An admin token gets an error while the address is reserved.
+
+### Replace a user (PUT)
+
+`PUT` sets the address, the names and `externalId`, and clears the first name, the last name and the `externalId` that the request does not send. `displayName` and `active` are different: without them, the user keeps the current display name and status, so a disabled user stays disabled.
+
 ### Update a user (PATCH)
 
-Hearth supports PATCH operations on these paths:
+A PATCH changes only the attributes it names. Hearth supports these paths:
 
 | Path | Maps to |
 |------|---------|
@@ -131,7 +151,12 @@ Hearth supports PATCH operations on these paths:
 | `name.givenName` | First name |
 | `name.familyName` | Last name |
 | `displayName` | Display name |
-| `emails` | Email list (primary address persisted) |
+| `name` | First and last name; a part that the value does not name stays |
+| `userName` | Address of the user |
+| `emails`, `emails[type eq "work"].value`, `emails[primary eq true].value` | Address of the user, the same one as `userName` |
+| `externalId` | External ID |
+
+The address can be changed but not removed. A request with two different primary addresses, and a PATCH that adds a second address or lists several addresses without a primary one, answer `400 invalidValue`. An operation without `path` names the attributes in its `value` object.
 
 ```bash
 curl -X PATCH "$SCIM_BASE/Users/<id>" \
@@ -145,7 +170,7 @@ curl -X PATCH "$SCIM_BASE/Users/<id>" \
   }'
 ```
 
-Setting `active: false` disables the Hearth account and ends the user's sessions and refresh tokens. The user cannot log in until re-enabled. Hearth also reads `active` sent as the text `"True"` or `"False"`, in any letter case.
+Setting `active: false` disables the Hearth account and ends the user's sessions and refresh tokens. The user cannot log in until re-enabled. Hearth also reads `active` sent as the text `"True"` or `"False"`, in any letter case. The same applies to `primary` of an email address.
 
 If the user registered themselves and never verified the address, the first change of `active`
 also removes the password, second factors, passkeys and provider links set until then, and ends open
@@ -171,7 +196,9 @@ SCIM provisioning tokens (bearer-token auth) cannot modify or delete admin princ
 
 Requests authenticated with an admin JWT (the fallback path above) are subject to the same privilege ceiling as the REST admin API: the caller may not modify or delete a user who holds an admin permission the caller lacks. `hearth.admin` outranks everyone; a `hearth.users.admin` sub-admin may act only on users whose admin permissions it holds itself.
 
-The same rule covers Groups: `PUT` or `PATCH /Groups/{id}` that removes a member holding an admin permission the caller lacks (organization-scoped admin permissions included), and `DELETE /Groups/{id}` of an organization with such a member, answer `403` before anything is written. The provisioning token holds no admin permission, so it may not remove an admin principal from a group or delete a group that has one as a member.
+The same rule covers Groups: `PUT` or `PATCH /Groups/{id}` that removes a member holding an admin permission the caller lacks (organization-scoped admin permissions included), and `DELETE /Groups/{id}` of an organization with such a member, answer `403` before anything is written. The provisioning token holds no admin permission, so it may not remove an admin principal from a group or delete a group that has one as a member. The rule also covers a member that the request adds: SCIM cannot put an admin principal into a group that the caller could not take it out of.
+
+An owner or administrator of the organization cannot be removed through SCIM, with either kind of token. Such a `PUT` or `PATCH` answers `403` and changes nothing. Change the member's role in Hearth first.
 
 If you need to deprovision or demote an admin user via SCIM:
 1. Remove the admin role from the user through the Admin API or Admin UI first.
@@ -181,7 +208,21 @@ If you need to deprovision or demote an admin user via SCIM:
 
 SCIM Groups are Hearth organizations. An organization created through SCIM (`POST /Groups`) carries a durable "provisioned by SCIM" marker; no request field sets or clears it, and backups carry it. The realm's SCIM **bearer token** may read every organization but may replace, patch or delete **only** the ones SCIM created — an organization created through the admin API, the console or `hearth.yaml` answers `403` to the token's `PUT`, `PATCH` and `DELETE`. Admin-token callers on the fallback path keep their rights (they need `hearth.realm.admin`, see above).
 
-A group's `members` is always its full membership: `GET` lists every member, and `PUT` / `PATCH` reconcile against every member, however large the organization. A membership change is checked before anything is written — a member id that is not a user of the realm answers `400 invalidValue`, and removing an out-ranking member answers `403` — and a write that still fails part-way fails the request (`500`, or the underlying error's status) with a `detail` naming the failed step and how many additions and removals were applied; it is never reported as success.
+A group's `members` is always its full membership: `GET` lists every member, and `PUT` / `PATCH` reconcile against every member, however large the organization. A membership change is checked before anything is written — a member id that is not a user of the realm answers `400 invalidValue`, and adding or removing an out-ranking member, adding a member to a suspended organization, and a member list over the organization's `max_members` answer `403`. The limit counts the members after the change, so a full group can exchange a member. The name, the `externalId` and up to 1,000 member changes are stored in one step.
+
+### Change the members (PATCH)
+
+| Operation | Result |
+|-----------|--------|
+| `add` with path `members`, or without a path and `members` in the value | Adds these members and keeps the others |
+| `remove` with path `members[value eq "<id>"]` | Removes this member |
+| `remove` with path `members` and a list of members | Removes these members |
+| `remove` with path `members` and no value | Removes every member |
+| `replace` with path `members` | Sets the full list |
+
+`displayName` and `externalId` can be changed too. A member change gives the group a new `ETag`.
+
+A removed member no longer gets the roles of the organization when a token is issued or refreshed.
 
 ### Create a group
 
@@ -199,7 +240,7 @@ curl -X POST "$SCIM_BASE/Groups" \
   }'
 ```
 
-SCIM groups map to Hearth groups in the realm. Group memberships created via SCIM are visible in the Admin UI and used in RBAC role resolution.
+Any name works, in any script. Hearth makes the slug of the organization from the name, and adds a few random characters if that slug is taken or reserved. Group memberships created via SCIM are visible in the Admin UI and used in RBAC role resolution.
 
 ## Attribute mapping reference
 
@@ -207,17 +248,17 @@ SCIM groups map to Hearth groups in the realm. Group memberships created via SCI
 |---------------|--------------|-------|
 | `id` | `UserId` | Server-assigned; omit on POST |
 | `externalId` | External ID index | Stored for IdP correlation |
-| `userName` | Email / username | Hearth treats this as the primary email |
+| `userName` | Primary email | Must be the same address as the primary email |
 | `name.givenName` | First name | |
 | `name.familyName` | Last name | |
-| `displayName` | Display name | Falls back to `userName` if absent |
+| `displayName` | Display name | Falls back to the first and last name, then to `userName` |
 | `emails[primary=true].value` | Primary email | Only the primary address is persisted |
-| `active` | Account status | `true` → Active; `false` → Disabled |
+| `active` | Account status | `true` → Active; `false` → Disabled; absent → no change (`PUT`, `PATCH`) or Active (`POST`) |
 | `meta.created` | Created timestamp | ISO 8601, read-only |
 | `meta.lastModified` | Updated timestamp | ISO 8601, read-only |
 | `meta.version` | ETag (`W/"<micros>"`) | Weak ETag for optimistic concurrency |
 
-Unknown incoming attributes are silently ignored.
+`POST` and `PUT` ignore unknown attributes. A PATCH that names one answers `400 invalidPath`.
 
 ## Filtering
 
@@ -229,6 +270,8 @@ The `filter` query parameter supports these operators on User and Group resource
 GET /realms/my-realm/scim/v2/Users?filter=userName eq "alice@example.com"
 GET /realms/my-realm/scim/v2/Users?filter=active eq true
 ```
+
+Text in a filter is a JSON string: write `\"` for a quotation mark and `\\` for a backslash.
 
 On `/Users`, an `eq` on `userName`, `emails.value`, `externalId` or `id` reads an index, alone
 or as one side of an `and`. It costs the same in a realm of any size. `externalId` is
@@ -277,15 +320,6 @@ works, but it reads the user keys up to that position.
 4. Set **Authentication Mode** to **HTTP Header** with your bearer token.
 5. Enable: **Import Users**, **Create Users**, **Update User Attributes**, **Deactivate Users**.
 
-## Configuring Azure AD / Entra ID
-
-1. Open your Enterprise Application → **Provisioning**.
-2. Set **Provisioning Mode** to **Automatic**.
-3. Set **Tenant URL** to `https://<your-hearth-host>/realms/<realm-name>/scim/v2`.
-4. Set **Secret Token** to your SCIM bearer token.
-
-Entra ID cannot send a custom header for SCIM. The realm base URL names the realm, so Entra ID needs no header and no proxy.
-
 ## Optimistic concurrency (ETag / `If-Match`)
 
 Every single-resource response from Hearth's SCIM API carries a weak ETag header:
@@ -312,13 +346,13 @@ curl -X PATCH "$SCIM_BASE/Users/$USER_ID" \
 
 If the resource was modified by another request between your read and your write, Hearth returns `412 Precondition Failed` instead of silently overwriting. Re-fetch the resource to obtain the current ETag, then retry.
 
-`If-Match` is optional. Requests without it are accepted unconditionally. Enterprise IdPs (Okta, Azure AD) typically include `If-Match` automatically; no additional configuration is required on the Hearth side.
+`If-Match` is optional. Requests without it are accepted unconditionally.
 
 ## Known limitations
 
 The following SCIM features are deferred to a future hardening release:
 
-- Bracketed PATCH filter paths (e.g., `members[value eq "id"]`).
+- PATCH filter paths other than the ones listed above.
 - `/Bulk`, `/Me`, sorting (`sortBy`, `sortOrder`), and attribute projection (`attributes`, `excludedAttributes`).
 - Enterprise User Schema extension (`urn:ietf:params:scim:schemas:extension:enterprise:2.0:User`).
 
@@ -334,5 +368,7 @@ The following SCIM features are deferred to a future hardening release:
 | `400 Bad Request` / `realm_mismatch` | Realm base URL: the request sent an `X-Realm-ID` that names another realm. Remove the header. |
 | `404 Not Found` on every request | Realm base URL: no realm has that name. Use the realm name, not its UUID. |
 | `412 Precondition Failed` | Stale `If-Match` validator — the resource was modified after your last read. Re-fetch the resource, capture the new `ETag`, and retry. |
+| `403 Forbidden` on a group `PUT` / `PATCH` that names an owner or administrator | SCIM cannot remove an owner or administrator of the organization. Change the member's role in Hearth, then retry. |
+| `400 Bad Request` / `invalidValue` that names `userName` | The IdP sends a `userName` that is not the primary email. Map both to the same attribute. |
 | `429 Too Many Requests` | Rate limit exceeded (100 req/min per realm). Back off and retry. |
 | User created but cannot log in | `active` was `false` on provisioning. Send a PATCH to set `active: true`. |

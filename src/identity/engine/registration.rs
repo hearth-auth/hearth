@@ -10,6 +10,7 @@ use crate::identity::types::{
 };
 use crate::identity::{keys, validation};
 
+use super::users::NewUser;
 use super::{AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
 
 impl EmbeddedIdentityEngine {
@@ -206,9 +207,10 @@ impl EmbeddedIdentityEngine {
         let user = self.create_user_record(
             realm_id,
             &profile,
-            UserStatus::PendingVerification,
-            false,
-            Some(&request.password),
+            &NewUser {
+                password: Some(&request.password),
+                ..NewUser::with_status(UserStatus::PendingVerification)
+            },
             None,
         )?;
         self.record_audit(

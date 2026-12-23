@@ -7,23 +7,24 @@ use super::{
     BulkResult, CleartextPassword, ClientCredentialsRequest, ClientCredentialsResponse,
     ClientExtensionResults, ClientId, CodeChallengeMethod, CompleteAuthenticationParams,
     ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry, ConsentRecord,
-    CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest,
-    CreateWebhookRequest, DemoSeedOutcome, DemoSeedSpec, DeviceAuthorizationRequest,
-    DeviceAuthorizationResponse, FederationLinkExport, IdentityError, ImportClientRequest,
-    ImportOutcome, ImportUserRequest, IntrospectionResponse, InvitationId, JarClaims, JwksDocument,
-    JwtBearerRequest, MagicLinkResponse, MfaFactorExport, MfaProof, OAuthClient,
-    OidcDiscoveryDocument, OidcTokenResponse, OperatorToken, OperatorTokenIssuer, Organization,
-    OrganizationId, OrganizationInvitation, OrganizationMembership, OrganizationRole, Page,
-    PageRequest, PagedResult, PasswordEmail, PasswordEmailKind, PendingAuthorizationRequest,
+    CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest, CreateScimUserRequest,
+    CreateUserRequest, CreateWebhookRequest, DemoSeedOutcome, DemoSeedSpec,
+    DeviceAuthorizationRequest, DeviceAuthorizationResponse, FederationLinkExport, IdentityError,
+    ImportClientRequest, ImportOutcome, ImportUserRequest, IntrospectionResponse, InvitationId,
+    JarClaims, JwksDocument, JwtBearerRequest, MagicLinkResponse, MfaFactorExport, MfaProof,
+    OAuthClient, OidcDiscoveryDocument, OidcTokenResponse, OperatorToken, OperatorTokenIssuer,
+    Organization, OrganizationId, OrganizationInvitation, OrganizationMembership, OrganizationRole,
+    Page, PageRequest, PagedResult, PasswordEmail, PasswordEmailKind, PendingAuthorizationRequest,
     PushedAuthorizationRequest, PushedAuthorizationResponse, Realm, RealmId, RealmStatus,
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
-    RevocationExport, ScimMappingExport, Session, SessionContext, SessionId, SignInMethod,
-    SvDeltaResponse, SvSnapshotResponse, Timestamp, TokenClaims, TokenExchangeRequest,
-    TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
-    TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
-    UpdateUserRequest, UpdateWebhookRequest, User, UserId, UserInfoResponse, VerificationOrigin,
-    WebAuthnAuthResult, WebAuthnCredentialInfo, Webhook, WebhookId,
+    RevocationExport, ScimMappingExport, ScimMembersStored, Session, SessionContext, SessionId,
+    SignInMethod, SvDeltaResponse, SvSnapshotResponse, Timestamp, TokenClaims,
+    TokenExchangeRequest, TokenIntrospectionRequest, TokenIssuanceContext, TokenPair,
+    TokenRevocationRequest, TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest,
+    UpdateRealmRequest, UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest,
+    UpdateWebhookRequest, User, UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult,
+    WebAuthnCredentialInfo, Webhook, WebhookId,
 };
 
 mod carried;
@@ -255,10 +256,23 @@ identity_facade! {
             user_id: &UserId,
             request: &UpdateUserRequest,
         ) -> Result<User, IdentityError>;
+        fn sign_in_methods(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<Vec<&'static str>, IdentityError>;
         fn unproven_sign_in_methods(
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<Vec<&'static str>, IdentityError>;
+        fn create_scim_user(
+            realm_id: &RealmId,
+            request: &CreateScimUserRequest,
+        ) -> Result<User, IdentityError>;
+        fn update_scim_user(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            request: &UpdateScimUserRequest,
+        ) -> Result<User, IdentityError>;
         fn delete_user(realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
         fn create_user_attributed(
             realm_id: &RealmId,
@@ -275,6 +289,11 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
             audit_ctx: &AuditContext,
+        ) -> Result<(), IdentityError>;
+        fn check_new_password(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            password: CleartextPassword,
         ) -> Result<(), IdentityError>;
         fn set_password(
             realm_id: &RealmId,
@@ -716,7 +735,13 @@ identity_facade! {
         fn create_scim_organization(
             realm_id: &RealmId,
             request: &CreateOrganizationRequest,
+            external_id: Option<&str>,
         ) -> Result<Organization, IdentityError>;
+        fn update_scim_organization(
+            realm_id: &RealmId,
+            org_id: &OrganizationId,
+            request: &UpdateScimOrganizationRequest,
+        ) -> Result<ScimMembersStored, IdentityError>;
         fn create_organization(
             realm_id: &RealmId,
             request: &CreateOrganizationRequest,

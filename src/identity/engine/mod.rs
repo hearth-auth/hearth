@@ -39,6 +39,7 @@ mod oauth_device;
 mod oauth_endpoints;
 mod oauth_token;
 mod operator_token;
+mod org_write;
 mod organizations;
 mod orphan_audit;
 mod passkeys;

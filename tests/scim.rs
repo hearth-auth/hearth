@@ -885,12 +885,11 @@ fn set_active(active: impl Into<Value>) -> Value {
 async fn a_waiting_account_that_the_directory_activates_loses_the_password_set_before() {
     let email = "new@corp.example";
     let put = json!({"userName": email, "name": {"givenName": "New", "familyName": "Hire"}});
-    let mut put_active = put.clone();
+    let mut put_active = put;
     put_active["active"] = json!(true);
-    let mut put_active_text = put.clone();
+    let mut put_active_text = put_active.clone();
     put_active_text["active"] = json!("True");
     let cases = [
-        vec![("PUT", put)],
         vec![("PUT", put_active)],
         vec![("PUT", put_active_text)],
         vec![("PATCH", set_active(true))],
@@ -984,4 +983,42 @@ async fn an_account_that_never_waited_keeps_its_password_when_switched_off_and_o
     send_scim(&rig, "PATCH", &realm, &token, &id, &set_active(true)).await;
 
     assert!(password_opens(&rig, &realm, &user));
+}
+
+#[tokio::test]
+async fn a_directory_write_that_does_not_activate_leaves_the_waiting_account_as_it_is() {
+    let rig = build_rig();
+    let (realm, token) = setup_admin(&rig);
+    let user = waiting_account(&rig, &realm, "new@corp.example");
+    let id = user.as_uuid().to_string();
+    let stored = || {
+        let account = rig.identity.get_user(&realm, &user).expect("look up user");
+        account.expect("user exists").status()
+    };
+
+    let put = json!({"userName": "new@corp.example", "name": {"givenName": "New"}});
+    send_scim(&rig, "PUT", &realm, &token, &id, &put).await;
+    assert_eq!(stored(), UserStatus::PendingVerification);
+    assert!(password_opens(&rig, &realm, &user), "PUT without `active`");
+
+    let colleague =
+        json!({"userName": "other@corp.example", "externalId": "taken", "active": true});
+    let post = scim_request("POST", "/scim/v2/Users", &realm, &token)
+        .body(Body::from(colleague.to_string()))
+        .expect("request");
+    assert_eq!(send(&rig.app, post).await.0, StatusCode::CREATED);
+
+    let mut activate = put;
+    activate["externalId"] = json!("taken");
+    activate["active"] = json!(true);
+    let request = scim_request("PUT", &format!("/scim/v2/Users/{id}"), &realm, &token)
+        .body(Body::from(activate.to_string()))
+        .expect("request");
+    let (status, answer) = send(&rig.app, request).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(stored(), UserStatus::PendingVerification);
+    assert!(
+        password_opens(&rig, &realm, &user),
+        "a refused activation removes nothing"
+    );
 }

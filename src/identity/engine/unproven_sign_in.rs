@@ -6,7 +6,7 @@ use crate::identity::prelude::*;
 use crate::identity::types::{User, UserStatus};
 use crate::identity::webauthn::StoredWebAuthnCredential;
 
-use super::user_write::RowWrites;
+use super::scim_ids::LinkedRows;
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
 const REASON: &str = "status_set_before_email_verified";
@@ -33,18 +33,18 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         before: &User,
         after: &User,
-    ) -> Result<(RowWrites, Option<SignInRows>), IdentityError> {
+    ) -> Result<(LinkedRows, Option<SignInRows>), IdentityError> {
         let waited = before.status() == UserStatus::PendingVerification;
         let waits = after.status() == UserStatus::PendingVerification;
         if waited == waits {
-            return Ok((RowWrites::default(), None));
+            return Ok((LinkedRows::default(), None));
         }
-        let mut rows = RowWrites {
+        let mut rows = LinkedRows {
             puts: vec![(
                 keys::encode_left_waiting(after.id()),
                 self.clock.now().as_micros().to_le_bytes().to_vec(),
             )],
-            deletes: Vec::new(),
+            ..LinkedRows::default()
         };
         if !self.is_unproven(realm_id, before)? {
             return Ok((rows, None));

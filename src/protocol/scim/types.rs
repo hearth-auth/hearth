@@ -9,7 +9,7 @@ pub const LIST_RESPONSE_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Li
 
 pub const PATCH_OP_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Meta {
     #[serde(rename = "resourceType")]
     pub resource_type: String,
@@ -37,7 +37,11 @@ pub struct ScimName {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScimEmail {
     pub value: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "optional_boolean_or_text",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub primary: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub r#type: Option<String>,
@@ -67,18 +71,18 @@ pub struct ScimUser {
     pub name: Option<ScimName>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub emails: Vec<ScimEmail>,
-    #[serde(default = "default_active", deserialize_with = "boolean_or_text")]
-    pub active: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "optional_boolean_or_text",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub active: Option<bool>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Meta>,
 }
 
 fn default_user_schemas() -> Vec<String> {
     vec![USER_SCHEMA.to_string()]
-}
-
-const fn default_active() -> bool {
-    true
 }
 
 pub fn boolean_or_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
@@ -93,8 +97,17 @@ pub fn boolean_or_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<boo
         Ok(BooleanOrText::Boolean(value)) => Ok(value),
         Ok(BooleanOrText::Text(text)) if text.eq_ignore_ascii_case("true") => Ok(true),
         Ok(BooleanOrText::Text(text)) if text.eq_ignore_ascii_case("false") => Ok(false),
-        _ => Err(D::Error::custom("active must be boolean")),
+        _ => Err(D::Error::custom("active and primary must be boolean")),
     }
+}
+
+fn optional_boolean_or_text<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    #[derive(Deserialize)]
+    struct Flag(#[serde(deserialize_with = "boolean_or_text")] bool);
+
+    Ok(Option::<Flag>::deserialize(deserializer)?.map(|flag| flag.0))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,7 +135,7 @@ pub struct ScimGroup {
     pub display_name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub members: Vec<ScimMember>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub meta: Option<Meta>,
 }
 
@@ -194,14 +207,20 @@ mod tests {
             Some("Alice")
         );
         assert_eq!(u.emails.len(), 1);
-        assert!(u.active);
+        assert_eq!(u.active, Some(true));
     }
 
     #[test]
-    fn user_active_defaults_to_true_when_absent() {
-        let payload = r#"{"userName": "a@b.c", "schemas": []}"#;
-        let u: ScimUser = serde_json::from_str(payload).expect("parse");
-        assert!(u.active);
+    fn user_active_tells_absent_from_stated() {
+        for (payload, active) in [
+            (r#"{"userName": "a@b.c"}"#, None),
+            (r#"{"userName": "a@b.c", "active": null}"#, None),
+            (r#"{"userName": "a@b.c", "active": true}"#, Some(true)),
+            (r#"{"userName": "a@b.c", "active": "False"}"#, Some(false)),
+        ] {
+            let u: ScimUser = serde_json::from_str(payload).expect("parse");
+            assert_eq!(u.active, active, "{payload}");
+        }
     }
 
     #[test]

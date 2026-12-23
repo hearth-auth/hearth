@@ -1,354 +1,491 @@
-use crate::protocol::scim::error::ScimError;
-use crate::protocol::scim::types::{boolean_or_text, PatchOp, ScimEmail, ScimName, ScimUser};
+use std::collections::HashSet;
 
-pub fn apply_user_patch(u: &mut ScimUser, ops: &[PatchOp]) -> Result<(), ScimError> {
+use serde::de::DeserializeOwned;
+
+use crate::core::UserId;
+use crate::identity::ExternalIdChange;
+use crate::protocol::scim::body::without_schema;
+use crate::protocol::scim::error::ScimError;
+use crate::protocol::scim::filter::{self, FilterExpr};
+use crate::protocol::scim::types::{boolean_or_text, PatchOp, ScimEmail, ScimMember, ScimName};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verb {
+    Add,
+    Replace,
+    Remove,
+}
+
+fn verb_of(op: &PatchOp) -> Result<Verb, ScimError> {
+    match op.op.to_ascii_lowercase().as_str() {
+        "add" => Ok(Verb::Add),
+        "replace" => Ok(Verb::Replace),
+        "remove" => Ok(Verb::Remove),
+        _ => Err(ScimError::invalid_syntax(format!(
+            "unsupported PATCH op '{}'",
+            op.op
+        ))),
+    }
+}
+
+fn each_change(
+    id: &str,
+    ops: &[PatchOp],
+    mut apply: impl FnMut(Verb, &str, Option<serde_json::Value>) -> Result<(), ScimError>,
+) -> Result<(), ScimError> {
+    if ops.is_empty() {
+        return Err(ScimError::invalid_syntax(
+            "PATCH requires a non-empty Operations list",
+        ));
+    }
     for op in ops {
-        apply_one_user(u, op)?;
+        let verb = verb_of(op)?;
+        if let Some(path) = op.path.as_deref().map(without_schema) {
+            let keeps_value = verb != Verb::Remove || path.eq_ignore_ascii_case("members");
+            apply(verb, path, op.value.clone().filter(|_| keeps_value))?;
+            continue;
+        }
+        if verb == Verb::Remove {
+            return Err(ScimError::no_target("PATCH remove requires a path"));
+        }
+        let Some(serde_json::Value::Object(attributes)) = op.value.clone() else {
+            return Err(ScimError::invalid_syntax(
+                "PATCH without path requires a JSON object value",
+            ));
+        };
+        for (name, value) in attributes {
+            match name.to_ascii_lowercase().as_str() {
+                "schemas" | "meta" => {}
+                "id" if value.as_str().is_some_and(|v| v.eq_ignore_ascii_case(id)) => {}
+                "id" => {
+                    return Err(ScimError::bad_request(
+                        "mutability",
+                        "id is assigned by Hearth and cannot be changed",
+                    ))
+                }
+                _ => apply(verb, &name, Some(value))?,
+            }
+        }
     }
     Ok(())
 }
 
-fn apply_one_user(u: &mut ScimUser, op: &PatchOp) -> Result<(), ScimError> {
-    let verb = op.op.to_ascii_lowercase();
-    if verb != "add" && verb != "replace" && verb != "remove" {
-        return Err(ScimError::invalid_syntax(format!(
-            "unsupported PATCH op '{}'",
-            op.op
-        )));
+fn text_or_empty(attribute: &str, value: Option<serde_json::Value>) -> Result<String, ScimError> {
+    match value {
+        Some(serde_json::Value::String(text)) => Ok(text),
+        Some(serde_json::Value::Null) | None => Ok(String::new()),
+        Some(_) => Err(ScimError::invalid_value(format!(
+            "{attribute} must be a string"
+        ))),
+    }
+}
+
+fn required_text(attribute: &str, value: Option<serde_json::Value>) -> Result<String, ScimError> {
+    match value {
+        Some(serde_json::Value::String(text)) => Ok(text),
+        _ => Err(ScimError::invalid_value(format!(
+            "{attribute} must be a string and cannot be removed"
+        ))),
+    }
+}
+
+fn external_id_change(value: Option<serde_json::Value>) -> Result<ExternalIdChange, ScimError> {
+    let external_id = text_or_empty("externalId", value)?;
+    Ok(if external_id.is_empty() {
+        ExternalIdChange::Clear
+    } else {
+        ExternalIdChange::Set(external_id)
+    })
+}
+
+fn parsed<T: DeserializeOwned>(
+    attribute: &str,
+    value: Option<serde_json::Value>,
+) -> Result<T, ScimError> {
+    let value =
+        value.ok_or_else(|| ScimError::invalid_value(format!("{attribute} requires a value")))?;
+    serde_json::from_value(value).map_err(|e| ScimError::invalid_value(format!("{attribute}: {e}")))
+}
+
+#[derive(Debug, Default)]
+pub struct UserPatch {
+    user_name: Option<String>,
+    email: Option<String>,
+    pub display_name: Option<String>,
+    pub given_name: Option<String>,
+    pub family_name: Option<String>,
+    pub active: Option<bool>,
+    pub external_id: ExternalIdChange,
+}
+
+impl UserPatch {
+    pub fn read(id: &str, login_address: &str, ops: &[PatchOp]) -> Result<Self, ScimError> {
+        let mut patch = Self::default();
+        each_change(id, ops, |verb, path, value| {
+            patch.apply(login_address, verb, path, value)
+        })?;
+        Ok(patch)
     }
 
-    match op.path.as_deref() {
-        None => {
-            if verb == "remove" {
-                return Err(ScimError::invalid_syntax("PATCH remove requires a path"));
+    pub fn login_address(&self) -> Result<Option<&str>, ScimError> {
+        match (self.user_name.as_deref(), self.email.as_deref()) {
+            (Some(user_name), Some(email)) if !user_name.eq_ignore_ascii_case(email) => {
+                Err(ScimError::invalid_value(ONE_ADDRESS))
             }
-            let Some(serde_json::Value::Object(map)) = op.value.clone() else {
-                return Err(ScimError::invalid_syntax(
-                    "PATCH without path requires a JSON object value",
-                ));
-            };
-            for (k, v) in map {
-                set_user_attr(u, &k, Some(v))?;
-            }
-            Ok(())
+            (user_name, email) => Ok(user_name.or(email)),
         }
-        Some(path) if !path.contains('[') => {
-            let value = op.value.clone();
-            match verb.as_str() {
-                "remove" => set_user_attr(u, path, None),
-                _ => set_user_attr(u, path, value),
+    }
+
+    fn apply(
+        &mut self,
+        login_address: &str,
+        verb: Verb,
+        path: &str,
+        value: Option<serde_json::Value>,
+    ) -> Result<(), ScimError> {
+        match path.to_ascii_lowercase().as_str() {
+            "active" => {
+                self.active = Some(
+                    value
+                        .and_then(|v| boolean_or_text(v).ok())
+                        .ok_or_else(|| ScimError::invalid_value("active must be boolean"))?,
+                );
             }
+            "displayname" => self.display_name = Some(text_or_empty("displayName", value)?),
+            "externalid" => self.external_id = external_id_change(value)?,
+            "username" => self.user_name = Some(required_text("userName", value)?),
+            "name" if verb == Verb::Remove => {
+                self.given_name = Some(String::new());
+                self.family_name = Some(String::new());
+            }
+            "name" => {
+                let name: ScimName = parsed("name", value)?;
+                if name.given_name.is_none() && name.family_name.is_none() {
+                    return Err(ScimError::invalid_value(
+                        "name requires givenName or familyName",
+                    ));
+                }
+                self.given_name = name.given_name.or(self.given_name.take());
+                self.family_name = name.family_name.or(self.family_name.take());
+            }
+            "name.givenname" => self.given_name = Some(text_or_empty("name.givenName", value)?),
+            "name.familyname" => {
+                self.family_name = Some(text_or_empty("name.familyName", value)?);
+            }
+            "emails" => {
+                let emails: Vec<ScimEmail> = parsed("emails", value)?;
+                let current = self
+                    .email
+                    .as_deref()
+                    .or(self.user_name.as_deref())
+                    .unwrap_or(login_address);
+                if let Some(address) = patched_address(verb, current, &emails)? {
+                    self.email = Some(address);
+                }
+            }
+            "emails[type eq \"work\"].value" | "emails[primary eq true].value" => {
+                self.email = Some(required_text("the work email", value)?);
+            }
+            _ => return Err(unsupported_path(path)),
         }
-        Some(_) => Err(ScimError::invalid_path(
-            "bracketed PATCH paths are not supported",
+        Ok(())
+    }
+}
+
+pub const ONE_ADDRESS: &str =
+    "userName and the primary email must be the same address: Hearth keeps one address per user";
+
+fn patched_address(
+    verb: Verb,
+    current: &str,
+    emails: &[ScimEmail],
+) -> Result<Option<String>, ScimError> {
+    let one_address = |named: &[&ScimEmail]| {
+        named
+            .windows(2)
+            .all(|pair| pair[0].value.eq_ignore_ascii_case(&pair[1].value))
+    };
+    let primary: Vec<&ScimEmail> = emails
+        .iter()
+        .filter(|email| email.primary == Some(true))
+        .collect();
+    let named: Vec<&ScimEmail> = emails.iter().collect();
+    match (primary.first(), named.first()) {
+        (Some(address), _) if one_address(&primary) => Ok(Some(address.value.clone())),
+        (None, Some(address))
+            if one_address(&named)
+                && (verb != Verb::Add || address.value.eq_ignore_ascii_case(current)) =>
+        {
+            Ok(Some(address.value.clone()))
+        }
+        (None, None) if verb == Verb::Add => Ok(None),
+        (None, None) => Err(ScimError::invalid_value(
+            "the primary email cannot be removed",
+        )),
+        _ => Err(ScimError::invalid_value(
+            "Hearth keeps one email address per user; mark one address as primary",
         )),
     }
 }
 
-fn set_user_attr(
-    u: &mut ScimUser,
-    path: &str,
-    value: Option<serde_json::Value>,
-) -> Result<(), ScimError> {
-    match path.to_ascii_lowercase().as_str() {
-        "active" => {
-            u.active = value
-                .and_then(|v| boolean_or_text(v).ok())
-                .ok_or_else(|| ScimError::invalid_value("active must be boolean"))?;
-        }
-        "displayname" => match value {
-            Some(serde_json::Value::String(s)) => u.display_name = Some(s),
-            Some(serde_json::Value::Null) | None => u.display_name = None,
-            _ => return Err(ScimError::invalid_value("displayName must be string")),
-        },
-        "externalid" => match value {
-            Some(serde_json::Value::String(s)) => u.external_id = Some(s),
-            Some(serde_json::Value::Null) | None => u.external_id = None,
-            _ => return Err(ScimError::invalid_value("externalId must be string")),
-        },
-        "username" => match value {
-            Some(serde_json::Value::String(s)) => u.user_name = s,
-            _ => return Err(ScimError::invalid_value("userName must be string")),
-        },
-        "name" => match value {
-            Some(v) => {
-                let n: ScimName = serde_json::from_value(v)
-                    .map_err(|e| ScimError::invalid_value(format!("name: {e}")))?;
-                u.name = Some(n);
-            }
-            None => u.name = None,
-        },
-        "name.givenname" => {
-            let n = u.name.get_or_insert_with(ScimName::default);
-            match value {
-                Some(serde_json::Value::String(s)) => n.given_name = Some(s),
-                Some(serde_json::Value::Null) | None => n.given_name = None,
-                _ => return Err(ScimError::invalid_value("name.givenName must be string")),
-            }
-        }
-        "name.familyname" => {
-            let n = u.name.get_or_insert_with(ScimName::default);
-            match value {
-                Some(serde_json::Value::String(s)) => n.family_name = Some(s),
-                Some(serde_json::Value::Null) | None => n.family_name = None,
-                _ => return Err(ScimError::invalid_value("name.familyName must be string")),
-            }
-        }
-        "emails" => match value {
-            Some(v) => {
-                let emails: Vec<ScimEmail> = serde_json::from_value(v)
-                    .map_err(|e| ScimError::invalid_value(format!("emails: {e}")))?;
-                u.emails = emails;
-            }
-            None => u.emails.clear(),
-        },
-        other => {
-            return Err(ScimError::invalid_path(format!(
-                "unsupported PATCH target '{other}'"
-            )));
-        }
-    }
-    Ok(())
+fn unsupported_path(path: &str) -> ScimError {
+    ScimError::invalid_path(format!("unsupported PATCH path '{path}'"))
 }
 
-pub fn apply_group_patch(
-    g: &mut crate::protocol::scim::types::ScimGroup,
-    ops: &[PatchOp],
-) -> Result<(), ScimError> {
-    use crate::protocol::scim::types::ScimMember;
-    for op in ops {
-        let verb = op.op.to_ascii_lowercase();
-        if verb != "add" && verb != "replace" && verb != "remove" {
-            return Err(ScimError::invalid_syntax(format!(
-                "unsupported PATCH op '{}'",
-                op.op
-            )));
-        }
-        let path = op.path.as_deref();
-        if path.is_some_and(|p| p.contains('[')) {
-            return Err(ScimError::invalid_path(
-                "bracketed PATCH paths are not supported",
-            ));
-        }
-        match path.map(str::to_ascii_lowercase).as_deref() {
-            Some("displayname") => match op.value.clone() {
-                Some(serde_json::Value::String(s)) => g.display_name = s,
-                _ => return Err(ScimError::invalid_value("displayName must be string")),
-            },
-            Some("externalid") => match op.value.clone() {
-                Some(serde_json::Value::String(s)) => g.external_id = Some(s),
-                Some(serde_json::Value::Null) | None => g.external_id = None,
-                _ => return Err(ScimError::invalid_value("externalId must be string")),
-            },
-            Some("members") => {
-                let members: Vec<ScimMember> = match op.value.clone() {
-                    Some(v) => serde_json::from_value(v)
-                        .map_err(|e| ScimError::invalid_value(format!("members: {e}")))?,
-                    None => Vec::new(),
-                };
-                match verb.as_str() {
-                    "replace" => g.members = members,
-                    "add" => g.members.extend(members),
-                    "remove" => {
-                        if members.is_empty() {
-                            g.members.clear();
-                        } else {
-                            let drop: std::collections::HashSet<_> =
-                                members.iter().map(|m| m.value.clone()).collect();
-                            g.members.retain(|m| !drop.contains(&m.value));
-                        }
-                    }
-                    _ => {
-                        return Err(ScimError::invalid_syntax(format!(
-                            "unsupported patch op '{verb}'"
-                        )))
-                    }
-                }
-            }
-            None => {
-                let Some(serde_json::Value::Object(map)) = op.value.clone() else {
-                    return Err(ScimError::invalid_syntax(
-                        "PATCH without path requires object value",
-                    ));
-                };
-                for (k, v) in map {
-                    apply_group_patch(
-                        g,
-                        &[PatchOp {
-                            op: "replace".to_string(),
-                            path: Some(k),
-                            value: Some(v),
-                        }],
-                    )?;
-                }
-            }
-            Some(other) => {
-                return Err(ScimError::invalid_path(format!(
-                    "unsupported group PATCH target '{other}'"
-                )));
-            }
-        }
+pub fn member_ids(members: &[ScimMember]) -> Result<HashSet<UserId>, ScimError> {
+    members.iter().map(|m| member_id(&m.value)).collect()
+}
+
+fn member_id(value: &str) -> Result<UserId, ScimError> {
+    uuid::Uuid::parse_str(value).map(UserId::new).map_err(|_| {
+        ScimError::invalid_value("a member value is not a user id; nothing was changed")
+    })
+}
+
+fn selected_member(path: &str) -> Option<Result<UserId, ScimError>> {
+    let (attribute, rest) = path.split_once('[')?;
+    let selector = rest.strip_suffix(']')?;
+    if !attribute.eq_ignore_ascii_case("members") {
+        return None;
     }
-    Ok(())
+    match filter::parse(selector) {
+        Ok(FilterExpr::Eq(name, filter::Value::Str(value)))
+            if name.eq_ignore_ascii_case("value") =>
+        {
+            Some(member_id(&value))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Debug)]
+pub struct GroupPatch {
+    pub display_name: Option<String>,
+    pub external_id: ExternalIdChange,
+    pub members: HashSet<UserId>,
+}
+
+impl GroupPatch {
+    pub fn read(id: &str, members: HashSet<UserId>, ops: &[PatchOp]) -> Result<Self, ScimError> {
+        let mut patch = Self {
+            display_name: None,
+            external_id: ExternalIdChange::Keep,
+            members,
+        };
+        each_change(id, ops, |verb, path, value| patch.apply(verb, path, value))?;
+        Ok(patch)
+    }
+
+    fn apply(
+        &mut self,
+        verb: Verb,
+        path: &str,
+        value: Option<serde_json::Value>,
+    ) -> Result<(), ScimError> {
+        match (path.to_ascii_lowercase().as_str(), verb) {
+            ("displayname", _) => self.display_name = Some(required_text("displayName", value)?),
+            ("externalid", _) => self.external_id = external_id_change(value)?,
+            ("members", Verb::Remove) if value.is_none() => self.members.clear(),
+            ("members", _) => {
+                let named = member_ids(&parsed::<Vec<ScimMember>>("members", value)?)?;
+                match verb {
+                    Verb::Add => self.members.extend(named),
+                    Verb::Replace => self.members = named,
+                    Verb::Remove => self.members.retain(|id| !named.contains(id)),
+                }
+            }
+            (_, Verb::Remove) => {
+                let member = selected_member(path).ok_or_else(|| unsupported_path(path))??;
+                self.members.remove(&member);
+            }
+            _ => return Err(unsupported_path(path)),
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::scim::types::{ScimEmail, ScimGroup, ScimMember, ScimName, ScimUser};
     use serde_json::json;
 
-    fn sample_user() -> ScimUser {
-        ScimUser {
-            schemas: vec![],
-            id: None,
-            external_id: Some("okta-1".to_string()),
-            user_name: "alice@example.com".to_string(),
-            display_name: Some("Alice".to_string()),
-            name: Some(ScimName {
-                formatted: None,
-                given_name: Some("Alice".to_string()),
-                family_name: Some("Example".to_string()),
-            }),
-            emails: vec![ScimEmail {
-                value: "alice@example.com".to_string(),
-                primary: Some(true),
-                r#type: None,
-            }],
-            active: true,
-            meta: None,
+    const ID: &str = "7a1f0c36-0000-4000-8000-000000000001";
+
+    fn op(op: &str, path: Option<&str>, value: Option<serde_json::Value>) -> PatchOp {
+        PatchOp {
+            op: op.to_string(),
+            path: path.map(str::to_string),
+            value,
+        }
+    }
+
+    fn user(ops: &[PatchOp]) -> Result<UserPatch, ScimError> {
+        UserPatch::read(ID, "alice@example.com", ops)
+    }
+
+    fn group(members: &[&UserId], ops: &[PatchOp]) -> Result<GroupPatch, ScimError> {
+        GroupPatch::read(ID, members.iter().copied().cloned().collect(), ops)
+    }
+
+    fn named(ids: &[&UserId]) -> HashSet<UserId> {
+        ids.iter().copied().cloned().collect()
+    }
+
+    fn values(ids: &[&UserId]) -> serde_json::Value {
+        ids.iter()
+            .map(|id| json!({"value": id.as_uuid().to_string()}))
+            .collect()
+    }
+
+    #[test]
+    fn a_user_patch_holds_only_the_attributes_it_names() {
+        let patch =
+            user(&[op("replace", Some("name.familyName"), Some(json!("Smith")))]).expect("read");
+        assert_eq!(patch.family_name.as_deref(), Some("Smith"));
+        assert_eq!(patch.given_name, None);
+        assert_eq!(patch.display_name, None);
+        assert_eq!(patch.active, None);
+        assert_eq!(patch.external_id, ExternalIdChange::Keep);
+        assert_eq!(patch.login_address().expect("address"), None);
+    }
+
+    #[test]
+    fn an_object_without_a_path_unfolds_into_attributes() {
+        let value = json!({"id": ID, "schemas": [], "active": false, "displayName": "Ali"});
+        let patch = user(&[op("Replace", None, Some(value))]).expect("read");
+        assert_eq!(patch.active, Some(false));
+        assert_eq!(patch.display_name.as_deref(), Some("Ali"));
+    }
+
+    #[test]
+    fn removing_an_attribute_clears_it_whatever_value_is_sent() {
+        let patch = user(&[
+            op("remove", Some("externalId"), Some(json!("x"))),
+            op("remove", Some("displayName"), Some(json!("x"))),
+        ])
+        .expect("read");
+        assert_eq!(patch.external_id, ExternalIdChange::Clear);
+        assert_eq!(patch.display_name.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn an_address_follows_the_later_operation_on_either_view() {
+        let email = json!([{"value": "new@example.com", "primary": true}]);
+        for operation in [
+            op("replace", Some("userName"), Some(json!("new@example.com"))),
+            op("replace", Some("emails"), Some(email.clone())),
+            op("add", Some("emails"), Some(email)),
+        ] {
+            let patch = user(&[operation]).expect("read");
+            assert_eq!(
+                patch.login_address().expect("address"),
+                Some("new@example.com")
+            );
         }
     }
 
     #[test]
-    fn replace_active_flips_to_disabled() {
-        let mut u = sample_user();
-        let op = PatchOp {
-            op: "replace".to_string(),
-            path: Some("active".to_string()),
-            value: Some(json!(false)),
-        };
-        apply_user_patch(&mut u, &[op]).expect("apply");
-        assert!(!u.active);
-    }
-
-    #[test]
-    fn replace_name_familyname_updates_nested() {
-        let mut u = sample_user();
-        let op = PatchOp {
-            op: "replace".to_string(),
-            path: Some("name.familyName".to_string()),
-            value: Some(json!("Smith")),
-        };
-        apply_user_patch(&mut u, &[op]).expect("apply");
-        assert_eq!(
-            u.name.expect("name present").family_name.as_deref(),
-            Some("Smith")
-        );
-    }
-
-    #[test]
-    fn remove_external_id_clears() {
-        let mut u = sample_user();
-        let op = PatchOp {
-            op: "remove".to_string(),
-            path: Some("externalId".to_string()),
-            value: None,
-        };
-        apply_user_patch(&mut u, &[op]).expect("apply");
-        assert!(u.external_id.is_none());
-    }
-
-    #[test]
-    fn bracketed_path_rejected() {
-        let mut u = sample_user();
-        let op = PatchOp {
-            op: "replace".to_string(),
-            path: Some("emails[type eq \"work\"].value".to_string()),
-            value: Some(json!("x@y.z")),
-        };
-        let err = apply_user_patch(&mut u, &[op]).expect_err("reject");
-        assert_eq!(err.scim_type, Some("invalidPath"));
-    }
-
-    #[test]
-    fn root_replace_unfolds_into_attributes() {
-        let mut u = sample_user();
-        let op = PatchOp {
-            op: "replace".to_string(),
-            path: None,
-            value: Some(json!({"active": false, "displayName": "Ali"})),
-        };
-        apply_user_patch(&mut u, &[op]).expect("apply");
-        assert!(!u.active);
-        assert_eq!(u.display_name.as_deref(), Some("Ali"));
-    }
-
-    fn sample_group(members: Vec<&str>) -> ScimGroup {
-        ScimGroup {
-            schemas: vec![],
-            id: None,
-            external_id: None,
-            display_name: "engineers".to_string(),
-            members: members
-                .into_iter()
-                .map(|v| ScimMember {
-                    value: v.to_string(),
-                    display: None,
-                    r#type: None,
-                })
-                .collect(),
-            meta: None,
+    fn paths_and_verbs_hearth_cannot_carry_out_are_refused() {
+        for (operation, scim_type) in [
+            (
+                op("replace", Some("title"), Some(json!("x"))),
+                "invalidPath",
+            ),
+            (
+                op(
+                    "replace",
+                    Some("emails[type eq \"home\"].value"),
+                    Some(json!("x@y.z")),
+                ),
+                "invalidPath",
+            ),
+            (
+                op("move", Some("active"), Some(json!(true))),
+                "invalidSyntax",
+            ),
+            (
+                op("replace", Some("emails"), Some(json!([]))),
+                "invalidValue",
+            ),
+            (op("remove", Some("active"), None), "invalidValue"),
+            (
+                op("replace", Some("name"), Some(json!({"formatted": "A B"}))),
+                "invalidValue",
+            ),
+            (op("remove", None, None), "noTarget"),
+        ] {
+            let error = user(std::slice::from_ref(&operation)).expect_err("refuse");
+            assert_eq!(error.scim_type, Some(scim_type), "{operation:?}");
         }
     }
 
     #[test]
-    fn group_patch_add_members() {
-        let mut g = sample_group(vec!["uid-1"]);
-        let op = PatchOp {
-            op: "add".to_string(),
-            path: Some("members".to_string()),
-            value: Some(json!([{"value": "uid-2"}])),
-        };
-        apply_group_patch(&mut g, &[op]).expect("apply");
-        assert_eq!(g.members.len(), 2);
+    fn group_member_operations_add_replace_and_remove() {
+        let (a, b, c) = (UserId::generate(), UserId::generate(), UserId::generate());
+        let selector = format!("members[value eq \"{}\"]", a.as_uuid());
+        for (operation, expected) in [
+            (
+                op("add", Some("members"), Some(values(&[&c]))),
+                named(&[&a, &b, &c]),
+            ),
+            (
+                op("add", None, Some(json!({"members": values(&[&c])}))),
+                named(&[&a, &b, &c]),
+            ),
+            (
+                op("replace", Some("members"), Some(values(&[&c]))),
+                named(&[&c]),
+            ),
+            (
+                op("remove", Some("members"), Some(values(&[&a]))),
+                named(&[&b]),
+            ),
+            (
+                op("remove", Some("members"), Some(json!([]))),
+                named(&[&a, &b]),
+            ),
+            (op("remove", Some("members"), None), named(&[])),
+            (op("remove", Some(&selector), None), named(&[&b])),
+        ] {
+            let patch = group(&[&a, &b], std::slice::from_ref(&operation)).expect("read");
+            assert_eq!(patch.members, expected, "{operation:?}");
+        }
     }
 
     #[test]
-    fn group_patch_replace_members() {
-        let mut g = sample_group(vec!["uid-1", "uid-2"]);
-        let op = PatchOp {
-            op: "replace".to_string(),
-            path: Some("members".to_string()),
-            value: Some(json!([{"value": "uid-3"}])),
-        };
-        apply_group_patch(&mut g, &[op]).expect("apply");
-        assert_eq!(g.members.len(), 1);
-        assert_eq!(g.members[0].value, "uid-3");
-    }
-
-    #[test]
-    fn group_patch_remove_specific_member() {
-        let mut g = sample_group(vec!["uid-1", "uid-2"]);
-        let op = PatchOp {
-            op: "remove".to_string(),
-            path: Some("members".to_string()),
-            value: Some(json!([{"value": "uid-1"}])),
-        };
-        apply_group_patch(&mut g, &[op]).expect("apply");
-        assert_eq!(g.members.len(), 1);
-        assert_eq!(g.members[0].value, "uid-2");
-    }
-
-    #[test]
-    fn group_patch_unsupported_op_returns_error_not_panic() {
-        let mut g = sample_group(vec![]);
-        let op = PatchOp {
-            op: "unknown".to_string(),
-            path: Some("members".to_string()),
-            value: None,
-        };
-        let err = apply_group_patch(&mut g, &[op]).expect_err("unknown op must return error");
-        assert_eq!(err.scim_type, Some("invalidSyntax"));
+    fn group_operations_hearth_cannot_carry_out_are_refused() {
+        let a = UserId::generate();
+        let selector = format!("members[value eq \"{}\"]", a.as_uuid());
+        for (operation, scim_type) in [
+            (op("unknown", Some("members"), None), "invalidSyntax"),
+            (op("replace", Some("members"), None), "invalidValue"),
+            (
+                op("add", Some("members"), Some(json!([{"value": "x"}]))),
+                "invalidValue",
+            ),
+            (
+                op("replace", Some(&selector), Some(json!("x"))),
+                "invalidPath",
+            ),
+            (
+                op("remove", Some("members[value eq \"x\"]"), None),
+                "invalidValue",
+            ),
+            (
+                op("remove", Some("members[value sw \"x\"]"), None),
+                "invalidPath",
+            ),
+            (
+                op("remove", Some("displayName"), Some(json!("x"))),
+                "invalidValue",
+            ),
+            (
+                op("replace", None, Some(json!({"id": "other"}))),
+                "mutability",
+            ),
+        ] {
+            let error = group(&[&a], std::slice::from_ref(&operation)).expect_err("refuse");
+            assert_eq!(error.scim_type, Some(scim_type), "{operation:?}");
+        }
     }
 }
