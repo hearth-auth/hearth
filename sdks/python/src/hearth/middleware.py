@@ -69,8 +69,9 @@ WSGIApp = Callable[..., object]
 # Shared helpers
 # ---------------------------------------------------------------------------
 
-#: Checks at one time. Not in the threads that anyio shares: a slow Hearth would
-#: then also hold the threads that the application's own ``def`` routes run in.
+#: Checks at one time in this process, for all event loops together. Not in the
+#: threads that anyio shares: a slow Hearth would then also hold the threads that
+#: the application's own ``def`` routes run in.
 _MAX_CHECKS = 40
 _checks = ThreadPoolExecutor(_MAX_CHECKS, thread_name_prefix="hearth-check")
 _limiter: RunVar[anyio.CapacityLimiter] = RunVar("hearth_checks")
