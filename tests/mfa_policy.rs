@@ -768,7 +768,7 @@ async fn a_reload_warns_about_a_requirement_that_the_shorter_list_cannot_meet() 
         assert_eq!(answer.status(), 201);
     }
     let text = "nobody can meet the requirement";
-    assert!(warnings_with(&log, text).is_empty());
+    assert_eq!(warnings_with(&log, text), [] as [serde_json::Value; 0]);
 
     offer("email_otp");
     let hup = Command::new("kill")
