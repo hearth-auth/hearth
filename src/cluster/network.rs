@@ -33,6 +33,10 @@ use crate::cluster::rpc::{
 use crate::cluster::types::{FollowerStamp, HearthNode, HearthRaftConfig};
 use crate::cluster::wire::{self, APPEND_BATCH_BYTES, MAX_PEER_MESSAGE_BYTES};
 
+const PEER_PING_INTERVAL: Duration = Duration::from_secs(5);
+
+const PEER_SILENCE_LIMIT: Duration = Duration::from_secs(10);
+
 const SNAPSHOT_CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) struct TlsCredentials {
@@ -858,6 +862,10 @@ async fn connect_mtls(
 
     Channel::from_shared(endpoint.clone())
         .map_err(|e| TransportError::Connect(Box::new(e)))?
+        .connect_timeout(PEER_SILENCE_LIMIT)
+        .http2_keep_alive_interval(PEER_PING_INTERVAL)
+        .keep_alive_timeout(PEER_SILENCE_LIMIT)
+        .keep_alive_while_idle(true)
         .tls_config_with_verifier(tls, Arc::new(verifier))
         .map_err(|e| TransportError::Tls(e.to_string()))?
         .connect()

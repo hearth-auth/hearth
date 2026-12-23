@@ -698,3 +698,152 @@ fn a_removed_answer_to_get_node_info_tells_the_removal() {
     );
     assert_eq!(removal.told_by(), BTreeSet::from([2]));
 }
+
+async fn silent_after_the_handshake(
+    upstream: String,
+) -> (String, Arc<std::sync::atomic::AtomicBool>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let cut = Arc::clone(&silent);
+    tokio::spawn(async move {
+        while let Ok((near, _)) = listener.accept().await {
+            let far = tokio::net::TcpStream::connect(&upstream).await.unwrap();
+            let (near_read, near_write) = near.into_split();
+            let (far_read, far_write) = far.into_split();
+            for (mut from, mut to) in [(near_read, far_write), (far_read, near_write)] {
+                let cut = Arc::clone(&cut);
+                tokio::spawn(async move {
+                    let mut buffer = [0_u8; 8192];
+                    while let Ok(n @ 1..) = from.read(&mut buffer).await {
+                        if !cut.load(std::sync::atomic::Ordering::Acquire)
+                            && to.write_all(&buffer[..n]).await.is_err()
+                        {
+                            return;
+                        }
+                    }
+                });
+            }
+        }
+    });
+    (addr, silent)
+}
+
+#[tokio::test]
+async fn the_last_part_of_a_snapshot_ends_soon_when_the_connection_dies_silently() {
+    use openraft::network::RaftNetworkFactory;
+
+    let (_peer, mut factory, node, server) = serve_stamping_peer();
+    let (addr, silent) = silent_after_the_handshake(node.addr).await;
+    let mut client = factory.new_client(2, &HearthNode { addr }).await;
+    let option = || RPCOption::new(Duration::from_secs(5));
+    let heartbeat = AppendEntriesRequest {
+        vote: openraft::Vote::new_committed(1, 1),
+        prev_log_id: None,
+        entries: vec![],
+        leader_commit: None,
+    };
+    client.append_entries(heartbeat, option()).await.unwrap();
+
+    silent.store(true, std::sync::atomic::Ordering::Release);
+    let last_part = InstallSnapshotRequest {
+        vote: openraft::Vote::new_committed(1, 1),
+        meta: openraft::SnapshotMeta::default(),
+        offset: 0,
+        data: vec![0; 16],
+        done: true,
+    };
+    let sent = tokio::time::timeout(
+        Duration::from_secs(30),
+        client.install_snapshot(last_part, option()),
+    )
+    .await;
+    server.abort();
+    assert!(
+        matches!(sent, Ok(Err(_))),
+        "the call was still waiting on a dead connection after 30 s"
+    );
+}
+
+#[tokio::test]
+async fn factory_creates_peer_with_correct_addr() {
+    let mut factory = HearthNetworkFactory::new(
+        1,
+        ClusterIdentity::in_memory(None),
+        b"cert".to_vec(),
+        b"key".to_vec(),
+        b"ca".to_vec(),
+    );
+    let node = HearthNode {
+        addr: "127.0.0.1:8421".to_string(),
+    };
+    let peer = factory.new_client(2, &node).await;
+    assert_eq!(peer.addr, "127.0.0.1:8421");
+    assert_eq!(peer.target, 2);
+}
+
+#[tokio::test]
+async fn append_entries_returns_network_error_on_connection_failure() {
+    let mut factory = HearthNetworkFactory::new(
+        1,
+        ClusterIdentity::in_memory(None),
+        b"bad".to_vec(),
+        b"bad".to_vec(),
+        b"bad".to_vec(),
+    );
+    let node = HearthNode {
+        addr: "127.0.0.1:19999".to_string(),
+    };
+    let mut peer = factory.new_client(99, &node).await;
+
+    let dummy = AppendEntriesRequest::<HearthRaftConfig> {
+        vote: openraft::Vote::new(0, 1),
+        prev_log_id: None,
+        entries: vec![],
+        leader_commit: None,
+    };
+    let result = peer
+        .append_entries(dummy, RPCOption::new(std::time::Duration::from_millis(100)))
+        .await;
+
+    assert!(
+        result.is_err(),
+        "expected error on unreachable peer, got Ok"
+    );
+    let e = result.unwrap_err();
+    assert!(
+        matches!(e, RPCError::Network(_)),
+        "expected RPCError::Network, got {e:?}"
+    );
+}
+
+#[tokio::test]
+async fn vote_returns_network_error_on_connection_failure() {
+    let mut factory = HearthNetworkFactory::new(
+        1,
+        ClusterIdentity::in_memory(None),
+        b"bad".to_vec(),
+        b"bad".to_vec(),
+        b"bad".to_vec(),
+    );
+    let node = HearthNode {
+        addr: "127.0.0.1:19999".to_string(),
+    };
+    let mut peer = factory.new_client(99, &node).await;
+
+    let dummy = VoteRequest::<u64> {
+        vote: openraft::Vote::new(0, 1),
+        last_log_id: Some(LogId::new(openraft::CommittedLeaderId::new(0, 1), 0)),
+    };
+    let result = peer
+        .vote(dummy, RPCOption::new(std::time::Duration::from_millis(100)))
+        .await;
+
+    let e = result.expect_err("expected error on unreachable peer, got Ok");
+    assert!(
+        matches!(e, RPCError::Network(_)),
+        "expected RPCError::Network on connection failure, got {e:?}"
+    );
+}
