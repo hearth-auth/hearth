@@ -270,6 +270,7 @@ fn mint_code(fx: &Fx, org: bool) -> String {
         .authorize(
             &fx.realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: org.then(|| ORG_SLUG.to_string()),
                 client_id: fx.app_id().clone(),
                 redirect_uri: CALLBACK.to_string(),
@@ -656,7 +657,7 @@ async fn ra_enroll_mfa(fx: &Fx, v: Option<Violation>) -> bool {
     let html = open(&mut b, &page).await;
     let secret =
         fx.h.identity()
-            .load_pending_totp_secret(&fx.realm, fx.uid())
+            .load_pending_totp_secret(&fx.realm, fx.uid(), None)
             .expect("load pending secret")
             .expect("a pending enrolment");
     let mut fields = hidden_fields(&html, &page);
@@ -765,6 +766,7 @@ fn register_upstream(fx: &Fx, kind: IdpKind, trust_asserted_email: bool) -> IdpI
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email,
+            allow_new_users: true,
             apple: None,
             created_at: Timestamp::from_micros(0),
             updated_at: Timestamp::from_micros(0),
@@ -1204,8 +1206,19 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                     },
                 )
                 .expect("device authorize");
-            id.approve_device_from_session(&fx.realm, &started.user_code, fx.uid(), MfaProof::None)
-                .expect("approve device");
+            let signed_in = hearth::identity::SignedIn {
+                at: hearth::core::Timestamp::from_micros(0),
+                proof: MfaProof::None,
+                sign_in: hearth::identity::SignInMethod::Unknown,
+            };
+            id.approve_device_from_session(
+                &fx.realm,
+                &started.user_code,
+                fx.uid(),
+                signed_in,
+                None,
+            )
+            .expect("approve device");
             (
                 Some(fx.app_id()),
                 serde_json::json!({
@@ -1251,6 +1264,7 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                     fx.uid(),
                     session.id(),
                     &TokenIssuanceContext {
+                        amr: Vec::new(),
                         client_id: None,
                         granted_scopes: BTreeSet::from(["openid".to_string()]),
                         oid: None,

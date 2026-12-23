@@ -62,6 +62,8 @@ pub enum IdentityError {
     MfaNotEnabled,
     #[error("MFA is already enabled")]
     MfaAlreadyEnabled,
+    #[error("this is the last way to sign in; add another one first")]
+    LastSignInMethod,
     #[error("WebAuthn registration failed: {reason}")]
     WebAuthnRegistrationFailed { reason: String },
     #[error("WebAuthn authentication failed: {reason}")]
@@ -98,6 +100,12 @@ pub enum IdentityError {
     NotAMember,
     #[error("cannot remove the last owner of an organization")]
     LastOwner,
+    #[error(
+        "member {} is an owner or administrator of this organization and cannot be removed \
+         through SCIM; change the role in Hearth first",
+        .user_id.as_uuid()
+    )]
+    OrganizationAdministrator { user_id: crate::core::UserId },
     #[error("organization member limit reached")]
     MemberLimitReached,
     #[error("invalid or expired invitation")]
@@ -170,6 +178,8 @@ pub enum IdentityError {
     FederationAlreadyLinked,
     #[error("SCIM externalId is already associated with another user")]
     DuplicateScimExternalId,
+    #[error("the resource changed since the version the request names")]
+    VersionMismatch,
     #[error("session limit exceeded: {active} active sessions, limit is {limit}")]
     SessionLimitExceeded { limit: u32, active: u32 },
     #[error("realm '{realm_name}' config is invalid ({} error(s)): {}", .errors.len(), display::join_registry_errors(.errors))]

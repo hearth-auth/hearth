@@ -72,6 +72,7 @@ fn session_with_full_context_persists_metadata() {
     let user = create_test_user(&engine, &realm);
 
     let ctx = SessionContext {
+        limit_address: None,
         ip_address: Some("203.0.113.42".to_string()),
         user_agent_raw: Some("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36".to_string()),
         device_label: Some("Chrome, Mac OSX".to_string()),
@@ -982,8 +983,8 @@ fn c5_policy_expired_read_path_performs_no_storage_write() {
         .validate_token(&realm_id, pair.access_token())
         .expect_err("policy-expired session must reject token");
     assert!(
-        matches!(err, IdentityError::InvalidToken),
-        "expected InvalidToken for policy-expired session, got {err:?}"
+        matches!(err, IdentityError::TokenExpired),
+        "the token ends with the idle limit of its session, got {err:?}"
     );
     assert_eq!(
         counting.writes(),

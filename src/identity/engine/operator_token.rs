@@ -57,7 +57,8 @@ impl EmbeddedIdentityEngine {
             },
             None,
             None,
-        );
+        )
+        .with_sign_in_time(None);
 
         let token_config = TokenConfig {
             access_token_ttl_secs: ttl_secs,
@@ -67,6 +68,7 @@ impl EmbeddedIdentityEngine {
         let pair = self
             .get_signing_key_or_default(&realm_id)
             .issue_token_pair(&IssueTokenRequest {
+                amr: Vec::new(),
                 sub: &user_id.to_string(),
                 sid: &session_id.to_string(),
                 tid: &realm_id.to_string(),

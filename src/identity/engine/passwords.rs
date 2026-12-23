@@ -270,6 +270,7 @@ impl EmbeddedIdentityEngine {
         if !self.write_if(realm_id, &conditions, &rows, &[])? {
             return Ok(false);
         }
+        self.clear_attempts(realm_id, user_id);
 
         self.record_audit(
             realm_id,
@@ -487,6 +488,15 @@ impl CredentialEngine for EmbeddedIdentityEngine {
             }
         }
         result
+    }
+
+    fn check_new_password(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<(), IdentityError> {
+        self.vet_new_password(realm_id, user_id, password).map(drop)
     }
 
     fn set_password(

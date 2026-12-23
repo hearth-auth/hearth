@@ -12,6 +12,7 @@ mod audit_metadata;
 mod audit_record;
 mod bulk_import;
 pub(crate) mod client_jwks;
+mod client_metadata;
 mod config;
 mod consent;
 mod construct;
@@ -40,6 +41,7 @@ mod oauth_device;
 mod oauth_endpoints;
 mod oauth_token;
 mod operator_token;
+mod org_write;
 mod organizations;
 mod orphan_audit;
 mod passkey_rows;
@@ -65,6 +67,7 @@ mod scope_grant;
 mod search_merge;
 mod sessions;
 mod sharded_cache;
+mod sign_in_ways;
 mod signing_keys;
 mod single_use;
 mod start_up_window;
@@ -75,6 +78,7 @@ mod token_exchange;
 mod token_issue;
 mod token_validation;
 pub(super) mod txn;
+mod unproven_sign_in;
 mod user_search;
 mod user_walk;
 mod user_write;
@@ -93,7 +97,7 @@ use prompt_none::{StoredPromptNoneTracker, PROMPT_NONE_MAX_PROBES, PROMPT_NONE_W
 use rate_limit::{
     failure_count_is_forgotten, forget_failure_counts, parse_blob, prune_rate_tracker,
     remaining_lockout, AttemptTracker, PasswordResetWatermark, RateTrackerBlob,
-    RateTrackerLastFailure,
+    RateTrackerLastFailure, RecentFailures,
 };
 use realms::StoredSlugReservation;
 use retired_keys::KeyFamily;

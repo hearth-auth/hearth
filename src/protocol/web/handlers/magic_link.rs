@@ -89,7 +89,7 @@ async fn magic_link_page_impl(
             state.realm_theme_url_for(realm.id()),
             true,
         ),
-        None => magic_link_expired(state, &realm, &action_prefix),
+        None => magic_link_expired(state, headers, &realm, &action_prefix),
     }
 }
 
@@ -110,7 +110,13 @@ async fn magic_link_post(
     }
 }
 
-fn magic_link_expired(state: &WebState, realm: &Realm, action_prefix: &str) -> Response {
+fn magic_link_expired(
+    state: &WebState,
+    headers: &HeaderMap,
+    realm: &Realm,
+    action_prefix: &str,
+) -> Response {
+    let token = super::auth::PageToken::of(state, headers);
     let mut tmpl = LoginTemplate::new(
         Some(
             "This sign-in link has expired or has already been used. \
@@ -127,7 +133,8 @@ fn magic_link_expired(state: &WebState, realm: &Realm, action_prefix: &str) -> R
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
     tmpl.new_magic_link_url = Some(format!("{action_prefix}/login"));
-    render_status(&tmpl, StatusCode::BAD_REQUEST)
+    tmpl.csrf = Some(token.value.clone());
+    token.keep(render_status(&tmpl, StatusCode::BAD_REQUEST))
 }
 
 async fn magic_link_redeem_impl(
@@ -145,7 +152,8 @@ async fn magic_link_redeem_impl(
         Err(resp) => return resp,
     };
 
-    let expired = |state: &Arc<WebState>| magic_link_expired(state, &realm, &action_prefix);
+    let expired =
+        |state: &Arc<WebState>| magic_link_expired(state, headers, &realm, &action_prefix);
 
     let Some(token) = token.filter(|t| !t.trim().is_empty()) else {
         return expired(&state);
@@ -175,7 +183,7 @@ async fn magic_link_redeem_impl(
         }
     };
     let waiting =
-        super::super::federation::link_waiting_for(&state, headers, realm.name(), &user_id).await;
+        super::super::confirm_link::link_waiting_for(&state, headers, realm.name(), &user_id).await;
     let first = super::auth::FirstFactor::Inbox;
     match super::second_factor::second_factor_step(&state, &realm, &user, first).await {
         Ok(Some(step)) => {

@@ -113,6 +113,7 @@ fn authorize_and_exchange(
         .authorize(
             realm_id,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://example.com/callback".to_string(),

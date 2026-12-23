@@ -33,6 +33,7 @@ fn oidc_config(realm_id: &hearth::core::RealmId, idp_id: &IdpId, name: &str) -> 
         portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
+        allow_new_users: false,
         apple: None,
         created_at: Timestamp::from_micros(0),
         updated_at: Timestamp::from_micros(0),
@@ -257,6 +258,13 @@ async fn unlink_is_idempotent_second_call_errors() {
             },
         )
         .unwrap();
+    h.identity()
+        .set_password(
+            &realm,
+            user.id(),
+            &hearth::identity::CleartextPassword::from_string("another-way-to-sign-in".to_string()),
+        )
+        .expect("another way to sign in");
     h.identity()
         .link_external_identity(&realm, user.id(), &idp, ISSUER, "s")
         .unwrap();
@@ -607,6 +615,13 @@ async fn one_account_holds_one_subject_of_a_connector() {
     assert_eq!(owner("sub-b"), None);
 
     identity
+        .set_password(
+            &realm,
+            alice.id(),
+            &hearth::identity::CleartextPassword::from_string("another-way-to-sign-in".to_string()),
+        )
+        .expect("another way to sign in");
+    identity
         .unlink_external_identity(&realm, alice.id(), &idp)
         .unwrap();
     assert_eq!(owner("sub-a"), None);
@@ -698,7 +713,7 @@ async fn an_answer_of_the_former_issuer_does_not_sign_in_the_same_number_at_the_
     };
     let current = answered(ISSUER);
     assert!(
-        matches!(&current, Ok(hearth::identity::federation::FederationOutcome::ExistingUser(user)) if user == bob.id()),
+        matches!(&current, Ok(hearth::identity::federation::FederationOutcome::ExistingUser(user, _)) if user == bob.id()),
         "{current:?}"
     );
     let former = answered("https://former-issuer.example");

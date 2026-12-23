@@ -182,6 +182,7 @@ fn mint_bound_token(
         .authorize(
             realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client_id.clone(),
                 redirect_uri: REDIRECT_URI.to_string(),
@@ -277,11 +278,15 @@ async fn assert_dpop_rejected(resp: axum::response::Response, what: &str) {
     );
 }
 
+fn scheme(proof: Option<&str>) -> &'static str {
+    proof.map_or("Bearer", |_| "DPoP")
+}
+
 fn get(uri: &str, token: &str, realm: &RealmId, proof: Option<&str>) -> Request<Body> {
     let mut builder = Request::builder()
         .method("GET")
         .uri(uri)
-        .header("authorization", format!("Bearer {token}"))
+        .header("authorization", format!("{} {token}", scheme(proof)))
         .header("x-realm-id", realm.as_uuid().to_string());
     if let Some(proof) = proof {
         builder = builder.header("dpop", proof);
@@ -361,7 +366,7 @@ fn realm_path_get(uri: &str, token: &str, proof: Option<&str>) -> Request<Body> 
     let mut builder = Request::builder()
         .method("GET")
         .uri(uri)
-        .header("authorization", format!("Bearer {token}"));
+        .header("authorization", format!("{} {token}", scheme(proof)));
     if let Some(proof) = proof {
         builder = builder.header("dpop", proof);
     }
@@ -429,7 +434,7 @@ fn admin_req(
     let mut builder = Request::builder()
         .method(method)
         .uri(uri)
-        .header("authorization", format!("Bearer {token}"))
+        .header("authorization", format!("{} {token}", scheme(proof)))
         .header("content-type", "application/json")
         .header("x-realm-id", realm.as_uuid().to_string());
     if let Some(proof) = proof {

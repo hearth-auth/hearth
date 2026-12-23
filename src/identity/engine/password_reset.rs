@@ -112,14 +112,18 @@ impl EmbeddedIdentityEngine {
                 failed_count: 0,
                 last_failure_micros: now,
             });
-            tracker.failed_count += 1;
-            tracker.last_failure_micros = now;
+            tracker.count_failure(
+                Self::PASSWORD_RESET_MAX_REQUESTS,
+                Self::PASSWORD_RESET_RATE_WINDOW_MICROS,
+                now,
+            );
             tracker.failed_count
         };
         let wal_key = keys::encode_password_reset_rl_tracker(email);
         let blob = RateTrackerBlob {
             failed_count: u64::from(new_count),
             last_failure_micros: now,
+            recent_micros: Vec::new(),
         };
         if let Ok(bytes) = serde_json::to_vec(&blob) {
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
@@ -146,6 +150,7 @@ impl EmbeddedIdentityEngine {
             created_at_micros: now,
             used: false,
             purpose,
+            link_mark: self.link_mark(realm_id, user_id)?,
         };
         let stored_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -189,7 +194,9 @@ impl EmbeddedIdentityEngine {
             return Ok(false);
         };
         let user_id = UserId::new(uuid);
-        if stored.created_at_micros < self.password_reset_watermark(realm_id, &user_id)? {
+        if stored.created_at_micros < self.password_reset_watermark(realm_id, &user_id)?
+            || self.link_mark(realm_id, &user_id)? != stored.link_mark
+        {
             return Ok(false);
         }
         let Some(user) = self.get_user(realm_id, &user_id)? else {
@@ -251,11 +258,41 @@ impl EmbeddedIdentityEngine {
             (PasswordEmailKind::Setup, PasswordLinkPurpose::Setup)
         };
         let token = self.issue_password_link(realm_id, user_id, &normalized, purpose)?;
+        self.record_password_email(realm_id, user_id, kind);
         Ok(PasswordEmail {
             kind,
             email: user.email().to_string(),
             token,
         })
+    }
+
+    fn record_password_email(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        kind: crate::identity::PasswordEmailKind,
+    ) {
+        use crate::audit::{Actor, AuditAction, AuditMetadata, CreateAuditEvent};
+
+        #[derive(serde::Serialize)]
+        struct Fields {
+            kind: &'static str,
+        }
+        let kind = match kind {
+            crate::identity::PasswordEmailKind::Setup => "setup",
+            crate::identity::PasswordEmailKind::Reset => "reset",
+        };
+        crate::audit::record::record(
+            self.audit.as_ref(),
+            &CreateAuditEvent {
+                realm_id: realm_id.clone(),
+                actor: Actor::System.label(),
+                action: AuditAction::PasswordEmailRequested,
+                resource_type: "user".to_string(),
+                resource_id: user_id.as_uuid().to_string(),
+                metadata: Some(AuditMetadata::of(&Fields { kind })),
+            },
+        );
     }
 
     pub(super) fn peek_password_link_kind(
@@ -293,7 +330,9 @@ impl EmbeddedIdentityEngine {
         stored: &StoredPasswordReset,
         key: &[u8],
     ) -> Result<Timestamp, IdentityError> {
-        if stored.created_at_micros < self.password_reset_watermark(realm_id, user_id)? {
+        if stored.created_at_micros < self.password_reset_watermark(realm_id, user_id)?
+            || self.link_mark(realm_id, user_id)? != stored.link_mark
+        {
             return Err(IdentityError::PasswordResetTokenInvalid);
         }
 

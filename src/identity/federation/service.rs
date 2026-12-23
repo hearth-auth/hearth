@@ -25,7 +25,7 @@ pub struct FederationService {
 
 #[derive(Debug)]
 pub enum FederationOutcome {
-    ExistingUser(UserId),
+    ExistingUser(UserId, ExternalIdentity),
     JitProvision(ExternalIdentity),
     ConfirmLinkRequired(ConfirmLinkTicket),
     AutoLinked {
@@ -125,6 +125,31 @@ impl FederationService {
         Ok((bag, outcome))
     }
 
+    fn connector_of(
+        &self,
+        realm_id: &RealmId,
+        identity: &ExternalIdentity,
+    ) -> Result<IdpConfig, IdentityError> {
+        self.engine
+            .get_idp(realm_id, &identity.idp_id)?
+            .filter(|connector| connector.issuer == identity.issuer)
+            .ok_or(IdentityError::FederationInvalidState)
+    }
+
+    pub fn linked_user(
+        &self,
+        realm_id: &RealmId,
+        identity: &ExternalIdentity,
+    ) -> Result<Option<UserId>, IdentityError> {
+        let linked = self.engine.find_user_by_external_identity(
+            realm_id,
+            &identity.idp_id,
+            &identity.external_sub,
+        )?;
+        self.connector_of(realm_id, identity)?;
+        Ok(linked)
+    }
+
     pub fn resolve_identity(
         &self,
         realm_id: &RealmId,
@@ -157,12 +182,8 @@ impl FederationService {
             return Err(IdentityError::FederationInvalidState);
         }
 
-        if let Some(user_id) = self.engine.find_user_by_external_identity(
-            realm_id,
-            &identity.idp_id,
-            &identity.external_sub,
-        )? {
-            return Ok(FederationOutcome::ExistingUser(user_id));
+        if let Some(user_id) = self.linked_user(realm_id, &identity)? {
+            return Ok(FederationOutcome::ExistingUser(user_id, identity));
         }
 
         let holder = if identity.email.is_empty() {
@@ -170,16 +191,10 @@ impl FederationService {
         } else {
             self.engine.get_user_by_email(realm_id, &identity.email)?
         };
-        if holder
-            .as_ref()
-            .is_some_and(|user| user.status() == UserStatus::Disabled)
-        {
-            tracing::warn!(idp = %connector.name, "the address belongs to a disabled account");
-            return Err(if identity.email_verified {
-                IdentityError::Unauthorized
-            } else {
-                IdentityError::FederationInvalidState
-            });
+        if holder.is_some() {
+            if let Some(user_id) = self.linked_user(realm_id, &identity)? {
+                return Ok(FederationOutcome::ExistingUser(user_id, identity));
+            }
         }
 
         if identity.is_linkable_by_email() {
@@ -212,6 +227,33 @@ impl FederationService {
                         return Ok(FederationOutcome::ConfirmLinkRequired(ticket));
                     }
                 }
+                let administers = || self.engine.is_administrator(realm_id, existing.id());
+                let joins = match link_mode {
+                    LinkMode::Disabled => return Ok(FederationOutcome::JitProvision(identity)),
+                    _ if self.engine.awaits_first_proof(realm_id, &existing)? => true,
+                    LinkMode::Auto => !administers()?,
+                    LinkMode::Confirm => false,
+                };
+                if joins {
+                    self.engine.link_external_identity(
+                        realm_id,
+                        existing.id(),
+                        &identity.idp_id,
+                        &identity.issuer,
+                        &identity.external_sub,
+                    )?;
+                    let user_id = existing.id().clone();
+                    return Ok(FederationOutcome::AutoLinked(user_id, identity));
+                }
+                let ticket = ConfirmLinkTicket::issue(
+                    realm_id.clone(),
+                    existing.id().clone(),
+                    identity.clone(),
+                    return_to.to_string(),
+                    now,
+                );
+                self.engine.put_confirm_link_ticket(&ticket)?;
+                return Ok(FederationOutcome::ConfirmLinkRequired(ticket));
             }
         }
 

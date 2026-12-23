@@ -744,6 +744,10 @@ pub async fn admin_group_delete(
         Err(_) => return super::handlers_common::not_found("Group not found"),
     };
     let realm_name = target.0.name().to_string();
+    let removal = crate::rbac::AccessRemoval::Group(group_id.clone());
+    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
+        return refusal;
+    }
     match state.rbac.delete_group(target.id(), &group_id) {
         Ok(()) => {
             audit_group_event(&state, &session, &target.0, &group_id, "delete", None);
@@ -898,7 +902,7 @@ pub async fn admin_group_member_add(
                 &target.0,
                 &group_id,
                 "member_add",
-                Some(metadata),
+                Some(&metadata),
             );
             super::templates::redirect_with_flash(
                 &format!(
@@ -956,6 +960,10 @@ pub async fn admin_group_member_remove(
         "member_type": kind,
         "member_id": mid,
     });
+    let removal = crate::rbac::AccessRemoval::Member(group_id.clone(), member.clone());
+    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
+        return refusal;
+    }
     match state
         .rbac
         .remove_group_member(target.id(), &group_id, &member)
@@ -967,7 +975,7 @@ pub async fn admin_group_member_remove(
                 &target.0,
                 &group_id,
                 "member_remove",
-                Some(metadata),
+                Some(&metadata),
             );
             if is_htmx {
                 super::templates::htmx_toast_response("Member removed", "success")
@@ -1114,16 +1122,16 @@ pub async fn admin_group_role_unassign(
         "/ui/admin/realms/{realm_name}/groups/{}?tab=roles",
         group_id.as_uuid()
     );
-    let Ok(assign_uuid) = aid.parse::<uuid::Uuid>() else {
-        return super::handlers_common::not_found("Assignment not found");
-    };
-    let assignment_id = crate::rbac::AssignmentId::new(assign_uuid);
-    match state.rbac.unassign_role(target.id(), &assignment_id) {
+    let holder = crate::rbac::Subject::Group(group_id.clone());
+    match super::remove_held_role(&state, &session, target.id(), &holder, &aid) {
         Ok(()) => {
-            audit_group_role_event(&state, &session, target.id(), &group_id, false, &aid);
             super::templates::redirect_with_flash(&detail_url, "Role removed.", "success", secure)
         }
-        Err(e) => {
+        Err(super::RoleNotRemoved::OwnRights) => own_admin_refusal(&headers),
+        Err(super::RoleNotRemoved::NotHeld) => {
+            super::handlers_common::not_found("Assignment not found")
+        }
+        Err(super::RoleNotRemoved::Failed(e)) => {
             tracing::warn!(error = %e, "group unassign_role failed");
             super::templates::redirect_with_flash(
                 &detail_url,
@@ -1143,26 +1151,20 @@ fn audit_group_role_event(
     assigned: bool,
     role: &str,
 ) {
-    use crate::audit::{AuditAction, CreateAuditEvent};
+    use crate::audit::AuditAction;
     let action = if assigned {
         AuditAction::RoleAssigned
     } else {
         AuditAction::RoleRevoked
     };
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: realm_id.clone(),
-        actor: session.user_id.as_uuid().to_string(),
+    super::record_change(
+        state,
+        session,
+        realm_id,
         action,
-        resource_type: "group".to_string(),
-        resource_id: group_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-            "via": "ui",
-            "subject_type": "group",
-            "role": role,
-        }))),
-    }) {
-        tracing::warn!(error = %e, "group role audit append failed");
-    }
+        ("group", group_id.as_uuid()),
+        &serde_json::json!({ "subject_type": "group", "role": role }),
+    );
 }
 
 fn audit_group_event(
@@ -1171,9 +1173,9 @@ fn audit_group_event(
     target_realm: &Realm,
     group_id: &GroupId,
     op: &'static str,
-    extra_metadata: Option<serde_json::Value>,
+    extra_metadata: Option<&serde_json::Value>,
 ) {
-    use crate::audit::{AuditAction, CreateAuditEvent};
+    use crate::audit::AuditAction;
     let action = match op {
         "create" => AuditAction::GroupCreated,
         "update" => AuditAction::GroupUpdated,
@@ -1182,17 +1184,14 @@ fn audit_group_event(
         "member_remove" => AuditAction::GroupMemberRemoved,
         _ => return,
     };
-    let metadata = extra_metadata.unwrap_or_else(|| serde_json::json!({ "via": "ui" }));
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: target_realm.id().clone(),
-        actor: session.user_id.as_uuid().to_string(),
+    super::record_change(
+        state,
+        session,
+        target_realm.id(),
         action,
-        resource_type: "group".to_string(),
-        resource_id: group_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
-    }) {
-        tracing::warn!(error = %e, "group admin audit append failed");
-    }
+        ("group", group_id.as_uuid()),
+        &extra_metadata,
+    );
 }
 
 fn build_realm_available_roles(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {

@@ -90,6 +90,48 @@ fn peer_address_issues(addr: &str) -> Vec<ValidationIssue> {
         .collect()
 }
 
+fn wildcard_issues(node_id: u64, extra: &str, own: &str, peer: &str) -> Vec<String> {
+    let yaml = format!(
+        "cluster:\n  node_id: {node_id}\n  experimental_opt_in: true\n{extra}  \
+         peer_address: \"{own}\"\n  peers:\n    \
+         - id: 2\n      address: \"{peer}\"\n  \
+         tls_cert_path: \"/etc/hearth/peer.crt\"\n  \
+         tls_key_path: \"/etc/hearth/peer.key\"\n  \
+         tls_ca_cert_path: \"/etc/hearth/ca.crt\"\n"
+    );
+    Config::from_yaml_str_unchecked(&yaml)
+        .expect("parses")
+        .validate_all()
+        .into_iter()
+        .filter(|i| i.field.starts_with("cluster."))
+        .map(|i| format!("{}: {}", i.field, i.reason))
+        .collect()
+}
+
+#[test]
+fn a_wildcard_that_would_become_a_dial_address_is_refused() {
+    let peer = "10.0.0.2:8421";
+    for wildcard in ["0.0.0.0:8421", "[::]:8421", "[::ffff:0.0.0.0]:8421"] {
+        let issues = wildcard_issues(1, "", wildcard, peer);
+        assert_eq!(issues.len(), 1, "{wildcard}: {issues:?}");
+        assert!(
+            issues[0].starts_with("cluster.peer_address: ") && issues[0].contains("dial"),
+            "{issues:?}"
+        );
+        let issues = wildcard_issues(1, "", "10.0.0.1:8421", wildcard);
+        assert_eq!(issues.len(), 1, "peer {wildcard}: {issues:?}");
+        assert!(
+            issues[0].starts_with("cluster.peers[0].address: "),
+            "{issues:?}"
+        );
+
+        let not_the_initialiser = wildcard_issues(3, "", wildcard, peer);
+        assert!(not_the_initialiser.is_empty(), "{not_the_initialiser:?}");
+        let joining = wildcard_issues(1, "  join_existing: true\n", wildcard, peer);
+        assert!(joining.is_empty(), "{joining:?}");
+    }
+}
+
 fn cluster_opt_in_issues(extra: &str) -> Vec<ValidationIssue> {
     let yaml = format!(
         "cluster:\n  node_id: 1\n{extra}  peer_address: \"10.0.0.1:8421\"\n  peers:\n    \
@@ -123,12 +165,7 @@ fn a_cluster_without_the_experimental_opt_in_is_refused() {
 
 #[test]
 fn a_peer_address_that_cannot_be_bound_is_refused() {
-    for good in [
-        "10.0.0.1:8421",
-        "0.0.0.0:8421",
-        "[::1]:8421",
-        "[fd00::7]:7443",
-    ] {
+    for good in ["10.0.0.1:8421", "[::1]:8421", "[fd00::7]:7443"] {
         let issues = peer_address_issues(good);
         assert!(issues.is_empty(), "'{good}' is bindable: {issues:?}");
     }
@@ -316,27 +353,25 @@ fn trust_forwarded_proto_with_trusted_proxies_is_accepted() {
 }
 
 #[test]
-fn empty_trusted_proxies_warning_is_deferred_not_logged_during_validation() {
-    let server = ServerConfig {
-        bind_address: "0.0.0.0".to_string(),
-        trusted_proxies: Vec::new(),
-        ..ServerConfig::default()
-    };
-    let warnings = super::deferred_server_warnings(&server);
-    assert_eq!(warnings.len(), 1, "got: {warnings:?}");
-    assert!(
-        warnings[0].contains("trusted_proxies"),
-        "got: {}",
-        warnings[0]
-    );
-
-    let loopback = ServerConfig {
-        bind_address: "127.0.0.1".to_string(),
-        trusted_proxies: Vec::new(),
-        ..ServerConfig::default()
-    };
-    assert_eq!(
-        super::deferred_server_warnings(&loopback),
-        [] as [std::string::String; 0]
-    );
+fn empty_trusted_proxies_warns_for_every_listener() {
+    for bind_address in ["0.0.0.0", "127.0.0.1"] {
+        let mut server = ServerConfig {
+            bind_address: bind_address.to_string(),
+            trusted_proxies: Vec::new(),
+            ..ServerConfig::default()
+        };
+        let warnings = super::deferred_server_warnings(&server);
+        assert_eq!(warnings.len(), 1, "{bind_address}: {warnings:?}");
+        assert!(
+            warnings[0].contains("server.trusted_proxies") && warnings[0].contains("429"),
+            "{bind_address}: {}",
+            warnings[0]
+        );
+        server.trusted_proxies = vec!["10.0.0.7".to_string()];
+        assert_eq!(
+            super::deferred_server_warnings(&server),
+            [] as [std::string::String; 0],
+            "{bind_address}"
+        );
+    }
 }

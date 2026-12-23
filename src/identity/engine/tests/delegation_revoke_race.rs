@@ -150,6 +150,7 @@ fn an_exchange_racing_a_revoke_of_its_parent_fails_and_leaves_no_live_grant() {
             user.id(),
             session.id(),
             &crate::identity::TokenIssuanceContext {
+                amr: Vec::new(),
                 client_id: None,
                 granted_scopes: std::iter::once("mcp:tools:invoke".to_string()).collect(),
                 oid: None,

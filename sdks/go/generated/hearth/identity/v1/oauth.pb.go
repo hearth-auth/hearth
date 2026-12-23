@@ -1247,15 +1247,17 @@ func (x *TokenIntrospectionRequest) GetTokenTypeHint() string {
 
 // Response from token introspection (RFC 7662).
 type IntrospectionResponse struct {
-	state         protoimpl.MessageState    `protogen:"open.v1"`
-	Active        bool                      `protobuf:"varint,1,opt,name=active,proto3" json:"active,omitempty"`
-	Scope         *string                   `protobuf:"bytes,2,opt,name=scope,proto3,oneof" json:"scope,omitempty"`
-	ClientId      *string                   `protobuf:"bytes,3,opt,name=client_id,json=clientId,proto3,oneof" json:"client_id,omitempty"`
-	Sub           *string                   `protobuf:"bytes,4,opt,name=sub,proto3,oneof" json:"sub,omitempty"`
-	Exp           *int64                    `protobuf:"varint,5,opt,name=exp,proto3,oneof" json:"exp,omitempty"`
-	Iat           *int64                    `protobuf:"varint,6,opt,name=iat,proto3,oneof" json:"iat,omitempty"`
-	TokenType     *string                   `protobuf:"bytes,7,opt,name=token_type,json=tokenType,proto3,oneof" json:"token_type,omitempty"`
-	Iss           *string                   `protobuf:"bytes,8,opt,name=iss,proto3,oneof" json:"iss,omitempty"`
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Active    bool                   `protobuf:"varint,1,opt,name=active,proto3" json:"active,omitempty"`
+	Scope     *string                `protobuf:"bytes,2,opt,name=scope,proto3,oneof" json:"scope,omitempty"`
+	ClientId  *string                `protobuf:"bytes,3,opt,name=client_id,json=clientId,proto3,oneof" json:"client_id,omitempty"`
+	Sub       *string                `protobuf:"bytes,4,opt,name=sub,proto3,oneof" json:"sub,omitempty"`
+	Exp       *int64                 `protobuf:"varint,5,opt,name=exp,proto3,oneof" json:"exp,omitempty"`
+	Iat       *int64                 `protobuf:"varint,6,opt,name=iat,proto3,oneof" json:"iat,omitempty"`
+	TokenType *string                `protobuf:"bytes,7,opt,name=token_type,json=tokenType,proto3,oneof" json:"token_type,omitempty"`
+	Iss       *string                `protobuf:"bytes,8,opt,name=iss,proto3,oneof" json:"iss,omitempty"`
+	// The REST answer sends a string for one audience and a list of strings for
+	// several (RFC 7662).
 	Aud           *string                   `protobuf:"bytes,9,opt,name=aud,proto3,oneof" json:"aud,omitempty"`
 	Mode          *AccessTokenAuthorization `protobuf:"varint,10,opt,name=mode,proto3,enum=hearth.identity.v1.AccessTokenAuthorization,oneof" json:"mode,omitempty"`
 	Permissions   []string                  `protobuf:"bytes,11,rep,name=permissions,proto3" json:"permissions,omitempty"`

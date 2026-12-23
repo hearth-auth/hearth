@@ -363,6 +363,16 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for WebhookForm {
     }
 }
 
+fn change_log(
+    state: &WebState,
+    session: &super::auth::UiSession,
+) -> crate::webhook::off_thread::ChangeLog {
+    crate::webhook::off_thread::ChangeLog {
+        audit: Arc::clone(&state.audit),
+        who: session.as_admin(),
+    }
+}
+
 pub async fn admin_webhook_create_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -427,7 +437,8 @@ pub async fn admin_webhook_create_submit(
         enabled: form.enabled.is_some(),
         event_filters,
     };
-    let result = crate::webhook::off_thread::create(&engine, req).await;
+    let result =
+        crate::webhook::off_thread::create(&engine, change_log(&state, &session), req).await;
 
     match result {
         Ok(_) => axum::response::Redirect::to(&format!(
@@ -465,7 +476,9 @@ pub async fn admin_webhook_delete(
         return super::handlers_common::bad_request(&error);
     }
     let realm_id = target.id().clone();
-    let result = crate::webhook::off_thread::delete(&engine, realm_id, wid).await;
+    let result =
+        crate::webhook::off_thread::delete(&engine, change_log(&state, &session), realm_id, wid)
+            .await;
 
     match result {
         Ok(()) => axum::response::Redirect::to(&format!(
@@ -696,7 +709,14 @@ pub async fn admin_webhook_edit_submit(
     };
     let realm_id = target.id().clone();
     let wid_clone = wid.clone();
-    let result = crate::webhook::off_thread::update(&engine, realm_id, wid_clone, req).await;
+    let result = crate::webhook::off_thread::update(
+        &engine,
+        change_log(&state, &session),
+        realm_id,
+        wid_clone,
+        req,
+    )
+    .await;
 
     match result {
         Ok(_) => axum::response::Redirect::to(&format!(

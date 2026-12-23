@@ -1,6 +1,5 @@
 use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
-use crate::identity::federation::ExternalIdentity;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::types::User;
@@ -9,8 +8,23 @@ use crate::storage::Precondition;
 
 use super::{EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
 
+pub(super) type Row = (Vec<u8>, Vec<u8>);
+
+#[derive(Default)]
+pub(super) struct LinkedRows {
+    pub(super) conditions: Vec<Precondition>,
+    pub(super) puts: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(super) deletes: Vec<Vec<u8>>,
+}
+
+impl LinkedRows {
+    pub(super) fn is_empty(&self) -> bool {
+        self.puts.is_empty() && self.deletes.is_empty()
+    }
+}
+
 impl EmbeddedIdentityEngine {
-    fn load_user_row(
+    pub(super) fn load_user_row(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -45,6 +59,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         email: &str,
+        reuse: bool,
     ) -> Result<Precondition, IdentityError> {
         let key = keys::encode_email_reserved(email);
         let expected = self
@@ -57,7 +72,7 @@ impl EmbeddedIdentityEngine {
             .is_some_and(|r| {
                 self.clock.now().as_micros() - r.reserved_at_micros < EMAIL_RESERVED_MICROS
             });
-        if reserved {
+        if reserved && !reuse {
             return Err(IdentityError::EmailReserved);
         }
         Ok(Precondition { key, expected })
@@ -67,7 +82,8 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user: &User,
-        link: Option<&ExternalIdentity>,
+        reuse_reserved_email: bool,
+        linked: impl Fn() -> Result<LinkedRows, IdentityError>,
     ) -> Result<(), IdentityError> {
         let email_key = keys::encode_user_email(user.email());
         let mut puts = index_writes(None, Some(user)).0;
@@ -84,22 +100,14 @@ impl EmbeddedIdentityEngine {
             {
                 return Err(IdentityError::DuplicateEmail);
             }
-            let reservation = self.unreserved_email(realm_id, user.email())?;
-            let deletes = [reservation.key.clone()];
-            let mut conditions = vec![Precondition::absent(email_key.clone()), reservation];
-            let mut puts = puts.clone();
-            if let Some(ext) = link {
-                let (held, rows) = self.link_write(
-                    realm_id,
-                    user.id(),
-                    &ext.idp_id,
-                    &ext.issuer,
-                    &ext.external_sub,
-                )?;
-                conditions.extend(held);
-                puts.extend(rows);
-            }
-            if self.write_if(realm_id, &conditions, &puts, &deletes)? {
+            let reservation =
+                self.unreserved_email(realm_id, user.email(), reuse_reserved_email)?;
+            let mut rows = linked()?;
+            rows.deletes.push(reservation.key.clone());
+            rows.conditions
+                .extend([Precondition::absent(email_key.clone()), reservation]);
+            rows.puts.extend(puts.clone());
+            if self.write_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)? {
                 return Ok(());
             }
         }
@@ -134,16 +142,22 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         change: impl Fn(&mut User) -> Result<(), IdentityError>,
     ) -> Result<Option<(User, User)>, IdentityError> {
+        self.modify_user_and(realm_id, user_id, change, |_, _| Ok(LinkedRows::default()))
+    }
+
+    pub(super) fn modify_user_and(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        change: impl Fn(&mut User) -> Result<(), IdentityError>,
+        linked: impl Fn(&User, &User) -> Result<LinkedRows, IdentityError>,
+    ) -> Result<Option<(User, User)>, IdentityError> {
         loop {
             let Some((before, unchanged)) = self.load_user_row(realm_id, user_id)? else {
                 return Ok(None);
             };
             let mut user = before.clone();
             change(&mut user)?;
-            if user == before {
-                return Ok(Some((before, user)));
-            }
-
             let mut conditions = vec![unchanged];
             let (mut puts, mut deletes) = index_writes(Some(&before), Some(&user));
             puts.push((keys::encode_user_id(user_id), Self::serialize_user(&user)?));
@@ -154,7 +168,7 @@ impl EmbeddedIdentityEngine {
                 }
                 puts.push((new_row.key.clone(), keys::encode_user_id_value(user_id)));
                 conditions.push(new_row);
-                let reservation = self.unreserved_email(realm_id, user.email())?;
+                let reservation = self.unreserved_email(realm_id, user.email(), false)?;
                 deletes.push(reservation.key.clone());
                 conditions.push(reservation);
                 puts.push((
@@ -166,6 +180,13 @@ impl EmbeddedIdentityEngine {
                     deletes.push(old_row.key);
                 }
             }
+            let linked = linked(&before, &user)?;
+            if user == before && linked.is_empty() {
+                return Ok(Some((before, user)));
+            }
+            conditions.extend(linked.conditions);
+            puts.extend(linked.puts);
+            deletes.extend(linked.deletes);
             if self.write_if(realm_id, &conditions, &puts, &deletes)? {
                 return Ok(Some((before, user)));
             }

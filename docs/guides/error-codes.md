@@ -43,6 +43,7 @@ For server-side (5xx) errors, `error_code` is `null` — internal detail is neve
 | `HEARTH_MFA_INVALID_CODE` | TOTP or recovery code is incorrect. |
 | `HEARTH_MFA_NOT_ENABLED` | MFA is not enrolled for this user. |
 | `HEARTH_MFA_ALREADY_ENABLED` | MFA is already enrolled; disable before re-enrolling. |
+| `HEARTH_LAST_SIGN_IN_METHOD` | The passkey is the last way to sign in to the account. Add another one first. |
 
 ### WebAuthn / Passkeys
 
@@ -210,6 +211,7 @@ whose target state already holds is not refused: it answers success.
 | Code | Meaning |
 |------|---------|
 | `HEARTH_DUPLICATE_SCIM_EXTERNAL_ID` | SCIM `externalId` is already associated with a different resource. |
+| `HEARTH_VERSION_MISMATCH` | The resource changed after the version named in `If-Match`. Read it again and repeat the request. |
 
 ### Access Control
 

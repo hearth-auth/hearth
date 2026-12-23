@@ -76,8 +76,15 @@ pub(super) fn resolve_public_origin(issuer: Option<&str>, is_secure: bool, host:
 impl WebState {
     #[must_use]
     pub(crate) fn identity_for(&self, client: &SessionContext) -> IdentityFacade {
-        self.identity
-            .acting_as(signing_in(Actor::Anonymous, client.ip_address.as_deref()))
+        self.identity.acting_as(signing_in(
+            Actor::Anonymous,
+            client.limit_address.as_deref(),
+        ))
+    }
+
+    #[must_use]
+    pub fn identity_as(&self, admin: &super::auth::UiSession) -> IdentityFacade {
+        self.identity.acting_as(admin.as_admin())
     }
 
     #[must_use]
@@ -154,6 +161,15 @@ impl WebState {
         self.app_css_etag = etag_for_bytes(&bytes);
         self.app_css = Arc::new(bytes);
         self
+    }
+
+    #[must_use]
+    pub(super) fn outgoing_http(
+        &self,
+    ) -> Arc<dyn crate::identity::federation::FederationHttpTransport> {
+        self.federation_http
+            .clone()
+            .unwrap_or_else(|| Arc::new(crate::identity::federation::UreqFederationTransport))
     }
 
     #[must_use]

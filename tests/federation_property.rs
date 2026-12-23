@@ -32,6 +32,7 @@ fn oidc_config(realm_id: &RealmId, idp_id: &IdpId, name: &str) -> IdpConfig {
         portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
+        allow_new_users: false,
         apple: None,
         created_at: Timestamp::from_micros(0),
         updated_at: Timestamp::from_micros(0),
@@ -120,6 +121,10 @@ proptest! {
                 last_name: String::new(),
                         attributes: BTreeMap::new(),
             }).unwrap();
+
+            h.identity().set_password(&realm, user.id(), &hearth::identity::CleartextPassword::from_string(
+                "another-way-to-sign-in".to_string(),
+            )).unwrap();
 
             h.identity().link_external_identity(&realm, user.id(), &idp, ISSUER, &sub).unwrap();
             h.identity().unlink_external_identity(&realm, user.id(), &idp).unwrap();

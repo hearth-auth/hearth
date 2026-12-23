@@ -149,6 +149,8 @@ pub struct RealmConfig {
     pub webauthn_user_verification: Option<String>,
     pub registration_policy: Option<RegistrationPolicy>,
     pub dcr_policy: Option<DcrPolicy>,
+    #[serde(default)]
+    pub client_id_metadata_documents: bool,
     pub federation_link_mode: Option<LinkMode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<PermissionDefinition>,
@@ -196,6 +198,13 @@ pub struct RealmConfig {
     pub approval_webhook: Option<ApprovalWebhookConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_retention_days: Option<u32>,
+}
+
+impl RealmConfig {
+    pub(crate) fn email_code_ttl_secs(&self) -> u64 {
+        self.email_otp_expiry_seconds
+            .unwrap_or(crate::identity::otp::OTP_EXPIRY_SECS)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

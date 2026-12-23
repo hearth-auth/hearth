@@ -5,13 +5,14 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::audit::{AuditAction, AuditContext, AuditMetadata};
-use crate::core::{ClientId, RealmId, UserId};
+use crate::core::{ClientId, RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::tokens::SigningKey;
 use crate::identity::types::{CreateRealmRequest, Realm, RealmStatus, UpdateRealmRequest};
 
+use super::failed_sign_ins::{Account, Step};
 use super::retired_keys::KeyFamily;
 use super::{audit_metadata, control, EmbeddedIdentityEngine};
 
@@ -444,7 +445,6 @@ impl RealmEngine for EmbeddedIdentityEngine {
             })?
             .map(|(before, _)| before);
         let realm_exists = existing_realm.is_some();
-        let sys_realm = keys::system_realm_id();
         if realm_exists {
             self.publish_control(Some(control::ControlOp::SetRealmStatus(
                 realm_id.clone(),
@@ -466,6 +466,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
 
         if cascade_count > background_threshold {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                self.record_realm_deleted(realm_id)?;
                 self.spawn_realm_cascade(
                     &handle,
                     realm_id,
@@ -502,13 +503,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::RealmNotFound);
         }
 
-        self.record_audit(
-            &sys_realm,
-            None,
-            AuditAction::RealmDeleted,
-            "realm",
-            &realm_id.as_uuid().to_string(),
-        )?;
+        self.record_realm_deleted(realm_id)?;
 
         Ok(())
     }
@@ -631,17 +626,22 @@ impl RealmEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_ip: Option<&str>,
     ) -> Result<(), IdentityError> {
-        let Some(ip) = client_ip.and_then(|s| s.parse::<std::net::IpAddr>().ok()) else {
+        if !self.network_list_refuses(realm_id, client_ip)? {
             return Ok(());
-        };
-        let Some(realm) = self.get_realm(realm_id)? else {
-            return Ok(());
-        };
-        match realm.config().cidr_policy.as_ref() {
-            Some(policy) if crate::abuse::runtime::cidr_policy_denies(policy, ip) => {
-                Err(IdentityError::Unauthorized)
-            }
-            _ => Ok(()),
+        }
+        self.audit_network_refusal(realm_id, Account::Unknown, Step::Unnamed, None, client_ip);
+        Err(IdentityError::Unauthorized)
+    }
+
+    fn check_session_network(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+        client_ip: Option<&str>,
+    ) -> Result<(), IdentityError> {
+        match self.get_session(realm_id, session_id)? {
+            Some(session) => self.end_session_on_refused_network(realm_id, &session, client_ip),
+            None => Ok(()),
         }
     }
 

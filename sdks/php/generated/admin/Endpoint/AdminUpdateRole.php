@@ -39,6 +39,7 @@ class AdminUpdateRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleRequestEntityTooLargeException
      *
@@ -53,6 +54,9 @@ class AdminUpdateRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
         }
         if (400 === $status) {
             throw new \Hearth\Generated\Admin\Exception\AdminUpdateRoleBadRequestException($response);
+        }
+        if (403 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminUpdateRoleForbiddenException($response);
         }
         if (404 === $status) {
             throw new \Hearth\Generated\Admin\Exception\AdminUpdateRoleNotFoundException($response);

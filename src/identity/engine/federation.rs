@@ -5,12 +5,13 @@ use crate::core::{IdpId, OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
-use crate::identity::types::{OrganizationRole, User};
-use crate::storage::Precondition;
+use crate::identity::types::{ExternalIdChange, OrganizationRole, User};
 
+use super::scim_ids::ScimSubject;
+use super::user_write::LinkedRows;
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
-type LinkWrite = (Vec<Precondition>, [(Vec<u8>, Vec<u8>); 2]);
+pub(super) const VERIFIED_ELSEWHERE: &str = "email_verified_outside_federated_login_browser";
 
 impl EmbeddedIdentityEngine {
     pub(super) fn drop_federated_links_on_verification(
@@ -29,25 +30,36 @@ impl EmbeddedIdentityEngine {
                     &keys::encode_federation_ext_fwd_key(user_id, &idp_id),
                 )
                 .map_err(Self::storage_err)?;
-            let ctx = AuditContext {
-                actor: Actor::System,
-                metadata: Some(AuditMetadata::of(&audit_metadata::UserReason {
-                    user_id: user_id.as_uuid().to_string(),
-                    reason: "email_verified_outside_federated_login_browser",
-                })),
-            };
-            self.record_audit(
-                realm_id,
-                Some(&ctx),
-                AuditAction::FederationAccountUnlinked,
-                "federation",
-                &idp_id.as_uuid().to_string(),
-            )?;
-            tracing::info!(
-                "email verification: federated link removed from a pending account verified \
-                 outside the federated login's browser"
-            );
+            self.record_federated_unlink(realm_id, user_id, &idp_id, VERIFIED_ELSEWHERE)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn record_federated_unlink(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        idp_id: &crate::core::IdpId,
+        reason: &str,
+    ) -> Result<(), IdentityError> {
+        let ctx = AuditContext {
+            actor: Actor::System,
+            metadata: Some(AuditMetadata::of(&audit_metadata::UserReason {
+                user_id: user_id.as_uuid().to_string(),
+                reason,
+            })),
+        };
+        self.record_audit(
+            realm_id,
+            Some(&ctx),
+            AuditAction::FederationAccountUnlinked,
+            "federation",
+            &idp_id.as_uuid().to_string(),
+        )?;
+        tracing::info!(
+            reason,
+            "federated link removed from an account that was waiting"
+        );
         Ok(())
     }
 }
@@ -77,36 +89,47 @@ impl EmbeddedIdentityEngine {
     pub(super) fn link_write(
         &self,
         realm_id: &RealmId,
-        user_id: &UserId,
+        user: &User,
         idp_id: &IdpId,
         issuer: &str,
         external_sub: &str,
-    ) -> Result<LinkWrite, IdentityError> {
-        let rows = [
-            (
-                keys::encode_federation_ext_key(idp_id, external_sub),
-                user_id.as_uuid().as_bytes().to_vec(),
-            ),
-            (
-                keys::encode_federation_ext_fwd_key(user_id, idp_id),
-                external_sub.as_bytes().to_vec(),
-            ),
-        ];
+    ) -> Result<LinkedRows, IdentityError> {
         let connector = self.row_as_seen(realm_id, keys::encode_idp_key(idp_id))?;
         let held = connector.expected.as_deref();
         let held = held.ok_or(IdentityError::FederationInvalidState)?;
         if Self::parse_idp(held)?.issuer != issuer {
             return Err(IdentityError::FederationInvalidState);
         }
-        let mut conditions = vec![connector];
-        for (key, value) in &rows {
-            let row = self.row_as_seen(realm_id, key.clone())?;
-            if row.expected.as_ref().is_some_and(|held| held != value) {
-                return Err(IdentityError::FederationAlreadyLinked);
-            }
-            conditions.push(row);
+        let owner = user.id().as_uuid().as_bytes().to_vec();
+        let reverse = self.row_as_seen(
+            realm_id,
+            keys::encode_federation_ext_key(idp_id, external_sub),
+        )?;
+        if reverse.expected.as_ref().is_some_and(|held| *held != owner) {
+            return Err(IdentityError::FederationAlreadyLinked);
         }
-        Ok((conditions, rows))
+        let forward = self.row_as_seen(
+            realm_id,
+            keys::encode_federation_ext_fwd_key(user.id(), idp_id),
+        )?;
+        let earlier = forward.expected.as_deref();
+        let earlier = earlier.filter(|sub| *sub != external_sub.as_bytes());
+        if earlier.is_some() && !self.is_unproven(realm_id, user)? {
+            return Err(IdentityError::FederationAlreadyLinked);
+        }
+        let deletes = earlier
+            .and_then(|sub| std::str::from_utf8(sub).ok())
+            .map(|sub| keys::encode_federation_ext_key(idp_id, sub))
+            .into_iter()
+            .collect();
+        Ok(LinkedRows {
+            puts: vec![
+                (reverse.key.clone(), owner),
+                (forward.key.clone(), external_sub.as_bytes().to_vec()),
+            ],
+            conditions: vec![connector, reverse, forward],
+            deletes,
+        })
     }
 
     fn remove_idp_links(
@@ -386,10 +409,12 @@ impl FederationEngine for EmbeddedIdentityEngine {
         external_sub: &str,
     ) -> Result<(), IdentityError> {
         loop {
-            let (mut conditions, rows) =
-                self.link_write(realm_id, user_id, idp_id, issuer, external_sub)?;
-            conditions.push(self.user_still_exists(realm_id, user_id)?);
-            if self.write_if(realm_id, &conditions, &rows, &[])? {
+            let (user, unchanged) = self
+                .load_user_row(realm_id, user_id)?
+                .ok_or(IdentityError::UserNotFound)?;
+            let mut link = self.link_write(realm_id, &user, idp_id, issuer, external_sub)?;
+            link.conditions.push(unchanged);
+            if self.write_if(realm_id, &link.conditions, &link.puts, &link.deletes)? {
                 return self.record_link_made(realm_id, idp_id);
             }
         }
@@ -524,7 +549,11 @@ impl FederationEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         external_id: &str,
     ) -> Result<(), IdentityError> {
-        self.store_scim_external_id(realm_id, user_id, external_id)
+        self.write_external_id(
+            realm_id,
+            ScimSubject::User(user_id),
+            &ExternalIdChange::Set(external_id.to_string()),
+        )
     }
 
     fn clear_scim_external_id(
@@ -532,7 +561,11 @@ impl FederationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
-        self.remove_scim_external_id(realm_id, user_id)
+        self.write_external_id(
+            realm_id,
+            ScimSubject::User(user_id),
+            &ExternalIdChange::Clear,
+        )
     }
 
     fn get_scim_external_id(
@@ -557,7 +590,11 @@ impl FederationEngine for EmbeddedIdentityEngine {
         org_id: &OrganizationId,
         external_id: &str,
     ) -> Result<(), IdentityError> {
-        self.store_scim_group_external_id(realm_id, org_id, external_id)
+        self.write_external_id(
+            realm_id,
+            ScimSubject::Group(org_id),
+            &ExternalIdChange::Set(external_id.to_string()),
+        )
     }
 
     fn clear_scim_group_external_id(
@@ -565,7 +602,11 @@ impl FederationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         org_id: &OrganizationId,
     ) -> Result<(), IdentityError> {
-        self.remove_scim_group_external_id(realm_id, org_id)
+        self.write_external_id(
+            realm_id,
+            ScimSubject::Group(org_id),
+            &ExternalIdChange::Clear,
+        )
     }
 
     fn get_scim_group_external_id(

@@ -65,7 +65,7 @@ pub(super) fn render_enroll_passkey_page(state: &Arc<WebState>, headers: &Header
     })
 }
 
-fn header_token_ok(state: &WebState, headers: &HeaderMap) -> bool {
+pub(super) fn header_token_ok(state: &WebState, headers: &HeaderMap) -> bool {
     let submitted = headers
         .get("x-csrf-token")
         .and_then(|v| v.to_str().ok())
@@ -145,7 +145,7 @@ async fn pending_passkey_user(
         return Err(handlers_common::server_error());
     };
     let user_id = UserId::new(user_uuid);
-    match enroll_mfa_status(state, &realm, &user_id).await {
+    match enroll_mfa_status(state, &realm, &user_id, &claims).await {
         Ok(EnrollMfaStatus::NeedsPasskey) => Ok((realm, claims, user_id)),
         Ok(_) => Err(nothing_to_register()),
         Err(()) => Err(handlers_common::server_error()),
@@ -198,10 +198,7 @@ pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMa
             "name": user.email(),
             "displayName": user.email(),
         },
-        "pubKeyCredParams": [
-            { "type": "public-key", "alg": -7 },
-            { "type": "public-key", "alg": -257 },
-        ],
+        "pubKeyCredParams": handlers_common::passkey_algorithms(),
         "authenticatorSelection": {
             "residentKey": resident_key,
             "userVerification": "required",
@@ -287,6 +284,15 @@ pub async fn passkey_complete(
         return (StatusCode::BAD_REQUEST, "Registration failed").into_response();
     }
 
+    crate::protocol::sign_in_change_mail::notify_sign_in_change(
+        &state.identity,
+        state.email.as_ref(),
+        &state.audit,
+        &realm,
+        &user_id,
+        crate::identity::email::SignInChange::Passkey,
+    )
+    .await;
     clear_persisted_action(&state, &realm, &user_id, RequiredAction::EnrollMfa).await;
     if let Err(e) = state.audit.append(&CreateAuditEvent {
         realm_id: realm.clone(),

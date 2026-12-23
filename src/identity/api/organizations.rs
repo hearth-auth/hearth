@@ -1,8 +1,8 @@
 use crate::core::{InvitationId, OrganizationId, PageRequest, PagedResult, RealmId, UserId};
 use crate::identity::{
     CreateInvitationRequest, CreateOrganizationRequest, IdentityError, Organization,
-    OrganizationInvitation, OrganizationMembership, OrganizationRole, Page,
-    UpdateOrganizationRequest,
+    OrganizationInvitation, OrganizationMembership, OrganizationRole, Page, ScimMembersStored,
+    UpdateOrganizationRequest, UpdateScimOrganizationRequest,
 };
 
 pub trait OrganizationEngine: Send + Sync {
@@ -10,7 +10,15 @@ pub trait OrganizationEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         request: &CreateOrganizationRequest,
+        external_id: Option<&str>,
     ) -> Result<Organization, IdentityError>;
+
+    fn update_scim_organization(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        request: &UpdateScimOrganizationRequest,
+    ) -> Result<ScimMembersStored, IdentityError>;
 
     fn create_organization(
         &self,
@@ -56,6 +64,14 @@ pub trait OrganizationEngine: Send + Sync {
         user_id: &UserId,
         role: OrganizationRole,
     ) -> Result<OrganizationMembership, IdentityError>;
+
+    fn grant_organization_role(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+        role_name: &str,
+    ) -> Result<bool, IdentityError>;
 
     fn remove_member(
         &self,
