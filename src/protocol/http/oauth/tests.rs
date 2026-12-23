@@ -1,15 +1,18 @@
 use super::client_auth::{body_secret_agrees, form_urldecode_lenient};
-use super::cors::build_cors_preflight_response;
 use super::*;
 
-#[test]
-fn preflight_identical_for_any_origin() {
+#[tokio::test]
+async fn preflight_identical_for_any_origin() {
+    let ask = |origin: Option<&axum::http::HeaderValue>| {
+        let origin = origin.map(|o| (axum::http::header::ORIGIN, o.clone()));
+        preflight(origin.into_iter().collect())
+    };
     let registered = axum::http::HeaderValue::from_static("https://registered.example.com");
     let unregistered = axum::http::HeaderValue::from_static("https://unknown.attacker.com");
 
-    let r_reg = build_cors_preflight_response(Some(&registered));
-    let r_unreg = build_cors_preflight_response(Some(&unregistered));
-    let r_none = build_cors_preflight_response(None);
+    let r_reg = ask(Some(&registered)).await;
+    let r_unreg = ask(Some(&unregistered)).await;
+    let r_none = ask(None).await;
 
     assert_eq!(r_reg.status(), StatusCode::NO_CONTENT);
     assert_eq!(r_unreg.status(), StatusCode::NO_CONTENT);
