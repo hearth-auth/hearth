@@ -777,10 +777,7 @@ where
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, realm = %name, "TargetRealm: get_realm_by_name failed");
-                    Err(render_status(
-                        &super::handlers_common::ServerErrorTemplate::new(),
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                    ))
+                    Err(super::handlers_common::lookup_failed(&e))
                 }
             };
         }
@@ -836,10 +833,7 @@ async fn resolve_named_realm(
             }
             Err(e) => {
                 tracing::warn!(error = %e, "resolve_named_realm: system realm lookup failed");
-                Err(render_status(
-                    &super::handlers_common::ServerErrorTemplate::new(),
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                ))
+                Err(super::handlers_common::lookup_failed(&e))
             }
         };
     }
@@ -851,10 +845,7 @@ async fn resolve_named_realm(
         )),
         Err(e) => {
             tracing::warn!(error = %e, realm = %name, "TargetRealm: get_realm_by_name failed");
-            Err(render_status(
-                &super::handlers_common::ServerErrorTemplate::new(),
-                StatusCode::INTERNAL_SERVER_ERROR,
-            ))
+            Err(super::handlers_common::lookup_failed(&e))
         }
     }
 }
