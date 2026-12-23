@@ -536,17 +536,29 @@ export class HearthClient {
    *
    * @param deviceCode - The `device_code` from `startDeviceFlow()`.
    * @param intervalSeconds - Initial polling interval (from `startDeviceFlow().interval`).
+   *   A non-finite value falls back to RFC 8628's 5 s default.
+   * @param expiresInSeconds - Optional lifetime (from `startDeviceFlow().expires_in`); once it
+   *   elapses, polling stops with `TokenExpiredError` instead of continuing indefinitely.
    * @throws {@link TokenExpiredError} — device code has expired.
    * @throws {@link OAuthFlowError} — non-recoverable error from the server, or a network failure.
    */
-  async pollDeviceToken(deviceCode: string, intervalSeconds: number): Promise<TokenResponse> {
+  async pollDeviceToken(
+    deviceCode: string,
+    intervalSeconds: number,
+    expiresInSeconds?: number,
+  ): Promise<TokenResponse> {
     const auth = this.clientAuthParams("pollDeviceToken");
     const tokenEndpoint = await this.endpoint("token_endpoint");
-    let currentIntervalMs = intervalSeconds * 1000;
+    let currentIntervalMs =
+      (Number.isFinite(intervalSeconds) ? Math.max(0, intervalSeconds) : 5) * 1000;
+    const deadline = Number.isFinite(expiresInSeconds)
+      ? Date.now() + (expiresInSeconds as number) * 1000
+      : Infinity;
 
     // Use while(true) + await-setTimeout so Vitest fake timers can control polling in tests.
     while (true) {
       await new Promise<void>((res) => setTimeout(res, currentIntervalMs));
+      if (Date.now() >= deadline) throw new TokenExpiredError(new Date());
 
       try {
         return await this.postForm<TokenResponse>(tokenEndpoint, {

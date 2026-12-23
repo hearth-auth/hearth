@@ -293,6 +293,36 @@ describe("HearthClient.pollDeviceToken()", () => {
     await vi.runAllTimersAsync();
     expect(await caught).toBeInstanceOf(TokenExpiredError);
   });
+
+  it("stops with TokenExpiredError once expires_in elapses without approval", async () => {
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(DISCOVERY), { status: 200 }))
+      .mockResolvedValue(
+        new Response(JSON.stringify({ error: "authorization_pending" }), { status: 400 }),
+      );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const p = makeClient().pollDeviceToken("dev-code-abc", 5, 2);
+    const caught = p.catch((e) => e);
+    await vi.runAllTimersAsync();
+    expect(await caught).toBeInstanceOf(TokenExpiredError);
+    expect(fetchSpy).toHaveBeenCalledTimes(1); // deadline reached before the first poll
+  });
+
+  it("falls back to a 5 s interval when the interval is not a finite number", async () => {
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(DISCOVERY), { status: 200 }))
+      .mockResolvedValue(new Response(JSON.stringify(TOKEN_RESPONSE), { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const p = makeClient().pollDeviceToken("dev-code-abc", NaN as unknown as number);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(fetchSpy).toHaveBeenCalledTimes(1); // discovery only; a NaN interval would poll at 0 ms
+    await vi.advanceTimersByTimeAsync(1100);
+    expect((await p).access_token).toBe(TOKEN_RESPONSE.access_token);
+  });
 });
 
 // ── requestMagicLink ───────────────────────────────────────────────────────

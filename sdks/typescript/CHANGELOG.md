@@ -27,6 +27,10 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   revoked session at once, use introspection or decision mode.
 
 ### Fixed
+- `pollDeviceToken` accepts an optional `expiresInSeconds` (from `startDeviceFlow().expires_in`)
+  and stops with `TokenExpiredError` once it elapses, instead of polling indefinitely when the
+  server never approves or expires the code. A non-finite `intervalSeconds` now falls back to the
+  RFC 8628 default of 5 s rather than busy-looping with a zero delay.
 - The React hooks (`useHasPermission`, `useHasRole`, `useInGroup`, `useInOrg`) no longer show a
   stale answer for a moment after their argument changes. When the checked permission, role,
   group or org changes, the hook returns `false` until the new check resolves, instead of
