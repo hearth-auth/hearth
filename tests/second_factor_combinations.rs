@@ -32,6 +32,8 @@ const ENROL_EMAIL: &str = "/required-action/ENROLL_EMAIL_OTP";
 const TOTP_STEP: &str = "/ui/mfa-challenge";
 const EMAIL_STEP: &str = "/ui/mfa-otp-challenge";
 const PASSKEY_STEP: &str = "/ui/mfa-passkey-challenge";
+const OLD_CODE: &str = "/required-action/enroll-mfa/old-code";
+const OLD_PASSKEY: &str = "/required-action/enroll-mfa/old-passkey";
 
 #[derive(Default)]
 struct Mailbox(Mutex<Vec<String>>);
@@ -150,6 +152,13 @@ struct Totp {
     recovery_codes: Vec<String>,
 }
 
+fn page_token(page: &str) -> String {
+    let (_, rest) = page
+        .split_once("name=\"csrf\" content=\"")
+        .unwrap_or_else(|| panic!("no page token: {page}"));
+    rest.split('"').next().expect("token").to_string()
+}
+
 fn param(url: &str, name: &str) -> Option<String> {
     form_urlencoded::parse(url.split_once('?')?.1.as_bytes())
         .find(|(k, _)| k == name)
@@ -219,7 +228,7 @@ impl Rig {
         }
     }
 
-    fn enrol_passkey(&self, user_verified: bool) {
+    fn enrol_passkey(&self, user_verified: bool) -> TestAuthenticator {
         let identity = self.h.identity();
         let challenge = identity
             .start_webauthn_registration(
@@ -248,6 +257,7 @@ impl Rig {
                 &ClientExtensionResults::default(),
             )
             .expect("complete registration");
+        key
     }
 
     async fn password_step(&self) -> (Browser, Response) {
@@ -432,6 +442,48 @@ impl Rig {
             .unwrap_or_else(|_| panic!("no mail says {needle:?}"));
     }
 
+    async fn set_up_page_leads_to(&self, browser: &mut Browser) -> Option<String> {
+        location(&browser.get(ENROL_MFA).await)
+    }
+
+    async fn answer_old_code(&self, browser: &mut Browser, code: &str) -> Response {
+        let page = body_text(browser.get(OLD_CODE).await).await;
+        let mut fields = hidden_fields(&page, OLD_CODE);
+        fields.push(("code".to_string(), code.to_string()));
+        browser.post_form(OLD_CODE, &fields).await
+    }
+
+    async fn answer_passkey(
+        &self,
+        browser: &mut Browser,
+        step: &str,
+        key: &TestAuthenticator,
+    ) -> (StatusCode, String) {
+        let page = body_text(browser.get(step).await).await;
+        let token = page_token(&page);
+        let headers = [("x-csrf-token", token.as_str())];
+        let begun = browser
+            .post_json(&format!("{step}/begin"), &serde_json::json!({}), &headers)
+            .await;
+        let begun = body_text(begun).await;
+        let options: serde_json::Value = serde_json::from_str(&begun).expect("options");
+        let challenge = URL_SAFE_NO_PAD
+            .decode(options["challenge"].as_str().expect("challenge"))
+            .expect("base64");
+        let (client_data, auth_data, signature, _) =
+            key.build_verified_authentication_response(&challenge, ORIGIN, 1, None);
+        let answer = serde_json::json!({
+            "credential_id": options["allowCredentials"][0]["id"],
+            "client_data_json": URL_SAFE_NO_PAD.encode(client_data),
+            "authenticator_data": URL_SAFE_NO_PAD.encode(auth_data),
+            "signature": URL_SAFE_NO_PAD.encode(signature),
+        });
+        let resp = browser
+            .post_json(&format!("{step}/complete"), &answer, &headers)
+            .await;
+        (resp.status(), body_text(resp).await)
+    }
+
     async fn answer_code(&self, browser: &mut Browser, code: &str) -> Response {
         let page = body_text(browser.get(TOTP_STEP).await).await;
         let mut fields = hidden_fields(&page, TOTP_STEP);
@@ -599,7 +651,166 @@ async fn a_withdrawn_passkey_does_not_count_as_a_second_factor() {
         rig.set_realm(&["totp"], realm_requires);
         let client = rig.client("authorization_code", client_requires);
         assert_eq!(rig.authorize(&mut browser, &client).await, ENROL_MFA);
+        assert_eq!(
+            rig.set_up_page_leads_to(&mut browser).await.as_deref(),
+            Some(OLD_PASSKEY),
+            "the withdrawn passkey is asked for before set-up"
+        );
     }
+}
+
+#[tokio::test]
+async fn a_withdrawn_passkey_opens_the_set_up_of_an_allowed_method_once() {
+    let rig = rig(&[], false).await;
+    rig.set_password();
+    let key = rig.enrol_passkey(true);
+    rig.set_realm(&["totp"], true);
+
+    let (mut browser, resp) = rig.password_step().await;
+    assert_eq!(location(&resp).as_deref(), Some(ENROL_MFA));
+    assert_eq!(
+        rig.set_up_page_leads_to(&mut browser).await.as_deref(),
+        Some(OLD_PASSKEY)
+    );
+    let page = body_text(browser.get(OLD_PASSKEY).await).await;
+    assert!(page.contains("one last time"), "{page}");
+    assert!(page.contains("your administrator can reset"), "{page}");
+
+    let stranger = TestAuthenticator::new(RP_ID);
+    let (status, text) = rig
+        .answer_passkey(&mut browser, OLD_PASSKEY, &stranger)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{text}");
+    assert_eq!(
+        rig.set_up_page_leads_to(&mut browser).await.as_deref(),
+        Some(OLD_PASSKEY)
+    );
+
+    let (status, text) = rig.answer_passkey(&mut browser, OLD_PASSKEY, &key).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains(ENROL_MFA), "{text}");
+    assert!(!browser.has_cookie(SESSION), "the passkey signs nobody in");
+    let resp = rig.enrol_totp_in_flow(&mut browser).await;
+    assert_eq!(location(&resp).as_deref(), Some("/ui"));
+    assert!(browser.has_cookie(SESSION));
+
+    let (_, resp) = rig.password_step().await;
+    assert_eq!(resp.status(), StatusCode::OK, "the new code is asked for");
+}
+
+#[tokio::test]
+async fn an_mfa_app_asks_for_a_withdrawn_totp_before_set_up() {
+    for from_inbox in [true, false] {
+        let rig = rig(&[], false).await;
+        rig.enable_email_codes();
+        let totp = rig.enrol_totp();
+        rig.set_realm(&["webauthn", "email_otp"], false);
+        let mut browser = if from_inbox {
+            rig.follow_magic_link().await.0
+        } else {
+            rig.signed_in(SignInMethod::Password, MfaProof::EmailOtp).0
+        };
+        assert!(browser.has_cookie(SESSION));
+        let client = rig.client("authorization_code", true);
+        assert_eq!(rig.authorize(&mut browser, &client).await, ENROL_MFA);
+        assert_eq!(
+            rig.set_up_page_leads_to(&mut browser).await.as_deref(),
+            Some(OLD_CODE)
+        );
+        let token = page_token(&body_text(browser.get(OLD_CODE).await).await);
+        let begun = browser
+            .post_json(
+                &format!("{ENROL_MFA}/passkey/begin"),
+                &serde_json::json!({}),
+                &[("x-csrf-token", token.as_str())],
+            )
+            .await;
+        assert_eq!(begun.status(), StatusCode::CONFLICT, "no set-up yet");
+        let refused = rig.answer_old_code(&mut browser, "000000").await;
+        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+
+        let code = if from_inbox {
+            totp_code(&totp.secret, 1)
+        } else {
+            totp.recovery_codes[0].clone()
+        };
+        let resp = rig.answer_old_code(&mut browser, &code).await;
+        assert_eq!(location(&resp).as_deref(), Some(ENROL_MFA));
+        let page = body_text(browser.get(ENROL_MFA).await).await;
+        assert!(page.contains("data-ra-passkey"), "a passkey is offered");
+    }
+}
+
+#[tokio::test]
+async fn approving_a_device_asks_for_a_withdrawn_factor_before_set_up() {
+    let rig = rig(&[], false).await;
+    rig.enrol_totp();
+    rig.enable_email_codes();
+    rig.set_realm(&["webauthn", "email_otp"], false);
+    let client = rig.client("urn:ietf:params:oauth:grant-type:device_code", true);
+    let user_code = rig.start_device(&client);
+    let (mut browser, _) = rig.signed_in(SignInMethod::Inbox, MfaProof::None);
+    assert_eq!(
+        rig.approve_device(&mut browser, &user_code).await,
+        ENROL_MFA
+    );
+    assert_eq!(
+        rig.set_up_page_leads_to(&mut browser).await.as_deref(),
+        Some(OLD_CODE)
+    );
+}
+
+#[tokio::test]
+async fn an_administrator_asking_for_set_up_does_not_skip_a_withdrawn_factor() {
+    let rig = rig(&[], false).await;
+    rig.set_password();
+    rig.enrol_passkey(true);
+    rig.set_realm(&["totp"], false);
+    rig.update_user(&UpdateUserRequest {
+        required_actions: Some(vec![RequiredAction::EnrollMfa]),
+        ..Default::default()
+    });
+    let (mut browser, resp) = rig.password_step().await;
+    assert_eq!(location(&resp).as_deref(), Some(ENROL_MFA));
+    assert_eq!(
+        rig.set_up_page_leads_to(&mut browser).await.as_deref(),
+        Some(OLD_PASSKEY)
+    );
+    let page = body_text(browser.get(OLD_PASSKEY).await).await;
+    let token = page_token(&page);
+    let fields = [("code", "123456"), ("_csrf", token.as_str())]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+    let resp = browser.post_form(ENROL_MFA, &fields).await;
+    assert_eq!(location(&resp).as_deref(), Some(ENROL_MFA));
+}
+
+#[tokio::test]
+async fn a_passkey_made_mandatory_during_the_code_step_is_asked_for_next() {
+    let rig = rig(&[], false).await;
+    rig.set_password();
+    let totp = rig.enrol_totp();
+    let key = rig.enrol_passkey(true);
+    let (mut browser, _) = rig.password_step().await;
+    rig.h
+        .identity()
+        .update_realm(
+            &rig.realm,
+            &UpdateRealmRequest {
+                config: Some(RealmConfig {
+                    webauthn_required: Some(true),
+                    ..realm_config(&[], true)
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("update realm");
+    let resp = rig
+        .answer_code(&mut browser, &totp_code(&totp.secret, 1))
+        .await;
+    assert_eq!(location(&resp).as_deref(), Some(PASSKEY_STEP));
+    let (status, text) = rig.answer_passkey(&mut browser, PASSKEY_STEP, &key).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(browser.has_cookie(SESSION));
 }
 
 #[tokio::test]

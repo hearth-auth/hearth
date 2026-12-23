@@ -1,10 +1,15 @@
 mod email_otp;
 mod enroll_email_otp;
 mod enroll_mfa;
+mod old_factor;
 mod passkey;
 mod update_password;
 mod verify_email;
 
+pub use old_factor::{
+    old_code_form, old_code_submit, old_passkey_begin, old_passkey_complete, old_passkey_form,
+    old_recovery_code_form, OldCodeForm,
+};
 pub use passkey::{passkey_begin, passkey_complete, PasskeyRegistrationBody};
 
 use std::sync::Arc;
@@ -19,8 +24,8 @@ use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{ClientId, FormSecret, RealmId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::ra_token::{self, OidcParams};
-use crate::identity::RequiredAction;
 use crate::identity::{MfaProof, SessionContext, SignInMethod, SignInStep, UpdateUserRequest};
+use crate::identity::{RequiredAction, SecondFactor};
 use crate::protocol::client_info::PeerAddr;
 use crate::protocol::web::auth::{issue_auth_cookies, FirstFactor, IssuedCookies};
 
@@ -304,6 +309,7 @@ pub(super) async fn start_browser_actions(
             mfa_proof,
             inbox_first_factor,
             ctx.sign_in,
+            scope.set_up.is_some(),
             None,
             now,
         )
@@ -542,32 +548,32 @@ pub async fn resume_oidc_flow(
     response
 }
 
-pub async fn next_required_action(
+async fn next_required_action(
     state: &Arc<WebState>,
     realm: &RealmId,
-    user_sub: &str,
-    mut remaining: Vec<RequiredAction>,
-    oidc_params: Option<OidcParams>,
-    browser_return_to: Option<String>,
-    mfa_proof: MfaProof,
-    inbox_first_factor: bool,
-    sign_in: SignInMethod,
-    flow: &str,
+    mut claims: ra_token::RaClaims,
     secure: bool,
     now: Timestamp,
 ) -> Response {
-    remaining.sort_by_key(|a| a.priority());
-    let next = remaining[0];
+    claims.pending_actions.sort_by_key(|a| a.priority());
+    let next = claims.pending_actions[0];
 
-    let Ok(user_uuid) = uuid::Uuid::parse_str(user_sub) else {
+    let Ok(user_uuid) = uuid::Uuid::parse_str(&claims.sub) else {
         return handlers_common::server_error();
     };
     let user_id = UserId::new(user_uuid);
 
-    let token = if let Some(oidc) = oidc_params {
+    let token = if let Some(oidc) = claims.oidc_params {
         match state
             .identity
-            .generate_ra_token(realm, &user_id, remaining, oidc, Some(flow), now)
+            .generate_ra_token(
+                realm,
+                &user_id,
+                claims.pending_actions,
+                oidc,
+                Some(&claims.flow),
+                now,
+            )
             .await
         {
             Ok(t) => t,
@@ -582,12 +588,13 @@ pub async fn next_required_action(
             .generate_browser_ra_token(
                 realm,
                 &user_id,
-                remaining,
-                browser_return_to,
-                mfa_proof,
-                inbox_first_factor,
-                sign_in,
-                Some(flow),
+                claims.pending_actions,
+                claims.browser_return_to,
+                claims.mfa_proof,
+                claims.inbox_first_factor,
+                claims.sign_in,
+                claims.old_factor_proved,
+                Some(&claims.flow),
                 now,
             )
             .await
@@ -676,7 +683,9 @@ async fn inject_enroll_mfa_if_needed(
             );
         })?;
     let set_up = match step {
-        SignInStep::Enrol(_) | SignInStep::NothingOffered => true,
+        SignInStep::Enrol(_)
+        | SignInStep::NothingOffered
+        | SignInStep::Prove(SecondFactor::WithdrawnTotp | SecondFactor::WithdrawnPasskey) => true,
         SignInStep::VerifyPasskeyUser => client_id.is_some(),
         SignInStep::Done | SignInStep::Prove(_) => false,
     };
@@ -843,34 +852,15 @@ pub async fn verify_email_confirm_submit(
 async fn advance_flow(
     state: &Arc<WebState>,
     realm: &RealmId,
-    claims: ra_token::RaClaims,
+    mut claims: ra_token::RaClaims,
     done: RequiredAction,
     client: &SessionContext,
     secure: bool,
     now: Timestamp,
 ) -> Response {
-    let remaining: Vec<RequiredAction> = claims
-        .pending_actions
-        .iter()
-        .copied()
-        .filter(|a| *a != done)
-        .collect();
-    if !remaining.is_empty() {
-        return next_required_action(
-            state,
-            realm,
-            &claims.sub,
-            remaining,
-            claims.oidc_params,
-            claims.browser_return_to,
-            claims.mfa_proof,
-            claims.inbox_first_factor,
-            claims.sign_in,
-            &claims.flow,
-            secure,
-            now,
-        )
-        .await;
+    claims.pending_actions.retain(|a| *a != done);
+    if !claims.pending_actions.is_empty() {
+        return next_required_action(state, realm, claims, secure, now).await;
     }
     if let Err(e) = state
         .identity

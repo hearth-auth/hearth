@@ -11,7 +11,7 @@ use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::ra_token;
 use crate::identity::SessionContext;
-use crate::identity::{FactorEnrolment, RequiredAction};
+use crate::identity::{FactorEnrolment, RequiredAction, SecondFactor};
 use crate::protocol::client_info::PeerAddr;
 
 use super::super::handlers_common;
@@ -19,8 +19,9 @@ use super::super::WebState;
 
 use super::passkey::render_enroll_passkey_page;
 use super::{
-    advance_flow, clear_persisted_action, client_context, mfa_requirement_for, ra_form_ok,
-    ra_form_refused, ra_form_token, read_ra_cookie, skip_satisfied_action,
+    advance_flow, clear_persisted_action, client_context, mfa_requirement_for, ra_claims_user_id,
+    ra_form_ok, ra_form_refused, ra_form_token, read_ra_cookie, skip_satisfied_action,
+    validated_ra_session_at,
 };
 
 #[derive(Template)]
@@ -56,6 +57,7 @@ pub(super) enum EnrollMfaStatus {
     Satisfied,
     NeedsPasskey,
     NeedsTotp,
+    ProveOld(SecondFactor),
     NothingOffered { required: bool },
 }
 
@@ -74,6 +76,11 @@ pub(super) async fn enroll_mfa_status(
         })?;
     if factors.holds_a_factor_beside(claims.opened_by(), claims.proof()) {
         return Ok(EnrollMfaStatus::Satisfied);
+    }
+    if !claims.old_factor_proved() {
+        if let Some(factor) = factors.withdrawn_before_set_up(claims.opened_by(), claims.proof()) {
+            return Ok(EnrollMfaStatus::ProveOld(factor));
+        }
     }
     match factors.enrolment() {
         Some(FactorEnrolment::Totp) => Ok(EnrollMfaStatus::NeedsTotp),
@@ -137,6 +144,13 @@ async fn enroll_mfa_gate(
     let reason = match enroll_mfa_status(state, realm, user_id, &claims).await {
         Err(()) => return Some(handlers_common::server_error()),
         Ok(EnrollMfaStatus::NeedsTotp) => return None,
+        Ok(EnrollMfaStatus::ProveOld(factor)) => {
+            let page = match factor {
+                SecondFactor::WithdrawnPasskey => super::old_factor::PASSKEY_PAGE,
+                _ => super::old_factor::CODE_PAGE,
+            };
+            return Some(Redirect::to(page).into_response());
+        }
         Ok(EnrollMfaStatus::NeedsPasskey) => {
             return Some(render_enroll_passkey_page(state, headers));
         }
@@ -302,37 +316,20 @@ pub async fn enroll_mfa_submit(
     if read_ra_cookie(&headers).is_some() && !ra_form_ok(&state, &headers, &form.csrf) {
         return ra_form_refused();
     }
-    let Some(token_str) = read_ra_cookie(&headers) else {
-        return handlers_common::bad_request("No active required-action session");
-    };
-
-    let Some(realm_str) = ra_token::extract_realm_unchecked(&token_str) else {
-        return handlers_common::bad_request("Malformed RA session token");
-    };
-    let Ok(realm_uuid) = uuid::Uuid::parse_str(&realm_str) else {
-        return handlers_common::bad_request("Malformed realm in RA session token");
-    };
-    let realm = RealmId::new(realm_uuid);
-
     let now = state.clock.now();
-    let claims = match state
-        .identity
-        .validate_ra_token(&realm, &token_str, now)
-        .await
+    let (realm, claims, _) = match validated_ra_session_at(&state, &headers, now).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    let user_id = match ra_claims_user_id(&claims) {
+        Ok(user_id) => user_id,
+        Err(response) => return response,
+    };
+    if let Ok(EnrollMfaStatus::ProveOld(_)) =
+        enroll_mfa_status(&state, &realm, &user_id, &claims).await
     {
-        Ok(c) => c,
-        Err(ra_token::RaTokenError::Expired) => {
-            return handlers_common::bad_request("Required-action session has expired");
-        }
-        Err(_) => {
-            return handlers_common::bad_request("Invalid required-action session token");
-        }
-    };
-
-    let Ok(user_uuid) = uuid::Uuid::parse_str(&claims.sub) else {
-        return handlers_common::server_error();
-    };
-    let user_id = UserId::new(user_uuid);
+        return Redirect::to("/required-action/enroll-mfa").into_response();
+    }
     let realm_clone = realm.clone();
     let user_id_clone = user_id.clone();
     let code = form.code.trim().to_string();

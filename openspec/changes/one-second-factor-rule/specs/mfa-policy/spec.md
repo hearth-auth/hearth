@@ -30,7 +30,7 @@ The rule SHALL give the answers of this table. "Optional" and "required" are the
 - **THEN** the sign-in completes without an e-mail code, and the session records no second factor
 
 ### Requirement: A withdrawn method does not count
-A factor whose method is absent from the realm's `mfa_methods` SHALL NOT count as held and SHALL NOT be asked for before an offered factor. If TOTP is withdrawn and the user holds no other offered factor that the sign-in can use, a TOTP code or recovery code SHALL be accepted only to start the set-up of an offered method. It SHALL NOT open a session. If the realm offers no method that the user can set up, the page SHALL say so.
+A factor whose method is absent from the realm's `mfa_methods` SHALL NOT count as held and SHALL NOT be asked for before an offered factor. If TOTP is withdrawn and the user holds no other offered factor that the sign-in can use, a TOTP code or recovery code SHALL be accepted only to start the set-up of an offered method. It SHALL NOT open a session. If the realm offers no method that the user can set up, the page SHALL say so. The set-up of TOTP or a passkey SHALL NOT be offered while the user holds a withdrawn TOTP or passkey that the sign-in has not proved.
 
 #### Scenario: Another offered factor is held
 - **WHEN** a realm withdraws TOTP and a user holds TOTP and an offered passkey
@@ -39,6 +39,22 @@ A factor whose method is absent from the realm's `mfa_methods` SHALL NOT count a
 #### Scenario: TOTP was the only factor
 - **WHEN** a realm offers only passkeys and a user who holds only TOTP signs in with a password and a valid TOTP code
 - **THEN** Hearth opens no session and shows the set-up of a passkey
+
+#### Scenario: A withdrawn factor is asked for before set-up
+- **WHEN** Hearth would offer the set-up of TOTP or a passkey to a user who holds a TOTP or a passkey that the realm withdrew and that this sign-in has not proved
+- **THEN** it first asks for the withdrawn factor once, and offers the set-up only after the user has proved it
+
+#### Scenario: Withdrawn TOTP beside e-mail codes at an application that requires MFA
+- **WHEN** a user who holds e-mail codes and a withdrawn TOTP signs in without the TOTP and opens an application that requires MFA
+- **THEN** Hearth asks for a TOTP code or recovery code before it shows the set-up page
+
+#### Scenario: A withdrawn passkey in a realm that requires MFA
+- **WHEN** a realm that requires MFA offers only TOTP and a user who holds only a passkey signs in with a password
+- **THEN** Hearth asks for the passkey, opens no session with it, and then shows the set-up of TOTP
+
+#### Scenario: The withdrawn factor cannot be used any more
+- **WHEN** Hearth asks for a withdrawn factor
+- **THEN** the page says that an administrator can reset the second factors of the user
 
 #### Scenario: Pending set-up of a method that is not offered
 - **WHEN** a user has a pending `ENROLL_EMAIL_OTP` action in a realm that does not offer `email_otp`
@@ -54,3 +70,7 @@ When an application or a device approval requires MFA and the user holds no fact
 #### Scenario: Device approval
 - **WHEN** a user with no second factor approves a device for an application that requires MFA
 - **THEN** Hearth shows the set-up first, and the device gets no token until the user has proved the new factor and approved again
+
+#### Scenario: The realm makes passkeys mandatory during a sign-in
+- **WHEN** a realm turns on `webauthn_required` after a user who holds a passkey gave the password and before the TOTP code
+- **THEN** a valid TOTP code leads to the passkey step
