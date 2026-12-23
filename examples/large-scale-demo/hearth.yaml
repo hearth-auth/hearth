@@ -64,6 +64,7 @@ realms:
     applications:
       acme-portal:
         name: "Acme Portal"
+        trust_level: first_party
         confidential: false           # public client; PKCE required
         redirect_uris:
           - "http://127.0.0.1:8420/callback"
@@ -103,6 +104,7 @@ realms:
     applications:
       globex-app:
         name: "Globex App"
+        trust_level: first_party
         confidential: false
         redirect_uris:
           - "http://127.0.0.1:8420/callback"
@@ -134,6 +136,7 @@ realms:
     applications:
       initech-tps:
         name: "Initech TPS"
+        trust_level: first_party
         confidential: false
         redirect_uris:
           - "http://127.0.0.1:8420/callback"
@@ -151,6 +154,7 @@ realms:
     applications:
       umbrella-console:
         name: "Umbrella Console"
+        trust_level: first_party
         confidential: false
         redirect_uris:
           - "http://127.0.0.1:8420/callback"

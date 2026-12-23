@@ -139,7 +139,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_realm_to_configure(realm_id)?;
         let ext_prefix = keys::encode_federation_ext_prefix_for_idp(idp_id);
         let ext_end = keys::prefix_end(&ext_prefix);
         let ext_entries = self
@@ -310,9 +310,9 @@ impl FederationEngine for EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
         let reverse_key = keys::encode_federation_ext_key(idp_id, external_sub);
-        self.storage
-            .delete(realm_id, &reverse_key)
-            .map_err(Self::storage_err)?;
+        self.remove_sign_in_way(realm_id, user_id, &forward_key, &[reverse_key], || {
+            IdentityError::FederationNotLinked
+        })?;
         self.record_audit(
             realm_id,
             None,
@@ -320,9 +320,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
             "federation",
             &idp_id.as_uuid().to_string(),
         )?;
-        self.storage
-            .delete(realm_id, &forward_key)
-            .map_err(Self::storage_err)
+        Ok(())
     }
 
     fn find_user_by_external_identity(

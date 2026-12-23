@@ -30,6 +30,7 @@ realms:
     applications:
       spa:
         name: "SPA"
+        trust_level: first_party
         redirect_uris:
           - "https://spa.example.com/callback"
         grant_types:
@@ -289,8 +290,12 @@ async fn the_admin_api_refuses_to_change_a_yaml_declared_mode() {
         "access_token_authorization": "introspection",
     });
     let (status, resp) = patch_api(&h, &token, &realm, &body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{resp}");
+    assert_eq!(api_client(&h).client_name(), "API");
+
+    let body = serde_json::json!({ "access_token_authorization": "introspection" });
+    let (status, resp) = patch_api(&h, &token, &realm, &body).await;
     assert_eq!(status, StatusCode::OK, "{resp}");
-    assert_eq!(api_client(&h).client_name(), "Renamed API");
 }
 
 #[tokio::test]

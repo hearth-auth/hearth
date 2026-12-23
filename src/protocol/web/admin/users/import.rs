@@ -83,6 +83,7 @@ fn csv_import_columns(
 
 pub(super) async fn process_csv_import(
     state: &Arc<WebState>,
+    session: &crate::protocol::web::auth::UiSession,
     realm_id: &crate::core::RealmId,
     text: &str,
     col_email: &str,
@@ -137,30 +138,38 @@ pub(super) async fn process_csv_import(
             .unwrap_or("")
             .to_string();
 
-        import_csv_row(
-            state,
-            realm_id,
-            &mut summary,
-            line_num + 2,
-            &email,
-            &name,
-            &role_slug,
-        )
-        .await;
+        let row = ImportRow {
+            number: line_num + 2,
+            email: &email,
+            name: &name,
+            role_slug: &role_slug,
+        };
+        import_csv_row(state, session, realm_id, &mut summary, &row).await;
     }
 
     summary
 }
 
+struct ImportRow<'a> {
+    number: usize,
+    email: &'a str,
+    name: &'a str,
+    role_slug: &'a str,
+}
+
 async fn import_csv_row(
     state: &Arc<WebState>,
+    session: &crate::protocol::web::auth::UiSession,
     realm_id: &crate::core::RealmId,
     summary: &mut ImportSummary,
-    row: usize,
-    email: &str,
-    name: &str,
-    role_slug: &str,
+    row: &ImportRow<'_>,
 ) {
+    let ImportRow {
+        number: row,
+        email,
+        name,
+        role_slug,
+    } = *row;
     let existing = state
         .identity
         .search_users(
@@ -190,7 +199,11 @@ async fn import_csv_row(
                 remove_required_actions: Vec::new(),
                 email_otp_enabled: None,
             };
-            if let Err(e) = state.identity.update_user(realm_id, user.id(), &req).await {
+            if let Err(e) = state
+                .identity_as(session)
+                .update_user(realm_id, user.id(), &req)
+                .await
+            {
                 tracing::warn!(
                     error = %e,
                     email = %crate::identity::email::mask_email_address(email),
@@ -202,7 +215,7 @@ async fn import_csv_row(
                 return;
             }
         }
-        assign_role_by_slug(state, realm_id, user.id(), role_slug);
+        assign_role_by_slug(state, session, realm_id, user.id(), role_slug);
         summary.updated += 1;
     } else {
         let req = CreateUserRequest {
@@ -216,9 +229,9 @@ async fn import_csv_row(
             last_name: String::new(),
             attributes: BTreeMap::new(),
         };
-        match state.identity.create_user(realm_id, &req).await {
+        match state.identity_as(session).create_user(realm_id, &req).await {
             Ok(user) => {
-                assign_role_by_slug(state, realm_id, user.id(), role_slug);
+                assign_role_by_slug(state, session, realm_id, user.id(), role_slug);
                 summary.created += 1;
             }
             Err(e) => {
@@ -237,6 +250,7 @@ async fn import_csv_row(
 
 fn assign_role_by_slug(
     state: &Arc<WebState>,
+    session: &crate::protocol::web::auth::UiSession,
     realm_id: &crate::core::RealmId,
     user_id: &crate::core::UserId,
     role_slug: &str,
@@ -244,7 +258,7 @@ fn assign_role_by_slug(
     if role_slug.is_empty() {
         return;
     }
-    let Ok(page) = state.rbac.list_roles(realm_id, None, 500) else {
+    let Ok(page) = state.rbac.list_roles(realm_id, None, usize::MAX) else {
         return;
     };
     let roles = page.items;
@@ -260,7 +274,19 @@ fn assign_role_by_slug(
         scope: crate::rbac::Scope::Realm,
         assigned_by: None,
     };
-    if let Err(e) = crate::protocol::admin_auth::assign_role(state.rbac.as_ref(), realm_id, &req) {
-        tracing::warn!(error = %e, role_slug = %role_slug, "import assign_role failed");
+    match crate::protocol::admin_auth::assign_role(state.rbac.as_ref(), realm_id, &req) {
+        Ok(_) => super::audit_role_event(
+            state,
+            session,
+            realm_id,
+            user_id,
+            true,
+            "realm",
+            &realm_id.as_uuid().to_string(),
+            &role.name,
+        ),
+        Err(e) => {
+            tracing::warn!(error = %e, role_slug = %role_slug, "import assign_role failed");
+        }
     }
 }

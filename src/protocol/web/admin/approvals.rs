@@ -295,7 +295,7 @@ pub async fn admin_approval_approve(
         .and_then(|s| s.parse::<i64>().ok())
         .filter(|&n| n > 0);
 
-    let identity = state.identity.clone();
+    let identity = state.identity_as(&session);
     match identity
         .approve_approval_request(&realm_id, &request_id, ttl)
         .await
@@ -326,7 +326,7 @@ pub async fn admin_approval_deny(
     let realm_id = target.id().clone();
     let reason = form.reason.filter(|r| !r.trim().is_empty());
 
-    let identity = state.identity.clone();
+    let identity = state.identity_as(&session);
     match identity
         .deny_approval_request(&realm_id, &request_id, reason)
         .await

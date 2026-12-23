@@ -195,6 +195,7 @@ impl GroupEngine for EmbeddedRbacEngine {
         group_id: &GroupId,
         member: &GroupMember,
     ) -> Result<GroupMembership, RbacError> {
+        let _guard = self.lock_writes();
         if self.load_group(realm_id, group_id)?.is_none() {
             return Err(RbacError::GroupNotFound);
         }
@@ -202,9 +203,8 @@ impl GroupEngine for EmbeddedRbacEngine {
             if self.load_group(realm_id, g)?.is_none() {
                 return Err(RbacError::GroupNotFound);
             }
+            self.check_nested_group(realm_id, group_id, g)?;
         }
-
-        self.check_group_no_cycle(realm_id, group_id, member)?;
 
         let now = self.clock.now();
         let membership = GroupMembership {
@@ -249,24 +249,15 @@ impl GroupEngine for EmbeddedRbacEngine {
         &self,
         realm_id: &RealmId,
         group_id: &GroupId,
-        _cursor: Option<&str>,
+        cursor: Option<&str>,
         limit: usize,
     ) -> Result<Page<GroupMember>, RbacError> {
         let prefix = keys::gm_forward_scan_prefix(group_id);
-        let end = keys::prefix_end(&prefix);
-        let entries = self.store.scan(realm_id, &prefix, &end)?;
-
-        let mut items = Vec::new();
-        for entry in entries {
-            if items.len() >= limit {
-                break;
-            }
-            let m: GroupMember = Self::de(&entry.value)?;
-            items.push(m);
-        }
-        Ok(Page {
-            items,
-            next_cursor: None,
-        })
+        let (entries, next_cursor) = self.page_of(realm_id, &prefix, cursor, limit)?;
+        let items = entries
+            .iter()
+            .map(|entry| Self::de(&entry.value))
+            .collect::<Result<_, _>>()?;
+        Ok(Page { items, next_cursor })
     }
 }

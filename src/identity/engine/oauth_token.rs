@@ -74,8 +74,12 @@ impl EmbeddedIdentityEngine {
         let id_token_signer =
             self.id_token_signer(realm_id, Some(&client), std::sync::Arc::clone(&signing_key))?;
 
-        let session =
-            self.create_derived_session(realm_id, &stored_code.user_id, stored_code.mfa_proof)?;
+        let session = self.create_derived_session(
+            realm_id,
+            &stored_code.user_id,
+            stored_code.mfa_proof,
+            stored_code.auth_time,
+        )?;
         if let Some(authorizing) = stored_code.authorizing_session_id.as_ref() {
             self.link_token_session(realm_id, session.id(), authorizing)?;
         }
@@ -168,6 +172,11 @@ impl EmbeddedIdentityEngine {
         Self::refuse_inactive_client(&client)?;
         if !client.allows_grant_type(crate::identity::oidc::GRANT_AUTHORIZATION_CODE) {
             return Err(IdentityError::UnsupportedGrantType);
+        }
+        if !client.redirect_uris().contains(&stored_code.redirect_uri)
+            || self.issued_before_client_cutoff(realm_id, stored_code)?
+        {
+            return Err(IdentityError::InvalidAuthorizationCode);
         }
 
         Self::require_dpop_for_bound_client(Some(&client), request.dpop_jkt.as_deref())?;

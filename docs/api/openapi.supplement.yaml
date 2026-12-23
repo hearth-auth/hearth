@@ -397,9 +397,11 @@ paths:
         First-party tokens only: a token issued to a third-party client is
         refused with 403 `forbidden`. Requires a step-up proof. An access
         token alone is one factor, so enrolling with it would turn a stolen
-        token into a permanent credential. Supply exactly one of `password`,
-        `totp_code`, or `assertion`. An account that holds none of those
-        credentials needs no proof.
+        token into a permanent credential. An account that holds TOTP or a
+        passkey supplies `totp_code`, or an `assertion` that verified the user;
+        an account that holds only a password supplies `password`. An account
+        that holds none of them, or whose user proved a second factor at
+        sign-in, needs no field within 5 minutes of the sign-in.
       operationId: webauthnRegisterBegin
       tags: [Auth]
       security:
@@ -586,10 +588,14 @@ paths:
                   sign_count:
                     type: integer
                     format: int64
+        "401":
+          description: The user is not active.
         "403":
           description: >
-            The caller is challenged: resend with a solved `captcha_token`.
-            `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`.
+            The realm is suspended or does not allow sign-in with a passkey,
+            or the caller is challenged: then `error_code` is
+            `HEARTH_ABUSE_CHALLENGE_REQUIRED`, and the caller resends with a
+            solved `captcha_token`.
         "429":
           description: >
             Rate limited (`HEARTH_RATE_LIMITED`); retry after `Retry-After`
@@ -615,10 +621,11 @@ paths:
     delete:
       summary: Delete a WebAuthn credential
       description: >-
-        First-party tokens only. The body MUST carry a step-up proof — the
-        account password, a current TOTP code, or an assertion from an
-        enrolled passkey — as enrolment does; without one the answer is
-        403 step_up_required.
+        First-party tokens only. The body MUST carry the same step-up proof
+        as enrolment: a current TOTP code, or an assertion from an enrolled
+        passkey that verified the user. Without one the answer is
+        403 step_up_required, unless the user proved a second factor at a
+        sign-in within the last 5 minutes.
       operationId: webauthnDeleteCredential
       tags: [Auth]
       security:
@@ -658,6 +665,11 @@ paths:
           description: Credential deleted
         "403":
           description: Missing or wrong step-up proof (step_up_required), or a third-party client's token
+        "409":
+          description: >
+            The passkey is the last way to sign in to the account
+            (`error_code` `HEARTH_LAST_SIGN_IN_METHOD`). Add a password,
+            another passkey or an outside sign-in first.
         "429":
           description: >
             `too_many_attempts` (`error_code` `HEARTH_RATE_LIMITED`) — the
@@ -1447,6 +1459,7 @@ paths:
           content: {application/json: {schema: {$ref: '#/components/schemas/AdminRole'}}}
         "400": {description: "Invalid name, permission or parent role"}
         "409": {description: A role with this name exists}
+        "413": {description: "`resource_exhausted`: the chain of parent roles would be more than 10 levels deep"}
   /admin/roles/{id}:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string}}
@@ -1471,7 +1484,9 @@ paths:
         "200":
           description: The updated role
           content: {application/json: {schema: {$ref: '#/components/schemas/AdminRole'}}}
+        "400": {description: "Invalid field, or `cycle_detected`: the role would inherit from itself"}
         "404": {description: No such role in the realm}
+        "413": {description: "`resource_exhausted`: the chain of parent roles would be more than 10 levels deep"}
     delete:
       summary: Delete a role
       operationId: adminDeleteRole
@@ -1568,8 +1583,10 @@ paths:
         "201":
           description: The new membership
           content: {application/json: {schema: {$ref: '#/components/schemas/AdminGroupMembership'}}}
-        "400": {description: Invalid member type or id}
+        "400": {description: "Invalid member type or id, or `cycle_detected`: the group would contain itself"}
+        "403": {description: "The group holds permissions the caller lacks, or the member holds admin permissions the caller lacks"}
         "404": {description: No such group in the realm}
+        "413": {description: "`resource_exhausted`: the nested groups would be more than 10 levels deep"}
   /admin/users/{id}/roles:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string}}

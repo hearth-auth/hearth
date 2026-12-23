@@ -420,8 +420,7 @@ pub async fn admin_group_detail(
         }
     };
 
-    let members = build_group_member_views(&state, target.id(), &group_id);
-    let member_count = members.len();
+    let (members, member_count) = build_group_member_views(&state, target.id(), &group_id);
 
     let role_assignments_raw = state
         .rbac
@@ -514,7 +513,7 @@ fn group_member_user_ids(
 ) -> std::collections::HashSet<uuid::Uuid> {
     state
         .rbac
-        .list_group_members(realm_id, group_id, None, 1000)
+        .list_group_members(realm_id, group_id, None, usize::MAX)
         .map(|p| {
             p.items
                 .into_iter()
@@ -527,20 +526,28 @@ fn group_member_user_ids(
         .unwrap_or_default()
 }
 
+const MEMBER_ROWS: usize = 500;
+
 fn build_group_member_views(
     state: &Arc<WebState>,
     realm_id: &RealmId,
     group_id: &GroupId,
-) -> Vec<GroupMemberView> {
-    let page = match state.rbac.list_group_members(realm_id, group_id, None, 500) {
+) -> (Vec<GroupMemberView>, usize) {
+    let page = match state
+        .rbac
+        .list_group_members(realm_id, group_id, None, usize::MAX)
+    {
         Ok(p) => p,
         Err(e) => {
             tracing::warn!(error = %e, "list_group_members failed");
-            return Vec::new();
+            return (Vec::new(), 0);
         }
     };
-    page.items
+    let count = page.items.len();
+    let views = page
+        .items
         .into_iter()
+        .take(MEMBER_ROWS)
         .map(|m| match m {
             GroupMember::User(uid) => match state.identity.get_user(realm_id, &uid) {
                 Ok(Some(u)) => GroupMemberView {
@@ -571,7 +578,8 @@ fn build_group_member_views(
                 },
             },
         })
-        .collect()
+        .collect();
+    (views, count)
 }
 
 #[derive(Template)]
@@ -890,7 +898,7 @@ pub async fn admin_group_member_add(
                 &target.0,
                 &group_id,
                 "member_add",
-                Some(metadata),
+                Some(&metadata),
             );
             super::templates::redirect_with_flash(
                 &format!(
@@ -959,7 +967,7 @@ pub async fn admin_group_member_remove(
                 &target.0,
                 &group_id,
                 "member_remove",
-                Some(metadata),
+                Some(&metadata),
             );
             if is_htmx {
                 super::templates::htmx_toast_response("Member removed", "success")
@@ -1106,16 +1114,15 @@ pub async fn admin_group_role_unassign(
         "/ui/admin/realms/{realm_name}/groups/{}?tab=roles",
         group_id.as_uuid()
     );
-    let Ok(assign_uuid) = aid.parse::<uuid::Uuid>() else {
-        return super::handlers_common::not_found("Assignment not found");
-    };
-    let assignment_id = crate::rbac::AssignmentId::new(assign_uuid);
-    match state.rbac.unassign_role(target.id(), &assignment_id) {
+    let holder = crate::rbac::Subject::Group(group_id.clone());
+    match super::remove_held_role(&state, &session, target.id(), &holder, &aid) {
         Ok(()) => {
-            audit_group_role_event(&state, &session, target.id(), &group_id, false, &aid);
             super::templates::redirect_with_flash(&detail_url, "Role removed.", "success", secure)
         }
-        Err(e) => {
+        Err(super::RoleNotRemoved::NotHeld) => {
+            super::handlers_common::not_found("Assignment not found")
+        }
+        Err(super::RoleNotRemoved::Failed(e)) => {
             tracing::warn!(error = %e, "group unassign_role failed");
             super::templates::redirect_with_flash(
                 &detail_url,
@@ -1135,26 +1142,20 @@ fn audit_group_role_event(
     assigned: bool,
     role: &str,
 ) {
-    use crate::audit::{AuditAction, CreateAuditEvent};
+    use crate::audit::AuditAction;
     let action = if assigned {
         AuditAction::RoleAssigned
     } else {
         AuditAction::RoleRevoked
     };
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: realm_id.clone(),
-        actor: session.user_id.as_uuid().to_string(),
+    super::record_change(
+        state,
+        session,
+        realm_id,
         action,
-        resource_type: "group".to_string(),
-        resource_id: group_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-            "via": "ui",
-            "subject_type": "group",
-            "role": role,
-        }))),
-    }) {
-        tracing::warn!(error = %e, "group role audit append failed");
-    }
+        ("group", group_id.as_uuid()),
+        &serde_json::json!({ "subject_type": "group", "role": role }),
+    );
 }
 
 fn audit_group_event(
@@ -1163,9 +1164,9 @@ fn audit_group_event(
     target_realm: &Realm,
     group_id: &GroupId,
     op: &'static str,
-    extra_metadata: Option<serde_json::Value>,
+    extra_metadata: Option<&serde_json::Value>,
 ) {
-    use crate::audit::{AuditAction, CreateAuditEvent};
+    use crate::audit::AuditAction;
     let action = match op {
         "create" => AuditAction::GroupCreated,
         "update" => AuditAction::GroupUpdated,
@@ -1174,23 +1175,20 @@ fn audit_group_event(
         "member_remove" => AuditAction::GroupMemberRemoved,
         _ => return,
     };
-    let metadata = extra_metadata.unwrap_or_else(|| serde_json::json!({ "via": "ui" }));
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: target_realm.id().clone(),
-        actor: session.user_id.as_uuid().to_string(),
+    super::record_change(
+        state,
+        session,
+        target_realm.id(),
         action,
-        resource_type: "group".to_string(),
-        resource_id: group_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
-    }) {
-        tracing::warn!(error = %e, "group admin audit append failed");
-    }
+        ("group", group_id.as_uuid()),
+        &extra_metadata,
+    );
 }
 
 fn build_realm_available_roles(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {
     state
         .rbac
-        .list_roles(realm_id, None, 200)
+        .list_roles(realm_id, None, usize::MAX)
         .map(|p| p.items)
         .unwrap_or_default()
         .into_iter()
