@@ -95,6 +95,26 @@ impl FirstFactor {
     }
 
     #[must_use]
+    pub fn proof(self) -> crate::identity::MfaProof {
+        match self {
+            Self::VerifiedPasskey => crate::identity::MfaProof::ProvedWebAuthn,
+            Self::Passkey => crate::identity::MfaProof::PasskeyPossession,
+            Self::Password | Self::Federated | Self::Inbox => crate::identity::MfaProof::None,
+        }
+    }
+
+    #[must_use]
+    pub fn of_sign_in(method: crate::identity::SignInMethod) -> Self {
+        use crate::identity::SignInMethod;
+        match method {
+            SignInMethod::Unknown | SignInMethod::Password => Self::Password,
+            SignInMethod::Passkey => Self::Passkey,
+            SignInMethod::Inbox => Self::Inbox,
+            SignInMethod::Federated => Self::Federated,
+        }
+    }
+
+    #[must_use]
     pub fn sign_in_method(self) -> crate::identity::SignInMethod {
         use crate::identity::SignInMethod;
         match self {
@@ -543,6 +563,26 @@ pub struct UiSession {
     pub mfa_proof: crate::identity::MfaProof,
     pub sign_in: crate::identity::SignInMethod,
     pub authenticated_at: crate::core::Timestamp,
+}
+
+impl UiSession {
+    #[must_use]
+    pub fn signed_in(&self) -> crate::identity::SignedIn {
+        crate::identity::SignedIn {
+            at: self.authenticated_at,
+            proof: self.mfa_proof,
+            sign_in: self.sign_in,
+        }
+    }
+
+    pub(crate) fn as_admin(&self) -> crate::audit::AuditContext {
+        crate::audit::AuditContext {
+            actor: crate::audit::Actor::User(self.user_id.clone()),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "via": "ui" }),
+            )),
+        }
+    }
 }
 
 #[must_use]

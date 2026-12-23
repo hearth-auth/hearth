@@ -162,6 +162,15 @@ audit_actions! {
     ClusterMemberPromoted => "cluster_member_promoted", per_token: false;
     ClusterMemberRemoved => "cluster_member_removed", per_token: false;
     ClusterMemberReplaced => "cluster_member_replaced", per_token: false;
+    RoleCreated => "role_created", per_token: false;
+    RoleUpdated => "role_updated", per_token: false;
+    RoleDeleted => "role_deleted", per_token: false;
+    WebhookCreated => "webhook_created", per_token: false;
+    WebhookUpdated => "webhook_updated", per_token: false;
+    WebhookDeleted => "webhook_deleted", per_token: false;
+    ConfigUpdated => "config_updated", per_token: false;
+    PasswordEmailRequested => "password_email_requested", per_token: false;
+    SignInNoticeFailed => "sign_in_notice_failed", per_token: false;
 }
 
 impl std::fmt::Display for AuditAction {
@@ -237,6 +246,7 @@ impl AuditAction {
             | Self::RequiredActionCompleted
             | Self::RequiredActionAutoCleared
             | Self::BreachCheckUnavailable
+            | Self::SignInNoticeFailed
             | Self::SessionLimitEnforced
             | Self::SessionEvicted
             | Self::AbuseDetected
@@ -263,7 +273,13 @@ impl AuditAction {
             | Self::AuditLogPruned
             | Self::MfaEnabled
             | Self::ClusterMemberAdded
-            | Self::ClusterMemberPromoted => LogOnly,
+            | Self::ClusterMemberPromoted
+            | Self::RoleCreated
+            | Self::RoleUpdated
+            | Self::WebhookCreated
+            | Self::WebhookUpdated
+            | Self::ConfigUpdated
+            | Self::PasswordEmailRequested => LogOnly,
             Self::UserDeleted
             | Self::CredentialChanged
             | Self::SessionRevoked
@@ -298,7 +314,9 @@ impl AuditAction {
             | Self::AgentDelegation
             | Self::MfaDisabled
             | Self::ClusterMemberRemoved
-            | Self::ClusterMemberReplaced => FailOperation,
+            | Self::ClusterMemberReplaced
+            | Self::RoleDeleted
+            | Self::WebhookDeleted => FailOperation,
         }
     }
 }
@@ -418,6 +436,11 @@ mod tests {
                 AuditAction::ClusterMemberReplaced,
                 "cluster_member_replaced",
                 AuditFailurePolicy::FailOperation,
+            ),
+            (
+                AuditAction::SignInNoticeFailed,
+                "sign_in_notice_failed",
+                AuditFailurePolicy::LogOnly,
             ),
         ];
         for (action, name, policy) in actions {

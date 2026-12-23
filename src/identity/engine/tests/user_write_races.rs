@@ -1,5 +1,7 @@
 use super::*;
 
+mod account_takeover;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -132,6 +134,7 @@ impl StorageEngine for HookedStorage {
 pub(super) struct Fixture {
     _dir: tempfile::TempDir,
     pub(super) storage: Arc<HookedStorage>,
+    pub(super) clock: Arc<FakeClock>,
     pub(super) engine: Arc<EmbeddedIdentityEngine>,
     pub(super) realm: RealmId,
 }
@@ -153,15 +156,16 @@ impl Fixture {
             lose_answer: AtomicBool::new(false),
         });
         let shared = Arc::clone(&storage) as Arc<dyn StorageEngine>;
-        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+        let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+        let shared_clock = Arc::clone(&clock) as Arc<dyn Clock>;
         let audit = Arc::new(EmbeddedAuditEngine::new(
             Arc::clone(&shared),
-            Arc::clone(&clock),
+            Arc::clone(&shared_clock),
         ));
         let engine = Arc::new(
             EmbeddedIdentityEngine::new(
                 shared,
-                clock,
+                shared_clock,
                 IdentityConfig {
                     credential: CredentialConfig::fast_for_testing(),
                     ..IdentityConfig::default()
@@ -175,6 +179,7 @@ impl Fixture {
         Self {
             _dir: dir,
             storage,
+            clock,
             engine,
             realm,
         }

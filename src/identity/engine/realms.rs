@@ -446,7 +446,6 @@ impl RealmEngine for EmbeddedIdentityEngine {
             })?
             .map(|(before, _)| before);
         let realm_exists = existing_realm.is_some();
-        let sys_realm = keys::system_realm_id();
         if realm_exists {
             self.publish_control(Some(control::ControlOp::SetRealmStatus(
                 realm_id.clone(),
@@ -468,6 +467,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
 
         if cascade_count > background_threshold {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                self.record_realm_deleted(realm_id)?;
                 self.spawn_realm_cascade(
                     &handle,
                     realm_id,
@@ -504,13 +504,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::RealmNotFound);
         }
 
-        self.record_audit(
-            &sys_realm,
-            None,
-            AuditAction::RealmDeleted,
-            "realm",
-            &realm_id.as_uuid().to_string(),
-        )?;
+        self.record_realm_deleted(realm_id)?;
 
         Ok(())
     }

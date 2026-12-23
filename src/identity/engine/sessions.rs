@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata, CreateAuditEvent};
-use crate::core::{RealmId, SessionId, UserId};
+use crate::core::{RealmId, SessionId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::StoredGrantFamily;
@@ -29,6 +29,12 @@ pub(super) struct CreatedIndexWalk {
 }
 
 pub(super) const SESSION_CACHE_MAX: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SessionOrigin {
+    SignIn,
+    Grant { signed_in_at: Option<Timestamp> },
+}
 
 impl EmbeddedIdentityEngine {
     pub(super) fn serialize_session(session: &Session) -> Result<Vec<u8>, IdentityError> {
@@ -526,6 +532,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         mfa_proof: crate::identity::MfaProof,
+        signed_in_at: Option<Timestamp>,
         access_generation: uuid::Uuid,
         approved_in: Option<&SessionId>,
     ) -> Result<Session, IdentityError> {
@@ -551,7 +558,7 @@ impl EmbeddedIdentityEngine {
                 mfa_proof,
                 ..SessionContext::default()
             },
-            true,
+            SessionOrigin::Grant { signed_in_at },
         )
         .map_err(|e| match e {
             IdentityError::Unauthorized | IdentityError::UserNotVerified => {
@@ -567,7 +574,7 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         proved_under: uuid::Uuid,
         context: &SessionContext,
-        derived: bool,
+        origin: SessionOrigin,
     ) -> Result<Session, IdentityError> {
         let mut attempts = 0;
         loop {
@@ -587,7 +594,7 @@ impl EmbeddedIdentityEngine {
                 }
             }
 
-            if !derived {
+            if origin == SessionOrigin::SignIn {
                 self.check_session_mfa_policy(realm_id, user_id, context)?;
             }
 
@@ -603,13 +610,16 @@ impl EmbeddedIdentityEngine {
                 UserStatus::Disabled => return Err(IdentityError::Unauthorized),
             }
 
-            if !derived {
+            if origin == SessionOrigin::SignIn {
                 self.check_held_second_factors(realm_id, user_id, context)?;
             }
 
             let mut conditions = vec![realm_row, generation_row, user_row];
             conditions.extend(self.enforce_session_limit(realm_id, user_id)?);
-            let session = self.new_session(realm_id, user_id, context);
+            let mut session = self.new_session(realm_id, user_id, context);
+            if let SessionOrigin::Grant { signed_in_at } = origin {
+                session = session.with_sign_in_time(signed_in_at);
+            }
             if self.persist_new_session(realm_id, user_id, context, &session, &conditions)? {
                 return Ok(session);
             }
@@ -741,29 +751,11 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         context: &SessionContext,
     ) -> Result<(), IdentityError> {
-        match context.mfa_proof {
-            crate::identity::MfaProof::Proved | crate::identity::MfaProof::ProvedWebAuthn => {}
-            crate::identity::MfaProof::None => {
-                if self.held_second_factors(realm_id, user_id)?.any() {
-                    return Err(IdentityError::MfaRequired);
-                }
-            }
-            crate::identity::MfaProof::EmailOtp => {
-                if self
-                    .held_second_factors(realm_id, user_id)?
-                    .any_besides_email_otp()
-                {
-                    return Err(IdentityError::MfaRequired);
-                }
-            }
-            crate::identity::MfaProof::PasskeyPossession => {
-                if self
-                    .held_second_factors(realm_id, user_id)?
-                    .any_besides_webauthn()
-                {
-                    return Err(IdentityError::MfaRequired);
-                }
-            }
+        let owed =
+            self.second_factors(realm_id, user_id)?
+                .owed(context.sign_in, context.mfa_proof, false);
+        if owed.is_some() {
+            return Err(IdentityError::MfaRequired);
         }
         Ok(())
     }
@@ -1031,7 +1023,13 @@ impl SessionEngine for EmbeddedIdentityEngine {
         access_generation: uuid::Uuid,
         context: &SessionContext,
     ) -> Result<Session, IdentityError> {
-        self.create_session_gated(realm_id, user_id, access_generation, context, false)
+        self.create_session_gated(
+            realm_id,
+            user_id,
+            access_generation,
+            context,
+            SessionOrigin::SignIn,
+        )
     }
 
     fn access_generation(

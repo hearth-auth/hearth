@@ -8,7 +8,7 @@ use axum::Form;
 use serde::Deserialize;
 
 use crate::abuse::device_approval::{DeviceApprovalDecision, DeviceApprovalGuard};
-use crate::core::RealmId;
+use crate::core::{ClientId, RealmId};
 use crate::identity::{IdentityError, SessionContext};
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
@@ -167,8 +167,22 @@ pub async fn device_approve_submit(
         _ => return confirm_device(&state, &session, &guard_key, &code).await,
     }
 
-    if let Some(refusal) = device_mfa_use_gate(&state, &session, &code).await {
-        return refusal;
+    let client_id = match state
+        .identity
+        .pending_device_authorization(&session.realm_id, &code)
+        .await
+    {
+        Ok(pending) => pending.map(|p| p.client_id),
+        Err(IdentityError::DeviceCodeExpired) => None,
+        Err(e) => {
+            tracing::warn!(error = %e, "device_approve: device code lookup failed");
+            return super::handlers_common::server_error();
+        }
+    };
+    if let Some(client_id) = client_id.as_ref() {
+        if let Some(refusal) = device_mfa_use_gate(&state, &session, client_id).await {
+            return refusal;
+        }
     }
 
     let access_generation = match super::required_action::generation_of_open_session(
@@ -181,7 +195,7 @@ pub async fn device_approve_submit(
         Err(response) => return response,
     };
     let now = state.clock.now();
-    if let Some(ra_response) = super::required_action::required_action_check_browser(
+    if let Some(ra_response) = super::required_action::start_browser_actions(
         &state,
         &session.realm_id,
         &session.user_id,
@@ -192,9 +206,14 @@ pub async fn device_approve_submit(
             ..build_session_context(&headers, peer_addr, &state.trusted_proxies)
         },
         access_generation,
-        super::auth::FirstFactor::Inbox,
+        super::auth::FirstFactor::of_sign_in(session.sign_in),
         &headers,
         now,
+        &super::required_action::ActionScope {
+            client_id: client_id.as_ref(),
+            set_up: None,
+            open_session: Some((session.signed_in(), "/ui/device")),
+        },
     )
     .await
     {
@@ -287,35 +306,17 @@ async fn record_device_consent(
 async fn device_mfa_use_gate(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
-    code: &str,
+    client_id: &ClientId,
 ) -> Option<Response> {
-    if session.mfa_proof.satisfies_mfa_required() {
-        return None;
-    }
-    let Ok(Some(pending)) = state
-        .identity
-        .pending_device_authorization(&session.realm_id, code)
-        .await
-    else {
-        return None;
-    };
-    let client_id = pending.client_id.as_uuid().to_string();
-    match super::required_action::mfa_requirement_for(
+    match super::second_factor::must_sign_in_again(
         state,
         &session.realm_id,
         &session.user_id,
-        Some(&client_id),
+        client_id,
+        session.sign_in,
+        session.mfa_proof,
     )
     .await
-    {
-        Ok(false) => return None,
-        Ok(true) => {}
-        Err(()) => return Some(super::handlers_common::server_error()),
-    }
-    match state
-        .identity
-        .has_second_factor(&session.realm_id, &session.user_id)
-        .await
     {
         Ok(false) => return None,
         Ok(true) => {}

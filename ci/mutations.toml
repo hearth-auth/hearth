@@ -181,16 +181,18 @@ test = "a_disabled_or_locked_user_gets_nothing"
 cargo_args = "--features hearth/dev-endpoints --test entry_point_invariants"
 why = "A disabled user must not get a session."
 find = '''
-            UserStatus::Disabled => return Err(IdentityError::Unauthorized),
-        }
+                UserStatus::Disabled => return Err(IdentityError::Unauthorized),
+            }
 
-        if !derived {
+            if origin == SessionOrigin::SignIn {
+                self.check_held_second_factors(realm_id, user_id, context)?;
 '''
 replace = '''
-            UserStatus::Disabled => {}
-        }
+                UserStatus::Disabled => {}
+            }
 
-        if !derived {
+            if origin == SessionOrigin::SignIn {
+                self.check_held_second_factors(realm_id, user_id, context)?;
 '''
 
 [[mutation]]

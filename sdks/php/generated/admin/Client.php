@@ -647,6 +647,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param null|\Hearth\Generated\Admin\Model\AdminUpdateRoleRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleRequestEntityTooLargeException
      *

@@ -1,5 +1,7 @@
-use crate::core::RealmId;
-use crate::rbac::{GroupId, Permission, RbacEngine, RbacError, RoleId};
+use crate::core::{RealmId, UserId};
+use crate::rbac::{
+    GroupId, GroupMember, Permission, RbacEngine, RbacError, RoleId, UpdateRoleRequest,
+};
 
 use super::admin_auth::SUPERUSER_PERMISSION;
 
@@ -8,6 +10,15 @@ pub(crate) enum Grant<'a> {
     Permission(&'a Permission),
     Role(&'a RoleId),
     Group(&'a GroupId),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Recipient<'a> {
+    Nobody,
+    User(&'a UserId),
+    Group(&'a GroupId),
+    Member(&'a GroupMember),
+    HoldersOf(&'a RoleId, &'a UpdateRoleRequest),
 }
 
 pub(crate) fn permission_beyond_caller<'g>(

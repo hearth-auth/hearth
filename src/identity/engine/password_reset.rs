@@ -190,7 +190,8 @@ impl EmbeddedIdentityEngine {
     ) -> Result<bool, IdentityError> {
         Ok(
             stored.created_at_micros < self.password_reset_watermark(realm_id, user_id)?
-                || stored.access_generation != self.user_access_generation(realm_id, user_id)?,
+                || stored.access_generation != self.user_access_generation(realm_id, user_id)?
+                || self.link_ended(realm_id, user_id, stored.created_at_micros)?,
         )
     }
 
@@ -268,11 +269,41 @@ impl EmbeddedIdentityEngine {
             (PasswordEmailKind::Setup, PasswordLinkPurpose::Setup)
         };
         let token = self.issue_password_link(realm_id, user_id, &normalized, purpose)?;
+        self.record_password_email(realm_id, user_id, kind);
         Ok(PasswordEmail {
             kind,
             email: user.email().to_string(),
             token,
         })
+    }
+
+    fn record_password_email(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        kind: crate::identity::PasswordEmailKind,
+    ) {
+        use crate::audit::{Actor, AuditAction, AuditMetadata, CreateAuditEvent};
+
+        #[derive(serde::Serialize)]
+        struct Fields {
+            kind: &'static str,
+        }
+        let kind = match kind {
+            crate::identity::PasswordEmailKind::Setup => "setup",
+            crate::identity::PasswordEmailKind::Reset => "reset",
+        };
+        crate::audit::record::record(
+            self.audit.as_ref(),
+            &CreateAuditEvent {
+                realm_id: realm_id.clone(),
+                actor: Actor::System.label(),
+                action: AuditAction::PasswordEmailRequested,
+                resource_type: "user".to_string(),
+                resource_id: user_id.as_uuid().to_string(),
+                metadata: Some(AuditMetadata::of(&Fields { kind })),
+            },
+        );
     }
 
     pub(super) fn peek_password_link_kind(

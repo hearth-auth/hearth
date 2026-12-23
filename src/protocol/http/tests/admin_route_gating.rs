@@ -491,7 +491,7 @@ async fn a_tenant_admin_reaches_the_mail_settings_of_its_own_realm_only() {
 
 #[tokio::test]
 async fn a_grant_is_judged_in_the_realm_it_is_made_in() {
-    use crate::protocol::role_ceiling::Grant;
+    use crate::protocol::role_ceiling::{Grant, Recipient};
 
     let dir = tempfile::tempdir().expect("tempdir");
     let state = test_state_dev_full(dir.path());
@@ -534,7 +534,10 @@ async fn a_grant_is_judged_in_the_realm_it_is_made_in() {
         (&own, Grant::Role(&stronger), Some(StatusCode::NOT_FOUND)),
         (&own, Grant::Group(&group), Some(StatusCode::NOT_FOUND)),
     ] {
-        let refused = caller.may_grant(&state, realm, [grant]).err();
+        let refused = caller
+            .may_grant(&state, realm, [grant], Recipient::Nobody)
+            .await
+            .err();
         assert_eq!(refused.map(|r| r.status()), expected, "{grant:?}");
     }
 }

@@ -93,6 +93,16 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         change: impl Fn(&mut User) -> Result<(), IdentityError>,
     ) -> Result<Option<(User, User)>, IdentityError> {
+        self.modify_user_and(realm_id, user_id, change, |_, _| Ok(RowChange::default()))
+    }
+
+    pub(super) fn modify_user_and(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        change: impl Fn(&mut User) -> Result<(), IdentityError>,
+        linked: impl Fn(&User, &User) -> Result<RowChange, IdentityError>,
+    ) -> Result<Option<(User, User)>, IdentityError> {
         loop {
             let Some((before, unchanged)) = self.load_user_row(realm_id, user_id)? else {
                 return Ok(None);
@@ -101,13 +111,19 @@ impl EmbeddedIdentityEngine {
             change(&mut user)?;
             let left_open = user.status() != UserStatus::Active
                 && !self.live_sessions_of(realm_id, user_id, None)?.is_empty();
-            if user == before && !left_open {
+            let linked = linked(&before, &user)?;
+            if user == before && !left_open && linked.changes_nothing() {
                 return Ok(Some((before, user)));
             }
 
-            let mut write = RowChange::default();
+            let ends_access = linked.ends_access
+                || user.email() != before.email()
+                || user.status() != UserStatus::Active;
+            let mut write = linked;
             write.conditions.push(unchanged);
-            (write.puts, write.deletes) = index_writes(Some(&before), Some(&user));
+            let (puts, deletes) = index_writes(Some(&before), Some(&user));
+            write.puts.extend(puts);
+            write.deletes.extend(deletes);
             write
                 .puts
                 .push((keys::encode_user_id(user_id), Self::serialize_user(&user)?));
@@ -128,7 +144,6 @@ impl EmbeddedIdentityEngine {
                     write.deletes.push(old_row.key);
                 }
             }
-            let ends_access = user.email() != before.email() || user.status() != UserStatus::Active;
             let written = if ends_access {
                 self.write_and_end_access(realm_id, user_id, None, &write)?
                     .is_some()

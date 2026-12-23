@@ -31,6 +31,7 @@ fn oidc_config(realm_id: &hearth::core::RealmId, idp_id: &IdpId, name: &str) -> 
         portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
+        allow_new_users: false,
         apple: None,
         created_at: Timestamp::from_micros(0),
         updated_at: Timestamp::from_micros(0),
@@ -255,6 +256,13 @@ async fn unlink_is_idempotent_second_call_errors() {
             },
         )
         .unwrap();
+    h.identity()
+        .set_password(
+            &realm,
+            user.id(),
+            &hearth::identity::CleartextPassword::from_string("another-way-to-sign-in".to_string()),
+        )
+        .expect("another way to sign in");
     h.identity()
         .link_external_identity(&realm, user.id(), &idp, "s")
         .unwrap();

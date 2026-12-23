@@ -27,6 +27,7 @@ pub trait KeyEngine: Send + Sync {
         inbox_first_factor: bool,
         sign_in: SignInMethod,
         access_generation: uuid::Uuid,
+        old_factor_proved: bool,
         flow: Option<&str>,
         now: Timestamp,
     ) -> Result<String, IdentityError>;

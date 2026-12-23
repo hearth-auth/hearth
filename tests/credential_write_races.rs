@@ -438,30 +438,38 @@ fn removing_a_passkey_or_its_user_keeps_the_index_row_of_another_owner() {
 
 #[test]
 fn removing_a_passkey_ends_the_sessions_of_its_user() {
-    let f = Fixture::new();
-    let key = TestAuthenticator::new(RP_ID);
-    f.enroll_passkey(&f.user, &key).unwrap();
-    let session = f
-        .engine
-        .create_session(
-            &f.realm,
-            &f.user,
-            &SessionContext {
-                mfa_proof: MfaProof::Proved,
-                ..SessionContext::default()
-            },
-        )
-        .unwrap();
+    for by_the_user in [false, true] {
+        let f = Fixture::new();
+        let key = TestAuthenticator::new(RP_ID);
+        f.enroll_passkey(&f.user, &key).unwrap();
+        let session = f
+            .engine
+            .create_session(
+                &f.realm,
+                &f.user,
+                &SessionContext {
+                    mfa_proof: MfaProof::Proved,
+                    ..SessionContext::default()
+                },
+            )
+            .unwrap();
 
-    f.engine
-        .revoke_webauthn_credential(&f.realm, &f.user, &key.credential_id)
-        .unwrap();
+        if by_the_user {
+            f.engine
+                .remove_own_passkey(&f.realm, &f.user, &key.credential_id)
+                .unwrap();
+        } else {
+            f.engine
+                .revoke_webauthn_credential(&f.realm, &f.user, &key.credential_id)
+                .unwrap();
+        }
 
-    assert!(f
-        .engine
-        .get_session(&f.realm, session.id())
-        .unwrap()
-        .is_none());
+        assert!(f
+            .engine
+            .get_session(&f.realm, session.id())
+            .unwrap()
+            .is_none());
+    }
 }
 
 #[test]

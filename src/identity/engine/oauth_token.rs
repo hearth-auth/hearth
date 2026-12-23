@@ -91,6 +91,7 @@ impl EmbeddedIdentityEngine {
             realm_id,
             &stored_code.user_id,
             stored_code.mfa_proof,
+            stored_code.auth_time,
             stored_code.access_generation,
             stored_code.authorizing_session_id.as_ref(),
         )?;

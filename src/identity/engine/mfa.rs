@@ -2,10 +2,11 @@ use ring::rand::SecureRandom;
 use zeroize::Zeroizing;
 
 use crate::audit::{Actor, AuditAction, AuditContext};
-use crate::core::{RealmId, UserId};
+use crate::core::{RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
+use crate::identity::second_factors::{OfferedMethods, SecondFactors};
 use crate::identity::totp::{self, RecoveryCodes, StoredMfaState, TotpEnrollment, TotpSecret};
 use crate::identity::webauthn::{
     self, AuthenticationOptions, CompleteAuthenticationParams, RegistrationOptions,
@@ -17,62 +18,15 @@ use super::access_cut::RowChange;
 use super::failed_sign_ins::{Account, Step};
 use super::{remaining_lockout, AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
 
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct HeldSecondFactors {
-    pub(super) totp: bool,
-    pub(super) email_otp: bool,
-    pub(super) webauthn: bool,
-}
-
-impl HeldSecondFactors {
-    pub(super) fn any(self) -> bool {
-        self.totp || self.email_otp || self.webauthn
-    }
-
-    pub(super) fn any_besides_webauthn(self) -> bool {
-        self.totp || self.email_otp
-    }
-
-    pub(super) fn any_besides_email_otp(self) -> bool {
-        self.totp || self.webauthn
-    }
-}
-
 impl EmbeddedIdentityEngine {
-    pub(super) fn held_second_factors(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<HeldSecondFactors, IdentityError> {
-        let totp = self.mfa_enabled(realm_id, user_id)?;
-        let Some(realm) = self.get_realm(realm_id)? else {
-            return Ok(HeldSecondFactors {
-                totp,
-                ..HeldSecondFactors::default()
-            });
-        };
-        let methods = realm.config().mfa_methods.clone();
-        let offers = |name: &str| methods.as_ref().is_none_or(|m| m.iter().any(|x| x == name));
-        let Some(user) = self.get_user(realm_id, user_id)? else {
-            return Ok(HeldSecondFactors {
-                totp,
-                ..HeldSecondFactors::default()
-            });
-        };
-        let webauthn = offers("webauthn") && {
-            let prefix = keys::encode_webauthn_credentials_prefix(user_id);
-            let end = keys::prefix_end(&prefix);
-            !self
-                .storage
-                .scan(realm_id, &prefix, &end)
-                .map_err(Self::storage_err)?
-                .is_empty()
-        };
-        Ok(HeldSecondFactors {
-            totp,
-            email_otp: offers("email_otp") && user.email_otp_enabled(),
-            webauthn,
-        })
+    fn holds_a_passkey(&self, realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError> {
+        let prefix = keys::encode_webauthn_credentials_prefix(user_id);
+        let end = keys::prefix_end(&prefix);
+        Ok(!self
+            .storage
+            .scan(realm_id, &prefix, &end)
+            .map_err(Self::storage_err)?
+            .is_empty())
     }
 
     pub(super) fn mfa_tracker_key(realm_id: &RealmId, user_id: &UserId) -> String {
@@ -292,6 +246,128 @@ impl EmbeddedIdentityEngine {
                 .ok_or(IdentityError::MfaNotEnabled)?;
         }
     }
+
+    pub(super) fn check_totp_code(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        code: &str,
+    ) -> Result<(), IdentityError> {
+        self.check_mfa_rate_limit(realm_id, user_id)?;
+
+        let redemption_lock =
+            self.otp_redemption_lock(&Self::mfa_state_lock_key(realm_id, user_id));
+        // INVARIANT: sync window only — no `.await` between here and return.
+        let _redemption_guard = redemption_lock
+            .lock()
+            .expect("otp redemption lock poisoned");
+
+        let (seen, state) = self
+            .load_mfa_row(realm_id, user_id)?
+            .ok_or(IdentityError::MfaNotEnabled)?;
+
+        if !state.enabled {
+            return Err(IdentityError::MfaNotEnabled);
+        }
+
+        self.claim_mfa_guess(realm_id, user_id)?;
+
+        let secret = TotpSecret::from_base32(&state.secret_base32)?;
+        let now_secs = self.clock.now().as_unix_secs();
+        let matched_step =
+            totp::validate_totp(secret.as_bytes(), code, now_secs, state.last_used_step)
+                .map(|step| {
+                    self.claim_totp_step(realm_id, user_id, step)
+                        .map(|won| won.then_some(step))
+                })
+                .transpose()?
+                .flatten();
+
+        if let Some(step) = matched_step {
+            self.modify_mfa_state(realm_id, user_id, (seen, state), |state| {
+                state.last_used_step = state.last_used_step.max(Some(step));
+                Ok(())
+            })?;
+            self.clear_mfa_attempts(realm_id, user_id);
+            self.release_mfa_guesses(realm_id, user_id);
+            self.record_audit(
+                realm_id,
+                Some(&AuditContext {
+                    actor: Actor::User(user_id.clone()),
+                    metadata: None,
+                }),
+                AuditAction::CredentialVerified,
+                "credential",
+                &user_id.as_uuid().to_string(),
+            )?;
+            Ok(())
+        } else {
+            self.record_mfa_failed_attempt(realm_id, user_id);
+            self.emit_mfa_failed_audit(realm_id, user_id, "totp");
+            Err(IdentityError::InvalidMfaCode)
+        }
+    }
+
+    pub(super) fn check_recovery_code(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        code: &str,
+    ) -> Result<(), IdentityError> {
+        self.check_mfa_rate_limit(realm_id, user_id)?;
+
+        let redemption_lock =
+            self.otp_redemption_lock(&Self::mfa_state_lock_key(realm_id, user_id));
+        // INVARIANT: sync window only — no `.await` between here and return.
+        let _redemption_guard = redemption_lock
+            .lock()
+            .expect("otp redemption lock poisoned");
+
+        let (seen, state) = self
+            .load_mfa_row(realm_id, user_id)?
+            .ok_or(IdentityError::MfaNotEnabled)?;
+
+        if !state.enabled {
+            return Err(IdentityError::MfaNotEnabled);
+        }
+
+        self.claim_mfa_guess(realm_id, user_id)?;
+
+        let matched_hash = totp::verify_recovery_code(code, &state.recovery_code_hashes)?
+            .and_then(|i| state.recovery_code_hashes[i].clone());
+        let used_hash = match matched_hash {
+            Some(hash) if self.claim_recovery_code(realm_id, user_id, &hash)? => Some(hash),
+            _ => None,
+        };
+        if let Some(used) = used_hash {
+            self.modify_mfa_state(realm_id, user_id, (seen, state), |state| {
+                let slot = state
+                    .recovery_code_hashes
+                    .iter_mut()
+                    .find(|hash| hash.as_ref() == Some(&used))
+                    .ok_or(IdentityError::InvalidMfaCode)?;
+                *slot = None;
+                Ok(())
+            })?;
+            self.clear_mfa_attempts(realm_id, user_id);
+            self.release_mfa_guesses(realm_id, user_id);
+            self.record_audit(
+                realm_id,
+                Some(&AuditContext {
+                    actor: Actor::User(user_id.clone()),
+                    metadata: None,
+                }),
+                AuditAction::CredentialVerified,
+                "credential",
+                &user_id.as_uuid().to_string(),
+            )?;
+            Ok(())
+        } else {
+            self.record_mfa_failed_attempt(realm_id, user_id);
+            self.emit_mfa_failed_audit(realm_id, user_id, "recovery_code");
+            Err(IdentityError::InvalidMfaCode)
+        }
+    }
 }
 
 impl MfaEngine for EmbeddedIdentityEngine {
@@ -307,10 +383,11 @@ impl MfaEngine for EmbeddedIdentityEngine {
             .map(|state| state.secret_base32.clone()))
     }
 
-    fn enroll_totp(
+    fn enroll_totp_in_session(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        session: Option<&SessionId>,
     ) -> Result<TotpEnrollment, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.require_mfa_method(realm_id, "totp")?;
@@ -331,6 +408,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
             last_used_step: None,
             enabled_at: None,
             pending_recovery_codes: Some(recovery_codes.clone()),
+            pending_session: session.map(|id| id.as_uuid().to_string()),
         };
         loop {
             let seen = match self.load_mfa_row(realm_id, user_id)? {
@@ -417,6 +495,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
                 state.enabled_at = Some(enabled_at);
                 state.recovery_code_hashes.clone_from(&recovery_hashes);
                 state.pending_recovery_codes = None;
+                state.pending_session = None;
                 Ok(())
             })?;
             self.clear_mfa_attempts(realm_id, user_id);
@@ -446,60 +525,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         code: &str,
     ) -> Result<(), IdentityError> {
         self.require_mfa_method(realm_id, "totp")?;
-
-        self.check_mfa_rate_limit(realm_id, user_id)?;
-
-        let redemption_lock =
-            self.otp_redemption_lock(&Self::mfa_state_lock_key(realm_id, user_id));
-        // INVARIANT: sync window only — no `.await` between here and return.
-        let _redemption_guard = redemption_lock
-            .lock()
-            .expect("otp redemption lock poisoned");
-
-        let (seen, state) = self
-            .load_mfa_row(realm_id, user_id)?
-            .ok_or(IdentityError::MfaNotEnabled)?;
-
-        if !state.enabled {
-            return Err(IdentityError::MfaNotEnabled);
-        }
-
-        self.claim_mfa_guess(realm_id, user_id)?;
-
-        let secret = TotpSecret::from_base32(&state.secret_base32)?;
-        let now_secs = self.clock.now().as_unix_secs();
-        let matched_step =
-            totp::validate_totp(secret.as_bytes(), code, now_secs, state.last_used_step)
-                .map(|step| {
-                    self.claim_totp_step(realm_id, user_id, step)
-                        .map(|won| won.then_some(step))
-                })
-                .transpose()?
-                .flatten();
-
-        if let Some(step) = matched_step {
-            self.modify_mfa_state(realm_id, user_id, (seen, state), |state| {
-                state.last_used_step = state.last_used_step.max(Some(step));
-                Ok(())
-            })?;
-            self.clear_mfa_attempts(realm_id, user_id);
-            self.release_mfa_guesses(realm_id, user_id);
-            self.record_audit(
-                realm_id,
-                Some(&AuditContext {
-                    actor: Actor::User(user_id.clone()),
-                    metadata: None,
-                }),
-                AuditAction::CredentialVerified,
-                "credential",
-                &user_id.as_uuid().to_string(),
-            )?;
-            Ok(())
-        } else {
-            self.record_mfa_failed_attempt(realm_id, user_id);
-            self.emit_mfa_failed_audit(realm_id, user_id, "totp");
-            Err(IdentityError::InvalidMfaCode)
-        }
+        self.check_totp_code(realm_id, user_id, code)
     }
 
     fn verify_recovery_code(
@@ -509,59 +535,23 @@ impl MfaEngine for EmbeddedIdentityEngine {
         code: &str,
     ) -> Result<(), IdentityError> {
         self.require_mfa_method(realm_id, "totp")?;
+        self.check_recovery_code(realm_id, user_id, code)
+    }
 
-        self.check_mfa_rate_limit(realm_id, user_id)?;
-
-        let redemption_lock =
-            self.otp_redemption_lock(&Self::mfa_state_lock_key(realm_id, user_id));
-        // INVARIANT: sync window only — no `.await` between here and return.
-        let _redemption_guard = redemption_lock
-            .lock()
-            .expect("otp redemption lock poisoned");
-
-        let (seen, state) = self
-            .load_mfa_row(realm_id, user_id)?
-            .ok_or(IdentityError::MfaNotEnabled)?;
-
-        if !state.enabled {
+    fn verify_withdrawn_totp(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        code: &str,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        if !self.second_factors(realm_id, user_id)?.withdrawn_totp() {
             return Err(IdentityError::MfaNotEnabled);
         }
-
-        self.claim_mfa_guess(realm_id, user_id)?;
-
-        let matched_hash = totp::verify_recovery_code(code, &state.recovery_code_hashes)?
-            .and_then(|i| state.recovery_code_hashes[i].clone());
-        let used_hash = match matched_hash {
-            Some(hash) if self.claim_recovery_code(realm_id, user_id, &hash)? => Some(hash),
-            _ => None,
-        };
-        if let Some(used) = used_hash {
-            self.modify_mfa_state(realm_id, user_id, (seen, state), |state| {
-                let slot = state
-                    .recovery_code_hashes
-                    .iter_mut()
-                    .find(|hash| hash.as_ref() == Some(&used))
-                    .ok_or(IdentityError::InvalidMfaCode)?;
-                *slot = None;
-                Ok(())
-            })?;
-            self.clear_mfa_attempts(realm_id, user_id);
-            self.release_mfa_guesses(realm_id, user_id);
-            self.record_audit(
-                realm_id,
-                Some(&AuditContext {
-                    actor: Actor::User(user_id.clone()),
-                    metadata: None,
-                }),
-                AuditAction::CredentialVerified,
-                "credential",
-                &user_id.as_uuid().to_string(),
-            )?;
-            Ok(())
+        if totp::is_totp_code(code) {
+            self.check_totp_code(realm_id, user_id, code)
         } else {
-            self.record_mfa_failed_attempt(realm_id, user_id);
-            self.emit_mfa_failed_audit(realm_id, user_id, "recovery_code");
-            Err(IdentityError::InvalidMfaCode)
+            self.check_recovery_code(realm_id, user_id, code)
         }
     }
 
@@ -644,9 +634,10 @@ impl MfaEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        session: Option<&SessionId>,
     ) -> Result<Option<Vec<String>>, IdentityError> {
         match self.load_mfa_state(realm_id, user_id)? {
-            Some(state) if !state.enabled => Ok(state.pending_recovery_codes),
+            Some(state) if state.set_up_started_by(session) => Ok(state.pending_recovery_codes),
             _ => Ok(None),
         }
     }
@@ -655,9 +646,10 @@ impl MfaEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        session: Option<&SessionId>,
     ) -> Result<Option<String>, IdentityError> {
         match self.load_mfa_state(realm_id, user_id)? {
-            Some(state) if !state.enabled => Ok(Some(state.secret_base32)),
+            Some(state) if state.set_up_started_by(session) => Ok(Some(state.secret_base32)),
             _ => Ok(None),
         }
     }
@@ -714,12 +706,24 @@ impl MfaEngine for EmbeddedIdentityEngine {
         tracker.map_or(window, |t| t.max(window))
     }
 
-    fn has_second_factor(
+    fn second_factors(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-    ) -> Result<bool, IdentityError> {
-        Ok(self.held_second_factors(realm_id, user_id)?.any())
+    ) -> Result<SecondFactors, IdentityError> {
+        let realm = self
+            .get_realm(realm_id)?
+            .ok_or(IdentityError::RealmNotFound)?;
+        let config = realm.config();
+        Ok(SecondFactors {
+            totp_enrolled: self.mfa_enabled(realm_id, user_id)?,
+            passkey_enrolled: self.holds_a_passkey(realm_id, user_id)?,
+            email_otp_enrolled: self
+                .get_user(realm_id, user_id)?
+                .is_some_and(|user| user.email_otp_enabled()),
+            offered: OfferedMethods::from_list(config.mfa_methods.as_deref()),
+            passkey_required: config.webauthn_required.unwrap_or(false),
+        })
     }
 
     fn check_second_factor_budget(
@@ -737,14 +741,6 @@ impl MfaEngine for EmbeddedIdentityEngine {
 
     fn clear_second_factor_failures(&self, realm_id: &RealmId, user_id: &UserId) {
         self.clear_mfa_attempts(realm_id, user_id);
-    }
-
-    fn has_passkey_factor(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<bool, IdentityError> {
-        Ok(self.held_second_factors(realm_id, user_id)?.webauthn)
     }
 
     fn start_webauthn_registration(
@@ -848,6 +844,14 @@ impl MfaEngine for EmbeddedIdentityEngine {
             })
     }
 
+    fn sign_in_with_passkey(
+        &self,
+        realm_id: &RealmId,
+        params: CompleteAuthenticationParams<'_>,
+    ) -> Result<WebAuthnAuthResult, IdentityError> {
+        self.verify_passkey_sign_in(realm_id, params)
+    }
+
     fn list_webauthn_credentials(
         &self,
         realm_id: &RealmId,
@@ -863,6 +867,15 @@ impl MfaEngine for EmbeddedIdentityEngine {
         credential_id: &[u8],
     ) -> Result<(), IdentityError> {
         self.remove_webauthn_credential(realm_id, user_id, credential_id)
+    }
+
+    fn remove_own_passkey(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        credential_id: &[u8],
+    ) -> Result<(), IdentityError> {
+        self.remove_passkey_but_not_the_last_way_in(realm_id, user_id, credential_id)
     }
 
     fn rename_webauthn_credential(

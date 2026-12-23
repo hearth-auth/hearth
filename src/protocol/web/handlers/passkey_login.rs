@@ -292,49 +292,37 @@ async fn passkey_second_factor_gate(
             return Some(refuse());
         }
     };
-    let mfa_required = match state
-        .identity
-        .effective_mfa_requirement(realm.id(), user_id, None)
-        .await
-    {
-        Ok(required) => required,
-        Err(e) => {
-            tracing::warn!(error = %e, "passkey-login: MFA-requirement lookup failed");
-            return Some(refuse());
-        }
-    };
     let first = if user_verified {
         super::auth::FirstFactor::VerifiedPasskey
     } else {
         super::auth::FirstFactor::Passkey
     };
-    let owed = match super::second_factor::non_passkey_factor_step(state, realm, &user, first).await
-    {
-        Ok(Some(super::second_factor::SecondFactorStep::Otp(_)))
-            if !user_verified && mfa_required =>
-        {
-            None
-        }
-        Ok(step) => step,
+    let steps = async {
+        let step = super::second_factor::sign_in_step(state, realm, &user, first).await?;
+        let owed = super::second_factor::second_factor_step(state, realm, &user, first).await?;
+        Ok::<_, crate::identity::IdentityError>((step, owed))
+    };
+    let (step, owed) = match steps.await {
+        Ok(steps) => steps,
         Err(e) => {
             tracing::warn!(error = %e, "passkey-login: second-factor lookup failed");
             return Some(refuse());
         }
     };
 
-    if let Some(step) = owed {
+    if let Some(owed) = owed {
         let redirect = super::second_factor::redirect_to_second_factor(
             state,
             realm.id(),
             user_id,
-            step,
+            owed,
             first,
             auth_result.access_generation(),
             return_to,
             secure,
         );
         let mut response =
-            axum::Json(serde_json::json!({ "redirect": step.path() })).into_response();
+            axum::Json(serde_json::json!({ "redirect": owed.path() })).into_response();
         for cookie in redirect
             .headers()
             .get_all(header::SET_COOKIE)
@@ -346,7 +334,7 @@ async fn passkey_second_factor_gate(
         return Some(response);
     }
 
-    if !user_verified && mfa_required {
+    if step == crate::identity::SignInStep::VerifyPasskeyUser {
         return Some(
             (
                 StatusCode::FORBIDDEN,

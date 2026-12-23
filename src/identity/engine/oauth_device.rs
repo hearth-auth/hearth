@@ -11,6 +11,7 @@ use crate::identity::keys;
 use crate::identity::oidc::{OAuthClient, OidcTokenResponse, StoredDeviceCode};
 use crate::identity::prelude::*;
 use crate::identity::tokens::{issued_client_id, Audience, TokenClaims};
+use crate::identity::MfaProof;
 use crate::storage::Precondition;
 
 use super::EmbeddedIdentityEngine;
@@ -80,7 +81,7 @@ impl EmbeddedIdentityEngine {
                 stored.approved_in = Some(session.id().clone());
                 stored.mfa_proof = session.mfa_proof();
                 stored.amr_values = session.sign_in().amr_values(session.mfa_proof());
-                stored.auth_time = Some(session.created_at());
+                stored.signed_in_at = session.signed_in_at();
             }
         })?;
 
@@ -245,6 +246,7 @@ impl EmbeddedIdentityEngine {
             realm_id,
             user_id,
             stored.mfa_proof,
+            stored.signed_in_at,
             stored.access_generation,
             stored.approved_in.as_ref(),
         )?;
@@ -277,7 +279,10 @@ impl EmbeddedIdentityEngine {
             ClaimTarget::IdToken,
         );
         validate_claim_payload(ClaimTarget::IdToken, &roles, &groups, &permissions)?;
-        super::oauth_token::insert_auth_time(&mut custom, stored.auth_time);
+        super::oauth_token::insert_auth_time(
+            &mut custom,
+            stored.signed_in_at.filter(|at| at.as_micros() > 0),
+        );
 
         let access_ttl_secs = access_claims.exp - access_claims.iat;
         let id_token_claims = TokenClaims {
@@ -397,12 +402,12 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             ),
             interval,
             last_polled_at: None,
-            mfa_proof: crate::identity::MfaProof::None,
+            mfa_proof: MfaProof::None,
             access_generation: uuid::Uuid::nil(),
             approved_in: None,
             amr_values: Vec::new(),
-            auth_time: None,
             resource,
+            signed_in_at: None,
         };
         let stored_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {

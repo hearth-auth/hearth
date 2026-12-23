@@ -235,23 +235,10 @@ pub async fn admin_user_unassign_role(
         Ok(u) => crate::core::UserId::new(u),
         Err(_) => return super::handlers_common::not_found("User not found"),
     };
-    let Ok(assign_uuid) = assignment_id.parse::<uuid::Uuid>() else {
-        return super::handlers_common::not_found("Assignment not found");
-    };
-    let aid = crate::rbac::AssignmentId::new(assign_uuid);
     let realm_name = target.0.name();
-    match state.rbac.unassign_role(target.id(), &aid) {
+    let holder = crate::rbac::Subject::User(uid.clone());
+    match super::remove_held_role(&state, &session, target.id(), &holder, &assignment_id) {
         Ok(()) => {
-            audit_role_event(
-                &state,
-                &session,
-                target.id(),
-                &uid,
-                false,
-                "user",
-                &uid.as_uuid().to_string(),
-                &assignment_id,
-            );
             if is_htmx_request(&headers) {
                 render_roles_tab(&state, &session, target.id(), target.0.name(), &uid).await
             } else {
@@ -261,7 +248,10 @@ pub async fn admin_user_unassign_role(
                 .into_response()
             }
         }
-        Err(e) => {
+        Err(super::RoleNotRemoved::NotHeld) => {
+            super::handlers_common::not_found("Assignment not found")
+        }
+        Err(super::RoleNotRemoved::Failed(e)) => {
             tracing::warn!(error = %e, "unassign_role failed");
             if is_htmx_request(&headers) {
                 super::templates::htmx_toast_response(&format!("{e}"), "error")
@@ -340,21 +330,14 @@ pub async fn admin_user_grant_permission(
     .await
     {
         Ok(_) => {
-            use crate::audit::{AuditAction, CreateAuditEvent};
-            if let Err(e) = state.audit.append(&CreateAuditEvent {
-                realm_id: target.id().clone(),
-                actor: session.user_id.as_uuid().to_string(),
-                action: AuditAction::UserPermissionGranted,
-                resource_type: "user".to_string(),
-                resource_id: uid.as_uuid().to_string(),
-                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                    "via": "ui",
-                    "permission": grant.permission.as_str(),
-                    "scope": form.scope,
-                }))),
-            }) {
-                tracing::warn!(error = %e, "permission grant audit append failed");
-            }
+            super::record_change(
+                &state,
+                &session,
+                target.id(),
+                crate::audit::AuditAction::UserPermissionGranted,
+                ("user", uid.as_uuid()),
+                &serde_json::json!({ "permission": grant.permission.as_str(), "scope": form.scope }),
+            );
             if is_htmx_request(&headers) {
                 render_permissions_tab(&state, &session, target.id(), target.0.name(), &uid).await
             } else {
@@ -427,21 +410,14 @@ pub async fn admin_user_revoke_permission(
         .revoke_user_permission(target.id(), &uid, &permission, &scope)
     {
         Ok(()) => {
-            use crate::audit::{AuditAction, CreateAuditEvent};
-            if let Err(e) = state.audit.append(&CreateAuditEvent {
-                realm_id: target.id().clone(),
-                actor: session.user_id.as_uuid().to_string(),
-                action: AuditAction::UserPermissionRevoked,
-                resource_type: "user".to_string(),
-                resource_id: uid.as_uuid().to_string(),
-                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                    "via": "ui",
-                    "permission": permission.as_str(),
-                    "scope": form.scope,
-                }))),
-            }) {
-                tracing::warn!(error = %e, "permission revoke audit append failed");
-            }
+            super::record_change(
+                &state,
+                &session,
+                target.id(),
+                crate::audit::AuditAction::UserPermissionRevoked,
+                ("user", uid.as_uuid()),
+                &serde_json::json!({ "permission": permission.as_str(), "scope": form.scope }),
+            );
             if is_htmx_request(&headers) {
                 render_permissions_tab(&state, &session, target.id(), target.0.name(), &uid).await
             } else {

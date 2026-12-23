@@ -495,6 +495,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
         inbox_first_factor: bool,
         sign_in: crate::identity::SignInMethod,
         access_generation: uuid::Uuid,
+        old_factor_proved: bool,
         flow: Option<&str>,
         now: Timestamp,
     ) -> Result<String, IdentityError> {
@@ -508,6 +509,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
             mfa_proof,
             inbox_first_factor,
             sign_in,
+            old_factor_proved,
             flow.map_or_else(crate::identity::ra_token::new_flow_id, str::to_string),
             generation,
             access_generation,
