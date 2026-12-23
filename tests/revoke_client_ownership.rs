@@ -737,7 +737,7 @@ async fn an_actor_token_that_was_revoked_cannot_act() {
         200
     );
 
-    let refused = env.h.identity().rfc8693_token_exchange(
+    let refused = env.h.identity().listed_exchange(
         &env.realm_id,
         &Rfc8693Request {
             client_id: actor,

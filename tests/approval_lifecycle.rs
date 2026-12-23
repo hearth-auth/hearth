@@ -2,8 +2,8 @@ use hearth::audit::{AuditAction, AuditQuery};
 use hearth::core::{AgentId, RealmId, UserId};
 use hearth::identity::{
     ApprovalDecider, ApprovalRequestStatus, ClientTrustLevel, CreateOrganizationRequest,
-    CreateUserRequest, IdentityError, SessionContext, TokenIssuanceContext, ToolCall,
-    UpdateClientRequest, UpdateUserRequest, UserStatus,
+    CreateUserRequest, IdentityError, OrganizationRole, SessionContext, TokenIssuanceContext,
+    ToolCall, UpdateClientRequest, UpdateUserRequest, UserStatus,
 };
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, RoleId, Scope, Subject};
 use hearth::webhook::{dispatcher, CreateWebhookRequest, DeliveryQuery};
@@ -761,6 +761,8 @@ async fn an_administrator_of_one_organization_decides_nothing_for_others() {
         .id()
         .clone();
     let (person, _) = person(&f.h, &f.realm, &["tool.read.invoke"]);
+    id.add_member(&f.realm, &org, &person.id, OrganizationRole::Member)
+        .unwrap();
     let role = f.h.rbac().get_role_by_name(&f.realm, "hearth.agents.admin");
     let role_id = role.unwrap().unwrap().id;
     let request = AssignRoleRequest {

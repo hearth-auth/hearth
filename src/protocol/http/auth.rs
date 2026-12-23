@@ -872,7 +872,6 @@ const PROTO_INT64_FIELDS: &[&str] = &[
     "iat",
     "interval",
     "last_refreshed_at",
-    "revoked_at",
     "session_ttl_micros",
     "start_time",
     "timestamp",
