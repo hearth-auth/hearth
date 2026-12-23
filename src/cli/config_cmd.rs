@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use tracing::{error, info, warn};
 
-use hearth::config::{Config, ValidationIssue};
+use hearth::config::{Config, RestartSettings, ValidationIssue};
 use hearth::identity::IdentityEngine;
 use hearth::rbac::RbacEngine;
 
@@ -51,18 +51,49 @@ pub(crate) fn load_config(
     Ok(config)
 }
 
-pub(crate) fn run_config_reconciliation(
+pub(crate) type RegistrySwap =
+    Arc<hearth::core::SwapCell<hearth::rbac::registry::PermissionRegistry>>;
+
+pub(crate) struct Reloader {
+    pub(crate) engine: Arc<dyn IdentityEngine>,
+    pub(crate) rbac: Arc<dyn RbacEngine>,
+    pub(crate) config_path: Option<PathBuf>,
+    pub(crate) dev: bool,
+    pub(crate) registry: RegistrySwap,
+    pub(crate) running: RestartSettings,
+}
+
+impl Reloader {
+    pub(crate) fn run(&self) {
+        let path = self.config_path.as_deref();
+        let (engine, rbac) = (self.engine.as_ref(), self.rbac.as_ref());
+        if !run_config_reconciliation(engine, rbac, path, self.dev, &self.registry) {
+            return;
+        }
+        let settings = path.map_or_else(Vec::new, |path| {
+            RestartSettings::read(path).changed_since(&self.running)
+        });
+        if !settings.is_empty() {
+            warn!(
+                settings = settings.join(", "),
+                "these changed settings of hearth.yaml are NOT in force; restart Hearth to apply them"
+            );
+        }
+    }
+}
+
+fn run_config_reconciliation(
     engine: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
     config_path: Option<&std::path::Path>,
     dev: bool,
     registry: &hearth::core::SwapCell<hearth::rbac::registry::PermissionRegistry>,
-) {
+) -> bool {
     let config = match load_config(dev, config_path) {
         Ok(cfg) => cfg,
         Err(e) => {
             error!(error = %e, "config reload failed: could not parse config file");
-            return;
+            return false;
         }
     };
 
@@ -107,13 +138,14 @@ pub(crate) fn run_config_reconciliation(
         }
         Err(e) => {
             error!(error = %e, "configuration reconciliation failed");
-            return;
+            return false;
         }
     }
 
     let new_registry = build_permission_registry(&config);
     registry.store(Arc::new(new_registry));
     info!("PermissionRegistry hot-swapped");
+    true
 }
 
 pub(crate) fn build_permission_registry(

@@ -14,11 +14,11 @@ use hearth::webhook::NotifyingAuditEngine;
 
 use super::storage::NodeStorage;
 use crate::cli::config_cmd::build_permission_registry;
+use crate::cli::config_cmd::RegistrySwap;
 use crate::cli::engines::oidc_config_from;
 use crate::cli::engines::token_config_from;
 use crate::cli::keys::resolve_previous_kek;
 use crate::cli::keys::resolve_storage_kek;
-use crate::cli::tls::RegistrySwap;
 
 pub(super) struct Engines<'a> {
     pub(super) identity: Arc<dyn IdentityEngine>,

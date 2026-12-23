@@ -3,8 +3,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
+use hearth::config::RestartSettings;
 use hearth::protocol::{http, web};
 
 #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
@@ -21,7 +23,7 @@ use crate::cli::args::{Cli, ClusterAction, Commands};
 use crate::cli::config_cmd::config_validation_report;
 use crate::cli::config_cmd::effective_config_path;
 use crate::cli::config_cmd::load_config;
-use crate::cli::config_cmd::run_config_reconciliation;
+use crate::cli::config_cmd::Reloader;
 use crate::cli::email::email_transport_label;
 use crate::cli::startup_panel::collect_storage_stats;
 use crate::cli::startup_panel::dev_endpoints_missing_notice;
@@ -421,6 +423,15 @@ async fn serve_until_shutdown(
     shutdown_signal_rx: &ShutdownSignal,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let drain_secs = config.operational.shutdown_timeout_secs;
+    let running = protocol.reload_config_path.as_deref();
+    let reloader = Reloader {
+        engine: Arc::clone(&engines.identity),
+        rbac: Arc::clone(&engines.rbac),
+        running: running.map(RestartSettings::read).unwrap_or_default(),
+        config_path: protocol.reload_config_path.clone(),
+        dev,
+        registry: Arc::clone(&engines.permission_registry),
+    };
     if let Some(tls) = tls {
         let tls_drain_incomplete = run_serve_tls(
             protocol.addr,
@@ -428,18 +439,14 @@ async fn serve_until_shutdown(
             protocol.app_router,
             tls,
             shutdown_signal_rx.clone(),
-            Arc::clone(&engines.identity),
-            Arc::clone(&engines.rbac),
-            Arc::clone(&engines.permission_registry),
-            protocol.reload_config_path,
-            dev,
+            reloader,
             Arc::clone(&protocol.reload_notify),
         )
         .await?;
         return Ok(tls_drain_incomplete);
     }
     #[cfg(unix)]
-    spawn_sighup_reloader(engines, &protocol, dev);
+    spawn_sighup_reloader(reloader, Arc::clone(&protocol.reload_notify));
 
     let mut drain_incomplete = false;
     let shutdown = shutdown_requested(shutdown_signal_rx.clone());
@@ -463,13 +470,8 @@ async fn serve_until_shutdown(
 }
 
 #[cfg(unix)]
-fn spawn_sighup_reloader(engines: &identity::Engines<'_>, protocol: &router::Protocol, dev: bool) {
-    let engine = Arc::clone(&engines.identity);
-    let rbac = Arc::clone(&engines.rbac);
-    let cfg_path = protocol.reload_config_path.clone();
-    let is_dev = dev;
-    let notify = Arc::clone(&protocol.reload_notify);
-    let registry = Arc::clone(&engines.permission_registry);
+fn spawn_sighup_reloader(reloader: Reloader, notify: Arc<Notify>) {
+    let reloader = Arc::new(reloader);
     tokio::spawn(async move {
         let mut sig = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
             .expect("failed to register SIGHUP handler");
@@ -482,17 +484,8 @@ fn spawn_sighup_reloader(engines: &identity::Engines<'_>, protocol: &router::Pro
                     info!("programmatic reload triggered");
                 }
             }
-            let (engine, rbac) = (Arc::clone(&engine), Arc::clone(&rbac));
-            let (cfg_path, registry) = (cfg_path.clone(), Arc::clone(&registry));
-            let reload = tokio::task::spawn_blocking(move || {
-                run_config_reconciliation(
-                    engine.as_ref(),
-                    rbac.as_ref(),
-                    cfg_path.as_deref(),
-                    is_dev,
-                    &registry,
-                );
-            });
+            let reloader = Arc::clone(&reloader);
+            let reload = tokio::task::spawn_blocking(move || reloader.run());
             if let Err(e) = reload.await {
                 error!(error = %e, "configuration reload stopped");
             }

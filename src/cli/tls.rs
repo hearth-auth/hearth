@@ -1,5 +1,4 @@
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,14 +6,12 @@ use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
 use hearth::config::{Config, TlsMinVersionYaml};
-use hearth::identity::IdentityEngine;
 use hearth::protocol::http;
 use hearth::protocol::tls::{
     build_reloadable_server_config, ReloadableClientVerifier, ReloadableTlsConfig, TlsConfigParams,
 };
-use hearth::rbac::RbacEngine;
 
-use crate::cli::config_cmd::run_config_reconciliation;
+use crate::cli::config_cmd::Reloader;
 use crate::cli::serve::shutdown_requested;
 
 const CERTIFICATE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
@@ -48,20 +45,13 @@ pub(crate) struct TlsListenerParts {
     pub(crate) acceptor: tokio_rustls::TlsAcceptor,
 }
 
-pub(crate) type RegistrySwap =
-    Arc<hearth::core::SwapCell<hearth::rbac::registry::PermissionRegistry>>;
-
 pub(crate) async fn run_serve_tls(
     addr: SocketAddr,
     config: &Config,
     app_router: axum::Router,
     tls: TlsListenerParts,
     shutdown_signal: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
-    identity_engine: Arc<dyn IdentityEngine>,
-    rbac_engine: Arc<dyn RbacEngine>,
-    permission_registry: RegistrySwap,
-    reload_config_path: Option<PathBuf>,
-    dev: bool,
+    reloader: Reloader,
     reload_notify: Arc<Notify>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
@@ -97,11 +87,7 @@ pub(crate) async fn run_serve_tls(
     {
         let reloadable_clone = Arc::new(tls.reloadable);
         let client_verifier = tls.client_verifier;
-        let engine = identity_engine;
-        let rbac = rbac_engine;
-        let registry = permission_registry;
-        let cfg_path = reload_config_path;
-        let is_dev = dev;
+        let reloader = Arc::new(reloader);
         tokio::spawn(async move {
             let mut sig = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
                 .expect("failed to register SIGHUP handler");
@@ -130,17 +116,8 @@ pub(crate) async fn run_serve_tls(
                         error!(error = %e, "mTLS CRL reload failed, keeping previous CRLs");
                     }
                 }
-                let (engine, rbac) = (Arc::clone(&engine), Arc::clone(&rbac));
-                let (cfg_path, registry) = (cfg_path.clone(), Arc::clone(&registry));
-                let reload = tokio::task::spawn_blocking(move || {
-                    run_config_reconciliation(
-                        engine.as_ref(),
-                        rbac.as_ref(),
-                        cfg_path.as_deref(),
-                        is_dev,
-                        &registry,
-                    );
-                });
+                let reloader = Arc::clone(&reloader);
+                let reload = tokio::task::spawn_blocking(move || reloader.run());
                 if let Err(e) = reload.await {
                     error!(error = %e, "configuration reload stopped");
                 }

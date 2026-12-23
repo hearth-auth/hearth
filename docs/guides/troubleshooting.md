@@ -98,17 +98,19 @@ reappearing there (not unsuspend, which answers `409`) reactivates it.
 
 - **Clock skew.** The server rejects tokens with `nbf` in the future. Ensure the server and client clocks are synchronized (NTP).
 
-**Changing token lifetimes** — edit `hearth.yaml` and reload:
+**Changing token lifetimes** — for one realm, set `realms.<name>.auth.token` and reload. The lifetimes for all realms need a restart:
 ```yaml
 token:
   access_token_ttl: "15m"   # ISO-8601 duration string
   refresh_token_ttl: "7d"
 ```
-Then run this in the directory of `hearth.yaml` (or name the file with `--config`):
+To reload, run this on the host of the server, in the directory of `hearth.yaml` (or name the file with `--config`):
 ```bash
 hearth config reload --config /etc/hearth/hearth.yaml
 ```
-The command checks the file first. A file that does not pass sends no signal, and the command exits with an error. The signal has no answer, so look in the server's log for the result.
+The command checks the file first. A file that does not pass sends no signal, and the command exits with an error. The signal has no answer, so look in the server's log for the result. There is no remote reload: send the signal on the host, or use your service manager (`systemctl reload hearth`, `docker kill -s HUP <container>`).
+
+A reload applies `realms`, `auth` and `email.branding`, and reads the TLS certificate, key and CRL files again. It does not apply other settings, nor `realms.<name>.web`. The log then names each changed setting that is **not in force** until you restart Hearth.
 
 ---
 

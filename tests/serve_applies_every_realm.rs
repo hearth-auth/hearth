@@ -120,6 +120,11 @@ impl Site {
 
     #[track_caller]
     fn starts_with(&self, realms: &str) {
+        drop(self.start(realms));
+    }
+
+    #[track_caller]
+    fn start(&self, realms: &str) -> Running {
         let port = TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
             .expect("free port")
@@ -139,6 +144,7 @@ impl Site {
             assert!(ended.is_none(), "the server stopped: {ended:?}\n{text}");
             TcpStream::connect(("127.0.0.1", port)).map(drop)
         });
+        server
     }
 
     fn output(&self, args: &[&str], realms: &str) -> (Option<i32>, String) {
@@ -404,4 +410,45 @@ fn an_application_whose_change_was_refused_belongs_to_the_file_all_the_same() {
         matches!(refused, Err(IdentityError::YamlManagedResource { .. })),
         "{refused:?}"
     );
+}
+
+#[test]
+fn a_reload_names_the_changed_settings_that_need_a_restart() {
+    let site = Site::new();
+    let file = site.dir.path().join("hearth.yaml");
+    let running = site.start(FIRST);
+    let before = std::fs::read_to_string(&file).expect("read hearth.yaml");
+    std::fs::write(
+        &file,
+        before
+            .replace("name: Web\n", "name: Web Two\n")
+            .replace("default_realm: aa\n", "default_realm: zz\n")
+            + "token:\n  access_token_ttl: 5m\n",
+    )
+    .expect("edit hearth.yaml");
+
+    let reload = Command::new(env!("CARGO_BIN_EXE_hearth"))
+        .args(["config", "reload", "--config"])
+        .arg(&file)
+        .current_dir(site.dir.path())
+        .env("HEARTH_KEK", "33".repeat(32))
+        .output()
+        .expect("run hearth config reload");
+    assert!(reload.status.success(), "{reload:?}");
+
+    let line = poll::blocking::eventually(Duration::from_secs(20), || {
+        let log = std::fs::read_to_string(site.dir.path().join("log")).expect("read log");
+        log.lines()
+            .find(|line| line.contains("NOT in force"))
+            .map(str::to_string)
+            .ok_or(log)
+    });
+    assert!(
+        line.contains("server.default_realm, token.access_token_ttl"),
+        "{line}"
+    );
+    assert!(!line.contains("applications"), "{line}");
+    drop(running);
+    let web = app(site.open().as_ref(), "aa", "web").expect("web");
+    assert_eq!(web.client_name(), "Web Two");
 }

@@ -1,0 +1,120 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use serde_norway::Value;
+use sha2::{Digest, Sha256};
+
+use super::env;
+
+#[derive(Default)]
+pub struct RestartSettings(BTreeMap<String, [u8; 32]>);
+
+impl RestartSettings {
+    #[must_use]
+    pub fn read(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .map(|text| Self::of(&env::substitute_env_vars(&text).0))
+            .unwrap_or_default()
+    }
+
+    fn of(yaml: &str) -> Self {
+        let mut found = BTreeMap::new();
+        if let Ok(tree) = serde_norway::from_str::<Value>(yaml) {
+            collect(&tree, &mut Vec::new(), &mut found);
+        }
+        Self(found)
+    }
+
+    #[must_use]
+    pub fn changed_since(&self, running: &Self) -> Vec<String> {
+        let keys: BTreeSet<&String> = self.0.keys().chain(running.0.keys()).collect();
+        keys.into_iter()
+            .filter(|key| self.0.get(*key) != running.0.get(*key))
+            .cloned()
+            .collect()
+    }
+}
+
+fn collect(value: &Value, path: &mut Vec<String>, found: &mut BTreeMap<String, [u8; 32]>) {
+    if let Value::Mapping(map) = value {
+        for (key, child) in map {
+            if let Some(key) = key.as_str() {
+                path.push(key.to_string());
+                collect(child, path, found);
+                path.pop();
+            }
+        }
+    } else if !applied_by_a_reload(path) {
+        let text = serde_norway::to_string(value).unwrap_or_default();
+        found.insert(path.join("."), Sha256::digest(text).into());
+    }
+}
+
+fn applied_by_a_reload(path: &[String]) -> bool {
+    let at = |i: usize| path.get(i).map(String::as_str);
+    match at(0) {
+        Some("realms") => at(2) != Some("web"),
+        Some("auth") | None => true,
+        Some("email") => at(1) == Some("branding"),
+        Some(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RestartSettings;
+
+    const RUNNING: &str = "
+token: { access_token_ttl: 15m }
+security: { allowed_hosts: [a.example.com], key_encryption_key: old }
+email: { from: a@example.com, branding: { support_email: a@example.com } }
+auth: { mfa_required: true }
+realms: { acme: { session_ttl: 1h, web: { product_name: One } } }
+";
+
+    fn changed(from: &str, to: &str) -> Vec<String> {
+        let edited = RUNNING.replace(from, to);
+        assert_ne!(edited, RUNNING);
+        RestartSettings::of(&edited).changed_since(&RestartSettings::of(RUNNING))
+    }
+
+    #[test]
+    fn a_setting_that_a_reload_does_not_apply_is_named_without_its_value() {
+        for (from, to, key) in [
+            ("15m", "5m", "token.access_token_ttl"),
+            (
+                "[a.example.com]",
+                "[a.example.com, b]",
+                "security.allowed_hosts",
+            ),
+            (
+                "key_encryption_key: old",
+                "key_encryption_key: new",
+                "security.key_encryption_key",
+            ),
+            (
+                "token: { access_token_ttl: 15m }",
+                "",
+                "token.access_token_ttl",
+            ),
+            (
+                "product_name: One",
+                "product_name: Two",
+                "realms.acme.web.product_name",
+            ),
+        ] {
+            assert_eq!(changed(from, to), [key]);
+        }
+    }
+
+    #[test]
+    fn a_setting_that_a_reload_applies_is_not_named() {
+        for (from, to) in [
+            ("1h", "2h"),
+            ("mfa_required: true", "mfa_required: false"),
+            ("support_email: a@", "support_email: b@"),
+        ] {
+            assert_eq!(changed(from, to), Vec::<String>::new());
+        }
+    }
+}
