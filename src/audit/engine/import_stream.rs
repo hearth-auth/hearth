@@ -16,11 +16,7 @@ pub(super) struct ImportRun<'a> {
     pub(super) hmac_key: &'a [u8],
     pub(super) known: &'a HashSet<AuditEventId>,
     pub(super) chain_lock: &'a Mutex<Option<ChainHead>>,
-    pub(super) now: Timestamp,
     pub(super) restamp: bool,
-    pub(super) stamp: Timestamp,
-    pub(super) last_written: Option<Timestamp>,
-    pub(super) newest_written: Option<Timestamp>,
     pub(super) our_seq: Option<u64>,
     pub(super) batch: Vec<(Vec<u8>, Vec<u8>)>,
     pub(super) outcome: AuditImportOutcome,
@@ -49,17 +45,15 @@ impl ImportRun<'_> {
             None => head.count > 0,
             Some(seq) => head.seq != seq,
         };
-        if interleaved {
-            self.restamp = true;
-            self.stamp = self.stamp.max(self.engine.clock.now());
-        }
+        self.restamp |= interleaved;
+        let import_time = self.restamp.then(|| self.engine.clock.now());
         let mut written = 0u64;
         for source in chunk {
             if self.known.contains(&source.id) {
                 self.outcome.duplicates += 1;
                 continue;
             }
-            let timestamp = self.next_timestamp(source);
+            let timestamp = import_time.unwrap_or(source.timestamp);
             head = self.stage_event(imported_event(source, self.realm_id, timestamp), &head)?;
             written += 1;
         }
@@ -88,31 +82,6 @@ impl ImportRun<'_> {
             written,
             handle,
         }))
-    }
-
-    fn next_timestamp(&mut self, source: &AuditEvent) -> Timestamp {
-        if !self.restamp
-            && (source.timestamp > self.now
-                || self
-                    .last_written
-                    .is_some_and(|last| source.timestamp < last))
-        {
-            tracing::warn!(
-                realm = %self.realm_id,
-                "audit import: the events do not match their plan; stamping the \
-                 rest with the import time"
-            );
-            self.restamp = true;
-            self.stamp = self.stamp.max(self.newest_written.unwrap_or(self.stamp));
-        }
-        let timestamp = if self.restamp {
-            self.stamp
-        } else {
-            source.timestamp
-        };
-        self.last_written = Some(timestamp);
-        self.newest_written = self.newest_written.max(Some(timestamp));
-        timestamp
     }
 
     fn stage_event(

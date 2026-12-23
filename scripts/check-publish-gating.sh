@@ -12,7 +12,7 @@
 # Both have one root cause: a publish job that neither waits for the verdict nor
 # reads it. This guard makes that state fail the build instead of shipping.
 #
-# Two rules:
+# Three rules:
 #
 #   R1  Every workflow named in PUBLISH_WORKFLOWS must contain a gate job.
 #       Pins the known channels, so deleting the gate is a failure, not a silence.
@@ -20,6 +20,9 @@
 #       every job carrying a publish marker must reach a gate job through its
 #       `needs:` chain.
 #       Catches a NEW publishing workflow the manifest does not know about.
+#   R3  A workflow named in PUBLISH_WORKFLOWS must not hold `id-token: write` for
+#       all its jobs. Only the job that publishes may request an identity; jobs
+#       that install dependencies must not.
 #
 # R2 covers branch pushes and schedules, not only tag pushes. semantic-release.yml
 # is why: it releases main once a day on a schedule, creates the seven SDK Release
@@ -168,6 +171,12 @@ check_workflow() {
         fail "${base}: publishes a release channel but declares no gate job." \
             $'\n      Add a job using ./.github/actions/await-green-commit, or mark the' \
             $'\n      in-workflow validation job with the comment `# publish-gate`.'
+    fi
+
+    # ── R3: only a job, never the whole workflow, may request an identity. ────
+    if [[ "$manifest_member" -eq 1 ]] && grep -qE '^  id-token:[[:space:]]*write' "$wf"; then
+        fail "${base}: gives every job 'id-token: write'." \
+            $'\n      Move it to the permissions of the job that publishes.'
     fi
 
     # ── R2: a publish job must reach a gate through `needs:`. ─────────────────

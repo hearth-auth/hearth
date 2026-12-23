@@ -359,34 +359,18 @@ impl WebState {
     }
 
     #[must_use]
-    pub fn fallback_base_url(&self) -> String {
-        match self.config.as_ref() {
-            Some(cfg) => {
-                let host = match cfg.server.bind_address.as_str() {
-                    "0.0.0.0" | "::" | "[::]" => "localhost",
-                    h => h,
-                };
-                let scheme = if cfg.server.tls_cert_path.is_some() {
-                    "https"
-                } else {
-                    "http"
-                };
-                format!("{scheme}://{host}:{}", cfg.server.port)
-            }
-            None => "http://localhost".to_string(),
-        }
+    pub fn public_base_url(&self) -> String {
+        self.config.as_ref().map_or_else(
+            || "http://localhost".to_string(),
+            |config| config.public_base_url(),
+        )
     }
 
     #[must_use]
     pub fn federation_callback_url(&self, realm_name: &str) -> String {
-        let base = self
-            .config
-            .as_ref()
-            .and_then(|c| c.onboarding.base_url.clone())
-            .unwrap_or_else(|| self.fallback_base_url());
         format!(
             "{}/ui/realms/{realm_name}/federation/callback",
-            base.trim_end_matches('/')
+            self.public_base_url()
         )
     }
 

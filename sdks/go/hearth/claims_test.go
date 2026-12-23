@@ -1,6 +1,7 @@
 package hearth
 
 import (
+	"context"
 	"testing"
 )
 
@@ -172,4 +173,24 @@ func TestClaimsAbsentClaimsNeverPanic(t *testing.T) {
 	_ = claims.TokenType()
 	_ = claims.OrganizationId()
 	_ = claims.OrgGroups()
+}
+
+func TestClaimNamesAreCaseSensitive(t *testing.T) {
+	ti := newTestIssuer(t)
+	// "permiſſions": encoding/json folds the long s as well.
+	token := ti.sign(t, map[string]any{
+		"sub": "user_1", "permissions": []string{"docs.view"}, "roles": []string{"viewer"}, "scope": "openid",
+		"subject": "x", "suB": "user_2", "permiſſions": []string{"admin"}, "roleS": []string{"admin"}, "scopE": "admin",
+	})
+	claims, err := ti.client().VerifyToken(context.Background(), token)
+	if err != nil {
+		t.Fatalf("VerifyToken: %v", err)
+	}
+	if claims.Subject() != "user_1" || !claims.HasPermission("docs.view") || !claims.HasRole("viewer") || !claims.HasScope("openid") {
+		t.Errorf("a claim with another spelling replaced the real one: %q %v %v %q",
+			claims.Subject(), claims.permissions, claims.roles, claims.Scope())
+	}
+	if !ti.client().HasPermission(context.Background(), token, "docs.view") || ti.client().HasPermission(context.Background(), token, "admin") {
+		t.Error("Client.HasPermission read a claim with another spelling")
+	}
 }

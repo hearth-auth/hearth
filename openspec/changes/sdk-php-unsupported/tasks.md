@@ -1,0 +1,2 @@
+- [x] 1. Release matrix without PHP
+- [x] 2. README, guides, docs site and release docs

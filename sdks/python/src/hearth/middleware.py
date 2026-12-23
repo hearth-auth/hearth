@@ -28,16 +28,34 @@ Usage (WSGI / Flask / Django)::
         permission="docs.write",
         mode="decision",
     )
+
+An accepted request carries the token's :class:`~hearth.claims.Claims`: ASGI in
+``scope["state"]["hearth_claims"]`` (Starlette: ``request.state.hearth_claims``),
+WSGI in ``environ["hearth.claims"]``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING
+from concurrent.futures import ThreadPoolExecutor
+from http import HTTPStatus
+from typing import TYPE_CHECKING, get_args
 
-from .claims import Claims
-from .errors import AuthorizationModeMismatchError
+import anyio
+import anyio.to_thread
+from anyio.lowlevel import RunVar
+
+from .claims import _SENDER_BOUND, Claims, _refuse_sender_bound
+from .errors import (
+    AuthorizationModeMismatchError,
+    ConfigurationError,
+    JWKSFetchError,
+    TokenAudienceError,
+    TokenInvalidError,
+)
+from .types import AccessTokenAuthorizationMode
 
 if TYPE_CHECKING:
     from .client import HearthClient
@@ -51,14 +69,46 @@ WSGIApp = Callable[..., object]
 # Shared helpers
 # ---------------------------------------------------------------------------
 
+#: Checks at one time in this process, for all event loops together. Not in the
+#: threads that anyio shares: a slow Hearth would then also hold the threads that
+#: the application's own ``def`` routes run in.
+_MAX_CHECKS = 40
+_checks = ThreadPoolExecutor(_MAX_CHECKS, thread_name_prefix="hearth-check")
+_limiter: RunVar[anyio.CapacityLimiter] = RunVar("hearth_checks")
+
+
+async def _in_thread(check: Callable[..., Claims], token: str | None) -> Claims:
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:  # trio
+        limiter = _limiter.get(None)
+        if limiter is None:
+            limiter = anyio.CapacityLimiter(_MAX_CHECKS)
+            _limiter.set(limiter)
+        return await anyio.to_thread.run_sync(
+            check, token, abandon_on_cancel=True, limiter=limiter
+        )
+    # On asyncio, anyio frees the slot of a cancelled check while its thread still
+    # runs. A pool keeps the slot until the thread ends.
+    return await loop.run_in_executor(
+        _checks, contextvars.copy_context().run, check, token
+    )
+
+
 #: ``WWW-Authenticate`` for a request without a bearer token (RFC 6750 §3).
 _CHALLENGE = 'Bearer realm="hearth"'
 #: ``WWW-Authenticate`` for a token that does not verify or is not active.
 _INVALID_TOKEN_CHALLENGE = 'Bearer realm="hearth", error="invalid_token"'
 
 
-class _Unauthenticated(Exception):
-    """The token does not verify, or the server says it is not active: answer 401."""
+class _Refused(Exception):
+    """The request is refused: the HTTP answer every adapter gives."""
+
+    def __init__(self, status: int, body: str, challenge: str | None = None) -> None:
+        super().__init__(body)
+        self.status = status
+        self.body = body
+        self.challenge = challenge
 
 
 def _extract_bearer_asgi(scope: dict) -> str | None:
@@ -66,7 +116,7 @@ def _extract_bearer_asgi(scope: dict) -> str | None:
     for name, value in scope.get("headers", []):
         if name.lower() == b"authorization":
             auth = value.decode("latin-1")
-            if auth.startswith("Bearer "):
+            if auth[:7].lower() == "bearer ":
                 return auth[7:]
     return None
 
@@ -74,135 +124,147 @@ def _extract_bearer_asgi(scope: dict) -> str | None:
 def _extract_bearer_environ(environ: dict) -> str | None:
     """Return the Bearer token from a WSGI environ dict, or None."""
     auth = environ.get("HTTP_AUTHORIZATION", "")
-    if auth.startswith("Bearer "):
+    if auth[:7].lower() == "bearer ":
         return auth[7:]
     return None
 
 
-def _check_embedded(client: HearthClient | None, token: str, permission: str) -> bool:
-    """Verify the JWT, then check its ``permissions`` claim.
+def _named(permission: str) -> str:
+    """Refuse an unset permission: ``_Guard`` reads ``None`` as "check no permission"."""
+    if not permission:
+        raise ConfigurationError("permission is empty", field="permission")
+    return permission
 
-    *client* verifies the token end-to-end — Ed25519 signature against the
-    realm's cached JWKS, plus ``exp``, ``nbf``, ``iss`` and ``aud`` — before any claim is
-    read.  A token that does not verify grants nothing: it raises
-    ``_Unauthenticated``, which the middleware answers with 401.  A missing
-    *client* denies too: embedded mode has no way to verify without one, so it
-    denies rather than falling back to trusting the payload.
 
-    Returns ``False`` when the claim is absent — never falls back to a network
-    mode (design constraint: absence of claim ≠ switch mode).
+class _Guard:
+    """The token check behind the ASGI, WSGI, Django and FastAPI adapters.
+
+    *mode* is never guessed from the claims a token carries.  ``embedded``
+    verifies the token locally.  ``introspection`` and ``decision`` check the
+    audience and leave the signature to Hearth: the claims count only after
+    Hearth accepted that same token.
     """
-    if client is None:
-        return False
-    try:
-        claims = client.verify_token(token)
-    except Exception as exc:  # any failure to verify is an invalid token
-        raise _Unauthenticated from exc
-    perms = claims.get("permissions") or []
-    return permission in perms
 
+    def __init__(
+        self,
+        client: HearthClient | None,
+        permission: str | None,
+        mode: str,
+        client_id: str = "",
+        client_secret: str = "",
+        organization_id: str | None = None,
+        resource: str | None = None,
+        audience: str | None = None,
+    ) -> None:
+        if client is None:
+            raise ConfigurationError("a HearthClient is required", field="client")
+        modes = get_args(AccessTokenAuthorizationMode)
+        if mode not in modes:
+            raise ConfigurationError(
+                f"unknown mode {mode!r}, expected one of {', '.join(modes)}",
+                field="mode",
+            )
+        self._client = client
+        self._permission = permission
+        self._mode = mode
+        self._client_id = client_id or client._client_id
+        self._client_secret = client_secret or client._client_secret
+        self._organization_id = organization_id
+        self._resource = resource
+        self._audience = audience or client._audience
 
-def _check_introspection_sync(
-    client: HearthClient,
-    token: str,
-    permission: str,
-    client_id: str,
-    client_secret: str | None,
-    expected_mode: str,
-) -> bool:
-    """Call POST /introspect, validate the echoed mode, then check the permission.
+    @property
+    def can_check(self) -> bool:
+        """False in decision mode without a permission: there is nothing to ask."""
+        return self._mode != "decision" or self._permission is not None
 
-    :raises AuthorizationModeMismatchError: when the server echoes a mode that
-        differs from ``expected_mode``.  Callers should map this to a denial.
-    """
-    resp = client.introspect(token, client_id=client_id, client_secret=client_secret)
-    if not resp.active:
-        raise _Unauthenticated
-    # An absent mode field defaults to "embedded" (server omits it for embedded clients).
-    echoed = resp.mode or "embedded"
-    if echoed != expected_mode:
-        raise AuthorizationModeMismatchError(expected_mode, echoed)
-    return permission in (resp.permissions or [])
+    def check(self, token: str | None) -> Claims:
+        """Return the claims of an accepted token; blocks on the network.
 
+        :raises _Refused: when the token is missing, bad or lacks the
+            permission, or when the check itself fails (fail closed).
+        :raises ConfigurationError: in decision mode without a permission.
+        """
+        if not self.can_check:
+            raise ConfigurationError(
+                "decision mode needs a permission to ask for", field="permission"
+            )
+        if not token:
+            raise _Refused(401, "Unauthorized", _CHALLENGE)
+        claims = self._authenticate(token)
+        try:
+            allowed, claims = self._authorize(token, claims)
+        except _Refused:
+            raise
+        except Exception as exc:  # any error is a deny
+            raise _Refused(403, "Forbidden") from exc
+        if not allowed:
+            raise _Refused(403, "Forbidden")
+        return claims
 
-def _is_required_action_token(token: str) -> bool:
-    """Return True when the token's token_type claim is 'required_action'."""
-    try:
-        return Claims.decode(token).token_type() == "required_action"
-    except Exception:  # noqa: BLE001 -- an undecodable token is not a required-action token
-        return False
+    def _authenticate(self, token: str) -> Claims:
+        try:
+            claims = Claims.decode(token)
+            if claims.token_type() == "required_action":
+                # Spec §6 rule 6: never accepted for general API access.
+                raise _Refused(
+                    401,
+                    "Required actions pending",
+                    'Bearer realm="hearth", error="required_action"',
+                )
+            if self._mode == "embedded":
+                return self._client.verify_token(token, audience=self._audience)
+            if self._audience not in claims.audiences():
+                raise TokenAudienceError(self._audience, claims.audiences())
+            _refuse_sender_bound(claims)
+            return claims
+        except _Refused:
+            raise
+        except JWKSFetchError as exc:
+            # The token was never checked, so do not call it invalid.
+            raise _Refused(503, "Service Unavailable") from exc
+        except Exception as exc:  # any failure to verify is an invalid token
+            challenge = _INVALID_TOKEN_CHALLENGE
+            if isinstance(exc, TokenInvalidError) and exc.reason == _SENDER_BOUND:
+                challenge += f', error_description="{_SENDER_BOUND}"'
+            raise _Refused(401, "Unauthorized", challenge) from exc
 
+    def _authorize(self, token: str, claims: Claims) -> tuple[bool, Claims]:
+        if self._mode == "decision":
+            answer = self._client.check_permission(
+                token,
+                self._permission,
+                organization_id=self._organization_id,
+                resource=self._resource,
+            )
+            return answer.allowed, claims
 
-async def _send_401_required_action(send: Callable) -> None:
-    """Emit a minimal HTTP 401 ASGI response for required-action tokens (spec §6 rule 6)."""
-    await send(
-        {
-            "type": "http.response.start",
-            "status": 401,
-            "headers": [
-                [b"content-type", b"text/plain; charset=utf-8"],
-                [
-                    b"www-authenticate",
-                    b'Bearer realm="hearth", error="required_action"',
-                ],
-            ],
-        }
-    )
-    await send({"type": "http.response.body", "body": b"Required actions pending"})
+        if (
+            self._organization_id is not None
+            and claims.organization_id() != self._organization_id
+        ) or (self._resource is not None and self._resource not in claims.audiences()):
+            return False, claims
 
+        if self._mode == "introspection":
+            live = self._client.introspect(
+                token, client_id=self._client_id, client_secret=self._client_secret
+            )
+            if not live.active:
+                raise _Refused(401, "Unauthorized", _INVALID_TOKEN_CHALLENGE)
+            if live.mode != self._mode:
+                raise AuthorizationModeMismatchError(self._mode, live.mode or "")
+            claims = Claims(
+                {
+                    **claims._payload,
+                    "permissions": live.permissions or [],
+                    "roles": live.roles or [],
+                    "groups": live.groups or [],
+                }
+            )
 
-async def _send_401(send: Callable, challenge: str) -> None:
-    """Emit a minimal HTTP 401 ASGI response with ``WWW-Authenticate``."""
-    await send(
-        {
-            "type": "http.response.start",
-            "status": 401,
-            "headers": [
-                [b"content-type", b"text/plain; charset=utf-8"],
-                [b"www-authenticate", challenge.encode()],
-            ],
-        }
-    )
-    await send({"type": "http.response.body", "body": b"Unauthorized"})
-
-
-async def _send_403(send: Callable) -> None:
-    """Emit a minimal HTTP 403 ASGI response."""
-    await send(
-        {
-            "type": "http.response.start",
-            "status": 403,
-            "headers": [[b"content-type", b"text/plain; charset=utf-8"]],
-        }
-    )
-    await send({"type": "http.response.body", "body": b"Forbidden"})
-
-
-def _wsgi_401_required_action(start_response: Callable) -> list:
-    """Return a minimal HTTP 401 WSGI response for required-action tokens (spec §6 rule 6)."""
-    start_response(
-        "401 Unauthorized",
-        [
-            ("Content-Type", "text/plain"),
-            ("WWW-Authenticate", 'Bearer realm="hearth", error="required_action"'),
-        ],
-    )
-    return [b"Required actions pending"]
-
-
-def _wsgi_401(start_response: Callable, challenge: str) -> list:
-    """Return a minimal HTTP 401 WSGI response with ``WWW-Authenticate``."""
-    start_response(
-        "401 Unauthorized",
-        [("Content-Type", "text/plain"), ("WWW-Authenticate", challenge)],
-    )
-    return [b"Unauthorized"]
-
-
-def _wsgi_403(start_response: Callable) -> list:
-    """Return a minimal HTTP 403 WSGI response."""
-    start_response("403 Forbidden", [("Content-Type", "text/plain")])
-    return [b"Forbidden"]
+        return (
+            self._permission is None or claims.hasPermission(self._permission)
+        ), claims
 
 
 # ---------------------------------------------------------------------------
@@ -220,10 +282,12 @@ class RequirePermissionMiddleware:
     :param permission: Permission string to require, e.g. ``"docs.write"``.
     :param mode: Authorization mode.  Must be one of ``"embedded"``,
         ``"introspection"``, or ``"decision"``.  NEVER auto-detected.
-    :param client_id: Required when ``mode="introspection"``.
-    :param client_secret: Optional client secret for introspection.
-    :param organization_id: Optional org-scope for decision/introspection checks.
-    :param resource: Optional RFC 8707 resource indicator.
+    :param client_id: For ``mode="introspection"``.  Defaults to the client's own.
+    :param client_secret: Required for ``mode="introspection"``.  Defaults to the
+        client's own.
+    :param organization_id: Accept only tokens issued in this organization.
+    :param resource: Accept only tokens whose ``aud`` names this RFC 8707 resource.
+    :raises ConfigurationError: when *mode* is unknown.
     """
 
     def __init__(
@@ -239,79 +303,40 @@ class RequirePermissionMiddleware:
         resource: str | None = None,
     ) -> None:
         self._app = app
-        self._client = client
-        self._permission = permission
-        self._mode = mode
-        self._client_id = client_id
-        self._client_secret = client_secret or None
-        self._organization_id = organization_id
-        self._resource = resource
+        self._guard = _Guard(
+            client,
+            _named(permission),
+            mode,
+            client_id=client_id,
+            client_secret=client_secret,
+            organization_id=organization_id,
+            resource=resource,
+        )
 
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
         if scope.get("type") != "http":
             await self._app(scope, receive, send)
             return
 
-        token = _extract_bearer_asgi(scope)
-        if not token:
-            await _send_401(send, _CHALLENGE)
-            return
-
-        if _is_required_action_token(token):
-            # Spec §6 rule 6: required_action tokens must never be accepted for
-            # general API access — respond 401 and do not call next.
-            await _send_401_required_action(send)
-            return
-
         try:
-            allowed = await self._check(token)
-        except _Unauthenticated:
-            await _send_401(send, _INVALID_TOKEN_CHALLENGE)
+            # The check can fetch keys or ask Hearth: keep it off the event loop.
+            claims = await _in_thread(self._guard.check, _extract_bearer_asgi(scope))
+        except _Refused as refusal:
+            headers = [(b"content-type", b"text/plain; charset=utf-8")]
+            if refusal.challenge:
+                headers.append((b"www-authenticate", refusal.challenge.encode()))
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": refusal.status,
+                    "headers": headers,
+                }
+            )
+            await send({"type": "http.response.body", "body": refusal.body.encode()})
             return
-        except Exception:  # noqa: BLE001 -- fail closed on any error
-            # Fail-closed on any error (mode mismatch, network, etc.)
-            allowed = False
 
-        if not allowed:
-            await _send_403(send)
-            return
-
+        scope.setdefault("state", {})["hearth_claims"] = claims
         await self._app(scope, receive, send)
-
-    async def _check(self, token: str) -> bool:
-        if self._mode == "embedded":
-            return _check_embedded(self._client, token, self._permission)
-
-        if self._mode == "decision":
-            # Run sync network call in thread pool to avoid blocking event loop.
-            loop = asyncio.get_event_loop()
-            result = await loop.run_in_executor(
-                None,
-                lambda: self._client.check_permission(
-                    token,
-                    self._permission,
-                    organization_id=self._organization_id,
-                    resource=self._resource,
-                ),
-            )
-            return result.allowed
-
-        if self._mode == "introspection":
-            loop = asyncio.get_event_loop()
-            return await loop.run_in_executor(
-                None,
-                lambda: _check_introspection_sync(
-                    self._client,
-                    token,
-                    self._permission,
-                    self._client_id,
-                    self._client_secret,
-                    self._mode,
-                ),
-            )
-
-        # Unknown mode — misconfiguration. Deny.
-        return False
 
 
 # ---------------------------------------------------------------------------
@@ -327,10 +352,12 @@ class WsgiPermissionMiddleware:
     :param permission: Permission string to require, e.g. ``"docs.write"``.
     :param mode: Authorization mode.  Must be one of ``"embedded"``,
         ``"introspection"``, or ``"decision"``.  NEVER auto-detected.
-    :param client_id: Required when ``mode="introspection"``.
-    :param client_secret: Optional client secret for introspection.
-    :param organization_id: Optional org-scope for decision/introspection checks.
-    :param resource: Optional RFC 8707 resource indicator.
+    :param client_id: For ``mode="introspection"``.  Defaults to the client's own.
+    :param client_secret: Required for ``mode="introspection"``.  Defaults to the
+        client's own.
+    :param organization_id: Accept only tokens issued in this organization.
+    :param resource: Accept only tokens whose ``aud`` names this RFC 8707 resource.
+    :raises ConfigurationError: when *mode* is unknown.
     """
 
     def __init__(
@@ -346,59 +373,26 @@ class WsgiPermissionMiddleware:
         resource: str | None = None,
     ) -> None:
         self._app = app
-        self._client = client
-        self._permission = permission
-        self._mode = mode
-        self._client_id = client_id
-        self._client_secret = client_secret or None
-        self._organization_id = organization_id
-        self._resource = resource
+        self._guard = _Guard(
+            client,
+            _named(permission),
+            mode,
+            client_id=client_id,
+            client_secret=client_secret,
+            organization_id=organization_id,
+            resource=resource,
+        )
 
     def __call__(self, environ: dict, start_response: Callable) -> object:
-        token = _extract_bearer_environ(environ)
-        if not token:
-            return _wsgi_401(start_response, _CHALLENGE)
-
-        if _is_required_action_token(token):
-            # Spec §6 rule 6: required_action tokens must never be accepted for
-            # general API access — respond 401 and do not call next.
-            return _wsgi_401_required_action(start_response)
-
         try:
-            allowed = self._check(token)
-        except _Unauthenticated:
-            return _wsgi_401(start_response, _INVALID_TOKEN_CHALLENGE)
-        except Exception:  # noqa: BLE001 -- fail closed on any error
-            # Fail-closed on any error (mode mismatch, network, etc.)
-            allowed = False
+            claims = self._guard.check(_extract_bearer_environ(environ))
+        except _Refused as refusal:
+            headers = [("Content-Type", "text/plain")]
+            if refusal.challenge:
+                headers.append(("WWW-Authenticate", refusal.challenge))
+            phrase = HTTPStatus(refusal.status).phrase
+            start_response(f"{refusal.status} {phrase}", headers)
+            return [refusal.body.encode()]
 
-        if not allowed:
-            return _wsgi_403(start_response)
-
+        environ["hearth.claims"] = claims
         return self._app(environ, start_response)
-
-    def _check(self, token: str) -> bool:
-        if self._mode == "embedded":
-            return _check_embedded(self._client, token, self._permission)
-
-        if self._mode == "decision":
-            result = self._client.check_permission(
-                token,
-                self._permission,
-                organization_id=self._organization_id,
-                resource=self._resource,
-            )
-            return result.allowed
-
-        if self._mode == "introspection":
-            return _check_introspection_sync(
-                self._client,
-                token,
-                self._permission,
-                self._client_id,
-                self._client_secret,
-                self._mode,
-            )
-
-        # Unknown mode — misconfiguration. Deny.
-        return False

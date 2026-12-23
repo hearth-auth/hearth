@@ -95,12 +95,6 @@ pub struct AuditPruneReport {
     pub usage_bytes: Option<u64>,
 }
 
-#[must_use]
-pub fn retention_cutoff(retention_days: u32, now: Timestamp) -> Timestamp {
-    let window_micros = i64::from(retention_days).saturating_mul(86_400_000_000);
-    now.sub_micros(window_micros).max(Timestamp::from_micros(0))
-}
-
 pub fn realm_retention(
     audit: &dyn AuditEngine,
     realm: &Realm,
@@ -134,7 +128,7 @@ pub fn prune_realm_audit(
         .or_else(|| retention.as_ref().map(|r| r.retention_days))
         .filter(|d| *d > 0)
     {
-        let cutoff = retention_cutoff(days, now);
+        let cutoff = crate::audit::retention_cutoff(days, now);
         match audit.prune_before(realm.id(), cutoff) {
             Ok(0) => {}
             Ok(n) => {

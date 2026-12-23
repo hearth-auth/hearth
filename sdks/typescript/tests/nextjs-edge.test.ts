@@ -47,7 +47,7 @@ function stubIssuer(): void {
 
 async function sign(claims: Record<string, unknown> = {}): Promise<string> {
   return new SignJWT({ sub: "user1", aud: "hearth", ...claims })
-    .setProtectedHeader({ alg: "EdDSA", kid: KID })
+    .setProtectedHeader({ alg: "EdDSA", typ: "at+jwt", kid: KID })
     .setIssuer(ISSUER)
     .setIssuedAt()
     .setExpirationTime("1h")
