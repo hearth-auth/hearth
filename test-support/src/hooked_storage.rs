@@ -1,0 +1,164 @@
+use std::sync::{Arc, Mutex};
+
+use hearth::core::RealmId;
+use hearth::storage::{
+    Precondition, ScanEntry, StorageDurabilityHandle, StorageEngine, StorageError,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Moment {
+    AfterRead,
+    BeforeWrite,
+}
+
+struct Hook {
+    moment: Moment,
+    prefix: Vec<u8>,
+    act: Box<dyn FnOnce() + Send>,
+}
+
+pub struct HookedStorage {
+    inner: Arc<dyn StorageEngine>,
+    hook: Mutex<Option<Hook>>,
+}
+
+impl HookedStorage {
+    #[must_use]
+    pub fn new(inner: Arc<dyn StorageEngine>) -> Self {
+        Self {
+            inner,
+            hook: Mutex::new(None),
+        }
+    }
+
+    pub fn after_next_read(&self, prefix: &str, act: impl FnOnce() + Send + 'static) {
+        self.arm(Moment::AfterRead, prefix, act);
+    }
+
+    pub fn before_next_write(&self, prefix: &str, act: impl FnOnce() + Send + 'static) {
+        self.arm(Moment::BeforeWrite, prefix, act);
+    }
+
+    fn arm(&self, moment: Moment, prefix: &str, act: impl FnOnce() + Send + 'static) {
+        *self.hook.lock().expect("hook") = Some(Hook {
+            moment,
+            prefix: prefix.as_bytes().to_vec(),
+            act: Box::new(act),
+        });
+    }
+
+    fn run_hook(&self, moment: Moment, key: &[u8]) {
+        let hook = self
+            .hook
+            .lock()
+            .expect("hook")
+            .take_if(|hook| hook.moment == moment && key.starts_with(&hook.prefix));
+        if let Some(hook) = hook {
+            (hook.act)();
+        }
+    }
+
+    pub fn assert_hook_ran(&self) {
+        assert!(
+            self.hook.lock().expect("hook").is_none(),
+            "the test never reached the read or write it waits for"
+        );
+    }
+}
+
+impl StorageEngine for HookedStorage {
+    fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        let value = self.inner.get(realm_id, key);
+        self.run_hook(Moment::AfterRead, key);
+        value
+    }
+
+    fn put(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+        self.run_hook(Moment::BeforeWrite, key);
+        self.inner.put(realm_id, key, value)
+    }
+
+    fn delete(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), StorageError> {
+        self.inner.delete(realm_id, key)
+    }
+
+    fn scan(
+        &self,
+        realm_id: &RealmId,
+        start: &[u8],
+        end: &[u8],
+    ) -> Result<Vec<ScanEntry>, StorageError> {
+        self.inner.scan(realm_id, start, end)
+    }
+
+    fn put_batch(
+        &self,
+        realm_id: &RealmId,
+        entries: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<(), StorageError> {
+        self.inner.put_batch(realm_id, entries)
+    }
+
+    fn enqueue_batch(
+        &self,
+        realm_id: &RealmId,
+        entries: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<StorageDurabilityHandle, StorageError> {
+        self.inner.enqueue_batch(realm_id, entries)
+    }
+
+    fn await_batch_durable(&self, handle: StorageDurabilityHandle) -> Result<(), StorageError> {
+        self.inner.await_batch_durable(handle)
+    }
+
+    fn write_batch(
+        &self,
+        realm_id: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<(), StorageError> {
+        for (key, _) in puts {
+            self.run_hook(Moment::BeforeWrite, key);
+        }
+        self.inner.write_batch(realm_id, puts, deletes)
+    }
+
+    fn enqueue_write_batch_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        for (key, _) in puts {
+            self.run_hook(Moment::BeforeWrite, key);
+        }
+        self.inner
+            .enqueue_write_batch_if(realm_id, conditions, puts, deletes)
+    }
+
+    fn put_if_absent(
+        &self,
+        realm_id: &RealmId,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<bool, StorageError> {
+        self.inner.put_if_absent(realm_id, key, value)
+    }
+
+    fn increment_u64(&self, realm_id: &RealmId, key: &[u8]) -> Result<u64, StorageError> {
+        self.inner.increment_u64(realm_id, key)
+    }
+
+    fn list_realms(&self) -> Result<Vec<RealmId>, StorageError> {
+        self.inner.list_realms()
+    }
+
+    fn begin_snapshot_restore(&self, snapshot_id: &str) -> Result<(), StorageError> {
+        self.inner.begin_snapshot_restore(snapshot_id)
+    }
+
+    fn complete_snapshot_restore(&self) -> Result<(), StorageError> {
+        self.inner.complete_snapshot_restore()
+    }
+}
