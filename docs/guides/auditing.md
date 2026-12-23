@@ -26,6 +26,8 @@ Every significant identity operation emits an audit event:
 
 Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID or "system"), `resource_type`, `resource_id`, and an optional `metadata` object.
 
+The events of a realm never go back in time. If the server's clock steps back, Hearth logs a warning, and new events carry the time of the newest event until the clock passes it.
+
 ---
 
 ## Viewing events

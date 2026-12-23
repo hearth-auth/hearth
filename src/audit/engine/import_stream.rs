@@ -51,7 +51,9 @@ impl ImportRun<'_> {
         };
         if interleaved {
             self.restamp = true;
-            self.stamp = self.stamp.max(self.engine.clock.now());
+            self.stamp = self
+                .stamp
+                .max(self.engine.next_event_time(self.realm_id, &mut head)?);
         }
         let mut written = 0u64;
         for source in chunk {
@@ -134,13 +136,17 @@ impl ImportRun<'_> {
             keys::encode_action_index(event.action.as_str(), event.timestamp, &event.id),
             primary_key,
         ));
-        Ok(EmbeddedAuditEngine::signed_head(
-            self.hmac_key,
-            head.anchor.clone(),
-            event.integrity_hash,
-            seq,
-            head.count + 1,
-        ))
+        Ok(ChainHead {
+            newest: Some(event.timestamp),
+            clock_is_behind: head.clock_is_behind,
+            ..EmbeddedAuditEngine::signed_head(
+                self.hmac_key,
+                head.anchor.clone(),
+                event.integrity_hash,
+                seq,
+                head.count + 1,
+            )
+        })
     }
 }
 
