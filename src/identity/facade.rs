@@ -580,6 +580,10 @@ identity_facade! {
             user_id: &UserId,
             params: CompleteAuthenticationParams<'_>,
         ) -> Result<WebAuthnAuthResult, IdentityError>;
+        fn sign_in_with_passkey(
+            realm_id: &RealmId,
+            params: CompleteAuthenticationParams<'_>,
+        ) -> Result<WebAuthnAuthResult, IdentityError>;
         fn list_webauthn_credentials(
             realm_id: &RealmId,
             user_id: &UserId,

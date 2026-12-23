@@ -150,6 +150,12 @@ pub trait MfaEngine: Send + Sync {
         params: CompleteAuthenticationParams<'_>,
     ) -> Result<WebAuthnAuthResult, IdentityError>;
 
+    fn sign_in_with_passkey(
+        &self,
+        realm_id: &RealmId,
+        params: CompleteAuthenticationParams<'_>,
+    ) -> Result<WebAuthnAuthResult, IdentityError>;
+
     fn list_webauthn_credentials(
         &self,
         realm_id: &RealmId,

@@ -198,10 +198,7 @@ pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMa
             "name": user.email(),
             "displayName": user.email(),
         },
-        "pubKeyCredParams": [
-            { "type": "public-key", "alg": -7 },
-            { "type": "public-key", "alg": -257 },
-        ],
+        "pubKeyCredParams": handlers_common::passkey_algorithms(),
         "authenticatorSelection": {
             "residentKey": resident_key,
             "userVerification": "required",

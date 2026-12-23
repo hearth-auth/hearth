@@ -213,6 +213,19 @@ pub(crate) fn server_error() -> Response {
     )
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct PasskeyAlgorithm {
+    r#type: &'static str,
+    alg: i64,
+}
+
+pub(super) fn passkey_algorithms() -> [PasskeyAlgorithm; 2] {
+    crate::identity::PASSKEY_ALGORITHMS.map(|alg| PasskeyAlgorithm {
+        r#type: "public-key",
+        alg,
+    })
+}
+
 pub(crate) async fn add_registration_extensions(
     state: &super::WebState,
     realm_id: &crate::core::RealmId,

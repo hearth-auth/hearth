@@ -144,6 +144,7 @@ pub use user_create_gate::{
 };
 pub use validation::fuzz_validate_redirect_uri;
 pub(crate) use validation::{validate_realm_name, validate_realm_name_form};
+pub(crate) use webauthn::PASSKEY_ALGORITHMS;
 pub use webauthn::{
     fuzz_parse_webauthn, AuthenticationOptions, ClientExtensionResults,
     CompleteAuthenticationParams, LargeBlobInputs, LargeBlobOutputs, PrfInputs,

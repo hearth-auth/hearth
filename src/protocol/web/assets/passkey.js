@@ -655,7 +655,7 @@
         })
         .then(function (resp) {
           if (!resp.ok) {
-            throw new Error('That passkey could not be registered. It must confirm it is you with a PIN, fingerprint or face.');
+            throw new Error('That passkey could not be registered. Try again or use another one. It must be able to confirm you with a PIN, fingerprint or face.');
           }
           return resp.json();
         })

@@ -510,7 +510,7 @@ async fn webauthn_auth_complete(
             crate::audit::Actor::Anonymous,
             guard_ip.map(|ip| ip.to_string()).as_deref(),
         ))
-        .complete_webauthn_authentication(&realm_id, params)
+        .sign_in_with_passkey(&realm_id, params)
         .await
     {
         Ok(result) => {

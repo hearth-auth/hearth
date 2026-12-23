@@ -7,12 +7,14 @@ use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
+use crate::identity::types::UserStatus;
 use crate::identity::webauthn::{
     self, AuthenticationOptions, CeremonyType, CompleteAuthenticationParams,
     PendingWebAuthnChallenge, RegistrationOptions, StoredWebAuthnCredential, WebAuthnAuthResult,
     WebAuthnCredentialInfo,
 };
 
+use super::failed_sign_ins::{Account, Step};
 use super::EmbeddedIdentityEngine;
 
 #[derive(Deserialize)]
@@ -301,6 +303,26 @@ impl EmbeddedIdentityEngine {
             .put(realm_id, &cred_key, &updated_bytes)
             .map_err(Self::storage_err)?;
 
+        Ok(result)
+    }
+
+    pub(super) fn verify_passkey_sign_in(
+        &self,
+        realm_id: &RealmId,
+        params: CompleteAuthenticationParams<'_>,
+    ) -> Result<WebAuthnAuthResult, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.check_allowed_auth_method(realm_id, "passkey")?;
+        let result = self.complete_webauthn_authentication(realm_id, params)?;
+        let user = self.get_user(realm_id, result.user_id())?;
+        if user.is_none_or(|user| user.status() != UserStatus::Active) {
+            let refused = IdentityError::InvalidCredential {
+                reason: "verification failed".to_string(),
+            };
+            let account = Account::Known(result.user_id());
+            self.audit_if_refused(realm_id, account, Step::First("passkey"), &refused);
+            return Err(refused);
+        }
         Ok(result)
     }
 

@@ -854,6 +854,13 @@ async fn begin_registration(browser: &mut Browser, csrf: &str) -> Vec<u8> {
         opts["authenticatorSelection"]["userVerification"], "required",
         "a login-time passkey must prove user verification: {opts}"
     );
+    let algorithms: Vec<_> = opts["pubKeyCredParams"]
+        .as_array()
+        .expect("algorithms")
+        .iter()
+        .map(|offer| offer["alg"].as_i64())
+        .collect();
+    assert_eq!(algorithms, [Some(-7), Some(-8)], "{opts}");
     data_encoding::BASE64URL_NOPAD
         .decode(opts["challenge"].as_str().expect("challenge").as_bytes())
         .expect("b64 challenge")
