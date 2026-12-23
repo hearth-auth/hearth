@@ -26,9 +26,7 @@ use clients::{
     admin_delete_client, admin_get_client, admin_list_clients, admin_regenerate_client_secret,
     admin_register_client, admin_update_client,
 };
-use common::{
-    reject_system_realm_write, require_group_in_realm, require_user_in_realm, PaginationParams,
-};
+use common::{require_group_in_realm, require_user_in_realm, PaginationParams};
 use cross_realm::{
     admin_create_cross_realm_policy, admin_delete_cross_realm_policy,
     admin_list_cross_realm_policies,

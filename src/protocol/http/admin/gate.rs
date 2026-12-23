@@ -19,19 +19,26 @@ use crate::protocol::role_ceiling::{permission_beyond_caller, Grant, Recipient};
 
 use super::super::{
     ceiling_refusal, extract_admin_auth, rbac_error_to_response, require_admin_permission,
-    AdminAuth, AppState,
+    require_any_admin_permission, AdminAuth, AppState,
 };
 use super::common::{parse_realm_id, reject_system_realm_write, scoped_realm};
 
 pub(crate) trait AdminPermission: Send + Sync + 'static {
-    const NAME: &'static str;
+    const ACCEPTED: &'static [&'static str];
 }
 
 #[derive(Debug)]
 pub(crate) struct RealmAdmin;
 
 impl AdminPermission for RealmAdmin {
-    const NAME: &'static str = "hearth.realm.admin";
+    const ACCEPTED: &'static [&'static str] = &["hearth.realm.admin"];
+}
+
+#[derive(Debug)]
+pub(crate) struct RealmOrUsersAdmin;
+
+impl AdminPermission for RealmOrUsersAdmin {
+    const ACCEPTED: &'static [&'static str] = &["hearth.realm.admin", "hearth.users.admin"];
 }
 
 pub(crate) trait RealmRule: Send + Sync + 'static {
@@ -96,7 +103,11 @@ impl<P: AdminPermission, R: RealmRule> FromRequestParts<Arc<AppState>> for Admin
         let auth = extract_admin_auth(&parts.headers, state)
             .await
             .map_err(IntoResponse::into_response)?;
-        require_admin_permission(&auth, P::NAME).map_err(IntoResponse::into_response)?;
+        match P::ACCEPTED {
+            [one] => require_admin_permission(&auth, one),
+            any => require_any_admin_permission(&auth, any),
+        }
+        .map_err(IntoResponse::into_response)?;
         let realm_id = R::target(parts, state, &auth).await?;
         Ok(Self {
             auth,

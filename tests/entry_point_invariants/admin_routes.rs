@@ -223,7 +223,16 @@ impl Rig {
     }
 }
 
-fn admin_routes(tenant: &RealmId) -> Vec<(String, String, String)> {
+struct AdminRoute {
+    template: String,
+    method: String,
+    uri: String,
+    checks_before_the_body: bool,
+}
+
+fn admin_routes(tenant: &RealmId) -> Vec<AdminRoute> {
+    let baseline = super::repo_root().join("structure/admin-check.baseline");
+    let baseline = std::fs::read_to_string(baseline).expect("read the baseline");
     let missing = uuid::Uuid::from_u128(0xff).to_string();
     let mut routes = Vec::new();
     for route in super::walk_routes() {
@@ -235,6 +244,9 @@ fn admin_routes(tenant: &RealmId) -> Vec<(String, String, String)> {
         }
         let path = format!("{prefix}{}", route.path);
         let template = format!("{} {path}", route.method);
+        let key = format!("{} {} {}", route.method, route.path, route.handler);
+        let checks_before_the_body = route.file.starts_with("src/protocol/http/admin")
+            && !baseline.lines().any(|line| line == key);
         let uri: Vec<String> = path
             .replace("{realm_id}", &tenant.as_uuid().to_string())
             .split('/')
@@ -247,7 +259,12 @@ fn admin_routes(tenant: &RealmId) -> Vec<(String, String, String)> {
                 .to_string()
             })
             .collect();
-        routes.push((template, route.method, uri.join("/")));
+        routes.push(AdminRoute {
+            template,
+            method: route.method,
+            uri: uri.join("/"),
+            checks_before_the_body,
+        });
     }
     routes
 }
@@ -275,7 +292,13 @@ async fn every_admin_and_scim_route_refuses_a_request_that_would_work() {
     let routes = admin_routes(&tenant);
     assert!(routes.len() > 100, "only {} routes found", routes.len());
     let mut wrong = Vec::new();
-    for (template, method, uri) in routes {
+    for route in routes {
+        let AdminRoute {
+            template,
+            method,
+            uri,
+            checks_before_the_body,
+        } = route;
         let body = ADMIN_BODIES.iter().find(|(route, _)| *route == template);
         let body = body.map_or("{}", |(_, body)| body);
         let mut refusals = Vec::new();
@@ -285,6 +308,15 @@ async fn every_admin_and_scim_route_refuses_a_request_that_would_work() {
                 wrong.push(format!("{template}: {} gets {status}", caller.name));
             }
             refusals.push(text);
+            if checks_before_the_body {
+                let (status, _) = rig.send(&method, &uri, "{not json", caller).await;
+                if ![401, 403].contains(&status) {
+                    let name = caller.name;
+                    wrong.push(format!(
+                        "{template}: {name} sends a broken body, gets {status}"
+                    ));
+                }
+            }
         }
         let past_the_check = |(status, text): &Answer| match status {
             401 => !refusals.contains(text),

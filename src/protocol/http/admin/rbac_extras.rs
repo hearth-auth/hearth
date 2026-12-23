@@ -1,19 +1,16 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
-use super::super::{
-    extract_admin_auth, rbac_error_to_response, require_admin_permission,
-    require_user_admin_ceiling, AdminAuth, AppState,
-};
+use super::super::{rbac_error_to_response, require_user_admin_ceiling, AdminAuth, AppState};
+use super::gate::{Admin, CallerTenantRealm, RealmAdmin};
 use super::{
-    audit_role_change, parse_group_id, parse_role_id, parse_user_id_path,
-    reject_system_realm_write, require_group_in_realm, require_user_in_realm, resolve_org_scope,
-    ChangedRole, PaginationParams,
+    audit_role_change, parse_group_id, parse_role_id, parse_user_id_path, require_group_in_realm,
+    require_user_in_realm, resolve_org_scope, ChangedRole, PaginationParams,
 };
 use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::protocol::role_ceiling::{Grant, Recipient};
@@ -68,21 +65,6 @@ impl From<&UserPermissionGrant> for PermissionGrantDto {
     }
 }
 
-async fn realm_admin(
-    headers: &HeaderMap,
-    state: &AppState,
-    write: bool,
-) -> Result<AdminAuth, Response> {
-    let auth = extract_admin_auth(headers, state)
-        .await
-        .map_err(IntoResponse::into_response)?;
-    require_admin_permission(&auth, "hearth.realm.admin").map_err(IntoResponse::into_response)?;
-    if write {
-        reject_system_realm_write(&auth)?;
-    }
-    Ok(auth)
-}
-
 fn bad_request(message: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -120,15 +102,11 @@ fn audit_permission_change(
 }
 
 pub(super) async fn admin_assign_group_role(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<AssignGroupRoleBody>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, true).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     let group_id = match parse_group_id(&id) {
         Ok(g) => g,
         Err(e) => return e.into_response(),
@@ -181,15 +159,11 @@ pub(super) async fn admin_assign_group_role(
 }
 
 pub(super) async fn admin_list_role_members(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Query(pagination): Query<PaginationParams>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, false).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     let role_id = match parse_role_id(&id) {
         Ok(r) => r,
         Err(e) => return e.into_response(),
@@ -226,14 +200,10 @@ pub(super) async fn admin_list_role_members(
 }
 
 pub(super) async fn admin_list_user_permissions(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, false).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     let user_id = match parse_user_id_path(&id) {
         Ok(u) => u,
         Err(e) => return e.into_response(),
@@ -251,15 +221,11 @@ pub(super) async fn admin_list_user_permissions(
 }
 
 pub(super) async fn admin_grant_user_permission(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<GrantPermissionBody>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, true).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     let user_id = match parse_user_id_path(&id) {
         Ok(u) => u,
         Err(e) => return e.into_response(),
@@ -310,15 +276,11 @@ pub(super) async fn admin_grant_user_permission(
 }
 
 pub(super) async fn admin_revoke_user_permission(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path((id, permission)): Path<(String, String)>,
     Query(query): Query<RevokePermissionQuery>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, true).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     let user_id = match parse_user_id_path(&id) {
         Ok(u) => u,
         Err(e) => return e.into_response(),
@@ -356,13 +318,9 @@ pub(super) async fn admin_revoke_user_permission(
 }
 
 pub(super) async fn admin_list_permissions(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, false).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     match state.rbac.export_all_permissions(&auth.realm_id) {
         Ok(records) => {
             let items: Vec<serde_json::Value> = records
@@ -381,13 +339,9 @@ pub(super) async fn admin_list_permissions(
 }
 
 pub(super) async fn admin_verify_audit(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, false).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     let checked =
         crate::audit::off_thread::verify_integrity(&state.audit, auth.realm_id.clone()).await;
     let ok = match checked {
