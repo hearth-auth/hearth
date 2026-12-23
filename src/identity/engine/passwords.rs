@@ -353,9 +353,9 @@ impl CredentialEngine for EmbeddedIdentityEngine {
                 .password_policy_for_realm(realm_id)?
                 .and_then(|p| p.max_age_days);
             if let Some(days) = max_age_days {
-                let max_age_micros = i64::from(days) * 24 * 60 * 60 * 1_000_000;
+                let max_age_micros = i64::from(days).saturating_mul(86_400_000_000);
                 let now = self.clock.now().as_micros();
-                if now - cred.created_at > max_age_micros {
+                if now.saturating_sub(cred.created_at) > max_age_micros {
                     return Err(IdentityError::PasswordExpired);
                 }
             }

@@ -291,3 +291,18 @@ fn a_timeout_that_no_timer_can_hold_is_refused() {
         assert!(!message.contains(&field), "{field}: {message:?}");
     }
 }
+
+#[test]
+fn a_password_age_above_100_years_is_refused() {
+    let message = |days: u32| {
+        let policy = format!("password_policy: {{ max_age_days: {days} }}");
+        let realms = format!("realms:\n  acme:\n    auth:\n      {policy}\n");
+        Config::from_yaml_str(&prod_yaml("", "", &realms))
+            .map_or_else(|e| e.to_string(), |_| String::new())
+    };
+    let field = "realms.acme.auth.password_policy.max_age_days";
+    for days in [36_501, 107_000_000, u32::MAX] {
+        assert!(message(days).contains(field), "{days}: {}", message(days));
+    }
+    assert!(!message(36_500).contains(field), "{}", message(36_500));
+}

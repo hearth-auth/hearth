@@ -359,3 +359,50 @@ fn a_bulk_import_imports_one_by_one_the_users_without_a_merged_write() {
         "one UserCreated event per imported user"
     );
 }
+
+#[test]
+fn an_imported_password_with_an_impossible_date_still_gets_too_old() {
+    let (_dir, engine, clock) = setup_engine();
+    let realm = engine
+        .create_realm(&CreateRealmRequest {
+            name: "acme".to_string(),
+            config: Some(RealmConfig {
+                password_policy: Some(crate::identity::PasswordPolicy {
+                    max_age_days: Some(1),
+                    ..Default::default()
+                }),
+                ..RealmConfig::default()
+            }),
+        })
+        .expect("create realm");
+    let password = CleartextPassword::from_string("imported-pass-1234".to_string());
+    let hash = crate::identity::credentials::hash_password(
+        &password,
+        &CredentialConfig::fast_for_testing(),
+        0,
+    )
+    .expect("hash");
+    let import = |email: &str, created_at: i64| {
+        let mut request = import_request(email);
+        request.credential = Some(crate::identity::RawCredential {
+            phc_string: hash.hash.clone(),
+            created_at_micros: Some(created_at),
+        });
+        let imported = engine.import_users(realm.id(), &[request]).remove(0);
+        imported.expect("import").id().clone()
+    };
+    let past = import("past@example.com", i64::MIN);
+    let future = import("future@example.com", i64::MAX);
+    let sign_in = |user: &UserId| engine.verify_password(realm.id(), user, &password);
+
+    assert!(matches!(
+        sign_in(&past),
+        Err(IdentityError::PasswordExpired)
+    ));
+    assert!(matches!(sign_in(&future), Ok(true)));
+    clock.advance(2 * 86_400_000_000);
+    assert!(matches!(
+        sign_in(&future),
+        Err(IdentityError::PasswordExpired)
+    ));
+}
