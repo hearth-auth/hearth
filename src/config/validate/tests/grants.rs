@@ -1,5 +1,4 @@
 use super::*;
-use crate::config::validate::applications::VALID_GRANT_TYPES;
 
 #[test]
 fn valid_grant_types_does_not_contain_password_ropc() {

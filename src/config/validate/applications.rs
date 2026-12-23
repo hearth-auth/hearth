@@ -2,14 +2,7 @@ use std::collections::HashMap;
 
 use crate::config::types::{ApplicationYamlConfig, RealmYamlConfig, ValidationIssue};
 
-pub(super) const VALID_GRANT_TYPES: &[&str] = &[
-    "authorization_code",
-    "client_credentials",
-    "refresh_token",
-    "urn:ietf:params:oauth:grant-type:device_code",
-    "urn:ietf:params:oauth:grant-type:jwt-bearer",
-    "urn:ietf:params:oauth:grant-type:token-exchange",
-];
+use super::VALID_GRANT_TYPES;
 
 fn validate_app_id_token_alg(
     prefix: &str,

@@ -80,6 +80,15 @@ pub fn check_mfa_methods(methods: &[String]) -> Result<(), String> {
 
 const VALID_AUTH_METHODS: &[&str] = &["password", "magic_link", "passkey", "federation"];
 
+const VALID_GRANT_TYPES: &[&str] = &[
+    "authorization_code",
+    "client_credentials",
+    "refresh_token",
+    "urn:ietf:params:oauth:grant-type:device_code",
+    "urn:ietf:params:oauth:grant-type:jwt-bearer",
+    "urn:ietf:params:oauth:grant-type:token-exchange",
+];
+
 fn invalid(field: &str, reason: impl Into<String>) -> ConfigError {
     ConfigError::ValidationError {
         field: field.to_string(),
