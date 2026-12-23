@@ -317,10 +317,10 @@ voter set, never the older one (`finish_joint`), and writes the change's audit e
 system as the actor. A change whose joint entry never committed may be lost with the old
 leader; `GET /admin/cluster/members` shows which.
 
-**A removed node.** A node becomes removed when a peer answers it `REMOVED`, or when its ID is
-retired and the committed membership no longer holds it. A learner hears no more `AppendEntries`
-once it is removed, so after 6 s of silence it asks its leader with `GetNodeInfo`, and the
-leader answers `REMOVED`. A removed node stops voting and campaigning, writes a mark to
+**A removed node.** A node becomes removed when a majority of the other voters it knows answer it
+`REMOVED`, or when its ID is retired and the committed membership no longer holds it. One such
+answer makes it ask the other voters with `GetNodeInfo`. A learner hears no more `AppendEntries`
+once it is removed, so after 6 s of silence it asks them too. A removed node stops voting and campaigning, writes a mark to
 `raft.db` so it stays removed after a restart, and its `/readyz` answers `503` `removed`
 (`src/cluster/removal.rs`).
 

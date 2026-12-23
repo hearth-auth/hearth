@@ -149,6 +149,28 @@ async fn a_retired_node_id_stands_as_retired() {
 }
 
 #[tokio::test]
+async fn one_voter_cannot_talk_a_member_out_of_its_cluster() {
+    use crate::cluster::test_fs::eventually;
+
+    let dir = tempdir().unwrap();
+    let node = clustered_node(dir.path(), 1, &[2, 3]).await;
+    let voters = || {
+        let metrics = node.raft_metrics().unwrap();
+        metrics.membership_config.membership().voter_ids().count()
+    };
+    assert!(eventually(|| voters() == 3).await, "node 1 initialises");
+    let removed = || node.not_ready_reason() == Some("removed");
+    let told = |peer| node.removal.as_ref().unwrap().told(peer);
+
+    told(3);
+    let one = tokio::time::timeout(Duration::from_millis(500), eventually(removed)).await;
+    assert!(one.is_err(), "one voter of three said so");
+
+    told(2);
+    assert!(eventually(removed).await, "every other voter said so");
+}
+
+#[tokio::test]
 async fn a_removed_node_refuses_to_vote() {
     use crate::cluster::server::IncomingRpcDispatch;
 
@@ -166,7 +188,9 @@ async fn a_removed_node_refuses_to_vote() {
 
     let removed_dir = tempdir().unwrap();
     let removed = clustered_node(removed_dir.path(), 2, &[1, 3]).await;
-    removed.removal.as_ref().unwrap().told();
+    for peer in [1, 3] {
+        removed.removal.as_ref().unwrap().told(peer);
+    }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while removed.not_ready_reason() != Some("removed") {
         assert!(

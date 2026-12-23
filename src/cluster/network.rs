@@ -228,7 +228,7 @@ impl RefusalReporter {
         };
         if refusal == PeerRefusal::Removed {
             if let Some(removal) = &self.removal {
-                removal.told();
+                removal.told(target);
             }
         }
         let Ok(mut last) = self.last.lock() else {
@@ -816,7 +816,7 @@ impl NodeInfoClient {
                 Ok(resp) => {
                     NodeInfo::from_response(resp.into_inner()).map_err(NodeInfoFailure::NoAnswer)
                 }
-                Err(status) => Err(self.failure(&status)),
+                Err(status) => Err(self.failure(target, &status)),
             }
         };
         tokio::time::timeout(timeout, call)
@@ -828,7 +828,7 @@ impl NodeInfoClient {
             })
     }
 
-    fn failure(&self, status: &tonic::Status) -> NodeInfoFailure {
+    fn failure(&self, target: u64, status: &tonic::Status) -> NodeInfoFailure {
         if status.code() == tonic::Code::Unimplemented {
             return NodeInfoFailure::Unsupported;
         }
@@ -837,7 +837,7 @@ impl NodeInfoClient {
         };
         if refusal == PeerRefusal::Removed {
             if let Some(removal) = &self.removal {
-                removal.told();
+                removal.told(target);
             }
         }
         NodeInfoFailure::Refused(refusal)

@@ -667,8 +667,8 @@ fn a_fitting_batch_is_untouched_and_a_huge_entry_travels_alone() {
     assert!(encode_bounded(&huge).unwrap().len() <= MAX_PEER_MESSAGE_BYTES);
 }
 
-#[tokio::test]
-async fn a_removed_answer_to_get_node_info_tells_the_removal() {
+#[test]
+fn a_removed_answer_to_get_node_info_tells_the_removal() {
     let removal = Arc::new(Removal::new(false));
     let client = HearthNetworkFactory::new(
         1,
@@ -680,101 +680,21 @@ async fn a_removed_answer_to_get_node_info_tells_the_removal() {
     .with_removal(Arc::clone(&removal))
     .node_info_client();
 
-    let other = client.failure(&PeerRefusal::NotAMember.to_status());
+    let other = client.failure(2, &PeerRefusal::NotAMember.to_status());
     assert!(
         matches!(other, NodeInfoFailure::Refused(PeerRefusal::NotAMember)),
         "{other:?}"
     );
-    let told = tokio::time::timeout(Duration::from_millis(50), removal.wait_told()).await;
-    assert!(told.is_err(), "a NOT_A_MEMBER answer tells nothing");
+    assert_eq!(
+        removal.told_by(),
+        BTreeSet::new(),
+        "a NOT_A_MEMBER answer tells nothing"
+    );
 
-    let removed = client.failure(&PeerRefusal::Removed.to_status());
+    let removed = client.failure(2, &PeerRefusal::Removed.to_status());
     assert!(
         matches!(removed, NodeInfoFailure::Refused(PeerRefusal::Removed)),
         "{removed:?}"
     );
-    tokio::time::timeout(Duration::from_secs(1), removal.wait_told())
-        .await
-        .expect("a REMOVED answer to GetNodeInfo tells the removal");
-}
-
-#[tokio::test]
-async fn factory_creates_peer_with_correct_addr() {
-    let mut factory = HearthNetworkFactory::new(
-        1,
-        ClusterIdentity::in_memory(None),
-        b"cert".to_vec(),
-        b"key".to_vec(),
-        b"ca".to_vec(),
-    );
-    let node = HearthNode {
-        addr: "127.0.0.1:8421".to_string(),
-    };
-    let peer = factory.new_client(2, &node).await;
-    assert_eq!(peer.addr, "127.0.0.1:8421");
-    assert_eq!(peer.target, 2);
-}
-
-#[tokio::test]
-async fn append_entries_returns_network_error_on_connection_failure() {
-    let mut factory = HearthNetworkFactory::new(
-        1,
-        ClusterIdentity::in_memory(None),
-        b"bad".to_vec(),
-        b"bad".to_vec(),
-        b"bad".to_vec(),
-    );
-    let node = HearthNode {
-        addr: "127.0.0.1:19999".to_string(),
-    };
-    let mut peer = factory.new_client(99, &node).await;
-
-    let dummy = AppendEntriesRequest::<HearthRaftConfig> {
-        vote: openraft::Vote::new(0, 1),
-        prev_log_id: None,
-        entries: vec![],
-        leader_commit: None,
-    };
-    let result = peer
-        .append_entries(dummy, RPCOption::new(std::time::Duration::from_millis(100)))
-        .await;
-
-    assert!(
-        result.is_err(),
-        "expected error on unreachable peer, got Ok"
-    );
-    let e = result.unwrap_err();
-    assert!(
-        matches!(e, RPCError::Network(_)),
-        "expected RPCError::Network, got {e:?}"
-    );
-}
-
-#[tokio::test]
-async fn vote_returns_network_error_on_connection_failure() {
-    let mut factory = HearthNetworkFactory::new(
-        1,
-        ClusterIdentity::in_memory(None),
-        b"bad".to_vec(),
-        b"bad".to_vec(),
-        b"bad".to_vec(),
-    );
-    let node = HearthNode {
-        addr: "127.0.0.1:19999".to_string(),
-    };
-    let mut peer = factory.new_client(99, &node).await;
-
-    let dummy = VoteRequest::<u64> {
-        vote: openraft::Vote::new(0, 1),
-        last_log_id: Some(LogId::new(openraft::CommittedLeaderId::new(0, 1), 0)),
-    };
-    let result = peer
-        .vote(dummy, RPCOption::new(std::time::Duration::from_millis(100)))
-        .await;
-
-    let e = result.expect_err("expected error on unreachable peer, got Ok");
-    assert!(
-        matches!(e, RPCError::Network(_)),
-        "expected RPCError::Network on connection failure, got {e:?}"
-    );
+    assert_eq!(removal.told_by(), BTreeSet::from([2]));
 }

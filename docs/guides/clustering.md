@@ -87,8 +87,10 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   `"removed"`, also after a restart: it no longer votes or campaigns, and logs at
   `ERROR` that it must be decommissioned. Do not reuse its data directory under
   any node ID. A removed learner learns it within about 10 s: after two
-  election timeouts (6 s) with no `AppendEntries` from its leader, it asks that
-  leader, which answers `REMOVED`.
+  election timeouts (6 s) with no `AppendEntries` from its leader, it asks the
+  voters, which answer `REMOVED`. A node counts itself as removed only when a
+  majority of the other voters it knows say so. Until then it logs at `WARN`
+  which nodes said it.
 * A `cluster:` section with an empty `peers` list does **not** self-initialise,
   so it never gets a leader. When start-up has anything to write, the process
   exits before it serves HTTP (seen 2026-10-06 while writing
