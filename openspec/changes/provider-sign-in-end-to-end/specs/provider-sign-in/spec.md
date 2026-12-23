@@ -20,7 +20,7 @@ When the provider refuses, the user cancels, or the answer cannot be used, the s
 - **THEN** the realm's login page shows a message and still knows where the user was going
 
 ### Requirement: Confirming a link
-In `confirm` mode the server SHALL link the outside identity only after the user proves that the local account is theirs, with its password, with a session of that account that began after the link was offered, or with the link mailed to an account that has neither a password nor a passkey. A form sent without such a proof SHALL NOT use up the offer. In `auto` mode the server SHALL ask in the same way when the local account holds an administrative permission in the realm, or is owner or administrator of an organization. A magic link SHALL lead back to the confirm page while a link waits for that account.
+In `confirm` mode the server SHALL link the outside identity only after the user proves that the local account is theirs, with the strongest proof that the account has (see `mfa-policy`), or with the link mailed to an account that has neither a password nor a passkey. A session of that account SHALL count only if it began after the link was offered. A form sent without such a proof SHALL NOT use up the offer. In `auto` mode the server SHALL ask in the same way when the local account holds an administrative permission in the realm, or is owner or administrator of an organization. A magic link SHALL lead back to the confirm page while a link waits for that account.
 
 #### Scenario: An account without a password
 - **WHEN** the local account has no password
