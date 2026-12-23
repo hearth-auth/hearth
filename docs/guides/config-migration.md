@@ -34,9 +34,7 @@ realms:
   new-portal:                    # destination
     migrate_from: legacy-portal  # source slug
     migrate:
-      users: true                # default: true
-      orgs: true                 # default: true
-      applications: true         # default: true — OAuth clients
+      orgs: true                 # default: true — organization memberships and roles
       on_conflict: error         # "error" (default) | "skip"
 ```
 
@@ -52,7 +50,6 @@ realms:
   replica:
     copy_from: production        # source stays Active
     migrate:
-      users: true
       orgs: false
       on_conflict: skip
 ```
@@ -114,7 +111,22 @@ These things of a user are not copied, and a move deletes them with the account.
 | Agents that the user owns | Create the agent again in the destination realm. It gets new credentials. |
 | Roles, groups and permissions that give administrator rights | Give them again in the destination realm. |
 
+The log does not name these for each user. They do not come along either: sessions, consents to applications, and the external IDs of SCIM, so the directory has to link its users again. Applications, webhooks, roles, groups and organizations belong to a realm, not to a user: set them up in the destination realm before the move.
+
 To see what a move will leave out, run it as `copy_from` in a copy of the data directory first.
+
+### A move in a cluster
+
+A cluster does not run `migrate_from` or `copy_from`. Do the move on one node alone, from a backup, and build the cluster again from its store. Sign-in is not possible during this time.
+
+1. Stop client writes and take a backup of the running cluster with every realm and the system realm.
+2. Stop every node. Keep the old data directories, and do not start a node on them again after step 6.
+3. Restore the backup into a new, empty data directory on one node (`hearth backup restore`).
+4. Start that node with the new `hearth.yaml`, but without the `cluster:` section. Wait for `cross-realm migration finished` in the log. If it names users who did not move, add what is missing and start the node again.
+5. Stop the node and copy its data directory to the new, empty data directory of every other node. It must not hold a `raft.db`.
+6. Put the `cluster:` section back and start all nodes.
+
+A backup does not carry everything, and the restore needs the same keys. Read [the steps for a rebuild from a backup](upgrading.md#upgrading-a-cluster-whose-raft-logs-were-purged) before you start: the commands and what does not come back are the same.
 
 ### `archive_drop`
 
@@ -285,9 +297,7 @@ realms:
     display_name: "Customer Portal"
     migrate_from: legacy           # move semantics; "legacy" archived after success
     migrate:
-      users: true
       orgs: true
-      applications: false          # do not copy OAuth clients
       on_conflict: skip            # skip conflicting emails, keep going
     rotate_signing_key: true       # also rotate JWT signing key this boot
 
@@ -305,9 +315,7 @@ realms:
     display_name: "Staging"
     copy_from: production          # copy semantics; "production" stays Active
     migrate:
-      users: true
       orgs: false
-      applications: true
       on_conflict: skip
 ```
 

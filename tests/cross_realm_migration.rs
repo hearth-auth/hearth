@@ -67,7 +67,6 @@ fn set_password(
 fn default_opts(move_semantics: bool) -> CrossRealmMigrateOptions {
     CrossRealmMigrateOptions {
         move_semantics,
-        users: true,
         orgs: true,
         on_conflict: MigrateConflictPolicy::Error,
     }
@@ -308,7 +307,6 @@ async fn org_scoped_assignments_stripped_when_orgs_false() {
 
     let opts = CrossRealmMigrateOptions {
         move_semantics: true,
-        users: true,
         orgs: false,
         on_conflict: MigrateConflictPolicy::Error,
     };
@@ -347,7 +345,6 @@ async fn on_conflict_error_fails_with_conflict_list() {
         "conflict-src",
         &CrossRealmMigrateOptions {
             move_semantics: true,
-            users: true,
             orgs: true,
             on_conflict: MigrateConflictPolicy::Error,
         },
@@ -384,7 +381,6 @@ async fn on_conflict_skip_migrates_non_conflicting() {
         "skip-src",
         &CrossRealmMigrateOptions {
             move_semantics: true,
-            users: true,
             orgs: true,
             on_conflict: MigrateConflictPolicy::Skip,
         },

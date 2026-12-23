@@ -189,3 +189,22 @@ fn a_source_realm_feeds_one_destination() {
         );
     }
 }
+
+#[test]
+fn a_move_key_that_never_worked_is_refused_with_what_to_do() {
+    for (key, value, instead) in [
+        ("users", "false", "remove `migrate_from` or `copy_from`"),
+        ("applications", "true", "`applications` of the destination"),
+    ] {
+        let yaml = format!(
+            "realms:\n  staging:\n    copy_from: production\n    migrate:\n      {key}: {value}\n"
+        );
+        let error = Config::from_yaml_str_unchecked(&yaml).expect_err("refused");
+        assert!(matches!(error, ConfigError::RemovedKey { .. }), "{error}");
+        let text = error.to_string();
+        let path = format!("'realms.staging.migrate.{key}'");
+        for part in [path.as_str(), "5.0.0", instead] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+    }
+}

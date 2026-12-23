@@ -30,7 +30,6 @@ fn migration_user_reads(users: u64) -> usize {
     let rbac = crate::rbac::EmbeddedRbacEngine::new(Arc::clone(&storage), clock);
     let opts = CrossRealmMigrateOptions {
         move_semantics: false,
-        users: true,
         orgs: false,
         on_conflict: MigrateConflictPolicy::Skip,
     };

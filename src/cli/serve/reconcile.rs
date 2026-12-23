@@ -262,7 +262,6 @@ fn run_realm_migrations(config: &Config, node: &NodeStorage, engines: &Engines<'
             let migrate_cfg = realm_cfg.migrate.clone().unwrap_or_default();
             let opts = hearth::identity::migration::cross_realm::CrossRealmMigrateOptions {
                 move_semantics,
-                users: migrate_cfg.users,
                 orgs: migrate_cfg.orgs,
                 on_conflict: migrate_cfg.on_conflict,
             };

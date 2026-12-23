@@ -25,7 +25,6 @@ pub enum MigrateConflictPolicy {
 #[derive(Debug, Clone)]
 pub struct CrossRealmMigrateOptions {
     pub move_semantics: bool,
-    pub users: bool,
     pub orgs: bool,
     pub on_conflict: MigrateConflictPolicy,
 }
@@ -34,7 +33,6 @@ impl Default for CrossRealmMigrateOptions {
     fn default() -> Self {
         Self {
             move_semantics: true,
-            users: true,
             orgs: true,
             on_conflict: MigrateConflictPolicy::default(),
         }

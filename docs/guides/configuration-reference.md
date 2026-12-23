@@ -1904,9 +1904,7 @@ Three fields trigger one-shot realm data migrations during startup reconciliatio
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `users` | bool | `true` | Whether to copy user records and credentials. |
 | `orgs` | bool | `true` | Whether to copy organization memberships for migrated users. |
-| `applications` | bool | `false` | Whether to copy OAuth 2.0 application (client) registrations. |
 | `on_conflict` | string | `"error"` | Action when a user with the same email or user ID already exists in the destination realm: `"error"` (collect all conflicts and abort startup with a full list) or `"skip"` (leave conflicting users in the source realm and continue). |
 
 ```yaml
@@ -1914,9 +1912,7 @@ realms:
   production:
     migrate_from: staging      # "staging" will be archived after migration
     migrate:
-      users: true
       orgs: true
-      applications: false
       on_conflict: skip        # skip conflicts rather than aborting
 ```
 
@@ -2191,9 +2187,7 @@ Every field's default value at a glance.
 | `realms.<name>.seeding` | `email_domain` | `"<realm-name>.demo"` |
 | `realms.<name>.seeding` | `display_name_prefix` | `"Demo User"` |
 | `realms.<name>.seeding` | `email_verified` | `true` |
-| `realms.<name>.migrate` | `users` | `true` |
 | `realms.<name>.migrate` | `orgs` | `true` |
-| `realms.<name>.migrate` | `applications` | `false` |
 | `realms.<name>.migrate` | `on_conflict` | `"error"` |
 | `security` | `dpop_nonce_secret` | `"auto"` (random per startup) |
 | `security` | `jwks_rps_limit` | `60` |
