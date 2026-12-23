@@ -471,6 +471,7 @@ mod tests {
             want_assertions_signed: false,
             trust_asserted_email: false,
             disabled: false,
+            allow_new_users: false,
             apple: Some(AppleConfig {
                 team_id: "TEAM123456".to_string(),
                 key_id: "KEY123456".to_string(),

@@ -109,6 +109,7 @@ fn build_fed_rig(stub: Arc<StubFederationTransport>) -> FedRig {
             want_assertions_signed: false,
             trust_asserted_email: false,
             disabled: false,
+            allow_new_users: true,
             apple: None,
             created_at: Timestamp::from_micros(0),
             updated_at: Timestamp::from_micros(0),

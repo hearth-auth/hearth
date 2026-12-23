@@ -1988,6 +1988,7 @@ async fn restore_carries_identity_providers_and_their_federation_links() {
         want_assertions_signed: false,
         trust_asserted_email: false,
         disabled: false,
+        allow_new_users: false,
         apple: None,
         created_at: hearth::core::Timestamp::from_micros(1),
         updated_at: hearth::core::Timestamp::from_micros(1),

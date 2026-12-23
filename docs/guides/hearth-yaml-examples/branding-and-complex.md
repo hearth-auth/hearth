@@ -271,6 +271,7 @@ realms:
       providers:
         microsoft:
           type: oidc
+          allow_new_users: true    # staff get an account at their first sign-in
           display_name: "Microsoft (Acme)"
           # Pin to your tenant to prevent cross-tenant token acceptance.
           issuer: "https://login.microsoftonline.com/${AZURE_TENANT_ID}/v2.0"

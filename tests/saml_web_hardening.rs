@@ -191,6 +191,7 @@ fn register_saml_idp_trusting(
             want_assertions_signed: false,
             trust_asserted_email,
             disabled: false,
+            allow_new_users: true,
             apple: None,
             created_at: now,
             updated_at: now,
@@ -482,6 +483,55 @@ fn sp_acs_valid_assertion_creates_a_session() {
             .is_some(),
         "the asserted subject must be provisioned as a real user"
     );
+}
+
+#[test]
+fn sp_acs_refuses_a_new_user_that_the_realm_does_not_admit() {
+    let (app, identity, realm_id) = build_app_full();
+    let idp_key =
+        hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365, SystemClock.now())
+            .expect("key");
+    let idp_id = register_saml_idp(
+        identity.as_ref(),
+        &realm_id,
+        "corp",
+        "https://corp-idp.example",
+        cert_der_to_pem(idp_key.cert_der()),
+    );
+    let connector = identity
+        .get_idp(&realm_id, &idp_id)
+        .expect("look up connector")
+        .expect("connector exists");
+    identity
+        .register_idp(&hearth::identity::federation::IdpConfig {
+            allow_new_users: false,
+            ..connector
+        })
+        .expect("update connector");
+    seed_saml_state(
+        identity.as_ref(),
+        &realm_id,
+        &idp_id,
+        "relay-join",
+        "_req_join",
+    );
+    let sp_entity_id = "http://localhost:8420/ui/realms/demo";
+    let b64 = signed_saml_response_b64(
+        &idp_key,
+        "_req_join",
+        &format!("{sp_entity_id}/federation/saml/acs"),
+        sp_entity_id,
+        "https://corp-idp.example",
+        "new@corp.example",
+    );
+
+    let resp = post_acs(&app, &b64, "relay-join", &[]);
+
+    assert_eq!(resp.status().as_u16(), 403);
+    assert!(identity
+        .get_user_by_email(&realm_id, "new@corp.example")
+        .expect("lookup")
+        .is_none());
 }
 
 #[test]
