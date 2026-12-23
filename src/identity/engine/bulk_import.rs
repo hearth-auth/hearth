@@ -256,11 +256,13 @@ impl EmbeddedIdentityEngine {
 
     pub(crate) fn check_declared_client(
         request: &ImportClientRequest,
+        declared: &crate::identity::DeclaredClient,
     ) -> Result<(), IdentityError> {
-        Self::build_client(request, Timestamp::from_micros(0), || {
+        let mut client = Self::build_client(request, Timestamp::from_micros(0), || {
             Ok(request.client_secret.clone())
-        })
-        .map(|_| ())
+        })?;
+        client.set_cors_origins(Vec::new());
+        Self::check_declared_settings(&mut client, &declared.settings)
     }
 
     fn build_client(
@@ -362,6 +364,7 @@ impl EmbeddedIdentityEngine {
         client.set_frontchannel_logout_uri(request.frontchannel_logout_uri.clone());
         client.set_post_logout_redirect_uris(request.post_logout_redirect_uris.clone());
         client.set_cors_origins(request.cors_origins.clone());
+        client.set_yaml_managed(request.yaml_managed);
         client.set_access_token_authorization(request.access_token_authorization);
         client.set_mfa_required(request.mfa_required.into());
         if let Some(key) = request.assertion_public_key.as_deref() {

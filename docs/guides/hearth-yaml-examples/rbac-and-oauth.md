@@ -194,7 +194,7 @@ realms:
 - `client_credentials` tokens are not tied to a user session. They carry the scopes
   requested at the time of the grant and are revocable via the token revocation endpoint.
 - `client_secret` is stored as an Argon2id hash; the plaintext value is never persisted.
-  Rotate it by changing the env var and restarting (or via the Admin API).
+  Rotate it by changing the env var and restarting; the old secret then stops working.
 - Add `authorization_code` alongside `client_credentials` if the service also performs
   user-delegated flows.
 
