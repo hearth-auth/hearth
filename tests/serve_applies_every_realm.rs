@@ -12,8 +12,9 @@ use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::config::reconcile::deterministic_client_id;
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
-    CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityError,
-    ImportClientRequest, OAuthClient, Realm, RealmStatus, UpdateClientRequest, UpdateRealmRequest,
+    CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
+    IdentityError, ImportClientRequest, OAuthClient, Realm, RealmStatus, UpdateClientRequest,
+    UpdateRealmRequest,
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::kek::StorageKek;
@@ -82,6 +83,25 @@ impl Drop for Running {
     }
 }
 
+impl Running {
+    #[track_caller]
+    fn wait_for_port(&mut self, site: &Site, port: u16) {
+        poll::blocking::eventually(Duration::from_secs(60), || {
+            let ended = self.0.try_wait().expect("server state");
+            let text = site.log();
+            assert!(ended.is_none(), "the server stopped: {ended:?}\n{text}");
+            TcpStream::connect(("127.0.0.1", port)).map(drop)
+        });
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .expect("free port")
+        .port()
+}
+
 impl Site {
     fn new() -> Self {
         Self {
@@ -120,25 +140,23 @@ impl Site {
 
     #[track_caller]
     fn starts_with(&self, realms: &str) {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .expect("free port")
-            .port();
-        let log = self.dir.path().join("log");
-        let out = std::fs::File::create(&log).expect("log file");
-        let mut server = Running(
+        let port = free_port();
+        self.spawn(port, realms).wait_for_port(self, port);
+    }
+
+    fn spawn(&self, port: u16, realms: &str) -> Running {
+        let out = std::fs::File::create(self.dir.path().join("log")).expect("log file");
+        Running(
             self.command(&["serve", "--config"], port, realms)
                 .stdout(out.try_clone().expect("clone log"))
                 .stderr(out)
                 .spawn()
                 .expect("spawn hearth"),
-        );
-        poll::blocking::eventually(Duration::from_secs(60), || {
-            let ended = server.0.try_wait().expect("server state");
-            let text = std::fs::read_to_string(&log).unwrap_or_default();
-            assert!(ended.is_none(), "the server stopped: {ended:?}\n{text}");
-            TcpStream::connect(("127.0.0.1", port)).map(drop)
-        });
+        )
+    }
+
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("log")).unwrap_or_default()
     }
 
     fn output(&self, args: &[&str], realms: &str) -> (Option<i32>, String) {
@@ -403,4 +421,63 @@ fn an_application_whose_change_was_refused_belongs_to_the_file_all_the_same() {
         matches!(refused, Err(IdentityError::YamlManagedResource { .. })),
         "{refused:?}"
     );
+}
+
+#[test]
+fn a_reload_with_a_realm_move_changes_nothing_and_the_next_start_moves() {
+    let site = Site::new();
+    let port = free_port();
+    let mut server = site.spawn(port, "  aa: {}\n  old: {}\n");
+    let user = CreateUserRequest {
+        email: "kim@example.com".into(),
+        display_name: "Kim".into(),
+        ..Default::default()
+    };
+    server.wait_for_port(&site, port);
+    drop(server);
+    let kim = {
+        let engine = site.open();
+        engine
+            .create_user(realm(engine.as_ref(), "old").id(), &user)
+            .expect("create user")
+    };
+
+    server = site.spawn(port, "  aa: {}\n  old: {}\n");
+    server.wait_for_port(&site, port);
+    let moved = "  aa: {}\n  newer:\n    migrate_from: old\n";
+    let (code, text) = site.output(&["config", "validate"], moved);
+    assert_eq!(code, Some(0), "{text}");
+    let pid = i32::try_from(server.0.id()).expect("pid");
+    assert!(Command::new("kill")
+        .args(["-HUP", &pid.to_string()])
+        .status()
+        .expect("kill -HUP")
+        .success());
+    poll::blocking::eventually(Duration::from_secs(20), || {
+        let text = site.log();
+        if text.contains("a reload does not move or copy the users of a realm") {
+            Ok(())
+        } else {
+            Err(text)
+        }
+    });
+    drop(server);
+    {
+        let engine = site.open();
+        assert_eq!(
+            realm(engine.as_ref(), "old").status(),
+            RealmStatus::Active,
+            "the source realm still signs its users in"
+        );
+        assert!(engine.get_realm_by_name("newer").expect("read").is_none());
+    }
+
+    site.starts_with(moved);
+
+    let engine = site.open();
+    let new = realm(engine.as_ref(), "newer");
+    assert!(engine
+        .get_user(new.id(), kim.id())
+        .expect("read user")
+        .is_some());
 }

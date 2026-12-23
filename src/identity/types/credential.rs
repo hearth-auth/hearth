@@ -78,8 +78,8 @@ pub struct RestoredUserState {
     pub required_actions: Vec<RequiredAction>,
     pub email_verified: bool,
     pub email_otp_enabled: bool,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
+    pub created_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, Default)]

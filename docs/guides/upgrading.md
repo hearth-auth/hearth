@@ -577,8 +577,31 @@ application changes nowhere else. Before the upgrade:
 `hearth config validate` and the start now refuse a realm with a reserved name: a word of the admin
 URLs, such as `users` or `webhooks`, or an entry of `security.reserved_slugs`, such as `login`. If
 you already have such a realm and the name is in `security.reserved_slugs`, set that list without the
-name. For a word of the admin URLs, declare a realm with another name and move the users with
-`migrate_from`.
+name.
+
+For a word of the admin URLs, move the users to a realm with another name. Try the steps on a copy
+of the data directory first: a user who cannot move stays in the old realm, which is archived, and
+cannot sign in until the move is complete.
+
+1. Stop Hearth and make a backup. `migrate_from` deletes each moved user from the old realm.
+2. Declare the new realm. Write its applications, roles, groups, permissions and sign-in providers
+   into `hearth.yaml`, also those that were made in the console or over the API.
+3. Set `migrate_from: <old name>` on the new realm, remove the old realm from the file and run
+   `hearth config validate`.
+4. Start Hearth. The log names each user who could not move, with the reason, and everything of a
+   user that stays behind. Add what is missing and start again: the other users have moved already.
+
+| Comes along | Does not come along |
+|-------------|---------------------|
+| The account, the password, the authenticator app, recovery codes and passkeys | Applications that were made in the console or over the API: they get a new client ID in the new realm |
+| Membership of an organization with the same slug | Organizations themselves, webhooks and the settings of the old realm |
+| Roles, groups and permissions, when the new realm has the same ones | Roles, groups and permissions that give administrator rights |
+| | Agents and links to outside sign-in providers |
+| | SCIM external IDs: the directory has to link the users again |
+| | Sessions and consents: everyone signs in again, at the new realm's addresses |
+
+[Moving users between realms](config-migration.md#cross-realm-user-migration) has the details. A
+cluster does not run a move by itself: follow [A move in a cluster](config-migration.md#a-move-in-a-cluster).
 
 ## Cluster upgrades
 

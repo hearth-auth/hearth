@@ -2,11 +2,18 @@ use hearth_test_support::common;
 use std::collections::BTreeMap;
 
 use hearth::config::MigrateConflictPolicy;
+use hearth::core::{Clock as _, RealmId, SystemClock, UserId};
 use hearth::identity::migration::cross_realm::{
-    execute_cross_realm_migration, CrossRealmMigrateOptions,
+    execute_cross_realm_migration, CrossRealmMigrateOptions, CrossRealmMigrationError,
+    CrossRealmMigrationReport,
 };
-use hearth::identity::{CleartextPassword, CreateRealmRequest, CreateUserRequest, IdentityEngine};
+use hearth::identity::{
+    CleartextPassword, CreateRealmRequest, CreateUserRequest, IdentityEngine, IdentityError,
+    ImportUserRequest, RealmStatus, SessionContext, UpdateRealmRequest, UserStatus,
+};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, RoleScopeKind, Scope, Subject};
+use hearth::storage::{ScanEntry, StorageEngine, StorageError};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn seed_password(user_id: &hearth::core::UserId) -> String {
     format!("Mig-{}-Aa1!", user_id.as_uuid())
@@ -60,7 +67,6 @@ fn set_password(
 fn default_opts(move_semantics: bool) -> CrossRealmMigrateOptions {
     CrossRealmMigrateOptions {
         move_semantics,
-        users: true,
         orgs: true,
         on_conflict: MigrateConflictPolicy::Error,
     }
@@ -301,7 +307,6 @@ async fn org_scoped_assignments_stripped_when_orgs_false() {
 
     let opts = CrossRealmMigrateOptions {
         move_semantics: true,
-        users: true,
         orgs: false,
         on_conflict: MigrateConflictPolicy::Error,
     };
@@ -340,13 +345,14 @@ async fn on_conflict_error_fails_with_conflict_list() {
         "conflict-src",
         &CrossRealmMigrateOptions {
             move_semantics: true,
-            users: true,
             orgs: true,
             on_conflict: MigrateConflictPolicy::Error,
         },
     );
 
-    let conflict = result.expect_err("should fail when conflict exists");
+    let Err(CrossRealmMigrationError::Conflict(conflict)) = result else {
+        panic!("should fail when conflict exists: {result:?}");
+    };
     assert!(conflict.emails.contains(&"eve@example.com".to_string()));
     assert!(!conflict.emails.contains(&"frank@example.com".to_string()));
 }
@@ -375,7 +381,6 @@ async fn on_conflict_skip_migrates_non_conflicting() {
         "skip-src",
         &CrossRealmMigrateOptions {
             move_semantics: true,
-            users: true,
             orgs: true,
             on_conflict: MigrateConflictPolicy::Skip,
         },
@@ -405,8 +410,6 @@ async fn on_conflict_skip_migrates_non_conflicting() {
 
 #[tokio::test]
 async fn progress_and_completion_markers_written() {
-    use hearth::core::RealmId;
-
     let h = common::TestHarness::in_process().await.expect("harness");
     let identity = h.identity();
     let rbac = h.rbac();
@@ -537,4 +540,425 @@ async fn a_move_takes_the_user_out_of_the_source_search_index() {
         1,
         "the moved user is not in the destination search index"
     );
+}
+
+fn totp_code(secret: &[u8], unix_secs: u64) -> String {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret);
+    let tag = ring::hmac::sign(&key, &(unix_secs / 30).to_be_bytes());
+    let hash = tag.as_ref();
+    let offset = (hash[hash.len() - 1] & 0x0f) as usize;
+    let binary = u32::from_be_bytes([
+        hash[offset] & 0x7f,
+        hash[offset + 1],
+        hash[offset + 2],
+        hash[offset + 3],
+    ]);
+    format!("{:06}", binary % 1_000_000)
+}
+
+fn unix_now() -> u64 {
+    u64::try_from(SystemClock.now().as_secs()).expect("after 1970")
+}
+
+#[tokio::test]
+async fn an_authenticator_app_keeps_working_in_the_destination_realm() {
+    for move_semantics in [true, false] {
+        let h = common::TestHarness::in_process().await.expect("harness");
+        let identity = h.identity();
+        let src = make_realm(identity, "totp-src");
+        let dst = make_realm(identity, "totp-dst");
+        let user = make_user(identity, &src, "alice@example.com");
+        let enrollment = identity.enroll_totp(&src, user.id()).expect("enroll");
+        let secret = data_encoding::BASE32_NOPAD
+            .decode(enrollment.secret_base32.as_bytes())
+            .expect("base32");
+        let now = unix_now();
+        identity
+            .verify_totp_enrollment(&src, user.id(), &totp_code(&secret, now))
+            .expect("confirm");
+        let codes = enrollment.recovery_codes.as_slice();
+        identity
+            .verify_recovery_code(&src, user.id(), &codes[0])
+            .expect("use one recovery code in the source realm");
+
+        let report = execute_cross_realm_migration(
+            identity,
+            h.rbac(),
+            h.storage(),
+            &src,
+            &dst,
+            "totp-src",
+            &default_opts(move_semantics),
+        )
+        .expect("migrate");
+
+        assert_eq!(report.migrated, 1);
+        assert!(identity.mfa_enabled(&dst, user.id()).expect("status"));
+        assert!(
+            matches!(
+                identity.verify_recovery_code(&dst, user.id(), &codes[0]),
+                Err(IdentityError::InvalidMfaCode)
+            ),
+            "a recovery code used in the source stays used"
+        );
+        assert!(
+            matches!(
+                identity.verify_totp(&dst, user.id(), &totp_code(&secret, now)),
+                Err(IdentityError::InvalidMfaCode)
+            ),
+            "a code used in the source stays used"
+        );
+        identity
+            .verify_recovery_code(&dst, user.id(), &codes[1])
+            .expect("an unused recovery code works");
+        identity
+            .verify_totp(&dst, user.id(), &totp_code(&secret, now + 30))
+            .expect("a code of the same app works");
+        assert_eq!(
+            identity.mfa_enabled(&src, user.id()).expect("source"),
+            !move_semantics
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_recovery_code_claimed_just_before_the_move_stays_used() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let identity = h.identity();
+    let src = make_realm(identity, "claim-src");
+    let dst = make_realm(identity, "claim-dst");
+    let user = make_user(identity, &src, "alice@example.com");
+    let enrollment = identity.enroll_totp(&src, user.id()).expect("enroll");
+    let secret = data_encoding::BASE32_NOPAD
+        .decode(enrollment.secret_base32.as_bytes())
+        .expect("base32");
+    identity
+        .verify_totp_enrollment(&src, user.id(), &totp_code(&secret, unix_now()))
+        .expect("confirm");
+    let row = format!("mfa:totp:{}", user.id().as_uuid()).into_bytes();
+    let before_use = h.storage().get(&src, &row).expect("read").expect("row");
+    let code = &enrollment.recovery_codes.as_slice()[0];
+    identity
+        .verify_recovery_code(&src, user.id(), code)
+        .expect("use the code");
+    h.storage()
+        .put(&src, &row, &before_use)
+        .expect("only the claim says that the code is used");
+
+    execute_cross_realm_migration(
+        identity,
+        h.rbac(),
+        h.storage(),
+        &src,
+        &dst,
+        "claim-src",
+        &default_opts(true),
+    )
+    .expect("migrate");
+
+    assert!(matches!(
+        identity.verify_recovery_code(&dst, user.id(), code),
+        Err(IdentityError::InvalidMfaCode)
+    ));
+}
+
+struct KilledAfter<'a> {
+    storage: &'a dyn StorageEngine,
+    writes_left: AtomicUsize,
+}
+
+impl KilledAfter<'_> {
+    fn count_write(&self) {
+        if self.writes_left.fetch_sub(1, Ordering::SeqCst) == 1 {
+            std::panic::panic_any("killed");
+        }
+    }
+}
+
+impl StorageEngine for KilledAfter<'_> {
+    fn get(&self, realm: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        self.storage.get(realm, key)
+    }
+
+    fn put(&self, realm: &RealmId, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+        self.storage.put(realm, key, value)?;
+        self.count_write();
+        Ok(())
+    }
+
+    fn delete(&self, realm: &RealmId, key: &[u8]) -> Result<(), StorageError> {
+        self.storage.delete(realm, key)?;
+        self.count_write();
+        Ok(())
+    }
+
+    fn scan(
+        &self,
+        realm: &RealmId,
+        start: &[u8],
+        end: &[u8],
+    ) -> Result<Vec<ScanEntry>, StorageError> {
+        self.storage.scan(realm, start, end)
+    }
+
+    fn put_batch(
+        &self,
+        realm: &RealmId,
+        entries: &[(Vec<u8>, Vec<u8>)],
+    ) -> Result<(), StorageError> {
+        self.storage.put_batch(realm, entries)?;
+        self.count_write();
+        Ok(())
+    }
+
+    fn write_batch(
+        &self,
+        realm: &RealmId,
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<(), StorageError> {
+        self.storage.write_batch(realm, puts, deletes)?;
+        self.count_write();
+        Ok(())
+    }
+
+    fn list_realms(&self) -> Result<Vec<RealmId>, StorageError> {
+        self.storage.list_realms()
+    }
+
+    fn begin_snapshot_restore(&self, id: &str) -> Result<(), StorageError> {
+        self.storage.begin_snapshot_restore(id)
+    }
+
+    fn complete_snapshot_restore(&self) -> Result<(), StorageError> {
+        self.storage.complete_snapshot_restore()
+    }
+}
+
+struct Move {
+    h: common::TestHarness,
+    src: RealmId,
+    dst: RealmId,
+    user: UserId,
+    opts: CrossRealmMigrateOptions,
+}
+
+impl Move {
+    async fn new(on_conflict: MigrateConflictPolicy) -> Self {
+        let h = common::TestHarness::in_process().await.expect("harness");
+        let src = make_realm(h.identity(), "old-portal");
+        let dst = make_realm(h.identity(), "new-portal");
+        let user = make_user(h.identity(), &src, "alice@example.com")
+            .id()
+            .clone();
+        set_password(h.identity(), &src, &user, &seed_password(&user));
+        for realm in [&src, &dst] {
+            let role = h
+                .rbac()
+                .create_role(
+                    realm,
+                    &CreateRoleRequest {
+                        name: "billing".to_string(),
+                        description: None,
+                        permissions: Vec::new(),
+                        parent_roles: Vec::new(),
+                        scope_kind: RoleScopeKind::Realm,
+                    },
+                )
+                .expect("create role");
+            if realm == &src {
+                h.rbac()
+                    .assign_role(
+                        &src,
+                        &AssignRoleRequest {
+                            role_id: role.id,
+                            subject: Subject::User(user.clone()),
+                            scope: Scope::Realm,
+                            assigned_by: None,
+                        },
+                    )
+                    .expect("assign role");
+            }
+        }
+        Self {
+            h,
+            src,
+            dst,
+            user,
+            opts: CrossRealmMigrateOptions {
+                on_conflict,
+                ..default_opts(true)
+            },
+        }
+    }
+
+    fn run(&self) -> CrossRealmMigrationReport {
+        self.run_on(self.h.storage()).expect("no conflict")
+    }
+
+    fn run_on(
+        &self,
+        storage: &dyn StorageEngine,
+    ) -> Result<CrossRealmMigrationReport, CrossRealmMigrationError> {
+        execute_cross_realm_migration(
+            self.h.identity(),
+            self.h.rbac(),
+            storage,
+            &self.src,
+            &self.dst,
+            "old-portal",
+            &self.opts,
+        )
+    }
+
+    fn killed_after(&self, writes: usize) -> bool {
+        let storage = KilledAfter {
+            storage: self.h.storage(),
+            writes_left: AtomicUsize::new(writes),
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run_on(&storage))).is_err()
+    }
+
+    fn roles_in_destination(&self) -> usize {
+        self.h
+            .rbac()
+            .list_user_assignments(&self.dst, &self.user)
+            .expect("list roles")
+            .len()
+    }
+
+    fn assert_moved(&self, when: &str) {
+        let identity = self.h.identity();
+        assert_eq!(
+            identity.get_user(&self.src, &self.user).expect("source"),
+            None,
+            "{when}"
+        );
+        let password = CleartextPassword::from_string(seed_password(&self.user));
+        assert!(
+            identity
+                .verify_password(&self.dst, &self.user, &password)
+                .expect("verify"),
+            "{when}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_move_that_was_interrupted_anywhere_is_finished_by_the_next_start() {
+    for policy in [MigrateConflictPolicy::Error, MigrateConflictPolicy::Skip] {
+        let mut writes = 1;
+        loop {
+            let m = Move::new(policy).await;
+            let killed = m.killed_after(writes);
+            let report = m.run();
+            let when = format!("{policy:?}, killed after write {writes}");
+            assert_eq!((report.skipped, report.failed), (0, 0), "{when}");
+            m.assert_moved(&when);
+            assert_eq!(m.roles_in_destination(), 1, "{when}");
+            if !killed {
+                break;
+            }
+            writes += 1;
+        }
+        assert!(writes > 3, "the move was interrupted {} times", writes - 1);
+    }
+}
+
+#[tokio::test]
+async fn a_retry_does_not_give_back_a_role_that_was_removed_in_the_destination() {
+    let m = Move::new(MigrateConflictPolicy::Error).await;
+    let destination_markers_and_user_row = 4;
+    assert!(m.killed_after(destination_markers_and_user_row));
+    let source = m.h.identity().get_user(&m.src, &m.user).expect("read");
+    assert!(source.is_some(), "killed before the source is cleaned");
+    let assigned = m.h.rbac().list_user_assignments(&m.dst, &m.user);
+    for assignment in assigned.expect("list roles") {
+        m.h.rbac()
+            .unassign_role(&m.dst, &assignment.id)
+            .expect("an administrator removes the role");
+    }
+
+    assert_eq!(m.run().migrated, 1);
+
+    m.assert_moved("after the retry");
+    assert_eq!(m.roles_in_destination(), 0);
+}
+
+#[tokio::test]
+async fn an_account_with_the_same_id_that_the_move_did_not_create_is_a_conflict() {
+    for policy in [MigrateConflictPolicy::Error, MigrateConflictPolicy::Skip] {
+        let m = Move::new(policy).await;
+        let identity = m.h.identity();
+        identity
+            .import_user(
+                &m.dst,
+                &ImportUserRequest {
+                    id: Some(m.user.clone()),
+                    email: "someone-else@example.com".to_string(),
+                    display_name: "Someone Else".to_string(),
+                    first_name: String::new(),
+                    last_name: String::new(),
+                    status: UserStatus::Active,
+                    credential: None,
+                    attributes: BTreeMap::new(),
+                    restored: None,
+                },
+            )
+            .expect("import");
+
+        match (policy, m.run_on(m.h.storage())) {
+            (MigrateConflictPolicy::Error, Err(CrossRealmMigrationError::Conflict(conflict))) => {
+                assert_eq!(conflict.emails, ["alice@example.com"]);
+            }
+            (MigrateConflictPolicy::Skip, Ok(report)) => assert_eq!(report.skipped, 1),
+            (_, other) => panic!("{policy:?}: {other:?}"),
+        }
+        for (realm, email) in [
+            (&m.src, "alice@example.com"),
+            (&m.dst, "someone-else@example.com"),
+        ] {
+            let user = identity.get_user(realm, &m.user).expect("read");
+            assert_eq!(user.expect("still there").email(), email, "{policy:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_moved_user_has_no_session_or_refresh_token_in_the_source_realm() {
+    for archived in [false, true] {
+        let m = Move::new(MigrateConflictPolicy::Error).await;
+        let identity = m.h.identity();
+        let session = identity
+            .create_session(&m.src, &m.user, &SessionContext::default())
+            .expect("session");
+        let tokens = identity
+            .issue_tokens(&m.src, &m.user, session.id())
+            .expect("tokens");
+        let set_status = |status| {
+            let change = UpdateRealmRequest {
+                status: Some(status),
+                ..Default::default()
+            };
+            identity.update_realm(&m.src, &change).expect("status");
+        };
+        if archived {
+            set_status(RealmStatus::Archived);
+        }
+
+        assert_eq!(m.run().migrated, 1);
+
+        m.assert_moved("after the move");
+        set_status(RealmStatus::Active);
+        assert_eq!(
+            identity.get_session(&m.src, session.id()).expect("read"),
+            None
+        );
+        let refreshed = identity.refresh_tokens(&m.src, tokens.refresh_token(), None, None);
+        assert!(
+            matches!(refreshed, Err(IdentityError::InvalidToken)),
+            "archived {archived}: {:?}",
+            refreshed.err()
+        );
+    }
 }
