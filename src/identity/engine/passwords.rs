@@ -9,6 +9,7 @@ use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
 use super::access_cut::RowChange;
+use super::failed_sign_ins::{Account, Step};
 use super::{remaining_lockout, AuditGap, EmbeddedIdentityEngine};
 
 pub(super) struct PasswordRows {
@@ -431,7 +432,6 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         old_password: &CleartextPassword,
         new_password: &CleartextPassword,
     ) -> Result<(), IdentityError> {
-        let mut recorded = false;
         loop {
             let seen = self.password_rows(realm_id, user_id)?;
             if !self.verify_password(realm_id, user_id, old_password)? {
@@ -439,25 +439,18 @@ impl CredentialEngine for EmbeddedIdentityEngine {
                     reason: "old password does not match".to_string(),
                 });
             }
-            if !recorded {
-                self.record_audit(
-                    realm_id,
-                    None,
-                    AuditAction::CredentialChanged,
-                    "credential",
-                    &user_id.as_uuid().to_string(),
-                )?;
-                recorded = true;
-            }
             let history_depth = self.vet_new_password(realm_id, user_id, new_password)?;
             if self.store_vetted_password(realm_id, user_id, new_password, history_depth, seen)? {
                 break;
             }
         }
-        let retention = self.sv_retention_secs(realm_id);
-        if let Err(e) = self.bump_user_sv_inner(realm_id, user_id, retention) {
-            tracing::warn!(realm=%realm_id, user=%user_id.as_uuid(), error=%e, "sv bump on password change failed");
-        }
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::CredentialChanged,
+            "credential",
+            &user_id.as_uuid().to_string(),
+        )?;
         Ok(())
     }
 
@@ -517,6 +510,16 @@ impl CredentialEngine for EmbeddedIdentityEngine {
 
     fn check_ip_login_rate_limit(&self, realm_id: &RealmId, ip: &str) -> Result<(), IdentityError> {
         self.enforce_ip_login_limit(realm_id, ip)
+    }
+
+    fn record_failed_sign_in(&self, realm_id: &RealmId, method: &str, reason: &str) {
+        self.audit_failed_sign_in(
+            realm_id,
+            Account::Unknown,
+            Step::First(method),
+            reason,
+            None,
+        );
     }
 
     fn record_ip_login_attempt(&self, realm_id: &RealmId, ip: &str) {

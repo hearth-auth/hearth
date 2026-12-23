@@ -1,4 +1,5 @@
 use quick_xml::events::{BytesStart, Event};
+use quick_xml::name::QName;
 use quick_xml::Reader;
 use std::collections::BTreeSet;
 
@@ -69,12 +70,9 @@ pub fn canonicalize_in_scope(
                 }
             }
             Ok(Event::Eof) => break,
+            Ok(Event::PI(_)) => return Err(instruction_refused()),
+            Ok(Event::Decl(_)) if state.depth > 0 => return Err(instruction_refused()),
             Ok(Event::Comment(_) | Event::Decl(_)) => {}
-            Ok(Event::PI(_)) => {
-                return Err(parse_err(
-                    "processing instructions are not allowed in signed content",
-                ));
-            }
             Ok(Event::DocType(_)) => {
                 return Err(IdentityError::Saml(SamlError::UnsupportedAlgorithm));
             }
@@ -87,6 +85,10 @@ pub fn canonicalize_in_scope(
         return Err(IdentityError::Saml(SamlError::Signature));
     }
     Ok(state.out)
+}
+
+fn instruction_refused() -> IdentityError {
+    parse_err("processing instructions are not allowed in signed content")
 }
 
 struct C14nState<'a> {
@@ -196,7 +198,12 @@ impl C14nState<'_> {
             rendered_prefixes.extend(in_scope.filter(|p| self.inclusive_prefixes.contains(p)));
         }
         rendered_prefixes.remove(b"xml".as_slice());
-        attributes.sort_by_cached_key(|(key, _)| (self.attribute_namespace(key), key.clone()));
+        attributes.sort_by_cached_key(|(key, _)| {
+            (
+                self.attribute_namespace(key),
+                QName(key).local_name().as_ref().to_vec(),
+            )
+        });
 
         let mut declarations: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         for prefix in rendered_prefixes {
@@ -303,6 +310,16 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).expect("utf8"),
             r#"<r xmlns:a="urn:z" xmlns:b="urn:y" z="3" b:k="2" a:k="1"></r>"#
+        );
+    }
+
+    #[test]
+    fn canon_sorts_attributes_of_two_prefixes_for_one_namespace_by_local_name() {
+        let xml = br#"<r xmlns:a="urn:n" xmlns:b="urn:n" a:z="1" b:k="2"/>"#;
+        let out = canonicalize(xml, EnvelopedSignature::Keep).expect("c14n");
+        assert_eq!(
+            String::from_utf8(out).expect("utf8"),
+            r#"<r xmlns:a="urn:n" xmlns:b="urn:n" b:k="2" a:z="1"></r>"#
         );
     }
 

@@ -480,13 +480,13 @@ fn visit_entries_leaves_the_block_cache_alone() {
         !engine.sst_readers.load_full().is_empty(),
         "precondition: the entries are in SSTs"
     );
-    let before = engine.block_cache.resident_bytes();
+    let before = engine.files.block_cache.resident_bytes();
 
     let walked = visited_entries(&engine, &realm, b"usr:", b"usr;");
 
     assert_eq!(walked.len(), 2_000, "the walk read every entry");
     assert_eq!(
-        engine.block_cache.resident_bytes(),
+        engine.files.block_cache.resident_bytes(),
         before,
         "the walk cached none of the blocks it read"
     );

@@ -563,7 +563,7 @@ async fn removing_a_resource_stops_its_tokens() {
         exchanged.as_str(),
     ] {
         h.identity()
-            .validate_token(&realm, token)
+            .validate_resource_token(&realm, token)
             .unwrap_or_else(|e| panic!("precondition: valid before removal: {e:?}"));
         assert!(introspect_active(&h, &realm, token), "precondition");
     }
@@ -576,10 +576,10 @@ async fn removing_a_resource_stops_its_tokens() {
     ] {
         assert!(
             matches!(
-                h.identity().validate_token(&realm, token),
+                h.identity().validate_resource_token(&realm, token),
                 Err(IdentityError::InvalidToken)
             ),
-            "{what}: validate_token must refuse a token for a removed resource"
+            "{what}: validate_resource_token must refuse a token for a removed resource"
         );
         assert!(!introspect_active(&h, &realm, token), "{what}: inactive");
     }
@@ -597,7 +597,7 @@ async fn removing_a_resource_stops_its_tokens() {
         ("plain", plain.access_token()),
     ] {
         h.identity()
-            .validate_token(&realm, token)
+            .validate_resource_token(&realm, token)
             .unwrap_or_else(|e| panic!("{what}: untouched by RS's removal: {e:?}"));
         assert!(introspect_active(&h, &realm, token), "{what}: active");
     }

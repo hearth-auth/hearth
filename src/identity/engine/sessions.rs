@@ -245,12 +245,6 @@ impl EmbeddedIdentityEngine {
         evicted.revoke();
         self.persist_session(realm_id, &evicted)?;
         self.session_cache_invalidate(realm_id, evicted.id());
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if realm.config().session_version.enabled {
-                let retention = realm.config().session_version.delta_retention_seconds;
-                let _ = self.sv_store.bump(realm_id, evicted.id(), retention);
-            }
-        }
         let ctx = crate::audit::context::AuditContext {
             actor: crate::audit::context::Actor::System,
             metadata: Some(AuditMetadata::of(&audit_metadata::SessionPolicyEviction {
@@ -580,7 +574,8 @@ impl EmbeddedIdentityEngine {
                 self.access_generation_rows(realm_id, user_id)?;
             self.require_active_realm(realm_id)?;
 
-            self.check_realm_network_policy(realm_id, context.ip_address.as_deref())?;
+            self.check_realm_network_policy(realm_id, context.ip_address.as_deref())
+                .inspect_err(|_| self.audit_network_refusal(realm_id, user_id, context))?;
 
             if let Ok(Some(realm)) = self.get_realm(realm_id) {
                 if let Some(quotas) = &realm.config().quotas {
@@ -665,19 +660,6 @@ impl EmbeddedIdentityEngine {
                             }
                         }
                     }
-                }
-            }
-        }
-
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            if realm.config().session_version.enabled {
-                let retention = realm.config().session_version.delta_retention_seconds;
-                if let Err(e) = self.sv_store.bump(realm_id, session_id, retention) {
-                    tracing::warn!(
-                        session = %session_id.as_uuid(),
-                        error = %e,
-                        "sv bump failed on session revoke"
-                    );
                 }
             }
         }
@@ -936,12 +918,10 @@ impl EmbeddedIdentityEngine {
     ) -> Result<bool, IdentityError> {
         let session_id = session.id();
         let session_bytes = Self::serialize_session(session)?;
-        let id_key = keys::encode_session_id(session.id());
-        let user_session_key = keys::encode_user_session(user_id, session_id);
         let mut session_kvs: Vec<(Vec<u8>, Vec<u8>)> = vec![
-            (id_key, session_bytes),
+            (keys::encode_session_id(session_id), session_bytes),
             (keys::encode_live_session(session_id), Vec::new()),
-            (user_session_key, Vec::new()),
+            (keys::encode_user_session(user_id, session_id), Vec::new()),
         ];
         session_kvs.extend(Self::session_created_index_puts(session));
         session_kvs.push((
@@ -951,9 +931,11 @@ impl EmbeddedIdentityEngine {
 
         let session_audit_ctx = AuditContext {
             actor: Actor::User(user_id.clone()),
-            metadata: Some(AuditMetadata::of(&audit_metadata::ClientOrigin {
+            metadata: Some(AuditMetadata::of(&audit_metadata::NewSession {
                 ip: context.ip_address.as_deref(),
                 ua: context.user_agent_raw.as_deref(),
+                method: context.sign_in.label(),
+                second_factor: context.second_factor_label(),
             })),
         };
         let audit_request = CreateAuditEvent {
@@ -1005,10 +987,8 @@ impl EmbeddedIdentityEngine {
                     );
                 }
                 let Some(handle) = enqueue(&session_kvs).map_err(Self::storage_err)? else {
-                    let latest = self
-                        .row_as_seen(realm_id, keys::encode_latest_session(user_id))?
-                        .expected;
-                    return Ok(latest.as_deref() == Some(session_id.as_uuid().as_bytes()));
+                    let stored = self.row_as_seen(realm_id, keys::encode_session_id(session_id))?;
+                    return Ok(stored.expected.is_some());
                 };
                 self.storage
                     .await_batch_durable(handle)
@@ -1185,33 +1165,5 @@ impl SessionEngine for EmbeddedIdentityEngine {
     ) -> Result<u32, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.end_access_with(realm_id, user_id, keep, || Ok(RowChange::default()))
-    }
-
-    fn sv_list_deltas(
-        &self,
-        realm_id: &RealmId,
-        since: u64,
-        limit: usize,
-    ) -> Result<Option<crate::identity::session_version::SvDeltaResponse>, IdentityError> {
-        self.list_sv_deltas(realm_id, since, limit)
-    }
-
-    fn sv_snapshot(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<crate::identity::session_version::SvSnapshotResponse, IdentityError> {
-        self.sv_store.snapshot(realm_id)
-    }
-
-    fn sv_bump_session(
-        &self,
-        realm_id: &RealmId,
-        session_id: &SessionId,
-    ) -> Result<u64, IdentityError> {
-        self.bump_session_sv(realm_id, session_id)
-    }
-
-    fn sv_bump_all(&self, realm_id: &RealmId) -> Result<usize, IdentityError> {
-        self.bump_realm_sv(realm_id)
     }
 }

@@ -12,6 +12,7 @@ use crate::identity::prelude::*;
 use crate::identity::types::{RegisterUserRequest, RegisterUserResponse, User, UserStatus};
 use crate::identity::validation;
 
+use super::failed_sign_ins::{Account, Step};
 use super::EmbeddedIdentityEngine;
 
 pub(super) const EMAIL_VERIFY_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
@@ -111,86 +112,12 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         token: &str,
     ) -> Result<MagicLinkSignIn, IdentityError> {
-        let token_hash = Self::sha256_hex(token.as_bytes());
-        let key = keys::encode_magic_link_token(&token_hash);
-
-        let lock = self.token_redemption_lock(&token_hash);
-        let _guard = lock.lock().expect("token_redemption_lock poisoned");
-
-        let bytes = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::MagicLinkTokenInvalid)?;
-
-        let mut stored: StoredMagicLink =
-            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-
-        if stored.used {
-            return Err(IdentityError::MagicLinkTokenInvalid);
-        }
-
-        let expiry_micros = self.magic_link_expiry_micros(realm_id);
-        let now = self.clock.now().as_micros();
-        if now - stored.created_at_micros > expiry_micros {
-            self.storage
-                .delete(realm_id, &key)
-                .map_err(Self::storage_err)?;
-            return Err(IdentityError::MagicLinkTokenInvalid);
-        }
-
-        let user_id = stored
-            .user_id
-            .as_deref()
-            .map(uuid::Uuid::parse_str)
-            .transpose()
-            .map_err(|e| IdentityError::Serialization {
-                reason: format!("invalid stored user_id: {e}"),
-            })?
-            .map(UserId::new);
-        if let Some(user_id) = &user_id {
-            if self.access_generation(realm_id, user_id)? != stored.access_generation {
-                return Err(IdentityError::MagicLinkTokenInvalid);
-            }
-        }
-
-        if !self.claim_single_use(
-            realm_id,
-            &keys::encode_consumed_magic_link(&token_hash),
-            Timestamp::from_micros(stored.created_at_micros.saturating_add(expiry_micros)),
-        )? {
-            return Err(IdentityError::MagicLinkTokenInvalid);
-        }
-
-        stored.used = true;
-        let updated_bytes =
-            serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        self.storage
-            .put(realm_id, &key, &updated_bytes)
-            .map_err(Self::storage_err)?;
-
-        if let Some(user_id) = user_id {
-            Ok(MagicLinkSignIn {
-                user_id,
-                access_generation: stored.access_generation,
+        let mut named = None;
+        self.redeem_link_of(realm_id, token, &mut named)
+            .inspect_err(|e| {
+                let account = named.as_ref().map_or(Account::Unknown, Account::Claimed);
+                self.audit_if_refused(realm_id, account, Step::First("email_link"), e);
             })
-        } else {
-            self.require_jit_registration_allowed(realm_id, &stored.email)?;
-            let request = crate::identity::types::CreateUserRequest {
-                email: stored.email.clone(),
-                display_name: stored.email.clone(),
-                ..Default::default()
-            };
-            let user = self.create_user(realm_id, &request)?;
-            Ok(MagicLinkSignIn {
-                user_id: user.id().clone(),
-                access_generation: uuid::Uuid::nil(),
-            })
-        }
     }
 
     fn register_user(
@@ -520,5 +447,95 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         )?;
 
         Ok(user)
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    fn redeem_link_of(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+        named: &mut Option<UserId>,
+    ) -> Result<MagicLinkSignIn, IdentityError> {
+        let token_hash = Self::sha256_hex(token.as_bytes());
+        let key = keys::encode_magic_link_token(&token_hash);
+
+        let lock = self.token_redemption_lock(&token_hash);
+        let _guard = lock.lock().expect("token_redemption_lock poisoned");
+
+        let bytes = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::MagicLinkTokenInvalid)?;
+
+        let mut stored: StoredMagicLink =
+            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        *named = stored
+            .user_id
+            .as_deref()
+            .map(uuid::Uuid::parse_str)
+            .transpose()
+            .map_err(|e| IdentityError::Serialization {
+                reason: format!("invalid stored user_id: {e}"),
+            })?
+            .map(UserId::new);
+
+        if stored.used {
+            return Err(IdentityError::MagicLinkTokenInvalid);
+        }
+
+        let expiry_micros = self.magic_link_expiry_micros(realm_id);
+        let now = self.clock.now().as_micros();
+        if now - stored.created_at_micros > expiry_micros {
+            self.storage
+                .delete(realm_id, &key)
+                .map_err(Self::storage_err)?;
+            return Err(IdentityError::MagicLinkTokenInvalid);
+        }
+
+        if let Some(user_id) = named.as_ref() {
+            if self.access_generation(realm_id, user_id)? != stored.access_generation {
+                return Err(IdentityError::MagicLinkTokenInvalid);
+            }
+        }
+
+        if !self.claim_single_use(
+            realm_id,
+            &keys::encode_consumed_magic_link(&token_hash),
+            Timestamp::from_micros(stored.created_at_micros.saturating_add(expiry_micros)),
+        )? {
+            return Err(IdentityError::MagicLinkTokenInvalid);
+        }
+
+        stored.used = true;
+        let updated_bytes =
+            serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        self.storage
+            .put(realm_id, &key, &updated_bytes)
+            .map_err(Self::storage_err)?;
+
+        if let Some(user_id) = named {
+            Ok(MagicLinkSignIn {
+                user_id: user_id.clone(),
+                access_generation: stored.access_generation,
+            })
+        } else {
+            self.require_jit_registration_allowed(realm_id, &stored.email)?;
+            let request = crate::identity::types::CreateUserRequest {
+                email: stored.email.clone(),
+                display_name: stored.email.clone(),
+                ..Default::default()
+            };
+            let user = self.create_user(realm_id, &request)?;
+            Ok(MagicLinkSignIn {
+                access_generation: self.access_generation(realm_id, user.id())?,
+                user_id: user.id().clone(),
+            })
+        }
     }
 }

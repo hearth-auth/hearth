@@ -9,15 +9,14 @@ use crate::core::Clock;
 use crate::identity::credentials;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::session_version::SessionVersionStore;
 use crate::identity::tokens::SigningKey;
 use crate::identity::types::{Realm, RealmStatus};
 use crate::identity::webauthn::WebAuthnChallengeStore;
 use crate::storage::{Precondition, StorageEngine};
 
 use super::{
-    control, orphan_audit, scim_paging, EmbeddedIdentityEngine, IdentityConfig, ShardedEpochMap,
-    REALM_EPOCH_WINDOWS,
+    control, failed_sign_ins, orphan_audit, scim_paging, EmbeddedIdentityEngine, IdentityConfig,
+    ShardedEpochMap, REALM_EPOCH_WINDOWS,
 };
 
 impl EmbeddedIdentityEngine {
@@ -66,10 +65,6 @@ impl EmbeddedIdentityEngine {
         dummy_hash: String,
         signing_key: Arc<SigningKey>,
     ) -> Self {
-        let sv_store = Arc::new(SessionVersionStore::new(
-            Arc::clone(&storage),
-            Arc::clone(&clock),
-        ));
         let caches = control::ControlCaches::new(config.token.claims_cache_max);
         let control =
             control::ControlPlane::new(Arc::clone(&storage), Arc::clone(&clock), caches.clone());
@@ -82,6 +77,7 @@ impl EmbeddedIdentityEngine {
             dummy_hash,
             dummy_hashes: Mutex::new(std::collections::HashMap::new()),
             orphan_audit: orphan_audit::OrphanAuditLimiter::new(),
+            failed_sign_ins: failed_sign_ins::FailedSignInBudget::new(),
             scim_page_memo: scim_paging::PositionMemo::new(),
             signing_key,
             realm_signing_keys: Arc::new(ShardedEpochMap::new()),
@@ -134,13 +130,9 @@ impl EmbeddedIdentityEngine {
             org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
-            pre_token_client: Arc::new(
-                crate::identity::pre_token_webhook::PreTokenWebhookClient::new(),
-            ),
             approval_client: Arc::new(
                 crate::identity::approval_notifier::ApprovalWebhookClient::new(),
             ),
-            sv_store,
             session_cache: Arc::clone(&caches.sessions),
             session_cache_gen: Arc::clone(&caches.session_gen),
             token_claims_cache: Arc::clone(&caches.claims),
@@ -164,10 +156,6 @@ impl EmbeddedIdentityEngine {
         audit: Arc<dyn AuditEngine>,
     ) -> Self {
         let dummy_hash = credentials::compute_dummy_hash(&config.credential);
-        let sv_store = Arc::new(SessionVersionStore::new(
-            Arc::clone(&storage),
-            Arc::clone(&clock),
-        ));
         let caches = control::ControlCaches::new(config.token.claims_cache_max);
         let control =
             control::ControlPlane::new(Arc::clone(&storage), Arc::clone(&clock), caches.clone());
@@ -180,6 +168,7 @@ impl EmbeddedIdentityEngine {
             dummy_hash,
             dummy_hashes: Mutex::new(std::collections::HashMap::new()),
             orphan_audit: orphan_audit::OrphanAuditLimiter::new(),
+            failed_sign_ins: failed_sign_ins::FailedSignInBudget::new(),
             scim_page_memo: scim_paging::PositionMemo::new(),
             signing_key,
             realm_signing_keys: Arc::new(ShardedEpochMap::new()),
@@ -232,13 +221,9 @@ impl EmbeddedIdentityEngine {
             org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
-            pre_token_client: Arc::new(
-                crate::identity::pre_token_webhook::PreTokenWebhookClient::new(),
-            ),
             approval_client: Arc::new(
                 crate::identity::approval_notifier::ApprovalWebhookClient::new(),
             ),
-            sv_store,
             session_cache: Arc::clone(&caches.sessions),
             session_cache_gen: Arc::clone(&caches.session_gen),
             token_claims_cache: Arc::clone(&caches.claims),
@@ -272,17 +257,6 @@ impl EmbeddedIdentityEngine {
         transport: std::sync::Arc<dyn crate::identity::hibp::HibpTransport>,
     ) -> Self {
         self.hibp = Arc::new(crate::identity::hibp::HibpClient::with_transport(transport));
-        self
-    }
-
-    #[must_use]
-    pub fn with_pre_token_transport(
-        mut self,
-        transport: std::sync::Arc<dyn crate::identity::pre_token_webhook::PreTokenWebhookTransport>,
-    ) -> Self {
-        self.pre_token_client = Arc::new(
-            crate::identity::pre_token_webhook::PreTokenWebhookClient::with_transport(transport),
-        );
         self
     }
 

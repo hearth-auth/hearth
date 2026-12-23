@@ -19,11 +19,11 @@ use super::{
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
     RevocationExport, ScimMappingExport, Session, SessionContext, SessionId, SignInMethod,
-    SvDeltaResponse, SvSnapshotResponse, Timestamp, TokenClaims, TokenExchangeRequest,
-    TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
-    TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
-    UpdateUserRequest, UpdateWebhookRequest, User, UserId, UserInfoResponse, VerificationOrigin,
-    WebAuthnAuthResult, WebAuthnCredentialInfo, Webhook, WebhookId,
+    Timestamp, TokenClaims, TokenExchangeRequest, TokenIntrospectionRequest, TokenIssuanceContext,
+    TokenPair, TokenRevocationRequest, TotpEnrollment, UpdateClientRequest,
+    UpdateOrganizationRequest, UpdateRealmRequest, UpdateUserRequest, UpdateWebhookRequest, User,
+    UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult, WebAuthnCredentialInfo,
+    Webhook, WebhookId,
 };
 
 mod carried;
@@ -32,12 +32,24 @@ use carried::Carried;
 #[derive(Clone)]
 pub struct IdentityFacade {
     pub(in crate::identity) engine: Arc<dyn IdentityEngine>,
+    acting: Option<AuditContext>,
 }
 
 impl IdentityFacade {
     #[must_use]
     pub fn new(engine: Arc<dyn IdentityEngine>) -> Self {
-        Self { engine }
+        Self {
+            engine,
+            acting: None,
+        }
+    }
+
+    #[must_use]
+    pub fn acting_as(&self, who: AuditContext) -> Self {
+        Self {
+            engine: Arc::clone(&self.engine),
+            acting: Some(who),
+        }
     }
 }
 
@@ -55,9 +67,10 @@ impl<E: IdentityEngine + 'static> From<Arc<E>> for IdentityFacade {
 
 async fn off_thread<T: Send + 'static>(
     method: &'static str,
+    acting: Option<AuditContext>,
     call: impl FnOnce() -> Result<T, IdentityError> + Send + 'static,
 ) -> Result<T, IdentityError> {
-    tokio::task::spawn_blocking(call)
+    tokio::task::spawn_blocking(move || crate::audit::acting_as(acting, call))
         .await
         .unwrap_or_else(|error| {
             tracing::error!(method, error = %error, "identity engine call panicked");
@@ -113,7 +126,7 @@ macro_rules! identity_facade {
                 pub async fn $name(&self, $($arg: $ty),*) -> Result<$ok, IdentityError> {
                     let engine = Arc::clone(&self.engine);
                     $(let $arg = <$ty as Carried>::own($arg);)*
-                    off_thread(stringify!($name), move || {
+                    off_thread(stringify!($name), self.acting.clone(), move || {
                         engine.$name($(<$ty as Carried>::lend(&$arg)),*)
                     })
                     .await
@@ -128,7 +141,7 @@ macro_rules! identity_facade {
                 ) -> Result<$plain_ret, IdentityError> {
                     let engine = Arc::clone(&self.engine);
                     $(let $plain_arg = <$plain_ty as Carried>::own($plain_arg);)*
-                    off_thread(stringify!($plain), move || {
+                    off_thread(stringify!($plain), self.acting.clone(), move || {
                         Ok(engine.$plain($(<$plain_ty as Carried>::lend(&$plain_arg)),*))
                     })
                     .await
@@ -142,7 +155,7 @@ macro_rules! identity_facade {
                 pub async fn $own(&self, $($own_arg: $own_ty),*) -> Result<$own_ok, $own_err> {
                     let engine = Arc::clone(&self.engine);
                     $(let $own_arg = <$own_ty as Carried>::own($own_arg);)*
-                    off_thread(stringify!($own), move || {
+                    off_thread(stringify!($own), self.acting.clone(), move || {
                         Ok(engine.$own($(<$own_ty as Carried>::lend(&$own_arg)),*))
                     })
                     .await
@@ -155,7 +168,7 @@ macro_rules! identity_facade {
                 pub async fn $effect(&self, $($effect_arg: $effect_ty),*) {
                     let engine = Arc::clone(&self.engine);
                     $(let $effect_arg = <$effect_ty as Carried>::own($effect_arg);)*
-                    off_thread(stringify!($effect), move || {
+                    off_thread(stringify!($effect), self.acting.clone(), move || {
                         engine.$effect($(<$effect_ty as Carried>::lend(&$effect_arg)),*);
                         Ok(())
                     })
@@ -197,6 +210,10 @@ identity_facade! {
         ) -> Result<std::sync::Arc<TokenClaims>, IdentityError>;
     }
     blocking {
+        fn validate_resource_token(
+            realm_id: &RealmId,
+            token: &str,
+        ) -> Result<std::sync::Arc<TokenClaims>, IdentityError>;
         fn create_realm(request: &CreateRealmRequest) -> Result<Realm, IdentityError>;
         fn get_realm(realm_id: &RealmId) -> Result<Option<Realm>, IdentityError>;
         fn get_realm_by_name(name: &str) -> Result<Option<Realm>, IdentityError>;
@@ -414,6 +431,10 @@ identity_facade! {
             client_id: &ClientId,
             assertion: &str,
         ) -> Result<(), IdentityError>;
+        fn session_signed_in_at(
+            realm_id: &RealmId,
+            session_id: &SessionId,
+        ) -> Result<Option<crate::core::Timestamp>, IdentityError>;
         fn verify_jar(
             realm_id: &RealmId,
             client_id: &ClientId,
@@ -448,6 +469,7 @@ identity_facade! {
             device_code: &str,
             client_id: &crate::core::ClientId,
             dpop_jkt: Option<&str>,
+            resource: Option<&str>,
         ) -> Result<OidcTokenResponse, IdentityError>;
         fn push_authorization_request(
             realm_id: &RealmId,
@@ -460,7 +482,7 @@ identity_facade! {
         fn revoke_token(
             realm_id: &RealmId,
             request: &TokenRevocationRequest,
-        ) -> Result<(), IdentityError>;
+        ) -> Result<bool, IdentityError>;
         fn introspect_token(
             realm_id: &RealmId,
             request: &TokenIntrospectionRequest,
@@ -564,6 +586,11 @@ identity_facade! {
         ) -> Result<Vec<u8>, IdentityError>;
         fn complete_webauthn_authentication(
             realm_id: &RealmId,
+            params: CompleteAuthenticationParams<'_>,
+        ) -> Result<WebAuthnAuthResult, IdentityError>;
+        fn complete_webauthn_second_factor(
+            realm_id: &RealmId,
+            user_id: &UserId,
             params: CompleteAuthenticationParams<'_>,
         ) -> Result<WebAuthnAuthResult, IdentityError>;
         fn list_webauthn_credentials(
@@ -1172,17 +1199,6 @@ identity_facade! {
             otp_hmac_key_bytes: &[u8],
             now_unix_ts: u64,
         ) -> Result<(), IdentityError>;
-        fn sv_list_deltas(
-            realm_id: &RealmId,
-            since: u64,
-            limit: usize,
-        ) -> Result<Option<SvDeltaResponse>, IdentityError>;
-        fn sv_snapshot(realm_id: &RealmId) -> Result<SvSnapshotResponse, IdentityError>;
-        fn sv_bump_session(
-            realm_id: &RealmId,
-            session_id: &SessionId,
-        ) -> Result<u64, IdentityError>;
-        fn sv_bump_all(realm_id: &RealmId) -> Result<usize, IdentityError>;
         fn check_and_record_dpop_jti(
             realm_id: &RealmId,
             jti: &str,
@@ -1311,22 +1327,6 @@ identity_facade! {
             source_realm: &RealmId,
             capability: &str,
         ) -> Result<bool, IdentityError>;
-        fn register_spiffe_mapping(
-            realm_id: &RealmId,
-            request: &types::RegisterSpiffeIdRequest,
-        ) -> Result<types::SpiffeIdentityMapping, IdentityError>;
-        fn lookup_agent_by_spiffe_id(
-            realm_id: &RealmId,
-            spiffe_id: &str,
-        ) -> Result<Option<AgentId>, IdentityError>;
-        fn delete_spiffe_mapping(
-            realm_id: &RealmId,
-            agent_id: &AgentId,
-        ) -> Result<(), IdentityError>;
-        fn validate_spiffe_svid(
-            realm_id: &RealmId,
-            der_cert: &[u8],
-        ) -> Result<AgentId, IdentityError>;
     }
     infallible {
         fn login_lockout_remaining(
@@ -1365,6 +1365,7 @@ identity_facade! {
         fn dummy_verify_password(password: CleartextPassword);
         fn dummy_verify_password_for_realm(realm_id: &RealmId, password: CleartextPassword);
         fn record_ip_login_attempt(realm_id: &RealmId, ip: &str);
+        fn record_failed_sign_in(realm_id: &RealmId, method: &str, reason: &str);
         fn record_second_factor_failure(realm_id: &RealmId, user_id: &UserId);
         fn clear_second_factor_failures(realm_id: &RealmId, user_id: &UserId);
     }

@@ -7,8 +7,10 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
 use serde::Deserialize;
 
+use crate::audit::Actor;
 use crate::core::RealmId;
 use crate::identity::{IdentityError, SessionContext};
+use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
 use super::super::auth::{
@@ -328,6 +330,7 @@ pub async fn mfa_otp_challenge_submit(
         factor,
         &challenge.otp_nonce,
         form.code.trim(),
+        session_ctx.ip_address.as_deref(),
     )
     .await
     {
@@ -394,6 +397,7 @@ async fn verify_otp_attempt(
     factor: OtpFactor,
     otp_nonce: &str,
     code: &str,
+    client_ip: Option<&str>,
 ) -> Result<u64, Response> {
     if state
         .identity
@@ -423,6 +427,7 @@ async fn verify_otp_attempt(
         tracing::debug!(error = %e, "mfa-otp-challenge: verification failed");
         state
             .identity
+            .acting_as(signing_in(Actor::User(pending.user_id.clone()), client_ip))
             .record_second_factor_failure(&pending.realm_id, &pending.user_id)
             .await;
         return Err(otp_error_page(

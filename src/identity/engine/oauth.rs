@@ -1,7 +1,8 @@
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{ClientId, RealmId, Uri, UserId};
+use crate::core::{ClientId, ClientTrustLevel, OrganizationId, RealmId, Uri, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::mfa_policy::any_user_organization;
 use crate::identity::oidc::{
     ApplicationStatus, DeviceCodeStatus, OAuthClient, StoredAuthorizationCode, StoredDeviceCode,
     StoredGrantFamily,
@@ -12,7 +13,7 @@ use crate::identity::types::{
     BulkResult, CreateUserRequest, DelegationGrantEntry, Session, StoredDelegationGrant,
     UpdateUserRequest, User, UserStatus,
 };
-use crate::rbac::error::RbacError;
+use crate::rbac::{ScopeMode, ScopeRequest};
 
 use super::AuditGap;
 use super::EmbeddedIdentityEngine;
@@ -60,23 +61,31 @@ impl EmbeddedIdentityEngine {
         if required_roles.is_empty() {
             return Ok(false);
         }
-        let rbac_err = |e: RbacError| IdentityError::Internal {
-            reason: format!("rbac lookup failed: {e}"),
-        };
-        for assignment in self
-            .rbac
-            .list_user_assignments(realm_id, user_id)
-            .map_err(rbac_err)?
-        {
-            let role = self
+        let holds_one = |org_id: Option<&OrganizationId>| {
+            let effective = self
                 .rbac
-                .get_role(realm_id, &assignment.role_id)
-                .map_err(rbac_err)?;
-            if role.is_some_and(|r| required_roles.iter().any(|req| req == &r.name)) {
-                return Ok(true);
-            }
+                .resolve_with_scopes(
+                    realm_id,
+                    &ScopeRequest {
+                        user_id: Some(user_id),
+                        org_id,
+                        requested: &[],
+                        trust_level: ClientTrustLevel::FirstParty,
+                        declared: &[],
+                        resource: None,
+                        mode: ScopeMode::Reissue,
+                        narrowed: false,
+                    },
+                )
+                .map_err(|e| IdentityError::Internal {
+                    reason: format!("rbac lookup failed: {e}"),
+                })?;
+            Ok(effective.roles.iter().any(|r| required_roles.contains(r)))
+        };
+        if holds_one(None)? {
+            return Ok(true);
         }
-        Ok(false)
+        any_user_organization(self, realm_id, user_id, |org_id| holds_one(Some(org_id)))
     }
 
     pub(super) fn refuse_inactive_client(client: &OAuthClient) -> Result<(), IdentityError> {
@@ -179,21 +188,43 @@ impl EmbeddedIdentityEngine {
             Uri::try_from(resource.to_string()).map_err(|reason| IdentityError::InvalidTarget {
                 reason: format!("not a resource indicator: {reason}"),
             })?;
-        let registered = self
-            .storage
-            .get(
-                realm_id,
-                &keys::encode_resource_server_uri_index(canonical.as_str()),
-            )
-            .map_err(Self::storage_err)?
-            .is_some();
-        if registered {
+        if self.is_registered_resource(realm_id, &canonical)? {
             Ok(canonical)
         } else {
             Err(IdentityError::InvalidTarget {
                 reason: "not a registered protected resource".to_string(),
             })
         }
+    }
+
+    fn is_registered_resource(&self, realm_id: &RealmId, uri: &Uri) -> Result<bool, IdentityError> {
+        Ok(self
+            .storage
+            .get(
+                realm_id,
+                &keys::encode_resource_server_uri_index(uri.as_str()),
+            )
+            .map_err(Self::storage_err)?
+            .is_some())
+    }
+
+    pub(super) fn is_for_hearth_or_a_resource(
+        &self,
+        realm_id: &RealmId,
+        aud: &Audience,
+    ) -> Result<bool, IdentityError> {
+        if aud.contains(&self.config.token.audience) {
+            return Ok(true);
+        }
+        for member in aud.members() {
+            let Ok(uri) = Uri::try_from(member.clone()) else {
+                continue;
+            };
+            if self.is_registered_resource(realm_id, &uri)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(super) fn resolve_exchange_target(
@@ -213,15 +244,7 @@ impl EmbeddedIdentityEngine {
         if subject_aud.contains(canonical.as_str()) {
             return Ok(canonical.as_str().to_string());
         }
-        let registered = self
-            .storage
-            .get(
-                realm_id,
-                &keys::encode_resource_server_uri_index(canonical.as_str()),
-            )
-            .map_err(Self::storage_err)?
-            .is_some();
-        if registered {
+        if self.is_registered_resource(realm_id, &canonical)? {
             Ok(canonical.as_str().to_string())
         } else {
             Err(rejected())

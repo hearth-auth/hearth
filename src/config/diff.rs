@@ -33,8 +33,6 @@ pub struct RealmSnapshot {
     #[serde(default)]
     pub settings_hash: String,
     #[serde(default)]
-    pub org_slugs: BTreeSet<String>,
-    #[serde(default)]
     pub app_keys: BTreeSet<String>,
     #[serde(default)]
     pub role_names: BTreeSet<String>,
@@ -77,12 +75,6 @@ impl RealmSnapshot {
         let digest = Sha256::digest(settings_input.as_bytes());
         let settings_hash = hex::encode(digest)[..16].to_string();
 
-        let org_slugs = yaml
-            .organizations
-            .as_ref()
-            .map(|m| m.keys().cloned().collect())
-            .unwrap_or_default();
-
         let app_keys = {
             let mut keys = BTreeSet::new();
             if let Some(m) = yaml.applications.as_ref() {
@@ -109,7 +101,6 @@ impl RealmSnapshot {
         Self {
             present: true,
             settings_hash,
-            org_slugs,
             app_keys,
             role_names,
             group_names,
@@ -240,14 +231,6 @@ pub enum ConfigDiff {
     },
     RealmSettingsChanged {
         realm: String,
-    },
-    OrgAdded {
-        realm: String,
-        slug: String,
-    },
-    OrgRemoved {
-        realm: String,
-        slug: String,
     },
     ApplicationAdded {
         realm: String,
@@ -390,19 +373,6 @@ fn diff_realm_contents(
     if old_rs.settings_hash != new_rs.settings_hash {
         diffs.push(ConfigDiff::RealmSettingsChanged {
             realm: realm_name.to_string(),
-        });
-    }
-
-    for slug in new_rs.org_slugs.difference(&old_rs.org_slugs) {
-        diffs.push(ConfigDiff::OrgAdded {
-            realm: realm_name.to_string(),
-            slug: slug.clone(),
-        });
-    }
-    for slug in old_rs.org_slugs.difference(&new_rs.org_slugs) {
-        diffs.push(ConfigDiff::OrgRemoved {
-            realm: realm_name.to_string(),
-            slug: slug.clone(),
         });
     }
 

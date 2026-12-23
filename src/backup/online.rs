@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::audit::AuditEngine;
+use crate::audit::{AuditAction, AuditContext, AuditEngine, AuditMetadata, CreateAuditEvent};
 use crate::core::{Clock, RealmId};
 use crate::identity::IdentityEngine;
 use crate::rbac::RbacEngine;
@@ -59,6 +59,8 @@ pub struct RestoreJob {
     pub verify_key: Option<[u8; 32]>,
     pub allow_unsigned: bool,
     pub allowed_realm: Option<RealmId>,
+    pub requested_by: AuditContext,
+    pub requested_in: RealmId,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,7 +104,7 @@ impl OnlineBackup {
         job: RestoreJob,
     ) -> Result<HashMap<String, ImportReport>, RestoreRefusal> {
         let identity = Arc::clone(&self.identity);
-        tokio::task::spawn_blocking(move || restore_archive(identity, job))
+        tokio::task::spawn_blocking(move || restore_and_record(identity, job))
             .await
             .unwrap_or_else(|e| {
                 Err(RestoreRefusal::before_import(
@@ -191,6 +193,48 @@ fn export_archive(
         }
     }
     Ok(ExportedArchive { file, len })
+}
+
+#[derive(serde::Serialize)]
+struct RestoreDetails {
+    dry_run: bool,
+    mode: String,
+    realm_filter: Option<String>,
+    outcome: &'static str,
+}
+
+fn restore_and_record(
+    identity: Arc<dyn IdentityEngine>,
+    job: RestoreJob,
+) -> Result<HashMap<String, ImportReport>, RestoreRefusal> {
+    let audit = Arc::clone(&job.audit);
+    let realm_id = job.requested_in.clone();
+    let mut details = RestoreDetails {
+        dry_run: job.dry_run,
+        mode: job.mode.clone(),
+        realm_filter: job.realm_filter.clone(),
+        outcome: "completed",
+    };
+    crate::audit::acting_as(Some(job.requested_by.clone()), || {
+        let result = restore_archive(identity, job);
+        match &result {
+            Ok(_) => {}
+            Err(refusal) if refusal.attempted => details.outcome = "failed",
+            Err(_) => return result,
+        }
+        crate::audit::record::record(
+            audit.as_ref(),
+            &CreateAuditEvent {
+                realm_id,
+                actor: crate::audit::Actor::System.label(),
+                action: AuditAction::BackupRestored,
+                resource_type: "backup".to_string(),
+                resource_id: "restore".to_string(),
+                metadata: Some(AuditMetadata::of(&details)),
+            },
+        );
+        result
+    })
 }
 
 fn restore_archive(

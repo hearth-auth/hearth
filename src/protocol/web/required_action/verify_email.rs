@@ -88,9 +88,14 @@ pub(super) async fn send_verification_link(
                     "{base}/required-action/VERIFY_EMAIL/confirm?token={}",
                     percent_encode_string(&verify_token)
                 );
-                if let Err(e) =
-                    email_svc.send_verification_email(user.email(), &verify_url, None, None, None)
-                {
+                let realm = state.identity.get_realm(realm).await.ok().flatten();
+                let config = realm.as_ref().map(crate::identity::Realm::config);
+                if let Err(e) = email_svc.send_verification_email(
+                    user.email(),
+                    &verify_url,
+                    config.and_then(|c| c.email_branding.as_ref()),
+                    config.and_then(|c| c.email_templates.get("verification")),
+                ) {
                     tracing::warn!(
                         error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
                         "verify_email_page: failed to send verification email"

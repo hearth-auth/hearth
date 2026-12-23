@@ -798,6 +798,7 @@ fn a_device_code_that_cannot_be_consumed_does_not_mint_tokens() {
                 &DeviceAuthorizationRequest {
                     client_id: client.client_id().clone(),
                     scope: Some("openid".to_string()),
+                    resource: None,
                 },
             )
             .expect("device authorize");
@@ -809,14 +810,14 @@ fn a_device_code_that_cannot_be_consumed_does_not_mint_tokens() {
 
     let good = issue(&engine);
     engine
-        .poll_device_token(&realm_id, &good, client.client_id(), None)
+        .poll_device_token(&realm_id, &good, client.client_id(), None, None)
         .expect("an unarmed approved device code must redeem");
 
     let doomed = issue(&engine);
     let hash = EmbeddedIdentityEngine::sha256_hex(doomed.as_bytes());
     failing.arm_delete(&keys::encode_device_code(&hash));
 
-    let result = engine.poll_device_token(&realm_id, &doomed, client.client_id(), None);
+    let result = engine.poll_device_token(&realm_id, &doomed, client.client_id(), None, None);
     assert!(
         result.is_err(),
         "a device code that could not be consumed must not mint a token pair — \

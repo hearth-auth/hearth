@@ -8,16 +8,15 @@ mod system;
 use audit_actions::{action_category, action_label};
 
 pub use audit::{
-    admin_api_audit_config_get, admin_api_audit_config_put, admin_api_audit_events,
-    admin_api_audit_prune, admin_audit_export, admin_audit_list, admin_audit_verify_integrity,
-    prune_cutoff_timestamp, AuditFilterParams, AuditRow, UpdateAuditRetentionBody,
+    admin_api_audit_config_get, admin_api_audit_events, admin_api_audit_prune, admin_audit_export,
+    admin_audit_list, admin_audit_verify_integrity, prune_cutoff_timestamp, AuditFilterParams,
+    AuditRow,
 };
 use audit::{build_metadata_pills, resolve_audit_actor, resolve_audit_resource};
 pub use config_editor::{
-    admin_config_editor, admin_config_editor_apply, admin_config_editor_export,
-    admin_config_editor_preview, admin_config_editor_visual_apply,
+    admin_config_editor, admin_config_editor_export, admin_config_editor_preview,
     admin_config_editor_visual_export, admin_config_editor_visual_preview,
-    admin_config_editor_visual_validate, ConfigEditorForm, ConfigEditorParams, VisualApplyQuery,
+    admin_config_editor_visual_validate, ConfigEditorForm,
 };
 pub use system::{admin_system_info, admin_test_email, TestEmailForm};
 
@@ -528,102 +527,11 @@ pub async fn admin_realm_admin_revoke(
     Redirect::to(&format!("/ui/admin/realms/{}", target.0.name())).into_response()
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PatchRealmConfigBody {
-    #[serde(default)]
-    pub default_required_actions: Option<Vec<String>>,
-    pub mfa_methods: Option<Vec<String>>,
-    pub email_otp_expiry_seconds: Option<u64>,
-    pub email_otp_max_attempts: Option<u32>,
-}
-
 pub async fn admin_api_realm_config_patch(
-    State(state): State<Arc<WebState>>,
     RequireAdmin(_session): RequireAdmin,
     _csrf: RequireCsrf,
-    target: TargetRealm,
-    AxumPath(_realm_name): AxumPath<String>,
-    axum::Json(raw): axum::Json<serde_json::Value>,
 ) -> Response {
-    use crate::identity::{RequiredAction, UpdateRealmRequest};
-
-    let body: PatchRealmConfigBody = match serde_json::from_value(raw) {
-        Ok(b) => b,
-        Err(e) => {
-            return (
-                axum::http::StatusCode::BAD_REQUEST,
-                axum::Json(serde_json::json!({ "error": e.to_string() })),
-            )
-                .into_response();
-        }
-    };
-
-    let actions: Option<Vec<RequiredAction>> = match &body.default_required_actions {
-        None => None,
-        Some(strs) => {
-            let mut parsed = Vec::with_capacity(strs.len());
-            for s in strs {
-                match serde_json::from_value::<RequiredAction>(serde_json::Value::String(s.clone()))
-                {
-                    Ok(a) => parsed.push(a),
-                    Err(_) => {
-                        return (
-                            axum::http::StatusCode::BAD_REQUEST,
-                            axum::Json(
-                                serde_json::json!({ "error": format!("unknown action type: {s}") }),
-                            ),
-                        )
-                            .into_response();
-                    }
-                }
-            }
-            Some(parsed)
-        }
-    };
-
-    let mut config = target.0.config().clone();
-    if let Some(actions) = actions {
-        config.default_required_actions = actions;
-    }
-    if let Some(methods) = body.mfa_methods {
-        if let Err(reason) = crate::config::check_mfa_methods(&methods) {
-            return (
-                axum::http::StatusCode::BAD_REQUEST,
-                axum::Json(serde_json::json!({ "error": reason })),
-            )
-                .into_response();
-        }
-        config.mfa_methods = if methods.is_empty() {
-            None
-        } else {
-            Some(methods)
-        };
-    }
-    if let Some(v) = body.email_otp_expiry_seconds {
-        config.email_otp_expiry_seconds = Some(v);
-    }
-    if let Some(v) = body.email_otp_max_attempts {
-        config.email_otp_max_attempts = Some(v);
-    }
-
-    match state
-        .identity
-        .update_realm(
-            target.id(),
-            &UpdateRealmRequest {
-                config: Some(config),
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        Ok(realm) => axum::Json(realm).into_response(),
-        Err(e) => {
-            tracing::warn!(error = %e, "update_realm failed in realm_config_patch");
-            super::handlers_common::server_error()
-        }
-    }
+    crate::protocol::admin_auth::realms_are_yaml_managed()
 }
 
 #[cfg(test)]

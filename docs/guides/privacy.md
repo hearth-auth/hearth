@@ -43,7 +43,6 @@ with the owning `RealmId`, except signing keys which live in the **system realm*
 | Latest session of a user | `ses:latest:{user_uuid}` | session UUID | Written only in a realm with a session limit; deleted with the user |
 | Live-session index | `ses:live:{session_uuid}` | empty | One entry per session that is not revoked; no PII |
 | Session created-time index | `ses:ct:a:{created_time}{session_uuid}`, `ses:ct:d:{created_time}{session_uuid}` | empty | Two entries per session that is not revoked (oldest-first and newest-first order of the admin session list); the key holds the session creation time; no PII |
-| Session-version counter | `ssv:sid:{session_uuid}` | little-endian u64 | Used to invalidate JWTs without storing them; no PII |
 
 ### 1.4 MFA Secrets
 
@@ -326,7 +325,7 @@ The audit log forms a **hash chain**: each event's `integrity_hash` is
 `SHA-256(prev_hash || event_payload)`, seeded from `"genesis"` per realm.
 This makes tampering detectable.
 
-**Default retention:** 90 days (configurable via `audit.retention_days` in
+**Default retention:** 90 days (configurable via `realms.<name>.audit.retention_days` in
 `hearth.yaml`; see [`auditing.md`](auditing.md)).  Log pruning intentionally
 breaks the hash chain for pruned entries.
 
@@ -408,4 +407,4 @@ redact metadata.
 - [`openspec/specs/abuse-prevention/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/abuse-prevention/spec.md) — Rate limiting, credential-attack mitigations, abuse-prevention controls
 - [`docs/dev/ARCHITECTURE.md`](https://github.com/hearth-auth/hearth/blob/main/docs/dev/ARCHITECTURE.md) — §15.2 approved crates; storage engine guarantees
 - [`openspec/specs/rbac-model/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/rbac-model/spec.md) — RBAC roles, permissions, JWT claims schema
-- [`docs/guides/configuration-reference.md`](configuration-reference.md) — Full `hearth.yaml` reference including `audit.retention_days` and `security.rate_limiting`
+- [`docs/guides/configuration-reference.md`](configuration-reference.md) — Full `hearth.yaml` reference including `realms.<name>.audit.retention_days` and `security.rate_limiting`

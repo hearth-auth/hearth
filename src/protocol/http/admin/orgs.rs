@@ -13,13 +13,14 @@ use super::super::{
 };
 use super::{
     audit_role_change, parse_user_id_path, reject_system_realm_write, require_user_in_realm,
-    role_permission_ceiling_refusal, ChangedRole, PaginationParams,
+    ChangedRole, PaginationParams,
 };
 use crate::core::OrganizationId;
 use crate::identity::{
     CreateOrganizationRequest, OrgMfaSetting, Organization, OrganizationConfig, OrganizationStatus,
     UpdateOrganizationRequest,
 };
+use crate::protocol::role_ceiling::Grant;
 
 #[derive(Debug, Serialize)]
 struct OrganizationDto {
@@ -258,7 +259,6 @@ pub(super) async fn admin_update_organization(
         }
     }
     let update = UpdateOrganizationRequest {
-        only_from_status: None,
         name: body.display_name,
         description: None,
         status,
@@ -379,7 +379,7 @@ pub(super) async fn admin_add_additional_role(
         }
         Err(e) => return rbac_error_to_response(&e).into_response(),
     };
-    if let Some(refusal) = role_permission_ceiling_refusal(&state, &auth, &role.id) {
+    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Role(&role.id)]) {
         return refusal;
     }
     match state
@@ -399,6 +399,13 @@ pub(super) async fn admin_add_additional_role(
                 .into_response()
         }
         Err(e) => return identity_error_to_response(&e).into_response(),
+    }
+    if let Err(e) = crate::protocol::admin_auth::refuse_admin_role_in_one_organization(
+        state.rbac.as_ref(),
+        &auth.realm_id,
+        &role.id,
+    ) {
+        return rbac_error_to_response(&e).into_response();
     }
     match state.rbac.add_additional_role(
         &auth.realm_id,

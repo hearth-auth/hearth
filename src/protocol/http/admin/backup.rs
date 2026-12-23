@@ -208,12 +208,6 @@ pub(super) async fn admin_backup_restore(
             .into_response();
     }
 
-    let audit_metadata = serde_json::json!({
-        "dry_run": dry_run,
-        "mode": mode_str,
-        "realm_filter": realm_filter,
-    });
-
     let allowed_realm = if auth.realm_id.as_uuid().is_nil() {
         None
     } else {
@@ -233,10 +227,14 @@ pub(super) async fn admin_backup_restore(
             verify_key: verify_key_bytes,
             allow_unsigned,
             allowed_realm,
+            requested_by: crate::audit::AuditContext {
+                actor: crate::audit::Actor::User(auth.user_id.clone()),
+                metadata: None,
+            },
+            requested_in: auth.realm_id.clone(),
         })
         .await;
 
-    record_restore_audit(&state, &auth, audit_metadata, &result);
     restore_response(result, dry_run)
 }
 
@@ -288,36 +286,6 @@ async fn spool_restore_upload(
     }
 
     Ok(file_found)
-}
-
-fn record_restore_audit(
-    state: &AppState,
-    auth: &super::super::AdminAuth,
-    audit_metadata: serde_json::Value,
-    result: &RestoreResult,
-) {
-    let outcome = match result {
-        Ok(_) => Some("completed"),
-        Err(crate::backup::RestoreRefusal {
-            attempted: true, ..
-        }) => Some("failed"),
-        Err(_) => None,
-    };
-    if let Some(outcome) = outcome {
-        let mut metadata = audit_metadata;
-        metadata["outcome"] = serde_json::json!(outcome);
-        crate::protocol::audit_log::record(
-            state.audit.as_ref(),
-            &CreateAuditEvent {
-                realm_id: auth.realm_id.clone(),
-                actor: auth.user_id.as_uuid().to_string(),
-                action: crate::audit::AuditAction::BackupRestored,
-                resource_type: "backup".to_string(),
-                resource_id: "restore".to_string(),
-                metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
-            },
-        );
-    }
 }
 
 type RestoreResult = Result<

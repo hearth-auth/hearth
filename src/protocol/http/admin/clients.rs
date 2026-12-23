@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
@@ -13,9 +13,23 @@ use crate::protocol::proto::identity::v1 as pb;
 
 use super::super::{
     extract_admin_auth, identity_error_to_response, proto_to_rest_json, require_admin_permission,
-    AppState,
+    require_app_admin, AdminAuth, AppState,
 };
 use super::common::PaginationParams;
+
+async fn require_admin_of_app(
+    state: &AppState,
+    auth: &AdminAuth,
+    client_id: &ClientId,
+) -> Result<(), Response> {
+    match state.identity.get_client(&auth.realm_id, client_id).await {
+        Ok(Some(client)) => {
+            require_app_admin(auth, client.trust_level()).map_err(IntoResponse::into_response)
+        }
+        Ok(None) => Ok(()),
+        Err(e) => Err(identity_error_to_response(&e).into_response()),
+    }
+}
 
 pub(super) async fn admin_list_clients(
     State(state): State<Arc<AppState>>,
@@ -61,6 +75,9 @@ pub(super) async fn admin_register_client(
         Ok(r) => r,
         Err(resp) => return resp,
     };
+    if let Err(e) = require_app_admin(&auth, request.trust_level) {
+        return e.into_response();
+    }
 
     match state
         .identity
@@ -110,12 +127,16 @@ pub(super) async fn admin_regenerate_client_secret(
         )
             .into_response();
     };
+    let client_id = ClientId::new(client_uuid);
+    if let Err(e) = require_admin_of_app(&state, &auth, &client_id).await {
+        return e;
+    }
     match crate::protocol::client_admin::regenerate_client_secret(
         &state.identity,
         state.audit.as_ref(),
         &auth.realm_id,
         &auth.user_id,
-        &ClientId::new(client_uuid),
+        &client_id,
         "admin_api",
     )
     .await
@@ -168,21 +189,40 @@ pub(super) async fn admin_get_client(
     }
 }
 
+fn deserialize_mode<'de, D>(
+    deserializer: D,
+) -> Result<Option<crate::identity::AccessTokenAuthorization>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::de::IntoDeserializer as _;
+
+    let name = <Option<String> as serde::Deserialize>::deserialize(deserializer)?;
+    name.map(|name| {
+        let name = if name.bytes().any(|b| b.is_ascii_lowercase()) {
+            name
+        } else {
+            name.to_ascii_lowercase()
+        };
+        serde::Deserialize::deserialize(name.into_deserializer())
+    })
+    .transpose()
+}
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AdminUpdateClientBody {
     client_name: Option<String>,
-    #[serde(default)]
-    redirect_uris: Vec<String>,
-    #[serde(default)]
-    grant_types: Vec<String>,
+    redirect_uris: Option<Vec<String>>,
+    grant_types: Option<Vec<String>>,
     #[serde(default, deserialize_with = "deserialize_nullable_string")]
     backchannel_logout_uri: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_nullable_string")]
     frontchannel_logout_uri: Option<Option<String>>,
     post_logout_redirect_uris: Option<Vec<String>>,
     require_consent: Option<bool>,
-    access_token_authorization: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_mode")]
+    access_token_authorization: Option<crate::identity::AccessTokenAuthorization>,
     #[serde(default)]
     mfa_required: Option<bool>,
     cors_origins: Option<Vec<String>>,
@@ -243,33 +283,31 @@ pub(super) async fn admin_update_client(
         }
     };
 
-    use crate::identity::oidc::{AccessTokenAuthorization, ClientTrustLevel};
-    let access_token_authorization = body.access_token_authorization.as_deref().map(|s| match s {
-        "introspection" => AccessTokenAuthorization::Introspection,
-        "decision" => AccessTokenAuthorization::Decision,
-        _ => AccessTokenAuthorization::Embedded,
-    });
-    let trust_level = body.trust_level.as_deref().map(|s| match s {
-        "first_party" => ClientTrustLevel::FirstParty,
-        _ => ClientTrustLevel::ThirdParty,
-    });
+    let trust_level = match body
+        .trust_level
+        .as_deref()
+        .map(super::oauth::parse_trust_level)
+        .transpose()
+    {
+        Ok(level) => level,
+        Err(e) => return e.into_response(),
+    };
+    let client_id = ClientId::new(client_uuid);
+    if let Err(e) = require_admin_of_app(&state, &auth, &client_id).await {
+        return e;
+    }
+    if let Some(Err(e)) = trust_level.map(|level| require_app_admin(&auth, level)) {
+        return e.into_response();
+    }
     let request = crate::identity::UpdateClientRequest {
         client_name: body.client_name,
-        redirect_uris: if body.redirect_uris.is_empty() {
-            None
-        } else {
-            Some(body.redirect_uris)
-        },
-        grant_types: if body.grant_types.is_empty() {
-            None
-        } else {
-            Some(body.grant_types)
-        },
+        redirect_uris: body.redirect_uris,
+        grant_types: body.grant_types,
         backchannel_logout_uri: body.backchannel_logout_uri,
         frontchannel_logout_uri: body.frontchannel_logout_uri,
         post_logout_redirect_uris: body.post_logout_redirect_uris,
         require_consent: body.require_consent,
-        access_token_authorization,
+        access_token_authorization: body.access_token_authorization,
         trust_level,
         mfa_required: body.mfa_required.map(Some),
         cors_origins: body.cors_origins,
@@ -283,7 +321,7 @@ pub(super) async fn admin_update_client(
 
     match state
         .identity
-        .update_client(&auth.realm_id, &ClientId::new(client_uuid), &request)
+        .update_client(&auth.realm_id, &client_id, &request)
         .await
     {
         Ok(client) => {
@@ -334,9 +372,14 @@ pub(super) async fn admin_delete_client(
         }
     };
 
+    let client_id = ClientId::new(client_uuid);
+    if let Err(e) = require_admin_of_app(&state, &auth, &client_id).await {
+        return e;
+    }
+
     match state
         .identity
-        .delete_client(&auth.realm_id, &ClientId::new(client_uuid))
+        .delete_client(&auth.realm_id, &client_id)
         .await
     {
         Ok(()) => {

@@ -36,10 +36,7 @@ from .admin_organization import AdminOrganization
 from .admin_organization_attributes import AdminOrganizationAttributes
 from .admin_organization_page import AdminOrganizationPage
 from .admin_organization_status import AdminOrganizationStatus
-from .admin_patch_realm_branding_body import AdminPatchRealmBrandingBody
-from .admin_patch_realm_config_body import AdminPatchRealmConfigBody
 from .admin_patch_user_required_actions_body import AdminPatchUserRequiredActionsBody
-from .admin_put_realm_email_template_body import AdminPutRealmEmailTemplateBody
 from .admin_remove_group_member_type import AdminRemoveGroupMemberType
 from .admin_role import AdminRole
 from .admin_role_assignment import AdminRoleAssignment
@@ -127,10 +124,7 @@ __all__ = (
     "AdminOrganizationAttributes",
     "AdminOrganizationPage",
     "AdminOrganizationStatus",
-    "AdminPatchRealmBrandingBody",
-    "AdminPatchRealmConfigBody",
     "AdminPatchUserRequiredActionsBody",
-    "AdminPutRealmEmailTemplateBody",
     "AdminRemoveGroupMemberType",
     "AdminRole",
     "AdminRoleAssignment",

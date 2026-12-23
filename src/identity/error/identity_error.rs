@@ -22,8 +22,6 @@ pub enum IdentityError {
     InvalidCredential { reason: String },
     #[error("session not found")]
     SessionNotFound,
-    #[error("session versioning is not enabled for this realm")]
-    SessionVersionDisabled,
     #[error("invalid token")]
     InvalidToken,
     #[error("token expired")]
@@ -251,8 +249,6 @@ pub enum IdentityError {
     AgentRateLimitExceeded,
     #[error("agent credential not found")]
     AgentCredentialNotFound,
-    #[error("pre-token webhook failed: {reason}")]
-    PreTokenWebhookFailed { reason: String },
     #[error(transparent)]
     Saml(SamlError),
     #[error("protected resource not found")]
@@ -306,15 +302,4 @@ pub enum IdentityError {
     CrossRealmPolicyConflict,
     #[error("capability `{capability}` is not permitted by the cross-realm trust policy")]
     CrossRealmCapabilityNotAllowed { capability: String },
-
-    #[error("SPIFFE ID invalid: {reason}")]
-    SpiffeIdInvalid { reason: String },
-    #[error("SPIFFE identity mapping not found")]
-    SpiffeMappingNotFound,
-    #[error("a SPIFFE mapping already exists for this agent")]
-    SpiffeMappingConflict,
-    #[error("SPIFFE X.509 certificate invalid: {reason}")]
-    SpiffeCertInvalid { reason: String },
-    #[error("SPIFFE X.509 certificate has expired")]
-    SpiffeCertExpired,
 }

@@ -1,0 +1,3 @@
+- [x] 1.1 Test first: `tests/saml_web_hardening.rs` posts a response from a browser that did not begin the sign-in, then from the one that did.
+- [x] 1.2 Share the A-48 cookie between the OIDC and the SAML routes.
+- [x] 1.3 Say in the federation guide that SAML sign-in needs HTTPS.

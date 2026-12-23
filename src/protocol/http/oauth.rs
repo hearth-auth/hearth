@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{Path, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -9,8 +11,7 @@ use crate::core::FormSecret;
 
 use super::{
     check_anonymous_token_rate_limit, check_token_rate_limit, extract_realm_id,
-    identity_error_response, identity_error_to_response, proto_to_rest_json, resolve_realm_by_name,
-    AppState,
+    identity_error_response, proto_to_rest_json, resolve_realm_by_name, AppState,
 };
 
 mod authorize;
@@ -23,13 +24,10 @@ mod registration;
 mod token_grants;
 mod userinfo;
 
-use token_grants::{realm_token_exchange, token_exchange};
+use token_grants::token_exchange;
 
-use super::{auth, extract_admin_auth, require_admin_permission};
-use authorize::{
-    authorize, authorize_browser_redirect, pushed_authorization_request, realm_authorize,
-    realm_authorize_browser_redirect, realm_pushed_authorization_request,
-};
+use super::{auth, extract_admin_auth, require_admin_permission, require_app_admin};
+use authorize::{authorize, authorize_browser_redirect, pushed_authorization_request};
 pub(super) use client_auth::enforce_confidential_client_auth;
 use client_auth::{
     backfill_client_id, invalid_client_response, parse_basic_auth, refresh_error_to_response,
@@ -37,20 +35,17 @@ use client_auth::{
     token_response_not_cached, verify_assertion_client, verify_endpoint_client_or_assertion,
     GRANTS_AUTHENTICATING_CLIENT, GRANTS_CHECKING_DPOP_BINDING,
 };
-use cors::{apply_cors_to_response, realm_token_preflight, token_preflight};
-use device::{device_authorization, realm_device_authorization};
+use cors::{apply_cors_to_response, preflight};
+use device::device_authorization;
 use discovery::{
     jwks, oidc_discovery, protected_resource_metadata, realm_jwks, realm_oidc_discovery,
 };
-use introspection::{
-    oauth_decide_permission, realm_token_introspection, realm_token_revocation,
-    token_introspection, token_revocation,
-};
+use introspection::{oauth_decide_permission, token_introspection, token_revocation};
 pub(super) use registration::{
-    admin_client_error, admin_created_client_json, admin_registration_request,
+    admin_client_error, admin_created_client_json, admin_registration_request, parse_trust_level,
 };
-use registration::{realm_register_client_dynamic, register_client, register_client_dynamic};
-use userinfo::{me_permissions, realm_userinfo, self_list_consents, self_revoke_consent, userinfo};
+use registration::{register_client, register_client_dynamic};
+use userinfo::{me_permissions, self_list_consents, self_revoke_consent, userinfo};
 
 async fn allow_any_origin(mut response: Response) -> Response {
     response.headers_mut().insert(
@@ -61,8 +56,7 @@ async fn allow_any_origin(mut response: Response) -> Response {
 }
 
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
-    use axum::extract::DefaultBodyLimit;
-    use axum::routing::{get, post};
+    use axum::routing::get;
     let metadata = axum::Router::new()
         .route("/.well-known/openid-configuration", get(oidc_discovery))
         .route(
@@ -75,15 +69,15 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
         .route_layer(axum::middleware::map_response(allow_any_origin));
     axum::Router::new()
         .merge(metadata)
-        .route(
-            "/register",
-            post(register_client_dynamic)
-                .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL)),
-        )
-        .route(
-            "/authorize",
-            get(authorize_browser_redirect).post(authorize),
-        )
+        .merge(endpoints())
+        .route("/authorize", get(authorize_browser_redirect))
+}
+
+fn endpoints() -> axum::Router<Arc<AppState>> {
+    use axum::extract::DefaultBodyLimit;
+    use axum::routing::{get, post};
+    axum::Router::new()
+        .route("/authorize", post(authorize))
         .route(
             "/as/par",
             post(pushed_authorization_request)
@@ -92,24 +86,29 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
         .route(
             "/token",
             post(token_exchange)
-                .options(token_preflight)
+                .options(preflight)
                 .route_layer(axum::middleware::from_fn(token_response_not_cached)),
         )
         .route(
             "/revoke",
             post(token_revocation)
-                .options(token_preflight)
+                .options(preflight)
                 .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL)),
         )
         .route(
             "/introspect",
             post(token_introspection)
-                .options(token_preflight)
+                .options(preflight)
                 .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL)),
         )
         .route(
             "/device_authorization",
-            post(device_authorization).options(token_preflight),
+            post(device_authorization).options(preflight),
+        )
+        .route(
+            "/register",
+            post(register_client_dynamic)
+                .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL)),
         )
         .route("/userinfo", get(userinfo).post(userinfo))
         .route("/v1/me/permissions", get(me_permissions))
@@ -129,9 +128,11 @@ pub(super) fn admin_routes() -> axum::Router<Arc<AppState>> {
     axum::Router::new().route("/clients", axum::routing::post(register_client))
 }
 
-pub(super) fn realm_routes() -> axum::Router<Arc<AppState>> {
-    use axum::extract::DefaultBodyLimit;
-    use axum::routing::{get, post};
+pub(super) fn realm_routes(
+    state: &Arc<AppState>,
+    admin_routes: axum::Router<Arc<AppState>>,
+) -> axum::Router<Arc<AppState>> {
+    use axum::routing::get;
     let metadata = axum::Router::new()
         .route(
             "/.well-known/openid-configuration",
@@ -139,45 +140,38 @@ pub(super) fn realm_routes() -> axum::Router<Arc<AppState>> {
         )
         .route("/.well-known/jwks.json", get(realm_jwks))
         .route_layer(axum::middleware::map_response(allow_any_origin));
+    let shared = endpoints()
+        .merge(admin_routes)
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(state),
+            bind_path_realm,
+        ));
     axum::Router::new()
         .merge(metadata)
-        .route(
-            "/authorize",
-            get(realm_authorize_browser_redirect).post(realm_authorize),
-        )
-        .route(
-            "/as/par",
-            post(realm_pushed_authorization_request)
-                .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL)),
-        )
-        .route(
-            "/token",
-            post(realm_token_exchange)
-                .options(realm_token_preflight)
-                .route_layer(axum::middleware::from_fn(token_response_not_cached)),
-        )
-        .route(
-            "/revoke",
-            post(realm_token_revocation)
-                .options(realm_token_preflight)
-                .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL)),
-        )
-        .route(
-            "/introspect",
-            post(realm_token_introspection)
-                .options(realm_token_preflight)
-                .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL)),
-        )
-        .route(
-            "/device_authorization",
-            post(realm_device_authorization).options(realm_token_preflight),
-        )
-        .route("/userinfo", get(realm_userinfo).post(realm_userinfo))
-        .route(
-            "/register",
-            post(realm_register_client_dynamic)
-                .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL)),
-        )
+        .merge(shared)
+        .route("/authorize", get(authorize_browser_redirect))
+}
+
+#[derive(Deserialize)]
+struct RealmPath {
+    realm_name: String,
+}
+
+async fn bind_path_realm(
+    State(state): State<Arc<AppState>>,
+    Path(RealmPath { realm_name }): Path<RealmPath>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
+        Ok(id) => id,
+        Err(resp) => return resp,
+    };
+    let Ok(realm_header) = HeaderValue::from_str(&realm_id.as_uuid().to_string()) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    req.headers_mut().insert("x-realm-id", realm_header);
+    next.run(req).await
 }
 
 fn is_form_urlencoded(headers: &HeaderMap) -> bool {
@@ -373,6 +367,8 @@ struct HttpDeviceAuthorizationBody {
     client_id: String,
     #[serde(default)]
     scope: Option<String>,
+    #[serde(default)]
+    resource: Option<String>,
     #[serde(default, alias = "clientSecret")]
     client_secret: Option<FormSecret>,
     #[serde(default)]

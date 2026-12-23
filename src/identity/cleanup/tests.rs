@@ -115,6 +115,7 @@ fn sweep_device_codes_deletes_expired() {
         mfa_proof: crate::identity::MfaProof::None,
         access_generation: uuid::Uuid::nil(),
         approved_in: None,
+        resource: None,
     };
 
     let dc_key = keys::encode_device_code("dch1");
@@ -154,6 +155,7 @@ fn sweep_device_codes_keeps_valid() {
         mfa_proof: crate::identity::MfaProof::None,
         access_generation: uuid::Uuid::nil(),
         approved_in: None,
+        resource: None,
     };
 
     let dc_key = keys::encode_device_code("dch2");

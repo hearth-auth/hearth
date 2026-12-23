@@ -231,6 +231,7 @@ impl Rig {
             .device_authorize(
                 &self.realm,
                 &DeviceAuthorizationRequest {
+                    resource: None,
                     client_id: self.client.clone(),
                     scope: Some("openid".to_string()),
                 },
@@ -301,7 +302,7 @@ impl Rig {
             Way::Refresh => self.refresh(&held.refresh).is_ok(),
             Way::UnusedCode => self.redeem(&held.code).is_ok(),
             Way::ApprovedDevice => id
-                .poll_device_token(&self.realm, &held.device_code, &self.client, None)
+                .poll_device_token(&self.realm, &held.device_code, &self.client, None, None)
                 .is_ok(),
             Way::MagicLink => id
                 .validate_magic_link(&self.realm, &held.magic_link)
