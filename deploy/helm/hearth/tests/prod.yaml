@@ -143,7 +143,7 @@ spec:
     metadata:
       annotations:
         # Force pod restart when config changes
-        checksum/config: 9b63539f2589dc2f58e43373e8a87584ab81b2c1c70b6b05963608644a7f4735
+        checksum/config: f57f35403e859faebe6d952abe47bde37887081140014a83ed5821135f6b45dd
       labels:
         app.kubernetes.io/name: hearth
         app.kubernetes.io/instance: hearth
@@ -197,7 +197,8 @@ spec:
               readOnly: true
             - name: data
               mountPath: /var/lib/hearth
-            # readOnlyRootFilesystem requires a writable /tmp
+            # readOnlyRootFilesystem requires a writable /tmp; a backup or a
+            # restore writes its archive there
             - name: tmp
               mountPath: /tmp
           # httpGet.scheme follows the TLS setting (HTTPS when the listener
@@ -236,7 +237,8 @@ spec:
           persistentVolumeClaim:
             claimName: hearth
         - name: tmp
-          emptyDir: {}
+          emptyDir:
+            sizeLimit: 4Gi
 ---
 # Source: hearth/templates/ingress.yaml
 apiVersion: networking.k8s.io/v1

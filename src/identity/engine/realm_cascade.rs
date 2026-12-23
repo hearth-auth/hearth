@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 
 use tokio::runtime::Handle;
@@ -37,7 +38,7 @@ impl EmbeddedIdentityEngine {
             let _running = running;
             tracing::info!(
                 realm_id = %realm_id_bg.as_uuid(),
-                cascade_count,
+                at_least = cascade_count,
                 "delete_realm: backgrounding large cascade"
             );
 
@@ -102,9 +103,19 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(super) fn estimate_cascade_count(&self, realm_id: &RealmId) -> usize {
-        self.storage
-            .scan(realm_id, &[], &[0xFF; 256])
-            .map_or(0, |entries| entries.len())
+        let enough = self.config.cascade_background_threshold.saturating_add(1);
+        let mut count = 0;
+        let counted = self
+            .storage
+            .visit_keys(realm_id, &[], &[0xFF; 256], &mut |_| {
+                count += 1;
+                if count < enough {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            });
+        counted.map_or(0, |()| count)
     }
 
     pub(super) fn sweep_realm_key_space(
@@ -113,15 +124,30 @@ impl EmbeddedIdentityEngine {
         chunk_size: usize,
         keep: Option<&[u8]>,
     ) -> Result<usize, crate::storage::StorageError> {
-        let doomed: Vec<Vec<u8>> = storage
-            .scan_keys(realm_id, &[], &[0xFF; 256])?
-            .into_iter()
-            .filter(|key| Some(key.as_slice()) != keep)
-            .collect();
-        for chunk in doomed.chunks(chunk_size.max(1)) {
-            storage.write_batch(realm_id, &[], chunk)?;
+        let chunk_size = chunk_size.max(1);
+        let mut deleted = 0usize;
+        let mut from = Vec::new();
+        loop {
+            let mut chunk = Vec::new();
+            storage.visit_keys(realm_id, &from, &[0xFF; 256], &mut |key| {
+                chunk.push(key.to_vec());
+                if chunk.len() < chunk_size {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            })?;
+            let Some(last) = chunk.last() else {
+                return Ok(deleted);
+            };
+            from.clone_from(last);
+            from.push(0);
+            chunk.retain(|key| Some(key.as_slice()) != keep);
+            if !chunk.is_empty() {
+                storage.write_batch(realm_id, &[], &chunk)?;
+            }
+            deleted += chunk.len();
         }
-        Ok(doomed.len())
     }
 
     pub(super) fn run_realm_cascade(

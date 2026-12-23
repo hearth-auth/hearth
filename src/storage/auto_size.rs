@@ -7,34 +7,27 @@ const MARGIN_FLOOR_BYTES: usize = 2 * 1024 * 1024 * 1024;
 const CGROUP_V1_UNLIMITED_THRESHOLD: usize = 100 * 1024 * 1024 * 1024 * 1024;
 
 pub(crate) fn detect_available_memory() -> Option<usize> {
-    if let Ok(contents) = std::fs::read_to_string("/proc/meminfo") {
-        if let Some(bytes) = parse_meminfo_available(&contents) {
-            return Some(bytes);
-        }
-    }
+    let read = |path| std::fs::read_to_string(path).ok();
+    available_memory(
+        read("/proc/meminfo").as_deref(),
+        read("/sys/fs/cgroup/memory.max").as_deref(),
+        read("/sys/fs/cgroup/memory/memory.limit_in_bytes").as_deref(),
+    )
+}
 
-    if let Ok(contents) = std::fs::read_to_string("/sys/fs/cgroup/memory.max") {
-        if let Some(bytes) = parse_cgroup_v2_max(&contents) {
-            return Some(bytes);
-        }
-    }
-
-    if let Ok(contents) = std::fs::read_to_string("/sys/fs/cgroup/memory/memory.limit_in_bytes") {
-        if let Some(bytes) = parse_cgroup_v1_limit(&contents) {
-            let total_mem = std::fs::read_to_string("/proc/meminfo")
-                .ok()
-                .and_then(|m| parse_meminfo_total(&m));
-            if let Some(total) = total_mem {
-                if bytes < total {
-                    return Some(bytes);
-                }
-            } else if bytes < 256 * 1024 * 1024 * 1024 * 1024 {
-                return Some(bytes);
-            }
-        }
-    }
-
-    None
+fn available_memory(
+    meminfo: Option<&str>,
+    cgroup_v2: Option<&str>,
+    cgroup_v1: Option<&str>,
+) -> Option<usize> {
+    [
+        meminfo.and_then(parse_meminfo_available),
+        cgroup_v2.and_then(parse_cgroup_v2_max),
+        cgroup_v1.and_then(parse_cgroup_v1_limit),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
 }
 
 pub fn auto_size_hot_tier_capacity(override_max_memory: Option<usize>) -> usize {
@@ -60,16 +53,6 @@ pub fn auto_size_hot_tier_capacity(override_max_memory: Option<usize>) -> usize 
 pub(crate) fn parse_meminfo_available(contents: &str) -> Option<usize> {
     for line in contents.lines() {
         if line.starts_with("MemAvailable:") {
-            let kb = line.split_whitespace().nth(1)?.parse::<usize>().ok()?;
-            return Some(kb * 1024);
-        }
-    }
-    None
-}
-
-pub(crate) fn parse_meminfo_total(contents: &str) -> Option<usize> {
-    for line in contents.lines() {
-        if line.starts_with("MemTotal:") {
             let kb = line.split_whitespace().nth(1)?.parse::<usize>().ok()?;
             return Some(kb * 1024);
         }
@@ -113,17 +96,6 @@ mod tests {
     #[test]
     fn parse_meminfo_empty() {
         assert_eq!(parse_meminfo_available(""), None);
-    }
-
-    #[test]
-    fn parse_meminfo_total_present() {
-        let contents = "MemTotal:       16384000 kB\nMemAvailable:    12288000 kB\n";
-        assert_eq!(parse_meminfo_total(contents), Some(16_777_216_000));
-    }
-
-    #[test]
-    fn parse_meminfo_total_absent() {
-        assert_eq!(parse_meminfo_total("MemAvailable:    12288000 kB\n"), None);
     }
 
     #[test]
@@ -180,6 +152,27 @@ mod tests {
     #[test]
     fn parse_cgroup_v2_empty() {
         assert_eq!(parse_cgroup_v2_max(""), None);
+    }
+
+    #[test]
+    fn the_container_limit_wins_over_the_memory_of_the_host() {
+        let host = Some("MemAvailable:   14680064 kB\n");
+        let limit = Some("536870912\n");
+        assert_eq!(available_memory(host, limit, None), Some(536_870_912));
+        assert_eq!(available_memory(host, None, limit), Some(536_870_912));
+    }
+
+    #[test]
+    fn the_free_memory_wins_over_a_larger_or_absent_limit() {
+        let host = Some("MemAvailable:    1048576 kB\n");
+        let free = Some(1_073_741_824);
+        assert_eq!(available_memory(host, Some("8589934592\n"), None), free);
+        assert_eq!(available_memory(host, Some("max\n"), None), free);
+        assert_eq!(
+            available_memory(host, None, Some("9223372036854771712\n")),
+            free
+        );
+        assert_eq!(available_memory(None, None, None), None);
     }
 
     #[test]

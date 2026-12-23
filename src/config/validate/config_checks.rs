@@ -155,6 +155,12 @@ impl Config {
                 reason: "must be greater than 0".to_string(),
             });
         }
+        if self.operational.max_restore_upload_mb == 0 {
+            issues.push(ValidationIssue {
+                field: "operational.max_restore_upload_mb".to_string(),
+                reason: "must be greater than 0".to_string(),
+            });
+        }
         if self.operational.queue_depth == 0 {
             issues.push(ValidationIssue {
                 field: "operational.queue_depth".to_string(),

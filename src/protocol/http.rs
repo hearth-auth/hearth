@@ -64,8 +64,6 @@ const BODY_LIMIT_DEFAULT: usize = 1024 * 1024;
 
 const BODY_LIMIT_SMALL: usize = 64 * 1024;
 
-pub const BACKUP_RESTORE_BODY_LIMIT: usize = 4 * 1024 * 1024 * 1024;
-
 pub(crate) const BODY_LIMIT_SAML: usize = 4 * 1024 * 1024;
 
 pub(crate) const BODY_LIMIT_CSV_IMPORT: usize = 16 * 1024 * 1024;

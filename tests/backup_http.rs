@@ -10,7 +10,7 @@ use hearth::backup::{BackupArchive, BackupSigningKey};
 use hearth::core::RealmId;
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::{CreateUserRequest, SessionContext};
-use hearth::protocol::http::{router, AppState, BACKUP_RESTORE_BODY_LIMIT};
+use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
 
@@ -698,42 +698,43 @@ async fn backup_restore_invalid_mode_returns_400() {
 }
 
 #[tokio::test]
-async fn backup_restore_body_limit_is_enforced() {
-    use axum::extract::DefaultBodyLimit;
-    use axum::response::IntoResponse;
-    use axum::routing::post;
-    use axum::Router;
+async fn an_upload_above_the_configured_limit_is_answered_with_413() {
+    use hearth::protocol::http::limits::{init_server_limits, ServerLimits};
 
-    const _: () = assert!(BACKUP_RESTORE_BODY_LIMIT > 0);
-    const _: () = assert!(BACKUP_RESTORE_BODY_LIMIT <= 8 * 1024 * 1024 * 1024);
+    const LIMIT: usize = 1024 * 1024;
+    assert!(init_server_limits(ServerLimits {
+        max_restore_upload_bytes: LIMIT,
+        ..ServerLimits::default()
+    }));
+    set_master_key();
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = make_admin_token(&h, &realm);
+    let archive = export_archive(&h, &realm, &token).await;
+    let restore = async |bytes: &[u8]| {
+        let (content_type, body) = multipart_body(bytes);
+        let request = Request::builder()
+            .method("POST")
+            .uri("/admin/backup/restore?dry_run=true")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-Realm-ID", realm.as_uuid().to_string())
+            .header("Content-Type", content_type)
+            .body(Body::from(body))
+            .expect("request");
+        build_app(&h).oneshot(request).await.expect("response")
+    };
 
-    const TEST_LIMIT: usize = 512;
-
-    async fn noop(_body: axum::body::Bytes) -> impl IntoResponse {
-        StatusCode::OK
-    }
-
-    let app = Router::new().route(
-        "/restore",
-        post(noop).route_layer(DefaultBodyLimit::max(TEST_LIMIT)),
-    );
-
-    let oversized_body = vec![b'x'; TEST_LIMIT + 1];
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/restore")
-                .body(Body::from(oversized_body))
-                .expect("req"),
-        )
-        .await
-        .expect("response");
-
-    assert_eq!(
-        resp.status(),
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "restore endpoint must return 413 when body exceeds the configured limit"
+    assert_eq!(restore(&archive).await.status(), StatusCode::OK);
+    let refused = restore(&vec![b'x'; LIMIT]).await;
+    assert_eq!(refused.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let body = resp_json(refused).await;
+    assert!(
+        body["error"]
+            .as_str()
+            .expect("error")
+            .contains("operational.max_restore_upload_mb"),
+        "{body}"
     );
 }
 
