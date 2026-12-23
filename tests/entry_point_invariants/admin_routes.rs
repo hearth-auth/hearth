@@ -103,7 +103,7 @@ const ADMIN_BODIES: [(&str, &str); 31] = [
     ),
     (
         "POST /admin/realms/{realm_id}/cross-realm-policies",
-        r#"{"source_realm_id":"00000000-0000-0000-0000-0000000000ff","allowed_capabilities":["read"]}"#,
+        r#"{"source_realm_id":"00000000-0000-0000-0000-000000000000","allowed_capabilities":["read"]}"#,
     ),
     (
         "POST /admin/users",
@@ -124,7 +124,7 @@ const ADMIN_BODIES: [(&str, &str); 31] = [
     ("POST /v1/aats/validate", r#"{"aat":"none"}"#),
     (
         "POST /v1/cross-realm-policies",
-        r#"{"source_realm_id":"00000000-0000-0000-0000-0000000000ff","allowed_capabilities":["read"]}"#,
+        r#"{"source_realm_id":"00000000-0000-0000-0000-000000000000","allowed_capabilities":["read"]}"#,
     ),
     (
         "POST /v1/transaction-tokens",
