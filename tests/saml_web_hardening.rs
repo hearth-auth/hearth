@@ -863,11 +863,12 @@ struct Corp {
     app: axum::Router,
     identity: Arc<dyn IdentityEngine>,
     realm_id: hearth::core::RealmId,
+    audit: Arc<dyn AuditEngine>,
     key: hearth::identity::tokens::RsaSigningKey,
 }
 
 fn corp_with(change: impl FnOnce(&mut hearth::identity::federation::IdpConfig)) -> Corp {
-    let (app, identity, realm_id) = build_app_full();
+    let (app, identity, realm_id, audit) = build_app_audited();
     let key = hearth::identity::tokens::RsaSigningKey::generate("corp", 365, SystemClock.now())
         .expect("key");
     let pem = cert_der_to_pem(key.cert_der());
@@ -882,6 +883,7 @@ fn corp_with(change: impl FnOnce(&mut hearth::identity::federation::IdpConfig)) 
         app,
         identity,
         realm_id,
+        audit,
         key,
     }
 }
@@ -1197,5 +1199,108 @@ fn a_cancelled_saml_sign_in_returns_to_the_login_page() {
     assert_eq!(
         location_of(&resp),
         "/ui/realms/demo/login?error=federation_denied&return_to=%2Fui%2Faccount"
+    );
+}
+
+fn failures(corp: &Corp) -> Vec<hearth::audit::AuditEvent> {
+    let mut query = hearth::audit::AuditQuery::for_realm(corp.realm_id.clone());
+    query.action = Some(hearth::audit::AuditAction::SamlLoginFailed);
+    corp.audit.query(&query).expect("audit query")
+}
+
+fn one_failure(corp: &Corp, case: &str, reason: &str) {
+    let events = failures(corp);
+    assert_eq!(events.len(), 1, "{case}: one event, got {events:?}");
+    let details = events[0].metadata.as_ref().expect("details");
+    assert_eq!(details["reason"], reason, "{case}");
+    assert!(details["ip"].is_string(), "{case}: no address in {details}");
+    assert_eq!(events[0].actor, "anonymous", "{case}");
+}
+
+#[test]
+fn a_saml_answer_refused_before_its_signature_is_read_is_recorded() {
+    let portal = |config: &mut hearth::identity::federation::IdpConfig| {
+        config.portal_sign_in = true;
+    };
+    let bound = |token: &str| {
+        let mac = compute_federation_state_mac(&COOKIE_SECRET, token);
+        format!("hearth_fed_bind={mac}")
+    };
+
+    let corp = corp_with(|_| {});
+    let answer = portal_message(CORP, Some("_req"));
+    post_acs_from(&corp.app, &answer, "relay", &[]);
+    one_failure(&corp, "another browser", "browser");
+
+    let corp = corp_with(portal);
+    post_acs_from(&corp.app, "PHg+", "", &[]);
+    one_failure(&corp, "portal, not a response", "browser");
+
+    let corp = corp_with(portal);
+    let message = portal_message(CORP, None);
+    let begun = post_acs_from(&corp.app, &message, "", &[]);
+    assert!(failures(&corp).is_empty(), "a portal entry is no failure");
+    let cookies = cookie_pairs(&begun);
+    post_acs_from(&corp.app, &message, "", &[("cookie", &cookies)]);
+    one_failure(&corp, "a second portal round", "portal_repeated");
+
+    let corp = corp_with(|_| {});
+    post_acs(&corp.app, "%%%", "relay", &[]);
+    one_failure(&corp, "unreadable answer", "parse");
+
+    let corp = corp_with(|_| {});
+    let cookie = bound("never-stored");
+    post_acs_from(&corp.app, &answer, "never-stored", &[("cookie", &cookie)]);
+    one_failure(&corp, "unknown RelayState", "relay_state");
+}
+
+#[test]
+fn a_flood_of_begun_sign_ins_is_limited_and_does_not_hide_a_failed_one() {
+    use hearth::audit::{AuditAction, AuditQuery};
+    let corp = corp_with(|_| {});
+    for _ in 0..603 {
+        let resp = get(&corp.app, "/ui/realms/demo/federation/saml/begin?idp=corp");
+        assert_eq!(resp.status().as_u16(), 303);
+    }
+    let query = AuditQuery {
+        action: Some(AuditAction::SamlLoginInitiated),
+        limit: None,
+        ..AuditQuery::for_realm(corp.realm_id.clone())
+    };
+    assert_eq!(corp.audit.query(&query).expect("audit query").len(), 600);
+
+    post_acs(&corp.app, "%%%", "relay", &[]);
+    one_failure(&corp, "after the flood", "parse");
+}
+
+#[test]
+fn a_saml_sign_in_into_a_suspended_realm_is_refused_on_the_login_page() {
+    use hearth::audit::{Actor, AuditAction, AuditContext};
+    let corp = corp_with(|_| {});
+    let id = corp.identity.list_idps(&corp.realm_id).expect("list")[0]
+        .id
+        .clone();
+    let admin = AuditContext {
+        actor: Actor::Anonymous,
+        metadata: None,
+    };
+    corp.identity
+        .set_realm_suspended(&corp.realm_id, true, &admin)
+        .expect("suspend");
+    let resp = saml_answer(&corp, &id, "relay", "alice@corp.example");
+    assert!(!signs_in(&resp));
+    assert_eq!(resp.status(), axum::http::StatusCode::SEE_OTHER);
+    assert_eq!(
+        location_of(&resp),
+        "/ui/realms/demo/login?error=federation_failed"
+    );
+    one_failure(&corp, "suspended realm", "realm_suspended");
+    assert_eq!(
+        count_audit(
+            corp.audit.as_ref(),
+            &corp.realm_id,
+            AuditAction::FederationLoginCompleted
+        ),
+        0
     );
 }

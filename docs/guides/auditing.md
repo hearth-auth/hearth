@@ -24,13 +24,28 @@ Every significant identity operation emits an audit event:
 | Realms | realm created, updated, deleted |
 | Admin | admin API calls, integrity verification |
 
-Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID or "system"), `resource_type`, `resource_id`, and an optional `metadata` object.
+Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID, "system", or "anonymous" for a caller who has not signed in), `resource_type`, `resource_id`, and an optional `metadata` object.
 
 ### Failed sign-ins
 
-A refused sign-in writes `login_failed` with the client's address in `metadata.ip`. `metadata.method` is `password`, `passkey` or `email_link`; for the second step, `metadata.stage` is `mfa` and `metadata.factor` names the factor instead (`totp`, `recovery_code`, `email_code`, `passkey`). A name that matches no account is recorded as `unknown_account`, never as typed. If `metadata.account` is `claimed`, the refused passkey or link named this account, but nobody proved to be its owner. A fault of the server itself, such as a storage error, is not recorded as a failed sign-in.
+A refused sign-in writes `login_failed` with the client's address in `metadata.ip`. `metadata.method` is `password`, `passkey`, `email_link` or `federation` (a return from an outside provider that was refused; `metadata.reason` says why); for the second step, `metadata.stage` is `mfa` and `metadata.factor` names the factor instead (`totp`, `recovery_code`, `email_code`, `passkey`). A name that matches no account is recorded as `unknown_account`, never as typed. If `metadata.account` is `claimed`, the refused passkey or link named this account, but nobody proved to be its owner. A fault of the server itself, such as a storage error, is not recorded as a failed sign-in.
 
-To keep an attack from filling the disk, a realm records at most 600 failed sign-ins of these kinds in 10 minutes, known and unknown accounts together. Further ones are counted, and the next recorded event holds their number in `metadata.not_recorded`. `login_locked` and wrong second-factor codes are always recorded. The limit counts per server, so a cluster of three can record up to three times as many.
+A refused SAML answer writes `saml_login_failed` instead, with the address and a `metadata.reason`:
+
+| `reason` | Meaning |
+|---|---|
+| `browser` | The sign-in did not begin in this browser, and the answer is no portal entry that a connector allows |
+| `portal_repeated` | The provider answered a sign-in request with another portal message |
+| `relay_state` | The `RelayState` is unknown, used or expired |
+| `parse` | The answer cannot be read |
+| `unknown_idp` | The connector is gone |
+| `status` | The provider reports that the sign-in failed |
+| `signature`, `expired`, `replay`, `audience`, `issuer`, `destination`, `algorithm` | The answer failed this check |
+| `link` | The provider's account could not be linked to a user |
+| `network_policy`, `realm_suspended` | The realm refuses the sign-in |
+| `session` | No session could be made, for example because the account is disabled |
+
+To keep an attack from filling the disk, a realm records at most 600 failed sign-ins of these kinds in 10 minutes, known and unknown accounts and `saml_login_failed` together. Begun sign-ins with a provider (`federation_login_started`, `saml_login_initiated`) have their own limit of the same size. Further ones are counted, and the next recorded event holds their number in `metadata.not_recorded`. `login_locked` and wrong second-factor codes are always recorded. The limit counts per server, so a cluster of three can record up to three times as many.
 
 `session_created` holds the method in `metadata.method` and, when one was used, the second factor in `metadata.second_factor`.
 
@@ -56,7 +71,7 @@ Returns a JSON object:
     {
       "id": "<uuid>",
       "timestamp": 1716163200000000,
-      "action": "user.created",
+      "action": "user_created",
       "actor": "<user-uuid>",
       "resource_type": "user",
       "resource_id": "<user-uuid>",
@@ -70,8 +85,8 @@ Returns a JSON object:
 
 | Parameter | Description |
 |---|---|
-| `actor` | Filter by actor (user UUID or "system") |
-| `action` | Filter by action name (e.g., `user.created`) |
+| `actor` | Filter by actor (user UUID, "system" or "anonymous") |
+| `action` | Filter by action name (e.g., `user_created`) |
 | `start_date` | Start of date range, `YYYY-MM-DD` (inclusive) |
 | `end_date` | End of date range, `YYYY-MM-DD` (inclusive) |
 | `limit` | Max events to return (default 200, max 1 000) |
@@ -88,7 +103,7 @@ script can read the log page by page: start the next request at the timestamp of
 curl https://auth.example.com/admin/api/realms/production/audit/events \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -G \
-  --data-urlencode "action=user.created" \
+  --data-urlencode "action=user_created" \
   --data-urlencode "start_date=2026-05-01" \
   --data-urlencode "limit=100"
 ```
@@ -113,7 +128,7 @@ NDJSON (newline-delimited JSON) is the default and is suitable for streaming int
 ```bash
 curl -s "https://auth.example.com/admin/realms/production/audit/export" \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
-  | jq -r 'select(.action == "user.login_failed") | [.timestamp, .actor, .metadata.ip] | @tsv'
+  | jq -r 'select(.action == "login_failed") | [.timestamp, .actor, .metadata.ip] | @tsv'
 ```
 
 **Example — download CSV:**

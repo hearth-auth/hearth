@@ -1,6 +1,6 @@
 use secrecy::ExposeSecret;
 
-use crate::audit::AuditAction;
+use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, CleartextPassword, CredentialConfig, StoredCredential};
 use crate::identity::error::IdentityError;
@@ -528,6 +528,10 @@ impl CredentialEngine for EmbeddedIdentityEngine {
             reason,
             None,
         );
+    }
+
+    fn record_provider_sign_in(&self, event: &CreateAuditEvent) {
+        self.audit_provider_sign_in(event);
     }
 
     fn record_ip_login_attempt(&self, realm_id: &RealmId, ip: &str) {
