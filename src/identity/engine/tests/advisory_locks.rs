@@ -7,12 +7,12 @@ fn advisory_lock_maps_do_not_grow_without_bound() {
     for i in 0..512 {
         let code_hash = format!("code-hash-{i}");
         let lock = engine.code_exchange_lock(&code_hash);
-        let _guard = lock.lock().expect("code lock");
+        let _guard = lock.hold();
     }
     for i in 0..512 {
         let token_hash = format!("token-hash-{i}");
         let lock = engine.token_redemption_lock(&token_hash);
-        let _guard = lock.lock().expect("token lock");
+        let _guard = lock.hold();
     }
 
     let codes = engine.code_exchange_locks.lock().expect("code map").len();
@@ -72,15 +72,15 @@ fn per_family_approval_and_txn_lock_maps_do_not_grow_without_bound() {
 
     for i in 0..512 {
         let lock = engine.grant_family_lock(&realm, &format!("fid-{i}"));
-        let _guard = lock.lock().expect("family lock");
+        let _guard = lock.hold();
     }
     for i in 0..512 {
         let lock = engine.approval_request_lock(&format!("request-{i}"));
-        let _guard = lock.lock().expect("approval lock");
+        let _guard = lock.hold();
     }
     for i in 0..512 {
         let lock = engine.txn_advisory_lock(&realm, &format!("txn-{i}"));
-        let _guard = lock.lock().expect("txn lock");
+        let _guard = lock.hold();
     }
 
     let families = engine.grant_family_locks.lock().expect("map").len();

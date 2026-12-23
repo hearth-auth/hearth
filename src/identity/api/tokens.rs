@@ -54,6 +54,7 @@ pub trait TokenEngine: Send + Sync {
         dpop_jkt: Option<&str>,
         bind_ctx: Option<&RefreshBindContext>,
         resource: Option<&str>,
+        scope: Option<&str>,
     ) -> Result<TokenPair, IdentityError>;
 
     fn check_and_record_dpop_jti(

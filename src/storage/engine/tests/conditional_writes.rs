@@ -580,3 +580,53 @@ fn write_batch_if_loses_no_update_under_concurrency() {
         (THREADS * PER_THREAD) as u64
     );
 }
+
+#[test]
+fn a_caller_that_stops_before_it_waits_does_not_block_the_others() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut config = StorageConfig::dev(dir.path().to_path_buf());
+    config.wal_config.sync_mode = SyncMode::EveryWrite;
+    let engine = Arc::new(EmbeddedStorageEngine::open(config.clone()).expect("open"));
+    let realm = RealmId::generate();
+    let row = |key: &[u8]| [(key.to_vec(), b"1".to_vec())];
+
+    let leads = engine
+        .enqueue_batch(&realm, &row(b"stopped"))
+        .expect("queued");
+    let follows = engine
+        .enqueue_batch(&realm, &row(b"waiting"))
+        .expect("queued");
+    assert!(leads.leads_commit() && !follows.leads_commit());
+    let (done, results) = std::sync::mpsc::channel::<Result<(), StorageError>>();
+    let in_time = || {
+        results
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the write returns")
+            .expect("the write succeeds");
+    };
+    let (other, waiter) = (Arc::clone(&engine), done.clone());
+    let follower = std::thread::spawn(move || waiter.send(other.await_batch_durable(follows)));
+    drop(leads);
+    in_time();
+
+    drop(
+        engine
+            .enqueue_batch(&realm, &row(b"stopped too"))
+            .expect("queued"),
+    );
+    let (other, in_realm) = (Arc::clone(&engine), realm.clone());
+    let writing = std::thread::spawn(move || done.send(other.put(&in_realm, b"next", b"1")));
+    in_time();
+
+    for thread in [follower, writing] {
+        thread.join().expect("no panic").expect("the test listens");
+    }
+    drop(engine);
+    let reopened = EmbeddedStorageEngine::open(config).expect("reopen");
+    for key in [&b"stopped"[..], b"waiting", b"stopped too", b"next"] {
+        assert!(
+            reopened.get(&realm, key).expect("read").is_some(),
+            "{key:?}"
+        );
+    }
+}

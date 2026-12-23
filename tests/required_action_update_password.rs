@@ -426,6 +426,37 @@ async fn post_valid_password_resumes_oidc_flow() {
         loc.starts_with("https://app.example.com/cb?code="),
         "expected redirect to callback with code, got: {loc}"
     );
+    let code = loc
+        .split_once("code=")
+        .and_then(|(_, rest)| rest.split('&').next())
+        .expect("code");
+    let tokens = rig
+        .identity
+        .exchange_authorization_code(
+            &rig.realm_id,
+            &hearth::identity::TokenExchangeRequest {
+                client_id: rig.client.client_id().clone(),
+                code: code.to_string(),
+                redirect_uri: "https://app.example.com/cb".to_string(),
+                code_verifier: Some(PKCE_VERIFIER.to_string()),
+                dpop_jkt: None,
+                client_assertion_type: None,
+                client_assertion: None,
+                resource: None,
+            },
+        )
+        .expect("exchange");
+    let payload = tokens.id_token().split('.').nth(1).expect("payload");
+    let id: serde_json::Value = serde_json::from_slice(
+        &data_encoding::BASE64URL_NOPAD
+            .decode(payload.as_bytes())
+            .expect("base64url"),
+    )
+    .expect("claims");
+    assert!(
+        id["auth_time"].is_i64(),
+        "the ID token must say when the user signed in: {id}"
+    );
 }
 
 #[tokio::test]
@@ -593,6 +624,8 @@ async fn post_expired_ra_token_redirects_to_root() {
             user.id(),
             vec![RequiredAction::UpdatePassword],
             OidcParams {
+                session_id: None,
+                dpop_jkt: None,
                 organization: None,
                 client_id: rig.client.client_id().as_uuid().to_string(),
                 redirect_uri: "https://app.example.com/cb".to_string(),
@@ -609,7 +642,6 @@ async fn post_expired_ra_token_redirects_to_root() {
                 browser_session_revoked: false,
                 proof_added: false,
                 old_factor_proved: false,
-                session_id: None,
                 resource: None,
             },
             None,

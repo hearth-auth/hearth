@@ -8,7 +8,7 @@ use ring::rand::SecureRandom;
 use ring::signature;
 use serde::{Deserialize, Serialize};
 
-use crate::core::{RealmId, UserId};
+use crate::core::{LockUnpoisoned, RealmId, UserId};
 use crate::identity::error::IdentityError;
 
 mod registration_checks;
@@ -288,7 +288,7 @@ impl WebAuthnChallengeStore {
 
     pub(crate) fn insert(&self, challenge: PendingWebAuthnChallenge) -> String {
         let key = URL_SAFE_NO_PAD.encode(&challenge.challenge);
-        let mut guard = self.challenges.lock().expect("challenge store lock");
+        let mut guard = self.challenges.lock_unpoisoned();
         let pending = &mut *guard;
         if pending.waiting >= MAX_PENDING_CHALLENGES {
             pending.drop_oldest_of_the_busiest_realm();
@@ -309,7 +309,7 @@ impl WebAuthnChallengeStore {
         realm_id: &RealmId,
         ceremony_type: CeremonyType,
     ) -> Result<PendingWebAuthnChallenge, ChallengeRedemptionError> {
-        let mut challenges = self.challenges.lock().expect("challenge store lock");
+        let mut challenges = self.challenges.lock_unpoisoned();
         let map = &mut challenges.by_key;
         let pending = map.get(key).ok_or(ChallengeRedemptionError::NotFound)?;
         if &pending.realm_id != realm_id {
@@ -324,7 +324,7 @@ impl WebAuthnChallengeStore {
     }
 
     pub(crate) fn cleanup_expired(&self, now_micros: i64) {
-        let mut guard = self.challenges.lock().expect("challenge store lock");
+        let mut guard = self.challenges.lock_unpoisoned();
         let pending = &mut *guard;
         let realms: Vec<RealmId> = pending.by_age.keys().cloned().collect();
         for realm in realms {

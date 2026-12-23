@@ -193,6 +193,14 @@ impl Session {
         self.expires_at
     }
 
+    pub(crate) fn remaining_secs(&self, now: Timestamp) -> i64 {
+        let ends_at = [self.idle_deadline, self.absolute_deadline]
+            .into_iter()
+            .flatten()
+            .fold(self.expires_at, Timestamp::min);
+        (ends_at.as_micros().saturating_sub(now.as_micros()) / 1_000_000).max(1)
+    }
+
     pub fn last_refreshed_at(&self) -> Timestamp {
         self.last_refreshed_at
     }

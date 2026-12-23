@@ -1,3 +1,4 @@
+use crate::core::LockOrRefuse;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -47,7 +48,7 @@ impl SstFiles {
             block_cache: Arc::new(BlockCache::new(config.block_cache_bytes)),
             skipped_ssts: AtomicBool::new(false),
         };
-        let mut manifest = files.lock()?;
+        let mut manifest = files.hold()?;
         let readers = open::open_sst_readers(
             &manifest,
             &files.data_dir,
@@ -68,10 +69,12 @@ impl SstFiles {
         Ok(files)
     }
 
-    pub(super) fn lock(&self) -> Result<MutexGuard<'_, Manifest>, StorageError> {
-        self.manifest
-            .lock()
-            .map_err(|_| StorageError::Io(std::io::Error::other("flush mutex poisoned")))
+    pub(super) fn hold(&self) -> Result<MutexGuard<'_, Manifest>, StorageError> {
+        self.manifest.lock_or_refuse().map_err(StorageError::from)
+    }
+
+    pub(super) fn is_half_written(&self) -> bool {
+        self.manifest.is_poisoned()
     }
 
     fn new_key(&self) -> Result<(DataEncryptionKey, EncryptionHeader), StorageError> {
@@ -183,7 +186,7 @@ impl SstFiles {
             drop_tombstones,
         )?;
 
-        let mut manifest = self.lock()?;
+        let mut manifest = self.hold()?;
         let merged = self.replace_run(&mut manifest, run, number, &tmp_path, &dek, &header);
         if merged.is_err() {
             manifest.retire(number);

@@ -1,3 +1,4 @@
+use crate::core::LockOrRefuse;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -66,9 +67,7 @@ pub(crate) fn id_on_disk(path: &Path, fs: &dyn Fs) -> Result<Option<FileId>, Sto
 }
 
 fn lock(manifest: &Mutex<Manifest>) -> Result<MutexGuard<'_, Manifest>, StorageError> {
-    manifest
-        .lock()
-        .map_err(|_| StorageError::Io(std::io::Error::other("flush mutex poisoned")))
+    manifest.lock_or_refuse().map_err(StorageError::from)
 }
 
 pub(super) fn first_record(

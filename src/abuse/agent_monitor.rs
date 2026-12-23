@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -104,11 +105,7 @@ impl AgentRateMonitor {
     ) -> RateDecision {
         let key = format!("{}:{}", realm_id.as_uuid(), agent_id.as_uuid());
 
-        let Ok(mut windows) = self.windows.lock() else {
-            return RateDecision::Deny {
-                triggered_suspension: false,
-            };
-        };
+        let mut windows = self.windows.lock_unpoisoned();
 
         let window = windows
             .entry(key)
@@ -129,9 +126,7 @@ impl AgentRateMonitor {
 
     pub fn prune_idle(&self, now: Instant) {
         let cutoff_age = self.config.window.saturating_mul(2);
-        let Ok(mut windows) = self.windows.lock() else {
-            return;
-        };
+        let mut windows = self.windows.lock_unpoisoned();
         windows.retain(|_, w| {
             if let Some(start) = w.bucket_start {
                 now.duration_since(start) < cutoff_age

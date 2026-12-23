@@ -1,4 +1,5 @@
-use std::sync::{Mutex, PoisonError};
+use crate::core::LockUnpoisoned;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::response::IntoResponse as _;
@@ -30,28 +31,25 @@ fn count_request(
     now_micros: i64,
     window_micros: i64,
 ) -> (u32, i64) {
-    trackers
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .upsert(
-            key,
-            now_micros,
-            || RateTracker {
-                count: 0,
-                window_start_micros: now_micros,
-            },
-            |tracker| {
-                if now_micros - tracker.window_start_micros > window_micros {
-                    tracker.count = 0;
-                    tracker.window_start_micros = now_micros;
-                }
-                tracker.count = tracker.count.saturating_add(1);
-                (
-                    (tracker.count, tracker.window_start_micros),
-                    tracker.window_start_micros.saturating_add(window_micros),
-                )
-            },
-        )
+    trackers.lock_unpoisoned().upsert(
+        key,
+        now_micros,
+        || RateTracker {
+            count: 0,
+            window_start_micros: now_micros,
+        },
+        |tracker| {
+            if now_micros - tracker.window_start_micros > window_micros {
+                tracker.count = 0;
+                tracker.window_start_micros = now_micros;
+            }
+            tracker.count = tracker.count.saturating_add(1);
+            (
+                (tracker.count, tracker.window_start_micros),
+                tracker.window_start_micros.saturating_add(window_micros),
+            )
+        },
+    )
 }
 
 #[derive(Debug)]
@@ -178,6 +176,13 @@ impl Default for TokenRateLimiter {
     }
 }
 
+fn exceeded(window_start_micros: i64, now_micros: i64) -> TokenRateLimitOutcome {
+    let remaining_micros = TOKEN_RATE_WINDOW_MICROS - (now_micros - window_start_micros);
+    TokenRateLimitOutcome::Exceeded {
+        retry_after_secs: u32::try_from((remaining_micros / 1_000_000).max(1)).unwrap_or(60),
+    }
+}
+
 impl TokenRateLimiter {
     pub fn new() -> Self {
         Self::default()
@@ -204,6 +209,14 @@ impl TokenRateLimiter {
         self.check_bucket(realm_id, &client_id.as_uuid().to_string(), now_micros)
     }
 
+    pub fn give_back(&self, realm_id: &RealmId, bucket: &str) {
+        let key = format!("{}:{}", realm_id.as_uuid(), bucket);
+        let mut trackers = self.trackers.lock_unpoisoned();
+        if let Some(tracker) = trackers.get_mut(&key) {
+            tracker.count = tracker.count.saturating_sub(1);
+        }
+    }
+
     #[must_use]
     pub fn anonymous_ip_bucket(client_ip: &str) -> String {
         format!("ip:{}", rate_limit_key_str(client_ip))
@@ -222,11 +235,7 @@ impl TokenRateLimiter {
         let (count, window_start_micros) =
             count_request(&self.trackers, key, now_micros, TOKEN_RATE_WINDOW_MICROS);
         if count > self.limit {
-            let elapsed = now_micros - window_start_micros;
-            let remaining_micros = TOKEN_RATE_WINDOW_MICROS - elapsed;
-            let retry_after_secs =
-                u32::try_from((remaining_micros / 1_000_000).max(1)).unwrap_or(60);
-            TokenRateLimitOutcome::Exceeded { retry_after_secs }
+            exceeded(window_start_micros, now_micros)
         } else {
             TokenRateLimitOutcome::Allowed
         }
