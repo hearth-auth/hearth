@@ -479,6 +479,10 @@ Every config struct uses `deny_unknown_fields`, so an unknown or misspelled key 
 A key of a feature that Hearth removed stops startup with an error that names the feature
 (`src/config/removed.rs`).
 
+An application that you switched off in the last hour before the upgrade: switch it on and off
+again after the upgrade. Tokens that it got before the upgrade can otherwise work until they
+expire.
+
 ---
 
 ## Cluster upgrades
