@@ -656,7 +656,7 @@ async fn ra_enroll_mfa(fx: &Fx, v: Option<Violation>) -> bool {
     let html = open(&mut b, &page).await;
     let secret =
         fx.h.identity()
-            .load_pending_totp_secret(&fx.realm, fx.uid())
+            .load_pending_totp_secret(&fx.realm, fx.uid(), None)
             .expect("load pending secret")
             .expect("a pending enrolment");
     let mut fields = hidden_fields(&html, &page);
@@ -1205,7 +1205,12 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                     },
                 )
                 .expect("device authorize");
-            id.approve_device_from_session(&fx.realm, &started.user_code, fx.uid(), MfaProof::None)
+            let signed_in = hearth::identity::SignedIn {
+                at: hearth::core::Timestamp::from_micros(0),
+                proof: MfaProof::None,
+                sign_in: hearth::identity::SignInMethod::Unknown,
+            };
+            id.approve_device_from_session(&fx.realm, &started.user_code, fx.uid(), signed_in)
                 .expect("approve device");
             (
                 Some(fx.app_id()),

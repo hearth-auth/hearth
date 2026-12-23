@@ -153,7 +153,7 @@ pub async fn admin_org_create_submit(
         .collect();
 
     match state
-        .identity
+        .identity_as(&session)
         .create_organization(
             target.id(),
             &CreateOrganizationRequest {
@@ -167,7 +167,6 @@ pub async fn admin_org_create_submit(
         .await
     {
         Ok(org) => {
-            audit_org_event(&state, &session, &target.0, org.id(), "create");
             if session.realm_id == *target.id() {
                 add_creator_as_org_owner(&state, &session, target.id(), org.id()).await;
             }
@@ -207,7 +206,7 @@ async fn add_creator_as_org_owner(
     org_id: &OrganizationId,
 ) {
     match state
-        .identity
+        .identity_as(session)
         .add_member(realm_id, org_id, &session.user_id, OrganizationRole::Owner)
         .await
     {

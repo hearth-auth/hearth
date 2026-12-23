@@ -205,3 +205,8 @@ pub(super) struct OperatorTokenIssued {
     pub ttl_secs: u64,
     pub jti: Option<String>,
 }
+
+#[derive(Serialize)]
+pub(super) struct ImportedPassword {
+    pub password: &'static str,
+}

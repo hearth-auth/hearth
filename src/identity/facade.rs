@@ -18,12 +18,12 @@ use super::{
     PushedAuthorizationRequest, PushedAuthorizationResponse, Realm, RealmId, RealmStatus,
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
-    RevocationExport, ScimMappingExport, Session, SessionContext, SessionId, SignInMethod,
-    Timestamp, TokenClaims, TokenExchangeRequest, TokenIntrospectionRequest, TokenIssuanceContext,
-    TokenPair, TokenRevocationRequest, TotpEnrollment, UpdateClientRequest,
-    UpdateOrganizationRequest, UpdateRealmRequest, UpdateUserRequest, UpdateWebhookRequest, User,
-    UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult, WebAuthnCredentialInfo,
-    Webhook, WebhookId,
+    RevocationExport, ScimMappingExport, SecondFactors, Session, SessionContext, SessionId,
+    SignInMethod, SignedIn, Timestamp, TokenClaims, TokenExchangeRequest,
+    TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
+    TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
+    UpdateUserRequest, UpdateWebhookRequest, User, UserId, UserInfoResponse, VerificationOrigin,
+    WebAuthnAuthResult, WebAuthnCredentialInfo, Webhook, WebhookId,
 };
 
 mod carried;
@@ -246,6 +246,7 @@ identity_facade! {
             mfa_proof: MfaProof,
             inbox_first_factor: bool,
             sign_in: SignInMethod,
+            old_factor_proved: bool,
             flow: Option<&str>,
             now: Timestamp,
         ) -> Result<String, IdentityError>;
@@ -450,7 +451,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_code: &str,
             user_id: &UserId,
-            mfa_proof: MfaProof,
+            signed_in: SignedIn,
         ) -> Result<(), IdentityError>;
         fn pending_device_authorization(
             realm_id: &RealmId,
@@ -498,6 +499,11 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<TotpEnrollment, IdentityError>;
+        fn enroll_totp_in_session(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            session: Option<&SessionId>,
+        ) -> Result<TotpEnrollment, IdentityError>;
         #[cfg(feature = "dev-endpoints")]
         fn dev_totp_secret(
             realm_id: &RealmId,
@@ -520,7 +526,15 @@ identity_facade! {
         ) -> Result<(), IdentityError>;
         fn disable_mfa(realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
         fn mfa_enabled(realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError>;
-        fn has_second_factor(realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError>;
+        fn second_factors(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<SecondFactors, IdentityError>;
+        fn verify_withdrawn_totp(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            code: &str,
+        ) -> Result<(), IdentityError>;
         fn check_second_factor_budget(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -529,7 +543,6 @@ identity_facade! {
             realm_id: &RealmId,
             client_ip: Option<&str>,
         ) -> Result<(), IdentityError>;
-        fn has_passkey_factor(realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError>;
         fn burn_mfa_nonce(
             realm_id: &RealmId,
             nonce: &str,
@@ -548,10 +561,12 @@ identity_facade! {
         fn load_pending_recovery_codes(
             realm_id: &RealmId,
             user_id: &UserId,
+            session: Option<&SessionId>,
         ) -> Result<Option<Vec<String>>, IdentityError>;
         fn load_pending_totp_secret(
             realm_id: &RealmId,
             user_id: &UserId,
+            session: Option<&SessionId>,
         ) -> Result<Option<String>, IdentityError>;
         fn start_webauthn_registration(
             realm_id: &RealmId,
@@ -590,11 +605,20 @@ identity_facade! {
             user_id: &UserId,
             params: CompleteAuthenticationParams<'_>,
         ) -> Result<WebAuthnAuthResult, IdentityError>;
+        fn sign_in_with_passkey(
+            realm_id: &RealmId,
+            params: CompleteAuthenticationParams<'_>,
+        ) -> Result<WebAuthnAuthResult, IdentityError>;
         fn list_webauthn_credentials(
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<Vec<WebAuthnCredentialInfo>, IdentityError>;
         fn revoke_webauthn_credential(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            credential_id: &[u8],
+        ) -> Result<(), IdentityError>;
+        fn remove_own_passkey(
             realm_id: &RealmId,
             user_id: &UserId,
             credential_id: &[u8],
@@ -791,6 +815,12 @@ identity_facade! {
             user_id: &UserId,
             role: OrganizationRole,
         ) -> Result<OrganizationMembership, IdentityError>;
+        fn grant_organization_role(
+            realm_id: &RealmId,
+            org_id: &OrganizationId,
+            user_id: &UserId,
+            role_name: &str,
+        ) -> Result<bool, IdentityError>;
         fn remove_member(
             realm_id: &RealmId,
             org_id: &OrganizationId,

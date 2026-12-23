@@ -317,7 +317,7 @@ pub async fn admin_api_token_issue(
         console_session_id: session.session_id.clone(),
     };
     match state
-        .identity
+        .identity_as(&session)
         .issue_operator_token(&session.user_id, ttl, &issuer)
         .await
     {

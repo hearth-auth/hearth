@@ -25,6 +25,7 @@ impl IdentityError {
             Self::InvalidMfaCode => Some("HEARTH_MFA_INVALID_CODE"),
             Self::MfaNotEnabled => Some("HEARTH_MFA_NOT_ENABLED"),
             Self::MfaAlreadyEnabled => Some("HEARTH_MFA_ALREADY_ENABLED"),
+            Self::LastSignInMethod => Some("HEARTH_LAST_SIGN_IN_METHOD"),
 
             Self::WebAuthnRegistrationFailed { .. } => Some("HEARTH_WEBAUTHN_REGISTRATION_FAILED"),
             Self::WebAuthnAuthenticationFailed { .. } => {

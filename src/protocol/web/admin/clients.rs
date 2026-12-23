@@ -136,12 +136,11 @@ pub async fn admin_app_regenerate_secret(
     };
 
     match state
-        .identity
+        .identity_as(&session)
         .regenerate_client_secret(target.id(), &client_id)
         .await
     {
         Ok(new_secret) => {
-            audit_app_event(&state, &session, &target.0, &client_id, "update");
             state.secret_reveals.stash(
                 &session.session_id,
                 &client_id,
@@ -174,34 +173,6 @@ pub async fn admin_app_regenerate_secret(
             tracing::warn!(error = %e, "regenerate_client_secret failed");
             super::handlers_common::server_error()
         }
-    }
-}
-
-fn audit_app_event(
-    state: &Arc<WebState>,
-    session: &super::auth::UiSession,
-    target_realm: &Realm,
-    client_id: &ClientId,
-    op: &'static str,
-) {
-    use crate::audit::{AuditAction, CreateAuditEvent};
-    let action = match op {
-        "create" => AuditAction::ClientRegistered,
-        "update" => AuditAction::ClientUpdated,
-        "delete" => AuditAction::ClientDeleted,
-        _ => return,
-    };
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: target_realm.id().clone(),
-        actor: session.user_id.as_uuid().to_string(),
-        action,
-        resource_type: "client".to_string(),
-        resource_id: client_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({ "via": "ui" }),
-        )),
-    }) {
-        tracing::warn!(error = %e, "app admin audit append failed");
     }
 }
 
@@ -421,9 +392,12 @@ pub async fn admin_app_create_submit(
     let req = parse_app_create_form(&form);
     let realm_name = target.0.name().to_string();
 
-    match state.identity.register_client(target.id(), &req).await {
+    match state
+        .identity_as(&session)
+        .register_client(target.id(), &req)
+        .await
+    {
         Ok(client) => {
-            audit_app_event(&state, &session, &target.0, client.client_id(), "create");
             if let Some(secret) = &req.generated_client_secret {
                 state.secret_reveals.stash(
                     &session.session_id,
@@ -813,19 +787,16 @@ pub async fn admin_app_edit_submit(
     let realm_name = target.0.name().to_string();
 
     match state
-        .identity
+        .identity_as(&session)
         .update_client(target.id(), &client_id, &req)
         .await
     {
-        Ok(_client) => {
-            audit_app_event(&state, &session, &target.0, &client_id, "update");
-            Redirect::to(&format!(
-                "/ui/admin/realms/{}/applications/{}",
-                realm_name,
-                client_id.as_uuid(),
-            ))
-            .into_response()
-        }
+        Ok(_client) => Redirect::to(&format!(
+            "/ui/admin/realms/{}/applications/{}",
+            realm_name,
+            client_id.as_uuid(),
+        ))
+        .into_response(),
         Err(IdentityError::InvalidClient) => {
             super::handlers_common::not_found("Application not found")
         }
@@ -864,9 +835,12 @@ pub async fn admin_app_delete(
 
     let realm_name = target.0.name().to_string();
 
-    match state.identity.delete_client(target.id(), &client_id).await {
+    match state
+        .identity_as(&session)
+        .delete_client(target.id(), &client_id)
+        .await
+    {
         Ok(()) => {
-            audit_app_event(&state, &session, &target.0, &client_id, "delete");
             Redirect::to(&format!("/ui/admin/realms/{realm_name}/applications")).into_response()
         }
         Err(IdentityError::InvalidClient) => {
