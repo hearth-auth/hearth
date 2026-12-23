@@ -1,15 +1,18 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::config::RealmYamlConfig;
 use crate::core::{RealmId, Timestamp};
 use crate::rbac::{
-    Group, GroupId, Permission, ProtectedResource, RbacEngine, RbacError, RoleScopeKind, RoleSpec,
-    ScopeBundle, ScopeSpec,
+    Group, GroupId, Permission, ProtectedResource, RbacEngine, RbacError, RoleId, RoleScopeKind,
+    RoleSpec, RoleStatus, ScopeBundle, ScopeSpec,
 };
+
+const MAX_HOLDERS_CHECKED: usize = 100_000;
 
 pub(super) fn reconcile_rbac_for_realm(
     rbac: &dyn RbacEngine,
     realm_id: &RealmId,
+    realm_name: &str,
     yaml_cfg: &RealmYamlConfig,
 ) -> Result<(), RbacError> {
     let permissions: Vec<String> = yaml_cfg
@@ -21,10 +24,10 @@ pub(super) fn reconcile_rbac_for_realm(
     rbac.reconcile_permissions(realm_id, &permissions)?;
     rbac.archive_removed_permissions(realm_id, &permissions.into_iter().collect())?;
 
-    let roles = role_specs(yaml_cfg);
-    apply_roles(rbac, realm_id, &roles)?;
-    let names: HashSet<String> = roles.into_iter().map(|r| r.name).collect();
-    rbac.archive_removed_roles(realm_id, &names)?;
+    let before = role_definitions(rbac, realm_id);
+    let roles = replace_roles(rbac, realm_id, &role_specs(yaml_cfg));
+    warn_about_holders_without_tokens(rbac, realm_id, realm_name, &before);
+    roles?;
 
     let scopes: Vec<ScopeSpec> = yaml_cfg
         .scopes
@@ -38,6 +41,63 @@ pub(super) fn reconcile_rbac_for_realm(
     rbac.reconcile_scopes(realm_id, &scopes)?;
     rbac.reconcile_protected_resources(realm_id, &protected_resources(yaml_cfg))?;
     rbac.reconcile_groups(realm_id, &groups(realm_id, yaml_cfg))
+}
+
+fn replace_roles(
+    rbac: &dyn RbacEngine,
+    realm_id: &RealmId,
+    roles: &[RoleSpec],
+) -> Result<(), RbacError> {
+    apply_roles(rbac, realm_id, roles)?;
+    let names: HashSet<String> = roles.iter().map(|r| r.name.clone()).collect();
+    rbac.archive_removed_roles(realm_id, &names)
+}
+
+type RoleDefinition = (Vec<Permission>, Vec<RoleId>, RoleStatus);
+
+fn role_definitions(rbac: &dyn RbacEngine, realm_id: &RealmId) -> HashMap<RoleId, RoleDefinition> {
+    let roles = rbac.list_roles(realm_id, None, usize::MAX);
+    roles
+        .map(|page| page.items)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| (r.id, (r.permissions, r.parent_roles, r.status)))
+        .collect()
+}
+
+fn warn_about_holders_without_tokens(
+    rbac: &dyn RbacEngine,
+    realm_id: &RealmId,
+    realm_name: &str,
+    before: &HashMap<RoleId, RoleDefinition>,
+) {
+    let changed: Vec<RoleId> = role_definitions(rbac, realm_id)
+        .into_iter()
+        .filter(|(id, now)| before.get(id).is_some_and(|old| old != now))
+        .map(|(id, _)| id)
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    match rbac.holders_over_a_token_limit(realm_id, &changed, MAX_HOLDERS_CHECKED) {
+        Ok(over) => {
+            for ((limit, limit_value), users) in over {
+                tracing::warn!(
+                    realm = realm_name,
+                    users,
+                    limit = %limit,
+                    limit_value,
+                    max_holders_checked = MAX_HOLDERS_CHECKED,
+                    "holders of a role this file changed are over a token limit and get no tokens"
+                );
+            }
+        }
+        Err(e) => tracing::warn!(
+            realm = realm_name,
+            error = %e,
+            "could not check the holders of the changed roles against the token limits"
+        ),
+    }
 }
 
 fn role_specs(yaml_cfg: &RealmYamlConfig) -> Vec<RoleSpec> {

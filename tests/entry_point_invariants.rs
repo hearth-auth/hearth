@@ -1619,3 +1619,91 @@ fn every_tracked_row_names_a_case() {
         );
     }
 }
+
+fn functions(source: &str) -> impl Iterator<Item = (&str, &str)> {
+    let starts: Vec<usize> = source
+        .match_indices("fn ")
+        .map(|(at, _)| at)
+        .filter(|at| {
+            let line = source[..*at].rfind('\n').map_or(0, |n| n + 1);
+            let before = &source[line..*at];
+            before.is_empty() || before.starts_with("pub") || before == "async "
+        })
+        .collect();
+    let ends: Vec<usize> = starts
+        .iter()
+        .skip(1)
+        .copied()
+        .chain([source.len()])
+        .collect();
+    starts.into_iter().zip(ends).map(|(from, to)| {
+        let body = &source[from..to];
+        let name = body["fn ".len()..].split(['(', '<']).next();
+        (name.unwrap_or_default(), body)
+    })
+}
+
+const GIVING_WRITES: [&str; 6] = [
+    "::assign_role(",
+    ".assign_role(",
+    ".grant_user_permission(",
+    ".add_group_member(",
+    ".add_additional_role(",
+    ".update_role(",
+];
+
+const CONSOLE_HELPERS: [&str; 4] = [
+    "src/protocol/web/admin/onboarding.rs grant_onboarding_realm_admin",
+    "src/protocol/web/admin/user_admin.rs set_user_admin",
+    "src/protocol/web/admin/users/bulk.rs bulk_assign_role",
+    "src/protocol/web/admin/users/import.rs assign_role_by_slug",
+];
+
+#[test]
+fn every_write_that_gives_somebody_rights_names_who_receives_them() {
+    let mut files = Vec::new();
+    rust_sources(&repo_root().join("src/protocol"), &mut files);
+    let mut unchecked = Vec::new();
+    let mut console_helpers = Vec::new();
+    let mut checked = 0;
+    for file in files {
+        let source = std::fs::read_to_string(&file).expect("read source");
+        let path = file.strip_prefix(repo_root()).expect("in the repository");
+        let path = path.to_str().expect("utf8");
+        if ["src/protocol/admin_auth.rs", "src/protocol/dev_accounts.rs"].contains(&path) {
+            continue;
+        }
+        for (name, body) in functions(strip_test_module(&source)) {
+            let inside = body.find('{').map_or("", |at| &body[at..]);
+            let Some(write) = GIVING_WRITES.iter().filter_map(|w| inside.find(w)).min() else {
+                continue;
+            };
+            let head = &body[..body.len() - inside.len()];
+            if path.starts_with("src/protocol/web/") {
+                if !head.contains(": RequireAdmin") && !head.contains("RequireAdmin(") {
+                    console_helpers.push(format!("{path} {name}"));
+                }
+            } else if inside[..write].contains(".may_grant(")
+                && !inside.contains("Recipient::Nobody")
+            {
+                checked += 1;
+            } else {
+                unchecked.push(format!("{path} {name}"));
+            }
+        }
+    }
+    assert_eq!(
+        unchecked,
+        [] as [&str; 0],
+        "these write rights without AdminAuth::may_grant and a Recipient before it"
+    );
+    assert_eq!(
+        checked, 6,
+        "REST ways to give rights; add a new one to tests/rest_stronger_holders.rs"
+    );
+    assert_eq!(
+        console_helpers, CONSOLE_HELPERS,
+        "console code that writes rights without RequireAdmin in its own arguments; \
+         a helper is listed here once all its callers take RequireAdmin"
+    );
+}

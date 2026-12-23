@@ -215,10 +215,13 @@ fn seed_realm_or_log(rbac: &dyn RbacEngine, realm_id: &RealmId, realm_name: &str
 fn apply_rbac(
     rbac: &dyn RbacEngine,
     realm_id: &RealmId,
+    realm_name: &str,
     yaml_cfg: &RealmYamlConfig,
 ) -> Result<(), IdentityError> {
-    reconcile_rbac_for_realm(rbac, realm_id, yaml_cfg).map_err(|e| IdentityError::InvalidInput {
-        reason: e.to_string(),
+    reconcile_rbac_for_realm(rbac, realm_id, realm_name, yaml_cfg).map_err(|e| {
+        IdentityError::InvalidInput {
+            reason: e.to_string(),
+        }
     })
 }
 
@@ -627,7 +630,7 @@ fn reconcile_declared_realms(
         let Some(Some(realm_id)) = failures.keep(name, "settings", stored) else {
             continue;
         };
-        let permissions = apply_rbac(rbac, &realm_id, yaml_cfg);
+        let permissions = apply_rbac(rbac, &realm_id, name, yaml_cfg);
         failures.keep(name, "permissions, roles, scopes and groups", permissions);
         let resources = reconcile_protected_resources_for_realm(engine, &realm_id, name, yaml_cfg);
         failures.keep(name, "protected_resources", resources);
@@ -1012,7 +1015,7 @@ fn apply_rbac_changes(
             return;
         }
     };
-    if let Err(e) = apply_rbac(rbac, realm.id(), realm_yaml) {
+    if let Err(e) = apply_rbac(rbac, realm.id(), realm_name, realm_yaml) {
         warn!(realm = realm_name, error = %e, "apply_diff: RBAC reconciliation failed");
     }
 }

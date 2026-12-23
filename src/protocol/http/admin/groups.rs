@@ -15,7 +15,7 @@ use super::super::{
 };
 use super::common::{reject_system_realm_write, require_group_in_realm, PaginationParams};
 use super::roles::parse_user_id_path;
-use crate::protocol::role_ceiling::Grant;
+use crate::protocol::role_ceiling::{Grant, Recipient};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -194,6 +194,18 @@ pub(super) async fn admin_update_group(
         Ok(g) => g,
         Err(e) => return e.into_response(),
     };
+    if let Some(slug) = &body.slug {
+        let group = match state.rbac.get_group(&auth.realm_id, &group_id) {
+            Ok(group) => group,
+            Err(e) => return rbac_error_to_response(&e).into_response(),
+        };
+        if group.is_some_and(|group| group.slug != *slug) {
+            let to = Recipient::Group(&group_id);
+            if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [], to).await {
+                return refusal;
+            }
+        }
+    }
     match state.rbac.update_group(
         &auth.realm_id,
         &group_id,
@@ -328,19 +340,16 @@ pub(super) async fn admin_add_group_member(
                 .into_response();
         }
     };
-    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Group(&group_id)]) {
-        return refusal;
-    }
-    if let Err(e) = crate::protocol::admin_auth::check_member_admin_ceiling(
-        &state.identity,
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &member,
-        &auth.permissions,
-    )
-    .await
+    if let Err(refusal) = auth
+        .may_grant(
+            &state,
+            &auth.realm_id,
+            [Grant::Group(&group_id)],
+            Recipient::Member(&member),
+        )
+        .await
     {
-        return ceiling_refusal(e).into_response();
+        return refusal;
     }
     match state
         .rbac

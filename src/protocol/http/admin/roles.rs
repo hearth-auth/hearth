@@ -18,7 +18,7 @@ use super::super::{
 };
 use super::common::{require_user_in_realm, PaginationParams};
 use super::gate::{Admin, CallerTenantRealm, RealmAdmin};
-use crate::protocol::role_ceiling::Grant;
+use crate::protocol::role_ceiling::{Grant, Recipient};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -154,11 +154,9 @@ pub(super) async fn admin_create_role(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    if let Err(refusal) = auth.may_grant(
-        &state,
-        &auth.realm_id,
-        definition_grants(&permissions, &parent_roles),
-    ) {
+    let grants = definition_grants(&permissions, &parent_roles);
+    let to = Recipient::Nobody;
+    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, grants, to).await {
         return refusal;
     }
     match state.rbac.create_role(
@@ -227,13 +225,6 @@ pub(super) async fn admin_update_role(
         }
         None => None,
     };
-    let grants = definition_grants(
-        permissions.as_deref().unwrap_or_default(),
-        parent_roles.as_deref().unwrap_or_default(),
-    );
-    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, grants) {
-        return refusal;
-    }
     let update = UpdateRoleRequest {
         name: body.name,
         description: body.description,
@@ -242,17 +233,16 @@ pub(super) async fn admin_update_role(
         scope_kind: None,
         status: None,
     };
-    if let Err(e) = crate::protocol::admin_auth::check_role_change_admin_ceiling(
-        &state.identity,
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &role_id,
-        crate::protocol::admin_auth::RoleChange::Update(&update),
-        &auth.permissions,
-    )
-    .await
+    let grants = definition_grants(
+        update.permissions.as_deref().unwrap_or_default(),
+        update.parent_roles.as_deref().unwrap_or_default(),
+    );
+    let holders = Recipient::HoldersOf(&role_id, &update);
+    if let Err(refusal) = auth
+        .may_grant(&state, &auth.realm_id, grants, holders)
+        .await
     {
-        return ceiling_refusal(e).into_response();
+        return refusal;
     }
     match state.rbac.update_role(&auth.realm_id, &role_id, &update) {
         Ok(role) => {
@@ -336,7 +326,15 @@ pub(super) async fn admin_assign_role(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [Grant::Role(&role_id)]) {
+    if let Err(refusal) = auth
+        .may_grant(
+            &state,
+            &auth.realm_id,
+            [Grant::Role(&role_id)],
+            Recipient::User(&user_id),
+        )
+        .await
+    {
         return refusal;
     }
     let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
