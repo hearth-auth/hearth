@@ -424,7 +424,7 @@ pub async fn admin_org_member_assign_role(
                 target.id(),
                 &user_id,
                 true,
-                "organization",
+                "org",
                 &oid,
                 &form.role_id,
             );

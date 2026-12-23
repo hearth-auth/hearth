@@ -898,7 +898,7 @@ fn mirror_org_member_added(
         realm_id,
         user_id,
         true,
-        "organization",
+        "org",
         &org_id.as_uuid().to_string(),
         relation,
     );
@@ -924,7 +924,7 @@ fn mirror_org_role_changed(
         realm_id,
         user_id,
         false,
-        "organization",
+        "org",
         &org_id.as_uuid().to_string(),
         old_rel,
     );
@@ -934,7 +934,7 @@ fn mirror_org_role_changed(
         realm_id,
         user_id,
         true,
-        "organization",
+        "org",
         &org_id.as_uuid().to_string(),
         new_rel,
     );
@@ -955,7 +955,7 @@ fn mirror_org_member_removed(
         realm_id,
         user_id,
         false,
-        "organization",
+        "org",
         &org_id.as_uuid().to_string(),
         relation,
     );

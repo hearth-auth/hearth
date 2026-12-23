@@ -81,7 +81,7 @@ pub(super) fn remove_held_role(
     };
     let (object_type, object_id) = match &held.scope {
         Scope::Realm => (subject_type, subject_id),
-        Scope::Org { org_id } => ("organization", org_id.as_uuid()),
+        Scope::Org { org_id } => ("org", org_id.as_uuid()),
     };
     record_change(
         state,
