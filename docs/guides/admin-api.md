@@ -32,14 +32,21 @@ include those it holds only through an organization-scoped role or grant. The ru
 - sessions and consents: `GET /admin/users/{id}/sessions`, `DELETE /admin/sessions/{id}`,
   `GET /admin/users/{id}/consents`, `DELETE /admin/users/{id}/consents/{client_id}`;
 - organizations: `DELETE /admin/organizations/{id}` and SCIM `DELETE /Groups/{id}` (every member
-  of the organization), and SCIM `PUT`/`PATCH /Groups/{id}` (every member the change
-  removes). Leaving an organization strips the admin permissions a user holds only in it;
+  of the organization), and SCIM `POST /Groups`, `PUT`/`PATCH /Groups/{id}` (every member the
+  change adds or removes). Leaving an organization strips the admin permissions a user holds only in it;
+- a new slug for a group: `PATCH /admin/groups/{id}` (every user the group holds at any depth);
 - role definitions: `PATCH /admin/roles/{id}`, `DELETE /admin/roles/{id}`, when the change removes an admin permission from the role's effective set — by
   replacing its permissions or parents, by deleting it, or by renaming it. Every holder is checked: users assigned the role or a role that
   inherits from it, members of groups assigned one, and users holding one as an extra
   organization role. An edit that only adds permissions or parents is refused only when it would take a
   holder who outranks the caller over a token limit (100 permissions, 50 roles), with the same
   `error_description` as above. What the edit takes away is not counted off.
+  A role without admin permissions is shared: whoever manages roles may take permissions from it or
+  delete it, also while a stronger administrator holds it.
+
+A role that was taken out of `hearth.yaml`, or that holds a permission taken out of it, counts with
+everything on its record when an admin without `hearth.admin` gives it to somebody or makes it a
+parent. It works again when it returns to the file.
 
 A chain of parent roles, and of nested groups, is at most 10 levels deep. A request that would make
 a longer one answers `413 resource_exhausted`. A chain that is already longer can still be changed,

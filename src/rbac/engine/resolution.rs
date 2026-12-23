@@ -53,7 +53,7 @@ impl ResolutionEngine for EmbeddedRbacEngine {
         realm_id: &RealmId,
         role_id: &RoleId,
     ) -> Result<Vec<Permission>, RbacError> {
-        Ok(resolve::expand_role_permissions(self, realm_id, role_id)?
+        Ok(resolve::permissions_on_record(self, realm_id, role_id)?
             .into_iter()
             .collect())
     }
@@ -71,7 +71,7 @@ impl ResolutionEngine for EmbeddedRbacEngine {
                 continue;
             }
             for assignment in self.group_assignments(realm_id, &gid)? {
-                conferred.extend(resolve::expand_role_permissions(
+                conferred.extend(resolve::permissions_on_record(
                     self,
                     realm_id,
                     &assignment.role_id,
