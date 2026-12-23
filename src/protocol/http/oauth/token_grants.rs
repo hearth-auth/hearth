@@ -43,9 +43,10 @@ pub(super) async fn token_exchange(
     headers: HeaderMap,
     JsonOrForm(mut body): JsonOrForm<HttpTokenRequest>,
 ) -> Response {
+    let now_secs = state.clock.now().as_secs();
     let realm_id = match extract_realm_id(&headers) {
         Ok(id) => id,
-        Err(e) => return e.into_response(),
+        Err(e) => return with_dpop_nonce(e.into_response(), &state.dpop.current_nonce(now_secs)),
     };
     backfill_client_id(
         &headers,
@@ -62,8 +63,12 @@ pub(super) async fn token_exchange(
     if let Some(client_id) = client_id {
         apply_cors_to_response(&mut resp, &state, &realm_id, &client_id, &headers).await;
     }
-    let nonce = current_token_dpop_nonce(&state, &realm_id, state.clock.now().as_secs()).await;
-    if let Ok(val) = axum::http::HeaderValue::from_str(&nonce) {
+    let nonce = current_token_dpop_nonce(&state, &realm_id, now_secs).await;
+    with_dpop_nonce(resp, &nonce)
+}
+
+fn with_dpop_nonce(mut resp: Response, nonce: &str) -> Response {
+    if let Ok(val) = axum::http::HeaderValue::from_str(nonce) {
         resp.headers_mut().insert("DPoP-Nonce", val);
     }
     resp

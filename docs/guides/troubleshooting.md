@@ -291,7 +291,7 @@ curl -X PATCH http://127.0.0.1:8420/admin/applications/<client-id> \
   -d '{"cors_origins": ["https://app.example.com"]}'
 ```
 
-It covers `/token`, `/revoke`, `/introspect` and `/device_authorization`, at the root and under `/realms/{realm_name}`. A client declared in `hearth.yaml` cannot be changed this way (`409`): serve your app and Hearth from one origin through a proxy, or register the client through the admin API.
+It covers `/token`, `/revoke`, `/introspect` and `/device_authorization`, at the root and under `/realms/{realm_name}`. It works for a client declared in `hearth.yaml` too: the file has no key for the list, and a config reload keeps it.
 
 **Do not use `*` as an allowed origin** in production — Hearth does not support wildcard origins because doing so would allow any site to make authenticated cross-origin requests.
 
