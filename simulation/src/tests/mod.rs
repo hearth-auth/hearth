@@ -5,6 +5,7 @@ mod audit_crash;
 mod cluster_chaos;
 mod cluster_failover;
 mod migration_crash;
+mod power_loss;
 mod put_if_absent_durability;
 mod rbac_concurrent_assignments;
 mod realm_concurrent_io;
