@@ -4,12 +4,14 @@ use std::sync::Arc;
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use hearth::audit::{AuditAction, AuditEngine, CreateAuditEvent};
-use hearth::core::{RealmId, SessionId};
+use hearth::core::{Clock as _, RealmId, SessionId, SystemClock};
+use hearth::identity::audit_prune::prune_all_realms;
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, UpdateUserRequest, UserStatus,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, UpdateUserRequest,
+    UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Subject};
@@ -42,6 +44,7 @@ struct Rig {
     audit: Arc<dyn AuditEngine>,
     tenant_realm_id: RealmId,
     webhook: Arc<dyn WebhookEngine>,
+    storage: Arc<dyn StorageEngine>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -177,6 +180,7 @@ fn build_rig() -> Rig {
         audit: Arc::clone(&audit),
         tenant_realm_id: tenant.id().clone(),
         webhook,
+        storage,
     }
 }
 
@@ -768,4 +772,61 @@ async fn audit_list_marks_the_filtered_action_as_selected() {
         body.contains(r#"<option value="user_deleted">"#),
         "the other actions must still be listed"
     );
+}
+
+#[tokio::test]
+async fn a_retention_longer_than_the_time_since_1970_deletes_nothing() {
+    let rig = build_rig();
+    let csrf = "csrf-prune";
+    for days in [20_000, 20_800, 36_500, u32::MAX] {
+        let name = format!("kept-{days}");
+        let config = RealmConfig {
+            audit_retention_days: Some(days),
+            ..RealmConfig::default()
+        };
+        let realm = rig
+            .identity
+            .create_realm(&CreateRealmRequest {
+                name: name.clone(),
+                config: Some(config),
+            })
+            .expect("realm");
+        for _ in 0..3 {
+            rig.audit
+                .append(&CreateAuditEvent {
+                    realm_id: realm.id().clone(),
+                    actor: "system".to_string(),
+                    action: AuditAction::UserCreated,
+                    resource_type: "user".to_string(),
+                    resource_id: "u".to_string(),
+                    metadata: None,
+                })
+                .expect("append");
+        }
+        let held = rig.audit.count_events(realm.id()).expect("count");
+
+        let now = SystemClock.now();
+        prune_all_realms(
+            rig.audit.as_ref(),
+            rig.identity.as_ref(),
+            rig.storage.as_ref(),
+            now,
+        );
+        let after_the_daily_prune = rig.audit.count_events(realm.id()).expect("count");
+        assert_eq!(after_the_daily_prune, held, "daily prune, {days} days");
+
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/ui/admin/api/realms/{name}/audit/prune"))
+            .header(header::COOKIE, admin_cookie(&rig, csrf))
+            .header("x-csrf-token", csrf)
+            .body(Body::empty())
+            .expect("request");
+        let answer = rig.app.clone().oneshot(request).await.expect("answer");
+        assert_eq!(answer.status(), StatusCode::OK, "{days} days");
+        let body = to_bytes(answer.into_body(), 1 << 16).await.expect("body");
+        assert_eq!(&body[..], br#"{"deleted":0}"#, "prune button, {days} days");
+        let after_the_button = rig.audit.count_events(realm.id()).expect("count");
+        assert_eq!(after_the_button, held + 1, "prune button, {days} days");
+    }
 }
