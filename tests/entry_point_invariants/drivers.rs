@@ -765,6 +765,7 @@ fn register_upstream(fx: &Fx, kind: IdpKind, trust_asserted_email: bool) -> IdpI
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email,
+            allow_new_users: true,
             apple: None,
             created_at: Timestamp::from_micros(0),
             updated_at: Timestamp::from_micros(0),

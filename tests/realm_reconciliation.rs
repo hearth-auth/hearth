@@ -264,6 +264,7 @@ async fn reconcile_federation_wires_claim_mappings_to_idp() {
             sign_authn_requests: None,
             want_assertions_signed: None,
             trust_asserted_email: None,
+            allow_new_users: false,
             attribute_map: None,
         },
     );
@@ -519,6 +520,7 @@ async fn reconcile_federation_carries_trust_asserted_email_to_the_idp() {
                     "-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----".to_string(),
                 ),
                 trust_asserted_email: trust,
+                allow_new_users: name == "corp-okta",
                 ..FederationProviderYaml::default_oidc()
             },
         );
@@ -564,6 +566,11 @@ async fn reconcile_federation_carries_trust_asserted_email_to_the_idp() {
         "an omitted trust_asserted_email must default to false: turning it on \
          lets the upstream IdP claim any address in the realm"
     );
+    assert!(
+        okta.allow_new_users,
+        "allow_new_users reaches the connector"
+    );
+    assert!(!adfs.allow_new_users);
 }
 
 #[tokio::test]
@@ -780,4 +787,122 @@ async fn no_file_can_archive_an_organization_that_was_created_at_runtime() {
             .expect("the organization is still there");
         assert_eq!(stored.status(), OrganizationStatus::Active, "{file}");
     }
+}
+
+#[derive(Clone, Default)]
+struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLog {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_reload_logs_how_many_holders_it_takes_over_a_token_limit() {
+    use hearth::core::{OrganizationId, UserId};
+    use hearth::rbac::{AssignRoleRequest, CreateGroupRequest, GroupMember, Scope, Subject};
+
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let reload = |permissions: usize| {
+        let names: Vec<String> = (0..permissions).map(|n| format!("docs.p{n}")).collect();
+        let role =
+            |name: &str, permissions: &[String], parents: &[&str]| hearth::config::RoleYamlConfig {
+                name: name.to_string(),
+                description: None,
+                permissions: permissions.to_vec(),
+                parents: parents.iter().map(ToString::to_string).collect(),
+                scope_kind: Some("any".to_string()),
+            };
+        let realm = RealmYamlConfig {
+            permissions: Some(
+                names
+                    .iter()
+                    .map(|name| hearth::config::PermissionYamlConfig {
+                        name: name.clone(),
+                        display_name: name.clone(),
+                        description: None,
+                        category: None,
+                    })
+                    .collect(),
+            ),
+            roles: Some(vec![
+                role("base", &names, &[]),
+                role("editor", &[], &["base"]),
+                role("other", &names[..1], &[]),
+            ]),
+            ..RealmYamlConfig::default()
+        };
+        let config = config_with_realms(Some(HashMap::from([("portal".to_string(), realm)])));
+        let log = CapturedLog::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            reconcile_realms(harness.identity(), harness.authz(), &config).expect("reload");
+        });
+        let bytes = log.0.lock().expect("log").clone();
+        let text = String::from_utf8(bytes).expect("utf8");
+        text.lines()
+            .filter(|line| line.contains("over a token limit"))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(reload(50), [] as [&str; 0]);
+
+    let realm = harness.identity().get_realm_by_name("portal");
+    let realm = realm.expect("get").expect("portal").id().clone();
+    let rbac = harness.rbac();
+    let assign = |subject: Subject, role: &str| {
+        let role = rbac.get_role_by_name(&realm, role).expect("lookup");
+        let req = AssignRoleRequest {
+            subject,
+            role_id: role.expect("role").id,
+            scope: Scope::Realm,
+            assigned_by: None,
+        };
+        rbac.assign_role(&realm, &req).expect("assign");
+    };
+    let users: Vec<UserId> = (0..4).map(|_| UserId::generate()).collect();
+    assign(Subject::User(users[0].clone()), "editor");
+    let req = CreateGroupRequest {
+        name: "staff".to_string(),
+        slug: "staff".to_string(),
+        description: None,
+    };
+    let group = rbac.create_group(&realm, &req).expect("group").id;
+    let member = GroupMember::User(users[1].clone());
+    rbac.add_group_member(&realm, &group, &member)
+        .expect("member");
+    assign(Subject::Group(group), "base");
+    rbac.add_additional_role(
+        &realm,
+        &OrganizationId::generate(),
+        &users[2],
+        "editor",
+        None,
+    )
+    .expect("extra role");
+    assign(Subject::User(users[3].clone()), "other");
+
+    let logged = reload(101);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    for part in ["users=3", "limit=permissions_per_token", "limit_value=100"] {
+        assert!(logged[0].contains(part), "{part}: {logged:?}");
+    }
+    for user in &users[..3] {
+        assert!(!logged[0].contains(&user.to_string()), "{logged:?}");
+    }
+    assert_eq!(
+        reload(101),
+        [] as [&str; 0],
+        "an unchanged file says nothing"
+    );
 }

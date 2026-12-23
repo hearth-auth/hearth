@@ -1417,7 +1417,7 @@ paths:
         content: {application/json: {schema: {$ref: '#/components/schemas/AdminAddAdditionalRoleRequest'}}}
       responses:
         "204": {description: Added}
-        "403": {description: The role holds permissions the caller lacks}
+        "403": {description: "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"}
         "404": {description: "No such organization, user or role"}
         "409": {description: The user is not a member of the organization}
   /admin/organizations/{id}/members/{user_id}/roles/{role_name}:
@@ -1486,6 +1486,7 @@ paths:
           description: The updated role
           content: {application/json: {schema: {$ref: '#/components/schemas/AdminRole'}}}
         "400": {description: "Invalid field, or `cycle_detected`: the role would inherit from itself"}
+        "403": {description: "The role would hold permissions the caller lacks, or the change takes an admin permission from somebody who outranks the caller, or takes such a holder over a token limit"}
         "404": {description: No such role in the realm}
         "413": {description: "`resource_exhausted`: the chain of parent roles would be more than 10 levels deep"}
     delete:
@@ -1612,7 +1613,7 @@ paths:
         "201":
           description: The new assignment
           content: {application/json: {schema: {$ref: '#/components/schemas/AdminRoleAssignment'}}}
-        "403": {description: The role holds permissions the caller lacks}
+        "403": {description: "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"}
         "404": {description: No such user or role in the realm}
   /admin/audit:
     get:
@@ -1660,7 +1661,7 @@ paths:
         - {name: id, in: path, required: true, schema: {type: string}}
       responses:
         "201": {description: The role assignment}
-        "403": {description: The role holds permissions the caller lacks}
+        "403": {description: "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"}
         "404": {description: No such group or organization}
   /admin/roles/{id}/members:
     get:
@@ -1689,7 +1690,7 @@ paths:
       tags: [Admin]
       responses:
         "201": {description: The grant}
-        "403": {description: The caller does not hold the permission}
+        "403": {description: "The caller does not hold the permission, or the user holds admin permissions the caller lacks"}
         "404": {description: No such user or organization}
   /admin/users/{id}/permissions/{permission}:
     delete:
