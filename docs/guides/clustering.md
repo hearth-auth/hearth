@@ -87,24 +87,30 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   `raft.db`, to every node and start them again. One limit: users and sessions
   of the other realms are not compared, so take every copy from the same stopped
   store.
-* **A node with data refuses a cluster that was not formed from the same data.**
-  It stores no vote and no log entry of that cluster, keeps its data, answers
-  `/readyz` `503` and logs `OTHER_DATA` with what to do, about every 30 seconds.
-  To keep its data, stop every node, replace the data directory of each other
-  node by a copy of its data directory (without `raft.db`) and start them again.
-  To keep the data of the cluster, start the refusing node on an empty data
-  directory. So a single server grows into a cluster safely: whichever ID the
-  new, empty machines have, no cluster forms until they hold a copy of its data.
-* **An empty node does not start beside a cluster.** A node that starts for the
-  first time asks its `cluster.peers`. When a peer answers that it already
-  belongs to a cluster, the node ends with an error that names the peer. If it
-  was a member and lost its store, it has forgotten its votes:
-  [replace it by a new node ID](#replace-a-dead-voter). If it is new, set
-  `cluster.join_existing`. A node asks only once: a restart, and a node with
-  `cluster.join_existing`, do not ask. Not detected: a wiped member whose peers
-  all stay silent at its first start, and one that starts on a copy of the data
-  the cluster was formed from. So never start a member's ID without its own data
-  directory.
+* **A new node takes part in no cluster before it has asked its peers.** On its
+  first start, a node asks every peer in `cluster.peers` whether it belongs to a
+  cluster. Until all have answered no, it neither votes nor accepts a log entry,
+  and about every 30 seconds it logs the peers that did not answer. When one
+  answers yes, the process ends with an error that names the peer. If the node
+  was a member and lost its data directory, it has forgotten its votes and writes
+  that it had acknowledged: [replace it by a new node ID](#replace-a-dead-voter).
+  If it was never a member, set `cluster.join_existing`. When every peer has
+  answered no, the node records that in `raft.db` and does not ask again.
+* **A member that lost its data ends, also with `cluster.join_existing`.** When
+  its cluster still counts it as a voter, the process ends with the same advice.
+  Not detected: a member that starts on an older copy of its own data directory
+  that contains `raft.db`, such as a disk snapshot. So never start a member's ID
+  without its own, current data directory.
+* **An added node with other data does not join.** A node with
+  `cluster.join_existing` whose data is not the data the cluster was formed from
+  stores no log entry of the cluster, keeps its data, answers `/readyz` `503` and
+  logs `OTHER_DATA` with what to do, about every 30 seconds. To keep its data,
+  stop every node, replace the data directory of each other node by a copy of its
+  data directory (without `raft.db`) and start them again. To keep the data of
+  the cluster, start the refusing node on an empty data directory if it was never
+  a member; [replace it by a new node ID](#replace-a-dead-voter) if it was one.
+* **A single server grows into a cluster safely.** Whichever ID the new, empty
+  machines have, no cluster forms until they hold a copy of its data.
 * **`/readyz` in cluster mode** answers `503` with `"cluster": "no_leader"`
   while the node knows no leader, and with `"cluster": "no_quorum"` while it
   leads but no quorum has acknowledged it for over 3 s. A node restarted on
@@ -584,8 +590,8 @@ first add can answer `503` `HEARTH_CLUSTER_UNAVAILABLE` until the leader's
 snapshot is built (about 44 s for 1M users) and adds nothing: retry the add
 (the `hearth cluster members add` CLI retries it).
 
-Without the key, a new node does not start when one of its `peers` answers that
-it belongs to a cluster. Once the node has joined, the key has no effect: remove it,
+Without the key, a new node ends when one of its `peers` answers that it belongs
+to a cluster. Once the node has joined, the key has no effect: remove it,
 and set `cluster.peers` to the cluster's other voters (see below).
 
 #### `cluster.peers` after a membership change

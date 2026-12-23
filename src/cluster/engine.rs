@@ -11,7 +11,7 @@ use tracing::{info, warn};
 use crate::cluster::leader_stamps::LeaderStamps;
 use crate::cluster::log_store::{ClusterIdentity, HearthLogStore, RemovedMark};
 use crate::cluster::network::{HearthNetworkFactory, LeaderForwarder, PeerFaults};
-use crate::cluster::peer_identity::PeerStanding;
+use crate::cluster::peer_identity::{FirstStart, PeerStanding};
 use crate::cluster::peers_drift;
 use crate::cluster::read_gate::{ReadGate, Refusal};
 use crate::cluster::removal::{self, Removal};
@@ -126,6 +126,22 @@ pub enum ClusterError {
     )]
     PeerDataDiffers { peers: String },
 
+    #[error(
+        "this node has no record of a cluster, and node {peer} already belongs to one, so this \
+         node ends before it takes part in it. If node {node_id} was a member and lost its data \
+         directory, replace it by a new node ID with `hearth cluster members replace`. If it was \
+         never a member, set cluster.join_existing and add it with `hearth cluster members add`"
+    )]
+    PeersHaveACluster { node_id: u64, peer: u64 },
+
+    #[error(
+        "node {peer} counts this node, {node_id}, as a voter of its cluster, and this node has no \
+         record of that cluster: it lost its data directory, and with it votes and writes that it \
+         had acknowledged. Do not start it under this ID again: replace it by a new node ID with \
+         `hearth cluster members replace`"
+    )]
+    LostItsStore { node_id: u64, peer: u64 },
+
     #[error("this node is already stepping down")]
     StepDownInProgress,
 
@@ -178,13 +194,6 @@ pub enum ClusterBuildError {
     Tls(#[from] std::io::Error),
     #[error("failed to initialise Raft: {0}")]
     RaftInit(String),
-    #[error(
-        "this node holds no data, and node {peer} already belongs to a cluster. If node {node_id} \
-         was a member and lost its store, replace it by a new node ID with `hearth cluster \
-         members replace`. If it is new, set cluster.join_existing and add it with `hearth \
-         cluster members add`"
-    )]
-    PeersHaveACluster { node_id: u64, peer: u64 },
 }
 
 pub struct StartUpReads {
@@ -343,7 +352,9 @@ impl ClusterEngine {
             stamps: LeaderStamps::default(),
         };
 
+        let seen_members = network_factory.seen_members();
         let raft = new_raft(config.node_id, network_factory, log_store, state_machine).await?;
+        let _ = seen_members.set(raft.metrics());
         removal::start(
             &raft,
             config.node_id,
@@ -369,14 +380,7 @@ impl ClusterEngine {
         ));
 
         let initial_members = initial_members_of(config);
-        Self::self_initialise_if_designated(
-            &raft,
-            &cluster_identity,
-            &forming,
-            config,
-            &initial_members,
-        )
-        .await?;
+        forming::start(&raft, &cluster_identity, &forming, config, &initial_members).await?;
 
         info!(
             node_id = config.node_id,
@@ -408,32 +412,6 @@ impl ClusterEngine {
             peers_drift: Some(peers_drift),
             stepping_down: tokio::sync::watch::Sender::new(false),
         })
-    }
-
-    async fn self_initialise_if_designated(
-        raft: &openraft::Raft<HearthRaftConfig>,
-        cluster_identity: &Arc<ClusterIdentity>,
-        forming: &Arc<forming::Forming>,
-        config: &ClusterConfig,
-        initial_members: &BTreeMap<u64, HearthNode>,
-    ) -> Result<(), ClusterBuildError> {
-        if config.join_existing || config.peers.is_empty() {
-            return Ok(());
-        }
-        let node_id = config.node_id;
-        forming::refuse_beside_a_cluster(raft, cluster_identity, forming, node_id, initial_members)
-            .await?;
-        if initial_members.keys().copied().min() == Some(node_id) {
-            forming::self_initialise(
-                raft,
-                cluster_identity,
-                forming,
-                node_id,
-                initial_members.clone(),
-            )
-            .await;
-        }
-        Ok(())
     }
 
     pub async fn initialize_cluster(
@@ -474,7 +452,24 @@ impl ClusterEngine {
         }
     }
 
-    pub async fn core_stopped(&self) -> String {
+    pub async fn must_end(&self) -> String {
+        let never_joins = async {
+            match &self.forming {
+                Some(forming) => forming.ended().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            reason = never_joins => reason,
+            reason = self.core_stopped() => format!(
+                "this node's Raft core stopped, so it can no longer take part in its cluster: \
+                 {reason}. The process ends so that its supervisor starts it again. If it stops \
+                 again, look for a full or failing disk under `storage.data_dir`"
+            ),
+        }
+    }
+
+    async fn core_stopped(&self) -> String {
         let Some(raft) = &self.raft else {
             return std::future::pending().await;
         };
@@ -940,6 +935,17 @@ impl IncomingRpcDispatch for ClusterEngine {
 
     fn unshared_data(&self) -> Option<StoreDigest> {
         self.cluster_identity.as_ref()?.unshared_data()
+    }
+
+    fn first_start(&self) -> FirstStart {
+        let forming = self.forming.as_ref();
+        forming.map_or(FirstStart::Over, |forming| forming.first_start())
+    }
+
+    fn lost_its_store(&self, peer: u64) {
+        if let (Some(forming), Some(node_id)) = (&self.forming, self.self_node_id) {
+            forming.end(&ClusterError::LostItsStore { node_id, peer });
+        }
     }
 
     async fn adopt_cluster_id(

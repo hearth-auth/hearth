@@ -372,10 +372,14 @@ the 512 MiB budget.
 What this does not cover:
 
 - A node restarted by hand under its old, still-member ID on an empty data directory has
-  forgotten its Raft vote. Raft's safety proof assumes a node never forgets its vote. The node
-  does not start when a peer answers that it belongs to a cluster. Nothing detects it when no
-  peer answers at that start, or when it starts on a copy of the data the cluster was formed
-  from: it has the right certificate and adopts the cluster ID. The guides forbid it: a
+  forgotten its Raft vote. Raft's safety proof assumes a node never forgets its vote. So a node
+  without a cluster ID takes no part in Raft, votes included, until every peer in its
+  `cluster.peers` has answered that it belongs to no cluster, and its process ends when one
+  answers that it does. With `cluster.join_existing` it never votes before it has a cluster ID,
+  and its process ends when the sender of a Raft RPC counts it as a voter. Not detected: a node
+  that starts on an older copy of its own data directory with `raft.db` (a disk snapshot, a file
+  backup), which holds a cluster ID and an older vote; and a node with `cluster.join_existing`
+  whose leader runs a release that does not send the role. The guides forbid it: a
   replacement always gets a new ID.
 - Since #988, a holder of a cluster-CA certificate for a node ID that is not retired, who also
   knows the cluster ID, can send `AppendEntries`, `InstallSnapshot` and `Vote`. openraft 0.9.25
@@ -423,7 +427,7 @@ Closed:
 | **G1** | R2, V2 | OpenSpec change `cluster-read-fencing` (2026-11): the read gate's contact check, the leader's quorum-ack age on each `AppendEntries`, the apply wait, and the credential checks that ask the gate before any cache. Before it, the gate measured only the unapplied backlog, and a partitioned follower or a deposed leader served reads and accepted revoked sessions with no time limit. |
 | **G2** | R3, R4 | The same change: a snapshot install holds the gate closed from before its delete phase until a contact after the cache rebuild. Before it, reads during an install saw a partly installed store. |
 | **G5** | Section 6 | OpenSpec change `cluster-membership-changes` (#942; PRs #955 to #995, 2026-11 and 2026-12): the `/admin/cluster/members` routes and the `hearth cluster members` CLI add, promote, remove and replace members on a running cluster, through joint consensus, one change at a time (section 6, W6). Before it, no code called `add_learner` or `change_membership`: a dead voter stayed a voter, and a 3-node cluster with one dead node tolerated no further failure. |
-| **G9** | Section 6 | The same change: a replacement joins as a learner under a node ID never used before, a removed ID is retired for the life of the cluster, and peers check each other's node ID and cluster ID. A wiped node that initialises a cluster of its own gets a new cluster ID, and the real cluster refuses its RPCs. Before it, the documented replacement restarted a node under its old ID on an empty data directory, which discards its saved vote; in a Jepsen `replace` run (2026-10-07) a node replicating to the wiped node aborted on an integer underflow in openraft's progress tracking. Restarting a live member's ID on an empty data directory is refused when a peer answers that it belongs to a cluster. It is not detected when no peer answers at that start, or when the directory holds a copy of the data the cluster was formed from (section 6), and stays forbidden. |
+| **G9** | Section 6 | The same change: a replacement joins as a learner under a node ID never used before, a removed ID is retired for the life of the cluster, and peers check each other's node ID and cluster ID. A wiped node that initialises a cluster of its own gets a new cluster ID, and the real cluster refuses its RPCs. Before it, the documented replacement restarted a node under its old ID on an empty data directory, which discards its saved vote; in a Jepsen `replace` run (2026-10-07) a node replicating to the wiped node aborted on an integer underflow in openraft's progress tracking. A live member's ID on a data directory without its `raft.db` takes no part in Raft, and its process ends as soon as a peer tells it that it was a member. Still not detected: an older copy of the data directory that contains `raft.db` (section 6). Both stay forbidden. |
 
 ---
 

@@ -349,6 +349,7 @@ async fn every_outgoing_rpc_carries_the_identity_metadata() {
         source: 1,
         target: 2,
         store: None,
+        target_votes: false,
     });
     let seen = peer.seen.lock().unwrap().clone();
     let rpcs: Vec<_> = seen.iter().map(|(rpc, _)| *rpc).collect();

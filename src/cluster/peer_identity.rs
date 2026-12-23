@@ -13,6 +13,7 @@ pub(crate) const CLUSTER_ID_KEY: &str = "x-hearth-cluster-id";
 pub(crate) const SOURCE_NODE_KEY: &str = "x-hearth-source-node";
 pub(crate) const TARGET_NODE_KEY: &str = "x-hearth-target-node";
 pub(crate) const STORE_KEY: &str = "x-hearth-store-digest";
+pub(crate) const TARGET_VOTES_KEY: &str = "x-hearth-target-votes";
 pub(crate) const REFUSAL_KEY: &str = "x-hearth-peer-refusal";
 
 pub const NODE_URI_PREFIX: &str = "urn:hearth:node:";
@@ -23,6 +24,7 @@ pub struct PeerClaim {
     pub source: u64,
     pub target: u64,
     pub store: Option<StoreDigest>,
+    pub target_votes: bool,
 }
 
 impl PeerClaim {
@@ -34,6 +36,9 @@ impl PeerClaim {
         }
         if let Some(Ok(value)) = self.store.map(|d| MetadataValue::try_from(hex::encode(d))) {
             metadata.insert(STORE_KEY, value);
+        }
+        if self.target_votes {
+            metadata.insert(TARGET_VOTES_KEY, MetadataValue::from_static("1"));
         }
         metadata.insert(SOURCE_NODE_KEY, MetadataValue::from(self.source));
         metadata.insert(TARGET_NODE_KEY, MetadataValue::from(self.target));
@@ -71,6 +76,7 @@ impl PeerClaim {
             source: node(SOURCE_NODE_KEY)?,
             target: node(TARGET_NODE_KEY)?,
             store,
+            target_votes: metadata.contains_key(TARGET_VOTES_KEY),
         })
     }
 }
@@ -85,10 +91,12 @@ pub enum PeerRefusal {
     NotAMember,
     Removed,
     OtherData,
+    NoClusterYet,
+    LostItsStore,
 }
 
 impl PeerRefusal {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 9] = [
         Self::MissingIdentity,
         Self::CertificateMismatch,
         Self::WrongNode,
@@ -96,6 +104,8 @@ impl PeerRefusal {
         Self::NotAMember,
         Self::Removed,
         Self::OtherData,
+        Self::NoClusterYet,
+        Self::LostItsStore,
     ];
 
     #[must_use]
@@ -108,6 +118,8 @@ impl PeerRefusal {
             Self::NotAMember => "NOT_A_MEMBER",
             Self::Removed => "REMOVED",
             Self::OtherData => "OTHER_DATA",
+            Self::NoClusterYet => "NO_CLUSTER_YET",
+            Self::LostItsStore => "LOST_ITS_STORE",
         }
     }
 
@@ -129,8 +141,19 @@ impl PeerRefusal {
                  from the same data. It did not join, and its data is unchanged. If its data is \
                  the data to keep, stop every node, replace the data directory of each other node \
                  by a copy of its data directory (without raft.db), and start them again. If the \
-                 data of the cluster is the data to keep, stop the node that refuses and start it \
-                 on an empty data directory"
+                 data of the cluster is the data to keep, stop the node that refuses. If it was \
+                 never a member of the cluster, start it on an empty data directory. If it was \
+                 one, replace it by a new node ID with `hearth cluster members replace`"
+            }
+            Self::NoClusterYet => {
+                "the node that refuses belongs to no cluster yet and does not know that it may \
+                 take part in this one: it is still asking its peers whether they belong to a \
+                 cluster, or it has cluster.join_existing set and has not joined"
+            }
+            Self::LostItsStore => {
+                "the node that refuses is a voter of the sender's cluster and has no record of \
+                 it: it lost its data directory, and with it votes and writes that it had \
+                 acknowledged. Replace it by a new node ID with `hearth cluster members replace`"
             }
         }
     }
@@ -197,9 +220,17 @@ pub enum Admission {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstStart {
+    Over,
+    AsksItsPeers,
+    JoinsOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalPeer {
     pub node_id: u64,
     pub cluster_id: Option<ClusterId>,
+    pub first_start: FirstStart,
     pub unshared_data: Option<StoreDigest>,
 }
 
@@ -222,6 +253,16 @@ pub fn admit(
         (None, Some(theirs)) if rpc.is_from_leader() => Some(theirs),
         (None, _) => None,
     };
+    if rpc.is_raft() && local.cluster_id.is_none() {
+        match local.first_start {
+            FirstStart::JoinsOnly if claim.target_votes => return Err(PeerRefusal::LostItsStore),
+            FirstStart::JoinsOnly if rpc.is_from_leader() => {}
+            FirstStart::Over => {}
+            FirstStart::AsksItsPeers | FirstStart::JoinsOnly => {
+                return Err(PeerRefusal::NoClusterYet)
+            }
+        }
+    }
     if rpc.is_raft() && local.unshared_data.is_some() && local.unshared_data != claim.store {
         return Err(PeerRefusal::OtherData);
     }
@@ -447,6 +488,7 @@ mod tests {
         LocalPeer {
             node_id: 2,
             cluster_id,
+            first_start: FirstStart::Over,
             unshared_data: None,
         }
     }
@@ -457,7 +499,39 @@ mod tests {
             source,
             target,
             store: None,
+            target_votes: false,
         }
+    }
+
+    #[test]
+    fn a_node_without_a_cluster_takes_part_in_raft_only_when_it_may() {
+        use FirstStart::{AsksItsPeers, JoinsOnly, Over};
+        use PeerRefusal::{LostItsStore, NoClusterYet};
+        let got = |first_start, target_votes, rpc| {
+            let local = LocalPeer {
+                first_start,
+                ..local(None)
+            };
+            let claim = PeerClaim {
+                target_votes,
+                ..claim(Some(A), 1, 2)
+            };
+            admit(local, &claim, Some(1), rpc, member).err()
+        };
+        let (append, snapshot) = (PeerRpc::AppendEntries, PeerRpc::InstallSnapshot);
+        for votes in [false, true] {
+            for rpc in [append, snapshot, PeerRpc::Vote] {
+                assert_eq!(got(AsksItsPeers, votes, rpc), Some(NoClusterYet));
+                assert_eq!(got(Over, votes, rpc), None);
+            }
+            assert_eq!(got(AsksItsPeers, votes, PeerRpc::GetNodeInfo), None);
+        }
+        for rpc in [append, snapshot, PeerRpc::Vote] {
+            assert_eq!(got(JoinsOnly, true, rpc), Some(LostItsStore));
+        }
+        assert_eq!(got(JoinsOnly, false, PeerRpc::Vote), Some(NoClusterYet));
+        assert_eq!(got(JoinsOnly, false, append), None);
+        assert_eq!(got(JoinsOnly, false, snapshot), None);
     }
 
     #[test]
@@ -495,9 +569,10 @@ mod tests {
     }
 
     #[test]
-    fn the_store_digest_survives_the_metadata() {
+    fn the_store_digest_and_the_role_survive_the_metadata() {
         let sent = PeerClaim {
             store: Some([0xA7; 32]),
+            target_votes: true,
             ..claim(Some(A), 1, 2)
         };
         let mut md = MetadataMap::new();

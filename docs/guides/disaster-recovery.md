@@ -549,9 +549,9 @@ Known causes:
 
 1. **A node was started with an empty data directory under its old node
    ID.** The data directory holds `raft.db`, so the node has forgotten its
-   Raft vote, and if it has the lowest node ID it starts a cluster of its
-   own ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9). This is the most
-   likely cause, because older revisions of these guides told operators
+   Raft vote ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9). A node of this
+   release then ends with an error; a node of an earlier release goes on.
+   This is the most likely cause, because older revisions of these guides told operators
    to replace a node this way.
 2. **A node was restored from a backup on its own**, so its state comes
    from a different point than its peers.

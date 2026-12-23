@@ -10,7 +10,7 @@ use cluster_fixture::{
     blocking, counter, realm, wait_converged, wait_for_leader, Node, ThreeNodes,
 };
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, CreateAuditEvent, EmbeddedAuditEngine};
-use hearth::cluster::peer_identity::PeerStanding;
+use hearth::cluster::peer_identity::{FirstStart, PeerStanding};
 use hearth::cluster::{
     ClusterEngine, ClusterId, FollowerStamp, ForwardDeadline, IncomingRpcDispatch, LeaderRpcAnswer,
     NodeInfo, StoreDigest,
@@ -773,6 +773,14 @@ impl IncomingRpcDispatch for HeldAdoption {
 
     fn unshared_data(&self) -> Option<StoreDigest> {
         IncomingRpcDispatch::unshared_data(&*self.engine)
+    }
+
+    fn first_start(&self) -> FirstStart {
+        IncomingRpcDispatch::first_start(&*self.engine)
+    }
+
+    fn lost_its_store(&self, peer: u64) {
+        IncomingRpcDispatch::lost_its_store(&*self.engine, peer);
     }
 
     async fn adopt_cluster_id(

@@ -299,6 +299,7 @@ async fn accepted_heartbeat(
         source: 1,
         target: 2,
         store: None,
+        target_votes: false,
     }
     .stamp(&mut md);
     let certs = vec![CertificateDer::from(ca.leaf_for_node(1).der)];
@@ -383,6 +384,7 @@ async fn a_pristine_node_adopts_a_cluster_id_only_from_an_append_entries_raft_ac
         source: 1,
         target: 2,
         store: None,
+        target_votes: false,
     }
     .stamp(&mut md);
     let certs = vec![CertificateDer::from(ca.leaf_for_node(1).der)];

@@ -12,7 +12,8 @@ use tracing::{debug, info, warn};
 
 use crate::cluster::node_info::NodeInfo;
 use crate::cluster::peer_identity::{
-    admit, certificate_node_id, Admission, LocalPeer, PeerClaim, PeerRefusal, PeerRpc, PeerStanding,
+    admit, certificate_node_id, Admission, FirstStart, LocalPeer, PeerClaim, PeerRefusal, PeerRpc,
+    PeerStanding,
 };
 use crate::cluster::types::{ClusterId, FollowerStamp, ForwardDeadline, StoreDigest};
 
@@ -32,6 +33,10 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
     fn peer_standing(&self, node: u64) -> PeerStanding;
 
     fn unshared_data(&self) -> Option<StoreDigest>;
+
+    fn first_start(&self) -> FirstStart;
+
+    fn lost_its_store(&self, peer: u64);
 
     fn expect_cluster_id(&self);
 
@@ -115,12 +120,18 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         let local = LocalPeer {
             node_id: self.node_id,
             cluster_id: self.dispatch.cluster_id(),
+            first_start: self.dispatch.first_start(),
             unshared_data: self.dispatch.unshared_data(),
         };
         let admission = admit(local, &claim, cert_node, rpc, |node| {
             self.dispatch.peer_standing(node)
         })
-        .map_err(|r| self.refuse(r, Some(&claim), rpc))?;
+        .map_err(|r| {
+            if r == PeerRefusal::LostItsStore {
+                self.dispatch.lost_its_store(claim.source);
+            }
+            self.refuse(r, Some(&claim), rpc)
+        })?;
         let offered = match admission {
             Admission::AdoptClusterId(id) => {
                 self.dispatch.expect_cluster_id();
@@ -530,6 +541,12 @@ impl IncomingRpcDispatch for NoopDispatch {
         None
     }
 
+    fn first_start(&self) -> FirstStart {
+        FirstStart::Over
+    }
+
+    fn lost_its_store(&self, _peer: u64) {}
+
     fn expect_cluster_id(&self) {}
 
     async fn adopt_cluster_id(
@@ -681,6 +698,12 @@ mod tests {
             self.identity.unshared_data()
         }
 
+        fn first_start(&self) -> FirstStart {
+            FirstStart::Over
+        }
+
+        fn lost_its_store(&self, _: u64) {}
+
         async fn adopt_cluster_id(
             &self,
             id: ClusterId,
@@ -760,6 +783,7 @@ mod tests {
             source,
             target,
             store: None,
+            target_votes: false,
         }
         .stamp(&mut md);
         md

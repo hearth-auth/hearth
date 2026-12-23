@@ -1212,7 +1212,8 @@ async fn a_leader_that_stopped_with_a_backlog_starts_again() {
 }
 
 const FORMED: &str = "Raft membership initialised";
-const REFUSED: &str = "this node holds no data, and node";
+const REFUSED: &str = "this node has no record of a cluster, and node";
+const LOST_ITS_STORE: &str = "it lost its data directory, and with it votes and writes";
 const PEERS_CAN_ASK_IT: &str = "ClusterEngine initialised in cluster mode";
 
 struct ThreeOfFour {
@@ -1257,6 +1258,11 @@ impl ThreeOfFour {
     }
 
     async fn ends_beside_its_cluster(&self, id: usize, node: &mut Server) {
+        self.ends_and_says(id, node, &[REFUSED, "members replace", "join_existing"])
+            .await;
+    }
+
+    async fn ends_and_says(&self, id: usize, node: &mut Server, words: &[&str]) {
         let status = poll::eventually(Duration::from_secs(30), || {
             let ended = node.0.try_wait().expect("try_wait");
             let all = &self.all;
@@ -1265,7 +1271,7 @@ impl ThreeOfFour {
         .await;
         assert!(!status.success(), "{status}");
         let log = self.all.log_of(id as u64);
-        for word in [REFUSED, "members replace", "join_existing", "new node ID"] {
+        for word in words.iter().chain(&["new node ID"]) {
             assert!(log.contains(word), "{word}:\n{log}");
         }
         assert!(!log.contains(FORMED), "{log}");
@@ -1295,6 +1301,61 @@ impl ThreeOfFour {
             }
         })
         .await;
+    }
+
+    fn lose_the_store_of(&self, id: usize) {
+        std::fs::remove_dir_all(self.all.path().join(format!("data{id}"))).expect("lose the store");
+    }
+
+    async fn create_group(&self, on: usize, token: &str, slug: &str) {
+        let url = node_url(&self.all.nodes[on - 1], "/admin/groups");
+        let body = serde_json::json!({"name": slug, "slug": slug});
+        let (status, body) = change_until_ready(&self.all.client, &url, token, Some(body), || {
+            self.all.logs()
+        })
+        .await;
+        assert_eq!(status, 201, "create {slug}: {body}");
+    }
+
+    async fn has_groups(&self, on: usize, token: &str, slugs: &[&str]) {
+        let url = node_url(&self.all.nodes[on - 1], "/admin/groups");
+        poll::eventually(Duration::from_secs(30), async || {
+            let get = reqwest::Method::GET;
+            let (status, body) = admin_json(&self.all.client, get, &url, token, None).await;
+            let body = body.to_string();
+            let lost: Vec<_> = slugs.iter().filter(|s| !body.contains(*s)).collect();
+            if status == 200 && lost.is_empty() {
+                Ok(())
+            } else {
+                let said = format!("node {on} lost {lost:?}: {status} {body}");
+                Err(Diagnosis(move || format!("{said}\n{}", self.all.logs())))
+            }
+        })
+        .await;
+    }
+
+    async fn a_wiped_member_loses_no_write(&self, wiped: usize, away: usize, keeper: usize) {
+        const SLUGS: [&str; 3] = ["kept-one", "kept-two", "kept-three"];
+        let token = mint_token(&self.all.seed, &self.configs[0]);
+        let mut nodes = [1, 2, 3].map(|id| Some(self.start_seeded(id)));
+        self.ready(&[1, 2, 3]).await;
+        drop(nodes[away - 1].take());
+        self.ready(&[wiped, keeper]).await;
+        for slug in SLUGS {
+            self.create_group(keeper, &token, slug).await;
+        }
+        drop(nodes);
+
+        self.lose_the_store_of(wiped);
+        let mut lost = self.start(wiped);
+        self.logs_one_of(wiped, &[PEERS_CAN_ASK_IT]).await;
+        let _away = self.start(away);
+        self.ends_beside_its_cluster(wiped, &mut lost).await;
+        let _keeper = self.start(keeper);
+        self.ready(&[away, keeper]).await;
+        for id in [away, keeper] {
+            self.has_groups(id, &token, &SLUGS).await;
+        }
     }
 
     async fn follow_the_text_and_keep_the_data_of_node_2(&self, token: &str) {
@@ -1327,7 +1388,7 @@ impl ThreeOfFour {
 async fn an_empty_cluster_forms_once_every_peer_has_answered() {
     let f = ThreeOfFour::new();
     let _first = f.start(1);
-    f.node_1_logs(&["node 2: no answer", "node 3: no answer"])
+    f.node_1_logs(&["first start", "node 2: no answer", "node 3: no answer"])
         .await;
     let _second = f.start(2);
     f.no_cluster_forms().await;
@@ -1352,7 +1413,7 @@ async fn an_empty_lowest_node_forms_no_cluster_beside_a_node_that_holds_data() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_that_holds_data_refuses_a_cluster_without_that_data() {
+async fn a_node_that_holds_data_does_not_start_beside_a_cluster_without_that_data() {
     let f = ThreeOfFour::new();
     let token = mint_token(&f.all.seed, &f.configs[1]);
     let first = f.start(1);
@@ -1361,30 +1422,71 @@ async fn a_node_that_holds_data_refuses_a_cluster_without_that_data() {
     f.ready(&[1, 2, 3]).await;
 
     drop(second);
-    std::fs::remove_dir_all(f.all.path().join("data2")).expect("remove the store of node 2");
-    let second = f.start_seeded(2);
-    poll::eventually(Duration::from_secs(30), async || {
-        let log = f.all.log_of(2);
-        if log.contains("OTHER_DATA") && log.contains("replace the data directory") {
-            Ok(())
-        } else {
-            Err(Diagnosis(move || format!("node 2 did not refuse:\n{log}")))
-        }
-    })
-    .await;
-    poll::throughout(Duration::from_secs(5), async || {
-        let log = f.all.log_of(2);
-        if log.contains("joined cluster") {
-            Err(Diagnosis(move || format!("node 2 joined:\n{log}")))
-        } else {
-            Ok(())
-        }
-    })
-    .await;
+    f.lose_the_store_of(2);
+    let mut second = f.start_seeded(2);
+    f.ends_beside_its_cluster(2, &mut second).await;
     f.ready(&[1, 3]).await;
 
     drop((first, second, third));
     f.follow_the_text_and_keep_the_data_of_node_2(&token).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_added_node_that_holds_other_data_does_not_join() {
+    let f = ThreeOfFour::new();
+    let token = mint_token(&f.all.seed, &f.configs[0]);
+    let _members = [1, 2, 3].map(|id| f.start_seeded(id));
+    f.ready(&[1, 2, 3]).await;
+
+    let foreign = &f.all.nodes[3];
+    seed_operator(&f.all.path().join("data4"));
+    let config = write_joining_config(f.all.path(), foreign, std::slice::from_ref(foreign));
+    let _fourth = spawn_node(f.all.path(), foreign, &config);
+    f.all.add(&f.all.nodes[0], foreign, &token).await;
+    poll::eventually(Duration::from_secs(30), async || {
+        let log = f.all.log_of(4);
+        let words = [
+            "OTHER_DATA",
+            "replace the data directory",
+            "members replace",
+        ];
+        if words.iter().all(|word| log.contains(word)) {
+            Ok(())
+        } else {
+            Err(Diagnosis(move || format!("node 4 did not refuse:\n{log}")))
+        }
+    })
+    .await;
+    assert!(!f.all.log_of(4).contains("joined cluster"));
+    f.ready(&[1, 2, 3]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wiped_node_that_starts_before_its_peers_loses_no_write() {
+    let rounds = [(1, 3, 2), (2, 3, 1), (3, 1, 2)];
+    let round = async |(wiped, away, keeper)| {
+        let f = ThreeOfFour::new();
+        f.a_wiped_member_loses_no_write(wiped, away, keeper).await;
+    };
+    tokio::join!(round(rounds[0]), round(rounds[1]), round(rounds[2]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wiped_voter_that_still_has_join_existing_ends() {
+    let f = ThreeOfFour::new();
+    let _first = f.start_seeded(1);
+    let second = f.start_seeded(2);
+    let _third = f.start_seeded(3);
+    f.ready(&[1, 2, 3]).await;
+
+    drop(second);
+    f.lose_the_store_of(2);
+    let config = write_joining_config(f.all.path(), &f.all.nodes[1], &f.all.nodes[..3]);
+    let (mut wiped, _) = spawn_node(f.all.path(), &f.all.nodes[1], &config);
+    f.ends_and_says(2, &mut wiped, &[LOST_ITS_STORE, "members replace"])
+        .await;
+    assert!(!f.all.log_of(2).contains("joined cluster"));
+    f.ready(&[1, 3]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1438,29 +1540,6 @@ async fn a_member_that_lost_its_store_does_not_start_and_is_replaced_as_the_erro
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_node_that_stopped_before_its_first_vote_starts_again() {
-    let f = ThreeOfFour::new();
-    let second = f.start(2);
-    f.logs_one_of(2, &[PEERS_CAN_ASK_IT]).await;
-    drop(second);
-
-    let pair = [f.all.nodes[0].clone(), f.all.nodes[2].clone()];
-    let _pair = pair.each_ref().map(|node| {
-        let config = write_config(f.all.path(), node, &pair);
-        spawn_node(f.all.path(), node, &config).0
-    });
-    f.ready(&[1, 3]).await;
-
-    let mut again = f.start(2);
-    f.logs_one_of(2, &[PEERS_CAN_ASK_IT, REFUSED]).await;
-    assert!(
-        again.0.try_wait().expect("try_wait").is_none() && !f.all.log_of(2).contains(REFUSED),
-        "it never voted, so it may join:\n{}",
-        f.all.log_of(2)
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn no_node_of_a_new_cluster_is_refused_when_one_restarts_while_it_forms() {
     const JOINED: &str = "joined cluster";
     let moments = [
@@ -1478,7 +1557,15 @@ async fn no_node_of_a_new_cluster_is_refused_when_one_restarts_while_it_forms() 
             JOINED if victim == 1 => 2,
             _ => victim,
         };
-        let mut nodes = [1, 2, 3].map(|id| Some(f.start(id)));
+        let mut nodes = [None, None, None];
+        for turn in 0..3 {
+            let id = if n.is_multiple_of(2) {
+                n + turn
+            } else {
+                n + 3 - turn
+            } % 3;
+            nodes[id] = Some(f.start(id + 1));
+        }
         f.logs_one_of(watched, &[moment]).await;
         drop(nodes[victim - 1].take());
         nodes[victim - 1] = Some(f.start(victim));

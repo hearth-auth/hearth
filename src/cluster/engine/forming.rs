@@ -4,14 +4,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 use tokio::time::Instant;
 use tracing::{error, info, warn};
 
 use super::{initialize_with_cluster_id, ClusterBuildError, ClusterError, ELECTION_TIMEOUT_MAX_MS};
 use crate::cluster::log_store::ClusterIdentity;
 use crate::cluster::network::{NodeInfoClient, NodeInfoFailure};
-use crate::cluster::peer_identity::PeerRefusal;
+use crate::cluster::peer_identity::{FirstStart, PeerRefusal};
 use crate::cluster::types::{HearthNode, HearthRaftConfig, StoreDigest};
+use crate::cluster::ClusterConfig;
 use crate::core::{RealmId, NODE_LOCAL_KEY_PREFIX};
 use crate::storage::{StorageEngine, StorageError};
 
@@ -59,15 +61,24 @@ impl HeldData {
 pub(super) struct Forming {
     held: Option<HeldData>,
     client: NodeInfoClient,
+    first_start: watch::Sender<FirstStart>,
+    ended: watch::Sender<Option<String>>,
 }
 
 impl Forming {
     pub(super) fn new(held: Option<HeldData>, client: NodeInfoClient) -> Self {
-        Self { held, client }
+        Self {
+            held,
+            client,
+            first_start: watch::Sender::new(FirstStart::AsksItsPeers),
+            ended: watch::Sender::new(None),
+        }
     }
 
     pub(super) fn digest(&self) -> Option<Vec<u8>> {
-        self.held.as_ref().map(|held| held.value.to_vec())
+        let says = self.first_start() == FirstStart::Over;
+        let held = self.held.as_ref().filter(|_| says);
+        held.map(|held| held.value.to_vec())
     }
 
     fn holds_data(&self) -> bool {
@@ -80,6 +91,10 @@ impl Forming {
         members: &BTreeMap<u64, HearthNode>,
     ) -> Result<(), ClusterError> {
         let mut differ = Vec::new();
+        if self.first_start() != FirstStart::Over {
+            differ
+                .push("this node: still asking its peers whether they belong to a cluster".into());
+        }
         for (&peer, node) in members.iter().filter(|(id, _)| **id != node_id) {
             let why = match self.client.get(peer, &node.addr, PEER_WAIT).await {
                 Err(e) => e.to_string(),
@@ -87,7 +102,9 @@ impl Forming {
                     "it already belongs to a cluster".to_string()
                 }
                 Ok(info) if info.store_digest.is_none() => {
-                    "it did not say what it holds (it may run an older build)".to_string()
+                    "it did not say what it holds (it is still asking its own peers, or has \
+                     cluster.join_existing set, or runs an older build)"
+                        .to_string()
                 }
                 Ok(info) if info.store_digest == self.digest() => continue,
                 Ok(_) if self.holds_data() => "it holds other data, or none".to_string(),
@@ -103,74 +120,130 @@ impl Forming {
         })
     }
 
-    async fn peer_in_a_cluster(
+    pub(super) fn first_start(&self) -> FirstStart {
+        *self.first_start.borrow()
+    }
+
+    async fn begin(
         &self,
+        raft: &openraft::Raft<HearthRaftConfig>,
+        identity: &ClusterIdentity,
+        config: &ClusterConfig,
+    ) -> Result<(), ClusterBuildError> {
+        let over = identity.get().is_some()
+            || raft
+                .is_initialized()
+                .await
+                .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
+            || identity
+                .started_beside_no_cluster()
+                .await
+                .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
+        self.first_start.send_replace(match over {
+            true => FirstStart::Over,
+            false if config.join_existing => FirstStart::JoinsOnly,
+            false if config.peers.is_empty() => FirstStart::Over,
+            false => FirstStart::AsksItsPeers,
+        });
+        Ok(())
+    }
+
+    pub(super) fn end(&self, reason: &ClusterError) {
+        self.ended.send_replace(Some(reason.to_string()));
+    }
+
+    pub(super) async fn ended(&self) -> String {
+        let mut ended = self.ended.subscribe();
+        let reason = ended.wait_for(Option::is_some).await;
+        match reason.ok().and_then(|reason| reason.clone()) {
+            Some(reason) => reason,
+            None => std::future::pending().await,
+        }
+    }
+
+    async fn ask_every_peer(
+        &self,
+        identity: &ClusterIdentity,
         node_id: u64,
         members: &BTreeMap<u64, HearthNode>,
-    ) -> Option<u64> {
-        for (&peer, node) in members.iter().filter(|(id, _)| **id != node_id) {
-            match self.client.get(peer, &node.addr, PEER_WAIT).await {
-                Ok(info) if info.cluster_id.is_some() => return Some(peer),
-                Err(NodeInfoFailure::Refused(
-                    PeerRefusal::WrongCluster | PeerRefusal::NotAMember | PeerRefusal::Removed,
-                )) => return Some(peer),
-                _ => {}
+    ) -> bool {
+        let mut report_at = Instant::now() + PEERS_MAY_STILL_START;
+        loop {
+            let mut open = Vec::new();
+            for (&peer, node) in members.iter().filter(|(id, _)| **id != node_id) {
+                match self.client.get(peer, &node.addr, PEER_WAIT).await {
+                    Ok(info) if info.cluster_id.is_none() => {}
+                    Ok(_)
+                    | Err(NodeInfoFailure::Refused(
+                        PeerRefusal::WrongCluster | PeerRefusal::NotAMember | PeerRefusal::Removed,
+                    )) => {
+                        self.end(&ClusterError::PeersHaveACluster { node_id, peer });
+                        return false;
+                    }
+                    Err(e) => open.push(format!("node {peer}: {e}")),
+                }
             }
+            if open.is_empty() {
+                match identity.note_no_cluster().await {
+                    Ok(()) => {
+                        self.first_start.send_replace(FirstStart::Over);
+                        return true;
+                    }
+                    Err(e) => open.push(format!("raft.db: {e}")),
+                }
+            }
+            if Instant::now() >= report_at {
+                error!(
+                    node_id,
+                    waits_for = %open.join("; "),
+                    "first start: this node takes part in no cluster until every peer has \
+                     answered that it belongs to none; asking again"
+                );
+                report_at = Instant::now() + REPORT_EVERY;
+            }
+            tokio::time::sleep(RETRY_EVERY).await;
         }
-        None
     }
 }
 
-pub(super) async fn refuse_beside_a_cluster(
-    raft: &openraft::Raft<HearthRaftConfig>,
-    identity: &ClusterIdentity,
-    forming: &Forming,
-    node_id: u64,
-    members: &BTreeMap<u64, HearthNode>,
-) -> Result<(), ClusterBuildError> {
-    let log_store = |e: openraft::StorageError<u64>| ClusterBuildError::LogStore(e.to_string());
-    if forming.holds_data()
-        || identity.get().is_some()
-        || raft
-            .is_initialized()
-            .await
-            .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))?
-        || identity
-            .started_beside_no_cluster()
-            .await
-            .map_err(log_store)?
-    {
-        return Ok(());
-    }
-    if let Some(peer) = forming.peer_in_a_cluster(node_id, members).await {
-        return Err(ClusterBuildError::PeersHaveACluster { node_id, peer });
-    }
-    identity.note_no_cluster().await.map_err(log_store)
-}
-
-pub(super) async fn self_initialise(
+pub(super) async fn start(
     raft: &openraft::Raft<HearthRaftConfig>,
     identity: &Arc<ClusterIdentity>,
     forming: &Arc<Forming>,
-    node_id: u64,
-    members: BTreeMap<u64, HearthNode>,
-) {
-    match raft.is_initialized().await {
-        Ok(false) => {}
-        Ok(true) => return,
-        Err(e) => {
-            warn!(
-                error = %e,
-                "could not read Raft initialisation state; skipping self-initialisation"
-            );
-            return;
-        }
+    config: &ClusterConfig,
+    members: &BTreeMap<u64, HearthNode>,
+) -> Result<(), ClusterBuildError> {
+    forming.begin(raft, identity, config).await?;
+    if config.join_existing || config.peers.is_empty() {
+        return Ok(());
+    }
+    let node_id = config.node_id;
+    let asks = forming.first_start() == FirstStart::AsksItsPeers;
+    let forms = members.keys().next() == Some(&node_id)
+        && match raft.is_initialized().await {
+            Ok(initialised) => !initialised,
+            Err(e) => {
+                warn!(
+                    error = %e,
+                    "could not read Raft initialisation state; skipping self-initialisation"
+                );
+                false
+            }
+        };
+    if !asks && !forms {
+        return Ok(());
     }
     let (raft, identity) = (raft.clone(), Arc::clone(identity));
-    let forming = Arc::clone(forming);
+    let (forming, members) = (Arc::clone(forming), members.clone());
     tokio::spawn(async move {
-        initialise_when_peers_match(&raft, &identity, &forming, node_id, members).await;
+        if asks && !forming.ask_every_peer(&identity, node_id, &members).await {
+            return;
+        }
+        if forms {
+            initialise_when_peers_match(&raft, &identity, &forming, node_id, members).await;
+        }
     });
+    Ok(())
 }
 
 async fn initialise_when_peers_match(
