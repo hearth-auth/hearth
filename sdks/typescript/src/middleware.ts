@@ -1,6 +1,8 @@
 import {
   AuthorizationModeMismatchError,
   ConfigurationError,
+  DiscoveryError,
+  JWKSFetchError,
   TokenVerificationError,
 } from "./errors.js";
 import type { Claims } from "./claims.js";
@@ -30,19 +32,18 @@ export type PermissionChecker = (token: string) => Promise<boolean>;
 /**
  * Returns a mode-aware permission checker for the given `permission`.
  *
- * Behaviour by mode:
- * - **embedded** — verifies the JWT with `client.verifyToken()` (EdDSA signature
- *   against the realm's cached JWKS, plus `exp`, `nbf`, `iss` and `aud`) and only
- *   then checks the `permissions` claim. No per-request network traffic once the
- *   JWKS is warm. Returns `false` when the token does not verify or the claim is
- *   absent; DOES NOT fall back to network (design constraint: absence of claims ≠
- *   switch mode).
+ * Every mode first verifies the JWT with `client.verifyToken()` (EdDSA signature
+ * against the realm's cached JWKS, plus `exp`, `nbf`, `iss` and `aud`) and returns
+ * `false` when it does not verify. Then, by mode:
+ * - **embedded** — checks the `permissions` claim. No per-request network traffic
+ *   once the JWKS is warm. DOES NOT fall back to network when the claim is absent
+ *   (design constraint: absence of claims ≠ switch mode).
  * - **decision** — calls `client.authorize(token, permission, opts)` which
  *   POSTs to `POST /oauth/authorize`. Fail-closed on network/server errors.
  * - **introspection** — calls `client.introspectionClient().introspect(token)`,
- *   validates the echoed `mode` field if present, then checks the returned
- *   `permissions` array. Throws {@link AuthorizationModeMismatchError} if the
- *   server echoes a mode that differs from `opts.mode`.
+ *   validates the echoed `mode` field, then checks the returned `permissions`
+ *   array. Throws {@link AuthorizationModeMismatchError} if the server echoes no
+ *   mode, or one that differs from `opts.mode`.
  *
  * @param permission - The permission string to check (e.g. `"docs.write"`).
  * @param opts - Mode, client reference, and optional scoping parameters.
@@ -53,36 +54,43 @@ export function requirePermission(
 ): PermissionChecker {
   const { mode, client, organizationId, resource } = opts;
 
-  switch (mode) {
-    case "embedded":
-      return async (token: string): Promise<boolean> => {
-        // Verify BEFORE reading a claim. Decoding without verifying would let
-        // anyone mint `{"alg":"none"}` with any permission they liked.
-        try {
-          return (await client.verifyToken(token)).hasPermission(permission);
-        } catch {
-          return false;
-        }
-      };
+  return async (token: string): Promise<boolean> => {
+    // Verify BEFORE anything else. Decoding without verifying would let anyone
+    // mint `{"alg":"none"}` with any permission they liked, and the server's
+    // live answer does not say which API the token was issued for.
+    let claims: Claims;
+    try {
+      claims = await client.verifyToken(token);
+    } catch {
+      return false;
+    }
 
-    case "decision":
-      return async (token: string): Promise<boolean> =>
-        client.authorize(token, permission, { organizationId, resource });
+    switch (mode) {
+      case "embedded":
+        return claims.hasPermission(permission);
 
-    case "introspection":
-      return async (token: string): Promise<boolean> => {
+      case "decision":
+        return client.authorize(token, permission, { organizationId, resource });
+
+      case "introspection": {
         const ic = await client.introspectionClient();
         const result = await ic.introspect(token);
-
-        // Validate mode echo when present — catches misconfigured deployments.
-        if (result.mode !== undefined && result.mode !== "introspection") {
+        if (result.active !== true) return false;
+        if (result.mode !== "introspection") {
           throw new AuthorizationModeMismatchError("introspection", String(result.mode));
         }
+        return includes(result.permissions, permission);
+      }
 
-        if (!result.active) return false;
-        return Array.isArray(result.permissions) && result.permissions.includes(permission);
-      };
-  }
+      default:
+        return false;
+    }
+  };
+}
+
+/** Whether `list` is an array that holds `value`. */
+function includes(list: unknown, value: string): boolean {
+  return Array.isArray(list) && list.includes(value);
 }
 
 // ── Request middleware (Express, Fastify, Next.js) ─────────────────────────
@@ -97,27 +105,35 @@ export interface HearthMiddlewareOptions extends AuthorizePermissionOptions {
    *
    * - `"embedded"` — read `permissions` from the verified JWT. No network call.
    * - `"introspection"` — introspect the token on every request. An inactive
-   *   token answers 401; a missing live permission, a different echoed mode or
-   *   a failed introspection call answers 403.
+   *   token answers 401; a missing live role or permission, a missing or
+   *   different echoed mode, or a failed introspection call answers 403.
    * - `"decision"` — ask `POST /oauth/authorize` for `requiredPermission` on
-   *   every request. Any failure counts as a denial (403).
+   *   every request. Any failure counts as a denial (403). Needs
+   *   `requiredPermission`, and refuses `requiredRole`: the endpoint decides
+   *   permissions only.
    *
    * A token without a `permissions` claim never changes the mode (HEA-923).
    */
   mode?: AccessTokenAuthorizationMode;
-  /** When `true` (default), a request without a usable bearer token answers 401. */
+  /**
+   * When `true` (default), a request without a bearer token answers 401. When
+   * `false`, it passes without claims; a token that is sent must still be valid.
+   */
   required?: boolean;
   /** Answer 403 unless the token's `scope` contains this value. */
   requiredScope?: string;
-  /** Answer 403 unless the token's `roles` claim contains this value. */
+  /**
+   * Answer 403 unless the token holder has this role: from the JWT in embedded
+   * mode, from the live answer in introspection mode.
+   */
   requiredRole?: string;
   /** Answer 403 unless the token holder has this permission (checked per `mode`). */
   requiredPermission?: string;
 }
 
-/** JSON error body sent with a 401 or 403. */
+/** JSON error body sent with a 401, 403 or 503. */
 export interface HearthAuthErrorBody {
-  error: "unauthorized" | "forbidden";
+  error: "unauthorized" | "forbidden" | "temporarily_unavailable";
   error_description: string;
 }
 
@@ -131,9 +147,11 @@ export type HearthAuthResult =
   | { ok: true; claims: Claims | null }
   | {
       ok: false;
-      status: 401 | 403;
+      status: 401 | 403 | 503;
       body: HearthAuthErrorBody;
       headers: Record<string, string>;
+      /** With status 503: why the issuer's keys could not be fetched. */
+      cause?: DiscoveryError | JWKSFetchError;
     };
 
 const WWW_AUTHENTICATE = 'Bearer realm="hearth"';
@@ -181,8 +199,20 @@ export function assertMiddlewareOptions(opts: HearthMiddlewareOptions): void {
       "introspection mode needs a client with clientId and clientSecret",
     );
   }
-  if (mode === "decision" && opts.requiredPermission && !client.realmId) {
-    throw new ConfigurationError("decision mode needs a client with realmId");
+  if (mode === "decision") {
+    if (!client.realmId) {
+      throw new ConfigurationError("decision mode needs a client with realmId");
+    }
+    // Without a permission there is nothing to ask the server, so the live
+    // check that decision mode stands for would silently not happen.
+    if (!opts.requiredPermission) {
+      throw new ConfigurationError("decision mode needs requiredPermission");
+    }
+    if (opts.requiredRole) {
+      throw new ConfigurationError(
+        "decision mode cannot check requiredRole; use introspection mode, or a permission",
+      );
+    }
   }
 }
 
@@ -193,8 +223,9 @@ export function assertMiddlewareOptions(opts: HearthMiddlewareOptions): void {
  * and the Next.js helpers; use it to adapt Hearth to another framework.
  *
  * Steps: extract the bearer token, verify it (EdDSA signature, `exp`, `nbf`,
- * `iss`, `aud`), refuse `required_action` tokens, check `requiredScope` and
- * `requiredRole` against the JWT, then check `requiredPermission` per `mode`.
+ * `iss`, `aud`), refuse `required_action` tokens, check `requiredScope` against
+ * the JWT, then check `requiredRole` and `requiredPermission` per `mode`. When
+ * the issuer's keys cannot be fetched, the answer is 503: the token may be good.
  */
 export async function authenticateRequest(
   authorization: string | null | undefined,
@@ -210,7 +241,18 @@ export async function authenticateRequest(
   try {
     claims = await opts.client.verifyToken(token);
   } catch (err) {
-    if (!required) return { ok: true, claims: null };
+    if (err instanceof JWKSFetchError || err instanceof DiscoveryError) {
+      return {
+        ok: false,
+        status: 503,
+        body: {
+          error: "temporarily_unavailable",
+          error_description: "The token cannot be checked at the moment",
+        },
+        headers: {},
+        cause: err,
+      };
+    }
     return unauthorized(
       err instanceof TokenVerificationError ? err.message : "Token verification failed",
     );
@@ -223,24 +265,23 @@ export async function authenticateRequest(
   }
 
   if (opts.requiredScope && !claims.hasScope(opts.requiredScope)) return FORBIDDEN;
-  if (opts.requiredRole && !claims.hasRole(opts.requiredRole)) return FORBIDDEN;
 
   switch (resolveMode(opts)) {
     case "embedded":
+      if (opts.requiredRole && !claims.hasRole(opts.requiredRole)) return FORBIDDEN;
       if (opts.requiredPermission && !claims.hasPermission(opts.requiredPermission)) {
         return FORBIDDEN;
       }
       return { ok: true, claims };
 
-    case "decision":
-      if (opts.requiredPermission) {
-        const allowed = await opts.client.authorize(token, opts.requiredPermission, {
-          organizationId: opts.organizationId,
-          resource: opts.resource,
-        });
-        if (!allowed) return FORBIDDEN;
-      }
-      return { ok: true, claims };
+    case "decision": {
+      if (!opts.requiredPermission || opts.requiredRole) return FORBIDDEN;
+      const allowed = await opts.client.authorize(token, opts.requiredPermission, {
+        organizationId: opts.organizationId,
+        resource: opts.resource,
+      });
+      return allowed ? { ok: true, claims } : FORBIDDEN;
+    }
 
     case "introspection": {
       let result;
@@ -250,16 +291,17 @@ export async function authenticateRequest(
       } catch {
         return FORBIDDEN; // fail closed
       }
-      if (!result.active) return unauthorized("Token is no longer active");
-      if (result.mode !== undefined && result.mode !== "introspection") return FORBIDDEN;
-      if (
-        opts.requiredPermission &&
-        !(Array.isArray(result.permissions) && result.permissions.includes(opts.requiredPermission))
-      ) {
+      if (result.active !== true) return unauthorized("Token is no longer active");
+      if (result.mode !== "introspection") return FORBIDDEN;
+      if (opts.requiredRole && !includes(result.roles, opts.requiredRole)) return FORBIDDEN;
+      if (opts.requiredPermission && !includes(result.permissions, opts.requiredPermission)) {
         return FORBIDDEN;
       }
       return { ok: true, claims };
     }
+
+    default:
+      return FORBIDDEN;
   }
 }
 
@@ -296,8 +338,8 @@ function headerValue(value: string | string[] | undefined): string | undefined {
  * Express (or Connect-style) middleware.
  *
  * On success it sets `req.hearthClaims` and calls `next()`. Otherwise it
- * answers 401 (with `WWW-Authenticate: Bearer realm="hearth"`) or 403 with a
- * JSON body and does not call `next`. An unexpected error goes to `next(err)`.
+ * answers 401 (with `WWW-Authenticate: Bearer realm="hearth"`), 403 or 503 with
+ * a JSON body and does not call `next`. An unexpected error goes to `next(err)`.
  *
  * @throws {@link ConfigurationError} when the client cannot serve the mode.
  */
@@ -344,20 +386,23 @@ export interface FastifyReplyLike {
 /**
  * Fastify `onRequest` / `preHandler` hook.
  *
- * On success it sets `request.hearthClaims`. Otherwise it sends 401 or 403
- * with a JSON body, which ends the request.
+ * On success it sets `request.hearthClaims`. Otherwise it sends 401, 403 or 503
+ * with a JSON body and returns the reply, so that Fastify stops there: an async
+ * hook that sends without returning the reply does not keep the handler from
+ * running.
  *
  * @throws {@link ConfigurationError} when the client cannot serve the mode.
  */
 export function hearthFastifyHook(opts: HearthMiddlewareOptions) {
   assertMiddlewareOptions(opts);
-  return async (request: FastifyRequestLike, reply: FastifyReplyLike): Promise<void> => {
+  return async (request: FastifyRequestLike, reply: FastifyReplyLike): Promise<unknown> => {
     const result = await authenticateRequest(headerValue(request.headers["authorization"]), opts);
     if (!result.ok) {
       for (const [name, value] of Object.entries(result.headers)) reply.header(name, value);
       reply.code(result.status).send(result.body);
-      return;
+      return reply;
     }
     if (result.claims) request.hearthClaims = result.claims;
+    return undefined;
   };
 }

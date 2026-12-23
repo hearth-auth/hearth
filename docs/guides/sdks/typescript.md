@@ -505,23 +505,25 @@ Both take the same options:
 |---|---|
 | `client` | The `HearthClient` to verify with. |
 | `mode` | `"embedded"`, `"introspection"` or `"decision"`. Default: `client.expectedMode`, then `"embedded"`. |
-| `required` | Default `true`. When `false`, a request with no token or a token that does not verify goes through without claims. |
-| `requiredScope`, `requiredRole` | Checked against the verified JWT in every mode. |
-| `requiredPermission` | Checked per `mode` (see below). |
+| `required` | Default `true`. When `false`, a request with no token goes through without claims. A token that is sent must still be valid. |
+| `requiredScope` | Checked against the verified JWT in every mode. |
+| `requiredRole` | Embedded mode: checked against the verified JWT. Introspection mode: against the live roles. Not available in decision mode. |
+| `requiredPermission` | Checked per `mode` (see below). Decision mode needs it. |
 | `organizationId`, `resource` | Sent with the decision-mode `POST /oauth/authorize` call. |
 
 Responses:
 
 | Situation | Status |
 |---|---|
-| No bearer token (with `required`), or the token does not verify | 401 |
+| No bearer token (with `required`), or the token does not verify (also when `required` is `false`) | 401 |
 | `token_type` is `required_action` (even when `required` is `false`) | 401 |
 | Introspection mode: the token is no longer active | 401 |
-| Missing scope, role or permission; decision mode denied; introspection failed or echoed another mode | 403 |
+| Missing scope, role or permission; decision mode denied; introspection failed or echoed no mode or another one | 403 |
+| The issuer's keys cannot be fetched, so the token was not checked | 503 |
 
 Every 401 carries `WWW-Authenticate: Bearer realm="hearth"`. Bodies are JSON:
-`{ "error": "unauthorized" | "forbidden", "error_description": "..." }`. The route handler is
-not called on a 401 or 403.
+`{ "error": "unauthorized" | "forbidden" | "temporarily_unavailable", "error_description": "..." }`. The route handler is
+not called on a 401, 403 or 503.
 
 For another framework, call `authenticateRequest(authorizationHeader, options)`. It returns
 `{ ok: true, claims }` or `{ ok: false, status, headers, body }` for you to send.
@@ -536,7 +538,7 @@ registered OAuth client. The SDK never picks the mode from whether the JWT has a
 |------|-------------|-------------|
 | `embedded` (default) | From the `permissions` claim of the verified JWT. No network call. | Most services |
 | `introspection` | From the live `permissions` returned by `POST /introspect`. Needs `clientId` and `clientSecret`. | You want live permissions without a per-permission decision call |
-| `decision` | `POST /oauth/authorize` decides; the JWT claim is ignored. Needs `realmId`. Any failure is a denial. | Role changes must take effect at once |
+| `decision` | `POST /oauth/authorize` decides; the JWT claim is ignored. Needs `realmId` and `requiredPermission`. Any failure is a denial. | Role changes must take effect at once |
 
 A client that cannot serve the chosen mode makes the middleware factory throw
 `ConfigurationError` at startup, not on the first request.

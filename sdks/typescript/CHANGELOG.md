@@ -5,6 +5,20 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
 ## [Unreleased]
 
 ### Security
+- **One token check behind every request helper** — `hearthMiddleware`, `hearthFastifyHook`,
+  `withHearthAuth`, `hearthEdgeMiddleware` and `getHearthClaims` give the same answer for the
+  same token and mode. `getHearthClaims` now follows the client's `expectedMode` and takes
+  guards as a third argument. `requirePermission` verifies the token, audience included, in
+  every mode.
+- **`hearthFastifyHook` ends a refused request itself** — the route handler does not run after
+  a refusal, whatever `onSend` hooks the app has.
+- **BREAKING: roles follow the mode** — `requiredRole` reads the live roles in introspection
+  mode. Decision mode needs `requiredPermission` and refuses `requiredRole` at setup.
+- **BREAKING: a token that is sent must be valid**, also with `required: false`.
+- **BREAKING: an introspection answer without `mode` is refused**, and only a boolean `true`
+  counts as active.
+- **BREAKING: `503` when the issuer's keys cannot be fetched**, not `401`, so that a client
+  keeps a token that may be good. `getHearthClaims` throws in that case.
 - **Access-token audience is always checked** — `HearthClient.verifyToken` and
   `JwksClient.verify` require `aud` to contain the expected audience (RFC 9068 §4):
   the new `audience` option, default `"hearth"` (exported as `DEFAULT_AUDIENCE`), the

@@ -3,6 +3,7 @@ import { generateKeyPair, exportJWK, SignJWT } from "jose";
 import type { KeyLike } from "jose";
 import { HearthClient } from "../src/hearth-client.js";
 import { ConfigurationError, AuthorizationModeMismatchError } from "../src/errors.js";
+import { Claims } from "../src/claims.js";
 import { requirePermission } from "../src/middleware.js";
 
 // ---------------------------------------------------------------------------
@@ -195,7 +196,7 @@ describe("HearthClient.introspect()", () => {
     await expect(client.introspect("tok")).rejects.toThrow(AuthorizationModeMismatchError);
   });
 
-  it("skips mode validation when the response has no mode field", async () => {
+  it("throws AuthorizationModeMismatchError when an active answer has no mode", async () => {
     mockFetch(DISCOVERY_DOC);
     mockFetch({ active: true, sub: "user_1" });
     const client = new HearthClient({
@@ -204,8 +205,7 @@ describe("HearthClient.introspect()", () => {
       clientSecret: "csec",
       expectedMode: "introspection",
     });
-    const result = await client.introspect("tok");
-    expect(result.active).toBe(true);
+    await expect(client.introspect("tok")).rejects.toThrow(AuthorizationModeMismatchError);
   });
 });
 
@@ -309,9 +309,12 @@ describe("requirePermission() — embedded mode", () => {
 describe("requirePermission() — decision mode", () => {
   beforeEach(() => {
     vi.stubGlobal("fetch", vi.fn());
+    // These tests are about the server's answer; the token itself is good.
+    vi.spyOn(HearthClient.prototype, "verifyToken").mockResolvedValue(new Claims({}));
   });
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("calls /oauth/authorize and returns true when allowed", async () => {
@@ -356,9 +359,12 @@ describe("requirePermission() — decision mode", () => {
 describe("requirePermission() — introspection mode", () => {
   beforeEach(() => {
     vi.stubGlobal("fetch", vi.fn());
+    // These tests are about the server's answer; the token itself is good.
+    vi.spyOn(HearthClient.prototype, "verifyToken").mockResolvedValue(new Claims({}));
   });
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("calls /introspect and returns true when permission is in result", async () => {
@@ -426,7 +432,7 @@ describe("requirePermission() — introspection mode", () => {
     await expect(check("tok")).rejects.toThrow(AuthorizationModeMismatchError);
   });
 
-  it("accepts result when mode field is absent (server may omit it)", async () => {
+  it("throws AuthorizationModeMismatchError when the answer has no mode", async () => {
     mockFetch(DISCOVERY_DOC);
     mockFetch({ active: true, permissions: ["docs.read"] });
     const client = new HearthClient({
@@ -438,6 +444,6 @@ describe("requirePermission() — introspection mode", () => {
       mode: "introspection",
       client,
     });
-    expect(await check("tok")).toBe(true);
+    await expect(check("tok")).rejects.toThrow(AuthorizationModeMismatchError);
   });
 });

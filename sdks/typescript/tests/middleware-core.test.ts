@@ -1,0 +1,191 @@
+/**
+ * The token check that every request adapter shares: the mode decides which
+ * answer counts, a bad token is never "anonymous", and an unreachable issuer
+ * is not the caller's fault.
+ */
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HearthClient } from "../src/hearth-client.js";
+import { IntrospectionClient } from "../src/introspection-client.js";
+import type { IntrospectionResult } from "../src/introspection-client.js";
+import { Claims } from "../src/claims.js";
+import { ConfigurationError, JWKSFetchError, TokenInvalidError } from "../src/errors.js";
+import {
+  authenticateRequest,
+  hearthFastifyHook,
+  hearthMiddleware,
+  requirePermission,
+} from "../src/middleware.js";
+import { getHearthClaims } from "../src/nextjs/index.js";
+import { hearthEdgeMiddleware } from "../src/nextjs/edge.js";
+import { makeIssuer } from "./issuer.js";
+
+const ISSUER = "https://auth.example.com/realms/acme";
+
+function makeClient(overrides: Partial<ConstructorParameters<typeof HearthClient>[0]> = {}) {
+  return new HearthClient({
+    issuerUrl: ISSUER,
+    clientId: "app",
+    clientSecret: "secret",
+    realmId: "11111111-1111-1111-1111-111111111111",
+    introspectionEndpoint: `${ISSUER}/introspect`,
+    ...overrides,
+  });
+}
+
+function verifiesAs(payload: Record<string, unknown> = {}) {
+  const claims = new Claims({ sub: "user1", iss: ISSUER, exp: 9_999_999_999, ...payload });
+  vi.spyOn(HearthClient.prototype, "verifyToken").mockResolvedValue(claims);
+  return claims;
+}
+
+function introspectsAs(result: IntrospectionResult) {
+  return vi.spyOn(IntrospectionClient.prototype, "introspect").mockResolvedValue(result);
+}
+
+function request(token?: string) {
+  return { headers: { get: () => (token ? `Bearer ${token}` : null) } };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("requiredRole follows the mode", () => {
+  it("introspection: refuses a role that only the JWT still carries", async () => {
+    verifiesAs({ roles: ["editor"] });
+    introspectsAs({ active: true, mode: "introspection", roles: [] });
+    const result = await authenticateRequest("Bearer t", {
+      client: makeClient(),
+      mode: "introspection",
+      requiredRole: "editor",
+    });
+    expect(result).toMatchObject({ ok: false, status: 403 });
+  });
+
+  it("introspection: accepts a role that only the live answer carries", async () => {
+    verifiesAs({});
+    introspectsAs({ active: true, mode: "introspection", roles: ["editor"] });
+    const result = await authenticateRequest("Bearer t", {
+      client: makeClient(),
+      mode: "introspection",
+      requiredRole: "editor",
+    });
+    expect(result.ok).toBe(true);
+  });
+
+  it.each([{ requiredRole: "editor" }, { requiredScope: "docs" }, {}])(
+    "decision: %j without requiredPermission is refused at setup",
+    (guards) => {
+      const opts = { client: makeClient(), mode: "decision" as const, ...guards };
+      expect(() => hearthMiddleware(opts)).toThrow(ConfigurationError);
+      expect(() => hearthFastifyHook(opts)).toThrow(ConfigurationError);
+      expect(() => hearthEdgeMiddleware(opts)).toThrow(ConfigurationError);
+    },
+  );
+
+  it("decision: a role beside the permission is refused at setup", () => {
+    expect(() =>
+      hearthMiddleware({
+        client: makeClient(),
+        mode: "decision",
+        requiredPermission: "docs.write",
+        requiredRole: "editor",
+      }),
+    ).toThrow(ConfigurationError);
+  });
+});
+
+describe("introspection answers", () => {
+  it("only the boolean true is active", async () => {
+    verifiesAs({});
+    introspectsAs({
+      active: "false" as unknown as boolean,
+      mode: "introspection",
+      permissions: ["docs.write"],
+    });
+    const opts = { client: makeClient(), mode: "introspection" as const };
+    expect(await authenticateRequest("Bearer t", opts)).toMatchObject({ ok: false, status: 401 });
+    expect(await requirePermission("docs.write", opts)("t")).toBe(false);
+  });
+
+  it("an answer without a mode is refused", async () => {
+    verifiesAs({});
+    introspectsAs({ active: true, permissions: ["docs.write"] });
+    const opts = { client: makeClient(), mode: "introspection" as const };
+    expect(await authenticateRequest("Bearer t", opts)).toMatchObject({ ok: false, status: 403 });
+    await expect(requirePermission("docs.write", opts)("t")).rejects.toThrow("introspection");
+  });
+});
+
+describe("requirePermission verifies the token in every mode", () => {
+  it.each(["introspection", "decision"] as const)("%s", async (mode) => {
+    vi.spyOn(HearthClient.prototype, "verifyToken").mockRejectedValue(
+      new TokenInvalidError("wrong audience"),
+    );
+    introspectsAs({ active: true, mode: "introspection", permissions: ["docs.write"] });
+    vi.spyOn(HearthClient.prototype, "authorize").mockResolvedValue(true);
+    expect(await requirePermission("docs.write", { client: makeClient(), mode })("t")).toBe(false);
+  });
+});
+
+describe("a bad token on an optional route", () => {
+  it("is refused, while a request without a token passes as anonymous", async () => {
+    vi.spyOn(HearthClient.prototype, "verifyToken").mockRejectedValue(
+      new TokenInvalidError("bad signature"),
+    );
+    const opts = { client: makeClient(), required: false };
+    expect(await authenticateRequest("Bearer t", opts)).toMatchObject({ ok: false, status: 401 });
+    expect(await authenticateRequest(undefined, opts)).toEqual({ ok: true, claims: null });
+  });
+});
+
+describe("the issuer's keys cannot be fetched", () => {
+  it("answers 503, so that the client keeps its token", async () => {
+    const issuer = await makeIssuer();
+    const token = await issuer.sign();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new Error("connection refused"))),
+    );
+    const client = new HearthClient({ issuerUrl: issuer.issuer });
+    const response = await hearthEdgeMiddleware({ client })(request(token));
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get("WWW-Authenticate")).toBeNull();
+    expect(await response?.json()).toMatchObject({ error: "temporarily_unavailable" });
+  });
+
+  it("getHearthClaims throws instead of reporting a bad token", async () => {
+    vi.spyOn(HearthClient.prototype, "verifyToken").mockRejectedValue(
+      new JWKSFetchError("JWKS fetch failed with HTTP 502"),
+    );
+    await expect(getHearthClaims(request("t"), makeClient())).rejects.toThrow(JWKSFetchError);
+  });
+});
+
+describe("getHearthClaims follows the client's mode", () => {
+  it("introspection: returns null for a revoked token", async () => {
+    verifiesAs({});
+    introspectsAs({ active: false });
+    const client = makeClient({ expectedMode: "introspection" });
+    expect(await getHearthClaims(request("t"), client)).toBeNull();
+  });
+
+  it("introspection: returns the claims of an active token", async () => {
+    const claims = verifiesAs({});
+    introspectsAs({ active: true, mode: "introspection" });
+    const client = makeClient({ expectedMode: "introspection" });
+    expect(await getHearthClaims(request("t"), client)).toBe(claims);
+  });
+
+  it("decision: asks the server for the permission it is given", async () => {
+    const claims = verifiesAs({});
+    const authorize = vi.spyOn(HearthClient.prototype, "authorize").mockResolvedValue(false);
+    const client = makeClient({ expectedMode: "decision" });
+    const guards = { requiredPermission: "docs.write" };
+    expect(await getHearthClaims(request("t"), client, guards)).toBeNull();
+    authorize.mockResolvedValue(true);
+    expect(await getHearthClaims(request("t"), client, guards)).toBe(claims);
+    await expect(getHearthClaims(request("t"), client)).rejects.toThrow(ConfigurationError);
+  });
+});

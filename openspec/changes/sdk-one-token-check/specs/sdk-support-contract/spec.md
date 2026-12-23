@@ -1,0 +1,35 @@
+## ADDED Requirements
+
+### Requirement: One token check for every adapter
+Within one SDK, every request adapter SHALL give the same answer for the same token, guards and authorization mode. The check SHALL work as follows:
+
+1. The token is verified locally (`verifyToken()`, including the configured audience) in every mode, before the mode's own step.
+2. In introspection mode, roles and permissions come from the introspection answer only. The answer counts as active only when `active` is the JSON boolean `true`, and is refused when `mode` is missing or is not `introspection`.
+3. In decision mode, every accepted request has asked `POST /oauth/authorize`. A guard that the endpoint cannot decide (a role), or a decision-mode setup without a permission, SHALL raise `ConfigurationError` at setup.
+4. A token that is sent SHALL be valid, also on a route where a token is optional. Only a request without a token is anonymous.
+5. When the discovery document or the JWKS cannot be fetched, the middleware SHALL answer `503 Service Unavailable` without `WWW-Authenticate`. The token was not checked, so the answer SHALL NOT say that it is invalid.
+6. After a refusal, the framework SHALL NOT run the route handler, also when the application registers other hooks.
+
+#### Scenario: Role removed after issuance, introspection mode
+- **WHEN** the token's `roles` claim holds `editor`, the introspection answer lists no roles, and the route requires the role `editor`
+- **THEN** the middleware answers `403`
+
+#### Scenario: Decision mode without a permission
+- **WHEN** an application sets up a middleware in decision mode without a required permission
+- **THEN** setup fails with `ConfigurationError`
+
+#### Scenario: Bad token on an optional route
+- **WHEN** a request with an expired token reaches a route where a token is optional
+- **THEN** the middleware answers `401`
+
+#### Scenario: Issuer unreachable
+- **WHEN** a request carries a token, no keys are cached, and the issuer does not answer
+- **THEN** the middleware answers `503`, and the handler does not run
+
+#### Scenario: Fastify app with onSend hooks
+- **WHEN** a Fastify app has two async `onSend` hooks, and a request without a token reaches `hearthFastifyHook`
+- **THEN** the client gets `401`, and the route handler does not run
+
+#### Scenario: Next.js Route Handler in introspection mode
+- **WHEN** `getHearthClaims` runs with a client whose `expectedMode` is `introspection`, and the token's session was revoked
+- **THEN** it returns `null`
