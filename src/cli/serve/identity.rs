@@ -206,6 +206,7 @@ async fn identity_config(
         );
     }
 
+    size_password_memory(&identity_config.credential);
     Ok(identity_config)
 }
 
@@ -233,6 +234,22 @@ fn install_admission_gates(config: &Config) {
         admin_max_in_flight = kdf_admin_gate_cfg.max_in_flight,
         "kdf admin-reserved admission gate installed from security.password.kdf"
     );
+}
+
+fn size_password_memory(credential: &hearth::identity::CredentialConfig) {
+    let places = hearth::identity::gate().permits() + hearth::identity::admin_gate().permits();
+    match hearth::identity::configure_argon2_memory_pool(credential, places) {
+        Ok(size) => info!(
+            buffers = size.buffers,
+            buffer_kib = size.buffer_bytes / 1024,
+            max_mib = size.buffers * size.buffer_bytes / (1024 * 1024),
+            "argon2id memory pool sized from the kdf gates"
+        ),
+        Err(e) => warn!(
+            error = %e,
+            "argon2id memory pool keeps its default size"
+        ),
+    }
 }
 
 fn rate_limit_config(rate_limiting: Option<&GlobalRateLimitYaml>) -> RateLimitConfig {
