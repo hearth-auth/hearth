@@ -394,11 +394,13 @@ These are **not** replicated. A client MUST NOT expect them to agree between nod
 |---|---|---|
 | Attempt trackers: user login, IP login, MFA, magic-link, password-reset, registration | `put_node_local` / `delete_node_local` (`engine.rs:1781-1797`); callers in `src/identity/engine/rate_limit.rs`, `mfa.rs`, `magic_links.rs`, `password_reset.rs` and `registration.rs` | Lockout counts are per node. An attacker spread over N nodes gets N budgets. |
 | Rate limiters and the KDF admission gate | in memory | Limits are per node. |
-| Session-cookie and DPoP nonce secrets, when not configured | generated per process | A cookie or nonce from one node fails on another. Configure them for a cluster. |
 | Session, claims, RBAC, realm-status and blocklist caches | in memory | Kept coherent by the observer and the control epoch (V1). |
 | Raft applied-state rows (`\0raft:sm:applied`, `\0raft:sm:membership`) | `state_machine.rs:766-780` | Excluded from snapshots. |
 
 Attempt-tracker rows are node-local by design, but snapshots still carry them (G3).
+
+The secret that signs the browser cookies and the DPoP nonce secret of a realm are replicated: the
+node that needs one first stores it, with a conditional write, and all nodes use the stored one.
 
 ---
 
