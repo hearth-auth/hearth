@@ -21,3 +21,10 @@ When the approval is for a protected resource, the consent page and the device p
 #### Scenario: Consent for a protected resource
 - **WHEN** a client asks for consent with a `resource` declared with the `display_name` "Acme Tools"
 - **THEN** the page shows "for Acme Tools"
+
+### Requirement: Text from outside changes nothing beside it
+On these pages the name of an application, the name of a resource and the texts of a scope SHALL be isolated from the direction of the text around them, and a long name SHALL break into lines. The scope's name and the buttons SHALL stay visible.
+
+#### Scenario: A name of the longest accepted length
+- **WHEN** an application with a name of 256 characters without a space asks for consent
+- **THEN** the page shows the whole name, the scopes and both buttons within the width of the screen

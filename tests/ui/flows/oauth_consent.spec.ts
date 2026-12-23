@@ -239,3 +239,69 @@ test.describe('OAuth consent — unauthenticated', () => {
     await ctx.close();
   });
 });
+
+// ---------------------------------------------------------------------------
+// A name of the longest accepted length
+// ---------------------------------------------------------------------------
+
+test('the longest application name pushes nothing off the approval pages', async ({ browser }) => {
+  const creds = loadCredentials();
+  const name = 'W'.repeat(256);
+  const created = await fetch(`${BASE_URL}/admin/applications`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${creds.access_token}`,
+      'X-Realm-ID': creds.realm_id,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      client_name: name,
+      redirect_uris: [REDIRECT_URI],
+      grant_types: ['authorization_code', 'urn:ietf:params:oauth:grant-type:device_code'],
+    }),
+  });
+  expect(created.status, await created.clone().text()).toBe(201);
+  const { client_id: clientId } = (await created.json()) as { client_id: string };
+
+  const ctx = await browser.newContext({
+    storageState: path.join(AUTH_DIR, 'realm-user.json'),
+    viewport: { width: 390, height: 844 },
+  });
+  const page = await newInstrumentedPage(ctx);
+  await page.route((url) => url.href.startsWith(CALLBACK_ORIGIN), (route) => route.abort());
+  const expectAllInside = async (visible: string[]) => {
+    await expect(page.locator('h1, h3').filter({ hasText: name })).toBeVisible();
+    const outside = await page.locator('main *').evaluateAll(
+      (all) => all.filter((e) => e.getBoundingClientRect().right > window.innerWidth).length,
+    );
+    expect(outside, `elements past the right edge of ${page.url()}`).toBe(0);
+    for (const selector of visible) await expect(page.locator(selector).first()).toBeVisible();
+  };
+
+  const device = await fetch(`${BASE_URL}/realms/${loadSeed().realmName}/device_authorization`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: clientId, scope: 'openid profile' }),
+  });
+  const { user_code: userCode } = (await device.json()) as { user_code: string };
+  await page.goto(`${BASE_URL}/ui/device`);
+  await page.fill('input[name="user_code"]', userCode);
+  await page.locator('form[action="/ui/device"] button[type="submit"]').click();
+  await expectAllInside(['code:text-is("profile")', '[data-testid="approve-button"]']);
+
+  await page.goto(buildAuthorizeUrl(clientId, pkce().challenge, 'longest-name').toString());
+  await expect(page).toHaveURL(/\/oauth\/consent/);
+  await expectAllInside(['code:text-is("profile")', '[data-testid="approve-button"]']);
+
+  const left = page.waitForRequest((r) => new URL(r.url()).origin === CALLBACK_ORIGIN);
+  await page.click('[data-testid="approve-button"]');
+  await left;
+  for (const list of ['applications', 'consents']) {
+    await page.goto(`${BASE_URL}/ui/account/${list}`);
+    const revoke = `form[action="/ui/account/applications/${clientId}/revoke"] button`;
+    await expectAllInside(['code:text-is("profile")', revoke]);
+  }
+
+  assertPageClean(page);
+  await ctx.close();
+});
