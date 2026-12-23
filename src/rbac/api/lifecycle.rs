@@ -11,6 +11,13 @@ pub trait LifecycleEngine: Send + Sync {
         user_id: &UserId,
     ) -> Result<usize, RbacError>;
 
+    fn org_role_rows(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        users: &[UserId],
+    ) -> Result<Vec<Vec<u8>>, RbacError>;
+
     fn purge_org_roles_for_org(
         &self,
         realm_id: &RealmId,

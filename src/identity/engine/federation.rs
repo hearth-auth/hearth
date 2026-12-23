@@ -5,8 +5,9 @@ use crate::core::{OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
-use crate::identity::types::User;
+use crate::identity::types::{ExternalIdChange, User};
 
+use super::scim_ids::ScimSubject;
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
 pub(super) const VERIFIED_ELSEWHERE: &str = "email_verified_outside_federated_login_browser";
@@ -437,7 +438,11 @@ impl FederationEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         external_id: &str,
     ) -> Result<(), IdentityError> {
-        self.store_scim_external_id(realm_id, user_id, external_id)
+        self.write_external_id(
+            realm_id,
+            ScimSubject::User(user_id),
+            &ExternalIdChange::Set(external_id.to_string()),
+        )
     }
 
     fn clear_scim_external_id(
@@ -445,7 +450,11 @@ impl FederationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
-        self.remove_scim_external_id(realm_id, user_id)
+        self.write_external_id(
+            realm_id,
+            ScimSubject::User(user_id),
+            &ExternalIdChange::Clear,
+        )
     }
 
     fn get_scim_external_id(
@@ -470,7 +479,11 @@ impl FederationEngine for EmbeddedIdentityEngine {
         org_id: &OrganizationId,
         external_id: &str,
     ) -> Result<(), IdentityError> {
-        self.store_scim_group_external_id(realm_id, org_id, external_id)
+        self.write_external_id(
+            realm_id,
+            ScimSubject::Group(org_id),
+            &ExternalIdChange::Set(external_id.to_string()),
+        )
     }
 
     fn clear_scim_group_external_id(
@@ -478,7 +491,11 @@ impl FederationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         org_id: &OrganizationId,
     ) -> Result<(), IdentityError> {
-        self.remove_scim_group_external_id(realm_id, org_id)
+        self.write_external_id(
+            realm_id,
+            ScimSubject::Group(org_id),
+            &ExternalIdChange::Clear,
+        )
     }
 
     fn get_scim_group_external_id(
