@@ -771,9 +771,7 @@ oidc:
 #   new-portal:                      # destination realm
 #     migrate_from: legacy-portal    # source slug — move semantics
 #     migrate:
-#       users: true                  # move users (default: true)
 #       orgs: true                   # move organizations (default: true)
-#       applications: false          # skip OAuth clients (default: true)
 #       on_conflict: skip            # "error" (default) | "skip"
 #                                    # error = abort startup; skip = keep existing
 #
@@ -787,7 +785,6 @@ oidc:
 #   new-portal:
 #     copy_from: legacy-portal       # copy semantics — source stays Active
 #     migrate:
-#       users: true
 #       orgs: false
 #       on_conflict: skip
 #
@@ -848,9 +845,7 @@ oidc:
 #     display_name: "Customer Portal"
 #     migrate_from: legacy           # move users from "legacy" realm
 #     migrate:
-#       users: true
 #       orgs: true
-#       applications: false
 #       on_conflict: skip
 #     rotate_signing_key: true       # rotate JWT signing key this boot
 #

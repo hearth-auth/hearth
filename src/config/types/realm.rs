@@ -484,11 +484,7 @@ pub struct GroupYamlConfig {
 #[serde(deny_unknown_fields)]
 pub struct RealmMigrateYaml {
     #[serde(default = "default_true")]
-    pub users: bool,
-    #[serde(default = "default_true")]
     pub orgs: bool,
-    #[serde(default)]
-    pub applications: bool,
     #[serde(default)]
     pub on_conflict: MigrateConflictPolicy,
 }
@@ -496,9 +492,7 @@ pub struct RealmMigrateYaml {
 impl Default for RealmMigrateYaml {
     fn default() -> Self {
         Self {
-            users: true,
             orgs: true,
-            applications: false,
             on_conflict: MigrateConflictPolicy::default(),
         }
     }

@@ -462,6 +462,7 @@ async fn serve_until_shutdown(
             shutdown_signal_rx.clone(),
             Arc::clone(&engines.identity),
             Arc::clone(&engines.rbac),
+            protocol.storage,
             Arc::clone(&engines.permission_registry),
             protocol.reload_config_path,
             dev,
@@ -498,17 +499,20 @@ async fn serve_until_shutdown(
 pub(crate) async fn reload_config(
     engine: &Arc<dyn hearth::identity::IdentityEngine>,
     rbac: &Arc<dyn hearth::rbac::RbacEngine>,
+    storage: &Arc<dyn hearth::storage::StorageEngine>,
     config_path: Option<PathBuf>,
     dev: bool,
     registry: &crate::cli::tls::RegistrySwap,
 ) {
     let engine = Arc::clone(engine);
     let rbac = Arc::clone(rbac);
+    let storage = Arc::clone(storage);
     let registry = Arc::clone(registry);
     let reload = tokio::task::spawn_blocking(move || {
         run_config_reconciliation(
             engine.as_ref(),
             rbac.as_ref(),
+            storage.as_ref(),
             config_path.as_deref(),
             dev,
             &registry,
@@ -523,6 +527,7 @@ pub(crate) async fn reload_config(
 fn spawn_sighup_reloader(engines: &identity::Engines<'_>, protocol: &router::Protocol, dev: bool) {
     let engine = Arc::clone(&engines.identity);
     let rbac = Arc::clone(&engines.rbac);
+    let storage = Arc::clone(&protocol.storage);
     let cfg_path = protocol.reload_config_path.clone();
     let is_dev = dev;
     let notify = Arc::clone(&protocol.reload_notify);
@@ -539,7 +544,15 @@ fn spawn_sighup_reloader(engines: &identity::Engines<'_>, protocol: &router::Pro
                     info!("programmatic reload triggered");
                 }
             }
-            reload_config(&engine, &rbac, cfg_path.clone(), is_dev, &registry).await;
+            reload_config(
+                &engine,
+                &rbac,
+                &storage,
+                cfg_path.clone(),
+                is_dev,
+                &registry,
+            )
+            .await;
         }
     });
 }
