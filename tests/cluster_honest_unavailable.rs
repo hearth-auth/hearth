@@ -70,10 +70,12 @@ async fn new_user(identity: &IdentityFacade, realm: &RealmId, email: &str) -> Us
         .set_password(realm, user.id(), password)
         .await
         .expect("password");
+    let generation = identity.access_generation(realm, user.id());
     identity
-        .create_session(
+        .start_session(
             realm,
             user.id(),
+            generation.expect("access generation"),
             &hearth::identity::SessionContext::default(),
         )
         .await
