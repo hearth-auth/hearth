@@ -152,6 +152,28 @@ Work through this list for every upgrade, including patch releases.
   `hearth backup inspect` above). A release that changes the archive format also says so in
   `CHANGELOG.md`.
 
+- [ ] **Check how old the data directory is.** A data directory that was first used with a release
+  before 4.10.0 must go through a backup and a restore once, also when releases 4.12 to 4.18 already
+  ran on it. Those releases start on it without an error, but they do not build the user lists
+  that later releases read. The users themselves are complete and can sign in.
+
+  To recognise such a directory, open **Users** of a realm in the admin console. The first page
+  looks right. Sort the list by name, or search for a part of a name: users are missing. New users
+  and changed users do appear, so check with a user who has not changed since.
+
+  To repair it:
+
+  1. Stop the server and take a signed backup of all realms with the release that runs now, as
+     described above. Do not use `--realm`.
+  2. Install the new build.
+  3. Restore the backup into a new, empty data directory with `hearth backup restore`, and set
+     `storage.data_dir` to it.
+  4. Start the new build and check the sorted list and the search again. Keep the old directory
+     until you have done so.
+
+  Everybody signs in again afterwards, because a backup carries no sessions
+  ([What a backup does not carry](./backup.md#what-a-backup-does-not-carry)).
+
 - [ ] **Check the WAL format version.** The WAL header layout is `[4B magic "HWAL"][2B version, little-endian]`. Read the current version directly:
 
   ```bash
