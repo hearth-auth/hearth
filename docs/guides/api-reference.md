@@ -272,6 +272,8 @@ All `/admin/*` routes require a bearer token whose `permissions` claim contains 
 
 Every OAuth endpoint also answers under the realm's own address, `/realms/{realm_name}/{endpoint}`, without `X-Realm-ID` and with the same behaviour: `/authorize`, `/as/par`, `/token`, `/revoke`, `/introspect`, `/device_authorization`, `/userinfo`, `/end_session`, `/register`, `/clients`, `/v1/me/permissions`, `/oauth/authorize` and `/oauth/consents`.
 
+The six `/webauthn/*` routes answer under the realm's address too, `/realms/{realm_name}/webauthn/...`, without `X-Realm-ID` and with the same behaviour. A client built from the realm's address reaches passkeys with no second identifier; a header that names a different realm still answers `realm_mismatch`.
+
 ---
 
 ## Files at a glance

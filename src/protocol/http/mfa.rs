@@ -21,7 +21,7 @@ use super::{
     resolve_realm_by_name, AppState,
 };
 
-pub(super) fn routes() -> axum::Router<Arc<AppState>> {
+pub(super) fn webauthn_routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::{delete, get, post};
     axum::Router::new()
         .route("/webauthn/register/begin", post(webauthn_register_begin))
@@ -36,12 +36,16 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
             "/webauthn/credentials/{credential_id}",
             delete(webauthn_delete_credential),
         )
-        .route(
-            "/v1/{realm}/auth/magic-link",
-            post(magic_link_request).route_layer(axum::extract::DefaultBodyLimit::max(
-                super::BODY_LIMIT_SMALL,
-            )),
-        )
+}
+
+pub(super) fn routes() -> axum::Router<Arc<AppState>> {
+    use axum::routing::post;
+    webauthn_routes().route(
+        "/v1/{realm}/auth/magic-link",
+        post(magic_link_request).route_layer(axum::extract::DefaultBodyLimit::max(
+            super::BODY_LIMIT_SMALL,
+        )),
+    )
 }
 
 fn b64_decode(s: &str) -> Result<Vec<u8>, (StatusCode, Json<serde_json::Value>)> {
@@ -77,6 +81,11 @@ async fn pinned_origin_and_rp_id(state: &AppState) -> Result<(String, String), R
         .unwrap_or("localhost")
         .to_string();
     Ok((origin, rp_id))
+}
+
+#[derive(Deserialize)]
+struct CredentialPath {
+    credential_id: String,
 }
 
 #[derive(Deserialize)]
@@ -196,7 +205,7 @@ struct WbCredEntry {
 async fn webauthn_register_begin(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
-    uri: axum::http::Uri,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
     Json(body): Json<WbrBeginReq>,
 ) -> impl IntoResponse {
@@ -277,7 +286,7 @@ async fn webauthn_register_begin(
 async fn webauthn_register_complete(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
-    uri: axum::http::Uri,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
     Json(body): Json<WbrCompleteReq>,
 ) -> impl IntoResponse {
@@ -518,7 +527,7 @@ async fn webauthn_auth_complete(
 async fn webauthn_list_credentials(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
-    uri: axum::http::Uri,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let realm_id = match extract_realm_id(&headers) {
@@ -567,9 +576,11 @@ async fn webauthn_list_credentials(
 async fn webauthn_delete_credential(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
-    uri: axum::http::Uri,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
-    Path(credential_id_b64): Path<String>,
+    Path(CredentialPath {
+        credential_id: credential_id_b64,
+    }): Path<CredentialPath>,
     body: axum::body::Bytes,
 ) -> impl IntoResponse {
     let realm_id = match extract_realm_id(&headers) {
