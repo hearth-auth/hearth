@@ -100,7 +100,9 @@ async fn rig() -> Rig {
     let user = id.create_user(&realm, &request).expect("user").id().clone();
     let role = CreateRoleRequest {
         name: "docs.reader".to_string(),
-        permissions: vec![Permission::new("docs.read").expect("permission")],
+        permissions: ["docs.read", "tool.read_docs.invoke"]
+            .map(|name| Permission::new(name).expect("permission"))
+            .to_vec(),
         ..Default::default()
     };
     let role = h.rbac().create_role(&realm, &role).expect("role");
