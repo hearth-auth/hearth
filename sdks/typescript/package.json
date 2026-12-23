@@ -1,6 +1,7 @@
 {
   "name": "@hearth-auth/sdk",
   "version": "1.0.0",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/hearth-auth/hearth.git",

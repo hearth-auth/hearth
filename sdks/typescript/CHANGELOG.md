@@ -4,6 +4,9 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
 
 ## [Unreleased]
 
+### Added
+- The published package declares its license as `Apache-2.0`.
+
 ### Changed
 - **BREAKING: `finishWebAuthnAuthentication` returns `WebAuthnAuthenticationCompleteResponse`**
   with `credential_id`, `user_id` and `sign_count`, as the server answers. It never returned

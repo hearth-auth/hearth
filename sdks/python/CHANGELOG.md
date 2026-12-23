@@ -44,6 +44,7 @@ All notable changes to `hearth-python` are documented here.
   `SvDeltaEntry`. To see a revoked session at once, use introspection or decision mode.
 
 ### Added
+- The published package declares its license as `Apache-2.0`.
 - **Handlers get the checked claims**: `request.hearth_claims` (Django),
   `scope["state"]["hearth_claims"]` (ASGI) and `environ["hearth.claims"]` (WSGI).
 - `client_id` and `client_secret` for introspection default to the `HearthClient`'s own.
