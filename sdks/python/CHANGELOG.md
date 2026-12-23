@@ -28,6 +28,10 @@ All notable changes to `hearth-python` are documented here.
 - `client_id` and `client_secret` for introspection default to the `HearthClient`'s own.
 
 ### Fixed
+- **`update_client` stores the trust level and authorization mode it is given** — the SDK
+  sends the words that the route reads. The proto names were stored as `third_party` and
+  `embedded`. `UpdateClientRequest` gains
+  `access_token_authorization` and refuses an unknown value.
 - **`@require_permission` for Django uses the `HEARTH_*` settings**: `HEARTH_MODE`, the
   client credentials, `HEARTH_ORGANIZATION_ID`, `HEARTH_RESOURCE`, and a client built from
   `HEARTH_BASE_URL` and `HEARTH_REALM_ID`. It read only `HEARTH_CLIENT`.
@@ -48,6 +52,9 @@ All notable changes to `hearth-python` are documented here.
   `403`.
 
 ### Security
+- **Admin calls refuse an id that would change the route** — an empty id, `.` or `..` now
+  fails with `ValueError` before a request is sent. The HTTP library resolved it as a
+  path step, so the call could reach another object.
 - **A DPoP-bound access token is refused** with `401` in every mode, and
   `verify_token` raises `TokenInvalidError`. The SDK does not check DPoP proofs yet, so it accepted such
   a token from anyone who held it.

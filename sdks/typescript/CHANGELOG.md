@@ -18,6 +18,9 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   revoked session at once, use introspection or decision mode.
 
 ### Security
+- **Admin calls refuse an id that would change the route** — an empty id, `.` or `..` now
+  fails with `ConfigurationError` before a request is sent. The HTTP library resolved it as a
+  path step, so the call could reach another object.
 - **A DPoP-bound access token is refused** with `401` in every mode, and
   `verifyToken` throws `TokenInvalidError`. The SDK does not check DPoP proofs yet, so it accepted such
   a token from anyone who held it.
@@ -83,6 +86,9 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   (HEA-2171).
 
 ### Fixed
+- **`updateClient` stores the trust level and authorization mode it is given** — the SDK
+  sends the words that the route reads. The proto names were stored as `third_party` and
+  `embedded`. Both spellings are accepted.
 - **JWKS fetch failures throw `JWKSFetchError`** (#635) — a refused connection or a timeout
   surfaced as the raw `fetch` error, a body that is not JSON as a `SyntaxError`, and a
   document without a `keys` array as a `jose` error. `JwksClient.verify()` and
