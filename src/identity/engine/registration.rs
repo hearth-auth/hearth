@@ -193,7 +193,7 @@ impl EmbeddedIdentityEngine {
         if existing.is_some() {
             let discarded = credentials::hash_password(
                 &request.password,
-                &self.config.credential,
+                &self.credential_config_for_realm(realm_id)?,
                 self.clock.now().as_micros(),
             );
             drop(discarded);
