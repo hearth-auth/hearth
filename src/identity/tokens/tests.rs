@@ -77,7 +77,7 @@ fn issue_jwt_has_correct_standard_claims() {
     let header_bytes = URL_SAFE_NO_PAD.decode(parts[0]).expect("header decode");
     let header: JwtHeader = serde_json::from_slice(&header_bytes).expect("header parse");
     assert_eq!(header.alg, "EdDSA");
-    assert_eq!(header.typ, "JWT");
+    assert_eq!(header.typ, "at+jwt");
     assert_eq!(header.kid, key.key_id());
 
     let decoded_bytes = URL_SAFE_NO_PAD.decode(parts[1]).expect("claims decode");
@@ -1033,4 +1033,33 @@ fn rs256_verifier_refuses_a_header_with_another_typ() {
         verify_rs256_id_token_signature(&other_typ, key.public_key_der()),
         Err(IdentityError::InvalidToken)
     ));
+}
+
+#[test]
+fn a_header_type_that_contradicts_the_token_type_is_refused() {
+    let key = test_signing_key();
+    let mut claims = test_claims(1_700_000_000);
+    for (token_type, header_type, accepted) in [
+        ("access", "at+jwt", true),
+        ("refresh", "rt+jwt", true),
+        ("id_token", "JWT", true),
+        ("access", "JWT", false),
+        ("refresh", "JWT", false),
+        ("refresh", "at+jwt", false),
+        ("access", "rt+jwt", false),
+        ("id_token", "at+jwt", false),
+        ("access", "aat+jwt", false),
+        ("access", "AT+JWT", false),
+        ("access", "unknown", false),
+        ("access", "", false),
+    ] {
+        claims.token_type = token_type.to_string();
+        let token = key.sign_jwt(&claims, header_type).expect("sign");
+        let result = verify_token_signature(&token, key.public_key_bytes());
+        assert_eq!(
+            result.map(|c| c.token_type).ok().as_deref(),
+            accepted.then_some(token_type),
+            "token_type {token_type} under typ {header_type}"
+        );
+    }
 }

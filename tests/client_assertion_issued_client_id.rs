@@ -264,6 +264,7 @@ async fn jwt_bearer_grant_accepts_only_the_client_id_as_issued() {
         format!("client_{}", env.client.as_uuid()),
         "the minted token keeps Hearth's client subject form, as client_credentials does"
     );
+    assert_eq!(claims["client_id"], issued, "RFC 9068 §2.2: client_id");
     for (label, iss, sub) in env.other_forms() {
         let result = grant(env.assertion(&iss, &sub));
         assert!(

@@ -126,6 +126,20 @@ A scope bundle maps a scope string to a subset of permissions. Even if a user ha
   POST /revoke  ──►  refresh token revoked, entire grant family invalidated
 ```
 
+### Kinds of token
+
+The `typ` in a token's header says what kind of token it is:
+
+| Token | Header `typ` | Claim `token_type` |
+|---|---|---|
+| Access token, from every grant | `at+jwt` (RFC 9068) | `access` |
+| Refresh token | `rt+jwt` | `refresh` |
+| ID token | `JWT` | `id_token` |
+
+An API that verifies tokens itself must accept only `at+jwt`. A refresh token or an ID token is
+signed with a key of the same realm, so a signature check alone does not tell them apart.
+Hearth refuses a token whose header and claim do not match.
+
 ### Refresh token rotation
 
 Every use of a refresh token issues a *new* refresh token and invalidates the old one. If a refresh token is presented a second time (i.e., a token was stolen and used in parallel), Hearth detects the reuse and revokes the **entire grant family** — all access and refresh tokens derived from that original login. This prevents silent session hijacking.
