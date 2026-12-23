@@ -174,11 +174,8 @@ pub async fn device_approve_submit(
         .await
     {
         Ok(pending) => pending.map(|p| p.client_id),
-        Err(IdentityError::DeviceCodeExpired) => None,
-        Err(e) => {
-            tracing::warn!(error = %e, "device_approve: device code lookup failed");
-            return super::handlers_common::server_error();
-        }
+        Err(IdentityError::DeviceCodeExpired | IdentityError::InvalidAuthorizationCode) => None,
+        Err(e) => return device_lookup_failed(&e),
     };
     if let Some(client_id) = client_id.as_ref() {
         if let Some(refusal) = device_mfa_use_gate(&state, &session, client_id).await {
@@ -241,6 +238,7 @@ pub(in crate::protocol::web) async fn finish_device_approval(
         Err(IdentityError::DeviceCodeExpired) => {
             Redirect::to("/ui/device?flash=expired").into_response()
         }
+        Err(e @ IdentityError::Storage(_)) => device_lookup_failed(&e),
         Err(e) => {
             tracing::warn!(error = %e, "device_approve: approve_device failed");
             let decision = state.device_approval_guard.record_failure(&guard_key);
@@ -258,20 +256,22 @@ async fn record_device_consent(
     user_id: &crate::core::UserId,
     code: &str,
 ) -> Result<(), Response> {
-    let Ok(Some(pending)) = state
+    let pending = match state
         .identity
         .pending_device_authorization(realm, code)
         .await
-    else {
-        return Ok(());
+    {
+        Ok(Some(pending)) => pending,
+        Ok(None)
+        | Err(IdentityError::DeviceCodeExpired | IdentityError::InvalidAuthorizationCode) => {
+            return Ok(());
+        }
+        Err(e) => return Err(device_lookup_failed(&e)),
     };
     let client = match state.identity.get_client(realm, &pending.client_id).await {
         Ok(Some(client)) => client,
         Ok(None) => return Ok(()),
-        Err(e) => {
-            tracing::warn!(error = %e, "device_approve: client lookup failed");
-            return Err(super::handlers_common::server_error());
-        }
+        Err(e) => return Err(device_lookup_failed(&e)),
     };
     if !client.has_consent_step() {
         return Ok(());
@@ -293,11 +293,13 @@ async fn record_device_consent(
         scopes,
         via: crate::identity::ConsentSurface::Device,
     };
-    if let Err(e) = state.identity.grant_consent(realm, &grant).await {
-        tracing::warn!(error = %e, "device_approve: grant_consent failed");
-        return Err(super::handlers_common::server_error());
-    }
-    Ok(())
+    let granted = state.identity.grant_consent(realm, &grant).await;
+    granted.map(drop).map_err(|e| device_lookup_failed(&e))
+}
+
+fn device_lookup_failed(err: &IdentityError) -> Response {
+    tracing::warn!(error = %err, "device page: the store did not answer");
+    super::handlers_common::lookup_failed(err)
 }
 
 async fn device_mfa_use_gate(
@@ -348,13 +350,14 @@ async fn confirm_device(
         Err(IdentityError::DeviceCodeExpired) => {
             return Redirect::to("/ui/device?flash=expired").into_response();
         }
-        Ok(None) | Err(_) => {
+        Ok(None) | Err(IdentityError::InvalidAuthorizationCode) => {
             let decision = state.device_approval_guard.record_failure(guard_key);
             if decision != DeviceApprovalDecision::Allow {
                 return device_approval_refusal(decision);
             }
             return Redirect::to("/ui/device?flash=invalid").into_response();
         }
+        Err(e) => return device_lookup_failed(&e),
     };
     let client = match state
         .identity
@@ -363,10 +366,7 @@ async fn confirm_device(
     {
         Ok(Some(client)) => client,
         Ok(None) => return Redirect::to("/ui/device?flash=invalid").into_response(),
-        Err(e) => {
-            tracing::warn!(error = %e, "device_approve: client lookup failed");
-            return super::handlers_common::server_error();
-        }
+        Err(e) => return device_lookup_failed(&e),
     };
     render(&DeviceApproveTemplate {
         chrome: true,
@@ -414,6 +414,7 @@ async fn deny_device(
             }
             Redirect::to("/ui/device?flash=expired").into_response()
         }
+        Err(e @ IdentityError::Storage(_)) => device_lookup_failed(&e),
         Err(e) => {
             tracing::warn!(error = %e, "device_approve: deny_device failed");
             let decision = state.device_approval_guard.record_failure(guard_key);

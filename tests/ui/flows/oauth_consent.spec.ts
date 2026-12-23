@@ -2,7 +2,7 @@
  * OAuth 2.0 authorization-code + consent flow (HEA-663).
  *
  * Drives the browser-facing consent UI end-to-end:
- *   GET /ui/oauth/authorize
+ *   GET /ui/realms/{realm}/oauth/authorize
  *     → redirect to /ui/oauth/consent
  *     → POST /ui/oauth/consent (approve or deny)
  *     → 302 to redirect_uri with ?code= or ?error=access_denied
@@ -12,11 +12,10 @@
  * its URL (including the authorization code) is still captured.
  */
 
-import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { test, expect } from '@playwright/test';
-import type { SeedFixtures } from '../fixtures/seed';
+import { loadSeed } from '../fixtures/seed';
 import { loadCredentials } from '../helpers/actions';
 import { newInstrumentedPage, assertPageClean } from '../helpers/assertions';
 
@@ -24,12 +23,6 @@ const BASE_URL = process.env.HEARTH_URL ?? 'http://127.0.0.1:8420';
 const AUTH_DIR = path.join(__dirname, '..', '.auth');
 const CALLBACK_ORIGIN = 'https://example.com';
 const REDIRECT_URI = `${CALLBACK_ORIGIN}/callback`;
-
-function loadSeed(): SeedFixtures {
-  const p = path.join(AUTH_DIR, 'seed.json');
-  if (!fs.existsSync(p)) throw new Error(`seed.json not found at ${p}. Run globalSetup first.`);
-  return JSON.parse(fs.readFileSync(p, 'utf-8')) as SeedFixtures;
-}
 
 /** Revoke stored consent for the realm-user so the next authorize always shows the consent page.
  *  Hearth does not implement prompt=consent, so we must clear the record via the admin API. */
@@ -52,7 +45,7 @@ function pkce(): { verifier: string; challenge: string } {
 }
 
 function buildAuthorizeUrl(clientId: string, challenge: string, state: string): URL {
-  const u = new URL(`${BASE_URL}/ui/oauth/authorize`);
+  const u = new URL(`${BASE_URL}/ui/realms/${loadSeed().realmName}/oauth/authorize`);
   u.searchParams.set('response_type', 'code');
   u.searchParams.set('client_id', clientId);
   u.searchParams.set('redirect_uri', REDIRECT_URI);
@@ -240,8 +233,7 @@ test.describe('OAuth consent — unauthenticated', () => {
     });
 
     // Should be redirected to a login page, not the consent page
-    expect(page.url()).not.toContain('/oauth/consent');
-    expect(page.url()).toMatch(/login/);
+    expect(new URL(page.url()).pathname).toBe(`/ui/realms/${seed.realmName}/login`);
 
     assertPageClean(page);
     await ctx.close();
