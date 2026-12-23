@@ -1016,3 +1016,33 @@ async fn the_set_up_form_does_not_take_a_code_before_the_old_factor_was_proved()
     let (status, text) = rig.answer_passkey(&mut browser, OLD_PASSKEY, &key).await;
     assert_eq!(status, StatusCode::OK, "{text}");
 }
+
+async fn remove_totp(browser: &mut Browser, code: String) -> Response {
+    let csrf = browser.cookie("hearth_ui_csrf").expect("csrf cookie");
+    let fields = [
+        ("_csrf".to_string(), csrf),
+        ("current_totp_code".to_string(), code),
+    ];
+    browser.post_form("/ui/account/totp/disable", &fields).await
+}
+
+#[tokio::test]
+async fn a_totp_that_the_realm_withdrew_can_be_removed() {
+    let rig = rig(&["totp"], false).await;
+    rig.set_password();
+    let totp = rig.enrol_totp();
+    rig.set_realm(&["webauthn"], false);
+    let (mut browser, _) = rig.signed_in(SignInMethod::Password, MfaProof::Proved);
+    let has_totp = || {
+        rig.h
+            .identity()
+            .mfa_enabled(&rig.realm, &rig.user)
+            .expect("mfa state")
+    };
+
+    remove_totp(&mut browser, "000000".to_string()).await;
+    assert!(has_totp(), "a wrong code must not remove it");
+    let resp = remove_totp(&mut browser, totp_code(&totp.secret, 1)).await;
+    assert_eq!(location(&resp).as_deref(), Some("/ui/account"));
+    assert!(!has_totp());
+}

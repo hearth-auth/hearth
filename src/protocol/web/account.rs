@@ -605,7 +605,12 @@ pub async fn totp_disable(
     let realm_id = session.realm_id.clone();
     let user_id = session.user_id.clone();
     let identity = state.identity.clone();
-    let totp_result = identity.verify_totp(&realm_id, &user_id, &code).await;
+    let mut totp_result = identity.verify_totp(&realm_id, &user_id, &code).await;
+    if let Err(IdentityError::MfaMethodNotAllowed { .. }) = totp_result {
+        totp_result = identity
+            .verify_withdrawn_totp(&realm_id, &user_id, &code)
+            .await;
+    }
     match totp_result {
         Ok(()) => {}
         Err(IdentityError::RateLimited) => {
