@@ -508,6 +508,7 @@ fn mint_test_code(
         .authorize(
             realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),

@@ -37,6 +37,7 @@ fn nonce_reuse_in_authorization_request_rejected() {
     let result = engine.authorize(
         &realm,
         &AuthorizationRequest {
+            dpop_jkt: None,
             organization: None,
             client_id: client.client_id().clone(),
             redirect_uri: "https://app.example.com/callback".to_string(),
@@ -58,6 +59,7 @@ fn nonce_reuse_in_authorization_request_rejected() {
     let result = engine.authorize(
         &realm,
         &AuthorizationRequest {
+            dpop_jkt: None,
             organization: None,
             client_id: client.client_id().clone(),
             redirect_uri: "https://app.example.com/callback".to_string(),
@@ -82,6 +84,7 @@ fn nonce_reuse_in_authorization_request_rejected() {
     let result = engine.authorize(
         &realm,
         &AuthorizationRequest {
+            dpop_jkt: None,
             organization: None,
             client_id: client.client_id().clone(),
             redirect_uri: "https://app.example.com/callback".to_string(),
@@ -109,6 +112,7 @@ fn nonce_reusable_after_ttl_expiry() {
     let user = create_test_user(&engine, &realm);
 
     let make_request = |nonce: &str, state: &str| AuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id: client.client_id().clone(),
         redirect_uri: "https://app.example.com/callback".to_string(),
@@ -160,6 +164,7 @@ fn nonce_replay_set_is_scoped_per_client() {
     let user = create_test_user(&engine, &realm);
 
     let make_request = |client: &crate::core::ClientId, state: &str| AuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id: client.clone(),
         redirect_uri: "https://app.example.com/callback".to_string(),
@@ -210,6 +215,7 @@ fn nonce_set_does_not_grow_unbounded() {
 
     for i in 0..5u32 {
         let req = AuthorizationRequest {
+            dpop_jkt: None,
             organization: None,
             client_id: client.client_id().clone(),
             redirect_uri: "https://app.example.com/callback".to_string(),
@@ -234,6 +240,7 @@ fn nonce_set_does_not_grow_unbounded() {
 
     for i in 0..3u32 {
         let req = AuthorizationRequest {
+            dpop_jkt: None,
             organization: None,
             client_id: client.client_id().clone(),
             redirect_uri: "https://app.example.com/callback".to_string(),
@@ -295,6 +302,7 @@ fn public_client_requires_pkce_s256() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -329,6 +337,7 @@ fn pkce_challenge_without_s256_method_rejected() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -376,6 +385,7 @@ fn confidential_client_without_pkce_rejected() {
     let result = engine.authorize(
         &realm,
         &AuthorizationRequest {
+            dpop_jkt: None,
             organization: None,
             client_id: client.client_id().clone(),
             redirect_uri: "https://app.example.com/callback".to_string(),
@@ -505,6 +515,7 @@ fn scope_with_invalid_characters_rejected() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -539,6 +550,7 @@ fn authorization_response_includes_iss() {
         .authorize(
             &realm,
             &AuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: client.client_id().clone(),
                 redirect_uri: "https://app.example.com/callback".to_string(),
@@ -615,6 +627,7 @@ fn par_request(
     challenge: &str,
 ) -> crate::identity::oidc::PushedAuthorizationRequest {
     crate::identity::oidc::PushedAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id,
         redirect_uri: "https://example.com/callback".to_string(),

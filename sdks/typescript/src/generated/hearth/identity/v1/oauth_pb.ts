@@ -658,6 +658,9 @@ export type IntrospectionResponse = Message<"hearth.identity.v1.IntrospectionRes
   iss?: string | undefined;
 
   /**
+   * The REST answer sends a string for one audience and a list of strings for
+   * several (RFC 7662).
+   *
    * @generated from field: optional string aud = 9;
    */
   aud?: string | undefined;

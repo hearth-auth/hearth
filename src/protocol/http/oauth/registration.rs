@@ -11,7 +11,7 @@ use crate::core::RealmId;
 use crate::protocol::proto::identity::v1 as pb;
 
 use super::super::{
-    extract_bearer_token, extract_realm_id, identity_error_to_response, proto_to_rest_json,
+    extract_access_token, extract_realm_id, identity_error_to_response, proto_to_rest_json,
     validate_user_token_with_dpop, AppState,
 };
 
@@ -451,7 +451,7 @@ async fn authorize_dynamic_registration(
             );
         }
         crate::identity::DcrPolicy::Authenticated => {
-            let token = match extract_bearer_token(headers) {
+            let token = match extract_access_token(headers) {
                 Ok(t) => t,
                 Err((status, body)) => return Err((status, body).into_response()),
             };

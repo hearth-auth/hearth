@@ -28,6 +28,7 @@ pub(super) struct AuthorizeParams {
     pub code_challenge: Option<String>,
     pub code_challenge_method: Option<CodeChallengeMethod>,
     pub nonce: Option<String>,
+    pub dpop_jkt: Option<String>,
     pub prompt: String,
     pub response_mode: Option<ResponseMode>,
     pub resource: Option<String>,
@@ -40,6 +41,7 @@ pub(super) struct AuthorizeParams {
 impl AuthorizeParams {
     pub(super) fn to_oidc_params(&self) -> OidcParams {
         OidcParams {
+            dpop_jkt: self.dpop_jkt.clone(),
             client_id: self.client_id.as_uuid().to_string(),
             redirect_uri: self.redirect_uri.clone(),
             scope: self.scope.clone(),
@@ -67,6 +69,7 @@ impl AuthorizeParams {
             code_challenge: Some(p.code_challenge.clone()).filter(|c| !c.is_empty()),
             code_challenge_method: parse_method(&p.code_challenge_method)?,
             nonce: p.nonce.clone(),
+            dpop_jkt: p.dpop_jkt.clone(),
             prompt: p.prompt.clone(),
             response_mode: parse_response_mode(p.response_mode.as_deref())?,
             resource: p.resource.clone(),
@@ -435,6 +438,7 @@ fn pending_consent_request(
     now: Timestamp,
 ) -> PendingAuthorizationRequest {
     PendingAuthorizationRequest {
+        dpop_jkt: params.dpop_jkt.clone(),
         realm_id: realm.clone(),
         user_id: user_id.clone(),
         client_id: params.client_id.clone(),
@@ -467,6 +471,7 @@ pub(super) async fn issue_code(
     amr_values: Vec<String>,
 ) -> Response {
     let request = AuthorizationRequest {
+        dpop_jkt: params.dpop_jkt.clone(),
         organization: params.organization.clone(),
         client_id: params.client_id.clone(),
         redirect_uri: params.redirect_uri.clone(),
@@ -512,6 +517,7 @@ mod tests {
 
     fn sample() -> AuthorizeParams {
         AuthorizeParams {
+            dpop_jkt: Some("0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I".to_string()),
             organization: None,
             client_id: ClientId::new(uuid::Uuid::new_v4()),
             redirect_uri: "https://app.example.com/cb".to_string(),
@@ -540,6 +546,7 @@ mod tests {
         assert_eq!(back.code_challenge, p.code_challenge);
         assert_eq!(back.code_challenge_method, p.code_challenge_method);
         assert_eq!(back.nonce, p.nonce);
+        assert_eq!(back.dpop_jkt, p.dpop_jkt);
         assert_eq!(back.prompt, p.prompt);
         assert_eq!(back.response_mode, p.response_mode);
         assert_eq!(back.resource, p.resource);

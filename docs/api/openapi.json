@@ -2912,7 +2912,7 @@
     "/as/par": {
       "post": {
         "summary": "Pushed Authorization Request (RFC 9126)",
-        "description": "The client authenticates exactly as at the token endpoint (RFC 9126 \u00a72):\na confidential client with `client_secret_basic`, `client_secret_post`\nor `private_key_jwt` (`client_assertion_type` + `client_assertion`); a\npublic client identifies itself with `client_id` alone and may not\npresent a secret. Body `client_id` is optional under\n`client_secret_basic`.\n\nBesides the authorization parameters of RFC 6749 and RFC 9126, the\nbody may carry `organization` (an organization ID or slug): the code\nis then issued in that organization context, and its tokens carry\n`oid`. A user who is not an active member is refused at `/authorize`\nwith `access_denied`.\n",
+        "description": "The client authenticates exactly as at the token endpoint (RFC 9126 \u00a72):\na confidential client with `client_secret_basic`, `client_secret_post`\nor `private_key_jwt` (`client_assertion_type` + `client_assertion`); a\npublic client identifies itself with `client_id` alone and may not\npresent a secret. Body `client_id` is optional under\n`client_secret_basic`.\n\nBesides the authorization parameters of RFC 6749 and RFC 9126, the\nbody may carry `organization` (an organization ID or slug): the code\nis then issued in that organization context, and its tokens carry\n`oid`. A user who is not an active member is refused at `/authorize`\nwith `access_denied`.\n\n`dpop_jkt`, or a `DPoP` proof header on this request, ties the code to\nthat key (RFC 9449 \u00a710): only a proof from the key redeems it.\n",
         "operationId": "pushedAuthorizationRequest",
         "tags": [
           "OAuth"
@@ -5462,6 +5462,10 @@
           "request_uri": {
             "type": "string",
             "description": "PAR request_uri (RFC 9126). When set, the server expands the stored\npushed authorization parameters. Other authorization fields are ignored\nwhen this is set."
+          },
+          "dpop_jkt": {
+            "type": "string",
+            "description": "SHA-256 thumbprint of the DPoP key that must redeem the code (RFC 9449 \u00a710)"
           }
         },
         "description": "Request to initiate an OAuth 2.0 authorization."
@@ -5884,7 +5888,18 @@
             "type": "string"
           },
           "aud": {
-            "type": "string"
+            "description": "The audience: a string, or a list of strings when the token names more than one",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
           },
           "mode": {
             "$ref": "#/components/schemas/v1AccessTokenAuthorization"
@@ -5905,6 +5920,19 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          },
+          "cnf": {
+            "type": "object",
+            "description": "Only for a DPoP-bound token: the key that the caller must prove (RFC 9449 \u00a76.2)",
+            "required": [
+              "jkt"
+            ],
+            "properties": {
+              "jkt": {
+                "type": "string",
+                "description": "SHA-256 thumbprint of the key"
+              }
             }
           }
         },

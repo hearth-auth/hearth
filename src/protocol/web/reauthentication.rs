@@ -105,6 +105,7 @@ pub(super) fn plain_query(params: &AuthorizeParams, max_age: Option<&str>) -> St
                 ),
                 ("resource", params.resource.as_deref()),
                 ("organization", params.organization.as_deref()),
+                ("dpop_jkt", params.dpop_jkt.as_deref()),
             ]
             .into_iter()
             .filter_map(|(name, value)| Some((name, value.filter(|v| !v.is_empty())?))),

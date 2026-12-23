@@ -155,6 +155,7 @@ impl EmbeddedIdentityEngine {
         }
 
         Self::check_authorization_pkce(request, &client)?;
+        Self::check_dpop_jkt(request.dpop_jkt.as_deref())?;
 
         let raw_code = Self::random_authorization_code()?;
         let code_hash = Self::sha256_hex(raw_code.as_bytes());
@@ -167,6 +168,7 @@ impl EmbeddedIdentityEngine {
             self.authorizing_session(realm_id, request, bearer_session, browser_session)?;
 
         let stored_code = StoredAuthorizationCode {
+            dpop_jkt: request.dpop_jkt.clone(),
             code_hash: code_hash.clone(),
             client_id: request.client_id.clone(),
             user_id: request.user_id.clone(),
@@ -585,8 +587,33 @@ impl EmbeddedIdentityEngine {
                 ..request.clone()
             });
         };
-        self.verify_jar(realm_id, &request.client_id, jar_jwt)?
-            .into_request(request.client_id.clone())
+        let mut signed = self
+            .verify_jar(realm_id, &request.client_id, jar_jwt)?
+            .into_request(request.client_id.clone())?;
+        if let Some(presented) = request.dpop_jkt.as_ref() {
+            let signed_jkt = signed.dpop_jkt.get_or_insert_with(|| presented.clone());
+            if signed_jkt != presented {
+                return Err(IdentityError::InvalidDPopProof {
+                    reason: "the request object names another key in dpop_jkt".to_string(),
+                });
+            }
+        }
+        Ok(signed)
+    }
+
+    fn check_dpop_jkt(dpop_jkt: Option<&str>) -> Result<(), IdentityError> {
+        use base64::Engine as _;
+        let is_thumbprint = |jkt: &str| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(jkt)
+                .is_ok_and(|digest| digest.len() == 32)
+        };
+        if dpop_jkt.is_some_and(|jkt| !is_thumbprint(jkt)) {
+            return Err(IdentityError::InvalidInput {
+                reason: "dpop_jkt must be a base64url SHA-256 JWK thumbprint".to_string(),
+            });
+        }
+        Ok(())
     }
 
     fn check_par_request(
@@ -604,6 +631,7 @@ impl EmbeddedIdentityEngine {
                 reason: "state must not be empty".to_string(),
             });
         }
+        Self::check_dpop_jkt(effective.dpop_jkt.as_deref())?;
 
         let client = self
             .get_client(realm_id, &effective.client_id)?
@@ -733,6 +761,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         let request_uri_id = crate::core::random_secret_hex();
 
         let stored = StoredPushedAuthorizationRequest {
+            dpop_jkt: effective.dpop_jkt,
             request_uri_id: request_uri_id.clone(),
             client_id: request.client_id.clone(),
             redirect_uri: effective.redirect_uri,
@@ -880,6 +909,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         jar_request: Option<String>,
     ) -> Result<AuthorizationResponse, IdentityError> {
         let request = AuthorizationRequest {
+            dpop_jkt: None,
             organization: None,
             client_id: client_id.clone(),
             redirect_uri: redirect_uri.to_string(),

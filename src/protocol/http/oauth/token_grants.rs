@@ -77,7 +77,7 @@ pub(super) async fn token_exchange(
     with_dpop_nonce(resp, &nonce)
 }
 
-fn with_dpop_nonce(mut resp: Response, nonce: &str) -> Response {
+pub(super) fn with_dpop_nonce(mut resp: Response, nonce: &str) -> Response {
     if let Ok(val) = axum::http::HeaderValue::from_str(nonce) {
         resp.headers_mut().insert("DPoP-Nonce", val);
     }
@@ -154,6 +154,30 @@ async fn screen_token_client(
     Ok(assertion_presented)
 }
 
+pub(super) async fn proven_dpop_key(
+    state: &AppState,
+    realm_id: &RealmId,
+    path: &str,
+    headers: &HeaderMap,
+    now_secs: i64,
+) -> Result<Option<crate::identity::dpop::ValidatedDPopProof>, Response> {
+    let refuse = |e| token_error_to_response(&e).into_response();
+    let Some(proof) = super::super::auth::dpop_proof(headers).map_err(refuse)? else {
+        return Ok(None);
+    };
+    let issuer = super::super::auth::issuer(&state.identity).await?;
+    let htu = format!("{issuer}{path}");
+    let validated =
+        crate::identity::dpop::validate_dpop_proof(proof, "POST", &htu, now_secs, None, None)
+            .map_err(refuse)?;
+    if !dpop_nonce_is_valid(state, realm_id, validated.nonce.as_deref(), now_secs).await {
+        return Err(refuse(
+            crate::identity::error::IdentityError::DPopNonceInvalid,
+        ));
+    }
+    Ok(Some(validated))
+}
+
 async fn token_endpoint_dpop(
     state: &AppState,
     realm_id: &RealmId,
@@ -162,31 +186,9 @@ async fn token_endpoint_dpop(
     grant_type: &str,
     now_secs: i64,
 ) -> Result<Option<(String, Option<String>)>, Response> {
-    let Some(proof) = headers.get("DPoP").and_then(|v| v.to_str().ok()) else {
+    let Some(validated) = proven_dpop_key(state, realm_id, path, headers, now_secs).await? else {
         return Ok(None);
     };
-    let base_issuer = match super::super::auth::issuer(&state.identity).await {
-        Ok(issuer) => issuer,
-        Err(response) => return Err(response),
-    };
-    let expected_htu = format!("{base_issuer}{path}");
-    let validated = match crate::identity::dpop::validate_dpop_proof(
-        proof,
-        "POST",
-        &expected_htu,
-        now_secs,
-        None,
-        None,
-    ) {
-        Ok(validated) => validated,
-        Err(e) => return Err(token_error_to_response(&e).into_response()),
-    };
-    if !dpop_nonce_is_valid(state, realm_id, validated.nonce.as_deref(), now_secs).await {
-        return Err(token_error_to_response(
-            &crate::identity::error::IdentityError::DPopNonceInvalid,
-        )
-        .into_response());
-    }
     let engine_jti = dpop_engine_jti(state, realm_id, grant_type, validated.jti, now_secs).await?;
     Ok(Some((validated.jkt, engine_jti)))
 }
@@ -231,7 +233,11 @@ async fn dpop_engine_jti(
     Ok(None)
 }
 
-async fn current_token_dpop_nonce(state: &AppState, realm_id: &RealmId, now_secs: i64) -> String {
+pub(super) async fn current_token_dpop_nonce(
+    state: &AppState,
+    realm_id: &RealmId,
+    now_secs: i64,
+) -> String {
     state
         .identity
         .get_realm_dpop_nonce_secret(realm_id)

@@ -749,7 +749,7 @@ async fn dpop_cnf_bound_token_with_valid_proof_at_resource_endpoint_passes_auth(
                 .method("GET")
                 .uri("/oauth/consents")
                 .header("X-Realm-ID", &realm_id)
-                .header("Authorization", format!("Bearer {access_token}"))
+                .header("Authorization", format!("DPoP {access_token}"))
                 .header("DPoP", resource_proof)
                 .body(Body::empty())
                 .unwrap(),

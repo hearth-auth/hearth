@@ -166,6 +166,7 @@ fn register_client_with_jwks(env: &TestEnv, jwks: &str) -> hearth::identity::OAu
 
 fn par_with_jar(client_id: hearth::core::ClientId, jar_jwt: String) -> PushedAuthorizationRequest {
     PushedAuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id,
         redirect_uri: REDIRECT_URI.to_string(),
@@ -1220,6 +1221,7 @@ fn authorization_response_reports_the_jar_redirect_uri_not_the_outer_one() {
 
     const ATTACKER_URI: &str = "https://evil.example.com/steal";
     let req = AuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id: client_id.clone(),
         redirect_uri: ATTACKER_URI.to_string(),
@@ -1276,6 +1278,7 @@ fn authorization_response_reports_the_outer_redirect_uri_without_a_jar() {
         .encode(ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref());
 
     let req = AuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id: client.client_id().clone(),
         redirect_uri: REDIRECT_URI.to_string(),
@@ -1314,6 +1317,7 @@ fn jar_only_request(
         )
         .expect("create user");
     AuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id: client.client_id().clone(),
         redirect_uri: REDIRECT_URI.to_string(),

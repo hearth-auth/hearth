@@ -420,6 +420,7 @@ fn pushed_uri(rig: &Rig, prompt: Option<&str>, max_age: Option<u32>) -> String {
         .push_authorization_request(
             &rig.realm_id,
             &PushedAuthorizationRequest {
+                dpop_jkt: None,
                 organization: None,
                 client_id: rig.client.client_id().clone(),
                 redirect_uri: CALLBACK.to_string(),

@@ -150,6 +150,7 @@ impl Fixture {
             .authorize(
                 &self.realm,
                 &AuthorizationRequest {
+                    dpop_jkt: None,
                     organization: None,
                     client_id: client,
                     redirect_uri: REDIRECT_URI.into(),

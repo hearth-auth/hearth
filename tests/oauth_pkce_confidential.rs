@@ -101,6 +101,7 @@ fn confidential_client_without_pkce_always_rejected() {
     let result = engine.authorize(
         &realm_id,
         &AuthorizationRequest {
+            dpop_jkt: None,
             organization: None,
             client_id: client.client_id().clone(),
             redirect_uri: "https://app.example.com/cb".to_string(),
@@ -149,6 +150,7 @@ fn public_client_without_pkce_always_rejected() {
     let result = engine.authorize(
         &realm_id,
         &AuthorizationRequest {
+            dpop_jkt: None,
             organization: None,
             client_id: client.client_id().clone(),
             redirect_uri: "https://app.example.com/cb".to_string(),
@@ -178,6 +180,7 @@ fn authorize_request(
     challenge: Option<&str>,
 ) -> AuthorizationRequest {
     AuthorizationRequest {
+        dpop_jkt: None,
         organization: None,
         client_id: client.client_id().clone(),
         redirect_uri: "https://app.example.com/cb".to_string(),
