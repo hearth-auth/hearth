@@ -5,6 +5,10 @@ All notable changes to `hearth-go` are documented here.
 ## [Unreleased]
 
 ### Security
+- An empty organization on a permission check no longer fails open. A `CheckPermissionRequest`
+  with an empty `OrganizationID` was sent with no `organization_id`, so Hearth answered for no
+  organization (an unscoped decision) instead of refusing it. The field is now a `*string`
+  (see Changed): `nil` is unscoped, and an explicit empty organization is sent and refused.
 - **Breaking: `VerifyToken` accepts only access tokens.** A token whose header `typ` is not
   `at+jwt` (RFC 9068) is refused with `*TokenInvalidError`, so a refresh token or an ID token never
   works as an access token. Hearth sends this header from v5.0.0; upgrade the server first.
