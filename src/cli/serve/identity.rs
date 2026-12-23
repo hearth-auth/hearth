@@ -232,6 +232,7 @@ async fn identity_config(
         max_act_chain_depth: config.security.max_act_chain_depth,
         agents_enabled: config.dev_mode || config.agent_auth.capabilities.identity,
         key_encryption_key: storage_kek,
+        cluster_node_id: config.cluster.as_ref().map(|cluster| cluster.node_id),
         ..IdentityConfig::default()
     };
 

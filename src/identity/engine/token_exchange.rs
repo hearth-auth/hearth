@@ -169,24 +169,15 @@ impl EmbeddedIdentityEngine {
                     reason: "actor_token signature verification failed".to_string(),
                     oauth_error: "invalid_grant",
                 })?;
+            self.check_token_alive(realm_id, &actor_claims)
+                .map_err(|_| IdentityError::TokenExchangeRejected {
+                    reason: "actor_token is no longer valid".to_string(),
+                    oauth_error: "invalid_grant",
+                })?;
 
             if actor_claims.token_type != "access" {
                 return Err(IdentityError::TokenExchangeRejected {
                     reason: "actor_token must be an access token".to_string(),
-                    oauth_error: "invalid_grant",
-                });
-            }
-
-            if actor_claims.exp <= now_secs {
-                return Err(IdentityError::TokenExchangeRejected {
-                    reason: "actor_token has expired".to_string(),
-                    oauth_error: "invalid_grant",
-                });
-            }
-
-            if self.token_is_revoked(realm_id, &actor_claims) {
-                return Err(IdentityError::TokenExchangeRejected {
-                    reason: "actor_token is revoked".to_string(),
                     oauth_error: "invalid_grant",
                 });
             }

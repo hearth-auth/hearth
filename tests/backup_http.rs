@@ -571,6 +571,7 @@ fn make_test_archive(harness: &common::TestHarness, realm_id: &RealmId) -> Vec<u
             slug: realm_slug.clone(),
             record_counts: RecordCounts::default(),
             audit_chain_included: false,
+            direct_grants_included: false,
         }],
         SystemClock.now(),
     );
@@ -619,6 +620,45 @@ async fn backup_restore_dry_run_returns_counts() {
     assert_eq!(json["dry_run"], true, "dry_run flag must be echoed");
     assert!(json["counts"].is_object(), "counts must be an object");
     assert!(json["errors"].is_array(), "errors must be an array");
+    assert_eq!(json["records_not_restored"], 0, "{json}");
+    let counts = &json["counts"][realm_slug(&h, &realm)];
+    assert!(counts["roles"]["created"].as_u64() > Some(0), "{json}");
+    assert_eq!(counts["assignments"]["created"], 1, "{json}");
+}
+
+#[tokio::test]
+async fn a_restore_says_how_many_records_it_refused() {
+    set_master_key();
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = make_admin_token(&h, &realm);
+    let billing = |permission: &str| {
+        h.rbac()
+            .create_role(
+                &realm,
+                &hearth::rbac::CreateRoleRequest {
+                    name: "billing".to_string(),
+                    permissions: vec![hearth::rbac::Permission::new(permission).expect("name")],
+                    ..Default::default()
+                },
+            )
+            .expect("role")
+            .id
+    };
+    let archived = billing("invoice.read");
+    let archive = export_archive(&h, &realm, &token).await;
+    h.rbac()
+        .delete_role(&realm, &archived, true)
+        .expect("delete");
+    billing("docs.delete");
+
+    let (status, json) = post_restore(&h, "/admin/backup/restore", &token, &realm, &archive).await;
+
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["records_not_restored"], 1, "{json}");
+    let counts = &json["counts"][realm_slug(&h, &realm)];
+    assert_eq!(counts["roles"]["errored"], 1, "{json}");
 }
 
 #[tokio::test]
@@ -2114,15 +2154,37 @@ async fn a_backup_without_a_backup_passphrase_is_refused() {
     let resp = send_backup(&h, &realm).await;
     let status = resp.status();
     let body = String::from_utf8_lossy(&resp_bytes(resp).await).into_owned();
-    assert_ne!(
-        status,
-        StatusCode::OK,
-        "a backup must not use the master key"
-    );
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert!(
         body.contains("HEARTH_BACKUP_PASSPHRASE"),
         "the refusal must name HEARTH_BACKUP_PASSPHRASE, got {status}: {body}"
     );
+}
+
+#[tokio::test]
+async fn an_overwrite_with_an_archive_that_already_restored_the_realm_is_refused() {
+    set_master_key();
+    let source = common::TestHarness::in_process().await.expect("harness");
+    let realm = source.create_realm();
+    source.rbac().seed_realm(&realm).expect("seed");
+    let token = make_admin_token(&source, &realm);
+    let archive = export_archive(&source, &realm, &token).await;
+    let target = common::TestHarness::in_process().await.expect("harness");
+    let system = system_realm();
+    let operator = make_system_token(&target, "operator@backup-test.example");
+    let uri = "/admin/backup/restore?mode=overwrite";
+
+    let (status, json) = post_restore(&target, uri, &operator, &system, &archive).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let (status, json) = post_restore(&target, uri, &operator, &system, &archive).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{json}");
+    assert!(
+        json["error"].to_string().contains("already restored"),
+        "{json}"
+    );
+    assert_eq!(json["records_not_restored"], 0, "{json}");
+    assert!(json["counts"].is_object(), "{json}");
 }
 
 #[tokio::test]
@@ -2172,6 +2234,7 @@ async fn a_restore_whose_caller_disconnects_is_recorded_with_the_admin() {
             metadata: None,
         },
         requested_in: realm.clone(),
+        data_dir: None,
     }));
     let first = std::future::poll_fn(|cx| std::task::Poll::Ready(restore.as_mut().poll(cx))).await;
     assert!(first.is_pending(), "the restore must still be running");
@@ -2208,4 +2271,59 @@ async fn a_restore_whose_caller_disconnects_is_recorded_with_the_admin() {
         !of_user.is_empty(),
         "what the restore changed must name the admin who ran it"
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_restore_without_room_for_the_upload_or_the_records_answers_507() {
+    set_master_key();
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = make_admin_token(&h, &realm);
+    let archive = export_archive(&h, &realm, &token).await;
+    let restore = |data_dir: Option<std::path::PathBuf>, announced: Option<u64>| {
+        let app = router(Arc::new(
+            AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+                .with_webhook(h.webhooks_arc())
+                .with_backup_verify_key(Some(test_verify_key()))
+                .with_backup_marker_dir(data_dir),
+        ));
+        let (content_type, body) = multipart_body(&archive);
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/admin/backup/restore")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-Realm-ID", realm.as_uuid().to_string())
+            .header("content-type", content_type);
+        if let Some(announced) = announced {
+            request = request.header("content-length", announced);
+        }
+        let request = request.body(Body::from(body)).expect("req");
+        async move {
+            let response = app.oneshot(request).await.expect("response");
+            (
+                response.status(),
+                resp_json(response).await["error"].to_string(),
+            )
+        }
+    };
+
+    let volume_without_room = Some(std::path::PathBuf::from("/proc"));
+    let (status, error) = restore(volume_without_room, None).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{error}");
+    assert!(
+        error.contains("the volume of the data directory"),
+        "{error}"
+    );
+
+    let (status, error) = restore(None, Some(u64::MAX)).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{error}");
+    assert!(
+        error.contains("the volume of the temporary directory"),
+        "{error}"
+    );
+
+    let (status, error) = restore(Some(std::env::temp_dir()), None).await;
+    assert_eq!(status, StatusCode::OK, "{error}");
 }

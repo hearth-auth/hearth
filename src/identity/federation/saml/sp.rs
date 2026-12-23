@@ -105,17 +105,14 @@ impl SamlSpService {
     }
 }
 
+const TRANSIENT_NAME_ID: &str = "urn:oasis:names:tc:SAML:2.0:nameid-format:transient";
+
 fn assertion_to_external_identity(
     idp_id: crate::core::IdpId,
     a: &Assertion,
     map: &AttributeMap,
     trust_asserted_email: bool,
 ) -> Result<ExternalIdentity, IdentityError> {
-    let no_subject = || {
-        IdentityError::Saml(SamlError::Parse {
-            reason: "assertion has no subject NameID".to_string(),
-        })
-    };
     if let Some(name) = map
         .values()
         .find(|name| a.repeated_attributes.contains(*name))
@@ -128,20 +125,31 @@ fn assertion_to_external_identity(
         .subject_name_id
         .as_deref()
         .filter(|n| !n.trim().is_empty())
-        .ok_or_else(no_subject)?
+        .ok_or(IdentityError::FederationInvalidState)?
         .to_string();
 
     let email = resolve(map, "email", a, &nameid).unwrap_or_else(|| nameid.clone());
     let display_name = resolve(map, "display_name", a, &nameid).unwrap_or_default();
     let first_name = resolve(map, "first_name", a, &nameid).unwrap_or_default();
     let last_name = resolve(map, "last_name", a, &nameid).unwrap_or_default();
-    let external_sub = resolve(map, "external_sub", a, &nameid).unwrap_or_else(|| nameid.clone());
+    let mapped_sub = resolve(map, "external_sub", a, &nameid);
+    let changes = a.subject_name_id_format.as_deref() == Some(TRANSIENT_NAME_ID);
+    let from_name = mapped_sub.is_none() || map.get("external_sub").is_some_and(|s| s == "NameID");
+    if changes && from_name {
+        return Err(IdentityError::Saml(SamlError::Parse {
+            reason: "the NameID is transient, so it changes at each sign-in: map external_sub to \
+                     an attribute that stays the same"
+                .to_string(),
+        }));
+    }
+    let external_sub = mapped_sub.unwrap_or_else(|| nameid.clone());
     if external_sub.trim().is_empty() {
-        return Err(no_subject());
+        return Err(IdentityError::FederationInvalidState);
     }
 
     Ok(ExternalIdentity {
         idp_id,
+        issuer: a.issuer.clone(),
         external_sub,
         email,
         email_verified: trust_asserted_email,
@@ -226,10 +234,54 @@ mod tests {
             let res =
                 assertion_to_external_identity(IdpId::generate(), &assertion(name_id), &map, false);
             assert!(
-                matches!(&res, Err(IdentityError::Saml(SamlError::Parse { reason })) if reason.contains("subject")),
-                "{case}: expected a subject parse error, got {res:?}"
+                matches!(res, Err(IdentityError::FederationInvalidState)),
+                "{case}: {res:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_changing_name_is_refused_unless_a_stable_attribute_is_mapped() {
+        use std::collections::BTreeMap;
+        let mut assertion = Assertion {
+            id: "a1".into(),
+            issuer: "idp".into(),
+            subject_name_id: Some("_random".into()),
+            subject_name_id_format: Some(
+                "urn:oasis:names:tc:SAML:2.0:nameid-format:transient".into(),
+            ),
+            not_before: None,
+            not_on_or_after: None,
+            audience_restrictions: Vec::new(),
+            attributes: BTreeMap::new(),
+            repeated_attributes: std::collections::BTreeSet::new(),
+            in_response_to: None,
+            session_index: None,
+            destination: None,
+            bearer_confirmations: Vec::new(),
+        };
+        let subject = |a: &Assertion, map: &AttributeMap| {
+            let idp = crate::core::IdpId::generate();
+            assertion_to_external_identity(idp, a, map, false).map(|i| i.external_sub)
+        };
+        let mapped = BTreeMap::from([("external_sub".to_string(), "uid".to_string())]);
+        let to_name_id = BTreeMap::from([("external_sub".to_string(), "NameID".to_string())]);
+
+        for (case, map) in [
+            ("nothing mapped", &BTreeMap::new()),
+            ("mapped, but absent", &mapped),
+            ("mapped to the name itself", &to_name_id),
+        ] {
+            let got = subject(&assertion, map);
+            assert!(
+                matches!(&got, Err(IdentityError::Saml(SamlError::Parse { reason })) if reason.contains("external_sub")),
+                "{case}: {got:?}"
+            );
+        }
+        assertion
+            .attributes
+            .insert("uid".to_string(), vec!["u-7".to_string()]);
+        assert_eq!(subject(&assertion, &mapped).expect("stable"), "u-7");
     }
 
     fn cert_der_to_pem(der: &[u8]) -> String {

@@ -15,7 +15,17 @@ Hearth is a single-binary server with an embedded storage engine. Upgrading mean
 Work through this list for every upgrade, including patch releases.
 
 - [ ] **Read the CHANGELOG.** Check `CHANGELOG.md` for your target version. Look for `### Changed`, `### Removed`, and `### Security` entries that affect your configuration or integration. Breaking changes are prefixed `**Breaking:**`.
-- [ ] **Take a backup.** Run this immediately before the upgrade — even if you took one last night.
+- [ ] **Copy the data directory.** This copy is your way back ([rollback](#rollback-procedure)). Stop the
+  server first (step 1 of the [upgrade procedure](#upgrade-procedure)), then copy the whole directory,
+  with owners and permissions:
+
+  ```bash
+  cp -a /var/lib/hearth/data /var/lib/hearth/data.pre-upgrade
+  sync
+  ```
+
+  Keep the copy as safe as the data directory itself, and delete it when you are sure of the upgrade.
+- [ ] **Take a backup too.** Run this immediately before the upgrade — even if you took one last night.
 
   > **Stop the server first.** `hearth backup create` opens the store directly and
   > the data directory carries an exclusive `LOCK`. Against a running instance it
@@ -30,14 +40,14 @@ Work through this list for every upgrade, including patch releases.
   > `security.key_encryption_key`. `HEARTH_MASTER_KEY` must be set as well, just
   > as it is for `serve`.
 
-  > **Sign it now, not during a rollback.** The [rollback](#rollback-procedure) restores
-  > this archive, and restore refuses an unsigned archive outside dev mode
+  > **Sign it now, not during a recovery.** If you ever need
+  > this archive, a restore refuses an unsigned archive outside dev mode
   > (exit `2`: `the archive is unsigned` with a verify key configured,
   > `no backup verify key is configured` without one). Pass
   > `--sign-key` so the archive is restorable the moment it is written. If the
   > signing key lives only on a separate backup host, copy the archive there and
   > run `hearth backup sign` on it before you start the upgrade — do not leave
-  > that step for the middle of a rollback. See
+  > that step for the middle of a recovery. See
   > [Signed archives](./backup.md#signed-archives).
 
   ```bash
@@ -89,7 +99,7 @@ Work through this list for every upgrade, including patch releases.
   build writes, whether or not `--encrypt` was passed — it is not a reliable signal for "was
   this archive encrypted". Every archive is encrypted with the backup passphrase
   (`HEARTH_BACKUP_PASSPHRASE`, or the prompt of `--encrypt`). Make sure you still have the
-  passphrase before relying on this archive for rollback.
+  passphrase before relying on this archive.
 
   **`checksummed files: 0` or an empty `realms` list means the archive is empty** — re-check the
   `--data-dir` path and take it again.
@@ -142,6 +152,28 @@ Work through this list for every upgrade, including patch releases.
   `hearth backup inspect` above). A release that changes the archive format also says so in
   `CHANGELOG.md`.
 
+- [ ] **Check how old the data directory is.** A data directory that was first used with a release
+  before 4.10.0 must go through a backup and a restore once, also when releases 4.12 to 4.18 already
+  ran on it. Those releases start on it without an error, but they do not build the user lists
+  that later releases read. The users themselves are complete and can sign in.
+
+  To recognise such a directory, open **Users** of a realm in the admin console. The first page
+  looks right. Sort the list by name, or search for a part of a name: users are missing. New users
+  and changed users do appear, so check with a user who has not changed since.
+
+  To repair it:
+
+  1. Stop the server and take a signed backup of all realms with the release that runs now, as
+     described above. Do not use `--realm`.
+  2. Install the new build.
+  3. Restore the backup into a new, empty data directory with `hearth backup restore`, and set
+     `storage.data_dir` to it.
+  4. Start the new build and check the sorted list and the search again. Keep the old directory
+     until you have done so.
+
+  Everybody signs in again afterwards, because a backup carries no sessions
+  ([What a backup does not carry](./backup.md#what-a-backup-does-not-carry)).
+
 - [ ] **Check the WAL format version.** The WAL header layout is `[4B magic "HWAL"][2B version, little-endian]`. Read the current version directly:
 
   ```bash
@@ -167,7 +199,7 @@ Work through this list for every upgrade, including patch releases.
 
   The SST format moved from v3 to v4 in #445. A newer Hearth reads v3 files and writes v4; each
   compaction rewrites its v3 inputs as v4. A Hearth from before #445 refuses a v4 file at startup
-  with `invalid magic bytes`, so a rollback past #445 restores the pre-upgrade backup.
+  with `invalid magic bytes`, so a rollback past #445 also needs the copy of the data directory.
 
 - [ ] **Confirm single-writer invariant.** Ensure no other process is pointing at the same `storage.data_dir`:
 
@@ -386,9 +418,10 @@ Run these checks immediately after bringing the new binary up, regardless of dep
 
 ## Rollback procedure
 
-### Rollback means restore from backup
+### Rollback means going back to the copy of the data directory
 
-**Do not roll back in place across releases. Restore the pre-upgrade backup instead.** An unchanged
+**Do not start an older binary on a data directory that a newer one has used. Put back the copy of the
+data directory that you made before the upgrade.** An unchanged
 WAL format version (the `xxd` check in the [pre-upgrade checklist](#pre-upgrade-checklist)) proves
 only that the older binary can open the files; it does not prove it can decode the records in them:
 
@@ -404,24 +437,18 @@ only that the older binary can open the files; it does not prove it can decode t
 - In **cluster mode** (experimental), a release can also change the Raft log format, so a cluster
   node cannot roll back in place either ([Cluster upgrades](#cluster-upgrades)).
 
-The rollback path is therefore the same whether or not the WAL version moved: stop the new binary,
-keep a copy of the post-upgrade data directory, reinstall the old binary and restore the archive you
-took and signed in the pre-upgrade checklist — the steps under
-[When the WAL format version changed](#when-the-wal-format-version-changed) below. Writes made after
-the upgrade are lost unless you re-apply them. An in-place rollback with no restore is only defensible
-between two builds whose stored types are known to be identical (for example a rebuild of the same
-commit); nothing in the release process verifies that today.
+The steps are the same whether or not the WAL version moved. Writes made after the upgrade are lost
+unless you make them again. The archive of `hearth backup create` is an extra: use it when the copy is
+gone, or to move to another machine ([backup.md](./backup.md#hearth-backup-restore)).
 
-### When the WAL format version changed
-
-Hearth's WAL reader rejects files written by a **newer** binary. Startup fails with:
+An older binary that finds a newer WAL refuses to start:
 
 ```
 WAL format version N is not supported by this binary;
 upgrade Hearth or restore from backup
 ```
 
-Older binaries cannot read WAL files written by newer binaries. To roll back:
+### Steps
 
 1. **Stop the new binary.**
 
@@ -429,26 +456,16 @@ Older binaries cannot read WAL files written by newer binaries. To roll back:
    sudo systemctl stop hearth
    ```
 
-2. **Back up the data directory** (it may contain writes made since the upgrade).
+2. **Keep the current data directory.** It holds the writes made since the upgrade.
 
    ```bash
-   cp -a /var/lib/hearth/data \
-          /var/lib/hearth/data.post-upgrade-$(date +%s)
+   mv /var/lib/hearth/data /var/lib/hearth/data.post-upgrade-$(date +%s)
    ```
 
-3. **Restore from the pre-upgrade backup** you took before the upgrade. It must
-   be the archive you signed in the pre-upgrade checklist: restore authenticates
-   it against `security.backup.verify_key` from `--config` and refuses an
-   unsigned one (exit `2`, nothing written).
+3. **Put the copy back.**
 
    ```bash
-   rm -rf /var/lib/hearth/data
-   mkdir -p /var/lib/hearth/data
-   hearth backup restore \
-     --input /backups/pre-upgrade-<timestamp>.hearth-backup \
-     --config /etc/hearth/hearth.yaml \
-     --data-dir /var/lib/hearth/data
-   chown -R hearth:hearth /var/lib/hearth/data   # the user that runs the service
+   cp -a /var/lib/hearth/data.pre-upgrade /var/lib/hearth/data
    ```
 
 4. **Reinstall the previous binary.**
@@ -458,7 +475,8 @@ Older binaries cannot read WAL files written by newer binaries. To roll back:
    hearth --version  # confirm
    ```
 
-5. **Start the service.**
+5. **Start the service.** It needs the same `hearth.yaml`, `HEARTH_MASTER_KEY` and `HEARTH_KEK` as before
+   the upgrade.
 
    ```bash
    sudo systemctl start hearth
@@ -466,7 +484,7 @@ Older binaries cannot read WAL files written by newer binaries. To roll back:
    # → {"status":"ready","storage":"ok"}
    ```
 
-6. **Reconcile writes made since the upgrade.** Any writes that occurred between the upgrade and the rollback will be missing from the restored data directory. Cross-reference your application's own request logs for the window between upgrade time and rollback time and replay them via the admin API if needed.
+6. **Reconcile writes made since the upgrade.** Any writes that occurred between the upgrade and the rollback will be missing from the data directory. Cross-reference your application's own request logs for the window between upgrade time and rollback time and replay them via the admin API if needed.
 
 ### Rollback on Kubernetes (Helm)
 
@@ -480,7 +498,7 @@ helm rollback hearth -n hearth
 
 `helm rollback` re-applies the previous Helm release values (including the old image tag). The Recreate strategy ensures the old pod is fully terminated before the rollback pod starts.
 
-> If the WAL format version changed, `helm rollback` alone is not enough — you must also restore the data directory from the pre-upgrade backup before restarting, following the same steps as bare-metal rollback above (steps 3–6), executed inside the pod or via an init container.
+> `helm rollback` alone is not enough — you must also put back the copy of the data directory before the old pod starts (steps 2 and 3 above). On Kubernetes, make that copy as a snapshot of the volume before the upgrade.
 
 ---
 
@@ -493,6 +511,10 @@ A change that needs operator action is marked `**Breaking:**`, under `### Change
 Every config struct uses `deny_unknown_fields`, so an unknown or misspelled key stops startup.
 A key of a feature that Hearth removed stops startup with an error that names the feature
 (`src/config/removed.rs`).
+
+An application that you switched off in the last hour before the upgrade: switch it on and off
+again after the upgrade. Tokens that it got before the upgrade can otherwise work until they
+expire.
 
 ### Audit chain check after the move to one audit engine
 
@@ -586,6 +608,18 @@ Raft messages. The `CHANGELOG.md` entry of such a release says so. Before a full
 restart, copy each node's whole data directory (including `raft.db`) aside, so that you can roll
 back.
 
+### Request timeout of a cluster
+
+A node with a `cluster:` section does not start when `operational.request_timeout_secs` is not
+more than 3 s longer than `cluster.write_timeout_ms`. The defaults (30 s and 10 s) fit. Change
+your file before the upgrade in two cases:
+
+- `request_timeout_secs` is 13 or less, with the default write bound: set it to at least `14`.
+- `write_timeout_ms` is 27000 or more and `request_timeout_secs` is not set: set
+  `request_timeout_secs` too.
+
+`hearth config validate` on the new version names the smallest value for your file.
+
 ### Upgrading a cluster to conditional writes
 
 The release after v4.18.7 adds a Raft command, the conditional batch write. An older node cannot
@@ -619,10 +653,8 @@ from a backup.
 > **Restore offline, before the new cluster first starts.** Realms come from `hearth.yaml`:
 > `POST /admin/realms` answers `405`, and at every start-up the server creates each declared realm
 > that is missing — with a **new** id and a **new** signing key. A restore into a cluster that has
-> already started therefore finds each realm's name taken, skips the archived realm record and its
-> signing key (reported as a conflict, not an error), and writes the realm's users and clients
-> under the archive's old realm id. The realms are then empty under their names, every token they
-> issued stops validating, and nothing fails. Restoring into an empty data directory before the
+> already started therefore finds each realm's name taken by another id, and refuses the realm
+> before it writes anything (exit code `2`). Restoring into an empty data directory before the
 > first start avoids this: start-up then finds each realm already there, under its archived id.
 
 **What the rebuild does not bring back.** Read this before you schedule the window:

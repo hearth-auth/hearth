@@ -43,6 +43,7 @@ mod epoch_sync_debounce;
 mod join_window;
 mod read_fence;
 
+mod access_cut_races;
 mod authorize_resource_consent;
 mod bulk_import;
 mod client_assertion_audience;
@@ -88,6 +89,7 @@ mod login_rate_limit;
 mod mfa_verification;
 mod password_auth;
 mod realm_lifecycle;
+mod realm_restore;
 mod scim_external_ids;
 mod scim_write_races;
 mod session_lifecycle;

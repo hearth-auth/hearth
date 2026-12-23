@@ -25,14 +25,6 @@ fn count_residual_keys(storage: &dyn StorageEngine, realm_id: &RealmId) -> usize
         .len()
 }
 
-fn prefix_end(prefix: &[u8]) -> Vec<u8> {
-    let mut end = prefix.to_vec();
-    if let Some(last) = end.last_mut() {
-        *last = last.saturating_add(1);
-    }
-    end
-}
-
 fn open_engines(
     dir: &std::path::Path,
 ) -> (
@@ -155,7 +147,7 @@ fn simulation_crash_mid_cascade_record_intact() {
             .expect("stamp DeletingInProgress");
 
         let start = b"usr:id:".to_vec();
-        let end = prefix_end(&start);
+        let end = hearth::storage::prefix_scan_end(&start);
         let users = storage.scan(&tid, &start, &end).expect("scan users");
         for entry in users.iter().take(2) {
             storage

@@ -1,32 +1,47 @@
+use std::collections::HashSet;
 use std::io::{BufRead, Read};
 use std::sync::Arc;
 use std::time::Duration;
 
 use secrecy::SecretString;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
-use crate::audit::{AuditEngine, AuditEvent, ChainVerifier};
-use crate::core::{ClientId, ImportOutcome, RealmId};
+use crate::audit::{AuditEngine, AuditEvent, ChainBreaks, ChainVerifier};
+use crate::core::{ClientId, ImportOutcome, RealmId, UserId};
 use crate::identity::federation::IdpConfig;
 use crate::identity::{
     AccessTokenAuthorization, AgentExport, ApplicationStatus, ClientTrustLevel, ConsentExport,
     CreateRealmRequest, FederationLinkExport, IdentityEngine, IdentityError, ImportClientRequest,
     ImportUserRequest, MfaFactorExport, Organization, OrganizationInvitation,
-    OrganizationMembership, RawCredential, Realm, RestoredUserState, RetiringSigningKeyExport,
-    RevocationExport, ScimMappingExport, User,
+    OrganizationMembership, RawCredential, Realm, RealmConfig, RealmRestoreStart, RealmStatus,
+    RestoreRunId, RestoredUserState, RetiringSigningKeyExport, RevocationExport, ScimMappingExport,
+    User,
 };
 use crate::rbac::{
-    Group, GroupMembershipEdge, PermissionRecord, RbacEngine, Role, RoleAssignment, ScopeExport,
+    Group, GroupMembershipEdge, OrganizationRoleGrant, PermissionRecord, RbacEngine, Role,
+    RoleAssignment, ScopeExport, UserPermissionGrant,
 };
 use crate::webhook::{WebhookEngine, WebhookSubscription};
 
 use zeroize::{Zeroize, Zeroizing};
 
 use super::progress::{RestoreProgress, RESTORE_PROGRESS_INTERVAL};
-use super::{decrypt_member, unwrap_dek, ArchiveReader, BackupError, DecryptReader};
+use super::types::{ORGANIZATION_ROLES_MEMBER, USER_PERMISSIONS_MEMBER};
+use super::{unwrap_dek, ArchiveReader, BackupError, DecryptReader};
+pub use check::CheckedArchive;
+use check::{CheckedAudit, CheckedRealm};
+use realm_restore::{archive_fingerprint, Target};
+use record_names::RecordName;
+use taken_names::TakenNames;
 
+mod check;
 mod members;
+mod realm_restore;
+mod record_names;
+mod running;
+mod taken_names;
+mod warnings;
 
 pub(crate) const RECOGNIZED_MEMBERS: &[&str] = &[
     "realm.json",
@@ -41,6 +56,8 @@ pub(crate) const RECOGNIZED_MEMBERS: &[&str] = &[
     "scopes.ndjson",
     "organizations.ndjson",
     "organization_memberships.ndjson",
+    USER_PERMISSIONS_MEMBER,
+    ORGANIZATION_ROLES_MEMBER,
     "consents.ndjson",
     "agents.ndjson",
     "identity_providers.ndjson",
@@ -59,10 +76,13 @@ pub(crate) const RECOGNIZED_MEMBERS: &[&str] = &[
     "audit_chain.json",
 ];
 
+const SECOND_FACTORS_MEMBER: &str = "mfa_factors.ndjson";
+
 const RESTORE_ORDER: &[&str] = &[
+    SECOND_FACTORS_MEMBER,
     "audit.ndjson",
+    "revocations.ndjson",
     "users.ndjson",
-    "mfa_factors.ndjson",
     "clients.ndjson",
     "permissions.ndjson",
     "roles.ndjson",
@@ -71,6 +91,8 @@ const RESTORE_ORDER: &[&str] = &[
     "assignments.ndjson",
     "group_memberships.ndjson",
     "organization_memberships.ndjson",
+    USER_PERMISSIONS_MEMBER,
+    ORGANIZATION_ROLES_MEMBER,
     "consents.ndjson",
     "agents.ndjson",
     "identity_providers.ndjson",
@@ -80,7 +102,6 @@ const RESTORE_ORDER: &[&str] = &[
     "saml_signing_key.json",
     "scim_mappings.ndjson",
     "invitations.ndjson",
-    "revocations.ndjson",
     "retiring_signing_keys.json",
     "retiring_id_token_signing_keys.json",
     "scopes.ndjson",
@@ -109,11 +130,12 @@ pub struct ImportOptions {
     pub realm_target: Option<String>,
     pub dek_passphrase: Option<SecretString>,
     pub allow_missing_signing_key: bool,
+    pub accept_broken_audit_chain: bool,
     pub allowed_realm: Option<RealmId>,
     pub replace_live_system_signing_key: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct EntityCounts {
     pub created: u64,
     pub skipped: u64,
@@ -140,6 +162,8 @@ pub struct ImportReport {
     pub groups: EntityCounts,
     pub group_memberships: EntityCounts,
     pub assignments: EntityCounts,
+    pub user_permissions: EntityCounts,
+    pub organization_roles: EntityCounts,
     pub scopes: EntityCounts,
     pub organizations: EntityCounts,
     pub organization_memberships: EntityCounts,
@@ -158,6 +182,130 @@ pub struct ImportReport {
     pub audit_events: EntityCounts,
     pub audit_chain_verified: bool,
     pub conflicts: Vec<Conflict>,
+    pub returned: Option<Vec<ReturnedRecord>>,
+    pub outcome: RealmOutcome,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReturnedRecord {
+    pub entity_type: &'static str,
+    pub identifier: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RealmOutcome {
+    #[default]
+    Restored,
+    SystemRealm,
+    AlreadyRestored(String),
+}
+
+impl ImportReport {
+    pub fn refuse_already_restored<'a>(
+        reports: impl IntoIterator<Item = &'a ImportReport>,
+    ) -> Result<(), BackupError> {
+        let mut names = Vec::new();
+        let mut system = "";
+        for report in reports {
+            match &report.outcome {
+                RealmOutcome::Restored => return Ok(()),
+                RealmOutcome::SystemRealm => {
+                    system = " The system realm of the archive was restored.";
+                }
+                RealmOutcome::AlreadyRestored(name) => names.push(format!("'{name}'")),
+            }
+        }
+        if names.is_empty() {
+            return Ok(());
+        }
+        names.sort();
+        Err(BackupError::AlreadyRestored {
+            names: names.join(", "),
+            system,
+        })
+    }
+
+    pub fn families(&self) -> [(&'static str, &EntityCounts); 27] {
+        [
+            ("realms", &self.realms),
+            ("users", &self.users),
+            ("mfa_factors", &self.mfa_factors),
+            ("clients", &self.clients),
+            ("roles", &self.roles),
+            ("permissions", &self.permissions),
+            ("groups", &self.groups),
+            ("group_memberships", &self.group_memberships),
+            ("assignments", &self.assignments),
+            ("user_permissions", &self.user_permissions),
+            ("organization_roles", &self.organization_roles),
+            ("scopes", &self.scopes),
+            ("organizations", &self.organizations),
+            ("organization_memberships", &self.organization_memberships),
+            ("consents", &self.consents),
+            ("agents", &self.agents),
+            ("identity_providers", &self.identity_providers),
+            ("federation_links", &self.federation_links),
+            ("webhooks", &self.webhooks),
+            ("webhook_subscriptions", &self.webhook_subscriptions),
+            ("scim_mappings", &self.scim_mappings),
+            ("invitations", &self.invitations),
+            ("revocations", &self.revocations),
+            ("retiring_signing_keys", &self.retiring_signing_keys),
+            ("id_token_signing_key", &self.id_token_signing_key),
+            (
+                "retiring_id_token_signing_keys",
+                &self.retiring_id_token_signing_keys,
+            ),
+            ("audit_events", &self.audit_events),
+        ]
+    }
+
+    pub fn errored(&self) -> u64 {
+        self.families()
+            .iter()
+            .map(|(_, counts)| counts.errored)
+            .sum()
+    }
+
+    fn already_restored(&mut self, name: &str) {
+        self.outcome = RealmOutcome::AlreadyRestored(name.to_string());
+        self.realms.skipped += 1;
+        self.conflicts.push(Conflict {
+            entity_type: "realm".to_string(),
+            identifier: name.to_string(),
+            reason: "this archive already restored the realm completely; it is left as it is"
+                .to_string(),
+        });
+    }
+
+    fn changed_password_costs(&mut self, name: &str, archived: &RealmConfig, now: &RealmConfig) {
+        if archived == now {
+            return;
+        }
+        self.conflicts.push(Conflict {
+            entity_type: "realm".to_string(),
+            identifier: name.to_string(),
+            reason: format!(
+                "the cost of new password hashes was below the limit of this Hearth and is now {} \
+                 KiB with time cost {}; stored passwords keep working",
+                now.password_memory_cost.unwrap_or_default(),
+                now.password_time_cost.unwrap_or_default()
+            ),
+        });
+    }
+
+    fn not_restored(
+        &mut self,
+        entity_type: &str,
+        identifier: &str,
+        reason: impl std::fmt::Display,
+    ) {
+        self.conflicts.push(Conflict {
+            entity_type: entity_type.to_string(),
+            identifier: identifier.to_string(),
+            reason: format!("not restored: {reason}"),
+        });
+    }
 }
 
 fn tally(counts: &mut EntityCounts, outcome: ImportOutcome) {
@@ -208,6 +356,8 @@ struct BackupCredential {
     phc_string: String,
     #[serde(default)]
     created_at_micros: Option<i64>,
+    #[serde(default)]
+    pepper_version: Option<u32>,
 }
 
 impl BackupCredential {
@@ -226,6 +376,7 @@ impl BackupCredential {
         Ok(RawCredential {
             phc_string: self.phc_string,
             created_at_micros: self.created_at_micros,
+            pepper_version: self.pepper_version,
         })
     }
 }
@@ -406,36 +557,6 @@ impl BackupImporter {
         self
     }
 
-    pub fn authorize_realms(
-        &self,
-        slugs: &[String],
-        reader: &ArchiveReader,
-        opts: &ImportOptions,
-    ) -> Result<(), BackupError> {
-        let Some(allowed) = &opts.allowed_realm else {
-            return Ok(());
-        };
-        let dek = Self::archive_dek(reader, opts)?;
-        for slug in slugs {
-            let member = format!("realms/{slug}/realm.json");
-            let raw = reader.read_file(&member)?.ok_or_else(|| {
-                BackupError::Io(std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("realm.json not found for slug '{slug}'"),
-                ))
-            })?;
-            let bytes = match &dek {
-                Some(d) => decrypt_member(&member, &raw, d)?,
-                None => Zeroizing::new(raw),
-            };
-            let realm: Realm = serde_json::from_slice(&bytes)?;
-            if realm.id() != allowed {
-                return Err(BackupError::RealmNotPermitted { slug: slug.clone() });
-            }
-        }
-        Ok(())
-    }
-
     fn archive_dek(
         reader: &ArchiveReader,
         opts: &ImportOptions,
@@ -469,28 +590,96 @@ impl BackupImporter {
         reader: &ArchiveReader,
         opts: &ImportOptions,
     ) -> Result<ImportReport, BackupError> {
+        let slugs = [realm_slug.to_string()];
+        let checked = Self::check_archive_every(&slugs, reader, opts, self.progress_interval)?;
+        self.import_checked(realm_slug, reader, &checked, opts)
+    }
+
+    pub fn check_target(
+        &self,
+        checked: &CheckedArchive,
+        opts: &ImportOptions,
+    ) -> Result<(), BackupError> {
+        for archived in &checked.realms {
+            self.target_of(archived, &checked.fingerprint, opts)?;
+        }
+        Ok(())
+    }
+
+    fn settings_to_restore(&self, realm: &Realm) -> Result<RealmConfig, BackupError> {
+        self.identity
+            .restorable_realm_settings(realm.config())
+            .map_err(|e| BackupError::RealmSettings {
+                name: realm.name().to_string(),
+                reason: e.to_string(),
+            })
+    }
+
+    fn new_realm_settings(
+        &self,
+        realm: &Realm,
+        target: Target,
+        name: &str,
+        report: &mut ImportReport,
+    ) -> Result<RealmConfig, BackupError> {
+        if !matches!(target, Target::New | Target::StartOver) {
+            return Ok(realm.config().clone());
+        }
+        let config = self.settings_to_restore(realm)?;
+        report.changed_password_costs(name, realm.config(), &config);
+        Ok(config)
+    }
+
+    fn target_of(
+        &self,
+        archived: &CheckedRealm,
+        archive: &str,
+        opts: &ImportOptions,
+    ) -> Result<Target, BackupError> {
+        let realm = &archived.realm;
+        let name = opts.realm_target.as_deref().unwrap_or_else(|| realm.name());
+        let target = self.check_target_realm(realm.id(), name, archive, opts)?;
+        if matches!(target, Target::New | Target::Unfinished | Target::StartOver) {
+            self.settings_to_restore(realm)?;
+        }
+        if target == Target::New {
+            self.identity
+                .check_archived_realm_keys(
+                    realm.id(),
+                    archived.members.signing_key.as_ref().map(|z| z.as_slice()),
+                    archived.members.id_token_key.as_ref().map(|z| z.as_slice()),
+                )
+                .map_err(|e| identity_to_backup_err(&e))?;
+        }
+        Ok(target)
+    }
+
+    pub fn import_checked(
+        &self,
+        realm_slug: &str,
+        reader: &ArchiveReader,
+        checked: &CheckedArchive,
+        opts: &ImportOptions,
+    ) -> Result<ImportReport, BackupError> {
         let mut report = ImportReport::default();
-
-        let dek = Self::archive_dek(reader, opts)?;
-        let dek = dek.as_deref();
-
-        let chain_declared = reader
-            .realms()
+        let archived = checked
+            .realms
             .iter()
-            .find(|r| r.slug == realm_slug)
-            .is_some_and(|r| r.audit_chain_included);
-        let checked = Self::check_realm(
-            realm_slug,
-            reader,
-            dek,
-            chain_declared,
-            self.progress_interval,
-        )?;
-
-        Self::check_archived_signing_keys(realm_slug, &checked, opts)?;
-        let signing_key_pkcs8 = checked.signing_key.as_ref();
-        let id_token_rsa_pkcs8 = checked.id_token_key.as_ref();
-        let realm = self.archived_realm(realm_slug, &checked, opts)?;
+            .find(|realm| realm.slug == realm_slug)
+            .ok_or_else(|| {
+                BackupError::Engine(format!(
+                    "realm '{realm_slug}' of the archive was not checked"
+                ))
+            })?;
+        let CheckedRealm { realm, members, .. } = archived;
+        let dek = checked.dek.as_deref();
+        let signing_key_pkcs8 = members.signing_key.as_ref();
+        let id_token_rsa_pkcs8 = members.id_token_key.as_ref();
+        for shortfall in &archived.shortfalls {
+            warn!(slug = realm_slug, member = %shortfall.identifier, "{}", shortfall.reason);
+        }
+        report.conflicts.clone_from(&archived.shortfalls);
+        let target = self.target_of(archived, &checked.fingerprint, opts)?;
 
         if realm.id().as_uuid().is_nil() {
             self.restore_system_realm_key(
@@ -500,230 +689,79 @@ impl BackupImporter {
             )?;
         }
 
-        if let Some(audit) = &checked.audit {
-            report.audit_chain_verified = audit.chain_verified;
+        if let Some(audit) = &members.audit {
+            report.audit_chain_verified = audit.chain_verified && audit.breaks.is_empty();
             if opts.dry_run {
                 report.audit_events.created += audit.events;
             }
         }
 
         let target_name = opts.realm_target.as_deref().unwrap_or_else(|| realm.name());
+        if realm.id().as_uuid().is_nil() {
+            report.outcome = RealmOutcome::SystemRealm;
+        }
+        if target == Target::Done {
+            report.already_restored(target_name);
+            return Ok(report);
+        }
+        report.returned = (target == Target::Live && !opts.dry_run).then(Vec::new);
+        let filling_in = ImportOptions {
+            mode: RestoreMode::Skip,
+            ..opts.clone()
+        };
+        let opts = if target == Target::Live {
+            opts
+        } else {
+            &filling_in
+        };
         let mut restore = RealmRestore {
             importer: self,
             opts,
             dek,
             realm_slug,
-            realm: &realm,
+            realm,
             create_req: CreateRealmRequest {
                 name: target_name.to_string(),
-                config: Some(realm.config().clone()),
+                config: Some(self.new_realm_settings(realm, target, target_name, &mut report)?),
             },
             signing_key_pkcs8: signing_key_pkcs8.map(|z| z.as_slice()),
             id_token_rsa_pkcs8: id_token_rsa_pkcs8.map(|z| z.as_slice()),
-            audit: checked.audit,
-            restored_realm_id: None,
+            audit: members.audit.as_ref(),
+            target,
+            start: RealmRestoreStart {
+                run: RestoreRunId::generate(),
+                archive: checked.fingerprint.clone(),
+                status: match realm.status() {
+                    RealmStatus::DeletingInProgress => RealmStatus::Archived,
+                    status => status,
+                },
+            },
+            taken: TakenNames::default(),
+            refused_factors: HashSet::new(),
+            operator_factors: Vec::new(),
+            unknown_peppers: 0,
             report,
             progress: RestoreProgress::new("import", self.progress_interval),
         };
+        restore.warn_about_an_older_archive(reader);
         let prefix = format!("realms/{realm_slug}/");
         let paths: Vec<String> = RESTORE_ORDER
             .iter()
-            .filter(|member| checked.present.contains(*member))
+            .filter(|member| members.present.contains_key(**member))
             .filter(|member| !(opts.dry_run && **member == "audit.ndjson"))
             .map(|member| format!("{prefix}{member}"))
             .collect();
-        reader.visit_members_in_order(&paths, &mut |path, raw| {
-            let name = path.strip_prefix(&prefix).unwrap_or(path);
-            restore.member(name, path, raw)
+        restore.find_taken_names(reader, |member| members.present.contains_key(member))?;
+        restore.while_holding_the_realm(|restore, held| {
+            reader.visit_members_in_order(&paths, &mut |path, raw| {
+                let name = path.strip_prefix(&prefix).unwrap_or(path);
+                restore.member(name, path, &mut held.reader(raw))
+            })?;
+            restore.warn_about_unknown_peppers();
+            restore.open_the_realm()
         })?;
-        restore.restored_realm()?;
         restore.progress.finish();
         Ok(restore.report)
-    }
-
-    fn check_archived_signing_keys(
-        realm_slug: &str,
-        checked: &CheckedRealm,
-        opts: &ImportOptions,
-    ) -> Result<(), BackupError> {
-        let signing_key_pkcs8 = checked.signing_key.as_ref();
-        if signing_key_pkcs8.is_none() && !opts.allow_missing_signing_key {
-            return Err(BackupError::SigningKeyMissing {
-                slug: realm_slug.to_string(),
-            });
-        }
-        if signing_key_pkcs8.is_none() {
-            warn!(
-                slug = realm_slug,
-                "signing_key not restored — archive missing signing_key.json or wrapped_dek_b64; \
-                 proceeding under allow_missing_signing_key: pre-restore JWTs will fail to \
-                 validate against the freshly generated key"
-            );
-        } else {
-            debug!(slug = realm_slug, "signing_key restored from archive");
-        }
-
-        let id_token_rsa_pkcs8 = checked.id_token_key.as_ref();
-        if id_token_rsa_pkcs8.is_none() && checked.has_rs256_clients {
-            if !opts.allow_missing_signing_key {
-                return Err(BackupError::IdTokenSigningKeyMissing {
-                    slug: realm_slug.to_string(),
-                });
-            }
-            warn!(
-                slug = realm_slug,
-                "RS256 ID-token key not restored — proceeding under allow_missing_signing_key: \
-                 ID tokens issued before the backup will not verify against the freshly \
-                 generated key"
-            );
-        }
-        Ok(())
-    }
-
-    fn archived_realm(
-        &self,
-        realm_slug: &str,
-        checked: &CheckedRealm,
-        opts: &ImportOptions,
-    ) -> Result<Realm, BackupError> {
-        let signing_key_pkcs8 = checked.signing_key.as_ref();
-        let id_token_rsa_pkcs8 = checked.id_token_key.as_ref();
-        let realm_bytes = checked.realm_json.as_ref().ok_or_else(|| {
-            BackupError::Io(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("realm.json not found for slug '{realm_slug}'"),
-            ))
-        })?;
-        let realm: Realm = serde_json::from_slice(realm_bytes)?;
-
-        if let Some(allowed) = &opts.allowed_realm {
-            if realm.id() != allowed {
-                return Err(BackupError::RealmNotPermitted {
-                    slug: realm_slug.to_string(),
-                });
-            }
-        }
-
-        if !realm.id().as_uuid().is_nil()
-            && self
-                .identity
-                .get_realm(realm.id())
-                .map_err(|e| identity_to_backup_err(&e))?
-                .is_none()
-        {
-            self.identity
-                .check_archived_realm_keys(
-                    realm.id(),
-                    signing_key_pkcs8.map(|z| z.as_slice()),
-                    id_token_rsa_pkcs8.map(|z| z.as_slice()),
-                )
-                .map_err(|e| identity_to_backup_err(&e))?;
-        }
-        Ok(realm)
-    }
-
-    fn check_realm(
-        realm_slug: &str,
-        reader: &ArchiveReader,
-        dek: Option<&[u8; 32]>,
-        chain_declared: bool,
-        progress_interval: Duration,
-    ) -> Result<CheckedRealm, BackupError> {
-        let prefix = format!("realms/{realm_slug}/");
-        let mut checked = CheckedRealm::default();
-        let mut progress = RestoreProgress::new("check", progress_interval);
-        let mut chain: Option<AuditChainCheck> = None;
-        let mut recheck_audit = false;
-        reader.visit_realm_members(realm_slug, &mut |path, raw| {
-            let name = path.strip_prefix(&prefix).unwrap_or(path);
-            let Some(name) = RECOGNIZED_MEMBERS.iter().copied().find(|m| *m == name) else {
-                return Err(BackupError::UnrecognizedMember {
-                    path: path.to_string(),
-                });
-            };
-            progress.member(name);
-            if !checked.present.insert(name) {
-                return Err(BackupError::Engine(format!(
-                    "archive member {path} is in the archive twice; refusing to restore an \
-                     archive that was changed after it was written"
-                )));
-            }
-            let mut member = open_member(path, raw, dek)?;
-            match name {
-                "realm.json" => checked.realm_json = Some(read_small(&mut *member, path)?),
-                "signing_key.json" => {
-                    let key = read_small(&mut *member, path)?;
-                    checked.signing_key = dek.map(|_| key);
-                }
-                "id_token_signing_key.json" => {
-                    let key = read_small(&mut *member, path)?;
-                    checked.id_token_key = dek.map(|_| key);
-                }
-                "audit_chain.json" => {
-                    let material: crate::audit::AuditChainMaterial =
-                        serde_json::from_slice(&read_small(&mut *member, path)?)?;
-                    chain = Some(AuditChainCheck::new(&material)?);
-                    recheck_audit = checked.audit.is_some();
-                }
-                "clients.ndjson" => {
-                    for client in NdjsonRecords::<BackupClient>::new(&mut *member) {
-                        if client?.id_token_signed_response_alg.as_deref() == Some("RS256") {
-                            checked.has_rs256_clients = true;
-                        }
-                        progress.add(1);
-                    }
-                }
-                "audit.ndjson" => {
-                    let mut verifier = chain.as_ref().map(AuditChainCheck::verifier);
-                    let audit = check_audit_events(&mut *member, verifier.as_mut(), &mut progress)?;
-                    checked.audit = Some(CheckedAudit {
-                        chain_verified: verifier.is_some(),
-                        ..audit
-                    });
-                }
-                _ => check_records(name, &mut *member, &mut progress)?,
-            }
-            Ok(())
-        })?;
-
-        if let Some(audit) = checked.audit.as_mut() {
-            match &chain {
-                Some(chain) if recheck_audit => {
-                    let path = format!("{prefix}audit.ndjson");
-                    reader.visit_members_in_order(
-                        std::slice::from_ref(&path),
-                        &mut |path, raw| {
-                            let mut member = open_member(path, raw, dek)?;
-                            check_audit_events(
-                                &mut *member,
-                                Some(&mut chain.verifier()),
-                                &mut progress,
-                            )?;
-                            Ok(())
-                        },
-                    )?;
-                    audit.chain_verified = true;
-                }
-                Some(_) => {}
-                None if chain_declared => {
-                    return Err(BackupError::Engine(format!(
-                        "manifest declares audit chain material for realm '{realm_slug}' but \
-                         audit_chain.json is missing from the archive"
-                    )));
-                }
-                None => {
-                    warn!(
-                        realm = %realm_slug,
-                        events = audit.events,
-                        "archive carries audit events with no chain material; their source \
-                         hashes cannot be checked. Re-export with a current Hearth to get a \
-                         verifiable audit section."
-                    );
-                }
-            }
-        }
-        progress.finish();
-        Ok(checked)
     }
 
     fn restore_system_realm_key(
@@ -779,48 +817,12 @@ impl BackupImporter {
         }
     }
 
-    fn import_realm_record(
-        &self,
-        req: &CreateRealmRequest,
-        realm_id: RealmId,
-        signing_key_pkcs8: Option<&[u8]>,
-        opts: &ImportOptions,
-        report: &mut ImportReport,
-    ) -> Result<RealmId, BackupError> {
-        match self
-            .identity
-            .import_realm(req, Some(realm_id.clone()), signing_key_pkcs8)
-        {
-            Ok(r) => {
-                report.realms.created += 1;
-                Ok(r.id().clone())
-            }
-            Err(IdentityError::DuplicateRealmName) => match opts.mode {
-                RestoreMode::Skip | RestoreMode::Merge => {
-                    report.realms.skipped += 1;
-                    report.conflicts.push(Conflict {
-                        entity_type: "realm".to_string(),
-                        identifier: req.name.clone(),
-                        reason: "realm with this id already exists".to_string(),
-                    });
-                    Ok(realm_id)
-                }
-                RestoreMode::Overwrite => Err(BackupError::RealmExists {
-                    slug: req.name.clone(),
-                }),
-            },
-            Err(e) => {
-                report.realms.errored += 1;
-                Err(identity_to_backup_err(&e))
-            }
-        }
-    }
-
     fn import_user_batch(
         &self,
         requests: &[ImportUserRequest],
         realm_id: &RealmId,
         opts: &ImportOptions,
+        operator_factors: &[MfaFactorExport],
         report: &mut ImportReport,
     ) -> Result<(), BackupError> {
         if opts.dry_run {
@@ -830,7 +832,7 @@ impl BackupImporter {
         if realm_id.as_uuid().is_nil() {
             for req in requests {
                 let result = self.identity.import_admin_user(req);
-                self.settle_user_import(req, result, realm_id, opts, report)?;
+                self.settle_user_import(req, result, realm_id, opts, operator_factors, report)?;
             }
             return Ok(());
         }
@@ -846,7 +848,7 @@ impl BackupImporter {
             )));
         }
         for (req, result) in requests.iter().zip(results) {
-            self.settle_user_import(req, result, realm_id, opts, report)?;
+            self.settle_user_import(req, result, realm_id, opts, operator_factors, report)?;
         }
         Ok(())
     }
@@ -857,10 +859,19 @@ impl BackupImporter {
         result: Result<User, IdentityError>,
         realm_id: &RealmId,
         opts: &ImportOptions,
+        operator_factors: &[MfaFactorExport],
         report: &mut ImportReport,
     ) -> Result<(), BackupError> {
         match result {
-            Ok(_) => report.users.created += 1,
+            Ok(_) => {
+                report.users.created += 1;
+                if let Some(returned) = &mut report.returned {
+                    returned.push(ReturnedRecord {
+                        entity_type: "user",
+                        identifier: req.email.clone(),
+                    });
+                }
+            }
             Err(IdentityError::DuplicateEmail) => match opts.mode {
                 RestoreMode::Skip | RestoreMode::Merge => {
                     report.users.skipped += 1;
@@ -876,21 +887,21 @@ impl BackupImporter {
                             self.identity
                                 .delete_user(realm_id, existing.id())
                                 .map_err(|e| identity_to_backup_err(&e))?;
-                            let again = if realm_id.as_uuid().is_nil() {
-                                self.identity.import_admin_user(req)
-                            } else {
-                                self.identity.import_user(realm_id, req)
-                            };
-                            again.map_err(|e| identity_to_backup_err(&e))?;
+                            self.import_factors_of(req, operator_factors)?;
+                            self.identity
+                                .import_admin_user(req)
+                                .map_err(|e| identity_to_backup_err(&e))?;
                             report.users.overwritten += 1;
                         }
                         Ok(None) => {
                             warn!(email = %crate::identity::email::mask_email_address(&req.email), "overwrite: user not found by email after DuplicateEmail");
                             report.users.errored += 1;
+                            report.not_restored("user", &req.email, "the address is taken");
                         }
                         Err(e) => {
                             warn!(email = %crate::identity::email::mask_email_address(&req.email), err = %e, "overwrite: could not look up existing user");
                             report.users.errored += 1;
+                            report.not_restored("user", &req.email, e);
                         }
                     }
                 }
@@ -898,6 +909,22 @@ impl BackupImporter {
             Err(e) => {
                 warn!(email = %crate::identity::email::mask_email_address(&req.email), err = %e, "import_user failed");
                 report.users.errored += 1;
+                report.not_restored("user", &req.email, e);
+            }
+        }
+        Ok(())
+    }
+
+    fn import_factors_of(
+        &self,
+        user: &ImportUserRequest,
+        operator_factors: &[MfaFactorExport],
+    ) -> Result<(), BackupError> {
+        for factor in operator_factors {
+            if Some(factor.user_id()) == user.id.as_ref() {
+                self.identity
+                    .import_mfa_factor(&RealmId::new(uuid::Uuid::nil()), factor, true)
+                    .map_err(|e| identity_to_backup_err(&e))?;
             }
         }
         Ok(())
@@ -993,72 +1020,21 @@ impl BackupImporter {
                 }
             } else {
                 report.clients.errored += 1;
+                report.not_restored(
+                    "client",
+                    &client_id_str,
+                    "the stored client was not replaced",
+                );
             }
         } else {
             report.clients.errored += 1;
+            report.not_restored(
+                "client",
+                &client_id_str,
+                "the archived client has no valid id",
+            );
         }
     }
-}
-
-#[derive(Default)]
-struct CheckedRealm {
-    present: std::collections::HashSet<&'static str>,
-    realm_json: Option<Zeroizing<Vec<u8>>>,
-    signing_key: Option<Zeroizing<Vec<u8>>>,
-    id_token_key: Option<Zeroizing<Vec<u8>>>,
-    has_rs256_clients: bool,
-    audit: Option<CheckedAudit>,
-}
-
-#[derive(Clone, Copy, Default)]
-struct CheckedAudit {
-    events: u64,
-    chain_verified: bool,
-}
-
-struct AuditChainCheck {
-    key: Zeroizing<Vec<u8>>,
-    anchor: String,
-}
-
-impl AuditChainCheck {
-    fn new(material: &crate::audit::AuditChainMaterial) -> Result<Self, BackupError> {
-        use base64::Engine as _;
-        let key = base64::engine::general_purpose::STANDARD
-            .decode(&material.chain_key_b64)
-            .map_err(|e| BackupError::Crypto(format!("audit chain key is not base64: {e}")))?;
-        Ok(Self {
-            key: Zeroizing::new(key),
-            anchor: material.anchor.clone(),
-        })
-    }
-
-    fn verifier(&self) -> ChainVerifier {
-        ChainVerifier::new(&self.key, &self.anchor)
-    }
-}
-
-fn check_audit_events(
-    member: &mut dyn BufRead,
-    mut verifier: Option<&mut ChainVerifier>,
-    progress: &mut RestoreProgress,
-) -> Result<CheckedAudit, BackupError> {
-    let mut audit = CheckedAudit::default();
-    for event in NdjsonRecords::<AuditEvent>::new(member) {
-        let event = event?;
-        audit.events += 1;
-        progress.add(1);
-        if let Some(verifier) = verifier.as_deref_mut() {
-            if !verifier.check(&event) {
-                return Err(BackupError::Engine(format!(
-                    "audit chain in archive is broken at event {}; refusing to restore an \
-                     audit log that does not match its own hashes",
-                    audit.events
-                )));
-            }
-        }
-    }
-    Ok(audit)
 }
 
 struct RealmRestore<'a> {
@@ -1070,181 +1046,15 @@ struct RealmRestore<'a> {
     create_req: CreateRealmRequest,
     signing_key_pkcs8: Option<&'a [u8]>,
     id_token_rsa_pkcs8: Option<&'a [u8]>,
-    audit: Option<CheckedAudit>,
-    restored_realm_id: Option<RealmId>,
+    audit: Option<&'a CheckedAudit>,
+    target: Target,
+    start: RealmRestoreStart,
+    taken: TakenNames,
+    refused_factors: HashSet<UserId>,
+    operator_factors: Vec<MfaFactorExport>,
+    unknown_peppers: u64,
     report: ImportReport,
     progress: RestoreProgress,
-}
-
-impl RealmRestore<'_> {
-    fn restored_realm(&mut self) -> Result<RealmId, BackupError> {
-        if let Some(id) = &self.restored_realm_id {
-            return Ok(id.clone());
-        }
-        let importer = self.importer;
-        let opts = self.opts;
-        let realm_id = self.realm.id().clone();
-        let restored_realm_id = if realm_id.as_uuid().is_nil() {
-            realm_id
-        } else if opts.dry_run {
-            if matches!(opts.mode, RestoreMode::Overwrite)
-                && importer
-                    .identity
-                    .get_realm(&realm_id)
-                    .map_err(|e| identity_to_backup_err(&e))?
-                    .is_some()
-            {
-                return Err(BackupError::RealmExists {
-                    slug: self.create_req.name.clone(),
-                });
-            }
-            self.report.realms.created += 1;
-            realm_id
-        } else {
-            importer.import_realm_record(
-                &self.create_req,
-                realm_id,
-                self.signing_key_pkcs8,
-                opts,
-                &mut self.report,
-            )?
-        };
-
-        if let Some(pkcs8) = self.id_token_rsa_pkcs8 {
-            if opts.dry_run {
-                self.report.id_token_signing_key.created += 1;
-            } else {
-                match importer.identity.import_realm_id_token_rsa_key(
-                    &restored_realm_id,
-                    pkcs8,
-                    opts.mode == RestoreMode::Overwrite,
-                ) {
-                    Ok(outcome) => tally(&mut self.report.id_token_signing_key, outcome),
-                    Err(e @ IdentityError::SystemRealmProtected { .. }) => {
-                        warn!(realm = %self.realm_slug, err = %e, "RS256 ID-token key refused");
-                        self.report.id_token_signing_key.errored += 1;
-                        self.report.conflicts.push(Conflict {
-                            entity_type: "id_token_signing_key".to_string(),
-                            identifier: self.realm_slug.to_string(),
-                            reason: e.to_string(),
-                        });
-                    }
-                    Err(e) => return Err(BackupError::Engine(e.to_string())),
-                }
-            }
-        }
-        self.restored_realm_id = Some(restored_realm_id.clone());
-        Ok(restored_realm_id)
-    }
-
-    fn member(&mut self, name: &str, path: &str, raw: &mut dyn Read) -> Result<(), BackupError> {
-        self.progress.member(name);
-        let mut member = open_member(path, raw, self.dek)?;
-        let member = &mut *member;
-        if name == "audit.ndjson" {
-            return self.audit_events(member);
-        }
-        let realm_id = self.restored_realm()?;
-        let handled = self.restore_principal_member(name, path, member, &realm_id)?
-            || self.restore_rbac_model_member(name, path, member, &realm_id)?
-            || self.restore_rbac_grant_member(name, path, member, &realm_id)?
-            || self.restore_organization_member(name, path, member, &realm_id)?
-            || self.restore_federation_member(name, path, member, &realm_id)?
-            || self.restore_webhook_and_key_member(name, path, member, &realm_id)?;
-        if !handled {
-            return Err(BackupError::UnrecognizedMember {
-                path: format!("realms/{}/{name}", self.realm_slug),
-            });
-        }
-        Ok(())
-    }
-
-    fn audit_events(&mut self, member: &mut dyn BufRead) -> Result<(), BackupError> {
-        let Some(audit) = self.audit else {
-            return Ok(());
-        };
-        let mut failure = None;
-        let progress = &mut self.progress;
-        let mut events = NdjsonRecords::<AuditEvent>::new(member).map_while(|event| match event {
-            Ok(event) => {
-                progress.add(1);
-                Some(event)
-            }
-            Err(e) => {
-                failure = Some(e);
-                None
-            }
-        });
-        let outcome = self
-            .importer
-            .audit
-            .import_event_stream(self.realm.id(), &mut events);
-        drop(events);
-        match (outcome, failure) {
-            (Ok(outcome), None) => {
-                self.report.audit_events.created += outcome.imported;
-                self.report.audit_events.skipped += outcome.duplicates;
-                Ok(())
-            }
-            (_, Some(e)) => Err(e),
-            (Err(e), None) => {
-                warn!(err = %e, "import audit events failed");
-                self.report.audit_events.errored += audit.events;
-                Ok(())
-            }
-        }
-    }
-}
-
-fn check_records(
-    name: &str,
-    member: &mut dyn BufRead,
-    progress: &mut RestoreProgress,
-) -> Result<(), BackupError> {
-    fn parse_all<T: serde::de::DeserializeOwned>(
-        member: &mut dyn BufRead,
-        progress: &mut RestoreProgress,
-    ) -> Result<(), BackupError> {
-        for record in NdjsonRecords::<T>::new(member) {
-            record?;
-            progress.add(1);
-        }
-        Ok(())
-    }
-    match name {
-        "users.ndjson" => {
-            for line in NdjsonRecords::<BackupUserLine>::new(member) {
-                let line = line?;
-                if let Some(credential) = &line.credential {
-                    credential.check_owner(&line.user)?;
-                }
-                progress.add(1);
-            }
-            Ok(())
-        }
-        "mfa_factors.ndjson" => parse_all::<MfaFactorExport>(member, progress),
-        "permissions.ndjson" => parse_all::<PermissionRecord>(member, progress),
-        "roles.ndjson" => parse_all::<Role>(member, progress),
-        "groups.ndjson" => parse_all::<Group>(member, progress),
-        "organizations.ndjson" => parse_all::<Organization>(member, progress),
-        "assignments.ndjson" => parse_all::<RoleAssignment>(member, progress),
-        "group_memberships.ndjson" => parse_all::<GroupMembershipEdge>(member, progress),
-        "organization_memberships.ndjson" => parse_all::<OrganizationMembership>(member, progress),
-        "consents.ndjson" => parse_all::<ConsentExport>(member, progress),
-        "agents.ndjson" => parse_all::<AgentExport>(member, progress),
-        "identity_providers.ndjson" => parse_all::<IdpConfig>(member, progress),
-        "federation_links.ndjson" => parse_all::<FederationLinkExport>(member, progress),
-        "webhooks.ndjson" => parse_all::<serde::de::IgnoredAny>(member, progress),
-        "webhook_subscriptions.ndjson" => parse_all::<WebhookSubscription>(member, progress),
-        "scim_mappings.ndjson" => parse_all::<ScimMappingExport>(member, progress),
-        "invitations.ndjson" => parse_all::<OrganizationInvitation>(member, progress),
-        "revocations.ndjson" => parse_all::<RevocationExport>(member, progress),
-        "retiring_signing_keys.json" | "retiring_id_token_signing_keys.json" => {
-            parse_all::<RetiringSigningKeyExport>(member, progress)
-        }
-        "scopes.ndjson" => parse_all::<ScopeExport>(member, progress),
-        _ => drain(member),
-    }
 }
 
 const RESTORE_RECORD_BATCH: usize = 512;
@@ -1254,11 +1064,11 @@ fn restore_records<T, F>(
     path: &str,
     opts: &ImportOptions,
     progress: &mut RestoreProgress,
-    counts: &mut EntityCounts,
+    (report, family): (&mut ImportReport, Family),
     mut import_batch: F,
 ) -> Result<(), BackupError>
 where
-    T: serde::de::DeserializeOwned,
+    T: serde::de::DeserializeOwned + RecordName,
     F: FnMut(&[T]) -> BatchResults,
 {
     let mut batch = Vec::new();
@@ -1266,30 +1076,58 @@ where
         let record = match record {
             Ok(record) => record,
             Err(e) => {
-                import_record_batch(&batch, path, counts, progress, &mut import_batch)?;
+                import_record_batch(
+                    &batch,
+                    path,
+                    (&mut *report, family),
+                    progress,
+                    &mut import_batch,
+                )?;
                 return Err(e);
             }
         };
         if opts.dry_run {
-            counts.created += 1;
+            family(report).created += 1;
             progress.add(1);
             continue;
         }
         batch.push(record);
         if batch.len() == RESTORE_RECORD_BATCH {
-            import_record_batch(&batch, path, counts, progress, &mut import_batch)?;
+            import_record_batch(
+                &batch,
+                path,
+                (&mut *report, family),
+                progress,
+                &mut import_batch,
+            )?;
             batch.clear();
         }
     }
-    import_record_batch(&batch, path, counts, progress, &mut import_batch)
+    import_record_batch(
+        &batch,
+        path,
+        (&mut *report, family),
+        progress,
+        &mut import_batch,
+    )
 }
+
+type Family = fn(&mut ImportReport) -> &mut EntityCounts;
+
+const RIGHTS: [&str; 5] = [
+    "assignment",
+    "group_membership",
+    "user_permission",
+    "organization_role",
+    "organization_membership",
+];
 
 type BatchResults = Vec<Result<ImportOutcome, BackupError>>;
 
-fn import_record_batch<T>(
+fn import_record_batch<T: RecordName>(
     batch: &[T],
     path: &str,
-    counts: &mut EntityCounts,
+    (report, family): (&mut ImportReport, Family),
     progress: &mut RestoreProgress,
     import_batch: &mut dyn FnMut(&[T]) -> BatchResults,
 ) -> Result<(), BackupError> {
@@ -1305,12 +1143,29 @@ fn import_record_batch<T>(
             batch.len()
         )));
     }
-    for result in results {
+    for (record, result) in batch.iter().zip(results) {
         match result {
-            Ok(outcome) => tally(counts, outcome),
+            Ok(outcome) => {
+                if let (ImportOutcome::Created, Some(returned)) =
+                    (outcome, report.returned.as_mut())
+                {
+                    if RIGHTS.contains(&T::KIND) {
+                        returned.push(ReturnedRecord {
+                            entity_type: T::KIND,
+                            identifier: record.record_name(),
+                        });
+                    }
+                }
+                tally(family(report), outcome);
+            }
             Err(e) => {
                 warn!(member = path, err = %e, "import record failed");
-                counts.errored += 1;
+                family(report).errored += 1;
+                report.conflicts.push(Conflict {
+                    entity_type: T::KIND.to_string(),
+                    identifier: record.record_name(),
+                    reason: format!("not restored: {e}"),
+                });
             }
         }
     }
@@ -1354,7 +1209,14 @@ impl<T: serde::de::DeserializeOwned> Iterator for NdjsonRecords<'_, T> {
     fn next(&mut self) -> Option<Self::Item> {
         while !self.done {
             self.line.zeroize();
-            match self.member.read_until(b'\n', &mut self.line) {
+            let mut limited = (&mut *self.member).take(SMALL_MEMBER_LIMIT + 1);
+            match limited.read_until(b'\n', &mut self.line) {
+                Ok(_) if self.line.len() as u64 > SMALL_MEMBER_LIMIT => {
+                    self.done = true;
+                    return Some(Err(BackupError::Engine(format!(
+                        "a record of the archive is longer than {SMALL_MEMBER_LIMIT} bytes"
+                    ))));
+                }
                 Ok(0) => self.done = true,
                 Ok(_) => {
                     let line = trim_bytes(&self.line);

@@ -27,14 +27,12 @@ impl Waiting {
             .expect("session")
             .id()
             .clone();
-        let waits = UpdateUserRequest {
-            status: Some(UserStatus::PendingVerification),
-            ..UpdateUserRequest::default()
-        };
-        let user = f.update(user.id(), &waits).expect("waits");
+        let mut user = f.stored(user.id()).expect("stored user");
+        user.set_status(UserStatus::PendingVerification);
+        let row = EmbeddedIdentityEngine::serialize_user(&user).expect("user row");
         f.storage
-            .delete(&f.realm, &keys::encode_left_waiting(user.id()))
-            .expect("as after a registration");
+            .put(&f.realm, &keys::encode_user_id(user.id()), &row)
+            .expect("a waiting account that still has a session");
         let idp = IdpId::generate();
         let config = IdpConfig {
             id: idp.clone(),
@@ -144,6 +142,7 @@ impl Waiting {
 fn sign_in_of_the_owner(idp: &IdpId, verified: bool) -> ExternalIdentity {
     ExternalIdentity {
         idp_id: idp.clone(),
+        issuer: "https://idp.example".to_string(),
         external_sub: "owner".to_string(),
         email: OLD.to_string(),
         email_verified: verified,
@@ -194,9 +193,14 @@ fn every_way_in_that_was_set_before_goes_and_the_audit_log_says_so() {
     let without_forward_row = keys::encode_federation_ext_key(&w.idp, "stranger");
     w.put(&without_forward_row, id.as_uuid().as_bytes());
     let unknown_provider = IdpId::generate();
-    w.f.engine
-        .link_external_identity(&w.f.realm, id, &unknown_provider, "stranger")
-        .expect("link");
+    w.put(
+        &keys::encode_federation_ext_fwd_key(id, &unknown_provider),
+        b"stranger",
+    );
+    w.put(
+        &keys::encode_federation_ext_key(&unknown_provider, "stranger"),
+        id.as_uuid().as_bytes(),
+    );
     let of_somebody_else = keys::encode_federation_ext_key(&w.idp, "another");
     w.put(&of_somebody_else, UserId::generate().as_uuid().as_bytes());
 
@@ -253,7 +257,7 @@ fn a_provider_linked_while_the_mail_is_opened_goes_too() {
         keys::encode_federation_ext_fwd_key(w.user.id(), &w.idp),
         move |engine, realm| {
             engine
-                .link_external_identity(realm, &user, &idp, "stranger")
+                .link_external_identity(realm, &user, &idp, "https://idp.example", "stranger")
                 .expect("link");
         },
     );
@@ -302,15 +306,15 @@ fn a_verified_sign_in_ends_every_link_mailed_before() {
 
         let mail = w.mail(verified);
 
+        assert_eq!(
+            engine.validate_magic_link(realm, magic.token()).is_err(),
+            verified
+        );
         let new = password("a new password of the owner 3");
         assert_eq!(
             engine
                 .reset_password_with_token(realm, &reset, &new)
                 .is_err(),
-            verified
-        );
-        assert_eq!(
-            engine.validate_magic_link(realm, magic.token()).is_err(),
             verified
         );
         assert_eq!(w.open(&registration).is_err(), verified);
@@ -428,4 +432,20 @@ fn a_link_that_ends_while_it_is_opened_activates_nothing() {
     w.f.assert_hook_ran();
     let stored = w.f.stored(w.user.id()).expect("user");
     assert_eq!(stored.status(), UserStatus::PendingVerification);
+}
+
+#[test]
+fn an_administrator_who_activates_a_waiting_account_ends_what_was_opened_before() {
+    let w = Waiting::new();
+    let (engine, realm, id) = (&w.f.engine, &w.f.realm, w.user.id());
+    let before = engine.access_generation(realm, id).expect("before");
+
+    w.f.update(id, &activate()).expect("activate");
+
+    assert!(!w.password_works(STRANGERS));
+    assert!(engine
+        .get_session(realm, &w.session)
+        .expect("session")
+        .is_none());
+    assert_ne!(engine.access_generation(realm, id).expect("after"), before);
 }

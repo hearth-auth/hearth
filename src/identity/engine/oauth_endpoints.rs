@@ -21,7 +21,6 @@ use crate::rbac::tool_permissions::{
 
 use super::scope_grant::parse_org_claim;
 use super::EmbeddedIdentityEngine;
-use super::CLOCK_SKEW_SECS;
 
 pub(super) fn resolution_error(e: RbacError) -> IdentityError {
     match e {
@@ -241,8 +240,7 @@ impl EmbeddedIdentityEngine {
         let live = if authz_mode == AccessTokenAuthorization::Embedded {
             crate::identity::oidc::LiveTokenAuthority::default()
         } else {
-            let org_id: Option<crate::core::OrganizationId> =
-                self.active_org_context(realm_id, claims.oid.as_deref().and_then(parse_org_claim));
+            let org_id = self.active_org_of_token(realm_id, &claims);
             self.live_token_authority(realm_id, &claims, org_id.as_ref(), None)
                 .unwrap_or_default()
         };
@@ -317,40 +315,31 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         claims: &TokenClaims,
     ) -> Result<bool, IdentityError> {
-        let now = self.clock.now();
-        let now_secs = now.as_micros() / 1_000_000;
-        if now_secs >= claims.exp {
-            return Ok(false);
+        let alive = self
+            .check_token_alive(realm_id, claims)
+            .and_then(|()| self.active_agent_of_token(realm_id, claims));
+        match alive {
+            Ok(_) => Ok(true),
+            Err(
+                IdentityError::InvalidToken
+                | IdentityError::TokenExpired
+                | IdentityError::RealmSuspended
+                | IdentityError::DPopJktBlocked
+                | IdentityError::AgentRevoked
+                | IdentityError::AgentNotFound,
+            ) => Ok(false),
+            Err(e) => Err(e),
         }
-        if claims.iat > now_secs + CLOCK_SKEW_SECS {
-            return Ok(false);
-        }
-        if claims.iat > claims.exp {
-            return Ok(false);
-        }
-        if let Some(nbf) = claims.nbf {
-            if now_secs < nbf - CLOCK_SKEW_SECS {
-                return Ok(false);
-            }
-        }
+    }
 
-        if self.token_is_revoked(realm_id, claims) {
-            return Ok(false);
-        }
-        match self.active_agent_of_token(realm_id, claims) {
-            Err(IdentityError::AgentRevoked | IdentityError::AgentNotFound) => return Ok(false),
-            other => other?,
-        };
-        if claims.sid != "none" {
-            let sid_str = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
-            if let Ok(uuid) = uuid::Uuid::parse_str(sid_str) {
-                let session_id = SessionId::new(uuid);
-                if self.get_session(realm_id, &session_id)?.is_none() {
-                    return Ok(false);
-                }
-            }
-        }
-        Ok(true)
+    pub(super) fn active_org_of_token(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+    ) -> Option<crate::core::OrganizationId> {
+        let user_id = Self::parse_user_id_claim(claims).ok()?;
+        let token_org = claims.oid.as_deref().and_then(parse_org_claim);
+        self.active_org_context(realm_id, &user_id, token_org)
     }
 
     fn is_resource_server_for_audience(
@@ -451,7 +440,7 @@ impl EmbeddedIdentityEngine {
                 return DENY;
             }
         }
-        let org_id = self.active_org_context(realm_id, token_org);
+        let org_id = self.active_org_of_token(realm_id, &claims);
 
         let Ok(authority) = self.live_token_authority(realm_id, &claims, org_id.as_ref(), None)
         else {
@@ -1108,8 +1097,7 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
         claims: &TokenClaims,
         tool: &str,
     ) -> Result<ToolAccessDecision, IdentityError> {
-        let org_id =
-            self.active_org_context(realm_id, claims.oid.as_deref().and_then(parse_org_claim));
+        let org_id = self.active_org_of_token(realm_id, claims);
         let live = self.live_token_authority(realm_id, claims, org_id.as_ref(), None)?;
         let groups = self.tool_groups(realm_id)?;
         let permissions = permissions_of_both(&claims.permissions, &live.permissions, &groups);

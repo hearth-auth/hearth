@@ -470,6 +470,9 @@
         "responses": {
           "200": {
             "description": "Backup archive"
+          },
+          "503": {
+            "description": "HEARTH_BACKUP_PASSPHRASE is not set on the server"
           }
         }
       }
@@ -494,7 +497,16 @@
         },
         "responses": {
           "200": {
-            "description": "Restore complete"
+            "description": "The restore ran. counts holds the created, skipped, overwritten and errored records of each realm, records_not_restored the number that was refused, returned the users and rights that the live realm did not have, and errors the reasons. A realm with refused records stays suspended when this restore created it."
+          },
+          "409": {
+            "description": "A realm of the archive cannot be restored now: it is live, being deleted, already restored by this archive (mode=overwrite), or another restore of it runs. When a part of the archive was restored, the body holds the same fields as the 200 answer"
+          },
+          "503": {
+            "description": "HEARTH_BACKUP_PASSPHRASE is not set on the server"
+          },
+          "507": {
+            "description": "The server has too little free space for the uploaded archive, or for the records in its data directory. Nothing was restored"
           }
         }
       }
@@ -1913,7 +1925,7 @@
             "description": "Realm not found"
           },
           "409": {
-            "description": "The realm is archived or being deleted (HEARTH_REALM_ARCHIVED)"
+            "description": "The realm is archived or being deleted (HEARTH_REALM_ARCHIVED), or a backup restore works on it (HEARTH_REALM_RESTORE_RUNNING)"
           }
         }
       }
@@ -1954,7 +1966,7 @@
             "description": "Realm not found"
           },
           "409": {
-            "description": "The realm is archived or being deleted (HEARTH_REALM_ARCHIVED)"
+            "description": "The realm is archived or being deleted (HEARTH_REALM_ARCHIVED), or a backup restore works on it (HEARTH_REALM_RESTORE_RUNNING)"
           }
         }
       }
@@ -2567,6 +2579,9 @@
           "201": {
             "description": "The grant"
           },
+          "400": {
+            "description": "The user is not a member of the organization that `org_id` names"
+          },
           "403": {
             "description": "The caller does not hold the permission, or the user holds admin permissions the caller lacks"
           },
@@ -2679,6 +2694,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "The user is not a member of the organization that `org_id` names"
           },
           "403": {
             "description": "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"
@@ -4720,6 +4738,7 @@
             "name": "realm",
             "in": "path",
             "required": true,
+            "description": "The name or the ID of the realm. A realm with that name wins.\n",
             "schema": {
               "type": "string"
             }
@@ -5882,15 +5901,30 @@
           "process_epoch": {
             "type": "integer",
             "format": "int64",
-            "description": "Random per follower process. A follower ignores an echo from another\nprocess: its monotonic clock restarted with it."
+            "description": "Random per node process. A node ignores an echo from another process:\nits monotonic clock restarted with it."
           },
           "monotonic_ms": {
             "type": "integer",
             "format": "int64",
-            "description": "Milliseconds on the follower's monotonic read-gate clock."
+            "description": "Milliseconds on the node's monotonic read-gate clock."
           }
         },
-        "description": "A reading of a follower's monotonic clock."
+        "description": "A reading of a node's monotonic clock: a follower's in an AppendEntries\nanswer, the leader's in an AppendEntries request."
+      },
+      "v1ForwardDeadline": {
+        "type": "object",
+        "properties": {
+          "leader_stamp": {
+            "$ref": "#/components/schemas/v1FollowerStamp",
+            "description": "The newest leader_stamp the follower received from the leader it calls."
+          },
+          "good_for_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long the follower waits for the answer, in milliseconds."
+          }
+        },
+        "description": "Until when the leader may propose a forwarded call, on the leader's own\nclock: good_for_ms after leader_stamp. The follower received the stamp\nbefore it sent the call and waits good_for_ms from the sending, so the\nleader's limit passes before the follower gives up. No clock is compared\nacross nodes."
       },
       "v1ForwardMembershipChangeResponse": {
         "type": "object",

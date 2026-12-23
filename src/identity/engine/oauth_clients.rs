@@ -895,7 +895,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
     ) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_active_or_restoring_realm(realm_id)?;
 
         if let Some(client) = self.get_client(realm_id, client_id)? {
             if client.is_yaml_managed() {

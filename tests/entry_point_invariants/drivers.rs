@@ -851,7 +851,7 @@ fn idp_name(fx: &Fx, idp: &IdpId) -> String {
 async fn social_callback(fx: &Fx, path: &str, post: bool, v: Option<Violation>) -> bool {
     let idp = register_upstream(fx, IdpKind::Oidc, false);
     fx.h.identity()
-        .link_external_identity(&fx.realm, fx.uid(), &idp, EXTERNAL_SUB)
+        .link_external_identity(&fx.realm, fx.uid(), &idp, UPSTREAM, EXTERNAL_SUB)
         .expect("link external identity");
     let mut b = upstream_login(fx, &idp);
     let path = &format!("{path}/{}", idp_name(fx, &idp));
@@ -899,7 +899,7 @@ async fn saml_acs(fx: &Fx, v: Option<Violation>) -> bool {
     let idp = register_upstream(fx, IdpKind::Saml, true);
     let email = fx.user.email().to_string();
     fx.h.identity()
-        .link_external_identity(&fx.realm, fx.uid(), &idp, &email)
+        .link_external_identity(&fx.realm, fx.uid(), &idp, UPSTREAM, &email)
         .expect("link external identity");
     let request_id = "_inv_req";
     fx.h.identity()
@@ -1216,19 +1216,8 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                     },
                 )
                 .expect("device authorize");
-            let signed_in = hearth::identity::SignedIn {
-                at: hearth::core::Timestamp::from_micros(0),
-                proof: MfaProof::None,
-                sign_in: hearth::identity::SignInMethod::Unknown,
-            };
-            id.approve_device_from_session(
-                &fx.realm,
-                &started.user_code,
-                fx.uid(),
-                signed_in,
-                None,
-            )
-            .expect("approve device");
+            id.approve_device(&fx.realm, &started.user_code, fx.uid())
+                .expect("approve device");
             (
                 Some(fx.app_id()),
                 serde_json::json!({

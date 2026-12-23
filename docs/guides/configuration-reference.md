@@ -396,7 +396,7 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_storage_writes_in_flight` | gauge | — | Single-node storage writes in progress: running, or waiting for an `fsync`. Each one holds a thread (#596) |
 | `hearth_storage_write_permits` | gauge | — | Configured maximum single-node storage writes in progress (`storage.max_writes_in_flight`) |
 | `hearth_storage_writes_shed_total` | counter | — | Single-node storage writes refused (`503`/`Retry-After`) because `storage.max_writes_in_flight` writes were already in progress |
-| `hearth_cluster_forwarded_writes_total` | counter | `outcome` | Cluster mode: writes this node forwarded to the Raft leader, by outcome — a fixed set: `committed`, `not_applied_locally`, `not_leader`, `unreachable`, `busy`, `rejected`, `outcome_unknown` (all present at 0). See the clustering guide (H-3) |
+| `hearth_cluster_forwarded_writes_total` | counter | `outcome` | Cluster mode: writes this node forwarded to the Raft leader, by outcome (`too_late` is counted by the leader that refused the write) — a fixed set: `committed`, `not_applied_locally`, `not_leader`, `too_late`, `unreachable`, `busy`, `rejected`, `outcome_unknown` (all present at 0). See the clustering guide (H-3) |
 
 ### `observability`
 
@@ -420,16 +420,18 @@ one is refused at start.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `request_timeout_secs` | integer | `30` | Maximum time in seconds for a single HTTP request. |
+| `request_timeout_secs` | integer | `30` | Maximum time in seconds for a single HTTP request. After it the client gets `504`; the outcome of a write is then unknown. With a `cluster:` section it must be more than 3 s longer than `cluster.write_timeout_ms` (at least `14` with the default write bound), else the server refuses the file. The same time also limits a slow client: a connection whose client takes no response bytes for this long is closed, with a warning that names the route and the bytes sent. For a successful response above 1 MiB (backups, exports) that limit is ten times as long. With the default, a client that reads 35 KB/s or more gets every small response whole, and one that reads 10 KB/s or more gets a large one. `/admin/backup` and `/admin/backup/restore` have no total limit, because an archive can take longer, but a JSON body sent to them must arrive within this time. |
 | `shutdown_timeout_secs` | integer | `10` | Drain deadline in seconds after a shutdown signal (SIGINT or SIGTERM). Every listener — HTTP(S), the HTTP→HTTPS redirect and the Raft peer server — stops accepting and starts draining at the signal, and all of them share this one deadline, so the whole drain takes at most this long. **Must be less than `terminationGracePeriodSeconds`** in Kubernetes; the Helm chart default is 60 s, leaving a 30 s buffer above the recommended production value of 30 s. |
 | `max_connections` | integer | `1024` | Maximum concurrent connections served per listener (the HTTP(S) listener and the redirect listener each have their own allowance). |
 | `queue_depth` | integer | `4096` | Connections allowed to wait for one of the `max_connections` slots; past that, new connections are closed immediately. |
 | `max_connections_per_ip` | integer | `64` | Concurrent connections one client may hold — per IPv4 address, or per IPv6 `/64`. Further connections are closed immediately. `0` disables the cap. Peers listed in `server.trusted_proxies` are exempt, because every client behind a proxy shares its address; the cap is on the TCP peer, so `X-Forwarded-For` does not affect it. |
-| `header_read_timeout_secs` | integer | `10` | Seconds a client has to send its first bytes and each complete set of HTTP/1.1 request headers. Also closes an HTTP/1.1 keep-alive connection left idle this long. Must be greater than 0. |
+| `header_read_timeout_secs` | integer | `10` | Seconds a client has to send its first bytes and each complete set of HTTP/1.1 request headers. The pause between two requests is not counted. Must be greater than 0. |
 | `tls_handshake_timeout_secs` | integer | `10` | Seconds a client has to complete the TLS handshake on the HTTPS listener. Must be greater than 0. |
 | `http2_keepalive_interval_secs` | integer | `30` | Seconds between HTTP/2 keep-alive `PING`s (HTTP(S) listener); a peer that does not acknowledge within 20 s is disconnected. `0` disables pings. |
 
-Together, `max_connections_per_ip`, `header_read_timeout_secs` and `tls_handshake_timeout_secs` stop one client from holding every connection slot with requests it never finishes (GA audit 2026-09-28, B6).
+Together, `max_connections_per_ip`, `header_read_timeout_secs`, `tls_handshake_timeout_secs` and `request_timeout_secs` stop one client from holding every connection slot with requests that it never finishes or responses that it never reads.
+
+A connection without a request for 75 seconds is closed: an HTTP/2 client gets a `GOAWAY` first, so it opens a new connection for its next request. An answered `PING` does not count as a request. A request that the server still works on, an event stream included, keeps its connection. An HTTP/2 response that the client does not take has the same time limit as over HTTP/1.1. A load balancer in front of Hearth should keep idle connections for less than 75 seconds (60 is a usual value), so that it closes them first.
 
 #### `operational.user_create`
 
@@ -978,7 +980,7 @@ security:
 
 #### `security.request_shaper`
 
-Global per-client and per-realm one-second sliding-window request limiter (A-2), applied to the HTTP(S) listener. It is **on by default**: when the section is absent the defaults below apply. Set a field to `0` to turn that dimension off (for example when an upstream proxy already rate-limits). A shed request answers `429` with `{"limiter":"shaper"}`. Browser static assets (`/ui/static/*`, the favicons) are not counted.
+Global per-client and per-realm one-second sliding-window request limiter (A-2), applied to the HTTP(S) listener. It is **on by default**: when the section is absent the defaults below apply. Set a field to `0` to turn that dimension off (for example when an upstream proxy already rate-limits). A shed request answers `429` with `{"limiter":"shaper"}`. Browser static assets (`/ui/static/*`, the favicons) and the probes `/healthz` and `/readyz` are not counted.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1540,7 +1542,7 @@ Declarative external IdP connector configuration. Reconciled with storage at sta
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `link_existing_accounts` | string | `"confirm"` | How to handle an external identity that matches an existing local user by email. One of: `disabled` (always JIT-provision a new account), `confirm` (require local-credential re-auth before linking — Keycloak-equivalent default), `auto` (auto-link on verified email match — **account-takeover risk, see the warning below**). |
+| `link_existing_accounts` | string | `"confirm"` | How to handle an external identity that matches an existing local user by email. One of: `disabled` (always JIT-provision a new account), `confirm` (require a sign-in to the local account before linking — Keycloak-equivalent default), `auto` (auto-link on verified email match — **account-takeover risk, see the warning below**). |
 | `providers` | map | `{}` | Connector definitions keyed by a slug used as the `?idp=<slug>` query parameter on the login page. |
 
 > ⚠️ **`link_existing_accounts: auto` is an account-takeover risk.** In `auto` mode Hearth
@@ -1553,7 +1555,7 @@ Declarative external IdP connector configuration. Reconciled with storage at sta
 > over the victim's existing Hearth account, including its roles, groups and permissions.
 > The setting is realm-wide, so a single low-trust connector weakens every account in the
 > realm. Use `auto` only when the realm federates to exactly one high-trust IdP that verifies
-> email addresses (Google, Microsoft Entra ID). Otherwise keep the `confirm` default.
+> email addresses (such as Google). Otherwise keep the `confirm` default.
 
 #### `realms.<name>.federation.providers.<idp>`
 
@@ -1561,11 +1563,11 @@ Each entry under `providers` declares one external identity provider. The `type`
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `type` | string | *required* | Protocol selector: `oidc` (generic), `google`, `microsoft`, `apple`, `github`, or `saml`. Presets (`google`, `microsoft`, etc.) have discovery URLs and scopes pre-filled. |
+| `type` | string | *required* | Protocol selector: `oidc` (generic), `google`, `apple`, `github`, or `saml`. Presets (`google`, `github`, etc.) have discovery URLs and scopes pre-filled. |
 | `display_name` | string | preset default | Human-readable label shown on the login button. Overrides the preset default. |
 | `client_id` | string | — | OAuth client ID registered at the upstream IdP. |
 | `client_secret` | string | — | OAuth client secret. Use `${ENV_VAR}` substitution — never commit plaintext. |
-| `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets (use to pin to a specific Azure AD tenant). |
+| `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets. |
 | `allow_new_users` | bool | `false` | Whether somebody without an account here gets one at their first sign-in through this provider. With `true`, this provider admits every user it signs in, whatever `auth.registration` says. With `false`, `auth.registration` decides: `open` admits everybody, `domain_restricted` admits addresses in `allowed_domains`, and `invite_only` and `disabled` (the default) admit nobody. A user who already has an account linked to this provider signs in either way. |
 | `scopes` | list | preset default | OAuth scopes to request. Defaults to `["openid", "email", "profile"]` for OIDC types. |
 | `claim_mappings` | map | — | Per-claim renames for IdPs that use non-standard claim names. Maps a Hearth field name (e.g. `"email"`) to the upstream claim name the IdP sends (e.g. `"upn"`). Useful for Azure AD (`"email": "upn"`) and custom Okta apps. |

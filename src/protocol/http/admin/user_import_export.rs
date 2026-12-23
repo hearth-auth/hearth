@@ -146,6 +146,7 @@ async fn import_users_blocking(
                 Ok(()) => Some(crate::identity::RawCredential {
                     phc_string: hash.to_string(),
                     created_at_micros: None,
+                    pepper_version: None,
                 }),
                 Err(e) => {
                     entry_errors.push(Some(format!("password_hash: {e}")));

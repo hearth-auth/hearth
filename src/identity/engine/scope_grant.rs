@@ -315,10 +315,7 @@ impl EmbeddedIdentityEngine {
         claims: &TokenClaims,
         permissions: &[Permission],
     ) -> Result<bool, IdentityError> {
-        let org_id = self.active_org_context(
-            realm_id,
-            claims.oid.as_deref().and_then(|oid| oid.parse().ok()),
-        );
+        let org_id = self.active_org_of_token(realm_id, claims);
         let held = self
             .token_grant(realm_id, claims, org_id.as_ref())?
             .map(|(_, _, resolved)| resolved.permissions)

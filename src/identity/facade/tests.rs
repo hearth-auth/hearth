@@ -13,6 +13,7 @@ use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const NOT_ON_FACADE: &[&str] = &[
     "create_agent",
+    "create_session",
     "export_all_consents",
     "export_all_credentials",
     "export_all_federation_links",
@@ -26,6 +27,7 @@ const NOT_ON_FACADE: &[&str] = &[
     "read_snapshot",
     "read_view",
     "remove_client_for_import",
+    "validate_magic_link",
 ];
 
 fn trait_methods() -> BTreeSet<String> {

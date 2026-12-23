@@ -624,7 +624,13 @@ impl Rig {
             .register_idp(&provider(&self.realm, &idp))
             .expect("register provider");
         identity
-            .link_external_identity(&self.realm, &self.user, &idp, "outside-user")
+            .link_external_identity(
+                &self.realm,
+                &self.user,
+                &idp,
+                &provider(&self.realm, &idp).issuer,
+                "outside-user",
+            )
             .expect("link");
         idp
     }
@@ -962,10 +968,15 @@ async fn the_last_way_to_sign_in_stays() {
     assert_eq!(rig.passkeys(), 1);
 
     let idp = rig.link_provider();
+    let page = body_text(browser.get("/ui/account").await).await;
+    assert!(page.contains("signs you out on all devices"), "{page}");
     let status = remove_passkey(&mut browser, &key.credential_id, &[]).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
     assert_eq!(rig.passkeys(), 0);
 
+    let mut browser = rig.sign_in(SignInMethod::Federated, MfaProof::None);
+    let page = body_text(browser.get("/ui/account").await).await;
+    assert!(!page.contains("signs you out on all devices"), "{page}");
     let page = unlink(&mut browser, &idp, &[]).await;
     assert!(page.contains("Add another way to sign in first"), "{page}");
     assert_eq!(rig.links(), 1);
@@ -1079,6 +1090,9 @@ async fn a_method_removed_after_the_sign_in_proved_it_proves_nothing_more() {
         .identity()
         .revoke_webauthn_credential(&rig.realm, &rig.user, &key.credential_id)
         .expect("an administrator removes the passkey");
+    let (status, _) = post(&mut browser, REGISTER, json!({"assertion": proof})).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "the session ended too");
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::ProvedWebAuthn);
     let (status, body) = post(&mut browser, REGISTER, json!({"assertion": proof})).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     let (status, body) = post(&mut browser, REGISTER, json!({})).await;

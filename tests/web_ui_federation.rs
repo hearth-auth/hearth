@@ -25,6 +25,7 @@ use hearth::identity::{
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth_test_support::hooked_storage::HookedStorage;
 use tower::ServiceExt;
 
 const COOKIE_SECRET: [u8; 32] = [7u8; 32];
@@ -45,8 +46,10 @@ fn null_email_service() -> Arc<EmailService> {
 
 struct Rig {
     app: axum::Router,
+    storage: Arc<HookedStorage>,
     identity: Arc<dyn IdentityEngine>,
     audit: Arc<dyn AuditEngine>,
+    rbac: Arc<dyn RbacEngine>,
     realm_id: hearth::core::RealmId,
     idp_id: IdpId,
 }
@@ -90,9 +93,9 @@ fn build_rig_with_mail(stub: Arc<StubFederationTransport>, mail: Arc<EmailServic
     let data_dir = temp.path().to_path_buf();
     let _ = temp.keep();
 
-    let storage = Arc::new(
+    let storage = Arc::new(HookedStorage::new(Arc::new(
         EmbeddedStorageEngine::open(StorageConfig::dev(data_dir.clone())).expect("open storage"),
-    );
+    )));
     let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
     let audit = Arc::new(hearth::audit::EmbeddedAuditEngine::new(
         Arc::clone(&storage) as Arc<dyn StorageEngine>,
@@ -169,14 +172,17 @@ fn build_rig_with_mail(stub: Arc<StubFederationTransport>, mail: Arc<EmailServic
         Arc::clone(&clock),
     )
     .with_dev_mode(true)
+    .with_trust_forwarded_proto(true)
     .with_federation_http(stub as Arc<dyn hearth::identity::federation::FederationHttpTransport>);
 
     let app = web::router(state);
 
     Rig {
         app,
+        storage,
         identity,
         audit,
+        rbac: authz,
         realm_id,
         idp_id,
     }
@@ -244,8 +250,10 @@ fn stub_successful_oidc_callback(
     email_verified: bool,
 ) {
     let kid = "test-key-1";
-    let signing_key =
-        RsaSigningKey::generate("web-ui-fed", 1, SystemClock.now()).expect("generate rsa key");
+    static KEY: std::sync::LazyLock<RsaSigningKey> = std::sync::LazyLock::new(|| {
+        RsaSigningKey::generate("web-ui-fed", 1, SystemClock.now()).expect("generate rsa key")
+    });
+    let signing_key = &*KEY;
     let pub_jwk = signing_key.to_jwk().expect("jwk");
     let n_b64 = pub_jwk.n.expect("modulus");
     let e_b64 = pub_jwk.e.expect("exponent");
@@ -265,6 +273,7 @@ fn stub_successful_oidc_callback(
         "email": email,
         "email_verified": email_verified,
         "name": "Alice Federated",
+        "preferred_username": "alice.federated@corp.example",
     });
     let header_b64 =
         URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).expect("serialize jwt header"));
@@ -379,7 +388,7 @@ fn callback_with_error_redirects_to_login_denied() {
     );
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let location = resp.headers().get("location").unwrap().to_str().unwrap();
-    assert_eq!(location, "/ui/login?error=federation_denied");
+    assert_eq!(location, "/ui/realms/demo/login?error=federation_denied");
 }
 
 #[test]
@@ -396,7 +405,7 @@ fn callback_with_unknown_state_redirects_to_login_failed() {
     );
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     let location = resp.headers().get("location").unwrap().to_str().unwrap();
-    assert_eq!(location, "/ui/login?error=federation_failed");
+    assert_eq!(location, "/ui/realms/demo/login?error=federation_failed");
 }
 
 #[test]
@@ -805,9 +814,12 @@ fn callback_disabled_mode_creates_separate_user_on_email_collision() {
         .get_user(&rig.realm_id, &linked_user)
         .expect("get linked user")
         .expect("linked user exists");
-    assert_eq!(
-        created.email(),
-        format!("ext-disabled-1@fed.{}.local", rig.idp_id.as_uuid())
+    let own_domain = format!("@fed.{}.local", rig.idp_id.as_uuid());
+    let made_up = created.email().strip_suffix(&own_domain);
+    assert!(
+        made_up.is_some_and(|name| uuid::Uuid::parse_str(name).is_ok()),
+        "{}",
+        created.email()
     );
 }
 
@@ -1134,7 +1146,7 @@ fn form_post_callback_passes_the_binding_check_with_the_cookie_present() {
             .unwrap()
             .to_str()
             .unwrap(),
-        "/ui/login?error=federation_failed"
+        "/ui/realms/demo/login?error=federation_failed"
     );
 
     let with_cookie = send(
@@ -1451,7 +1463,7 @@ fn refused_without_an_exchange(rig: &Rig, stub: &StubFederationTransport, req: R
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         resp.headers()["location"],
-        "/ui/login?error=federation_failed"
+        "/ui/realms/demo/login?error=federation_failed"
     );
     assert!(
         stub.recorded().is_empty(),
@@ -1499,6 +1511,919 @@ fn a_posted_answer_that_names_another_issuer_is_refused() {
         ))
         .expect("request");
     refused_without_an_exchange(&rig, &stub, req);
+}
+
+fn get(rig: &Rig, uri: &str, cookie: &str) -> axum::http::Response<Body> {
+    let request = Request::builder().uri(uri).header("cookie", cookie);
+    send(&rig.app, request.body(Body::empty()).unwrap())
+}
+
+fn location(resp: &axum::http::Response<Body>) -> String {
+    let value = resp.headers().get("location").expect("redirect");
+    value.to_str().unwrap().to_string()
+}
+
+fn local_user(rig: &Rig, email: &str) -> hearth::core::UserId {
+    let request = CreateUserRequest {
+        email: email.to_string(),
+        display_name: "Local".to_string(),
+        first_name: String::new(),
+        last_name: String::new(),
+        attributes: BTreeMap::new(),
+    };
+    let user = rig.identity.create_user(&rig.realm_id, &request);
+    user.expect("create local user").id().clone()
+}
+
+const APP: &str = "/ui/realms/demo/oauth/authorize?client_id=app&state=1";
+const APP_ENCODED: &str = "%2Fui%2Frealms%2Fdemo%2Foauth%2Fauthorize%3Fclient_id%3Dapp%26state%3D1";
+
+fn seed_state_to(rig: &Rig, token: &str, return_to: &str) {
+    seed_state(rig, token, "nonce");
+    let mut bag = rig
+        .identity
+        .take_federation_state(&rig.realm_id, token)
+        .expect("seeded state");
+    bag.state_token = format!("{token}-app");
+    bag.return_to = return_to.to_string();
+    rig.identity.put_federation_state(&bag).expect("state");
+}
+
+fn answer(
+    rig: &Rig,
+    transport: &StubFederationTransport,
+    token: &str,
+    sub: &str,
+    email: &str,
+) -> axum::http::Response<Body> {
+    stub_successful_oidc_callback(transport, "code", "nonce", sub, email, true);
+    get(
+        rig,
+        &format!("/ui/realms/demo/federation/callback/upstream?state={token}&code=code"),
+        &fed_bind_cookie(token),
+    )
+}
+
+fn linked(rig: &Rig, sub: &str) -> Option<hearth::core::UserId> {
+    rig.identity
+        .find_user_by_external_identity(&rig.realm_id, &rig.idp_id, sub)
+        .expect("link lookup")
+}
+
+#[test]
+fn a_provider_button_keeps_where_the_user_was_going() {
+    let rig = build_rig(Arc::new(StubFederationTransport::new()));
+    let page = get(
+        &rig,
+        &format!("/ui/realms/demo/login?return_to={APP_ENCODED}"),
+        "",
+    );
+    let html = body_text(page);
+    let start = html
+        .find("/ui/realms/demo/federation/begin")
+        .expect("button");
+    let href = html[start..]
+        .split('"')
+        .next()
+        .unwrap()
+        .replace("&amp;", "&")
+        .replace("&#38;", "&");
+
+    let begun = location(&get(&rig, &href, ""));
+    let token = begun
+        .split('&')
+        .find_map(|p| p.strip_prefix("state="))
+        .expect("state");
+    let bag = rig
+        .identity
+        .take_federation_state(&rig.realm_id, token)
+        .expect("state persisted");
+    assert_eq!(bag.return_to, APP);
+}
+
+#[test]
+fn a_cancelled_sign_in_returns_to_the_realms_login_page_with_a_message() {
+    let rig = build_rig(Arc::new(StubFederationTransport::new()));
+    add_second_realm(&rig);
+    seed_state_to(&rig, "cancel", APP);
+    let resp = get(
+        &rig,
+        "/ui/realms/demo/federation/callback/upstream?state=cancel-app&error=access_denied",
+        &fed_bind_cookie("cancel-app"),
+    );
+    let to = location(&resp);
+    assert_eq!(
+        to,
+        format!("/ui/realms/demo/login?error=federation_denied&return_to={APP_ENCODED}")
+    );
+    let page = get(&rig, &to, "");
+    assert_eq!(page.status(), StatusCode::OK);
+    let html = body_text(page);
+    assert!(
+        html.contains("The sign-in was cancelled"),
+        "no message: {html}"
+    );
+
+    let unknown = body_text(get(&rig, "/ui/realms/demo/login?error=%3Cb%3Ehello", ""));
+    assert!(
+        !unknown.contains("hello"),
+        "the page shows only its own messages"
+    );
+}
+
+#[test]
+fn a_subject_that_is_no_address_gets_its_own_account() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    set_link_mode(&rig, LinkMode::Disabled);
+    let local = local_user(&rig, "alice@example.com");
+
+    let mut accounts = vec![local];
+    for (n, sub) in ["f:123:alice", "F:123:alice", "alice@example.com"]
+        .into_iter()
+        .enumerate()
+    {
+        let token = format!("s{n}");
+        seed_state(&rig, &token, "nonce");
+        let resp = answer(&rig, &stub, &token, sub, "alice@example.com");
+        assert_eq!(location(&resp), "/ui/account", "{sub}");
+        let user = linked(&rig, sub).expect("an account of its own");
+        assert!(!accounts.contains(&user), "{sub} shares an account");
+        accounts.push(user);
+    }
+
+    seed_state(&rig, "odd", "nonce");
+    let resp = answer(&rig, &stub, "odd", "odd-1", "not an address");
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert!(linked(&rig, "odd-1").is_some());
+}
+
+#[test]
+fn a_mapped_address_is_not_verified_by_another_claim() {
+    for (declared, expect_link) in [(false, false), (true, true)] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        set_link_mode(&rig, LinkMode::Auto);
+        let boss = local_user(&rig, "alice.federated@corp.example");
+        let mut config = rig
+            .identity
+            .get_idp(&rig.realm_id, &rig.idp_id)
+            .expect("read")
+            .expect("connector");
+        config
+            .claim_mappings
+            .insert("email".to_string(), "preferred_username".to_string());
+        if declared {
+            config
+                .claim_mappings
+                .insert("email_verified".to_string(), "email_verified".to_string());
+        }
+        rig.identity.register_idp(&config).expect("update");
+        seed_state(&rig, "mapped", "nonce");
+        let resp = answer(&rig, &stub, "mapped", "mapped-1", "mallory@evil.example");
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(linked(&rig, "mapped-1") == Some(boss), expect_link);
+    }
+}
+
+#[test]
+fn an_administrators_account_is_never_joined_without_asking() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    set_link_mode(&rig, LinkMode::Auto);
+    let admin = local_user(&rig, "admin@example.com");
+    make_admin(&rig, &admin);
+    seed_state(&rig, "adm", "nonce");
+    let resp = answer(&rig, &stub, "adm", "adm-1", "admin@example.com");
+    assert_eq!(location(&resp), "/ui/realms/demo/federation/confirm-link");
+    assert_eq!(linked(&rig, "adm-1"), None);
+}
+
+fn make_admin(rig: &Rig, user: &hearth::core::UserId) {
+    rig.rbac.seed_realm(&rig.realm_id).expect("seed roles");
+    let role = rig
+        .rbac
+        .get_role_by_name(&rig.realm_id, "hearth.users.admin")
+        .expect("read role")
+        .expect("seeded role");
+    let request = hearth::rbac::AssignRoleRequest {
+        subject: hearth::rbac::Subject::User(user.clone()),
+        role_id: role.id,
+        scope: hearth::rbac::Scope::Realm,
+        assigned_by: None,
+    };
+    let assigned = rig.rbac.assign_role(&rig.realm_id, &request);
+    assigned.expect("assign the admin role");
+}
+
+#[test]
+fn an_account_without_a_password_confirms_the_link_by_signing_in() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    add_second_realm(&rig);
+    set_link_mode(&rig, LinkMode::Confirm);
+    let user = local_user(&rig, "nopass@example.com");
+    let other = local_user(&rig, "other@example.com");
+    let before = session_cookie(&rig, &user);
+
+    seed_state_to(&rig, "np", APP);
+    let resp = answer(&rig, &stub, "np-app", "np-1", "nopass@example.com");
+    let confirm = confirm_cookie_from(&resp);
+    let ticket = ticket_from_confirm_cookie(&confirm);
+    let url = "/ui/realms/demo/federation/confirm-link";
+
+    let html = body_text(get(&rig, url, &confirm));
+    assert!(
+        !html.contains("type=\"password\""),
+        "a password that does not exist: {html}"
+    );
+    assert!(
+        html.contains(
+            "/ui/realms/demo/login?return_to=%2Fui%2Frealms%2Fdemo%2Ffederation%2Fconfirm-link"
+        ),
+        "no way to sign in: {html}"
+    );
+
+    let submit = |session: &str| {
+        let page = get(&rig, url, &format!("{confirm}; {session}"));
+        let csrf_cookie = csrf_cookie_from(&page);
+        let csrf = csrf_cookie.split_once('=').expect("cookie pair").1;
+        let request = Request::builder()
+            .method("POST")
+            .header("cookie", format!("{confirm}; {session}; {csrf_cookie}"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .uri(url)
+            .body(Body::from(format!("ticket={ticket}&_csrf={csrf}")))
+            .unwrap();
+        send(&rig.app, request)
+    };
+
+    for (session, who) in [
+        (String::from("a=b"), "nobody"),
+        (before, "a session from before the ticket"),
+        (session_cookie(&rig, &other), "another user"),
+    ] {
+        assert_ne!(location(&submit(&session)), APP, "{who} must not confirm");
+        assert_eq!(linked(&rig, "np-1"), None, "{who} must not confirm");
+    }
+
+    let resp = submit(&session_cookie(&rig, &user));
+    assert_eq!(linked(&rig, "np-1"), Some(user));
+    assert_eq!(location(&resp), APP, "the app the user came from");
+}
+
+fn session_cookie(rig: &Rig, user: &hearth::core::UserId) -> String {
+    let session = rig
+        .identity
+        .create_session(
+            &rig.realm_id,
+            user,
+            &hearth::identity::SessionContext::default(),
+        )
+        .expect("session");
+    let cookies = web::auth::issue_auth_cookies(
+        &CookieSecret::from_bytes(COOKIE_SECRET),
+        &rig.realm_id,
+        session.id(),
+        false,
+    );
+    cookies
+        .session_cookie
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn the_registration_page_shows_the_provider_buttons() {
+    let rig = build_rig(Arc::new(StubFederationTransport::new()));
+    let config = RealmConfig {
+        registration_policy: Some(hearth::identity::RegistrationPolicy::Open),
+        ..RealmConfig::default()
+    };
+    let request = UpdateRealmRequest {
+        config: Some(config),
+        ..UpdateRealmRequest::default()
+    };
+    rig.identity
+        .update_realm(&rig.realm_id, &request)
+        .expect("open");
+    let html = body_text(get(&rig, "/ui/realms/demo/register", ""));
+    assert!(
+        html.contains("/ui/realms/demo/federation/begin?idp=upstream"),
+        "{html}"
+    );
+}
+
+#[test]
+fn the_registration_page_keeps_where_the_user_was_going() {
+    let rig = build_rig(Arc::new(StubFederationTransport::new()));
+    let open = UpdateRealmRequest {
+        config: Some(RealmConfig {
+            registration_policy: Some(hearth::identity::RegistrationPolicy::Open),
+            ..RealmConfig::default()
+        }),
+        ..UpdateRealmRequest::default()
+    };
+    rig.identity
+        .update_realm(&rig.realm_id, &open)
+        .expect("open");
+    let kept = format!("return_to={APP_ENCODED}");
+    let login = format!("/ui/realms/demo/login?{kept}");
+    let html = body_text(get(&rig, &login, ""))
+        .replace("&amp;", "&")
+        .replace("&#38;", "&");
+    let link = html
+        .split('"')
+        .find(|part| part.starts_with("/ui/realms/demo/register"))
+        .expect("a link to the registration page");
+    assert!(link.contains(&kept), "{link}");
+
+    let html = body_text(get(&rig, link, ""))
+        .replace("&amp;", "&")
+        .replace("&#38;", "&");
+    let button = html
+        .split('"')
+        .find(|part| part.starts_with("/ui/realms/demo/federation/begin"))
+        .expect("a provider button");
+    assert!(button.contains(&kept), "{button}");
+}
+
+fn confirm_with_password(rig: &Rig, stub: &StubFederationTransport) -> Request<Body> {
+    let (url, cookies, csrf, ticket) = confirm_page_context(rig, stub);
+    Request::builder()
+        .method("POST")
+        .header("cookie", cookies)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .uri(url)
+        .body(Body::from(format!(
+            "ticket={ticket}&_csrf={csrf}&password=correct-horse-battery"
+        )))
+        .unwrap()
+}
+
+#[test]
+fn a_link_offered_before_the_issuer_changed_is_not_made() {
+    for changed in [false, true] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        let request = confirm_with_password(&rig, &stub);
+        if changed {
+            let mut config = rig
+                .identity
+                .get_idp(&rig.realm_id, &rig.idp_id)
+                .expect("read")
+                .expect("connector");
+            config.issuer = "https://other-issuer.example".to_string();
+            rig.identity.register_idp(&config).expect("update");
+        }
+        let resp = send(&rig.app, request);
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let user = rig
+            .identity
+            .get_user_by_email(&rig.realm_id, "scoped@example.com")
+            .expect("lookup")
+            .expect("user");
+        let links = rig
+            .identity
+            .list_external_identities_for_user(&rig.realm_id, user.id())
+            .expect("links");
+        assert_eq!(links.is_empty(), changed, "issuer changed: {changed}");
+    }
+}
+
+#[test]
+fn a_user_without_an_address_can_start_again_after_the_link_is_gone() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    seed_state(&rig, "first", "nonce");
+    answer(&rig, &stub, "first", "no-mail", "");
+    let before = linked(&rig, "no-mail").expect("an account");
+    rig.identity
+        .set_password(
+            &rig.realm_id,
+            &before,
+            &CleartextPassword::from_string("another-way-to-sign-in".to_string()),
+        )
+        .expect("another way to sign in");
+    rig.identity
+        .unlink_external_identity(&rig.realm_id, &before, &rig.idp_id)
+        .expect("unlink");
+
+    seed_state(&rig, "again", "nonce");
+    let resp = answer(&rig, &stub, "again", "no-mail", "");
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&resp), "/ui/account");
+    let after = linked(&rig, "no-mail").expect("an account");
+    assert_ne!(after, before, "the old account is not joined by itself");
+}
+
+#[test]
+fn an_organization_administrators_account_is_never_joined_without_asking() {
+    use hearth::identity::{CreateOrganizationRequest, OrganizationRole};
+    for (role, asks) in [
+        (OrganizationRole::Owner, true),
+        (OrganizationRole::Admin, true),
+        (OrganizationRole::Member, false),
+    ] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        set_link_mode(&rig, LinkMode::Auto);
+        let user = local_user(&rig, "boss@example.com");
+        let org = rig
+            .identity
+            .create_organization(
+                &rig.realm_id,
+                &CreateOrganizationRequest {
+                    name: "Acme".to_string(),
+                    slug: "acme".to_string(),
+                    ..Default::default()
+                },
+            )
+            .expect("organization");
+        rig.identity
+            .add_member(&rig.realm_id, org.id(), &user, role)
+            .expect("membership");
+        seed_state(&rig, "org", "nonce");
+        answer(&rig, &stub, "org", "org-1", "boss@example.com");
+        assert_eq!(linked(&rig, "org-1").is_none(), asks, "{role:?}");
+    }
+}
+
+#[test]
+fn a_magic_link_returns_to_the_link_that_waits_for_it() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    set_link_mode(&rig, LinkMode::Confirm);
+    local_user(&rig, "nopass@example.com");
+    local_user(&rig, "other@example.com");
+    seed_state(&rig, "ml", "nonce");
+    let resp = answer(&rig, &stub, "ml", "ml-1", "nopass@example.com");
+    let confirm = confirm_cookie_from(&resp);
+
+    let redeem = |email: &str, cookies: &str| {
+        let link = rig
+            .identity
+            .request_magic_link(&rig.realm_id, email)
+            .expect("magic link");
+        let secret = CookieSecret::from_bytes(COOKIE_SECRET);
+        let binding = web::link_token::link_binding(&secret, link.token());
+        let name = web::link_token::LINK_TOKEN_COOKIE;
+        let request = Request::builder()
+            .method("POST")
+            .uri("/ui/realms/demo/magic-link")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("cookie", format!("{name}={}; {cookies}", link.token()))
+            .body(Body::from(format!("link_binding={binding}&_csrf=")))
+            .unwrap();
+        location(&send(&rig.app, request))
+    };
+    let page = "/ui/realms/demo/federation/confirm-link";
+    assert_eq!(redeem("nopass@example.com", &confirm), page);
+    assert_eq!(redeem("other@example.com", &confirm), "/ui", "not theirs");
+    assert_eq!(redeem("nopass@example.com", "a=b"), "/ui", "nothing waits");
+}
+
+#[test]
+fn on_https_the_binding_cookie_is_one_that_no_other_host_can_set() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    let https = |uri: &str, cookie: &str| {
+        let request = Request::builder()
+            .uri(uri)
+            .header("x-forwarded-proto", "https")
+            .header("cookie", cookie)
+            .body(Body::empty());
+        send(&rig.app, request.unwrap())
+    };
+    let begun = https("/ui/realms/demo/federation/begin?idp=upstream", "a=b");
+    let set = begun.headers()["set-cookie"].to_str().unwrap().to_string();
+    assert!(set.starts_with("__Host-hearth_fed_bind="), "{set}");
+    assert!(set.contains("; Secure") && set.contains("Path=/;"), "{set}");
+    assert!(!set.contains("Domain"), "{set}");
+
+    let mine = fed_bind_cookie("https");
+    for (cookie, signed_in) in [
+        (format!("hearth_fed_bind=planted; __Host-{mine}"), true),
+        (mine, false),
+    ] {
+        seed_state(&rig, "https", "nonce");
+        stub_successful_oidc_callback(&stub, "c", "nonce", "h-1", "h@example.com", true);
+        let resp = https(
+            "/ui/realms/demo/federation/callback/upstream?state=https&code=c",
+            &cookie,
+        );
+        assert_eq!(location(&resp) == "/ui/account", signed_in, "{cookie}");
+    }
+}
+
+fn users(rig: &Rig) -> u64 {
+    let page = hearth::core::PageRequest::new(0, 1);
+    let found = rig.identity.list_users(&rig.realm_id, &page);
+    found.expect("users").total
+}
+
+fn new_person(email: &str) -> CreateUserRequest {
+    CreateUserRequest {
+        email: email.to_string(),
+        display_name: "New".to_string(),
+        first_name: String::new(),
+        last_name: String::new(),
+        attributes: BTreeMap::new(),
+    }
+}
+
+fn sign_in(
+    rig: &Rig,
+    stub: &StubFederationTransport,
+    token: &str,
+    person: &str,
+    email: &str,
+) -> String {
+    seed_state(rig, token, "nonce");
+    let resp = answer(rig, stub, token, person, email);
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{token}");
+    location(&resp)
+}
+
+fn change_issuer(identity: &dyn IdentityEngine, rig: (&hearth::core::RealmId, &IdpId), to: &str) {
+    let mut config = identity
+        .get_idp(rig.0, rig.1)
+        .expect("read")
+        .expect("connector");
+    config.issuer = to.to_string();
+    identity.register_idp(&config).expect("update");
+}
+
+const NOT_FINISHED: &str = "/ui/realms/demo/login?error=federation_failed";
+const BLOCKED: &str = "/ui/realms/demo/login?error=federation_account_blocked";
+
+#[test]
+fn a_first_sign_in_twice_at_once_ends_in_the_same_account() {
+    for winners_address in ["new@example.com", "other@example.com"] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        let (engine, realm) = (Arc::clone(&rig.identity), rig.realm_id.clone());
+        let idp = rig.idp_id.clone();
+        rig.storage.before_next_write("usr:email:", move || {
+            let first = engine
+                .create_user(&realm, &new_person(winners_address))
+                .expect("first");
+            engine
+                .link_external_identity(&realm, first.id(), &idp, "https://idp.example", "new-1")
+                .expect("first link");
+        });
+
+        let second = sign_in(&rig, &stub, "second", "new-1", "new@example.com");
+
+        rig.storage.assert_hook_ran();
+        assert_eq!(second, "/ui/account", "{winners_address}");
+        assert_eq!(users(&rig), 1, "{winners_address}");
+    }
+}
+
+#[test]
+fn a_first_sign_in_that_fails_leaves_nothing_in_the_way() {
+    for case in ["issuer changed", "address taken", "answer lost"] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        let (engine, realm) = (Arc::clone(&rig.identity), rig.realm_id.clone());
+        let idp = rig.idp_id.clone();
+        match case {
+            "issuer changed" => rig.storage.before_next_write("usr:email:", move || {
+                change_issuer(engine.as_ref(), (&realm, &idp), "https://new.example");
+            }),
+            "address taken" => rig.storage.before_next_write("usr:email:", move || {
+                let other = engine.create_user(&realm, &new_person("new@example.com"));
+                other.expect("other");
+            }),
+            _ => rig
+                .storage
+                .lose_answer_of_next_conditional_write("usr:email:"),
+        }
+
+        seed_state(&rig, "first", "nonce");
+        let first = answer(&rig, &stub, "first", "new-1", "new@example.com");
+        assert_eq!(has_session(&first), case == "answer lost", "{case}");
+        match case {
+            "issuer changed" => assert!(location(&first).starts_with(NOT_FINISHED)),
+            "address taken" => assert_eq!(first.status(), StatusCode::FORBIDDEN),
+            _ => assert_eq!(location(&first), "/ui/account"),
+        }
+        assert_eq!(users(&rig), u64::from(case != "issuer changed"), "{case}");
+
+        if case == "issuer changed" {
+            let at = (&rig.realm_id, &rig.idp_id);
+            change_issuer(rig.identity.as_ref(), at, "https://idp.example");
+        }
+        let again = sign_in(&rig, &stub, "again", "new-1", "new@example.com");
+        let expected = match case {
+            "address taken" => "/ui/realms/demo/federation/confirm-link",
+            _ => "/ui/account",
+        };
+        assert_eq!(again, expected, "{case}");
+    }
+}
+
+#[test]
+fn a_first_sign_in_never_ends_in_the_account_of_another_issuers_user() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    let (engine, realm) = (Arc::clone(&rig.identity), rig.realm_id.clone());
+    let idp = rig.idp_id.clone();
+    rig.storage.before_next_write("usr:email:", move || {
+        let issuer = "https://new.example";
+        change_issuer(engine.as_ref(), (&realm, &idp), issuer);
+        let other = engine
+            .create_user(&realm, &new_person("other@example.com"))
+            .expect("other");
+        engine
+            .link_external_identity(&realm, other.id(), &idp, issuer, "new-1")
+            .expect("the new issuer's user");
+    });
+
+    let to = sign_in(&rig, &stub, "first", "new-1", "new@example.com");
+
+    rig.storage.assert_hook_ran();
+    assert!(to.starts_with(NOT_FINISHED), "{to}");
+    assert_eq!(users(&rig), 1);
+}
+
+const CHECK_YOUR_MAIL: &str = "/ui/realms/demo/register/sent";
+
+fn come_back(rig: &Rig, token: &str, cookies: &str) -> axum::http::Response<Body> {
+    get(
+        rig,
+        &format!("/ui/realms/demo/federation/callback/upstream?state={token}&code=code"),
+        &format!("{}; {cookies}", fed_bind_cookie(token)),
+    )
+}
+
+#[test]
+fn three_first_sign_ins_at_once_with_an_unverified_address_all_wait_for_the_mail() {
+    for round in 0..5 {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        let email = "new@example.com";
+        stub_successful_oidc_callback(&stub, "code", "nonce", "new-1", email, false);
+        let tokens = ["a", "b", "c"];
+        for token in tokens {
+            seed_state(&rig, token, "nonce");
+        }
+        let together = std::sync::Barrier::new(tokens.len());
+        let answers = std::thread::scope(|scope| {
+            let at_once = tokens.map(|token| {
+                let (rig, together) = (&rig, &together);
+                scope.spawn(move || {
+                    together.wait();
+                    come_back(rig, token, "")
+                })
+            });
+            at_once.map(|one| one.join().expect("an answer"))
+        });
+        for resp in answers {
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER, "round {round}");
+            assert_eq!(location(&resp), CHECK_YOUR_MAIL, "round {round}");
+        }
+        assert_eq!(users(&rig), 1, "round {round}");
+        seed_state(&rig, "later", "nonce");
+        let later = location(&come_back(&rig, "later", ""));
+        assert_eq!(later, CHECK_YOUR_MAIL, "round {round}");
+    }
+}
+
+#[test]
+fn a_first_sign_in_that_finds_its_waiting_account_asks_for_the_mail() {
+    let (rig, stub, outbox) = rig_with_outbox();
+    rig.storage
+        .lose_answer_of_next_conditional_write("usr:email:");
+    seed_state(&rig, "lost", "nonce");
+    let email = "new@example.com";
+    stub_successful_oidc_callback(&stub, "code", "nonce", "new-1", email, false);
+    let resp = come_back(&rig, "lost", "");
+    assert_eq!(location(&resp), CHECK_YOUR_MAIL);
+    assert_eq!(outbox.mails().len(), 1);
+    assert_eq!(users(&rig), 1);
+}
+
+#[test]
+fn only_an_account_that_was_never_active_is_joined_without_asking() {
+    use hearth::identity::{CreateScimUserRequest, UpdateUserRequest, UserStatus};
+    for (was_active, joined) in [(false, true), (true, false)] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        set_link_mode(&rig, LinkMode::Confirm);
+        let request = CreateScimUserRequest {
+            user: new_person("new@example.com"),
+            status: UserStatus::PendingVerification,
+            external_id: None,
+            reuse_reserved_email: false,
+        };
+        let user = rig.identity.create_scim_user(&rig.realm_id, &request);
+        let user = user.expect("a waiting account").id().clone();
+        let steps = [UserStatus::Active, UserStatus::PendingVerification];
+        for status in steps.into_iter().filter(|_| was_active) {
+            let request = UpdateUserRequest {
+                status: Some(status),
+                ..Default::default()
+            };
+            rig.identity
+                .update_user(&rig.realm_id, &user, &request)
+                .expect("status");
+        }
+
+        sign_in(&rig, &stub, "first", "new-1", "new@example.com");
+
+        assert_eq!(linked(&rig, "new-1").is_some(), joined, "{was_active}");
+    }
+}
+
+#[test]
+fn an_account_disabled_during_the_sign_in_gets_the_refusal_page() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    sign_in(&rig, &stub, "first", "new-1", "new@example.com");
+    let user = linked(&rig, "new-1").expect("linked");
+    let (engine, realm) = (Arc::clone(&rig.identity), rig.realm_id.clone());
+    rig.storage.after_next_read("mfa:totp:", move || {
+        let off = hearth::identity::UpdateUserRequest {
+            status: Some(hearth::identity::UserStatus::Disabled),
+            ..Default::default()
+        };
+        engine.update_user(&realm, &user, &off).expect("disable");
+    });
+
+    seed_state(&rig, "again", "nonce");
+    let resp = come_back(&rig, "again", "");
+
+    rig.storage.assert_hook_ran();
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&resp), BLOCKED);
+}
+
+#[test]
+fn a_sign_in_that_meets_its_own_new_account_goes_into_it() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    let (engine, realm) = (Arc::clone(&rig.identity), rig.realm_id.clone());
+    let idp = rig.idp_id.clone();
+    rig.storage.after_next_read("fed:ext:", move || {
+        let first = engine
+            .create_user(&realm, &new_person("new@example.com"))
+            .expect("first");
+        engine
+            .link_external_identity(&realm, first.id(), &idp, "https://idp.example", "new-1")
+            .expect("first link");
+    });
+    let to = sign_in(&rig, &stub, "second", "new-1", "new@example.com");
+    rig.storage.assert_hook_ran();
+    assert_eq!(to, "/ui/account");
+}
+
+#[test]
+fn a_linked_person_gets_no_session_in_a_suspended_realm() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    sign_in(&rig, &stub, "first", "new-1", "new@example.com");
+    seed_state(&rig, "again", "nonce");
+    let suspended = UpdateRealmRequest {
+        status: Some(hearth::identity::RealmStatus::Suspended),
+        config: Some(RealmConfig {
+            mfa_required: Some(true).into(),
+            ..RealmConfig::default()
+        }),
+        ..Default::default()
+    };
+    rig.identity
+        .update_realm(&rig.realm_id, &suspended)
+        .expect("suspend");
+    let resp = come_back(&rig, "again", "");
+    assert_eq!(location(&resp), BLOCKED);
+    assert!(!has_session(&resp));
+}
+
+#[test]
+fn an_empty_user_id_at_the_provider_signs_nobody_in() {
+    for (sub, mapped) in [("", false), (" ", false), ("some-sub", true)] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        if mapped {
+            let read = rig.identity.get_idp(&rig.realm_id, &rig.idp_id);
+            let mut config = read.expect("read").expect("connector");
+            let (to, from) = ("sub".to_string(), "email".to_string());
+            config.claim_mappings.insert(to, from);
+            rig.identity.register_idp(&config).expect("update");
+        }
+        let email = if mapped { "" } else { "new@example.com" };
+        let resp = sign_in(&rig, &stub, "empty", sub, email);
+        assert!(resp.starts_with(NOT_FINISHED), "{sub:?} {mapped}: {resp}");
+        assert_eq!(users(&rig), 0, "{sub:?} {mapped}");
+    }
+}
+
+fn disable(rig: &Rig, user: &hearth::core::UserId) {
+    let request = hearth::identity::UpdateUserRequest {
+        status: Some(hearth::identity::UserStatus::Disabled),
+        ..Default::default()
+    };
+    rig.identity
+        .update_user(&rig.realm_id, user, &request)
+        .expect("disable");
+}
+
+#[test]
+fn a_disabled_account_is_not_left_through_a_provider() {
+    for mode in [LinkMode::Disabled, LinkMode::Confirm, LinkMode::Auto] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        set_link_mode(&rig, mode);
+        let user = local_user(&rig, "blocked@example.com");
+        disable(&rig, &user);
+        let resp = sign_in(&rig, &stub, "one", "blocked-1", "blocked@example.com");
+        assert!(resp.starts_with(BLOCKED), "{mode:?}: {resp}");
+        assert_eq!(users(&rig), 1, "{mode:?}: no second account");
+        assert_eq!(linked(&rig, "blocked-1"), None, "{mode:?}");
+
+        seed_state(&rig, "unverified", "nonce");
+        stub_successful_oidc_callback(
+            &stub,
+            "code",
+            "nonce",
+            "blocked-2",
+            "blocked@example.com",
+            false,
+        );
+        let uri = "/ui/realms/demo/federation/callback/upstream?state=unverified&code=code";
+        let resp = location(&get(&rig, uri, &fed_bind_cookie("unverified")));
+        assert_eq!(
+            resp, CHECK_YOUR_MAIL,
+            "{mode:?}: as for every unverified address"
+        );
+        assert_eq!(users(&rig), 1, "{mode:?}: no second account");
+        assert_eq!(linked(&rig, "blocked-2"), None, "{mode:?}");
+    }
+}
+
+#[test]
+fn a_blocked_person_gets_the_sign_in_page_with_a_message() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    assert_eq!(
+        sign_in(&rig, &stub, "a", "p-1", "p@example.com"),
+        "/ui/account"
+    );
+    let user = linked(&rig, "p-1").expect("account");
+    disable(&rig, &user);
+    let blocked = sign_in(&rig, &stub, "b", "p-1", "p@example.com");
+    assert!(blocked.starts_with(BLOCKED), "{blocked}");
+    let page = body_text(get(&rig, BLOCKED, ""));
+    assert!(page.contains("cannot sign in"), "{page}");
+
+    let suspend = UpdateRealmRequest {
+        status: Some(hearth::identity::RealmStatus::Suspended),
+        ..UpdateRealmRequest::default()
+    };
+    seed_state(&rig, "c", "nonce");
+    rig.identity
+        .update_realm(&rig.realm_id, &suspend)
+        .expect("suspend");
+    let resp = answer(&rig, &stub, "c", "q-1", "q@example.com");
+    assert!(location(&resp).starts_with(BLOCKED), "{}", location(&resp));
+    assert_eq!(users(&rig), 1);
+}
+
+#[test]
+fn a_provider_sign_in_ends_only_in_the_browser_that_began_it() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    let begin = || {
+        let resp = get(&rig, "/ui/realms/demo/federation/begin?idp=upstream", "");
+        let to = location(&resp);
+        let parameter = |name: &str| {
+            let (_, value) = to.split_once(&format!("{name}=")).expect("parameter");
+            value.split('&').next().unwrap_or_default().to_string()
+        };
+        (
+            parameter("&state"),
+            parameter("&nonce"),
+            bind_cookie_header(&resp),
+        )
+    };
+    let (token, nonce, own) = begin();
+    let (_, _, other) = begin();
+    stub_successful_oidc_callback(&stub, "code", &nonce, "b-1", "b@example.com", true);
+    let uri = format!("/ui/realms/demo/federation/callback/upstream?state={token}&code=code");
+
+    for (browser, cookie) in [("no cookie", ""), ("another sign-in", other.as_str())] {
+        let resp = get(&rig, &uri, cookie);
+        assert!(location(&resp).starts_with(NOT_FINISHED), "{browser}");
+        assert_eq!(linked(&rig, "b-1"), None, "{browser}");
+        assert_eq!(users(&rig), 0, "{browser}");
+    }
+
+    assert_eq!(location(&get(&rig, &uri, &own)), "/ui/account");
+    assert!(linked(&rig, "b-1").is_some());
 }
 
 fn set_registration_policy(rig: &Rig, policy: Option<RegistrationPolicy>) {
@@ -1832,10 +2757,22 @@ fn the_owner_of_an_address_takes_over_the_account_that_a_stranger_registered_wit
             .id;
         let user = stranger_registers(&rig, "owner@corp.example");
         rig.identity
-            .link_external_identity(&rig.realm_id, &user, &strangers_provider, "stranger")
+            .link_external_identity(
+                &rig.realm_id,
+                &user,
+                &strangers_provider,
+                "https://other.example",
+                "stranger",
+            )
             .expect("the stranger's provider");
         rig.identity
-            .link_external_identity(&rig.realm_id, &user, &rig.idp_id, "ext-stranger")
+            .link_external_identity(
+                &rig.realm_id,
+                &user,
+                &rig.idp_id,
+                "https://idp.example",
+                "ext-stranger",
+            )
             .expect("the stranger in the owner's provider");
 
         let resp = sign_in_upstream(&rig, &stub, "ext-owner", "owner@corp.example", true);
@@ -2139,6 +3076,46 @@ fn an_invited_person_without_a_password_connects_the_provider_through_a_mailed_l
     let resp = person.submit(&mailed);
     assert!(has_session(&resp), "{:?}", resp.status());
     assert_eq!(person.linked(), Some(person.user.clone()));
+}
+
+#[test]
+fn a_connected_person_goes_on_to_the_app_and_the_mailed_link_is_used_up() {
+    for signs_in_instead in [false, true] {
+        let (rig, stub, outbox) = rig_with_outbox();
+        let user = local_user(&rig, "invited@corp.example");
+        seed_state_to(&rig, "mail", APP);
+        let resp = answer(
+            &rig,
+            &stub,
+            "mail-app",
+            "ext-invited",
+            "invited@corp.example",
+        );
+        let person = Waiting {
+            page: location(&resp),
+            browser: confirm_cookie_from(&resp),
+            rig,
+            outbox,
+            user,
+        };
+        let page = body_text(person.get(&person.page, &person.browser));
+        assert!(page.contains("confirm-by-sign-in"), "{page}");
+        let mut held = person.open_mailed_link();
+        if signs_in_instead {
+            held = format!("{held}; {}", session_cookie(&person.rig, &person.user));
+        }
+
+        let resp = person.submit(&held);
+
+        assert_eq!(person.linked(), Some(person.user.clone()));
+        assert_eq!(location(&resp), APP, "{signs_in_instead}");
+        assert_eq!(has_session(&resp), !signs_in_instead);
+        let cleared = resp.headers().get_all("set-cookie").iter().any(|cookie| {
+            let cookie = cookie.to_str().unwrap_or_default();
+            cookie.starts_with("hearth_link_token=") && cookie.contains("Max-Age=0")
+        });
+        assert!(cleared, "{signs_in_instead}");
+    }
 }
 
 #[test]

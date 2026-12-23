@@ -371,6 +371,40 @@ fn validate_returns_1_for_the_former_floors() {
     }
 }
 
+fn cluster_config_with_request_timeout(secs: u64, write_timeout_ms: Option<u64>) -> String {
+    let write_timeout =
+        write_timeout_ms.map_or_else(String::new, |ms| format!("  write_timeout_ms: {ms}\n"));
+    format!(
+        "{}{write_timeout}operational:\n  request_timeout_secs: {secs}\n",
+        config_with_peer_address("10.0.0.1:8421")
+    )
+}
+
+#[test]
+fn validate_refuses_a_request_timeout_that_ends_before_a_cluster_write_can() {
+    for (secs, write_timeout_ms, smallest) in
+        [(13, None, 14), (5, Some(2_500), 6), (5, Some(2_000), 6)]
+    {
+        let output = run_validate(&cluster_config_with_request_timeout(secs, write_timeout_ms));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+        assert!(
+            stderr.contains("operational.request_timeout_secs")
+                && stderr.contains(&format!("at least {smallest}")),
+            "the report must name the field and the smallest value: {stderr}"
+        );
+        let output = run_validate(&cluster_config_with_request_timeout(
+            smallest,
+            write_timeout_ms,
+        ));
+        assert!(
+            output.status.success(),
+            "{smallest} s with a write bound of {write_timeout_ms:?} ms must validate; stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 #[test]
 fn validate_accepts_a_read_lag_threshold_at_the_floor() {
     let output = run_validate(&config_with_read_lag_threshold(1250));

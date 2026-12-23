@@ -82,9 +82,10 @@ async fn admin_surface_fixture() -> AdminSurfaceFixture {
         .expect("assign narrow role");
     let narrow_session = state
         .identity
-        .create_session(
+        .start_session(
             &realm_id,
             &narrow_uid,
+            uuid::Uuid::nil(),
             &crate::identity::SessionContext {
                 mfa_proof: crate::identity::MfaProof::Proved,
                 ..Default::default()
@@ -176,9 +177,10 @@ async fn admin_surface_fixture() -> AdminSurfaceFixture {
         .expect("assign system-realm sub-admin role");
     let sys_session = state
         .identity
-        .create_session(
+        .start_session(
             &system_realm,
             &sys_uid,
+            uuid::Uuid::nil(),
             &crate::identity::SessionContext::default(),
         )
         .await

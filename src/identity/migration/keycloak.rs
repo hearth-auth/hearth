@@ -130,7 +130,7 @@ impl KeycloakImporter {
         };
         let realm = self
             .identity
-            .import_realm(&realm_request, realm_id_hint, None)?;
+            .import_realm(&realm_request, realm_id_hint, None, None)?;
         let realm_id = realm.id().clone();
         report.realm_id = Some(realm_id.clone());
 
@@ -301,6 +301,7 @@ impl KeycloakImporter {
         let credential = match ku.credentials.iter().find(|c| c.kind == "password") {
             Some(password_cred) => match parse_keycloak_credential(password_cred) {
                 Ok(parsed) => Some(RawCredential {
+                    pepper_version: None,
                     phc_string: parsed.phc_string,
                     created_at_micros: password_cred
                         .created_date

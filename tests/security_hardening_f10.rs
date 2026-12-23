@@ -142,8 +142,15 @@ async fn mfa_pending_cookie_contains_nonce() {
     let realm_id = RealmId::new(uuid::Uuid::new_v4());
     let user_id = UserId::new(uuid::Uuid::new_v4());
 
-    let full_cookie =
-        issue_mfa_pending_cookie(&secret, &realm_id, &user_id, None, false, SystemClock.now());
+    let full_cookie = issue_mfa_pending_cookie(
+        &secret,
+        &realm_id,
+        &user_id,
+        None,
+        uuid::Uuid::nil(),
+        false,
+        SystemClock.now(),
+    );
 
     let value = full_cookie
         .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
@@ -152,11 +159,12 @@ async fn mfa_pending_cookie_contains_nonce() {
         .next()
         .expect("must have a value part");
 
-    let parts: Vec<&str> = value.splitn(8, '.').collect();
+    let parts: Vec<&str> = value.splitn(9, '.').collect();
     assert_eq!(
         parts.len(),
-        7,
-        "pending cookie must have 7 dot-separated fields (uid.realm.exp.return.nonce.first.mac)"
+        8,
+        "pending cookie must have 8 dot-separated fields \
+         (uid.realm.exp.return.nonce.first.generation.mac)"
     );
     let nonce_field = parts[4];
     assert!(!nonce_field.is_empty(), "nonce field must not be empty");
@@ -196,8 +204,24 @@ async fn mfa_pending_cookie_nonces_are_unique() {
         value.split('.').nth(4).expect("nonce part").to_string()
     };
 
-    let a = issue_mfa_pending_cookie(&secret, &realm_id, &user_id, None, false, SystemClock.now());
-    let b = issue_mfa_pending_cookie(&secret, &realm_id, &user_id, None, false, SystemClock.now());
+    let a = issue_mfa_pending_cookie(
+        &secret,
+        &realm_id,
+        &user_id,
+        None,
+        uuid::Uuid::nil(),
+        false,
+        SystemClock.now(),
+    );
+    let b = issue_mfa_pending_cookie(
+        &secret,
+        &realm_id,
+        &user_id,
+        None,
+        uuid::Uuid::nil(),
+        false,
+        SystemClock.now(),
+    );
     assert_ne!(
         extract_nonce(&a),
         extract_nonce(&b),
@@ -216,8 +240,15 @@ async fn mfa_pending_cookie_rejects_tampered_nonce() {
     let realm_id = RealmId::new(uuid::Uuid::new_v4());
     let user_id = UserId::new(uuid::Uuid::new_v4());
 
-    let full =
-        issue_mfa_pending_cookie(&secret, &realm_id, &user_id, None, false, SystemClock.now());
+    let full = issue_mfa_pending_cookie(
+        &secret,
+        &realm_id,
+        &user_id,
+        None,
+        uuid::Uuid::nil(),
+        false,
+        SystemClock.now(),
+    );
     let value = full
         .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
         .expect("prefix")
@@ -225,7 +256,7 @@ async fn mfa_pending_cookie_rejects_tampered_nonce() {
         .next()
         .expect("value");
 
-    let mut parts: Vec<&str> = value.splitn(7, '.').collect();
+    let mut parts: Vec<&str> = value.splitn(8, '.').collect();
     let original_nonce = parts[4];
     let tampered_nonce = if let Some(rest) = original_nonce.strip_prefix('A') {
         format!("B{rest}")
@@ -352,11 +383,11 @@ async fn rp_logout_rejects_unregistered_redirect_uri() {
 fn confirm_link_submit_redirect_on_failure_goes_to_login() {
     let src = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/protocol/web/federation.rs"
+        "/src/protocol/web/confirm_link.rs"
     ));
     assert!(
-        src.contains("/ui/login?error=fed_link_failed"),
-        "federation confirm_link_submit must redirect to /ui/login on password failure"
+        src.contains("login_error(realm_name, \"fed_link_failed\", None)"),
+        "federation confirm_link_submit must redirect to the login page on password failure"
     );
     assert!(
         !src.contains("confirm-link?ticket=") || !src.contains("error=1"),

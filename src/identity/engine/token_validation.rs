@@ -5,12 +5,14 @@ use crate::core::{AgentId, RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::tokens::{self, TokenClaims};
+use crate::identity::types::RealmStatus;
 
 use super::{control, EmbeddedIdentityEngine, StackKeyBuf};
 
 pub(super) const CLOCK_SKEW_SECS: i64 = 60;
 
 pub(super) const CLIENT_TOKEN_CUTOFF_PREFIX: &str = "client-cutoff:";
+pub(super) const CLIENT_CUTOFF_KEPT_SECS: i64 = 86_400;
 
 pub(super) const AGENT_CUT_OFF_PREFIX: &str = "agent-cutoff:";
 
@@ -136,19 +138,58 @@ impl EmbeddedIdentityEngine {
         }
     }
 
+    pub(super) fn check_token_apart_from_session(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+    ) -> Result<(), IdentityError> {
+        if let Some(act) = &claims.act {
+            let ceiling = usize::from(self.config.max_act_chain_depth);
+            if act.depth_up_to(ceiling) > ceiling {
+                return Err(IdentityError::InvalidToken);
+            }
+        }
+
+        let now_secs = self.clock.now().as_micros() / 1_000_000;
+        if now_secs >= claims.exp {
+            return Err(IdentityError::TokenExpired);
+        }
+        let from_the_future = claims.iat > now_secs + CLOCK_SKEW_SECS
+            || claims
+                .nbf
+                .is_some_and(|nbf| now_secs < nbf - CLOCK_SKEW_SECS);
+        if from_the_future || claims.iat > claims.exp {
+            return Err(IdentityError::InvalidToken);
+        }
+
+        if claims.tid.parse::<RealmId>().ok().as_ref() != Some(realm_id) {
+            return Err(IdentityError::InvalidToken);
+        }
+        if self
+            .realm_status_cache
+            .load()
+            .get(realm_id)
+            .is_some_and(|status| *status != RealmStatus::Active)
+        {
+            return Err(IdentityError::RealmSuspended);
+        }
+
+        if claims
+            .cnf
+            .as_ref()
+            .is_some_and(|cnf| self.blocked_dpop_jkt_cache.contains_key(cnf.jkt.as_str()))
+        {
+            return Err(IdentityError::DPopJktBlocked);
+        }
+
+        Ok(())
+    }
+
     pub(super) fn token_is_revoked(&self, realm_id: &RealmId, claims: &TokenClaims) -> bool {
         self.is_audience_cut_off(realm_id, claims)
             || self.is_token_jti_revoked(realm_id, claims)
             || self.is_client_cut_off(realm_id, claims)
             || self.acting_agent_is_cut_off(realm_id, claims)
-    }
-
-    fn is_client_cut_off(&self, realm_id: &RealmId, claims: &TokenClaims) -> bool {
-        claims
-            .sub
-            .strip_prefix("client_")
-            .and_then(|id| self.cut_off_value(realm_id, CLIENT_TOKEN_CUTOFF_PREFIX, &id))
-            .is_some_and(|cutoff| claims.exp <= cutoff)
     }
 
     pub(super) fn agent_token_is_cut_off(
@@ -157,7 +198,7 @@ impl EmbeddedIdentityEngine {
         agent_id: &AgentId,
         issued_at: i64,
     ) -> bool {
-        self.cut_off_value(realm_id, AGENT_CUT_OFF_PREFIX, agent_id.as_uuid())
+        self.agent_cut_off_value_of(realm_id, agent_id)
             .is_some_and(|value| issued_at <= agent_cut_off_until(value))
     }
 
@@ -167,7 +208,7 @@ impl EmbeddedIdentityEngine {
         agent_id: &AgentId,
     ) -> Result<(), IdentityError> {
         let now_secs = self.clock.now().as_micros() / 1_000_000;
-        let value = self.cut_off_value(realm_id, AGENT_CUT_OFF_PREFIX, agent_id.as_uuid());
+        let value = self.agent_cut_off_value_of(realm_id, agent_id);
         match value.map(|value| agent_cut_off_until(value).saturating_sub(now_secs)) {
             Some(left) if left >= 0 => Err(IdentityError::AgentNotReady {
                 retry_after: std::time::Duration::from_secs(left.unsigned_abs().saturating_add(1)),
@@ -176,21 +217,72 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    fn cut_off_value(
-        &self,
-        realm_id: &RealmId,
-        prefix: &str,
-        id: &dyn std::fmt::Display,
-    ) -> Option<i64> {
+    fn agent_cut_off_value_of(&self, realm_id: &RealmId, agent_id: &AgentId) -> Option<i64> {
         use std::fmt::Write as _;
+        let agent = agent_id.as_uuid();
         let mut key = StackKeyBuf::new();
-        if write!(key, "{}:{prefix}{id}", realm_id.as_uuid()).is_ok() {
+        if write!(key, "{}:{AGENT_CUT_OFF_PREFIX}{agent}", realm_id.as_uuid()).is_ok() {
             if let Some(k) = key.as_str() {
                 return self.revoked_jti_cache.get(k);
             }
         }
         self.revoked_jti_cache
-            .get(format!("{}:{prefix}{id}", realm_id.as_uuid()).as_str())
+            .get(format!("{}:{AGENT_CUT_OFF_PREFIX}{agent}", realm_id.as_uuid()).as_str())
+    }
+
+    pub(super) fn check_token_alive(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+    ) -> Result<(), IdentityError> {
+        self.check_token_apart_from_session(realm_id, claims)?;
+        if self.token_is_revoked(realm_id, claims) {
+            return Err(IdentityError::InvalidToken);
+        }
+        let Some(session_id) = Self::parse_session_id_claim(claims)? else {
+            return Ok(());
+        };
+        let session = self
+            .get_session_arc(realm_id, &session_id)?
+            .ok_or(IdentityError::InvalidToken)?;
+        if session.user_id() != &Self::parse_user_id_claim(claims)? {
+            return Err(IdentityError::InvalidToken);
+        }
+        Ok(())
+    }
+
+    fn is_client_cut_off(&self, realm_id: &RealmId, claims: &TokenClaims) -> bool {
+        [
+            claims.sub.strip_prefix("client_"),
+            claims.client_id(),
+            claims.act.as_ref().map(|act| act.sub.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|client| uuid::Uuid::parse_str(client).ok())
+        .any(|client| self.is_client_uuid_cut_off(realm_id, client, claims.iat))
+    }
+
+    pub(super) fn is_client_uuid_cut_off(
+        &self,
+        realm_id: &RealmId,
+        client: uuid::Uuid,
+        iat: i64,
+    ) -> bool {
+        use std::fmt::Write as _;
+        let mut key = StackKeyBuf::new();
+        let written = write!(
+            key,
+            "{}:{CLIENT_TOKEN_CUTOFF_PREFIX}{client}",
+            realm_id.as_uuid()
+        );
+        match (written, key.as_str()) {
+            (Ok(()), Some(key)) => self
+                .revoked_jti_cache
+                .get(key)
+                .is_some_and(|kept_until| iat <= kept_until - CLIENT_CUTOFF_KEPT_SECS),
+            _ => true,
+        }
     }
 
     pub(super) fn is_audience_cut_off(&self, realm_id: &RealmId, claims: &TokenClaims) -> bool {
