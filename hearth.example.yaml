@@ -314,11 +314,6 @@ email:
 oidc:
   issuer: "https://auth.example.com"   # REQUIRED — set to your public HTTPS URL
 #   authorization_code_ttl: "10m"        # default: 10 minutes
-#   enforce_nonces: true                 # default: true (recommended)
-#                                        # Set to false ONLY for legacy clients that cannot
-#                                        # supply nonces. Disabling this removes replay
-#                                        # protection for confidential (server-side) clients
-#                                        # and emits a startup warning.
 
 # --- Token issuance ---------------------------------------------------------
 # Controls JWT claims and expiration. `token.issuer` defaults to `oidc.issuer`

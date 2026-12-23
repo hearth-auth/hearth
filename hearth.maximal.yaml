@@ -99,8 +99,6 @@ email:
 oidc:
   issuer: "https://auth.example.com"
   authorization_code_ttl: "10m"
-  enforce_nonces: true
-  require_pkce_for_confidential_clients: true
 
 token:
   issuer: "https://auth.example.com"

@@ -145,6 +145,21 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
              (security.captcha)",
         ),
     },
+    RemovedKey {
+        path: "oidc.enforce_nonces",
+        feature: "the nonce switch, which had no effect",
+        removed_in: V5,
+        replacement: Some("remove the key"),
+    },
+    RemovedKey {
+        path: "oidc.require_pkce_for_confidential_clients",
+        feature: "the global PKCE switch",
+        removed_in: V5,
+        replacement: Some(
+            "remove the key: PKCE is always required. For one confidential application, set \
+             require_pkce: false on it",
+        ),
+    },
 ];
 
 pub(crate) fn removed_key_issue(yaml: &str, table: &[RemovedKey]) -> Option<ConfigError> {

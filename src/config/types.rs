@@ -395,10 +395,6 @@ pub struct OidcYamlConfig {
     pub issuer: Option<String>,
     #[serde(default)]
     pub authorization_code_ttl: Option<String>,
-    #[serde(default)]
-    pub enforce_nonces: Option<bool>,
-    #[serde(default)]
-    pub require_pkce_for_confidential_clients: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

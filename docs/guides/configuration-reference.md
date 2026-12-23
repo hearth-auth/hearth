@@ -586,14 +586,11 @@ OIDC Discovery metadata and authorization code behavior.
 |-------|------|---------|-------------|
 | `issuer` | string | — | The `iss` claim in ID tokens and the `issuer` in the discovery document. Must be a valid HTTPS URL. **Required in production — no safe default exists.** Also used as the WebAuthn relying-party origin (scheme + host); passkey credentials registered under this origin will be unusable if the issuer URL later changes. |
 | `authorization_code_ttl` | duration | `"10m"` | How long an authorization code is valid after issuance. |
-| `enforce_nonces` | bool | `true` | When `true`, authorization requests must include a unique `nonce` parameter. Disable only for legacy clients that cannot supply a nonce. |
-| `require_pkce_for_confidential_clients` | bool | `true` | Removed opt-out. Only `true` is accepted: `false` fails `hearth config validate` and startup. To let one confidential client send authorization requests without PKCE, set `require_pkce: false` on that application (see the `applications` table). |
 
 ```yaml
 oidc:
   issuer: "https://auth.example.com"
   authorization_code_ttl: "5m"
-  enforce_nonces: true
 ```
 
 ### `token`
@@ -2117,8 +2114,6 @@ Every field's default value at a glance.
 | `storage` | `max_writes_in_flight` | `32` |
 | `storage` | `hot_tier_per_realm_metrics` | `true` |
 | `oidc` | `authorization_code_ttl` | `"10m"` |
-| `oidc` | `enforce_nonces` | `true` |
-| `oidc` | `require_pkce_for_confidential_clients` | `true` |
 | `token` | `issuer` | same as `oidc.issuer` |
 | `token` | `audience` | `"hearth"` |
 | `token` | `access_token_ttl` | `"15m"` |

@@ -1006,22 +1006,6 @@ fn validate_oidc_all(oidc: &OidcYamlConfig, dev_mode: bool, issues: &mut Vec<Val
             });
         }
     }
-    if oidc.enforce_nonces == Some(false) {
-        issues.push(ValidationIssue {
-            field: "oidc.enforce_nonces".to_string(),
-            reason: "this opt-out has been removed (HEA-SEC-29). Nonce replay protection is \
-                     now unconditional per OIDC Core §3.1.2.1. Remove the key from your config."
-                .to_string(),
-        });
-    }
-    if oidc.require_pkce_for_confidential_clients == Some(false) {
-        issues.push(ValidationIssue {
-            field: "oidc.require_pkce_for_confidential_clients".to_string(),
-            reason: "this opt-out has been removed (HEA-SEC-29). PKCE is now unconditional \
-                     for all clients per RFC 9700 §2.1.1. Remove the key from your config."
-                .to_string(),
-        });
-    }
 }
 
 fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>) {
