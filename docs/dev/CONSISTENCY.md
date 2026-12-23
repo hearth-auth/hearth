@@ -63,6 +63,7 @@ defined in `src/identity/error/wire_codes.rs:190-197`.
 | **W6** | A membership change loses no acknowledged write. After a node is added, promoted, removed or replaced, every voter shows every write acknowledged before and during the change, also when the leader changes, a partition happens or a node is killed with `kill -9` during it. | Implemented (cluster-membership-changes) |
 | **W7** | The audit hash chain stays one linear chain when two nodes append at the same time. | Not yet implemented (G4) |
 | **W8** | A client can retry an unknown-outcome write safely, because the server recognises the repeat. | Not yet implemented (G7) |
+| **W9** | A conditional write (`WriteBatchIf`) takes effect only if every row it names is unchanged at the write's own place in the log. A refused one changes nothing. | Implemented (cluster-conditional-writes) |
 
 W8 was W6 until 2026-12-02. The `cluster-membership-changes` spec gave W6 to the membership
 promise; the idempotent retry has no spec yet.
@@ -106,6 +107,10 @@ Evidence:
   joint phase (`a_partition_in_the_joint_phase_commits_nothing_and_converges_after_the_heal`).
   The Jepsen `membership` and `replace` tests check it under partitions and `kill -9`,
   the leader's included (section 9).
+- **W9.** `RaftCommand::WriteBatchIf` is checked in the state machine's apply, in the same step
+  as its batch (`tests/cluster_follower_write_forwarding.rs`,
+  `conditional_batches_from_every_node_lose_no_update`). A refused batch answers `false`, and the
+  caller reads again: the answering node has applied the entry that refused it.
 
 ### Snapshot promises
 
@@ -200,6 +205,7 @@ revoked must stop working on every node.
 | **V1** | After a revocation is acknowledged, every node **in contact** rejects the revoked session, token (JTI) or permission within: replication delay + `RELOAD_MIN_SPACING` (200 ms) + `EPOCH_SYNC_INTERVAL_MICROS` (200 ms). | Implemented — bound not yet measured under faults |
 | **V2** | A node that is not in contact MUST NOT accept a credential that it cannot prove is still live. It MUST answer unavailable instead (same rule as R2). | Implemented (cluster-read-fencing) |
 | **V3** | A revocation that cannot bump the control epoch is never forgotten. It is retried until it succeeds, or covered by the next leader's election bump. | Implemented |
+| **V4** | A refresh under way on any node never makes a revoked, suspended or deleted session live again. It spends its token and stores the successor in one log entry. | Implemented (cluster-conditional-writes) |
 
 Evidence:
 
@@ -219,6 +225,9 @@ Evidence:
   `allowed: false`, so a client retries on another node instead of dropping a token that may be
   valid (`src/identity/engine/tests/read_fence.rs`). The warm `validate_token` path still
   allocates nothing (`tests/cluster_read_gate_hot_path.rs`).
+- **V4.** `commit_refresh_rotation` (`src/identity/engine/refresh_commit.rs`) and
+  `refresh_session` write on the condition that the session row still has the bytes they read
+  (`tests/cluster_refresh_revocation.rs`).
 - Access tokens already issued stay valid until they expire. That is the normal JWT trade-off
   and is outside V1 — see the `rbac-token-claims` spec ([openspec/specs/rbac-token-claims/spec.md](../../openspec/specs/rbac-token-claims/spec.md)) and the [session-version guide](../guides/session-version-revocation.md).
 

@@ -1837,7 +1837,7 @@ async fn restore_carries_each_users_required_actions_verification_and_email_code
             &realm,
             user.id(),
             &hearth::identity::UpdateUserRequest {
-                required_actions: Some(vec![hearth::identity::RequiredAction::UpdatePassword]),
+                add_required_actions: vec![hearth::identity::RequiredAction::UpdatePassword],
                 email_otp_enabled: Some(true),
                 ..Default::default()
             },

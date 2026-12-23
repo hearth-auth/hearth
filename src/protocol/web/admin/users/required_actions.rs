@@ -80,7 +80,7 @@ pub async fn admin_api_user_required_actions_patch(
     AxumPath((_realm_name, user_id)): AxumPath<(String, String)>,
     axum::Json(body): axum::Json<PatchRequiredActionsBody>,
 ) -> Response {
-    use crate::identity::{RequiredAction, UpdateUserRequest};
+    use crate::identity::UpdateUserRequest;
 
     let uid = match user_id.parse::<uuid::Uuid>() {
         Ok(u) => crate::core::UserId::new(u),
@@ -102,42 +102,27 @@ pub async fn admin_api_user_required_actions_patch(
         Err(resp) => return resp,
     };
 
-    let user = match state.identity.get_user(target.id(), &uid) {
-        Ok(Some(u)) => u,
-        Ok(None) => {
-            return (
-                axum::http::StatusCode::NOT_FOUND,
-                axum::Json(serde_json::json!({ "error": "user not found" })),
-            )
-                .into_response();
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "get_user failed in required_actions_patch");
-            return super::handlers_common::server_error();
-        }
-    };
-
-    let mut actions: Vec<RequiredAction> = user.required_actions().to_vec();
-    for a in &add_actions {
-        if !actions.contains(a) {
-            actions.push(*a);
-        }
-    }
-    actions.retain(|a| !remove_actions.contains(a));
-
     let updated = match state
         .identity
         .update_user(
             target.id(),
             &uid,
             &UpdateUserRequest {
-                required_actions: Some(actions),
+                add_required_actions: add_actions.clone(),
+                remove_required_actions: remove_actions.clone(),
                 ..Default::default()
             },
         )
         .await
     {
         Ok(u) => u,
+        Err(crate::identity::IdentityError::UserNotFound) => {
+            return (
+                axum::http::StatusCode::NOT_FOUND,
+                axum::Json(serde_json::json!({ "error": "user not found" })),
+            )
+                .into_response();
+        }
         Err(e) => {
             tracing::warn!(error = %e, "update_user failed in required_actions_patch");
             return super::handlers_common::server_error();

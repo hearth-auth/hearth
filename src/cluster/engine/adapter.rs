@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::core::RealmId;
-use crate::storage::{EmbeddedStorageEngine, ScanEntry, StorageEngine};
+use crate::storage::{EmbeddedStorageEngine, Precondition, ScanEntry, StorageEngine};
 
 use super::{ClusterEngine, ClusterError, DEFAULT_MAX_WRITES_IN_FLIGHT};
 
@@ -435,6 +435,30 @@ impl StorageEngine for ClusterStorageAdapter {
             return Ok(None);
         }
         self.enqueue_batch(realm_id, entries).map(Some)
+    }
+
+    fn enqueue_write_batch_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<Option<crate::storage::StorageDurabilityHandle>, crate::storage::StorageError> {
+        if let Some(done) = self.single_node_write(|inner| {
+            inner.enqueue_write_batch_if(realm_id, conditions, puts, deletes)
+        }) {
+            return done;
+        }
+        let written = tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(
+                self.engine
+                    .write_batch_if(realm_id, conditions, puts, deletes),
+            )
+        })
+        .map_err(cluster_to_storage_err)?;
+        Ok(written.then_some(crate::storage::StorageDurabilityHandle(
+            crate::storage::StorageDurabilityHandleKind::Immediate,
+        )))
     }
 
     fn increment_u64(

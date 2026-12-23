@@ -887,7 +887,7 @@ async fn require_password_update(rig: &LoginRig) {
             &rig.realm_id,
             &rig.user_id,
             &UpdateUserRequest {
-                required_actions: Some(vec![hearth::identity::RequiredAction::UpdatePassword]),
+                add_required_actions: vec![hearth::identity::RequiredAction::UpdatePassword],
                 ..Default::default()
             },
         )
