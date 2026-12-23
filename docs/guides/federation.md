@@ -501,6 +501,9 @@ realms:
 account's own address. It works once, for 10 minutes, and only in the browser where the person
 started to sign in: the link alone connects nothing, and neither does that browser without it.
 
+Sign-ins through a provider send one address at most three mails an hour, counted together with
+registration. The page stays the same when no further mail is sent; the server log says so.
+
 **An unverified address never opens or connects an account that exists.** When the provider does
 not say that the address is verified, and an account already has that address, or had it until it
 was deleted less than 90 days ago, Hearth creates nothing and shows the same "check your email"

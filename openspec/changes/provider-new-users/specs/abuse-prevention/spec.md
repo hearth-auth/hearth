@@ -6,7 +6,9 @@ A first sign-in through an external provider (OIDC, GitHub, Apple or SAML) SHALL
 - `open` SHALL admit everybody. `domain_restricted` SHALL admit only an account whose address is in `allowed_domains`. `invite_only` and `disabled` SHALL admit nobody.
 - An account under a synthetic `…@fed.<idp>.local` address SHALL NOT match a domain in `allowed_domains`.
 - A refused sign-in SHALL answer `403` and SHALL create no account, no link and no session. Its page SHALL be the same whether an account has the asserted address or not. The server's log SHALL name the reason and the setting that would change it.
-- For an address that the provider did not mark as verified, the answer SHALL be the same whether an account has that address, had it until a recent deletion, or never had it, and SHALL create no second account for an address that is taken.
+- For an address that the provider did not mark as verified, the answer SHALL be the same whether an account has that address, had it until a recent deletion, or never had it, and SHALL create no second account for an address that is taken. That SHALL also hold when the same person signs in again.
+- A linked account that still waits for verification SHALL get a new verification mail and no session.
+- Provider sign-ins SHALL send at most three mails an hour to one address, in one count with registration. The page SHALL be the same when no mail is sent.
 - A user whose account is already linked to the provider SHALL sign in whatever the policy and `allow_new_users` say.
 - `allow_new_users` SHALL NOT lift the realm's user quota, network policy or MFA rules.
 
@@ -33,7 +35,8 @@ With `link_existing_accounts: confirm`, an active account that has neither a pas
 
 - The link SHALL count only in the browser that made the external sign-in, for at most 10 minutes, and once.
 - Opening the link SHALL link nothing by itself: the person confirms on a page.
-- The link SHALL stop working when the account gets a password or passkey, or its address changes.
+- A stored passkey SHALL count whatever `mfa_methods` says.
+- The link SHALL stop working when the account gets a password or passkey, or its address changes, or it is no longer active.
 - Neither the mailed link alone nor the browser alone SHALL link the account.
 
 #### Scenario: An invited person uses the company provider

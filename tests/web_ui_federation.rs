@@ -181,13 +181,19 @@ fn build_rig_with_mail(stub: Arc<StubFederationTransport>, mail: Arc<EmailServic
 }
 
 fn send(app: &axum::Router, req: Request<Body>) -> axum::http::Response<Body> {
-    let fut = app.clone().oneshot(req);
+    let answer_and_mails = async {
+        let response = app.clone().oneshot(req).await.expect("router response");
+        tokio::task::spawn_blocking(|| ())
+            .await
+            .expect("earlier jobs, such as mails, are done");
+        response
+    };
     tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
         .enable_all()
         .build()
         .unwrap()
-        .block_on(fut)
-        .expect("router response")
+        .block_on(answer_and_mails)
 }
 
 fn set_link_mode(rig: &Rig, mode: LinkMode) {
@@ -1686,31 +1692,146 @@ fn an_unverified_address_gets_one_answer_whether_it_is_free_taken_or_deleted() {
                     .expect("delete user");
             }
         }
-        let resp = sign_in_upstream(&rig, &stub, "ext-1", "person@corp.example", false);
-        assert!(!has_session(&resp), "{state}");
-        let cookies: Vec<String> = resp
-            .headers()
-            .get_all("set-cookie")
-            .iter()
-            .map(|v| {
-                let cookie = v.to_str().expect("text");
-                let (name, tail) = cookie.split_once('=').expect("a cookie has a name");
-                let (value, attributes) = tail.split_once(';').expect("attributes");
-                format!("{name} {} {attributes}", value.len())
-            })
-            .collect();
-        answers.push((
-            state,
-            resp.status(),
-            resp.headers().get("location").cloned(),
-            cookies,
-        ));
+        for time in ["first", "second", "third", "fourth"] {
+            let resp = sign_in_upstream(&rig, &stub, "ext-1", "person@corp.example", false);
+            assert!(!has_session(&resp), "{state}, {time}");
+            let cookies: Vec<String> = resp
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .map(|v| {
+                    let cookie = v.to_str().expect("text");
+                    let (name, tail) = cookie.split_once('=').expect("a cookie has a name");
+                    let (value, attributes) = tail.split_once(';').expect("attributes");
+                    format!("{name} {} {attributes}", value.len())
+                })
+                .collect();
+            answers.push((
+                (state, time),
+                resp.status(),
+                resp.headers().get("location").cloned(),
+                cookies,
+            ));
+        }
     }
-    let (_, status, location, cookies) = &answers[0];
-    assert_eq!(*status, StatusCode::SEE_OTHER);
-    for (state, s, l, c) in &answers[1..] {
-        assert_eq!((s, l, c), (status, location, cookies), "{state}");
+    assert_eq!(answers[0].1, StatusCode::SEE_OTHER);
+    let (free, others) = answers.split_at(4);
+    for (n, (case, status, location, cookies)) in others.iter().enumerate() {
+        let (_, free_status, free_location, free_cookies) = &free[n % 4];
+        assert_eq!(
+            (status, location, cookies),
+            (free_status, free_location, free_cookies),
+            "{case:?}"
+        );
     }
+}
+
+fn rig_with_outbox() -> (Rig, Arc<StubFederationTransport>, Arc<Outbox>) {
+    let stub = Arc::new(StubFederationTransport::new());
+    let outbox = Arc::new(Outbox::default());
+    let rig = build_rig_with_mail(Arc::clone(&stub), outbox.service());
+    (rig, stub, outbox)
+}
+
+#[test]
+fn a_person_who_signs_in_again_before_verifying_gets_a_new_working_link() {
+    let (rig, stub, outbox) = rig_with_outbox();
+    for _ in 0..2 {
+        sign_in_upstream(&rig, &stub, "ext-1", "person@corp.example", false);
+    }
+    assert_eq!(user_count(&rig), 1);
+    let mails = outbox.mails();
+    assert_eq!(mails.len(), 2);
+    let token = mails[1]
+        .text_body
+        .split_once("token=")
+        .and_then(|(_, tail)| tail.split_whitespace().next())
+        .expect("a link");
+    rig.identity
+        .verify_email_token_from(
+            &rig.realm_id,
+            token,
+            hearth::identity::VerificationOrigin::FederatedLoginBrowser,
+        )
+        .expect("the link works");
+    let resp = sign_in_upstream(&rig, &stub, "ext-1", "person@corp.example", false);
+    assert!(has_session(&resp), "{:?}", resp.headers());
+}
+
+#[test]
+fn repeated_provider_sign_ins_send_an_address_three_mails_at_most() {
+    for (case, provider_vouches, new_users) in [
+        ("an account without a password", true, false),
+        ("an unverified address that is taken", false, true),
+    ] {
+        let (rig, stub, outbox) = rig_with_outbox();
+        set_allow_new_users(&rig, new_users);
+        add_local_user(&rig, "person@corp.example");
+        let mut pages = std::collections::BTreeSet::new();
+        for address in ["person@corp.example"; 6] {
+            let resp = sign_in_upstream(&rig, &stub, "ext-1", address, provider_vouches);
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{case}");
+            pages.insert(
+                resp.headers()["location"]
+                    .to_str()
+                    .expect("text")
+                    .to_string(),
+            );
+        }
+        assert_eq!(pages.len(), 1, "{case}: {pages:?}");
+        assert_eq!(outbox.mails().len(), 3, "{case}");
+    }
+}
+
+#[test]
+fn an_account_with_a_passkey_is_not_connected_by_mail_whatever_the_realm_offers_now() {
+    use hearth::identity::{ClientExtensionResults, RegistrationOptions};
+    use hearth_test_support::webauthn_helper::TestAuthenticator;
+
+    let (rig, stub, outbox) = rig_with_outbox();
+    let user = add_local_user(&rig, "person@corp.example");
+    let origin = "http://example.com";
+    let challenge = rig
+        .identity
+        .start_webauthn_registration(
+            &rig.realm_id,
+            &user,
+            &RegistrationOptions {
+                rp_id: "example.com".to_string(),
+                discoverable: true,
+            },
+        )
+        .expect("start");
+    let (client_data, attestation) = TestAuthenticator::new("example.com")
+        .build_verified_registration_response(&challenge, origin);
+    rig.identity
+        .complete_webauthn_registration(
+            &rig.realm_id,
+            &user,
+            &client_data,
+            &attestation,
+            origin,
+            true,
+            &ClientExtensionResults::default(),
+        )
+        .expect("passkey");
+    rig.identity
+        .update_realm(
+            &rig.realm_id,
+            &UpdateRealmRequest {
+                name: None,
+                status: None,
+                config: Some(RealmConfig {
+                    mfa_methods: Some(vec!["totp".to_string()]),
+                    ..RealmConfig::default()
+                }),
+            },
+        )
+        .expect("update realm");
+
+    let resp = sign_in_upstream(&rig, &stub, "ext-1", "person@corp.example", true);
+    confirm_cookie_from(&resp);
+    assert_eq!(outbox.mails().len(), 0);
 }
 
 struct Waiting {
@@ -1722,9 +1843,7 @@ struct Waiting {
 }
 
 fn invited_person_signs_in_upstream() -> Waiting {
-    let stub = Arc::new(StubFederationTransport::new());
-    let outbox = Arc::new(Outbox::default());
-    let rig = build_rig_with_mail(Arc::clone(&stub), outbox.service());
+    let (rig, stub, outbox) = rig_with_outbox();
     set_allow_new_users(&rig, false);
     let inviter = add_local_user(&rig, "owner@corp.example");
     let org = rig
@@ -1786,10 +1905,6 @@ impl Waiting {
     }
 
     fn mailed_link(&self) -> String {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while self.outbox.mails().is_empty() && std::time::Instant::now() < deadline {
-            std::thread::yield_now();
-        }
         let mails = self.outbox.mails();
         assert_eq!(mails.len(), 1, "one mail to the account's address");
         assert_eq!(mails[0].to, "invited@corp.example");
@@ -1887,4 +2002,29 @@ fn a_mailed_link_stops_counting_once_the_account_has_a_password() {
     let resp = person.submit(&mailed);
     assert!(!has_session(&resp));
     assert_eq!(person.linked(), None);
+}
+
+#[test]
+fn a_mailed_link_stops_counting_once_the_account_has_another_address_or_is_not_active() {
+    use hearth::identity::{UpdateUserRequest, UserStatus};
+    let moved = UpdateUserRequest {
+        email: Some("moved@corp.example".to_string()),
+        ..Default::default()
+    };
+    let waiting = UpdateUserRequest {
+        status: Some(UserStatus::PendingVerification),
+        ..Default::default()
+    };
+    for change in [moved, waiting] {
+        let person = invited_person_signs_in_upstream();
+        let mailed = person.open_mailed_link();
+        person
+            .rig
+            .identity
+            .update_user(&person.rig.realm_id, &person.user, &change)
+            .expect("change the account");
+        let resp = person.submit(&mailed);
+        assert!(!has_session(&resp), "{change:?}");
+        assert_eq!(person.linked(), None, "{change:?}");
+    }
 }

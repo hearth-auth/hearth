@@ -211,6 +211,13 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         self.peek_password_link_kind(realm_id, token)
     }
 
+    fn admit_provider_mail(&self, realm_id: &RealmId, email: &str) -> Result<(), IdentityError> {
+        let email = validation::validate_email(email)?;
+        self.check_registration_rate_limit(realm_id, &email, None)?;
+        self.record_registration_attempt(realm_id, &email, None);
+        Ok(())
+    }
+
     fn issue_email_verification_token(
         &self,
         realm_id: &RealmId,
