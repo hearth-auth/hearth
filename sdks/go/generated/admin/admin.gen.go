@@ -344,6 +344,27 @@ func (e AdminRemoveGroupMemberParamsType) Valid() bool {
 	}
 }
 
+// Defines values for AdminReplaceSamlKeyParamsStep.
+const (
+	Now     AdminReplaceSamlKeyParamsStep = "now"
+	Publish AdminReplaceSamlKeyParamsStep = "publish"
+	Switch  AdminReplaceSamlKeyParamsStep = "switch"
+)
+
+// Valid indicates whether the value is a known member of the AdminReplaceSamlKeyParamsStep enum.
+func (e AdminReplaceSamlKeyParamsStep) Valid() bool {
+	switch e {
+	case Now:
+		return true
+	case Publish:
+		return true
+	case Switch:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AdminExportUsersParamsFormat.
 const (
 	Ndjson AdminExportUsersParamsFormat = "ndjson"
@@ -1053,6 +1074,14 @@ type IdentityAdminServiceListRealmsParams struct {
 	Limit  *int64  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// AdminReplaceSamlKeyParams defines parameters for AdminReplaceSamlKey.
+type AdminReplaceSamlKeyParams struct {
+	Step AdminReplaceSamlKeyParamsStep `form:"step" json:"step"`
+}
+
+// AdminReplaceSamlKeyParamsStep defines parameters for AdminReplaceSamlKey.
+type AdminReplaceSamlKeyParamsStep string
+
 // AdminRotateRealmSigningKeyParams defines parameters for AdminRotateRealmSigningKey.
 type AdminRotateRealmSigningKeyParams struct {
 	// GracePeriodSecs Seconds the retired key stays valid. Omit, or pass 0, to revoke it immediately. A value that is not a non-negative integer is rejected with 400.
@@ -1692,6 +1721,13 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /admin/realms/{id}/email-templates/{kind} (the `AdminGetRealmEmailTemplate` operationId).
 	AdminGetRealmEmailTemplate(ctx context.Context, id string, kind string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminReplaceSamlKey Replace the realm's SAML signing key
+	//
+	// `publish` makes a new key and publishes its certificate in the SP metadata next to the old one, which goes on signing. `switch` signs with the new key and removes the old one. `now` does both at once, for a stolen key. The private key is never returned. Caller must be a system-realm admin, with `X-Realm-ID` set to the system realm.
+	//
+	// Corresponds with POST /admin/realms/{id}/replace-saml-key (the `AdminReplaceSamlKey` operationId).
+	AdminReplaceSamlKey(ctx context.Context, id string, params *AdminReplaceSamlKeyParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminRotateRealmSigningKey Rotate the realm's Ed25519 signing key
 	//
@@ -2835,6 +2871,23 @@ func (c *Client) AdminListRealmEmailTemplates(ctx context.Context, id string, re
 // Corresponds with GET /admin/realms/{id}/email-templates/{kind} (the `AdminGetRealmEmailTemplate` operationId).
 func (c *Client) AdminGetRealmEmailTemplate(ctx context.Context, id string, kind string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAdminGetRealmEmailTemplateRequest(c.Server, id, kind)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminReplaceSamlKey Replace the realm's SAML signing key
+//
+// `publish` makes a new key and publishes its certificate in the SP metadata next to the old one, which goes on signing. `switch` signs with the new key and removes the old one. `now` does both at once, for a stolen key. The private key is never returned. Caller must be a system-realm admin, with `X-Realm-ID` set to the system realm.
+//
+// Corresponds with POST /admin/realms/{id}/replace-saml-key (the `AdminReplaceSamlKey` operationId).
+func (c *Client) AdminReplaceSamlKey(ctx context.Context, id string, params *AdminReplaceSamlKeyParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminReplaceSamlKeyRequest(c.Server, id, params)
 	if err != nil {
 		return nil, err
 	}
@@ -5379,6 +5432,63 @@ func NewAdminGetRealmEmailTemplateRequest(server string, id string, kind string)
 	return req, nil
 }
 
+// NewAdminReplaceSamlKeyRequest constructs an http.Request for the AdminReplaceSamlKey method
+func NewAdminReplaceSamlKeyRequest(server string, id string, params *AdminReplaceSamlKeyParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/realms/%s/replace-saml-key", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "step", params.Step, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewAdminRotateRealmSigningKeyRequest constructs an http.Request for the AdminRotateRealmSigningKey method
 func NewAdminRotateRealmSigningKeyRequest(server string, id string, params *AdminRotateRealmSigningKeyParams) (*http.Request, error) {
 	var err error
@@ -7428,6 +7538,15 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /admin/realms/{id}/email-templates/{kind} (the `AdminGetRealmEmailTemplate` operationId).
 	AdminGetRealmEmailTemplateWithResponse(ctx context.Context, id string, kind string, reqEditors ...RequestEditorFn) (*AdminGetRealmEmailTemplateResponse, error)
+
+	// AdminReplaceSamlKeyWithResponse Replace the realm's SAML signing key
+	//
+	// `publish` makes a new key and publishes its certificate in the SP metadata next to the old one, which goes on signing. `switch` signs with the new key and removes the old one. `now` does both at once, for a stolen key. The private key is never returned. Caller must be a system-realm admin, with `X-Realm-ID` set to the system realm.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/realms/{id}/replace-saml-key (the `AdminReplaceSamlKey` operationId).
+	AdminReplaceSamlKeyWithResponse(ctx context.Context, id string, params *AdminReplaceSamlKeyParams, reqEditors ...RequestEditorFn) (*AdminReplaceSamlKeyResponse, error)
 
 	// AdminRotateRealmSigningKeyWithResponse Rotate the realm's Ed25519 signing key
 	//
@@ -9733,6 +9852,59 @@ func (r AdminGetRealmEmailTemplateResponse) ContentType() string {
 	return ""
 }
 
+type AdminReplaceSamlKeyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		Action *string `json:"action,omitempty"`
+
+		// NewCertificateSha256 SHA-256 fingerprint of the new certificate, in hex
+		NewCertificateSha256 *string `json:"new_certificate_sha256,omitempty"`
+		Step                 *string `json:"step,omitempty"`
+	}
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminReplaceSamlKeyResponse) GetJSON200() *struct {
+	Action *string `json:"action,omitempty"`
+
+	// NewCertificateSha256 SHA-256 fingerprint of the new certificate, in hex
+	NewCertificateSha256 *string `json:"new_certificate_sha256,omitempty"`
+	Step                 *string `json:"step,omitempty"`
+} {
+	return r.JSON200
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminReplaceSamlKeyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminReplaceSamlKeyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminReplaceSamlKeyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminReplaceSamlKeyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type AdminRotateRealmSigningKeyResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -11772,6 +11944,21 @@ func (c *ClientWithResponses) AdminGetRealmEmailTemplateWithResponse(ctx context
 	return ParseAdminGetRealmEmailTemplateResponse(rsp)
 }
 
+// AdminReplaceSamlKeyWithResponse Replace the realm's SAML signing key
+//
+// `publish` makes a new key and publishes its certificate in the SP metadata next to the old one, which goes on signing. `switch` signs with the new key and removes the old one. `now` does both at once, for a stolen key. The private key is never returned. Caller must be a system-realm admin, with `X-Realm-ID` set to the system realm.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/realms/{id}/replace-saml-key (the `AdminReplaceSamlKey` operationId).
+func (c *ClientWithResponses) AdminReplaceSamlKeyWithResponse(ctx context.Context, id string, params *AdminReplaceSamlKeyParams, reqEditors ...RequestEditorFn) (*AdminReplaceSamlKeyResponse, error) {
+	rsp, err := c.AdminReplaceSamlKey(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminReplaceSamlKeyResponse(rsp)
+}
+
 // AdminRotateRealmSigningKeyWithResponse Rotate the realm's Ed25519 signing key
 //
 // Publishes a new signing key and revokes every retired key for the realm. Tokens signed with the old key stop validating immediately, which is what makes this a usable remedy for a leaked key. A planned rotation may opt into a grace window with `grace_period_secs`; do not use it after a compromise, because the window protects whoever holds the leaked key too.
@@ -13655,6 +13842,47 @@ func ParseAdminGetRealmEmailTemplateResponse(rsp *http.Response) (*AdminGetRealm
 	response := &AdminGetRealmEmailTemplateResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseAdminReplaceSamlKeyResponse parses an HTTP response from a AdminReplaceSamlKeyWithResponse call
+func ParseAdminReplaceSamlKeyResponse(rsp *http.Response) (*AdminReplaceSamlKeyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminReplaceSamlKeyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Action *string `json:"action,omitempty"`
+
+			// NewCertificateSha256 SHA-256 fingerprint of the new certificate, in hex
+			NewCertificateSha256 *string `json:"new_certificate_sha256,omitempty"`
+			Step                 *string `json:"step,omitempty"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case rsp.StatusCode == 400:
+		break // No content-type
+
+	case rsp.StatusCode == 403:
+		break // No content-type
+
+	case rsp.StatusCode == 409:
+		break // No content-type
+
 	}
 
 	return response, nil
