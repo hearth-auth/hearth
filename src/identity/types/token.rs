@@ -169,9 +169,12 @@ pub struct ConsentExport {
     pub record: ConsentRecord,
 }
 
+pub type ScopesByResource = Vec<(Option<String>, Vec<String>)>;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConsentListEntry {
     pub record: ConsentRecord,
+    pub scopes_by_resource: ScopesByResource,
     pub client_name: String,
     pub client_logo_url: Option<String>,
 }

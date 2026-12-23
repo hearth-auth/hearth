@@ -14,18 +14,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { test, expect } from '@playwright/test';
 import { newInstrumentedPage, assertPageClean } from '../helpers/assertions';
-import type { SeedFixtures } from '../fixtures/seed';
+import { loadSeed } from '../fixtures/seed';
 
 const BASE_URL = process.env.HEARTH_URL ?? 'http://127.0.0.1:8420';
 const AUTH_DIR = path.join(__dirname, '..', '.auth');
 
 const DEVICE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
-
-function loadSeed(): SeedFixtures {
-  const p = path.join(AUTH_DIR, 'seed.json');
-  if (!fs.existsSync(p)) throw new Error(`seed.json not found at ${p}. Run globalSetup first.`);
-  return JSON.parse(fs.readFileSync(p, 'utf-8')) as SeedFixtures;
-}
 
 interface DeviceAuthResponse {
   device_code: string;
@@ -41,7 +35,8 @@ async function startDeviceAuth(clientId: string, realmName: string): Promise<Dev
   const resp = await fetch(`${BASE_URL}/realms/${realmName}/device_authorization`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ client_id: clientId }),
+    // A third-party client must name at least one scope (spec `custom-permissions`).
+    body: JSON.stringify({ client_id: clientId, scope: 'openid profile' }),
   });
   if (!resp.ok) {
     const body = await resp.text();
@@ -101,14 +96,13 @@ test.describe('Device auth — approval page', () => {
     await ctx.close();
   });
 
-  test('unauthenticated visit to /ui/device redirects to login', async ({ browser }) => {
+  test('unauthenticated visit to a realm device page redirects to login', async ({ browser }) => {
     const ctx = await browser.newContext();
     const page = await newInstrumentedPage(ctx);
 
-    await page.goto(`${BASE_URL}/ui/device`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${BASE_URL}/ui/realms/${loadSeed().realmName}/device`, { waitUntil: 'domcontentloaded' });
 
-    expect(page.url()).not.toContain('/device');
-    expect(page.url()).toMatch(/login/);
+    expect(new URL(page.url()).pathname).toBe(`/ui/realms/${loadSeed().realmName}/login`);
 
     assertPageClean(page);
     await ctx.close();
@@ -145,7 +139,7 @@ test.describe('Device auth — full flow', () => {
     const ctx = await browser.newContext({ storageState: realmUserState });
     const page = await newInstrumentedPage(ctx);
 
-    await page.goto(`${BASE_URL}/ui/device`, { waitUntil: 'domcontentloaded' });
+    await page.goto(deviceAuth.verification_uri, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('input[name="user_code"]')).toBeVisible();
 
     await page.fill('input[name="user_code"]', deviceAuth.user_code);

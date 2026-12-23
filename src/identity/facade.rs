@@ -266,6 +266,7 @@ identity_facade! {
             user_id: &UserId,
             page: &PageRequest,
         ) -> Result<PagedResult<Session>, IdentityError>;
+        fn count_live_sessions() -> Result<u64, IdentityError>;
         fn list_sessions_by_realm(
             realm_id: &RealmId,
             page: &PageRequest,
@@ -420,7 +421,7 @@ identity_facade! {
         fn revoke_token(
             realm_id: &RealmId,
             request: &TokenRevocationRequest,
-        ) -> Result<bool, IdentityError>;
+        ) -> Result<(), IdentityError>;
         fn introspect_token(
             realm_id: &RealmId,
             request: &TokenIntrospectionRequest,

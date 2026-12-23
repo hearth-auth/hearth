@@ -119,6 +119,14 @@ impl EmbeddedIdentityEngine {
                 oauth_error: "invalid_request",
             });
         }
+        if let Some(kind) = request.requested_token_type.as_deref() {
+            if kind != ACCESS_TOKEN_TYPE {
+                return Err(IdentityError::TokenExchangeRejected {
+                    reason: format!("requested_token_type must be {ACCESS_TOKEN_TYPE}"),
+                    oauth_error: "invalid_request",
+                });
+            }
+        }
 
         self.require_serving_reads()?;
         let subject_claims = self
