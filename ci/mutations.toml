@@ -184,13 +184,15 @@ find = '''
             UserStatus::Disabled => return Err(IdentityError::Unauthorized),
         }
 
-        if !derived {
+        if origin == SessionOrigin::SignIn {
+            self.check_held_second_factors(realm_id, user_id, context)?;
 '''
 replace = '''
             UserStatus::Disabled => {}
         }
 
-        if !derived {
+        if origin == SessionOrigin::SignIn {
+            self.check_held_second_factors(realm_id, user_id, context)?;
 '''
 
 [[mutation]]

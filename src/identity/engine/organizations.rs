@@ -255,7 +255,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 realm_id,
                 Some(&ctx),
                 AuditAction::MfaRequirementChanged,
-                "organization",
+                "org",
                 &org_id.as_uuid().to_string(),
             )?;
         }
