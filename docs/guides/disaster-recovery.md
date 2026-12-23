@@ -811,6 +811,9 @@ whoever opens it first owns the account. The first sign-in then asks for a secon
   the system realm, use another address, then repair the old account in the console.
 - It also works while other operators exist, and says how many there are.
 - It closes the setup page of the first start, if that was never used.
+- It also helps when the first administrator was set up with a wrong address, so that the mail to
+  confirm it never arrived. A restart opens no new setup page. Open the link in the file
+  `.verification_url` in the data directory, or create another account with this command.
 - The audit trail of the system realm records the account and the role, with `issuer` set to
   `host CLI`.
 - A cluster node's data directory is refused, because the account would exist on that node only.
