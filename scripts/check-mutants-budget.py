@@ -39,13 +39,25 @@ A module in the budget file has these keys:
   Use plain regex syntax that Rust and Python read the same way.
 - `tests` (optional): integration test binaries (`tests/<name>.rs`). Each
   mutant runs the lib tests and these binaries.
+- `lib_tests` (optional): the top-level modules of `src/` whose lib tests can
+  catch a mutant of this module. Without it, all lib tests run, apart from the
+  storage and cluster ones.
+- `test_packages` (optional): other packages whose lib tests also run, for
+  example the crash simulation.
+- `weekly` (optional): true puts the module in the weekly set instead of the
+  nightly one.
 - `shards`: the number of parallel jobs for the module.
 - `survivors`: the budget. Absent until the first run.
 
-`--check-config` reads only the budget file: it must parse, the `files` globs
-of each module must match a file in this repository, each `re` must compile,
-and each `tests` binary must exist. This is the cheap half that runs on every
-PR; it needs no mutation run.
+`--check-config` reads only the budget file: it must parse, each `files` glob
+must match a file in this repository, each `re` must compile, each function
+that a `re` names in a `(a|b|c)( |$)` group must be in the module's files, and
+each `tests` binary must exist. So code that moves or is renamed cannot leave
+the scope unseen. This is the cheap half that runs on every PR; it needs no
+mutation run.
+
+`--set nightly` or `--set weekly` limits `--matrix` and the budget check to
+the modules of that set. Without it, both sets count.
 
 `--matrix` prints the GitHub Actions matrix (`{"include": [...]}`, one entry
 for each shard). `--mutants-args MODULE` prints the cargo-mutants arguments
@@ -99,7 +111,13 @@ def load_budget(path):
     for name, cfg in modules.items():
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
             sys.exit(f"FAIL: module {name}: the name must be lower-case letters, digits and -")
-        for key, required in (("files", True), ("re", False), ("tests", False)):
+        for key, required in (
+            ("files", True),
+            ("re", False),
+            ("tests", False),
+            ("lib_tests", False),
+            ("test_packages", False),
+        ):
             value = cfg.get(key)
             if value is None and not required:
                 continue
@@ -109,6 +127,8 @@ def load_budget(path):
             cfg["_re"] = [re.compile(r) for r in cfg.get("re", [])]
         except re.error as exc:
             sys.exit(f"FAIL: module {name}: a `re` does not compile: {exc}")
+        if not isinstance(cfg.get("weekly", False), bool):
+            sys.exit(f"FAIL: module {name}: `weekly` must be true or false")
         shards = cfg.get("shards")
         if not isinstance(shards, int) or isinstance(shards, bool) or shards < 1:
             sys.exit(f"FAIL: module {name}: `shards` must be a positive integer")
@@ -146,16 +166,31 @@ def check_config(modules):
         sources.extend(os.path.join(rel, f).replace(os.sep, "/") for f in files)
     bad = 0
     for name, cfg in modules.items():
-        if not any(file_in(p, cfg) for p in sources):
-            print(f"FAIL: module {name}: `files` matches no file under src/")
-            bad += 1
+        for pattern in cfg["files"]:
+            if not any(file_in(p, {"files": [pattern]}) for p in sources):
+                print(f"FAIL: module {name}: `files` entry {pattern} matches no file under src/")
+                bad += 1
+        code = ""
+        for path in sources:
+            if file_in(path, cfg):
+                with open(os.path.join(REPO_ROOT, path), encoding="utf-8") as fh:
+                    code += fh.read()
+        for regex in cfg.get("re", []):
+            for group in re.findall(r"\(([a-z0-9_|]+)\)\( \|\$\)", regex):
+                for function in group.split("|"):
+                    if not re.search(rf"\bfn {function}\b", code):
+                        print(
+                            f"FAIL: module {name}: `re` names {function}, "
+                            "which is not a function in its files"
+                        )
+                        bad += 1
         for test in cfg.get("tests", []):
             if not os.path.isfile(os.path.join(REPO_ROOT, "tests", f"{test}.rs")):
                 print(f"FAIL: module {name}: test binary tests/{test}.rs does not exist")
                 bad += 1
     if bad:
         return 1
-    print(f"PASS: {len(modules)} modules; every `files` glob and `tests` binary exists")
+    print(f"PASS: {len(modules)} modules; every `files` glob, `re` function and `tests` binary exists")
     return 0
 
 
@@ -181,9 +216,17 @@ def mutants_args(modules, name):
         args += ["--file", pattern]
     for regex in cfg.get("re", []):
         args += ["--re", regex]
+    for package in ["hearth", *cfg["test_packages"]] if "test_packages" in cfg else []:
+        args += ["--test-package", package]
     args += ["--cargo-arg=--lib"]
     for test in cfg.get("tests", []):
         args += ["--cargo-arg=--test", f"--cargo-arg={test}"]
+    if "lib_tests" in cfg:
+        lib_tests = "|".join(cfg["lib_tests"])
+        packages = "".join(f"package({p}) or " for p in cfg.get("test_packages", []))
+        args += ["--", "-E", f"{packages}not kind(lib) or test(/^({lib_tests})::/)"]
+        print("\n".join(args))
+        return 0
     # The storage and cluster layers sit below identity and rbac and must not
     # import them (docs/dev/ARCHITECTURE.md), so their lib tests cannot catch
     # a mutant in these modules. Skipping them saves about a third of the
@@ -214,10 +257,16 @@ def main():
     parser.add_argument("--check-config", action="store_true", help="check the budget file only")
     parser.add_argument("--matrix", action="store_true", help="print the shard matrix")
     parser.add_argument("--mutants-args", metavar="MODULE", help="print cargo-mutants arguments")
+    parser.add_argument("--set", choices=("nightly", "weekly"), help="use only this set's modules")
     parser.add_argument("results_dir", nargs="?")
     args = parser.parse_args()
 
     modules = load_budget(args.budget)
+    if args.set:
+        weekly = args.set == "weekly"
+        modules = {n: cfg for n, cfg in modules.items() if cfg.get("weekly", False) == weekly}
+        if not modules:
+            sys.exit(f"FAIL: no module is in the {args.set} set")
     if args.check_config:
         return check_config(modules)
     if args.matrix:

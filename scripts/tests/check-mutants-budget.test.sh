@@ -227,6 +227,12 @@ expect_mode fails "--check-config refuses a files glob that matches nothing" \
 expect_mode fails "--check-config refuses a test binary that does not exist" \
     '[modules.alpha]\nfiles = ["src/rbac/**"]\ntests = ["no_such_test"]\nshards = 1\n' \
     "tests/no_such_test.rs does not exist" --check-config
+expect_mode fails "--check-config refuses one dead files glob beside a live one" \
+    '[modules.alpha]\nfiles = ["src/rbac/**", "src/no-such-dir/**"]\nshards = 1\n' \
+    "\`files\` entry src/no-such-dir/** matches no file" --check-config
+expect_mode fails "--check-config refuses a function name that is no longer in the files" \
+    '[modules.alpha]\nfiles = ["src/rbac/resolve.rs"]\nre = [":.*(no_such_function)( |$)"]\nshards = 1\n' \
+    "\`re\` names no_such_function, which is not a function in its files" --check-config
 expect_mode fails "a re that does not compile fails" \
     '[modules.alpha]\nfiles = ["src/rbac/**"]\nre = ["("]\nshards = 1\n' "does not compile" --check-config
 expect_mode fails "a module with no shards fails" \
@@ -237,6 +243,27 @@ expect_mode passes "--matrix gives one entry for each shard" \
     '[modules.alpha]\nfiles = ["src/a/**"]\nshards = 2\n[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\n' \
     '{"include":[{"module":"alpha","shard":0,"shards":2},{"module":"alpha","shard":1,"shards":2},{"module":"beta","shard":0,"shards":1}]}' \
     --matrix
+SETS='[modules.alpha]\nfiles = ["src/a/**"]\nshards = 1\nsurvivors = 0\n[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\nsurvivors = 0\nweekly = true\n'
+expect_mode passes "--set nightly leaves the weekly modules out" "$SETS" \
+    '{"include":[{"module":"alpha","shard":0,"shards":1}]}' --matrix --set nightly
+expect_mode passes "--set weekly gives only the weekly modules" "$SETS" \
+    '{"include":[{"module":"beta","shard":0,"shards":1}]}' --matrix --set weekly
+expect_mode fails "a set with no modules fails" \
+    '[modules.alpha]\nfiles = ["src/a/**"]\nshards = 1\n' "no module is in the weekly set" \
+    --matrix --set weekly
+
+d="$(case_dir)"; printf '%b' "$SETS" > "$d/b.toml"
+shard "$d/r" beta 0 1 CaughtMutant:src/b/x.rs
+expect fails "without --set, a run of one set lacks the other set's shards" "$d/b.toml" "$d/r" \
+    "alpha: no shard reported a result"
+out="$(python3 -I "$CHECK" --budget "$d/b.toml" --set weekly "$d/r" 2>&1)" \
+    && pass "--set weekly judges only the weekly modules" \
+    || fail "--set weekly refuses a complete weekly result: ${out}"
+
+expect_mode passes "--mutants-args runs the module's own lib tests and the crash simulation" \
+    '[modules.alpha]\nfiles = ["src/a.rs"]\nlib_tests = ["storage"]\ntest_packages = ["hearth-simulation"]\nshards = 1\n' \
+    "$(printf -- '--file\nsrc/a.rs\n--test-package\nhearth\n--test-package\nhearth-simulation\n--cargo-arg=--lib\n--\n-E\npackage(hearth-simulation) or not kind(lib) or test(/^(storage)::/)')" \
+    --mutants-args alpha
 expect_mode passes "--mutants-args gives the files, the re and the test binaries" \
     '[modules.alpha]\nfiles = ["src/a.rs"]\nre = ["^src/a"]\ntests = ["t1"]\nshards = 1\n' \
     "$(printf -- '--file\nsrc/a.rs\n--re\n^src/a\n--cargo-arg=--lib\n--cargo-arg=--test\n--cargo-arg=t1\n--\n-E\nnot (kind(lib) and (test(/^(storage|cluster)::/) or test(=identity::engine::tests::verify_nonexistent_user_takes_comparable_time)))')" \

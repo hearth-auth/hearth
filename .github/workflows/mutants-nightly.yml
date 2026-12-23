@@ -6,17 +6,16 @@ name: Mutants Nightly
 # function body to `Ok(())`) and runs the tests. A mutant that no test catches
 # is a survivor: the tests pass while the behaviour they name is broken.
 #
-# Scope (owner decision, 2026-11-09): the core high-risk code only. That is
-# token issuance, sessions, the RBAC resolver and the permission check. The
-# modules, their files, the integration test binaries that each mutant runs,
-# the shard counts and the survivor budgets are all in ci/mutants-budget.toml.
-# The full scope of src/identity/, src/rbac/ and src/protocol/http/ has about
-# 8,800 mutants, about 150 to 200 runner-hours for each run, which does not
-# fit in one night (measurement in #641).
+# Scope: Monday to Saturday the core high-risk code (token issuance, sessions,
+# the RBAC resolver and the permission check), on Sunday storage, the audit log,
+# the settings and the cluster code (`weekly = true`). The modules, their files,
+# the tests that each mutant runs, the shard counts and the survivor budgets are
+# all in ci/mutants-budget.toml. The full scope of src/identity/, src/rbac/ and
+# src/protocol/http/ has about 8,800 mutants, about 150 to 200 runner-hours for
+# each run, which does not fit in one night (measurement in #641).
 #
-# Each mutant runs the lib tests (not the storage and cluster tests, which
-# cannot reach these modules) and the integration binaries of its module. Not
-# the full suite: tests/ has more than 400 binaries.
+# Each mutant runs the lib tests that can reach its module and the integration
+# binaries of its module. Not the full suite: tests/ has more than 400 binaries.
 #
 # The `plan` job reads the shard matrix from the budget file. Each `shard` job
 # runs one shard of one module. The `budget` job adds the survivors of each
@@ -36,8 +35,16 @@ on:
     # 05:30 UTC daily = 00:30 EST (01:30 EDT): in the US Eastern night, after
     # ui-nightly (02:00 UTC), sdk-smoke (03:00), jepsen and the mutation
     # spot-check (03:30) have started, and well before the release PR (11:17).
-    - cron: "30 5 * * *"
+    - cron: "30 5 * * 1-6"
+    # Sunday: the weekly modules instead of the nightly ones.
+    - cron: "30 5 * * 0"
   workflow_dispatch:
+    inputs:
+      set:
+        description: Which modules of ci/mutants-budget.toml to run
+        type: choice
+        options: [nightly, weekly]
+        default: nightly
 
 permissions:
   contents: read
@@ -50,6 +57,7 @@ env:
   # The cargo-mutants version. A change is a deliberate PR: the outcome format
   # and the set of mutants can change between versions.
   CARGO_MUTANTS_VERSION: "27.1.0"
+  MUTANTS_SET: ${{ inputs.set || (github.event.schedule == '30 5 * * 0' && 'weekly' || 'nightly') }}
 
 jobs:
   plan:
@@ -69,7 +77,7 @@ jobs:
 
       - name: Shard matrix
         id: matrix
-        run: echo "matrix=$(python3 -I scripts/check-mutants-budget.py --matrix)" >> "$GITHUB_OUTPUT"
+        run: echo "matrix=$(python3 -I scripts/check-mutants-budget.py --matrix --set "$MUTANTS_SET")" >> "$GITHUB_OUTPUT"
 
   shard:
     name: mutants ${{ matrix.module }} ${{ matrix.shard }}/${{ matrix.shards }}
@@ -82,6 +90,7 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
+      max-parallel: 17
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       # Force HTTP/1.1 to eliminate crates.io HTTP/2 framing-layer resets (HEA-1530).
@@ -198,8 +207,8 @@ jobs:
       - name: Survivors against the budget
         run: |
           {
-            echo "## Mutants nightly (#641)"
+            echo "## Mutants, ${MUTANTS_SET} set (#641)"
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
-          python3 -I scripts/check-mutants-budget.py \
+          python3 -I scripts/check-mutants-budget.py --set "$MUTANTS_SET" \
             --summary "$GITHUB_STEP_SUMMARY" "${RUNNER_TEMP}/results"

@@ -5,8 +5,15 @@
 # sessions, the RBAC resolver, and the permission check of the admin API). The full three
 # directories have about 8,800 mutants, which do not fit in one night.
 #
+# On 2026-12-23 the scope grew. The nightly modules now hold every function of
+# their files that is not a trait method, so a function that is split off or
+# added is in scope without an edit here. Storage, the audit log, the settings
+# and the cluster code came in as `weekly` modules: together they have about
+# 4,900 mutants, too many for each night.
+#
 # .github/workflows/mutants-nightly.yml runs cargo-mutants on each module
-# below, in `shards` parallel jobs. Each mutant runs the lib tests and the
+# below, in `shards` parallel jobs: the `weekly` modules on Sunday, the others
+# on every other day. Each mutant runs the lib tests and the
 # `tests` integration binaries of its module. A survivor is a mutant that no
 # test catches. scripts/check-mutants-budget.py adds the survivors of all
 # shards of a module and FAILS when the sum is more than `survivors`.
@@ -16,7 +23,8 @@
 #   new survivor, or an exclusion with a reason in .cargo/mutants.toml.
 # - Fewer survivors: the run passes and tells you to lower the budget here.
 # - No `survivors` key: the run fails. The first run gives the count to record
-#   (design Open Question 3: the budget starts at the first-run count).
+#   (design Open Question 3: the budget starts at the first-run count). A module
+#   whose scope grows loses its key, because the old count is for the old scope.
 #
 # Budgets: the counts of the first run, 2026-11-10 (run 42741969394, report
 # in reports/mutants-first-run-2026-11-10.md). After the triage of #641
@@ -30,13 +38,18 @@
 # limit. With 8 shards (run 42826584242), each shard took at most 244
 # minutes. The 13 binaries added to token-issuance (#641) make the build of
 # each mutant about 30 % longer, so token-issuance now has 10 shards. In run
-# 42988291937, the longest shard took 270 minutes. The 17 shards run at the same time, in the US
-# Eastern night, and leave 3 of the 20 runners of the GitHub Free plan to
-# PR CI.
+# 42988291937, the longest shard took 270 minutes. The larger scope of
+# 2026-12-23 keeps about 90 mutants for each shard of the nightly modules and
+# about 130 for the weekly ones, which run fewer binaries. At most 17 shards run
+# at the same time (`max-parallel` in the workflow), which leaves 3 of the 20
+# runners of the GitHub Free plan to PR CI.
 #
 # Keys: `files` are cargo-mutants `--file` globs. `re` (optional) are
 # cargo-mutants `--re` regexes on the mutant name; they select functions in a
-# file that also holds other code. `tests` are binaries in tests/. The modules
+# file that also holds other code. `tests` are binaries in tests/. `lib_tests`
+# (optional) are the modules of src/ whose lib tests run, `test_packages`
+# (optional) other packages whose lib tests run, and `weekly = true` moves a
+# module from the nightly to the Sunday run. The modules
 # must not share a mutant: the check fails on a mutant in two modules.
 
 [modules.token-issuance]
@@ -57,16 +70,17 @@ files = [
 ]
 re = [
     '^src/identity/tokens\.rs:',
-    # The OAuth files, apart from trait methods (`<impl ... for ...>::`): the
-    # trait methods that moved there from the IdentityEngine impl in the
-    # trait split (#1017) stay out of the module, as they were. The
-    # regexes below name the trait methods whose bodies were already here.
-    '^src/identity/engine/oauth(_authorize|_clients|_device|_endpoints|_token)?\.rs:([^>]|>[^:])*>?$',
+    # Every function of these files, apart from trait methods
+    # (`<impl ... for ...>::`): the trait methods that moved there from the
+    # IdentityEngine impl in the trait split (#1017) stay out of the module, as
+    # they were. The regexes below name the trait methods that are in it.
+    '^src/identity/engine/(oauth(_authorize|_clients|_device|_endpoints|_token)?|token_claims|grant_family|token_validation|token_issue|token_exchange)\.rs:([^>]|>[^:])*>?$',
+    '^src/identity/engine/approval\.rs:',
     '^src/identity/engine/oauth_clients\.rs:.*<impl ClientEngine for EmbeddedIdentityEngine>::(list_clients|get_client|authenticate_client|authenticate_confidential_client|regenerate_client_secret|verify_client_assertion)( |$)',
     '^src/identity/engine/oauth_authorize\.rs:.*<impl AuthorizeEngine for EmbeddedIdentityEngine>::(active_org_context|verify_jar|push_authorization_request|consume_par|put_pending_authorization|get_pending_authorization|take_pending_authorization|issue_authorization_code)( |$)',
     '^src/identity/engine/oauth_device\.rs:.*<impl DeviceFlowEngine for EmbeddedIdentityEngine>::(device_authorize|pending_device_authorization|deny_device|poll_device_token)( |$)',
     '^src/identity/engine/oauth_endpoints\.rs:.*<impl OidcEndpointEngine for EmbeddedIdentityEngine>::(oidc_discovery|realm_oidc_discovery|live_token_authority|userinfo|initiate_logout)( |$)',
-    '^src/identity/engine/(token_claims|grant_family|token_validation|token_issue|token_exchange|approval)\.rs:.*[: ](issue_tokens_with_context|refresh_tokens_for_resource|rotate_grant_family|revoke_replayed_family|rfc8693_token_exchange|exchange_rfc8693_token|effective_token_ttl_secs|apply_claim_profile|claim_profile_overrides|validate_claim_payload|fire_pre_token_webhook|validate_token|verify_token_signature_for_realm|verify_token_signature_for_realm_detailed|refresh_token_matches_hash|is_token_jti_revoked|verify_client_credentials_token)( |$)',
+    '^src/identity/engine/token_issue\.rs:.*<impl TokenEngine for EmbeddedIdentityEngine>::(issue_tokens_with_context|refresh_tokens_for_resource|validate_token)( |$)',
 ]
 tests = [
     "tokens",
@@ -92,9 +106,10 @@ tests = [
     "token_client_id_claims",
     "token_exchange_yaml_protected_resources",
     "userinfo_client_claim_gates",
+    "approval_lifecycle",
+    "delegation_permission_attenuation",
 ]
-shards = 10
-survivors = 103
+shards = 12
 
 [modules.sessions]
 files = [
@@ -104,11 +119,14 @@ files = [
     "src/identity/engine/users.rs",
     "src/identity/engine/sessions.rs",
     "src/identity/engine/session_versions.rs",
-    "src/identity/engine/token_validation.rs",
 ]
 re = [
     '^src/identity/(sessions|session_version|types/session)\.rs:',
-    '^src/identity/engine/(users|sessions|session_versions|token_validation)\.rs:.*[: ](create_session_gated|create_derived_session|refresh_session|get_session|get_session_arc|get_session_sv|revoke_session|revoke_all_user_sessions|bulk_revoke_sessions|sweep_expired_sessions|cascade_user_sessions_and_memberships|persist_session|persist_session_with|serialize_session|deserialize_session|load_session_raw|session_cache_insert|session_cache_fill|session_cache_evict|session_cache_invalidate|evict_session_by_policy|parse_session_id_claim|sv_bump_session|bump_session_sv|bump_user_sessions)( |$)',
+    '^src/identity/engine/sessions\.rs:',
+    # The functions that are not trait methods, and the trait method that ends
+    # the sessions of a user.
+    '^src/identity/engine/(users|session_versions)\.rs:([^>]|>[^:])*>?$',
+    '^src/identity/engine/session_versions\.rs:.*<impl crate::rbac::SvBumper for EmbeddedIdentityEngine>::(bump_user_sessions)( |$)',
 ]
 tests = [
     "sessions",
@@ -119,9 +137,11 @@ tests = [
     "token_session_mfa_proof",
     # Catches 4 survivors of the first run (#641).
     "entry_point_invariants",
+    "users",
+    "user_attributes",
+    "search_users",
 ]
-shards = 2
-survivors = 25
+shards = 4
 
 [modules.rbac-resolver]
 files = [
@@ -166,3 +186,63 @@ tests = [
 ]
 shards = 2
 survivors = 96
+
+[modules.storage]
+files = ["src/storage/**"]
+lib_tests = ["storage"]
+test_packages = ["hearth-simulation"]
+tests = [
+    "block_cache_memory",
+    "kek_rotation",
+    "key_encryption_at_rest",
+    "security_storage_boundary",
+    "store_format_fixture",
+]
+weekly = true
+shards = 15
+
+[modules.audit]
+files = ["src/audit/**"]
+lib_tests = ["audit"]
+tests = [
+    "audit",
+    "audit_chain_coalescing",
+    "audit_count_events_keys",
+    "audit_engine_coverage",
+    "audit_integrity",
+    "audit_prune_batches",
+    "audit_reversed_window",
+    "audit_row_quota",
+]
+weekly = true
+shards = 3
+
+[modules.config]
+files = ["src/config/**"]
+lib_tests = ["config"]
+tests = [
+    "config_fail_closed",
+    "config_maximal_coverage",
+    "config_snapshot",
+    "config_unknown_fields",
+    "realm_reconciliation",
+    "rbac_reconcile",
+    "reconcile_seed_users",
+]
+weekly = true
+shards = 9
+
+[modules.cluster]
+files = ["src/cluster/**"]
+lib_tests = ["cluster"]
+test_packages = ["hearth-simulation"]
+tests = [
+    "cluster_follower_write_forwarding",
+    "cluster_grpc_loopback",
+    "cluster_membership",
+    "cluster_membership_preflight",
+    "cluster_peer_message_size",
+    "cluster_three_node_control_coherence",
+]
+weekly = true
+shards = 11
