@@ -141,6 +141,13 @@ impl FederationService {
 
         if identity.is_linkable_by_email() {
             if let Some(existing) = self.engine.get_user_by_email(realm_id, &identity.email)? {
+                if let Some(user_id) = self.engine.find_user_by_external_identity(
+                    realm_id,
+                    &identity.idp_id,
+                    &identity.external_sub,
+                )? {
+                    return Ok(FederationOutcome::ExistingUser(user_id));
+                }
                 match link_mode {
                     LinkMode::Disabled => {}
                     LinkMode::Auto => {

@@ -314,17 +314,17 @@ pub(super) async fn complete_federation_outcome(
         tracing::warn!(error = %e, "federation: refused by the realm's network policy");
         return Redirect::to("/ui/login?error=fed_link_failed").into_response();
     }
-    if let FederationOutcome::ExistingUser(user_id) | FederationOutcome::AutoLinked(user_id) =
-        &outcome
-    {
+    if let FederationOutcome::AutoLinked(user_id) = &outcome {
         if let Some(user) = waiting_user(state, realm_id, user_id) {
             return verify_address_first(state, headers, realm_id, realm_name, &user).await;
         }
     }
     match outcome {
         FederationOutcome::ExistingUser(user_id) => {
-            audit_federation_completed(state, realm_id, bag_idp_id, &user_id, false);
-            complete_login(state, headers, peer_addr, realm_id, &user_id, return_to).await
+            sign_in_linked_user(
+                state, headers, peer_addr, realm_id, realm_name, bag_idp_id, &user_id, return_to,
+            )
+            .await
         }
         FederationOutcome::AutoLinked(user_id) => {
             audit_federation_linked(state, realm_id, bag_idp_id, &user_id, "auto");
@@ -341,6 +341,23 @@ pub(super) async fn complete_federation_outcome(
             confirm_link_redirect(state, headers, realm_name, &ticket, secure).await
         }
     }
+}
+
+async fn sign_in_linked_user(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    peer_addr: SocketAddr,
+    realm_id: &RealmId,
+    realm_name: &str,
+    idp_id: &IdpId,
+    user_id: &UserId,
+    return_to: &str,
+) -> Response {
+    if let Some(user) = waiting_user(state, realm_id, user_id) {
+        return verify_address_first(state, headers, realm_id, realm_name, &user).await;
+    }
+    audit_federation_completed(state, realm_id, idp_id, user_id, false);
+    complete_login(state, headers, peer_addr, realm_id, user_id, return_to).await
 }
 
 async fn provision_jit_user_and_login(
@@ -385,27 +402,32 @@ async fn provision_jit_user_and_login(
     };
     let created = state
         .identity
-        .provision_federated_user(realm_id, &req, &identity.idp_id, address)
+        .provision_federated_user(
+            realm_id,
+            &req,
+            &identity.idp_id,
+            &identity.external_sub,
+            address,
+        )
         .await;
     let new_user = match created {
         Ok(u) => u,
         Err(e) => {
-            return refused_first_sign_in(state, headers, realm_id, realm_name, identity, &e).await
+            let linked_meanwhile = state.identity.find_user_by_external_identity(
+                realm_id,
+                &identity.idp_id,
+                &identity.external_sub,
+            );
+            if let Ok(Some(user_id)) = linked_meanwhile.await {
+                return sign_in_linked_user(
+                    state, headers, peer_addr, realm_id, realm_name, bag_idp_id, &user_id,
+                    return_to,
+                )
+                .await;
+            }
+            return refused_first_sign_in(state, headers, realm_id, realm_name, identity, &e).await;
         }
     };
-    if let Err(e) = state
-        .identity
-        .link_external_identity(
-            realm_id,
-            new_user.id(),
-            &identity.idp_id,
-            &identity.external_sub,
-        )
-        .await
-    {
-        tracing::warn!(error = %e, "JIT link failed");
-        return handlers_common::server_error();
-    }
     audit_federation_jit(state, realm_id, &identity.idp_id, new_user.id());
     audit_federation_linked(state, realm_id, &identity.idp_id, new_user.id(), "initial");
     if new_user.status() == UserStatus::PendingVerification {

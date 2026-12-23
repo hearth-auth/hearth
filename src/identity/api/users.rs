@@ -18,6 +18,7 @@ pub trait UserEngine: Send + Sync {
         realm_id: &RealmId,
         request: &CreateUserRequest,
         idp_id: &IdpId,
+        external_sub: &str,
         address: FederatedAddress,
     ) -> Result<User, IdentityError>;
 

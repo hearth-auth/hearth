@@ -3,6 +3,7 @@ use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::identity::engine::users::NewUser;
 use crate::identity::RequiredAction;
 use crate::storage::{Precondition, ScanEntry, StorageDurabilityHandle, StorageError};
 
@@ -595,4 +596,95 @@ fn an_address_change_that_is_repeated_ends_the_sessions() {
     let after = open();
     f.update(&user, &new_email(NEW)).expect("no change");
     assert!(alive(&after));
+}
+
+#[test]
+fn a_first_provider_sign_in_that_loses_to_another_leaves_no_second_account() {
+    let idp = crate::core::IdpId::generate();
+    let by_subject = keys::encode_federation_ext_key(&idp, "ext-1");
+    let provision = move |engine: &EmbeddedIdentityEngine, realm: &RealmId, email: &str| {
+        let request = CreateUserRequest {
+            email: email.to_string(),
+            display_name: "Person".to_string(),
+            ..CreateUserRequest::default()
+        };
+        let new = NewUser {
+            provider: Some((&idp, "ext-1")),
+            ..NewUser::with_status(UserStatus::Active)
+        };
+        engine.create_user_record(realm, &request, &new, None)
+    };
+    let f = Fixture::new();
+    let winner = provision.clone();
+    f.after_reading(by_subject, move |engine, realm| {
+        winner(engine, realm, OLD).expect("the first sign-in");
+    });
+
+    let loser = provision(&f.engine, &f.realm, NEW);
+
+    f.assert_hook_ran();
+    assert!(
+        matches!(loser, Err(IdentityError::FederationAlreadyLinked)),
+        "{loser:?}"
+    );
+    assert_eq!(f.found_by(NEW), None);
+    assert!(f.found_by(OLD).is_some());
+}
+
+#[test]
+fn a_sign_in_that_finds_the_account_of_another_first_sign_in_finds_its_link_too() {
+    use crate::identity::federation::{
+        ExternalIdentity, FederationOutcome, FederationService, StubFederationTransport,
+    };
+
+    let idp = crate::core::IdpId::generate();
+    let f = Fixture::new();
+    let winner = idp.clone();
+    f.after_reading(
+        keys::encode_federation_ext_key(&idp, "ext-1"),
+        move |engine, realm| {
+            let request = CreateUserRequest {
+                email: OLD.to_string(),
+                display_name: "Person".to_string(),
+                ..CreateUserRequest::default()
+            };
+            let new = NewUser {
+                provider: Some((&winner, "ext-1")),
+                ..NewUser::with_status(UserStatus::Active)
+            };
+            engine
+                .create_user_record(realm, &request, &new, None)
+                .expect("the first sign-in");
+        },
+    );
+    let engine: Arc<dyn crate::identity::IdentityEngine> = f.engine.clone();
+    let service = FederationService::new(
+        &crate::identity::IdentityFacade::new(engine),
+        Arc::new(StubFederationTransport::new()),
+        String::new(),
+    );
+
+    let outcome = service
+        .resolve_identity(
+            &f.realm,
+            ExternalIdentity {
+                idp_id: idp,
+                external_sub: "ext-1".to_string(),
+                email: OLD.to_string(),
+                email_verified: true,
+                display_name: String::new(),
+                first_name: String::new(),
+                last_name: String::new(),
+                picture_url: None,
+            },
+            crate::identity::federation::LinkMode::Confirm,
+            f.clock.now(),
+        )
+        .expect("resolve");
+
+    f.assert_hook_ran();
+    assert!(
+        matches!(outcome, FederationOutcome::ExistingUser(_)),
+        "{outcome:?}"
+    );
 }

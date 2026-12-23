@@ -10,6 +10,8 @@ A first sign-in through an external provider (OIDC, GitHub, Apple or SAML) SHALL
 - A linked account that still waits for verification SHALL get a new verification mail and no session.
 - Provider sign-ins SHALL send at most three mails an hour to one address, in one count with registration. The page SHALL be the same when no mail is sent.
 - A user whose account is already linked to the provider SHALL sign in whatever the policy and `allow_new_users` say.
+- The account, its address and its link to the provider SHALL be stored in one step: either all of them exist or none.
+- First sign-ins of the same person at the same moment SHALL end in one account, and each of them SHALL go on as a sign-in to that account.
 - `allow_new_users` SHALL NOT lift the realm's user quota, network policy or MFA rules.
 
 - At start and at a reload, the server SHALL log a warning that names each provider without `allow_new_users` in a realm whose policy is `invite_only` or `disabled`.
@@ -21,6 +23,10 @@ A first sign-in through an external provider (OIDC, GitHub, Apple or SAML) SHALL
 #### Scenario: An unverified address that is taken
 - **WHEN** the policy admits the address, the provider does not mark it as verified, and an account already has it
 - **THEN** the answer is the "check your email" page that a free address gets, and the realm has no new user
+
+#### Scenario: Two tabs at once
+- **WHEN** a person without an account finishes the provider's sign-in in two tabs at the same moment
+- **THEN** the realm has one new user, linked to the provider, and both tabs are signed in
 
 #### Scenario: A company provider brings in its staff
 - **WHEN** somebody without an account signs in through a provider with `allow_new_users: true`, while registration is closed

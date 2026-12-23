@@ -1,16 +1,44 @@
 use std::sync::Arc;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{OrganizationId, RealmId, UserId};
+use crate::core::{IdpId, OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::types::{ExternalIdChange, User};
+use crate::storage::Precondition;
 
-use super::scim_ids::ScimSubject;
+use super::scim_ids::{LinkedRows, ScimSubject};
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
+    pub(super) fn add_first_link(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        idp_id: &IdpId,
+        external_sub: &str,
+        rows: &mut LinkedRows,
+    ) -> Result<(), IdentityError> {
+        if self
+            .find_user_by_external_identity(realm_id, idp_id, external_sub)?
+            .is_some()
+        {
+            return Err(IdentityError::FederationAlreadyLinked);
+        }
+        let by_subject = keys::encode_federation_ext_key(idp_id, external_sub);
+        rows.conditions
+            .push(Precondition::absent(by_subject.clone()));
+        rows.puts.extend([
+            (by_subject, user_id.as_uuid().as_bytes().to_vec()),
+            (
+                keys::encode_federation_ext_fwd_key(user_id, idp_id),
+                external_sub.as_bytes().to_vec(),
+            ),
+        ]);
+        Ok(())
+    }
+
     pub(super) fn drop_federated_links(
         &self,
         realm_id: &RealmId,

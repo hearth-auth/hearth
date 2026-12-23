@@ -25,6 +25,7 @@ pub(super) struct NewUser<'a> {
     pub(super) reuse_reserved_email: bool,
     pub(super) external_id: ExternalIdChange,
     pub(super) password: Option<&'a CleartextPassword>,
+    pub(super) provider: Option<(&'a IdpId, &'a str)>,
 }
 
 impl NewUser<'_> {
@@ -35,6 +36,7 @@ impl NewUser<'_> {
             reuse_reserved_email: false,
             external_id: ExternalIdChange::Keep,
             password: None,
+            provider: None,
         }
     }
 }
@@ -131,6 +133,9 @@ impl EmbeddedIdentityEngine {
             let subject = ScimSubject::User(&user_id);
             let mut rows = self.external_id_rows(realm_id, subject, &new.external_id)?;
             rows.puts.extend(password.clone());
+            if let Some((idp_id, external_sub)) = new.provider {
+                self.add_first_link(realm_id, &user_id, idp_id, external_sub, &mut rows)?;
+            }
             Ok(rows)
         })?;
 
@@ -692,6 +697,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &CreateUserRequest,
         idp_id: &IdpId,
+        external_sub: &str,
         address: FederatedAddress,
     ) -> Result<User, IdentityError> {
         self.check_user_creation(realm_id, "provision_federated_user")?;
@@ -709,9 +715,18 @@ impl UserEngine for EmbeddedIdentityEngine {
         };
         let new = NewUser {
             email_verified: address == FederatedAddress::Verified,
+            provider: Some((idp_id, external_sub)),
             ..NewUser::with_status(status)
         };
-        self.create_user_record(realm_id, request, &new, None)
+        let user = self.create_user_record(realm_id, request, &new, None)?;
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::FederationAccountLinked,
+            "federation",
+            &idp_id.as_uuid().to_string(),
+        )?;
+        Ok(user)
     }
 
     fn create_admin_user(&self, request: &CreateUserRequest) -> Result<User, IdentityError> {

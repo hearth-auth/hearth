@@ -3,3 +3,4 @@
 - [x] 1.4 One answer for a refused sign-in and for an unverified address; the reason goes to the log.
 - [x] 1.5 Link an account without a password or passkey through a mailed link.
 - [x] 1.3 Add `allow_new_users` to the provider settings, the reference, the guide and the examples.
+- [x] 1.6 Store a new account and its provider link in one step.

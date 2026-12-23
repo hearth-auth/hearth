@@ -262,6 +262,7 @@ identity_facade! {
             realm_id: &RealmId,
             request: &CreateUserRequest,
             idp_id: &crate::core::IdpId,
+            external_sub: &str,
             address: federation::FederatedAddress,
         ) -> Result<User, IdentityError>;
         fn create_admin_user(request: &CreateUserRequest) -> Result<User, IdentityError>;

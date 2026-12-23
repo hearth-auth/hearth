@@ -2036,3 +2036,89 @@ fn a_mailed_link_stops_counting_once_the_account_has_another_address_or_is_not_a
         assert_eq!(person.linked(), None, "{change:?}");
     }
 }
+
+fn answers_of_four_first_sign_ins_at_once(
+    rig: &Rig,
+    stub: &StubFederationTransport,
+    subject: &str,
+    email: &str,
+    email_verified: bool,
+) -> Vec<axum::http::Response<Body>> {
+    let states: Vec<String> = (0..4).map(|n| format!("{subject}-{n}")).collect();
+    for state in &states {
+        seed_state(rig, state, "nonce-race");
+    }
+    stub_successful_oidc_callback(
+        stub,
+        "code-race",
+        "nonce-race",
+        subject,
+        email,
+        email_verified,
+    );
+    let start = &std::sync::Barrier::new(states.len());
+    std::thread::scope(|scope| {
+        let browsers: Vec<_> = states
+            .iter()
+            .map(|state| {
+                scope.spawn(move || {
+                    let request = Request::builder()
+                        .header("cookie", fed_bind_cookie(state))
+                        .uri(format!(
+                            "/ui/realms/demo/federation/callback/upstream?state={state}&code=code-race"
+                        ))
+                        .body(Body::empty())
+                        .expect("request");
+                    start.wait();
+                    send(&rig.app, request)
+                })
+            })
+            .collect();
+        browsers
+            .into_iter()
+            .map(|browser| browser.join().expect("browser"))
+            .collect()
+    })
+}
+
+#[test]
+fn first_sign_ins_at_the_same_moment_end_in_one_account() {
+    let cases = [
+        (LinkMode::Confirm, "new@corp.example", true),
+        (LinkMode::Auto, "new@corp.example", true),
+        (LinkMode::Disabled, "new@corp.example", true),
+        (LinkMode::Confirm, "", false),
+        (LinkMode::Confirm, "new@corp.example", false),
+    ];
+    for round in 0..5 {
+        for (mode, email, verified) in cases {
+            let case = format!("round {round}, {mode:?}, {email:?}, verified: {verified}");
+            let stub = Arc::new(StubFederationTransport::new());
+            let rig = build_rig(Arc::clone(&stub));
+            set_link_mode(&rig, mode);
+            let answers =
+                answers_of_four_first_sign_ins_at_once(&rig, &stub, "ext-new", email, verified);
+            let statuses: Vec<_> = answers.iter().map(axum::http::Response::status).collect();
+            assert_eq!(user_count(&rig), 1, "{case}: {statuses:?}");
+            let waits = !verified && !email.is_empty();
+            for answer in &answers {
+                assert_eq!(
+                    answer.status(),
+                    StatusCode::SEE_OTHER,
+                    "{case}: {statuses:?}"
+                );
+                assert_eq!(
+                    has_session(answer),
+                    !waits,
+                    "{case}: {:?}",
+                    answer.headers()
+                );
+            }
+            let linked = rig
+                .identity
+                .find_user_by_external_identity(&rig.realm_id, &rig.idp_id, "ext-new")
+                .expect("look up link");
+            assert!(linked.is_some(), "{case}");
+        }
+    }
+}
