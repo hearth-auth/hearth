@@ -2169,3 +2169,36 @@ fn a_blocked_person_gets_the_sign_in_page_with_a_message() {
     assert!(location(&resp).starts_with(BLOCKED), "{}", location(&resp));
     assert_eq!(users(&rig), 1);
 }
+
+#[test]
+fn a_provider_sign_in_ends_only_in_the_browser_that_began_it() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    let begin = || {
+        let resp = get(&rig, "/ui/realms/demo/federation/begin?idp=upstream", "");
+        let to = location(&resp);
+        let parameter = |name: &str| {
+            let (_, value) = to.split_once(&format!("{name}=")).expect("parameter");
+            value.split('&').next().unwrap_or_default().to_string()
+        };
+        (
+            parameter("&state"),
+            parameter("&nonce"),
+            bind_cookie_header(&resp),
+        )
+    };
+    let (token, nonce, own) = begin();
+    let (_, _, other) = begin();
+    stub_successful_oidc_callback(&stub, "code", &nonce, "b-1", "b@example.com", true);
+    let uri = format!("/ui/realms/demo/federation/callback/upstream?state={token}&code=code");
+
+    for (browser, cookie) in [("no cookie", ""), ("another sign-in", other.as_str())] {
+        let resp = get(&rig, &uri, cookie);
+        assert!(location(&resp).starts_with(NOT_FINISHED), "{browser}");
+        assert_eq!(linked(&rig, "b-1"), None, "{browser}");
+        assert_eq!(users(&rig), 0, "{browser}");
+    }
+
+    assert_eq!(location(&get(&rig, &uri, &own)), "/ui/account");
+    assert!(linked(&rig, "b-1").is_some());
+}
