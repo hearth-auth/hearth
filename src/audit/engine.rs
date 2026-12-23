@@ -21,9 +21,11 @@ mod chain_order;
 mod import_stream;
 mod together;
 
-use import_stream::{ImportRun, WrittenChunk};
+use import_stream::ImportChunk;
 
 const GENESIS_HASH: &str = "genesis";
+
+const NOT_CHAINED_YET: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct StoredAuditEvent {
@@ -161,6 +163,17 @@ impl EmbeddedAuditEngine {
         self
     }
 
+    fn realm_is_stored(&self, realm_id: &RealmId) -> Result<bool, AuditError> {
+        let key = crate::core::encode_realm_id(realm_id);
+        Ok(self.storage.get(&RealmId::system(), &key)?.is_some())
+    }
+
+    fn takes_events_of(&self, realm_id: &RealmId) -> Result<bool, AuditError> {
+        Ok(!self.known_realms_only
+            || *realm_id == RealmId::system()
+            || self.realm_is_stored(realm_id)?)
+    }
+
     fn realm_is_known(&self, realm_id: &RealmId) -> Result<bool, AuditError> {
         let system = RealmId::system();
         if *realm_id == system
@@ -172,10 +185,7 @@ impl EmbeddedAuditEngine {
         {
             return Ok(true);
         }
-        Ok(self
-            .storage
-            .get(&system, &crate::core::encode_realm_id(realm_id))?
-            .is_some())
+        self.realm_is_stored(realm_id)
     }
 
     fn get_realm_hmac_key(&self, realm_id: &RealmId) -> Result<[u8; 32], AuditError> {
@@ -604,53 +614,39 @@ impl AuditEngine for EmbeddedAuditEngine {
         }
         let import_lock = Self::realm_lock(&self.import_locks, realm_id);
         let _import = import_lock.lock().expect("realm import lock poisoned");
-        let hmac_key = self.get_realm_hmac_key(realm_id)?;
-
         let known = self.held_event_ids(realm_id)?;
-        let chain_lock = self.realm_chain_lock(realm_id);
-        let mut run = ImportRun {
-            engine: self,
-            realm_id,
-            hmac_key: &hmac_key,
-            known: &known,
-            chain_lock: &chain_lock,
-            restamp: false,
-            our_seq: None,
-            batch: Vec::with_capacity(IMPORT_CHUNK * 3 + 1),
-            outcome: super::AuditImportOutcome::default(),
-        };
-        let mut anchored = false;
+        let mut outcome = super::AuditImportOutcome::default();
+        let mut our_seq = None;
         loop {
-            let chunk = if let Some(chunk) = pending.take() {
-                chunk
-            } else {
-                let chunk: Vec<AuditEvent> = (&mut *events).take(IMPORT_CHUNK).collect();
-                if chunk.is_empty() {
-                    break;
-                }
-                chunk
+            let mut events: Vec<AuditEvent> = match pending.take() {
+                Some(first) => first,
+                None => (&mut *events).take(IMPORT_CHUNK).collect(),
             };
-            let Some(WrittenChunk {
-                head,
-                written,
-                handle,
-            }) = run.write_chunk(&chunk)?
-            else {
-                continue;
-            };
-            if let Err(e) = self.storage.await_batch_durable(handle) {
-                *chain_lock.lock().expect("realm chain lock poisoned") = None;
-                return Err(AuditError::from(e));
+            let read = events.len();
+            if read == 0 {
+                break;
             }
-            run.our_seq = Some(head.seq);
-            run.outcome.imported += written;
-            if !anchored {
+            events.retain(|event| !known.contains(&event.id));
+            outcome.duplicates += (read - events.len()) as u64;
+            if events.is_empty() {
+                continue;
+            }
+            for event in &mut events {
+                event.integrity_hash = NOT_CHAINED_YET.to_string();
+            }
+            let chunk = ImportChunk {
+                events,
+                restamp: outcome.restamped,
+                our_seq,
+            };
+            let written = self.import_chunk(realm_id, &chunk)?;
+            outcome.restamped = written.restamped;
+            outcome.imported += chunk.events.len() as u64;
+            if our_seq.replace(written.seq).is_none() {
                 Self::record_chain_anchor(self.storage.as_ref(), realm_id);
-                anchored = true;
             }
         }
-        run.outcome.restamped = run.restamp;
-        Ok(run.outcome)
+        Ok(outcome)
     }
 
     fn query(&self, query: &AuditQuery) -> Result<Vec<AuditEvent>, AuditError> {

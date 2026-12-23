@@ -1,112 +1,119 @@
-use std::collections::HashSet;
-use std::sync::Mutex;
-
 use crate::audit::error::AuditError;
 use crate::audit::keys;
 use crate::audit::types::AuditEvent;
-use crate::audit::AuditImportOutcome;
-use crate::core::{AuditEventId, RealmId, Timestamp};
-use crate::storage::StorageDurabilityHandle;
+use crate::core::{RealmId, Timestamp};
 
-use super::append::MAX_HEAD_CHANGES;
+use super::append::{Row, MAX_HEAD_CHANGES};
 use super::{encode_event, restore_marked_metadata, ChainHead, EmbeddedAuditEngine};
 
-pub(super) struct ImportRun<'a> {
-    pub(super) engine: &'a EmbeddedAuditEngine,
-    pub(super) realm_id: &'a RealmId,
-    pub(super) hmac_key: &'a [u8],
-    pub(super) known: &'a HashSet<AuditEventId>,
-    pub(super) chain_lock: &'a Mutex<Option<ChainHead>>,
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct ImportChunk {
+    #[serde(with = "stored_events")]
+    pub(super) events: Vec<AuditEvent>,
     pub(super) restamp: bool,
     pub(super) our_seq: Option<u64>,
-    pub(super) batch: Vec<(Vec<u8>, Vec<u8>)>,
-    pub(super) outcome: AuditImportOutcome,
 }
 
-pub(super) struct WrittenChunk {
-    pub(super) head: ChainHead,
-    pub(super) written: u64,
-    pub(super) handle: StorageDurabilityHandle,
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct ImportedChunk {
+    pub(super) seq: u64,
+    pub(super) restamped: bool,
 }
 
-impl ImportRun<'_> {
-    pub(super) fn write_chunk(
-        &mut self,
-        chunk: &[AuditEvent],
-    ) -> Result<Option<WrittenChunk>, AuditError> {
-        let chain_lock = self.chain_lock;
+mod stored_events {
+    use serde::{de, ser, Deserialize, Deserializer, Serializer};
+
+    use super::super::StoredAuditEvent;
+    use super::AuditEvent;
+
+    pub(super) fn serialize<S: Serializer>(
+        events: &[AuditEvent],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let stored = events.iter().map(StoredAuditEvent::from_event);
+        let stored: Vec<_> = stored
+            .collect::<Result<_, _>>()
+            .map_err(ser::Error::custom)?;
+        serializer.collect_seq(stored)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<AuditEvent>, D::Error> {
+        let stored = Vec::<StoredAuditEvent>::deserialize(deserializer)?;
+        let events = stored.into_iter().map(StoredAuditEvent::into_event);
+        events.collect::<Result<_, _>>().map_err(de::Error::custom)
+    }
+}
+
+impl EmbeddedAuditEngine {
+    pub(super) fn import_chunk_here(
+        &self,
+        realm_id: &RealmId,
+        chunk: &ImportChunk,
+    ) -> Result<ImportedChunk, AuditError> {
+        let hmac_key = self.get_realm_hmac_key(realm_id)?;
+        let chain_lock = self.realm_chain_lock(realm_id);
         let mut cached = chain_lock.lock().expect("realm chain lock poisoned");
-        let new: Vec<&AuditEvent> = chunk
-            .iter()
-            .filter(|event| !self.known.contains(&event.id))
-            .collect();
-        self.outcome.duplicates += (chunk.len() - new.len()) as u64;
-        if new.is_empty() {
-            return Ok(None);
-        }
+        let mut restamped = chunk.restamp;
         for _ in 0..MAX_HEAD_CHANGES {
-            let (mut head, unchanged) =
-                self.engine
-                    .head_to_extend(self.realm_id, self.hmac_key, cached.take())?;
-            self.restamp |= match self.our_seq {
+            let (mut head, unchanged) = self.head_to_extend(realm_id, &hmac_key, cached.take())?;
+            restamped |= match chunk.our_seq {
                 None => head.count > 0,
                 Some(seq) => head.seq != seq,
             };
-            let import_time = self.restamp.then(|| self.engine.clock.now());
-            self.batch.clear();
-            for source in &new {
+            let import_time = restamped.then(|| self.clock.now());
+            let mut rows = Vec::with_capacity(chunk.events.len() * 3 + 1);
+            for source in &chunk.events {
                 let timestamp = import_time.unwrap_or(source.timestamp);
-                head = self.stage_event(imported_event(source, self.realm_id, timestamp), &head)?;
+                let event = imported_event(source, realm_id, timestamp);
+                head = stage_event(event, &hmac_key, &head, &mut rows)?;
             }
-            self.batch.push((
-                keys::chain_head_key(),
-                EmbeddedAuditEngine::head_bytes(&head)?,
-            ));
-            let enqueued = self.engine.storage.enqueue_write_batch_if(
-                self.realm_id,
-                &[unchanged],
-                &self.batch,
-                &[],
-            )?;
-            if let Some(handle) = enqueued {
-                *cached = Some(head.clone());
-                return Ok(Some(WrittenChunk {
-                    head,
-                    written: new.len() as u64,
-                    handle,
-                }));
+            rows.push((keys::chain_head_key(), Self::head_bytes(&head)?));
+            let enqueued =
+                self.storage
+                    .enqueue_write_batch_if(realm_id, &[unchanged], &rows, &[])?;
+            let Some(handle) = enqueued else { continue };
+            let seq = head.seq;
+            *cached = Some(head);
+            drop(cached);
+
+            if let Err(e) = self.storage.await_batch_durable(handle) {
+                *chain_lock.lock().expect("realm chain lock poisoned") = None;
+                return Err(AuditError::from(e));
             }
+            return Ok(ImportedChunk { seq, restamped });
         }
         Err(AuditError::chain_busy())
     }
+}
 
-    fn stage_event(
-        &mut self,
-        mut event: AuditEvent,
-        head: &ChainHead,
-    ) -> Result<ChainHead, AuditError> {
-        event.integrity_hash =
-            EmbeddedAuditEngine::compute_hmac_hash(self.hmac_key, &head.last_hash, &event);
-        let seq = head.seq + 1;
-        let primary_key = keys::encode_event_key(event.timestamp, seq, &event.id);
-        self.batch
-            .push((primary_key.clone(), encode_event(&event)?));
-        self.batch.push((
-            keys::encode_actor_index(&event.actor, event.timestamp, &event.id),
-            primary_key.clone(),
-        ));
-        self.batch.push((
-            keys::encode_action_index(event.action.as_str(), event.timestamp, &event.id),
-            primary_key,
-        ));
-        Ok(EmbeddedAuditEngine::signed_head(
-            self.hmac_key,
-            head.anchor.clone(),
-            event.integrity_hash,
-            seq,
-            head.count + 1,
-        ))
-    }
+fn stage_event(
+    mut event: AuditEvent,
+    hmac_key: &[u8],
+    head: &ChainHead,
+    rows: &mut Vec<Row>,
+) -> Result<ChainHead, AuditError> {
+    event.integrity_hash =
+        EmbeddedAuditEngine::compute_hmac_hash(hmac_key, &head.last_hash, &event);
+    let seq = head.seq + 1;
+    let primary_key = keys::encode_event_key(event.timestamp, seq, &event.id);
+    rows.push((primary_key.clone(), encode_event(&event)?));
+    rows.push((
+        keys::encode_actor_index(&event.actor, event.timestamp, &event.id),
+        primary_key.clone(),
+    ));
+    rows.push((
+        keys::encode_action_index(event.action.as_str(), event.timestamp, &event.id),
+        primary_key,
+    ));
+    Ok(EmbeddedAuditEngine::signed_head(
+        hmac_key,
+        head.anchor.clone(),
+        event.integrity_hash,
+        seq,
+        head.count + 1,
+    ))
 }
 
 fn imported_event(source: &AuditEvent, realm_id: &RealmId, timestamp: Timestamp) -> AuditEvent {

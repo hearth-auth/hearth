@@ -120,8 +120,10 @@ fn one_entry_holds_a_limited_number_of_bytes_and_events() {
         write.rows[0].1 = vec![0; MAX_BYTES_PER_ENTRY / 2 + 1];
         write
     };
+    let mut large_event = claiming(&realm, "b", "large");
+    large_event.request.resource_id = "x".repeat(MAX_BYTES_PER_ENTRY / 2 + 1);
     let mut first = queue.join(big("a"));
-    let mut second = queue.join(big("b"));
+    let mut second = queue.join(large_event);
     let _rest: Vec<_> = (0..=MAX_EVENTS_PER_ENTRY)
         .map(|n| queue.join(claiming(&realm, &n.to_string(), "small")))
         .collect();
@@ -134,4 +136,81 @@ fn one_entry_holds_a_limited_number_of_bytes_and_events() {
         panic!("the second has the turn");
     };
     assert_eq!(turn.take_batch().len(), MAX_EVENTS_PER_ENTRY);
+}
+
+#[test]
+fn an_event_that_waited_while_its_realm_was_deleted_is_not_written() {
+    let (_dir, engine, realm) = engine();
+    let engine = Arc::try_unwrap(engine).ok().expect("one owner");
+    let engine = Arc::new(engine.with_known_realms_only());
+    let realm_row = crate::core::encode_realm_id(&realm);
+    let system = RealmId::system();
+    engine
+        .storage
+        .put(&system, &realm_row, b"realm")
+        .expect("realm");
+    let write = claiming(&realm, "a", "in time");
+    engine
+        .append_together(&write.request, &write.conditions, &write.rows)
+        .expect("event of a realm that exists");
+
+    let turn = engine.wait_for_turn(&write.request, &[], &[]);
+    let late = claiming(&realm, "b", "late");
+    let mut waiting = engine.wait_for_turn(&late.request, &late.conditions, &late.rows);
+    let rows = engine.storage.scan(&realm, &[], &[0xff; 8]).expect("scan");
+    let keys: Vec<Vec<u8>> = rows.into_iter().map(|row| row.key).collect();
+    engine
+        .storage
+        .write_batch(&realm, &[], &keys)
+        .expect("delete");
+    engine.storage.delete(&system, &realm_row).expect("delete");
+    engine.forget_realm(&realm);
+
+    let Ok(Message::YourTurn(turn)) = turn.blocking_recv() else {
+        panic!("the first to wait gets the turn");
+    };
+    assert!(matches!(
+        engine.write_waiting(turn, &realm),
+        Answer::NoRealm
+    ));
+    assert!(matches!(
+        waiting.try_recv(),
+        Ok(Message::Answered(Answer::NoRealm))
+    ));
+    let left = engine.storage.scan(&realm, &[], &[0xff; 8]).expect("scan");
+    assert_eq!(left.len(), 0, "rows of a deleted realm");
+}
+
+#[test]
+fn a_full_entry_stays_below_the_limit_of_one_cluster_write() {
+    let (_dir, engine, realm) = engine();
+    let hmac_key = engine.get_realm_hmac_key(&realm).expect("key");
+    let head = engine
+        .head_without_row(&realm, &hmac_key)
+        .expect("empty chain");
+    let odd = "\u{1}".repeat(64);
+    for many in [0, 1, 40, 400] {
+        let mut write = claiming(&realm, "k", &odd);
+        write.request.actor = odd.repeat(many);
+        write.request.metadata = Some(crate::audit::AuditMetadata::of(&odd.repeat(many)));
+        write.rows = vec![(b"k".to_vec(), Vec::new()); many];
+        write.conditions = vec![Precondition::absent(b"k".to_vec()); many];
+        let staged = engine
+            .stage(&write.request, &hmac_key, &head)
+            .expect("stage");
+        let counted = entry_bytes(&write);
+        write.rows.extend(staged.event_rows);
+        let stored = crate::cluster::RaftCommand::WriteBatchIf {
+            leader_timestamp: 0,
+            realm: realm.clone(),
+            conditions: write.conditions,
+            puts: write.rows,
+            deletes: Vec::new(),
+        }
+        .wire_size_estimate();
+        assert!(
+            stored <= 2 * counted,
+            "{many}: {stored} bytes for {counted} counted"
+        );
+    }
 }

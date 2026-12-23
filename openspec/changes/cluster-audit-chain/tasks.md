@@ -10,6 +10,7 @@
 - [x] 2.2 `ForwardAuditedWrite`, `AuditChainWriter`, `chain_on_leader`.
 - [x] 2.3 Waiting events share one entry; tests for overlapping claims, a waiter that goes away, and the limits per entry.
 - [x] 2.4 `tests/cluster_audit_chain.rs`: a lost answer, a leader without a chain writer, and a leader that dies with events waiting.
+- [x] 2.5 Followers prune and import through the leader; an event that is too large fails alone; an event that waits while its realm is deleted is not written.
 
 ## 3. Close-out
 

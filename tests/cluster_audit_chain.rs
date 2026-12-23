@@ -4,10 +4,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hearth::audit::{
-    AuditAction, AuditEngine, AuditError, AuditQuery, CreateAuditEvent, EmbeddedAuditEngine,
+    AuditAction, AuditEngine, AuditError, AuditEvent, AuditQuery, CreateAuditEvent,
+    EmbeddedAuditEngine,
 };
 use hearth::cluster::{AuditChainWriter, ClusterEngine};
-use hearth::core::{RealmId, SystemClock};
+use hearth::core::{AuditEventId, RealmId, SystemClock, Timestamp};
 use hearth::storage::{RetryClass, StorageError};
 use hearth_test_support::cluster_fixture::{
     blocking, realm, wait_converged, wait_for_leader, Node, ThreeNodes,
@@ -214,6 +215,87 @@ async fn events_that_wait_when_the_leader_dies_are_never_in_the_chain_twice() {
             assert!(times <= 1, "{resource} is in the chain {times} times");
             assert!(!written || times == 1, "{resource} was answered and lost");
         }
+    }
+    cluster.shutdown();
+}
+
+fn archived(realm: &RealmId, resource: &str) -> AuditEvent {
+    AuditEvent {
+        id: AuditEventId::generate(),
+        realm_id: realm.clone(),
+        actor: "archived".to_string(),
+        action: AuditAction::UserCreated,
+        resource_type: "user".to_string(),
+        resource_id: resource.to_string(),
+        timestamp: Timestamp::from_micros(1),
+        metadata: None,
+        integrity_hash: String::new(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn every_node_prunes_and_imports_while_all_nodes_record_events() {
+    const IMPORTED: u64 = 700;
+
+    let cluster = ThreeNodes::start().await;
+    let realm = realm();
+    let nodes: Vec<_> = cluster
+        .nodes
+        .iter()
+        .map(|node| (node, audit_that_serves_peers(node)))
+        .collect();
+    let writers = Writers::start(&nodes, &realm);
+    writers.record_more(400).await;
+
+    for (node, audit) in &nodes {
+        let (audit, realm, id) = (Arc::clone(audit), realm.clone(), node.id);
+        let (pruned, imported) = blocking(move || {
+            let pruned = audit.prune_oldest(&realm, 100);
+            let mut source = (0..IMPORTED).map(|n| archived(&realm, &format!("import-{id}-{n}")));
+            let imported = audit.import_event_stream(&realm, &mut source);
+            (pruned, imported)
+        })
+        .await;
+        assert_eq!(pruned.expect("prune"), 100, "node {id}");
+        assert_eq!(imported.expect("import").imported, IMPORTED, "node {id}");
+    }
+
+    let answers = writers.finish().await;
+    cluster.converge().await;
+    let recorded = answers.iter().filter(|(_, written)| *written).count();
+    let kept = recorded + usize::try_from(IMPORTED).unwrap() * nodes.len() - 100 * nodes.len();
+    for node in &cluster.nodes {
+        assert_eq!(times_recorded(node, &realm).await.len(), kept);
+    }
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_event_that_is_too_large_fails_alone() {
+    const TOO_LARGE: usize = 5 * 1024 * 1024;
+
+    let cluster = ThreeNodes::start().await;
+    let realm = realm();
+    let audit = audit_that_serves_peers(cluster.leader());
+    let sizes = |writer: usize| match writer {
+        0 => TOO_LARGE,
+        n => (n % 3) * 16 * 1024,
+    };
+    let calls: Vec<_> = (0..200)
+        .map(|writer| {
+            let (audit, realm, len) = (Arc::clone(&audit), realm.clone(), sizes(writer));
+            tokio::task::spawn_blocking(move || {
+                (0..4)
+                    .map(|n| {
+                        let resource = format!("{writer}-{n}-{}", "x".repeat(len));
+                        audit.append(&event(&realm, &resource)).is_ok()
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    for (writer, call) in calls.into_iter().enumerate() {
+        assert_eq!(call.await.unwrap(), [writer != 0; 4], "writer {writer}");
     }
     cluster.shutdown();
 }

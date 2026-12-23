@@ -1,7 +1,8 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::audit::error::AuditError;
-use crate::audit::keys;
+use crate::audit::keys::{self, EventAddress};
 use crate::audit::types::{AuditAction, AuditEvent, CreateAuditEvent};
 use crate::audit::{AuditMetadata, AuditPendingWrite};
 use crate::cluster::{AuditChainWriter, AuditedWrite, ChainedWrite};
@@ -11,6 +12,8 @@ use crate::storage::{
     LeaderChain, Precondition, StorageDurabilityHandle, StorageDurabilityHandleKind,
 };
 
+use super::import_stream::{ImportChunk, ImportedChunk};
+use super::together::writer_stopped;
 use super::{decode_event, encode_event, ChainHead, EmbeddedAuditEngine};
 
 pub(super) const MAX_HEAD_CHANGES: usize = 32;
@@ -24,6 +27,21 @@ pub(super) struct Staged {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
+pub(super) enum LeaderWork<'a> {
+    Event(ForwardedEvent),
+    Prune(Cow<'a, [EventAddress]>),
+    Import(Cow<'a, ImportChunk>),
+}
+
+pub(super) fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, AuditError> {
+    codec::encode(value).map_err(|reason| AuditError::Serialization { reason })
+}
+
+fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, AuditError> {
+    codec::decode(bytes).map_err(|reason| AuditError::Serialization { reason })
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct ForwardedEvent {
     actor: String,
     action: AuditAction,
@@ -33,7 +51,7 @@ pub(super) struct ForwardedEvent {
 }
 
 impl ForwardedEvent {
-    pub(super) fn encode(request: &CreateAuditEvent) -> Result<Vec<u8>, AuditError> {
+    pub(super) fn of(request: &CreateAuditEvent) -> Result<Self, AuditError> {
         let metadata_json = request
             .metadata
             .clone()
@@ -42,20 +60,24 @@ impl ForwardedEvent {
             .map_err(|e| AuditError::Serialization {
                 reason: e.to_string(),
             })?;
-        codec::encode(&Self {
+        Ok(Self {
             actor: request.actor.clone(),
             action: request.action.clone(),
             resource_type: request.resource_type.clone(),
             resource_id: request.resource_id.clone(),
             metadata_json,
         })
-        .map_err(|reason| AuditError::Serialization { reason })
     }
 
-    fn decode(bytes: &[u8], realm_id: RealmId) -> Result<CreateAuditEvent, AuditError> {
-        let event: Self =
-            codec::decode(bytes).map_err(|reason| AuditError::Serialization { reason })?;
-        let metadata = event
+    pub(super) fn bytes(&self) -> usize {
+        2 * (self.actor.len() + self.action.as_str().len())
+            + self.resource_type.len()
+            + self.resource_id.len()
+            + self.metadata_json.as_ref().map_or(0, Vec::len)
+    }
+
+    fn into_request(self, realm_id: RealmId) -> Result<CreateAuditEvent, AuditError> {
+        let metadata = self
             .metadata_json
             .map(|json| serde_json::from_slice::<serde_json::Value>(&json))
             .transpose()
@@ -64,10 +86,10 @@ impl ForwardedEvent {
             })?;
         Ok(CreateAuditEvent {
             realm_id,
-            actor: event.actor,
-            action: event.action,
-            resource_type: event.resource_type,
-            resource_id: event.resource_id,
+            actor: self.actor,
+            action: self.action,
+            resource_type: self.resource_type,
+            resource_id: self.resource_id,
             metadata: metadata.as_ref().map(AuditMetadata::of),
         })
     }
@@ -76,15 +98,8 @@ impl ForwardedEvent {
 impl AuditChainWriter for EmbeddedAuditEngine {
     fn write(self: Arc<Self>, write: AuditedWrite) -> ChainedWrite {
         Box::pin(async move {
-            let written = match ForwardedEvent::decode(&write.event, write.realm) {
-                Ok(request) => {
-                    self.append_together_async(request, write.conditions, write.rows)
-                        .await
-                }
-                Err(e) => Err(e),
-            };
-            match written.and_then(|event| encode_event(&event)) {
-                Ok(event) => Ok(Some(event)),
+            match self.work_as_leader(write).await {
+                Ok(answer) => Ok(Some(answer)),
                 Err(AuditError::WriteRefused) => Ok(None),
                 Err(e) => Err(e.into_storage()),
             }
@@ -93,13 +108,80 @@ impl AuditChainWriter for EmbeddedAuditEngine {
 }
 
 impl EmbeddedAuditEngine {
+    async fn work_as_leader(self: Arc<Self>, write: AuditedWrite) -> Result<Vec<u8>, AuditError> {
+        let realm = write.realm;
+        match decode(&write.event)? {
+            LeaderWork::Event(event) => {
+                let request = event.into_request(realm)?;
+                let written = self.append_together_async(request, write.conditions, write.rows);
+                encode_event(&written.await?)
+            }
+            LeaderWork::Prune(events) => {
+                self.in_a_peer_thread(move |engine| engine.prune_batch_here(&realm, &events))
+                    .await
+            }
+            LeaderWork::Import(chunk) => {
+                self.in_a_peer_thread(move |engine| engine.import_chunk_here(&realm, &chunk))
+                    .await
+            }
+        }
+    }
+
+    async fn in_a_peer_thread<T: serde::Serialize>(
+        self: Arc<Self>,
+        work: impl FnOnce(&Self) -> Result<T, AuditError> + Send + 'static,
+    ) -> Result<Vec<u8>, AuditError> {
+        let _one_of_few = self.peer_writers.acquire().await;
+        let engine = Arc::clone(&self);
+        tokio::task::spawn_blocking(move || encode(&work(&engine)?))
+            .await
+            .unwrap_or_else(|_| Err(AuditError::from(writer_stopped())))
+    }
+
+    fn on_leader<T: serde::de::DeserializeOwned>(
+        &self,
+        realm_id: &RealmId,
+        work: &LeaderWork<'_>,
+    ) -> Result<Option<T>, AuditError> {
+        let answer = self
+            .storage
+            .chain_on_leader(realm_id, &encode(work)?, &[], &[])?;
+        match answer {
+            LeaderChain::NoCluster | LeaderChain::ThisNode => Ok(None),
+            LeaderChain::Written(answer) => decode(&answer).map(Some),
+            LeaderChain::ConditionUnmet => Err(AuditError::WriteRefused),
+        }
+    }
+
+    pub(super) fn prune_batch(
+        &self,
+        realm_id: &RealmId,
+        batch: &[EventAddress],
+    ) -> Result<u64, AuditError> {
+        match self.on_leader(realm_id, &LeaderWork::Prune(Cow::Borrowed(batch)))? {
+            Some(deleted) => Ok(deleted),
+            None => self.prune_batch_here(realm_id, batch),
+        }
+    }
+
+    pub(super) fn import_chunk(
+        &self,
+        realm_id: &RealmId,
+        chunk: &ImportChunk,
+    ) -> Result<ImportedChunk, AuditError> {
+        match self.on_leader(realm_id, &LeaderWork::Import(Cow::Borrowed(chunk)))? {
+            Some(imported) => Ok(imported),
+            None => self.import_chunk_here(realm_id, chunk),
+        }
+    }
+
     pub(super) fn append_in_cluster(
         &self,
         request: &CreateAuditEvent,
         conditions: &[Precondition],
         rows: &[Row],
     ) -> Result<AuditPendingWrite, AuditError> {
-        let encoded = ForwardedEvent::encode(request)?;
+        let encoded = encode(&LeaderWork::Event(ForwardedEvent::of(request)?))?;
         let on_leader =
             self.storage
                 .chain_on_leader(&request.realm_id, &encoded, conditions, rows)?;

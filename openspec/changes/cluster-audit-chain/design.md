@@ -8,6 +8,8 @@ Each realm has one chain. An event's `integrity_hash` is an HMAC over the previo
 
 A guard on the head alone keeps the chain in one piece, but nodes then race for every event. Measured with three nodes and one realm, sign-ins on all three for 30 seconds: 3130, 4 and 7 sign-ins, and one waited 30 seconds. The leader wins every race because its round trip is shorter. With the leader as the only writer: 2100, 1661 and 1665, none refused, the slowest 0.33 seconds.
 
+Pruning and import move the end of the chain too, so a follower sends the leader each batch of them. A prune on a follower that only retried lost every race against the leader's own events.
+
 The per-realm key stays in the audit engine. The cluster layer calls it through the `AuditChainWriter` trait, so `cluster` does not depend on `audit`.
 
 ### 2. The condition on the head stays
@@ -17,6 +19,8 @@ An old leader can still have a write under way when a new one starts. Each write
 ### 3. Waiting events share one entry
 
 One entry per event limits a realm to one event per commit. The leader takes all waiting events of a realm into one entry. An event whose own condition does not hold, or whose rows overlap with an earlier event of the same entry, is written alone, so its refusal does not refuse the others.
+
+An entry stops at 512 events or 1 MiB, counted over events, rows and conditions, so an event above the 4 MiB limit of a cluster write fails alone. The leader looks at the realm again before it writes: an event that waited while its realm was deleted is refused.
 
 An event that waits holds no thread. The first one in the queue gets the turn to write; a waiter that goes away passes the turn on.
 

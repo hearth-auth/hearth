@@ -1,10 +1,9 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use super::*;
 use crate::cluster::{AuditChainWriter, AuditedWrite};
 use crate::core::SystemClock;
-use crate::storage::{EmbeddedStorageEngine, StorageConfig};
+use crate::storage::{ClusterUnavailableCause, EmbeddedStorageEngine, StorageConfig, StorageError};
 
 struct TwoNodes {
     _dir: tempfile::TempDir,
@@ -119,32 +118,41 @@ fn an_import_goes_on_the_chain_that_another_node_extends() {
     nodes.assert_one_chain_of(imported + 3);
 }
 
+fn until_not_busy<T>(mut write: impl FnMut() -> Result<T, AuditError>) -> T {
+    loop {
+        match write().map_err(AuditError::into_storage) {
+            Ok(written) => return written,
+            Err(StorageError::ClusterUnavailable {
+                cause: ClusterUnavailableCause::LeaderBusy,
+                ..
+            }) => std::thread::yield_now(),
+            Err(e) => panic!("write: {e}"),
+        }
+    }
+}
+
 #[test]
-fn nodes_that_append_and_prune_at_once_keep_one_chain() {
+fn nodes_that_append_and_prune_at_once_keep_one_chain_and_a_refused_write_leaves_nothing() {
     let nodes = TwoNodes::new();
     for n in 0..20 {
         nodes.append(&nodes.first, &format!("old-{n}"));
     }
-    let failed = AtomicBool::new(false);
     std::thread::scope(|scope| {
         for engine in [&nodes.first, &nodes.second] {
-            scope.spawn(|| {
+            let nodes = &nodes;
+            scope.spawn(move || {
                 for n in 0..50 {
-                    if engine.append(&nodes.event(&format!("new-{n}"))).is_err() {
-                        failed.store(true, Ordering::SeqCst);
-                    }
+                    until_not_busy(|| engine.append(&nodes.event(&format!("new-{n}"))));
                 }
             });
         }
         scope.spawn(|| {
             for _ in 0..10 {
-                if nodes.second.prune_oldest(&nodes.realm, 1).is_err() {
-                    failed.store(true, Ordering::SeqCst);
-                }
+                let pruned = until_not_busy(|| nodes.second.prune_oldest(&nodes.realm, 1));
+                assert_eq!(pruned, 1);
             }
         });
     });
-    assert!(!failed.load(Ordering::SeqCst), "no write was refused");
     nodes.assert_one_chain_of(110);
 }
 
@@ -155,7 +163,9 @@ async fn a_write_for_another_node_keeps_the_event_and_checks_the_condition() {
     request.metadata = Some(crate::audit::AuditMetadata::of(&"note"));
     let write = AuditedWrite {
         realm: nodes.realm.clone(),
-        event: append::ForwardedEvent::encode(&request).expect("encode"),
+        event: append::ForwardedEvent::of(&request)
+            .and_then(|event| append::encode(&append::LeaderWork::Event(event)))
+            .expect("encode"),
         conditions: vec![Precondition::absent(b"claimed".to_vec())],
         rows: vec![(b"claimed".to_vec(), b"1".to_vec())],
     };

@@ -9,7 +9,7 @@ use crate::audit::types::{AuditEvent, CreateAuditEvent};
 use crate::core::RealmId;
 use crate::storage::{Precondition, StorageError};
 
-use super::append::{Row, MAX_HEAD_CHANGES};
+use super::append::{ForwardedEvent, Row, MAX_HEAD_CHANGES};
 use super::{ChainHead, EmbeddedAuditEngine};
 
 const MAX_EVENTS_PER_ENTRY: usize = 512;
@@ -18,11 +18,16 @@ pub(super) const PEER_WRITERS: usize = 64;
 
 const MAX_BYTES_PER_ENTRY: usize = 1024 * 1024;
 
+const EVENT_OVERHEAD: usize = 512;
+
+const ITEM_OVERHEAD: usize = 64;
+
 #[derive(Debug)]
 enum Answer {
     Written(AuditEvent),
     Refused,
     Alone,
+    NoRealm,
     Failed(StorageError),
 }
 
@@ -55,7 +60,7 @@ impl ChainQueue {
 
     fn join(self: &Arc<Self>, mut write: Waiting) -> oneshot::Receiver<Message> {
         let (reply, answer) = oneshot::channel();
-        write.bytes = write.rows.iter().map(|(k, v)| k.len() + v.len()).sum();
+        write.bytes = entry_bytes(&write);
         write.reply = Some(reply);
         let mut state = self.state();
         state.waiting.push(write);
@@ -66,6 +71,22 @@ impl ChainQueue {
         }
         answer
     }
+}
+
+fn entry_bytes(write: &Waiting) -> usize {
+    let rows = write
+        .rows
+        .iter()
+        .map(|(key, value)| key.len() + value.len());
+    let read = write.conditions.iter();
+    let read = read.map(|c| c.key.len() + c.expected.as_ref().map_or(0, Vec::len));
+    let event = ForwardedEvent::of(&write.request).map_or(0, |event| event.bytes());
+    EVENT_OVERHEAD
+        + event
+        + rows
+            .chain(read)
+            .map(|len| len + ITEM_OVERHEAD)
+            .sum::<usize>()
 }
 
 struct Turn(Option<Arc<ChainQueue>>);
@@ -144,6 +165,7 @@ impl EmbeddedAuditEngine {
         let message = match waiting.await {
             Ok(Message::Answered(Answer::Written(event))) => return Ok(event),
             Ok(Message::Answered(Answer::Refused)) => return Err(AuditError::WriteRefused),
+            Ok(Message::Answered(Answer::NoRealm)) => return Err(AuditError::UnknownRealm),
             Ok(Message::Answered(Answer::Failed(e))) => return Err(AuditError::from(e)),
             Ok(message) => message,
             Err(_) => return Err(AuditError::from(writer_stopped())),
@@ -194,6 +216,7 @@ impl EmbeddedAuditEngine {
         match answer {
             Answer::Written(event) => Ok(event),
             Answer::Refused => Err(AuditError::WriteRefused),
+            Answer::NoRealm => Err(AuditError::UnknownRealm),
             Answer::Failed(e) => Err(AuditError::from(e)),
             Answer::Alone => self.settle(self.append_here(request, conditions, rows)?),
         }
@@ -215,6 +238,14 @@ impl EmbeddedAuditEngine {
 
     fn write_together(&self, realm_id: &RealmId, batch: &[Waiting]) -> Vec<Answer> {
         let all_alone = || batch.iter().map(|_| Answer::Alone).collect();
+        match self.takes_events_of(realm_id) {
+            Ok(true) => {}
+            Ok(false) => return batch.iter().map(|_| Answer::NoRealm).collect(),
+            Err(e) => {
+                let e = e.into_storage();
+                return batch.iter().map(|_| Answer::Failed(copy_of(&e))).collect();
+            }
+        }
         if let [only] = batch {
             let written = self
                 .append_here(&only.request, &only.conditions, &only.rows)
@@ -307,7 +338,7 @@ impl EmbeddedAuditEngine {
     }
 }
 
-fn writer_stopped() -> StorageError {
+pub(super) fn writer_stopped() -> StorageError {
     StorageError::ClusterWriteOutcomeUnknown {
         reason: "the writer of the audit chain stopped".to_string(),
     }

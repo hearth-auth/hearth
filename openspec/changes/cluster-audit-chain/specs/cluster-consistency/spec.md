@@ -21,3 +21,8 @@ Each realm's audit chain SHALL stay one linear chain when any number of nodes re
 - **WHEN** a follower records an audit event and its leader cannot continue the chain
 - **THEN** the request answers `503` with `HEARTH_CLUSTER_UNAVAILABLE`
 - **AND** no node holds the event
+
+#### Scenario: Retention and import on any node under load
+- **WHEN** a node prunes or imports audit events while every node records events in the same realm
+- **THEN** the prune and the import succeed on every node
+- **AND** the chain verifies on every node

@@ -35,7 +35,9 @@ pub(crate) fn encode_event_key(timestamp: Timestamp, seq: u64, event_id: &AuditE
     key
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub(crate) struct EventAddress {
     pub(crate) number: u64,
     pub(crate) time: Timestamp,

@@ -431,6 +431,7 @@ operation, which the checker does not count.
 
 `audit` passed first on 2026-12-23, on the `cluster-audit-chain` change: 600 s, 11,918 acknowledged
 changes on five nodes, and the chain verified on each. It was an expected failure (G4) before.
+The test injects no faults: `tests/cluster_audit_chain.rs` covers a leader that dies.
 
 Last full runs: three consecutive `make jepsen` runs with a 300 s fault phase per test, from
 2026-12-01 11:11 PM to 2026-12-02 2:09 AM EST, on the `test/jepsen-membership` branch with
