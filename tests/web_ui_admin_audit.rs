@@ -4,11 +4,11 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{header, Request};
 use hearth::audit::{AuditEvent, AuditQuery};
-use hearth::core::{RealmId, SessionId, UserId};
+use hearth::core::{OrganizationId, RealmId, SessionId, UserId};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    CreateUserRequest, EmailBranding, EmailService, LoggingEmailSender, SessionContext,
-    UpdateUserRequest, UserStatus,
+    CreateUserRequest, EmailBranding, EmailService, LoggingEmailSender, OrganizationRole,
+    SessionContext, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
@@ -25,6 +25,7 @@ struct Console {
     admin: String,
     realm: RealmId,
     realm_name: String,
+    config: tempfile::TempDir,
 }
 
 impl Console {
@@ -85,6 +86,9 @@ impl Console {
             Arc::new(email),
             std::env::temp_dir(),
         );
+        let config = tempfile::tempdir().expect("config dir");
+        let webhooks =
+            hearth::webhook::EmbeddedWebhookEngine::new(harness.storage_arc(), harness.clock_arc());
         let state = WebState::new(
             harness.identity_arc(),
             harness.rbac_arc(),
@@ -94,6 +98,8 @@ impl Console {
             None,
             harness.clock_arc(),
         )
+        .with_webhook(Arc::new(webhooks))
+        .with_config_path(config.path().join("hearth.yaml"))
         .with_dev_mode(true);
         Self {
             app: web::router(state),
@@ -102,6 +108,7 @@ impl Console {
             harness,
             realm,
             realm_name,
+            config,
         }
     }
 
@@ -125,20 +132,21 @@ impl Console {
     }
 
     async fn submit(&self, path: &str, fields: &str) -> (String, Vec<AuditEvent>) {
+        let request = Request::post(format!("/ui/admin/realms/{}/{path}", self.realm_name))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("{fields}&_csrf={CSRF}")))
+            .expect("request");
+        self.send(request).await
+    }
+
+    async fn send(&self, mut request: Request<Body>) -> (String, Vec<AuditEvent>) {
+        let path = request.uri().path().to_string();
+        request
+            .headers_mut()
+            .insert(header::COOKIE, self.cookie.parse().expect("cookie"));
         let system = RealmId::new(uuid::Uuid::nil());
         let before = [self.events_of(&self.realm), self.events_of(&system)].concat();
-        let response = self
-            .app
-            .clone()
-            .oneshot(
-                Request::post(format!("/ui/admin/realms/{}/{path}", self.realm_name))
-                    .header(header::COOKIE, &self.cookie)
-                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                    .body(Body::from(format!("{fields}&_csrf={CSRF}")))
-                    .expect("request"),
-            )
-            .await
-            .expect("response");
+        let response = self.app.clone().oneshot(request).await.expect("response");
         let status = response.status();
         assert!(
             status.is_success() || status.is_redirection(),
@@ -157,10 +165,15 @@ impl Console {
 
     async fn changes(&self, path: &str, fields: &str, expected: &[&str]) -> String {
         let (location, events) = self.submit(path, fields).await;
+        self.name_the_admin(path, &events, expected);
+        location
+    }
+
+    fn name_the_admin(&self, path: &str, events: &[AuditEvent], expected: &[&str]) {
         let mut actions: Vec<_> = events.iter().map(|e| e.action.as_str()).collect();
         actions.sort_unstable();
         assert_eq!(actions, expected, "{path}: each change has one event");
-        for event in &events {
+        for event in events {
             assert_eq!(
                 event.actor,
                 self.admin,
@@ -168,7 +181,6 @@ impl Console {
                 event.action.as_str()
             );
         }
-        location
     }
 }
 
@@ -352,4 +364,149 @@ async fn an_application_organization_or_realm_change_in_the_console_names_the_ad
 
     console.harness.archive_realm(&console.realm);
     console.changes("delete", "x=1", &["realm_deleted"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_role_or_permission_change_in_the_console_is_recorded() {
+    let console = Console::open().await;
+    let user = console.user("roles@console.test");
+    let id = user.as_uuid();
+    let fields = "name=support&description=&scope_kind=any&permissions=user.read";
+    let role = console
+        .changes("rbac/roles/new", fields, &["role_created"])
+        .await;
+    let role = last_segment(&role).to_string();
+    console
+        .changes(
+            &format!("rbac/roles/{role}/edit"),
+            fields,
+            &["role_updated"],
+        )
+        .await;
+    console
+        .changes(
+            "users/bulk-action",
+            &format!("bulk_action=assign_role&role_id={role}&ids={id}"),
+            &["role_assigned"],
+        )
+        .await;
+    for (action, event) in [
+        ("grant", "user_permission_granted"),
+        ("revoke", "user_permission_revoked"),
+    ] {
+        console
+            .changes(
+                &format!("users/{id}/permissions/{action}"),
+                "permission=user.read&scope=realm",
+                &[event],
+            )
+            .await;
+    }
+
+    let org = console
+        .changes("organizations/new", "name=Org&slug=org", &["org_created"])
+        .await;
+    let org = last_segment(&org).to_string();
+    let org_id = OrganizationId::new(org.parse().expect("org id"));
+    console
+        .harness
+        .identity()
+        .add_member(&console.realm, &org_id, &user, OrganizationRole::Member)
+        .expect("member");
+    let member = format!("organizations/{org}/members/{id}");
+    console
+        .changes(
+            &format!("{member}/rbac/assign"),
+            &format!("role_id={role}"),
+            &["role_assigned"],
+        )
+        .await;
+    let assignment = console
+        .harness
+        .rbac()
+        .list_user_assignments(&console.realm, &user)
+        .expect("assignments")
+        .into_iter()
+        .find(|a| matches!(a.scope, Scope::Org { .. }))
+        .expect("organization assignment");
+    console
+        .changes(
+            &format!("{member}/rbac/{}/unassign", assignment.id.as_uuid()),
+            "x=1",
+            &["role_revoked"],
+        )
+        .await;
+    for (action, event) in [
+        ("grant", "user_permission_granted"),
+        ("revoke", "user_permission_revoked"),
+    ] {
+        console
+            .changes(
+                &format!("{member}/permissions/{action}"),
+                &format!("permission=user.read&scope=org:{org}"),
+                &[event],
+            )
+            .await;
+    }
+    console
+        .changes(
+            &format!("rbac/roles/{role}/delete"),
+            "x=1",
+            &["role_deleted"],
+        )
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_webhook_change_in_the_console_is_recorded_without_its_secrets() {
+    let console = Console::open().await;
+    let fields = "url=https%3A%2F%2F93.184.215.14%2Fhooks%2Fpath-token\
+                  &secret=a-signing-secret-of-32-characters-x&events=user_created&enabled=1";
+    let mut seen = Vec::new();
+    let (_, events) = console.submit("webhooks/new", fields).await;
+    console.name_the_admin("webhooks/new", &events, &["webhook_created"]);
+    let id = events[0].resource_id.clone();
+    seen.extend(events);
+    for (action, expected) in [("edit", "webhook_updated"), ("delete", "webhook_deleted")] {
+        let path = format!("webhooks/{id}/{action}");
+        let (_, events) = console.submit(&path, fields).await;
+        console.name_the_admin(&path, &events, &[expected]);
+        seen.extend(events);
+    }
+    let text = serde_json::to_string(&seen).expect("events");
+    assert!(
+        text.contains("93.184.215.14"),
+        "the host is recorded: {text}"
+    );
+    for secret in ["path-token", "a-signing-secret"] {
+        assert!(!text.contains(secret), "{secret} must not be recorded");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_configuration_change_in_the_console_is_recorded() {
+    let console = Console::open().await;
+    let yaml = format!(
+        "server:\n  trust_forwarded_proto: true\n  trusted_proxies: [\"127.0.0.1\"]\n\
+         security:\n  key_encryption_key: \"{}\"\n\
+         oidc:\n  issuer: \"https://auth.example.test\"\n\
+         email:\n  allow_log_transport_in_production: true\n\
+         realms:\n  other: {{}}\n",
+        "1".repeat(64)
+    );
+    let body: String = form_urlencoded::Serializer::new(String::new())
+        .append_pair("yaml", &yaml)
+        .append_pair("_csrf", CSRF)
+        .finish();
+    let apply = Request::post("/ui/admin/settings/editor/apply")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(body))
+        .expect("request");
+    let (_, events) = console.send(apply).await;
+    console.name_the_admin("apply", &events, &["config_updated"]);
+    let details = events[0].metadata.as_ref().expect("details");
+    let archived = details["archived_realms"].as_array().expect("a list");
+    assert!(archived.iter().any(|r| r == console.realm_name.as_str()));
+    let written = std::fs::read_to_string(console.config.path().join("hearth.yaml"));
+    assert_eq!(written.expect("config file"), yaml);
 }

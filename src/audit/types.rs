@@ -155,6 +155,13 @@ audit_actions! {
     ClusterMemberPromoted => "cluster_member_promoted",
     ClusterMemberRemoved => "cluster_member_removed",
     ClusterMemberReplaced => "cluster_member_replaced",
+    RoleCreated => "role_created",
+    RoleUpdated => "role_updated",
+    RoleDeleted => "role_deleted",
+    WebhookCreated => "webhook_created",
+    WebhookUpdated => "webhook_updated",
+    WebhookDeleted => "webhook_deleted",
+    ConfigUpdated => "config_updated",
 }
 
 impl std::fmt::Display for AuditAction {
@@ -256,7 +263,12 @@ impl AuditAction {
             | Self::AuditLogPruned
             | Self::MfaEnabled
             | Self::ClusterMemberAdded
-            | Self::ClusterMemberPromoted => LogOnly,
+            | Self::ClusterMemberPromoted
+            | Self::RoleCreated
+            | Self::RoleUpdated
+            | Self::WebhookCreated
+            | Self::WebhookUpdated
+            | Self::ConfigUpdated => LogOnly,
             Self::UserDeleted
             | Self::CredentialChanged
             | Self::SessionRevoked
@@ -291,7 +303,9 @@ impl AuditAction {
             | Self::AgentDelegation
             | Self::MfaDisabled
             | Self::ClusterMemberRemoved
-            | Self::ClusterMemberReplaced => FailOperation,
+            | Self::ClusterMemberReplaced
+            | Self::RoleDeleted
+            | Self::WebhookDeleted => FailOperation,
         }
     }
 }

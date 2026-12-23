@@ -363,6 +363,32 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for WebhookForm {
     }
 }
 
+fn record_webhook_change(
+    state: &WebState,
+    session: &super::auth::UiSession,
+    realm_id: &crate::core::RealmId,
+    action: crate::audit::AuditAction,
+    webhook: &crate::webhook::WebhookSubscription,
+) {
+    let host = webhook
+        .url
+        .parse::<axum::http::Uri>()
+        .ok()
+        .and_then(|url| url.host().map(str::to_string));
+    super::record_change(
+        state,
+        session,
+        realm_id,
+        action,
+        ("webhook", webhook.id.as_uuid()),
+        &serde_json::json!({
+            "host": host,
+            "enabled": webhook.enabled,
+            "event_filters": webhook.event_filters,
+        }),
+    );
+}
+
 pub async fn admin_webhook_create_submit(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -430,10 +456,19 @@ pub async fn admin_webhook_create_submit(
     let result = crate::webhook::off_thread::create(&engine, req).await;
 
     match result {
-        Ok(_) => axum::response::Redirect::to(&format!(
-            "/ui/admin/realms/{realm_name}/webhooks?flash=created"
-        ))
-        .into_response(),
+        Ok(webhook) => {
+            record_webhook_change(
+                &state,
+                &session,
+                target.id(),
+                crate::audit::AuditAction::WebhookCreated,
+                &webhook,
+            );
+            axum::response::Redirect::to(&format!(
+                "/ui/admin/realms/{realm_name}/webhooks?flash=created"
+            ))
+            .into_response()
+        }
         Err(e) => {
             tracing::warn!(error = %e, "create webhook failed");
             render_form_error(save_error_message(&e))
@@ -468,11 +503,21 @@ pub async fn admin_webhook_delete(
     let result = crate::webhook::off_thread::delete(&engine, realm_id, wid).await;
 
     match result {
-        Ok(()) => axum::response::Redirect::to(&format!(
-            "/ui/admin/realms/{}/webhooks?flash=deleted",
-            target.0.name()
-        ))
-        .into_response(),
+        Ok(()) => {
+            super::record_change(
+                &state,
+                &session,
+                target.id(),
+                crate::audit::AuditAction::WebhookDeleted,
+                ("webhook", &uuid),
+                &serde_json::json!({}),
+            );
+            axum::response::Redirect::to(&format!(
+                "/ui/admin/realms/{}/webhooks?flash=deleted",
+                target.0.name()
+            ))
+            .into_response()
+        }
         Err(WebhookError::NotFound { .. }) => {
             super::handlers_common::not_found("Webhook not found")
         }
@@ -699,10 +744,19 @@ pub async fn admin_webhook_edit_submit(
     let result = crate::webhook::off_thread::update(&engine, realm_id, wid_clone, req).await;
 
     match result {
-        Ok(_) => axum::response::Redirect::to(&format!(
-            "/ui/admin/realms/{realm_name}/webhooks?flash=updated"
-        ))
-        .into_response(),
+        Ok(webhook) => {
+            record_webhook_change(
+                &state,
+                &session,
+                target.id(),
+                crate::audit::AuditAction::WebhookUpdated,
+                &webhook,
+            );
+            axum::response::Redirect::to(&format!(
+                "/ui/admin/realms/{realm_name}/webhooks?flash=updated"
+            ))
+            .into_response()
+        }
         Err(WebhookError::NotFound { .. }) => {
             super::handlers_common::not_found("Webhook not found")
         }

@@ -233,8 +233,20 @@ async fn finish_user_create(
         .await;
 
     if is_system {
-        if let Err(e) = set_user_admin(state, target.id(), user.id(), true) {
-            tracing::warn!(error = %e, "failed to assign realm.admin to new admin user");
+        match set_user_admin(state, target.id(), user.id(), true) {
+            Ok(()) => super::audit_role_event(
+                state,
+                session,
+                target.id(),
+                user.id(),
+                true,
+                "hearth",
+                "admin",
+                "admin",
+            ),
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to assign realm.admin to new admin user");
+            }
         }
     }
 

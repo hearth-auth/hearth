@@ -19,12 +19,13 @@ Every significant identity operation emits an audit event:
 | Sessions | session created, revoked |
 | Tokens | access token issued, refresh token rotated, token revoked |
 | Clients | OAuth client registered, updated, deleted |
-| Roles / Groups | role created, assigned, unassigned; group created, membership changed |
+| Roles / Groups | role created, updated, deleted, assigned, unassigned; group created, membership changed |
 | Organizations | org created, updated, deleted, member added/removed, invitation sent |
 | Realms | realm created, updated, deleted |
-| Admin | admin API calls, integrity verification |
+| Webhooks | webhook created, updated, deleted |
+| Settings | configuration applied from the console (`config_updated`: `requested` before the file is written, `failed` if it could not be) |
 
-Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID or "system"), `resource_type`, `resource_id`, and an optional `metadata` object.
+Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID or "system"; for a change made in the admin console, the admin's user ID, with the affected user in `metadata.subject`), `resource_type`, `resource_id`, and an optional `metadata` object.
 
 ---
 
@@ -48,7 +49,7 @@ Returns a JSON object:
     {
       "id": "<uuid>",
       "timestamp": 1716163200000000,
-      "action": "user.created",
+      "action": "user_created",
       "actor": "<user-uuid>",
       "resource_type": "user",
       "resource_id": "<user-uuid>",
@@ -63,7 +64,7 @@ Returns a JSON object:
 | Parameter | Description |
 |---|---|
 | `actor` | Filter by actor (user UUID or "system") |
-| `action` | Filter by action name (e.g., `user.created`) |
+| `action` | Filter by action name (e.g., `user_created`) |
 | `start_date` | Start of date range, `YYYY-MM-DD` (inclusive) |
 | `end_date` | End of date range, `YYYY-MM-DD` (inclusive) |
 | `limit` | Max events to return (default 200, max 1 000) |
@@ -80,7 +81,7 @@ script can read the log page by page: start the next request at the timestamp of
 curl https://auth.example.com/admin/api/realms/production/audit/events \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -G \
-  --data-urlencode "action=user.created" \
+  --data-urlencode "action=user_created" \
   --data-urlencode "start_date=2026-05-01" \
   --data-urlencode "limit=100"
 ```
@@ -105,7 +106,7 @@ NDJSON (newline-delimited JSON) is the default and is suitable for streaming int
 ```bash
 curl -s "https://auth.example.com/admin/realms/production/audit/export" \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
-  | jq -r 'select(.action == "user.login_failed") | [.timestamp, .actor, .metadata.ip] | @tsv'
+  | jq -r 'select(.action == "login_failed") | [.timestamp, .actor, .metadata.ip] | @tsv'
 ```
 
 **Example — download CSV:**

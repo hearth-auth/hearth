@@ -325,21 +325,14 @@ pub async fn admin_user_grant_permission(
     };
     match state.rbac.grant_user_permission(target.id(), &grant) {
         Ok(_) => {
-            use crate::audit::{AuditAction, CreateAuditEvent};
-            if let Err(e) = state.audit.append(&CreateAuditEvent {
-                realm_id: target.id().clone(),
-                actor: session.user_id.as_uuid().to_string(),
-                action: AuditAction::UserPermissionGranted,
-                resource_type: "user".to_string(),
-                resource_id: uid.as_uuid().to_string(),
-                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                    "via": "ui",
-                    "permission": grant.permission.as_str(),
-                    "scope": form.scope,
-                }))),
-            }) {
-                tracing::warn!(error = %e, "permission grant audit append failed");
-            }
+            super::record_change(
+                &state,
+                &session,
+                target.id(),
+                crate::audit::AuditAction::UserPermissionGranted,
+                ("user", uid.as_uuid()),
+                &serde_json::json!({ "permission": grant.permission.as_str(), "scope": form.scope }),
+            );
             if is_htmx_request(&headers) {
                 render_permissions_tab(&state, &session, target.id(), target.0.name(), &uid).await
             } else {
@@ -412,21 +405,14 @@ pub async fn admin_user_revoke_permission(
         .revoke_user_permission(target.id(), &uid, &permission, &scope)
     {
         Ok(()) => {
-            use crate::audit::{AuditAction, CreateAuditEvent};
-            if let Err(e) = state.audit.append(&CreateAuditEvent {
-                realm_id: target.id().clone(),
-                actor: session.user_id.as_uuid().to_string(),
-                action: AuditAction::UserPermissionRevoked,
-                resource_type: "user".to_string(),
-                resource_id: uid.as_uuid().to_string(),
-                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                    "via": "ui",
-                    "permission": permission.as_str(),
-                    "scope": form.scope,
-                }))),
-            }) {
-                tracing::warn!(error = %e, "permission revoke audit append failed");
-            }
+            super::record_change(
+                &state,
+                &session,
+                target.id(),
+                crate::audit::AuditAction::UserPermissionRevoked,
+                ("user", uid.as_uuid()),
+                &serde_json::json!({ "permission": permission.as_str(), "scope": form.scope }),
+            );
             if is_htmx_request(&headers) {
                 render_permissions_tab(&state, &session, target.id(), target.0.name(), &uid).await
             } else {

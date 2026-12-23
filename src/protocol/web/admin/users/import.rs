@@ -214,7 +214,7 @@ async fn import_csv_row(
                 return;
             }
         }
-        assign_role_by_slug(state, realm_id, user.id(), role_slug);
+        assign_role_by_slug(state, session, realm_id, user.id(), role_slug);
         summary.updated += 1;
     } else {
         let req = CreateUserRequest {
@@ -230,7 +230,7 @@ async fn import_csv_row(
         };
         match state.identity_as(session).create_user(realm_id, &req).await {
             Ok(user) => {
-                assign_role_by_slug(state, realm_id, user.id(), role_slug);
+                assign_role_by_slug(state, session, realm_id, user.id(), role_slug);
                 summary.created += 1;
             }
             Err(e) => {
@@ -249,6 +249,7 @@ async fn import_csv_row(
 
 fn assign_role_by_slug(
     state: &Arc<WebState>,
+    session: &crate::protocol::web::auth::UiSession,
     realm_id: &crate::core::RealmId,
     user_id: &crate::core::UserId,
     role_slug: &str,
@@ -272,7 +273,19 @@ fn assign_role_by_slug(
         scope: crate::rbac::Scope::Realm,
         assigned_by: None,
     };
-    if let Err(e) = state.rbac.assign_role(realm_id, &req) {
-        tracing::warn!(error = %e, role_slug = %role_slug, "import assign_role failed");
+    match state.rbac.assign_role(realm_id, &req) {
+        Ok(_) => super::audit_role_event(
+            state,
+            session,
+            realm_id,
+            user_id,
+            true,
+            "realm",
+            &realm_id.as_uuid().to_string(),
+            &role.name,
+        ),
+        Err(e) => {
+            tracing::warn!(error = %e, role_slug = %role_slug, "import assign_role failed");
+        }
     }
 }

@@ -40,6 +40,13 @@ pub(super) fn action_label(action: &crate::audit::AuditAction) -> &'static str {
         A::ClusterMemberPromoted => "Cluster Member Promoted",
         A::ClusterMemberRemoved => "Cluster Member Removed",
         A::ClusterMemberReplaced => "Cluster Member Replaced",
+        A::RoleCreated => "Role Created",
+        A::RoleUpdated => "Role Updated",
+        A::RoleDeleted => "Role Deleted",
+        A::WebhookCreated => "Webhook Created",
+        A::WebhookUpdated => "Webhook Updated",
+        A::WebhookDeleted => "Webhook Deleted",
+        A::ConfigUpdated => "Configuration Updated",
         A::GroupCreated => "Group Created",
         A::GroupUpdated => "Group Updated",
         A::GroupDeleted => "Group Deleted",
@@ -176,6 +183,9 @@ pub(super) fn action_category(action: &crate::audit::AuditAction) -> &'static st
         | A::GroupMemberRoleChanged => "Organization",
         A::RoleAssigned
         | A::RoleRevoked
+        | A::RoleCreated
+        | A::RoleUpdated
+        | A::RoleDeleted
         | A::UserPermissionGranted
         | A::UserPermissionRevoked
         | A::TupleWritten
@@ -193,6 +203,10 @@ pub(super) fn action_category(action: &crate::audit::AuditAction) -> &'static st
         | A::ClusterMemberPromoted
         | A::ClusterMemberRemoved
         | A::ClusterMemberReplaced
+        | A::WebhookCreated
+        | A::WebhookUpdated
+        | A::WebhookDeleted
+        | A::ConfigUpdated
         | A::FederationLoginStarted
         | A::FederationLoginCompleted
         | A::FederationAccountLinked

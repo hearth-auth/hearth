@@ -57,7 +57,7 @@ pub mod webhooks;
 pub use abuse::*;
 pub use api_tokens::*;
 pub use approvals::*;
-use audit_events::audit_role_event;
+use audit_events::{audit_role_event, record_change};
 pub use clients::*;
 pub use cursor::PaginationParams;
 use formatting::{format_kib_human, format_micros_human, format_ts, format_ts_relative};

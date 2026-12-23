@@ -92,8 +92,20 @@ pub(super) fn bulk_assign_role(
             scope: crate::rbac::Scope::Realm,
             assigned_by: Some(session.user_id.clone()),
         };
-        if let Err(e) = state.rbac.assign_role(realm_id, &req) {
-            tracing::warn!(error = %e, user_id = %uid.as_uuid(), "bulk assign_role failed");
+        match state.rbac.assign_role(realm_id, &req) {
+            Ok(_) => super::audit_role_event(
+                state,
+                session,
+                realm_id,
+                uid,
+                true,
+                "realm",
+                &realm_id.as_uuid().to_string(),
+                &role_id.as_uuid().to_string(),
+            ),
+            Err(e) => {
+                tracing::warn!(error = %e, user_id = %uid.as_uuid(), "bulk assign_role failed");
+            }
         }
     }
     Redirect::to(&format!(

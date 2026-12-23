@@ -1,10 +1,31 @@
-use std::sync::Arc;
-
 use super::WebState;
+use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::RealmId;
 
+pub(super) fn record_change(
+    state: &WebState,
+    session: &super::auth::UiSession,
+    realm_id: &RealmId,
+    action: AuditAction,
+    (resource_type, resource_id): (&str, &uuid::Uuid),
+    fields: &impl serde::Serialize,
+) {
+    let who = session.as_admin();
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: realm_id.clone(),
+            actor: who.actor.label(),
+            action,
+            resource_type: resource_type.to_string(),
+            resource_id: resource_id.to_string(),
+            metadata: who.metadata.map(|m| m.with(fields)),
+        },
+    );
+}
+
 pub(super) fn audit_role_event(
-    state: &Arc<WebState>,
+    state: &WebState,
     session: &super::auth::UiSession,
     realm_id: &RealmId,
     target_user_id: &crate::core::UserId,
@@ -13,25 +34,21 @@ pub(super) fn audit_role_event(
     object_id: &str,
     role: &str,
 ) {
-    use crate::audit::{AuditAction, CreateAuditEvent};
     let action = if assigned {
         AuditAction::RoleAssigned
     } else {
         AuditAction::RoleRevoked
     };
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: realm_id.clone(),
-        actor: session.user_id.as_uuid().to_string(),
+    record_change(
+        state,
+        session,
+        realm_id,
         action,
-        resource_type: "user".to_string(),
-        resource_id: target_user_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-            "via": "ui",
+        ("user", target_user_id.as_uuid()),
+        &serde_json::json!({
             "object_type": object_type,
             "object_id": object_id,
             "role": role,
-        }))),
-    }) {
-        tracing::warn!(error = %e, "role audit append failed");
-    }
+        }),
+    );
 }

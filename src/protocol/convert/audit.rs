@@ -133,6 +133,13 @@ pub(crate) fn domain_audit_action_to_proto(a: &domain::AuditAction) -> pb::Audit
         domain::AuditAction::ClusterMemberPromoted => pb::AuditAction::ClusterMemberPromoted,
         domain::AuditAction::ClusterMemberRemoved => pb::AuditAction::ClusterMemberRemoved,
         domain::AuditAction::ClusterMemberReplaced => pb::AuditAction::ClusterMemberReplaced,
+        domain::AuditAction::RoleCreated => pb::AuditAction::RoleCreated,
+        domain::AuditAction::RoleUpdated => pb::AuditAction::RoleUpdated,
+        domain::AuditAction::RoleDeleted => pb::AuditAction::RoleDeleted,
+        domain::AuditAction::WebhookCreated => pb::AuditAction::WebhookCreated,
+        domain::AuditAction::WebhookUpdated => pb::AuditAction::WebhookUpdated,
+        domain::AuditAction::WebhookDeleted => pb::AuditAction::WebhookDeleted,
+        domain::AuditAction::ConfigUpdated => pb::AuditAction::ConfigUpdated,
     }
 }
 

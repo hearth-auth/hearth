@@ -890,7 +890,7 @@ pub async fn admin_group_member_add(
                 &target.0,
                 &group_id,
                 "member_add",
-                Some(metadata),
+                Some(&metadata),
             );
             super::templates::redirect_with_flash(
                 &format!(
@@ -959,7 +959,7 @@ pub async fn admin_group_member_remove(
                 &target.0,
                 &group_id,
                 "member_remove",
-                Some(metadata),
+                Some(&metadata),
             );
             if is_htmx {
                 super::templates::htmx_toast_response("Member removed", "success")
@@ -1135,26 +1135,20 @@ fn audit_group_role_event(
     assigned: bool,
     role: &str,
 ) {
-    use crate::audit::{AuditAction, CreateAuditEvent};
+    use crate::audit::AuditAction;
     let action = if assigned {
         AuditAction::RoleAssigned
     } else {
         AuditAction::RoleRevoked
     };
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: realm_id.clone(),
-        actor: session.user_id.as_uuid().to_string(),
+    super::record_change(
+        state,
+        session,
+        realm_id,
         action,
-        resource_type: "group".to_string(),
-        resource_id: group_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-            "via": "ui",
-            "subject_type": "group",
-            "role": role,
-        }))),
-    }) {
-        tracing::warn!(error = %e, "group role audit append failed");
-    }
+        ("group", group_id.as_uuid()),
+        &serde_json::json!({ "subject_type": "group", "role": role }),
+    );
 }
 
 fn audit_group_event(
@@ -1163,9 +1157,9 @@ fn audit_group_event(
     target_realm: &Realm,
     group_id: &GroupId,
     op: &'static str,
-    extra_metadata: Option<serde_json::Value>,
+    extra_metadata: Option<&serde_json::Value>,
 ) {
-    use crate::audit::{AuditAction, CreateAuditEvent};
+    use crate::audit::AuditAction;
     let action = match op {
         "create" => AuditAction::GroupCreated,
         "update" => AuditAction::GroupUpdated,
@@ -1174,17 +1168,14 @@ fn audit_group_event(
         "member_remove" => AuditAction::GroupMemberRemoved,
         _ => return,
     };
-    let metadata = extra_metadata.unwrap_or_else(|| serde_json::json!({ "via": "ui" }));
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: target_realm.id().clone(),
-        actor: session.user_id.as_uuid().to_string(),
+    super::record_change(
+        state,
+        session,
+        target_realm.id(),
         action,
-        resource_type: "group".to_string(),
-        resource_id: group_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
-    }) {
-        tracing::warn!(error = %e, "group admin audit append failed");
-    }
+        ("group", group_id.as_uuid()),
+        &extra_metadata,
+    );
 }
 
 fn build_realm_available_roles(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {

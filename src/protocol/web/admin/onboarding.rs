@@ -469,6 +469,7 @@ fn render_step_invite_error(
 
 fn grant_onboarding_realm_admin(
     state: &WebState,
+    session: &super::auth::UiSession,
     realm_id: &RealmId,
     realm_name: &str,
     user: &User,
@@ -502,6 +503,16 @@ fn grant_onboarding_realm_admin(
         tracing::error!(error = %e, "onboarding: assign realm.admin failed");
         return Err(format!("Failed to assign admin role: {e}"));
     }
+    super::audit_role_event(
+        state,
+        session,
+        realm_id,
+        user.id(),
+        true,
+        "hearth",
+        "admin",
+        "admin",
+    );
     Ok(())
 }
 
@@ -623,7 +634,9 @@ pub async fn admin_onboarding_invite_post(
     };
 
     if role == "admin" {
-        if let Err(msg) = grant_onboarding_realm_admin(&state, &realm_id, &realm_name, &user) {
+        if let Err(msg) =
+            grant_onboarding_realm_admin(&state, &session, &realm_id, &realm_name, &user)
+        {
             return render_step_invite_error(
                 &state,
                 &session,

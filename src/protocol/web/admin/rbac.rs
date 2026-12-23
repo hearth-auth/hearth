@@ -485,6 +485,18 @@ pub async fn admin_org_member_unassign_role(
     let assignment_id = crate::rbac::AssignmentId::new(assign_uuid);
     match state.rbac.unassign_role(target.id(), &assignment_id) {
         Ok(()) => {
+            super::record_change(
+                &state,
+                &session,
+                target.id(),
+                crate::audit::AuditAction::RoleRevoked,
+                ("user", user_id.as_uuid()),
+                &serde_json::json!({
+                    "object_type": "organization",
+                    "object_id": oid,
+                    "assignment_id": aid,
+                }),
+            );
             if is_htmx_request(&headers) {
                 if let Ok(Some(m)) = state
                     .identity
@@ -559,6 +571,17 @@ pub async fn admin_org_member_grant_perm(
     };
     match state.rbac.grant_user_permission(target.id(), &grant) {
         Ok(_) => {
+            super::record_change(
+                &state,
+                &session,
+                target.id(),
+                crate::audit::AuditAction::UserPermissionGranted,
+                ("user", user_id.as_uuid()),
+                &serde_json::json!({
+                    "permission": grant.permission.as_str(),
+                    "scope": grant.scope,
+                }),
+            );
             if is_htmx_request(&headers) {
                 if let Ok(Some(m)) = state
                     .identity
@@ -634,6 +657,14 @@ pub async fn admin_org_member_revoke_perm(
         .revoke_user_permission(target.id(), &user_id, &permission, &scope)
     {
         Ok(()) => {
+            super::record_change(
+                &state,
+                &session,
+                target.id(),
+                crate::audit::AuditAction::UserPermissionRevoked,
+                ("user", user_id.as_uuid()),
+                &serde_json::json!({ "permission": permission.as_str(), "scope": scope }),
+            );
             if is_htmx_request(&headers) {
                 if let Ok(Some(m)) = state
                     .identity
@@ -925,12 +956,22 @@ pub async fn admin_role_create_submit(
     };
 
     match state.rbac.create_role(target.id(), &req) {
-        Ok(role) => Redirect::to(&format!(
-            "/ui/admin/realms/{}/rbac/roles/{}",
-            realm_name,
-            role.id.as_uuid(),
-        ))
-        .into_response(),
+        Ok(role) => {
+            super::record_change(
+                &state,
+                &session,
+                target.id(),
+                crate::audit::AuditAction::RoleCreated,
+                ("role", role.id.as_uuid()),
+                &serde_json::json!({ "name": role.name, "permissions": role.permissions }),
+            );
+            Redirect::to(&format!(
+                "/ui/admin/realms/{}/rbac/roles/{}",
+                realm_name,
+                role.id.as_uuid(),
+            ))
+            .into_response()
+        }
         Err(crate::rbac::RbacError::DuplicateRoleName) => {
             let mut tpl = RoleNewTemplate::blank(realm_name, &session, &state);
             tpl.error = Some("A role with that name already exists in this realm.".to_string());
@@ -1178,12 +1219,22 @@ pub async fn admin_role_edit_submit(
     };
 
     match state.rbac.update_role(target.id(), &role_id, &req) {
-        Ok(_) => Redirect::to(&format!(
-            "/ui/admin/realms/{}/rbac/roles/{}",
-            realm_name,
-            role_id.as_uuid(),
-        ))
-        .into_response(),
+        Ok(role) => {
+            super::record_change(
+                &state,
+                &session,
+                target.id(),
+                crate::audit::AuditAction::RoleUpdated,
+                ("role", role_id.as_uuid()),
+                &serde_json::json!({ "name": role.name, "permissions": role.permissions }),
+            );
+            Redirect::to(&format!(
+                "/ui/admin/realms/{}/rbac/roles/{}",
+                realm_name,
+                role_id.as_uuid(),
+            ))
+            .into_response()
+        }
         Err(crate::rbac::RbacError::RoleNotFound) => {
             super::handlers_common::not_found("Role not found")
         }
@@ -1238,6 +1289,14 @@ pub async fn admin_role_delete(
 
     match state.rbac.delete_role(target.id(), &role_id, true) {
         Ok(()) => {
+            super::record_change(
+                &state,
+                &session,
+                target.id(),
+                crate::audit::AuditAction::RoleDeleted,
+                ("role", role_id.as_uuid()),
+                &serde_json::json!({}),
+            );
             Redirect::to(&format!("/ui/admin/realms/{realm_name}/rbac/roles")).into_response()
         }
         Err(crate::rbac::RbacError::RoleNotFound) => {
