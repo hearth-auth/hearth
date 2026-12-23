@@ -7,6 +7,10 @@ All notable changes to `hearth-go` are documented here.
 ### Security
 - The discovery and JWKS responses are read with a 1 MiB cap, so a malfunctioning or hostile
   endpoint cannot exhaust client memory (`*DiscoveryError` / `*JWKSFetchError` when exceeded).
+- Every discovered endpoint must share the client base URL's origin and use `https`; plaintext
+  `http` is accepted only on a loopback address (`localhost` and `127.0.0.1` are treated as one
+  origin). A discovery document that points the token, JWKS or another endpoint at a different
+  host, or serves one over plaintext on a public host, is refused with `*DiscoveryError`.
 - An empty organization on a permission check no longer fails open. A `CheckPermissionRequest`
   with an empty `OrganizationID` was sent with no `organization_id`, so Hearth answered for no
   organization (an unscoped decision) instead of refusing it. The field is now a `*string`

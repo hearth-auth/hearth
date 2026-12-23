@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -163,11 +165,68 @@ func (c *Client) fetchDiscovery(ctx context.Context) error {
 			Cause: fmt.Errorf("the discovery document names no endpoints"),
 		}
 	}
+	if err := validateDiscoveryEndpoints(&doc, c.baseURL); err != nil {
+		return &DiscoveryError{URL: discURL, Cause: err}
+	}
 
 	c.discMu.Lock()
 	defer c.discMu.Unlock()
 	c.discDoc = &doc
 	return nil
+}
+
+// validateDiscoveryEndpoints refuses a discovery document that points any
+// endpoint at an origin other than the client's base URL, or that serves one
+// over plain http on a non-loopback host. Endpoint paths may differ from the
+// base URL (a realm issuer sits under it); only scheme, host and port must
+// match, so a document cannot redirect token or JWKS traffic to another host.
+func validateDiscoveryEndpoints(doc *oidcDiscovery, baseURL string) error {
+	base, err := url.Parse(baseURL)
+	if err != nil {
+		return fmt.Errorf("invalid base URL %q: %w", baseURL, err)
+	}
+	for _, ep := range []struct{ name, raw string }{
+		{"issuer", doc.Issuer},
+		{"jwks_uri", doc.JwksURI},
+		{"token_endpoint", doc.TokenEndpoint},
+		{"device_authorization_endpoint", doc.DeviceAuthorizationEndpoint},
+		{"introspection_endpoint", doc.IntrospectionEndpoint},
+		{"userinfo_endpoint", doc.UserinfoEndpoint},
+	} {
+		if ep.raw == "" {
+			continue
+		}
+		u, err := url.Parse(ep.raw)
+		if err != nil {
+			return fmt.Errorf("discovery %s is not a valid URL: %w", ep.name, err)
+		}
+		if !sameOrigin(u, base) {
+			return fmt.Errorf("discovery %s %q is not on the client base URL origin %q://%s", ep.name, ep.raw, base.Scheme, base.Host)
+		}
+		if u.Scheme != "https" && !isLoopbackHost(u.Hostname()) {
+			return fmt.Errorf("discovery %s %q must use https (or http on a loopback address)", ep.name, ep.raw)
+		}
+	}
+	return nil
+}
+
+// sameOrigin reports whether u shares scheme, host and port with base. The
+// loopback forms localhost and 127.0.0.1 reach the same server, so either is
+// accepted for the other on the same port (a token issued under one is still
+// checked against the configured issuer elsewhere).
+func sameOrigin(u, base *url.URL) bool {
+	if u.Scheme == base.Scheme && u.Host == base.Host {
+		return true
+	}
+	return isLoopbackHost(u.Hostname()) && isLoopbackHost(base.Hostname()) && u.Port() == base.Port()
+}
+
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // VerifyToken verifies a JWT using JWKS-based Ed25519/EdDSA local signature
