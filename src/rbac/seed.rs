@@ -110,6 +110,11 @@ struct SeedRoleSpec {
     scope_kind: RoleScopeKind,
 }
 
+#[must_use]
+pub fn is_built_in_role(name: &str) -> bool {
+    SEED_ROLES.iter().any(|role| role.name == name)
+}
+
 const SEED_ROLES: &[SeedRoleSpec] = &[
     SeedRoleSpec {
         name: "realm.admin",

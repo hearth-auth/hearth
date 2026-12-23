@@ -73,12 +73,20 @@ fn run_import(
     };
     let (identity, _, rbac) = build_all_engines(&storage, kek)?;
 
-    print_migration_report(&import(identity, rbac, requested_realm)?);
+    let report = import(identity, rbac, requested_realm)?;
+    print_migration_report(&report);
     if dry_run {
         tracing::info!(
             "dry run: nothing was written; users and applications that are already in your data \
              directory were not compared"
         );
+    }
+    if report.failures > 0 {
+        return Err(format!(
+            "{} item(s) of the export failed; the warnings above name them",
+            report.failures
+        )
+        .into());
     }
     Ok(())
 }
@@ -189,6 +197,17 @@ fn print_migration_report(report: &MigrationReport) {
         "  role assignments:      {}",
         report.role_assignments_written
     );
+    if !report.applications.is_empty() {
+        tracing::info!("Client IDs, to change in the configuration of each application:");
+        for app in &report.applications {
+            tracing::info!(
+                "  {}: '{}' is now {}",
+                app.name,
+                app.source_client_id,
+                app.client_id
+            );
+        }
+    }
     if !report.warnings.is_empty() {
         tracing::info!("Warnings:");
         for w in &report.warnings {

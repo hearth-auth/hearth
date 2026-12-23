@@ -7,7 +7,7 @@
 This guide walks you through moving an existing Keycloak deployment to Hearth. You will export your Keycloak data, import it into Hearth's embedded storage, verify the result, and update your application configuration.
 
 :::note[Scope of this guide]
-Keycloak realm exports produced by Keycloak 21 and later. The importer handles PBKDF2-SHA256 and PBKDF2-SHA512 password credentials natively. Users with bcrypt or other hashes are imported without a credential and must reset their passwords on first login.
+Keycloak realm exports produced by Keycloak 21 and later. The importer handles PBKDF2-SHA256 password credentials natively. Users with another hash are imported without a password and must set a new one. This includes PBKDF2-SHA512 and Argon2, the defaults of Keycloak 24 and later.
 :::
 
 :::tip[Runnable example]
@@ -108,7 +108,11 @@ hearth migrate keycloak \
 | `--config <path>` | Read `security.key_encryption_key` from this `hearth.yaml`. `HEARTH_KEK` takes precedence. |
 | `--dry-run` | Validate without writing (see Step 2). |
 
-The command prints the same migration report as the dry run, but this time all records are written to the WAL. The operation is atomic at the record level — if the process is interrupted mid-import, WAL replay on next startup discards any incomplete records and you can re-run the import.
+The command prints the same migration report as the dry run, but this time all records are written to the WAL. 
+
+An import that stops half way is not live: until the last record is written, the realm has the name `<realm>-unfinished-import`. Run the same command again. It deletes the unfinished realm and imports everything from the start. A finished import is never replaced: a second run stops with a duplicate realm error.
+
+The command ends with exit code 1 when a user, an application or a role assignment in the file failed. The rest is imported, and the warnings name each failure.
 
 ---
 
@@ -118,9 +122,9 @@ The Keycloak importer (`src/identity/migration/keycloak.rs`) processes:
 
 - **Realm** — name, ID, and basic configuration
 - **Users** — email, given name, family name, email-verified flag, enabled/disabled status
-- **Password credentials** — PBKDF2-SHA256 and PBKDF2-SHA512 are preserved verbatim as PHC strings. Hearth verifies them natively without re-hashing. On the user's next successful login, Hearth transparently upgrades the credential to Argon2id.
+- **Password credentials** — PBKDF2-SHA256 is preserved verbatim as a PHC string. Hearth verifies it natively without re-hashing. On the user's next successful login, Hearth transparently upgrades the credential to Argon2id.
 - **Realm roles** — created and assigned to the users who held them in Keycloak
-- **OAuth clients** — client ID, redirect URIs, grant types, and confidential/public designation
+- **OAuth clients** — redirect URIs, sign-in with the authorization code, service accounts, and confidential/public designation. The clients that Keycloak makes for itself (`account`, `admin-cli` and others) and SAML clients are not imported
 - **Second factor** — an authenticator app (TOTP, SHA-1, 6 digits, 30 seconds, 20-byte secret) keeps working when the export contains its secret
 - **Required actions** — `VERIFY_EMAIL`, `UPDATE_PASSWORD` and `CONFIGURE_TOTP` (see [Required Actions](#required-actions))
 
@@ -131,6 +135,16 @@ Three things to know before you switch traffic:
 - **Every client is imported as a third party application.** Its tokens carry only the permissions of the scopes that it requests, and users see a consent page unless the export says `"consentRequired": false`. The report lists the applications that have no consent page. After the import, set the trust level of your own applications to `first_party` in the admin console or the admin API.
 
 The command prints each user's required actions and credentials that it cannot carry over.
+
+### Role names
+
+A Hearth role name has only letters, digits, `.`, `_` and `-`. The import writes `-` for every other character and names each changed role: `Billing Admin` becomes `Billing-Admin`. An imported role has no permissions until you give it some.
+
+The import stops before it writes anything when a role has the name of a built-in Hearth role, such as `realm.admin`, or when two roles would get the same name. Rename these roles in the file.
+
+### Applications
+
+The client ID of an application changes. The report lists the old and the new client ID of each application: put the new one into the configuration of the application. Every imported application must use PKCE. For an application that cannot, set `require_pkce` to `false` after the import. The report also names the settings that are not imported.
 
 ---
 
@@ -322,7 +336,7 @@ The importer skips four categories of Keycloak data that have no direct equivale
 
 **Why not imported:** Hearth uses realm-scoped roles only. There is no per-client role namespace. Client roles would conflict with or shadow realm roles of the same name across multiple clients.
 
-**Workaround:** Recreate client roles as realm roles using a naming convention that encodes the client. For example, use `my-app:billing-admin` instead of `billing-admin` scoped to `my-app`. Assign those roles to the same users who held them in Keycloak:
+**Workaround:** Recreate client roles as realm roles using a naming convention that encodes the client. For example, use `my-app.billing-admin` instead of `billing-admin` scoped to `my-app`. Assign those roles to the same users who held them in Keycloak:
 
 ```bash
 curl -X POST \
@@ -572,8 +586,8 @@ permissions. Map them manually in the admin UI:
 
 **"User can't log in after migration"**
 
-PBKDF2 credentials are imported and verified natively — they do not require a
-password reset. If login fails, check:
+PBKDF2-SHA256 credentials are imported and verified natively — they do not require a
+password reset. The report names the users whose password was not imported. If login fails, check:
 - The user's account status (may be `inactive` if exported from Keycloak as disabled)
 - Whether the user has a pending step: verify the address, set a password or set up a second factor
 
@@ -591,4 +605,4 @@ Because the Hearth import writes to a separate data directory and Keycloak is un
 1. Stop traffic to Hearth.
 2. Route traffic back to Keycloak.
 3. Investigate the issue.
-4. Re-run the import after fixing the problem (the import is idempotent for most records).
+4. Delete the data directory of the import, fix the problem and run the import again.
