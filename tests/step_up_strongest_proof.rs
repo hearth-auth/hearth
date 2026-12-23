@@ -624,7 +624,13 @@ impl Rig {
             .register_idp(&provider(&self.realm, &idp))
             .expect("register provider");
         identity
-            .link_external_identity(&self.realm, &self.user, &idp, "outside-user")
+            .link_external_identity(
+                &self.realm,
+                &self.user,
+                &idp,
+                &provider(&self.realm, &idp).issuer,
+                "outside-user",
+            )
             .expect("link");
         idp
     }

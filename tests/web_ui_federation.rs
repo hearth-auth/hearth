@@ -1901,6 +1901,13 @@ fn a_user_without_an_address_can_start_again_after_the_link_is_gone() {
     answer(&rig, &stub, "first", "no-mail", "");
     let before = linked(&rig, "no-mail").expect("an account");
     rig.identity
+        .set_password(
+            &rig.realm_id,
+            &before,
+            &CleartextPassword::from_string("another-way-to-sign-in".to_string()),
+        )
+        .expect("another way to sign in");
+    rig.identity
         .unlink_external_identity(&rig.realm_id, &before, &rig.idp_id)
         .expect("unlink");
 

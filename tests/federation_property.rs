@@ -122,6 +122,10 @@ proptest! {
                         attributes: BTreeMap::new(),
             }).unwrap();
 
+            h.identity().set_password(&realm, user.id(), &hearth::identity::CleartextPassword::from_string(
+                "another-way-to-sign-in".to_string(),
+            )).unwrap();
+
             h.identity().link_external_identity(&realm, user.id(), &idp, ISSUER, &sub).unwrap();
             h.identity().unlink_external_identity(&realm, user.id(), &idp).unwrap();
 

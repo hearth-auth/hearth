@@ -238,7 +238,7 @@ If your Keycloak deployment uses SAML — either as a Service Provider consuming
 
 | Behavior | Keycloak | Hearth |
 |---|---|---|
-| **Decompression bomb protection** | Not enforced by default; HTTP-Redirect binding inflates without a byte ceiling | Enforced: DEFLATE inflation is capped at 1 MiB on all bindings. Oversized payloads are rejected before XML parsing. |
+| **Decompression bomb protection** | Not enforced by default; HTTP-Redirect binding inflates without a byte ceiling | Not needed: Hearth accepts responses by form post only and never decompresses them |
 | **Assertion expiry required** | Configurable; assertions without `NotOnOrAfter` are accepted by default | Enforced: assertions without `NotOnOrAfter` are rejected unconditionally. |
 | **Audience/destination validation** | Validated against the `Host` request header (attacker-controllable) | Validated against `onboarding.base_url`. **Operators must set this in production** (see below). |
 | **`want_assertions_signed`** | Configurable per IdP; enforcement is optional | Configurable per IdP connector (`want_assertions_signed: true`). When set to `true`, assertion-level signatures are required and the connector rejects unsigned assertions even if the outer `<Response>` is signed. |

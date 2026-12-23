@@ -418,8 +418,8 @@ signed in there, so this usually ends without a question, on the account page.
 
 Regardless of configuration, Hearth enforces the following SAML protections:
 
-- **DEFLATE decompression limit:** inbound `SAMLRequest`/`SAMLResponse` payloads are
-  bounded to 1 MiB of decompressed output, preventing decompression bomb denial-of-service.
+- **No compressed messages come in:** Hearth reads a `SAMLResponse` from a form post only and never
+  decompresses it, so a small message cannot unpack into a large one.
 - **`Conditions/NotOnOrAfter` required:** assertions without an expiry upper bound are
   rejected unconditionally — an unbounded assertion is replayable indefinitely.
 - **One source per user field:** an attribute may occur more than once in an assertion, as

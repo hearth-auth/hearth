@@ -6,7 +6,6 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::types::{OrganizationRole, User};
-use crate::storage::Precondition;
 
 use super::user_write::LinkedRows;
 use super::{audit_metadata, EmbeddedIdentityEngine};
@@ -422,23 +421,19 @@ impl FederationEngine for EmbeddedIdentityEngine {
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
         let forward_key = keys::encode_federation_ext_fwd_key(user_id, idp_id);
-        loop {
-            let held = self
-                .storage
-                .get(realm_id, &forward_key)
-                .map_err(Self::storage_err)?
-                .ok_or(IdentityError::FederationNotLinked)?;
-            let external_sub =
-                std::str::from_utf8(&held).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            let reverse_key = keys::encode_federation_ext_key(idp_id, external_sub);
-            let unchanged = Precondition::unchanged(forward_key.clone(), held);
-            let rows = [reverse_key, forward_key.clone()];
-            if self.write_if(realm_id, &[unchanged], &[], &rows)? {
-                break;
-            }
-        }
+        self.remove_sign_in_way(
+            realm_id,
+            user_id,
+            &forward_key,
+            |held| {
+                let external_sub =
+                    std::str::from_utf8(held).map_err(|e| IdentityError::Serialization {
+                        reason: e.to_string(),
+                    })?;
+                Ok(vec![keys::encode_federation_ext_key(idp_id, external_sub)])
+            },
+            || IdentityError::FederationNotLinked,
+        )?;
         self.record_audit(
             realm_id,
             None,
