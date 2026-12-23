@@ -9,7 +9,6 @@ pub struct TestEmailForm {
 pub async fn admin_test_email(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
-    target: TargetRealm,
     FriendlyForm(form): FriendlyForm<TestEmailForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -25,7 +24,7 @@ pub async fn admin_test_email(
         Some(email_service) => {
             let realm_branding = state
                 .identity
-                .get_realm(target.id())
+                .get_realm(&session.realm_id)
                 .await
                 .ok()
                 .flatten()

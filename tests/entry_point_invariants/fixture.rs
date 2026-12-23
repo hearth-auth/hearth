@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::{to_bytes, Body};
@@ -10,15 +9,11 @@ use hearth::core::{ClientId, OrganizationId, RealmId, UserId};
 use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
 use hearth::identity::federation::{FederationHttpTransport, StubFederationTransport};
 use hearth::identity::onboarding::OnboardingService;
-use hearth::identity::pre_token_webhook::{
-    PreTokenWebhookError, PreTokenWebhookResponse, PreTokenWebhookTransport,
-};
 use hearth::identity::{
     ApplicationStatus, CleartextPassword, ClientTrustLevel, CreateOrganizationRequest,
     CreateRealmRequest, CreateUserRequest, OAuthClient, OrganizationRole, OrganizationStatus,
-    PreTokenWebhookConfig, PreTokenWebhookErrorPolicy, RealmConfig, RegisterClientRequest,
-    SessionContext, SigningKey, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
-    UpdateUserRequest, User, UserStatus,
+    RealmConfig, RegisterClientRequest, SessionContext, SigningKey, UpdateClientRequest,
+    UpdateOrganizationRequest, UpdateRealmRequest, UpdateUserRequest, User, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
@@ -50,32 +45,6 @@ pub enum Violation {
     UserLocked,
     ClientArchived,
     MfaRequired,
-    WebhookDenies,
-}
-
-#[derive(Default)]
-pub struct SwitchHook {
-    fail: AtomicBool,
-}
-
-impl PreTokenWebhookTransport for SwitchHook {
-    fn fire(
-        &self,
-        _url: &str,
-        _timeout_ms: u64,
-        _body: &[u8],
-        _hmac_sig: Option<&str>,
-    ) -> Result<PreTokenWebhookResponse, PreTokenWebhookError> {
-        if self.fail.load(Ordering::SeqCst) {
-            Err(PreTokenWebhookError::TransportError {
-                reason: "the test webhook denies".to_string(),
-            })
-        } else {
-            Ok(PreTokenWebhookResponse {
-                extra_claims: hearth::core::CustomClaims::new(),
-            })
-        }
-    }
 }
 
 #[derive(Default)]
@@ -121,18 +90,12 @@ pub struct Fx {
     pub web: axum::Router,
     pub rest: axum::Router,
     pub outbox: Arc<Outbox>,
-    pub hook: Arc<SwitchHook>,
     pub upstream: Arc<StubFederationTransport>,
 }
 
 #[allow(clippy::too_many_lines)]
 pub async fn fixture() -> Fx {
-    let hook = Arc::new(SwitchHook::default());
-    let h = common::TestHarness::in_process_with_pre_token_transport(
-        Arc::clone(&hook) as Arc<dyn PreTokenWebhookTransport>
-    )
-    .await
-    .expect("harness");
+    let h = common::TestHarness::in_process().await.expect("harness");
     let realm_name = format!("inv-{}", uuid::Uuid::new_v4().simple());
     let realm = h
         .identity()
@@ -141,12 +104,6 @@ pub async fn fixture() -> Fx {
             config: Some(RealmConfig {
                 mfa_required: Some(false).into(),
                 max_failed_logins: Some(3),
-                pre_token_webhook: Some(PreTokenWebhookConfig {
-                    url: "https://hooks.example.com/pre-token".to_string(),
-                    timeout_ms: 1000,
-                    on_error: PreTokenWebhookErrorPolicy::FailClosed,
-                    hmac_secret: Some("invariant-webhook-secret".to_string()),
-                }),
                 ..RealmConfig::default()
             }),
         })
@@ -309,7 +266,6 @@ pub async fn fixture() -> Fx {
         web,
         rest,
         outbox,
-        hook,
         upstream,
     }
 }
@@ -514,7 +470,6 @@ impl Fx {
                 .expect("archive client");
             }
             Violation::MfaRequired => self.edit_realm(|c| c.mfa_required = Some(true).into()),
-            Violation::WebhookDenies => self.hook.fail.store(true, Ordering::SeqCst),
         }
     }
 

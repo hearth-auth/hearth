@@ -182,7 +182,7 @@ whose target state already holds is not refused: it answers success.
 | `HEARTH_CONSENT_TICKET_INVALID` | Consent ticket is invalid or expired. |
 | `HEARTH_CONSENT_SCOPE_NOT_REQUESTED` | Approved scope was not in the original authorization request. |
 | `HEARTH_CONSENT_NOT_FOUND` | No consent record exists for this client. |
-| `HEARTH_CLIENT_MISMATCH` | `POST /authorize` named a client the bearer token was not issued to. A token may authorize only the client it was issued to; a first-party session token only a first-party client. |
+| `HEARTH_CLIENT_MISMATCH` | `POST /authorize` named a client the bearer token was not issued to. A token may authorize only the client it was issued to; a first-party session token only a first-party client. A delegated token (one that carries `act`) may authorize no client. |
 
 ### Federation
 

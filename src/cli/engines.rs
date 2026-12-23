@@ -6,7 +6,7 @@ use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, OidcConfig, TokenConfig,
 };
-use hearth::rbac::{EmbeddedRbacEngine, SvBumper};
+use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 pub(crate) fn cli_storage_config(data_dir: &std::path::Path) -> StorageConfig {
@@ -127,7 +127,6 @@ pub(crate) fn build_all_engines_with(
         Arc::clone(&rbac),
         Arc::clone(&audit),
     )?);
-    raw_rbac.init_sv_bumper(&(Arc::clone(&raw_identity) as Arc<dyn SvBumper>));
     let identity = raw_identity as Arc<dyn hearth::identity::IdentityEngine>;
     Ok((identity, Arc::clone(&audit), rbac))
 }
@@ -161,7 +160,6 @@ pub(crate) fn build_engines(
         Arc::clone(&rbac),
         Arc::clone(&audit),
     )?);
-    raw_rbac.init_sv_bumper(&(Arc::clone(&raw_identity) as Arc<dyn SvBumper>));
     let identity = raw_identity as Arc<dyn hearth::identity::IdentityEngine>;
     Ok((identity, rbac))
 }

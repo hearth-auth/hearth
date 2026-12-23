@@ -25,7 +25,7 @@ include those it holds only through an organization-scoped role or grant. The ru
   `DELETE /admin/organizations/{id}/members/{user_id}/roles/{role_name}`;
 - group membership: `POST /admin/groups/{id}/members`, for the user, or for every user the added
   group holds at any depth;
-- sign-out and consents: `DELETE /admin/sessions/{id}`, `POST /admin/sessions/{id}/sv-bump`,
+- sign-out and consents: `DELETE /admin/sessions/{id}`,
   `DELETE /admin/users/{id}/consents/{client_id}`;
 - organizations: `DELETE /admin/organizations/{id}` and SCIM `DELETE /Groups/{id}` (every member
   of the organization), and SCIM `PUT`/`PATCH /Groups/{id}` (every member the change
@@ -572,13 +572,13 @@ Creates a new OAuth client. Body fields:
 | `client_name` | ✅ | Human-readable name |
 | `redirect_uris` | — | Allowed redirect URIs (required for `authorization_code` clients) |
 | `grant_types` | — | Array: `authorization_code`, `client_credentials`, `refresh_token`, `device_code` |
-| `client_secret` | — | Ignored: this endpoint registers public clients and discards any supplied secret (HEA-1750). For a confidential client, register it with DCR (`POST /register`) or the admin console's new-application form, which issue a Hearth-generated secret. The console's *Regenerate secret* only rotates the secret of a client that is already confidential; it refuses a public client, so it cannot turn a client created here into a confidential one. |
+| `token_endpoint_auth_method` | — | `client_secret_basic` or `client_secret_post` for a confidential client: Hearth generates the secret and returns it once, as `client_secret`. `private_key_jwt` needs `jwks`. Omitted: a public client. A caller-chosen `client_secret` is refused with `422`. |
 | `access_token_authorization` | — | Authorization mode: `"EMBEDDED"` (default), `"INTROSPECTION"`, `"DECISION"` |
 | `trust_level` | — | `"first_party"` or `"third_party"` (default); any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
 
 The `access_token_authorization` field controls how resource servers resolve permissions for tokens issued to this client. See [Token Authorization Modes](rbac.md#token-authorization-modes) for semantics.
 
-> **Security note:** Dynamic Client Registration (`POST /register`) ignores any `trust_level` supplied by the caller and always stores `"third_party"`. Only a caller with `hearth.admin` can grant `"first_party"` trust via this endpoint.
+> **Security note:** Dynamic Client Registration (`POST /register`) refuses a body with `trust_level` and always stores `"third_party"`. Only a caller with `hearth.admin` can grant `"first_party"` trust via this endpoint.
 
 **First-party apps need `hearth.admin`.** A first-party app gets the full permissions of everyone who signs in to it, without a consent screen. So creating one, making an app first-party, and changing, deleting or regenerating the secret of one need `hearth.admin`; other callers get `403`. `hearth.clients.admin` is enough to manage third-party apps and to read all apps.
 
@@ -617,14 +617,14 @@ Updates a client. All fields are optional; omitted fields are unchanged.
 | Field | Description |
 |---|---|
 | `client_name` | New display name |
-| `redirect_uris` | Replacement redirect URI list |
-| `grant_types` | Replacement grant-type list |
+| `redirect_uris` | Replacement redirect URI list. An empty list is refused with `400` for a client whose grant types need a redirect URI. |
+| `grant_types` | Replacement grant-type list. An empty list is refused with `400`. |
 | `backchannel_logout_uri` | Back-channel logout URI; `null` clears it |
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
 | `post_logout_redirect_uris` | Replacement post-logout redirect list |
 | `require_consent` | Whether to show the OAuth consent screen |
-| `access_token_authorization` | `"embedded"`, `"introspection"`, or `"decision"`. Refused with `409` for an application declared in `hearth.yaml` when the value differs from its current mode: set it in `hearth.yaml` instead. |
-| `trust_level` | `"first_party"` or `"third_party"`; any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
+| `access_token_authorization` | `"EMBEDDED"`, `"INTROSPECTION"`, or `"DECISION"` (lower case works too). Any other value is refused with `422`. Refused with `409` for an application declared in `hearth.yaml` when the value differs from its current mode: set it in `hearth.yaml` instead. |
+| `trust_level` | `"first_party"` or `"third_party"`, or the proto names `"CLIENT_TRUST_LEVEL_FIRST_PARTY"` and `"CLIENT_TRUST_LEVEL_THIRD_PARTY"`. Any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
 
 ```bash
 # Switch a client to decision mode

@@ -281,24 +281,6 @@ paths:
         "200":
           description: Decision result
 
-  /oauth/session-versions:
-    get:
-      summary: Session-version delta feed
-      operationId: oauthSvDeltaFeed
-      tags: [OAuth]
-      responses:
-        "200":
-          description: Delta feed of session-version changes
-
-  /oauth/session-versions/snapshot:
-    get:
-      summary: Session-version snapshot
-      operationId: oauthSvSnapshot
-      tags: [OAuth]
-      responses:
-        "200":
-          description: Full session-version snapshot
-
   # ── Pushed authorization request ─────────────────────────────────────────
   /as/par:
     post:
@@ -548,7 +530,7 @@ paths:
 
   /webauthn/auth/complete:
     post:
-      summary: Complete WebAuthn authentication ceremony
+      summary: Check a WebAuthn assertion and name its user
       operationId: webauthnAuthComplete
       tags: [Auth]
       requestBody:
@@ -584,7 +566,26 @@ paths:
                     `HEARTH_ABUSE_CHALLENGE_REQUIRED` answer.
       responses:
         "200":
-          description: Tokens issued
+          description: >
+            The assertion is valid. The answer names the user. It carries no token
+            and starts no session.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - credential_id
+                  - user_id
+                  - sign_count
+                properties:
+                  credential_id:
+                    type: string
+                    description: Base64url of the credential ID.
+                  user_id:
+                    type: string
+                  sign_count:
+                    type: integer
+                    format: int64
         "403":
           description: >
             The caller is challenged: resend with a solved `captcha_token`.
@@ -739,22 +740,6 @@ paths:
         "404":
           description: Endpoint not available in production mode.
 
-  # ── Admin — sessions ─────────────────────────────────────────────────────
-  /admin/sessions/{session_id}/sv-bump:
-    post:
-      summary: Bump session version (invalidates existing tokens)
-      operationId: adminSvBumpSession
-      tags: [Admin]
-      parameters:
-        - name: session_id
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        "204":
-          description: Session version bumped
-
   # ── Admin — realm operations ──────────────────────────────────────────────
   /admin/realms/{id}/rotate-signing-key:
     post:
@@ -906,21 +891,6 @@ paths:
       responses:
         "200":
           description: Email template
-
-  /admin/realms/{realm_id}/sv-bump-all:
-    post:
-      summary: Bump all session versions in a realm
-      operationId: adminSvBumpAll
-      tags: [Admin]
-      parameters:
-        - name: realm_id
-          in: path
-          required: true
-          schema:
-            type: string
-      responses:
-        "204":
-          description: All session versions bumped
 
   /admin/realms/{realm_id}/users/{user_id}/required-actions:
     patch:

@@ -1654,11 +1654,6 @@ type ClientInterface interface {
 	// Corresponds with POST /admin/realms/{id}/unsuspend (the `IdentityAdminServiceUnsuspendRealm` operationId).
 	IdentityAdminServiceUnsuspendRealm(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// AdminSvBumpAll Bump all session versions in a realm
-	//
-	// Corresponds with POST /admin/realms/{realm_id}/sv-bump-all (the `AdminSvBumpAll` operationId).
-	AdminSvBumpAll(ctx context.Context, realmId string, reqEditors ...RequestEditorFn) (*http.Response, error)
-
 	// AdminPatchUserRequiredActionsWithBody Patch required actions for a user
 	//
 	// Takes any type of body and a specified content type.
@@ -1726,11 +1721,6 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /admin/roles/{id}/members (the `AdminListRoleMembers` operationId).
 	AdminListRoleMembers(ctx context.Context, id string, params *AdminListRoleMembersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// AdminSvBumpSession Bump session version (invalidates existing tokens)
-	//
-	// Corresponds with POST /admin/sessions/{session_id}/sv-bump (the `AdminSvBumpSession` operationId).
-	AdminSvBumpSession(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// IdentityAdminServiceListUsers Users
 	//
@@ -2846,21 +2836,6 @@ func (c *Client) IdentityAdminServiceUnsuspendRealm(ctx context.Context, id stri
 	return c.Client.Do(req)
 }
 
-// AdminSvBumpAll Bump all session versions in a realm
-//
-// Corresponds with POST /admin/realms/{realm_id}/sv-bump-all (the `AdminSvBumpAll` operationId).
-func (c *Client) AdminSvBumpAll(ctx context.Context, realmId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminSvBumpAllRequest(c.Server, realmId)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
 // AdminPatchUserRequiredActionsWithBody Patch required actions for a user
 //
 // Takes any type of body and a specified content type.
@@ -3019,21 +2994,6 @@ func (c *Client) AdminUpdateRole(ctx context.Context, id string, body AdminUpdat
 // Corresponds with GET /admin/roles/{id}/members (the `AdminListRoleMembers` operationId).
 func (c *Client) AdminListRoleMembers(ctx context.Context, id string, params *AdminListRoleMembersParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAdminListRoleMembersRequest(c.Server, id, params)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-// AdminSvBumpSession Bump session version (invalidates existing tokens)
-//
-// Corresponds with POST /admin/sessions/{session_id}/sv-bump (the `AdminSvBumpSession` operationId).
-func (c *Client) AdminSvBumpSession(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminSvBumpSessionRequest(c.Server, sessionId)
 	if err != nil {
 		return nil, err
 	}
@@ -5488,40 +5448,6 @@ func NewIdentityAdminServiceUnsuspendRealmRequest(server string, id string) (*ht
 	return req, nil
 }
 
-// NewAdminSvBumpAllRequest constructs an http.Request for the AdminSvBumpAll method
-func NewAdminSvBumpAllRequest(server string, realmId string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "realm_id", realmId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/admin/realms/%s/sv-bump-all", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
 // NewAdminPatchUserRequiredActionsRequest calls the generic AdminPatchUserRequiredActions builder with application/json body
 func NewAdminPatchUserRequiredActionsRequest(server string, realmId string, userId string, body AdminPatchUserRequiredActionsJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -5890,40 +5816,6 @@ func NewAdminListRoleMembersRequest(server string, id string, params *AdminListR
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-
-	return req, nil
-}
-
-// NewAdminSvBumpSessionRequest constructs an http.Request for the AdminSvBumpSession method
-func NewAdminSvBumpSessionRequest(server string, sessionId string) (*http.Request, error) {
-	var err error
-
-	var pathParam0 string
-
-	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "session_id", sessionId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
-	if err != nil {
-		return nil, err
-	}
-
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-
-	operationPath := fmt.Sprintf("/admin/sessions/%s/sv-bump", pathParam0)
-	if operationPath[0] == '/' {
-		operationPath = "." + operationPath
-	}
-
-	queryURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -7429,13 +7321,6 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /admin/realms/{id}/unsuspend (the `IdentityAdminServiceUnsuspendRealm` operationId).
 	IdentityAdminServiceUnsuspendRealmWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*IdentityAdminServiceUnsuspendRealmResponse, error)
 
-	// AdminSvBumpAllWithResponse Bump all session versions in a realm
-	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with POST /admin/realms/{realm_id}/sv-bump-all (the `AdminSvBumpAll` operationId).
-	AdminSvBumpAllWithResponse(ctx context.Context, realmId string, reqEditors ...RequestEditorFn) (*AdminSvBumpAllResponse, error)
-
 	// AdminPatchUserRequiredActionsWithBodyWithResponse Patch required actions for a user
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -7511,13 +7396,6 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /admin/roles/{id}/members (the `AdminListRoleMembers` operationId).
 	AdminListRoleMembersWithResponse(ctx context.Context, id string, params *AdminListRoleMembersParams, reqEditors ...RequestEditorFn) (*AdminListRoleMembersResponse, error)
-
-	// AdminSvBumpSessionWithResponse Bump session version (invalidates existing tokens)
-	//
-	// Returns a wrapper object for the known response body format(s).
-	//
-	// Corresponds with POST /admin/sessions/{session_id}/sv-bump (the `AdminSvBumpSession` operationId).
-	AdminSvBumpSessionWithResponse(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*AdminSvBumpSessionResponse, error)
 
 	// IdentityAdminServiceListUsersWithResponse Users
 	//
@@ -9836,40 +9714,6 @@ func (r IdentityAdminServiceUnsuspendRealmResponse) ContentType() string {
 	return ""
 }
 
-type AdminSvBumpAllResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-}
-
-// GetBody returns the raw response body bytes
-func (r AdminSvBumpAllResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r AdminSvBumpAllResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r AdminSvBumpAllResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r AdminSvBumpAllResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
 type AdminPatchUserRequiredActionsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -10130,40 +9974,6 @@ func (r AdminListRoleMembersResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r AdminListRoleMembersResponse) ContentType() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Header.Get("Content-Type")
-	}
-	return ""
-}
-
-type AdminSvBumpSessionResponse struct {
-	Body         []byte
-	HTTPResponse *http.Response
-}
-
-// GetBody returns the raw response body bytes
-func (r AdminSvBumpSessionResponse) GetBody() []byte {
-	return r.Body
-}
-
-// Status returns HTTPResponse.Status
-func (r AdminSvBumpSessionResponse) Status() string {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.Status
-	}
-	return http.StatusText(0)
-}
-
-// StatusCode returns HTTPResponse.StatusCode
-func (r AdminSvBumpSessionResponse) StatusCode() int {
-	if r.HTTPResponse != nil {
-		return r.HTTPResponse.StatusCode
-	}
-	return 0
-}
-
-// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
-func (r AdminSvBumpSessionResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -11872,19 +11682,6 @@ func (c *ClientWithResponses) IdentityAdminServiceUnsuspendRealmWithResponse(ctx
 	return ParseIdentityAdminServiceUnsuspendRealmResponse(rsp)
 }
 
-// AdminSvBumpAllWithResponse Bump all session versions in a realm
-//
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with POST /admin/realms/{realm_id}/sv-bump-all (the `AdminSvBumpAll` operationId).
-func (c *ClientWithResponses) AdminSvBumpAllWithResponse(ctx context.Context, realmId string, reqEditors ...RequestEditorFn) (*AdminSvBumpAllResponse, error) {
-	rsp, err := c.AdminSvBumpAll(ctx, realmId, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseAdminSvBumpAllResponse(rsp)
-}
-
 // AdminPatchUserRequiredActionsWithBodyWithResponse Patch required actions for a user
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -12019,19 +11816,6 @@ func (c *ClientWithResponses) AdminListRoleMembersWithResponse(ctx context.Conte
 		return nil, err
 	}
 	return ParseAdminListRoleMembersResponse(rsp)
-}
-
-// AdminSvBumpSessionWithResponse Bump session version (invalidates existing tokens)
-//
-// Returns a wrapper object for the known response body format(s).
-//
-// Corresponds with POST /admin/sessions/{session_id}/sv-bump (the `AdminSvBumpSession` operationId).
-func (c *ClientWithResponses) AdminSvBumpSessionWithResponse(ctx context.Context, sessionId string, reqEditors ...RequestEditorFn) (*AdminSvBumpSessionResponse, error) {
-	rsp, err := c.AdminSvBumpSession(ctx, sessionId, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseAdminSvBumpSessionResponse(rsp)
 }
 
 // IdentityAdminServiceListUsersWithResponse Users
@@ -13342,7 +13126,13 @@ func ParseAdminAddGroupMemberResponse(rsp *http.Response) (*AdminAddGroupMemberR
 	case rsp.StatusCode == 400:
 		break // No content-type
 
+	case rsp.StatusCode == 403:
+		break // No content-type
+
 	case rsp.StatusCode == 404:
+		break // No content-type
+
+	case rsp.StatusCode == 413:
 		break // No content-type
 
 	}
@@ -13821,22 +13611,6 @@ func ParseIdentityAdminServiceUnsuspendRealmResponse(rsp *http.Response) (*Ident
 	return response, nil
 }
 
-// ParseAdminSvBumpAllResponse parses an HTTP response from a AdminSvBumpAllWithResponse call
-func ParseAdminSvBumpAllResponse(rsp *http.Response) (*AdminSvBumpAllResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &AdminSvBumpAllResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	return response, nil
-}
-
 // ParseAdminPatchUserRequiredActionsResponse parses an HTTP response from a AdminPatchUserRequiredActionsWithResponse call
 func ParseAdminPatchUserRequiredActionsResponse(rsp *http.Response) (*AdminPatchUserRequiredActionsResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -13904,6 +13678,9 @@ func ParseAdminCreateRoleResponse(rsp *http.Response) (*AdminCreateRoleResponse,
 		break // No content-type
 
 	case rsp.StatusCode == 409:
+		break // No content-type
+
+	case rsp.StatusCode == 413:
 		break // No content-type
 
 	}
@@ -13977,7 +13754,13 @@ func ParseAdminUpdateRoleResponse(rsp *http.Response) (*AdminUpdateRoleResponse,
 		}
 		response.JSON200 = &dest
 
+	case rsp.StatusCode == 400:
+		break // No content-type
+
 	case rsp.StatusCode == 404:
+		break // No content-type
+
+	case rsp.StatusCode == 413:
 		break // No content-type
 
 	}
@@ -13994,22 +13777,6 @@ func ParseAdminListRoleMembersResponse(rsp *http.Response) (*AdminListRoleMember
 	}
 
 	response := &AdminListRoleMembersResponse{
-		Body:         bodyBytes,
-		HTTPResponse: rsp,
-	}
-
-	return response, nil
-}
-
-// ParseAdminSvBumpSessionResponse parses an HTTP response from a AdminSvBumpSessionWithResponse call
-func ParseAdminSvBumpSessionResponse(rsp *http.Response) (*AdminSvBumpSessionResponse, error) {
-	bodyBytes, err := io.ReadAll(rsp.Body)
-	defer func() { _ = rsp.Body.Close() }()
-	if err != nil {
-		return nil, err
-	}
-
-	response := &AdminSvBumpSessionResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}

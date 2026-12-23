@@ -2,7 +2,6 @@
 
 - [x] 1.1 Test first: no write through the API or `hearth.yaml` makes a chain its holders cannot resolve.
 - [x] 1.2 Test first: an old chain that is too deep can change, but not grow.
-- [x] 1.3 Raise session versions after the write lock is released.
 
 ## 2. Complete lists
 
