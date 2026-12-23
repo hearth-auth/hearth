@@ -8,7 +8,7 @@ use super::{
     VALID_AUTH_METHODS,
 };
 
-const AUDIT_RETENTION_MAX_DAYS: u32 = 36_500;
+const HUNDRED_YEARS_IN_DAYS: u32 = 36_500;
 
 pub(super) fn validate_realm_auth_configs_all(
     realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
@@ -42,11 +42,11 @@ fn validate_realm_audit_retention(
     issues: &mut Vec<ValidationIssue>,
 ) {
     let days = cfg.audit.as_ref().and_then(|audit| audit.retention_days);
-    if let Some(days) = days.filter(|days| *days > AUDIT_RETENTION_MAX_DAYS) {
+    if let Some(days) = days.filter(|days| *days > HUNDRED_YEARS_IN_DAYS) {
         issues.push(ValidationIssue {
             field: format!("realms.{name}.audit.retention_days"),
             reason: format!(
-                "must be at most {AUDIT_RETENTION_MAX_DAYS}, got {days}; \
+                "must be at most {HUNDRED_YEARS_IN_DAYS}, got {days}; \
                  0 keeps audit events for ever"
             ),
         });
@@ -98,6 +98,15 @@ fn validate_realm_auth_methods(
                     reason: "must be >= 1".to_string(),
                 });
             }
+        }
+        if pp
+            .max_age_days
+            .is_some_and(|days| days > HUNDRED_YEARS_IN_DAYS)
+        {
+            issues.push(ValidationIssue {
+                field: format!("realms.{name}.auth.password_policy.max_age_days"),
+                reason: "must be at most 100 years".to_string(),
+            });
         }
     }
 }

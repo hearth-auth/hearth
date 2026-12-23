@@ -332,7 +332,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         let key = keys::encode_email_verify_token(&token_hash);
 
         let lock = self.token_redemption_lock(&token_hash);
-        let _guard = lock.lock().expect("token_redemption_lock poisoned");
+        let _guard = lock.hold();
 
         let bytes = self
             .storage
@@ -561,7 +561,7 @@ impl EmbeddedIdentityEngine {
         let key = keys::encode_magic_link_token(&token_hash);
 
         let lock = self.token_redemption_lock(&token_hash);
-        let _guard = lock.lock().expect("token_redemption_lock poisoned");
+        let _guard = lock.hold();
 
         let bytes = self
             .storage

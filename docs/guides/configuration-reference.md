@@ -415,7 +415,8 @@ observability:
 
 ### `operational`
 
-Operational limits and timeouts.
+Operational limits and timeouts. Each `*_secs` value is at most 3,153,600,000 (100 years); a larger
+one is refused at start.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1375,6 +1376,7 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 | `require_uppercase` | bool | — | Require at least one uppercase letter. |
 | `require_number` | bool | — | Require at least one digit. |
 | `require_special` | bool | — | Require at least one special character. |
+| `max_age_days` | integer | — | A password older than this must be changed at the next sign-in. At most `36500` (100 years). |
 | `breach_check` | bool | `true` | Refuse a new password that is in the Have I Been Pwned list. Only the first 5 characters of the password's SHA-1 hash leave the server. If the service does not answer, the password is accepted and Hearth writes a `breach_check_unavailable` audit event. Set `false` on a server without internet access. |
 
 #### `realms.<name>.auth.token`

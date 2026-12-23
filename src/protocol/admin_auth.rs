@@ -1,4 +1,5 @@
-use std::sync::{Mutex, PoisonError};
+use crate::core::LockUnpoisoned;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::response::IntoResponse as _;
@@ -30,28 +31,25 @@ fn count_request(
     now_micros: i64,
     window_micros: i64,
 ) -> (u32, i64) {
-    trackers
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .upsert(
-            key,
-            now_micros,
-            || RateTracker {
-                count: 0,
-                window_start_micros: now_micros,
-            },
-            |tracker| {
-                if now_micros - tracker.window_start_micros > window_micros {
-                    tracker.count = 0;
-                    tracker.window_start_micros = now_micros;
-                }
-                tracker.count = tracker.count.saturating_add(1);
-                (
-                    (tracker.count, tracker.window_start_micros),
-                    tracker.window_start_micros.saturating_add(window_micros),
-                )
-            },
-        )
+    trackers.lock_unpoisoned().upsert(
+        key,
+        now_micros,
+        || RateTracker {
+            count: 0,
+            window_start_micros: now_micros,
+        },
+        |tracker| {
+            if now_micros - tracker.window_start_micros > window_micros {
+                tracker.count = 0;
+                tracker.window_start_micros = now_micros;
+            }
+            tracker.count = tracker.count.saturating_add(1);
+            (
+                (tracker.count, tracker.window_start_micros),
+                tracker.window_start_micros.saturating_add(window_micros),
+            )
+        },
+    )
 }
 
 #[derive(Debug)]
@@ -213,7 +211,7 @@ impl TokenRateLimiter {
 
     pub fn give_back(&self, realm_id: &RealmId, bucket: &str) {
         let key = format!("{}:{}", realm_id.as_uuid(), bucket);
-        let mut trackers = self.trackers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut trackers = self.trackers.lock_unpoisoned();
         if let Some(tracker) = trackers.get_mut(&key) {
             tracker.count = tracker.count.saturating_sub(1);
         }

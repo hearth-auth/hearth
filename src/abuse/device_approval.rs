@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Mutex;
@@ -124,10 +125,7 @@ impl DeviceApprovalGuard {
         };
 
         let tripped = {
-            let mut guard = self
-                .failures
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = self.failures.lock_unpoisoned();
             let counts = &mut *guard;
             if counts.map.len() >= counts.prune_at {
                 counts
@@ -167,11 +165,7 @@ impl DeviceApprovalGuard {
     }
 
     pub fn record_success(&self, key: &str) {
-        self.failures
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .map
-            .remove(key);
+        self.failures.lock_unpoisoned().map.remove(key);
     }
 
     #[must_use]

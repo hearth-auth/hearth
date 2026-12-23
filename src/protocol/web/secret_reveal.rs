@@ -1,3 +1,4 @@
+use crate::core::LockUnpoisoned;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -37,10 +38,7 @@ impl SecretReveals {
         secret: Zeroizing<String>,
         now: Instant,
     ) {
-        let mut pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pending = self.pending.lock_unpoisoned();
         pending.retain(|_, p| p.expires_at > now);
         if pending.len() >= MAX_PENDING {
             if let Some(oldest) = pending
@@ -66,10 +64,7 @@ impl SecretReveals {
         client: &ClientId,
         now: Instant,
     ) -> Option<Zeroizing<String>> {
-        let mut pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pending = self.pending.lock_unpoisoned();
         let entry = pending.remove(&(session.clone(), client.clone()))?;
         (entry.expires_at > now).then_some(entry.secret)
     }
