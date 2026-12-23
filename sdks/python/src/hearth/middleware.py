@@ -36,7 +36,10 @@ WSGI in ``environ["hearth.claims"]``.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from typing import TYPE_CHECKING, get_args
 
@@ -66,19 +69,28 @@ WSGIApp = Callable[..., object]
 # Shared helpers
 # ---------------------------------------------------------------------------
 
-#: Checks at one time per event loop. Not the default limiter: a slow Hearth would
+#: Checks at one time. Not in the threads that anyio shares: a slow Hearth would
 #: then also hold the threads that the application's own ``def`` routes run in.
 _MAX_CHECKS = 40
+_checks = ThreadPoolExecutor(_MAX_CHECKS, thread_name_prefix="hearth-check")
 _limiter: RunVar[anyio.CapacityLimiter] = RunVar("hearth_checks")
 
 
 async def _in_thread(check: Callable[..., Claims], token: str | None) -> Claims:
-    limiter = _limiter.get(None)
-    if limiter is None:
-        limiter = anyio.CapacityLimiter(_MAX_CHECKS)
-        _limiter.set(limiter)
-    return await anyio.to_thread.run_sync(
-        check, token, abandon_on_cancel=True, limiter=limiter
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:  # trio
+        limiter = _limiter.get(None)
+        if limiter is None:
+            limiter = anyio.CapacityLimiter(_MAX_CHECKS)
+            _limiter.set(limiter)
+        return await anyio.to_thread.run_sync(
+            check, token, abandon_on_cancel=True, limiter=limiter
+        )
+    # On asyncio, anyio frees the slot of a cancelled check while its thread still
+    # runs. A pool keeps the slot until the thread ends.
+    return await loop.run_in_executor(
+        _checks, contextvars.copy_context().run, check, token
     )
 
 
