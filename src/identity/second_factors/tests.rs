@@ -13,6 +13,7 @@ const KEY_AND_PIN: (SignInMethod, MfaProof) = (Passkey, ProvedWebAuthn);
 
 const ASK_TOTP: SignInStep = Prove(SecondFactor::Totp);
 const ASK_OLD_TOTP: SignInStep = Prove(SecondFactor::WithdrawnTotp);
+const ASK_OLD_KEY: SignInStep = Prove(SecondFactor::WithdrawnPasskey);
 const ASK_EMAIL: SignInStep = Prove(SecondFactor::EmailOtp);
 const ASK_KEY: SignInStep = Prove(SecondFactor::Passkey);
 const SET_UP_TOTP: SignInStep = Enrol(FactorEnrolment::Totp);
@@ -77,8 +78,13 @@ const TABLE: &[Row] = &[
     ("email_otp", "", PASSWORD, Done, NothingOffered),
     ("totp", "email_otp", PASSWORD, Done, SET_UP_TOTP),
 
-    ("totp", "webauthn", PASSWORD, Done, SET_UP_TOTP),
-    ("totp", "webauthn", LINK, Done, SET_UP_TOTP),
+    ("totp", "webauthn", PASSWORD, Done, ASK_OLD_KEY),
+    ("totp", "webauthn", FEDERATED, Done, ASK_OLD_KEY),
+    ("totp", "webauthn", LINK, Done, ASK_OLD_KEY),
+    ("totp email_otp", "webauthn email_otp", PASSWORD, ASK_EMAIL, ASK_OLD_KEY),
+    ("totp email_otp", "webauthn email_otp", LINK, Done, ASK_OLD_KEY),
+    ("email_otp", "webauthn", PASSWORD, Done, NothingOffered),
+    ("webauthn", "webauthn totp", KEY_AND_PIN, Done, Done),
     ("totp", "webauthn", KEY_ONLY, Done, VerifyPasskeyUser),
     ("totp", "webauthn", KEY_AND_PIN, Done, Done),
 
@@ -140,7 +146,7 @@ fn proof_after(factor: SecondFactor) -> Option<MfaProof> {
         SecondFactor::Totp => Some(Proved),
         SecondFactor::Passkey => Some(ProvedWebAuthn),
         SecondFactor::EmailOtp => Some(EmailOtp),
-        SecondFactor::WithdrawnTotp => None,
+        SecondFactor::WithdrawnTotp | SecondFactor::WithdrawnPasskey => None,
     }
 }
 
@@ -180,7 +186,7 @@ fn a_proved_factor_is_never_followed_by_a_refusal() {
                 let nothing_to_enrol = factors.enrolment().is_none();
                 let ended = match end {
                     Done | Enrol(_) => true,
-                    Prove(SecondFactor::WithdrawnTotp) => true,
+                    Prove(SecondFactor::WithdrawnTotp | SecondFactor::WithdrawnPasskey) => true,
                     VerifyPasskeyUser => sign_in == Passkey,
                     NothingOffered => nothing_to_enrol,
                     Prove(_) => false,
@@ -237,7 +243,10 @@ fn an_app_that_requires_mfa_never_loops_through_sign_in() {
             }
             let step = factors.next_step_for_app(sign_in, proof, false, true);
             assert!(
-                !matches!(step, Prove(_)),
+                !matches!(
+                    step,
+                    Prove(SecondFactor::Totp | SecondFactor::Passkey | SecondFactor::EmailOtp)
+                ),
                 "{factors:?} {sign_in:?} {proof:?}: a new sign-in ends in the same place"
             );
         }
@@ -255,4 +264,44 @@ fn a_proved_session_without_a_factor_left_sets_one_up() {
         factors("totp", "webauthn").next_step_for_app(Passkey, ProvedWebAuthn, true, false),
         Done
     );
+}
+
+#[test]
+fn set_up_is_never_offered_while_a_held_factor_was_not_proved() {
+    for factors in all_factors() {
+        for (at_sign_in, for_app) in [(false, false), (true, false), (false, true)] {
+            for sign_in in [Password, Federated, Inbox, Passkey] {
+                for proof in [NO_PROOF, EmailOtp, PasskeyPossession] {
+                    let opened_by_key = sign_in == Passkey || proof == PasskeyPossession;
+                    let unproved =
+                        factors.totp_enrolled || (factors.passkey_enrolled && !opened_by_key);
+                    for step in [
+                        factors.next_step(sign_in, proof, at_sign_in),
+                        factors.next_step_for_app(sign_in, proof, at_sign_in, for_app),
+                    ] {
+                        assert!(
+                            !(unproved && matches!(step, Enrol(_))),
+                            "{factors:?} {sign_in:?} {proof:?} sign-in {at_sign_in} app {for_app}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_app_asks_for_a_withdrawn_factor_before_set_up() {
+    let step = |offered: &str, enrolled: &str, first: (SignInMethod, MfaProof)| {
+        factors(offered, enrolled).next_step_for_app(first.0, first.1, false, true)
+    };
+    let mailed = "webauthn email_otp";
+    assert_eq!(step(mailed, "totp email_otp", LINK), ASK_OLD_TOTP);
+    assert_eq!(
+        step(mailed, "totp email_otp", (Password, EmailOtp)),
+        ASK_OLD_TOTP
+    );
+    assert_eq!(step("totp", "webauthn", PASSWORD), ASK_OLD_KEY);
+    assert_eq!(step("totp", "webauthn", LINK), ASK_OLD_KEY);
+    assert_eq!(step("email_otp", "webauthn", PASSWORD), NothingOffered);
 }

@@ -4,6 +4,7 @@ use crate::identity::types::{MfaProof, SignInMethod};
 pub enum SecondFactor {
     Totp,
     WithdrawnTotp,
+    WithdrawnPasskey,
     EmailOtp,
     Passkey,
 }
@@ -131,8 +132,29 @@ impl SecondFactors {
         if self.withdrawn_totp() && !self.passkey() && (strict || !self.email_otp()) {
             return Some(SecondFactor::WithdrawnTotp);
         }
+        if strict {
+            if let Some(factor) = self.withdrawn_before_set_up(sign_in, proof) {
+                return Some(factor);
+            }
+        }
         let email_adds_proof = sign_in != SignInMethod::Inbox && proof != MfaProof::EmailOtp;
         (self.email_otp() && email_adds_proof).then_some(SecondFactor::EmailOtp)
+    }
+
+    #[must_use]
+    pub fn withdrawn_before_set_up(
+        self,
+        sign_in: SignInMethod,
+        proof: MfaProof,
+    ) -> Option<SecondFactor> {
+        if proof.satisfies_mfa_required() || self.enrolment().is_none() {
+            return None;
+        }
+        if self.withdrawn_totp() {
+            return Some(SecondFactor::WithdrawnTotp);
+        }
+        let passkey = self.passkey_enrolled && !self.offered.passkey;
+        (passkey && !opened_by_a_passkey(sign_in, proof)).then_some(SecondFactor::WithdrawnPasskey)
     }
 
     #[must_use]
@@ -156,7 +178,9 @@ impl SecondFactors {
             SignInStep::Done if opened_by_a_passkey(sign_in, proof) => {
                 SignInStep::VerifyPasskeyUser
             }
-            SignInStep::Done => self.set_up(),
+            SignInStep::Done => self
+                .withdrawn_before_set_up(sign_in, proof)
+                .map_or_else(|| self.set_up(), SignInStep::Prove),
             step => step,
         }
     }

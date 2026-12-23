@@ -10,7 +10,13 @@
     Confirm with your passkey
   </h1>
   <p class="mb-6 text-center text-sm text-ht-content-muted">
+    {% if withdrawn %}
+    Passkeys are no longer used here as a second step. Use yours one last time, then set up
+    another method on the next page. If you can no longer use it, your administrator can reset
+    your two-factor authentication.
+    {% else %}
     Your account is protected by a passkey. Use it to finish signing in.
+    {% endif %}
   </p>
 
   {% match error %}

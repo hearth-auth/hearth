@@ -54,6 +54,7 @@ impl AuthorizeParams {
             sign_in: self.sign_in,
             browser_session_revoked: false,
             proof_added: false,
+            old_factor_proved: false,
             session_id: self.session_id.as_ref().map(|id| id.as_uuid().to_string()),
             resource: self.resource.clone(),
             organization: self.organization.clone(),

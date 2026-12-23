@@ -21,6 +21,7 @@ pub use login::{
 pub use magic_link::{
     magic_link_page, magic_link_page_scoped, magic_link_redeem, magic_link_redeem_scoped,
 };
+pub(super) use mfa::{challenge_error, old_code_page, verify_code, CodeCheck, OldCode};
 pub use mfa::{
     mfa_challenge_form, mfa_challenge_submit, mfa_enroll_required_form, mfa_enroll_required_submit,
     mfa_recovery_form, MfaChallengeForm, MfaEnrollRequiredForm,

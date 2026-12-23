@@ -1028,7 +1028,29 @@ fn required_action_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRoute
             "/required-action/enroll-mfa",
             axum::routing::get(required_action::enroll_mfa_page)
                 .post(required_action::enroll_mfa_submit)
-                .route_layer(cont),
+                .route_layer(cont.clone()),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-code",
+            axum::routing::get(required_action::old_code_form)
+                .post(required_action::old_code_submit)
+                .route_layer(cont.clone()),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-recovery-code",
+            axum::routing::get(required_action::old_recovery_code_form),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-passkey",
+            axum::routing::get(required_action::old_passkey_form),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-passkey/begin",
+            axum::routing::post(required_action::old_passkey_begin),
+        )
+        .route(
+            "/required-action/enroll-mfa/old-passkey/complete",
+            axum::routing::post(required_action::old_passkey_complete),
         )
         .route(
             "/required-action/enroll-mfa/passkey/begin",

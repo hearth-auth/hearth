@@ -97,6 +97,7 @@ pub(super) async fn second_factor_step(
             Some(SecondFactorStep::Passkey)
         }
         SignInStep::Enrol(_)
+        | SignInStep::Prove(SecondFactor::WithdrawnPasskey)
         | SignInStep::VerifyPasskeyUser
         | SignInStep::NothingOffered
         | SignInStep::Done => None,
@@ -134,6 +135,9 @@ pub(super) async fn must_sign_in_again(
     proof: MfaProof,
 ) -> Result<bool, IdentityError> {
     match step_for_app(state, realm, user_id, Some(client_id), sign_in, proof).await? {
+        SignInStep::Prove(SecondFactor::WithdrawnTotp | SecondFactor::WithdrawnPasskey) => {
+            Ok(false)
+        }
         SignInStep::Prove(_) => Ok(true),
         SignInStep::VerifyPasskeyUser => {
             state.identity.has_password_credential(realm, user_id).await
@@ -236,6 +240,7 @@ fn rp_id_for(origin: &str) -> String {
 #[derive(Template)]
 #[template(path = "ui/mfa_passkey_challenge.html")]
 struct MfaPasskeyChallengeTemplate {
+    withdrawn: bool,
     error: Option<String>,
     begin_url: &'static str,
     complete_url: &'static str,
@@ -250,6 +255,43 @@ struct MfaPasskeyChallengeTemplate {
     logo_url: String,
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
+}
+
+fn passkey_challenge(
+    state: &WebState,
+    begin_url: &'static str,
+    complete_url: &'static str,
+    csrf: Option<String>,
+) -> MfaPasskeyChallengeTemplate {
+    MfaPasskeyChallengeTemplate {
+        withdrawn: false,
+        error: None,
+        begin_url,
+        complete_url,
+        chrome: false,
+        active: "",
+        user_email: None,
+        is_admin: false,
+        flash: None,
+        csrf,
+        narrow: true,
+        product_name: state.product_name.clone(),
+        logo_url: state.logo_url.clone(),
+        realm_theme_url: state.realm_theme_url(),
+        inline_theme_css: state.inline_theme_css(),
+    }
+}
+
+pub(super) fn old_passkey_page(
+    state: &WebState,
+    begin_url: &'static str,
+    complete_url: &'static str,
+    csrf: Option<String>,
+) -> Response {
+    render(&MfaPasskeyChallengeTemplate {
+        withdrawn: true,
+        ..passkey_challenge(state, begin_url, complete_url, csrf)
+    })
 }
 
 pub async fn mfa_passkey_challenge_form(
@@ -270,20 +312,13 @@ pub async fn mfa_passkey_challenge_form(
             (val, Some(cookie))
         };
     let tmpl = MfaPasskeyChallengeTemplate {
-        error: None,
-        begin_url: "/ui/mfa-passkey-challenge/begin",
-        complete_url: "/ui/mfa-passkey-challenge/complete",
-        chrome: false,
-        active: "",
-        user_email: None,
-        is_admin: false,
-        flash: None,
-        csrf: Some(csrf_value),
-        narrow: true,
-        product_name: state.product_name.clone(),
-        logo_url: state.logo_url.clone(),
         realm_theme_url: state.realm_theme_url_for(&pending.realm_id),
-        inline_theme_css: state.inline_theme_css(),
+        ..passkey_challenge(
+            &state,
+            "/ui/mfa-passkey-challenge/begin",
+            "/ui/mfa-passkey-challenge/complete",
+            Some(csrf_value),
+        )
     };
     let mut response = render(&tmpl);
     if let Some(cookie) = fresh_cookie {
@@ -296,8 +331,6 @@ pub async fn mfa_passkey_challenge_begin(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
 ) -> Response {
-    use base64::Engine as _;
-
     let pending = match pending_from_headers(&state, &headers) {
         Ok(p) => p,
         Err(resp) => return resp,
@@ -310,12 +343,23 @@ pub async fn mfa_passkey_challenge_begin(
         Err(resp) => return resp,
     };
 
-    let rp_id = rp_id_for(&state.public_origin_str(&headers));
+    passkey_request_options(&state, &headers, &realm, user.id()).await
+}
+
+pub(super) async fn passkey_request_options(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    realm: &Realm,
+    user_id: &UserId,
+) -> Response {
+    use base64::Engine as _;
+
+    let rp_id = rp_id_for(&state.public_origin_str(headers));
     let challenge = match state
         .identity
         .start_webauthn_authentication(
             realm.id(),
-            Some(user.id()),
+            Some(user_id),
             &AuthenticationOptions {
                 rp_id: rp_id.clone(),
             },
@@ -333,7 +377,7 @@ pub async fn mfa_passkey_challenge_begin(
     };
     let allow_credentials: Vec<serde_json::Value> = match state
         .identity
-        .list_webauthn_credentials(realm.id(), user.id())
+        .list_webauthn_credentials(realm.id(), user_id)
         .await
     {
         Ok(creds) => creds
@@ -416,10 +460,11 @@ pub async fn mfa_passkey_challenge_complete(
         Err(resp) => return resp,
     };
 
-    let result = match verify_passkey_assertion(&state, &headers, &realm, &user, &body).await {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
+    let result =
+        match verify_passkey_assertion(&state, &headers, realm.id(), user.id(), &body).await {
+            Ok(r) => r,
+            Err(resp) => return resp,
+        };
     if pending.first_factor == FirstFactor::Passkey && !result.user_verified() {
         return json_error(
             StatusCode::FORBIDDEN,
@@ -476,11 +521,11 @@ pub async fn mfa_passkey_challenge_complete(
     start_passkey_mfa_session(&state, &realm, &user, &pending, &session_ctx, secure).await
 }
 
-async fn verify_passkey_assertion(
+pub(super) async fn verify_passkey_assertion(
     state: &WebState,
     headers: &HeaderMap,
-    realm: &Realm,
-    user: &User,
+    realm_id: &RealmId,
+    user_id: &UserId,
     body: &PasskeyLoginCompleteBody,
 ) -> Result<crate::identity::WebAuthnAuthResult, Response> {
     use base64::Engine as _;
@@ -509,7 +554,7 @@ async fn verify_passkey_assertion(
     };
     let result = match state
         .identity
-        .complete_webauthn_authentication(realm.id(), params)
+        .complete_webauthn_authentication(realm_id, params)
         .await
     {
         Ok(r) => r,
@@ -521,7 +566,7 @@ async fn verify_passkey_assertion(
             ));
         }
     };
-    if result.user_id() != user.id() {
+    if result.user_id() != user_id {
         tracing::warn!("mfa-passkey-challenge: assertion from another account's passkey");
         return Err(json_error(
             StatusCode::UNAUTHORIZED,

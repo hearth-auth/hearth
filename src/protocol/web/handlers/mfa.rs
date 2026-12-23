@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
 use serde::Deserialize;
 
+use crate::core::{RealmId, UserId};
 use crate::identity::{
     gate, is_totp_code, FactorEnrolment, IdentityError, KdfGateError, MfaProof, RequiredAction,
     SecondFactor, SessionContext, SignInStep,
@@ -221,11 +222,17 @@ pub async fn mfa_challenge_submit(
     };
 
     let code = form.code.trim();
-    let verify_result =
-        match verify_challenge_code(&state, &headers, &pending, code, withdrawn.is_some()).await {
-            Ok(result) => result,
-            Err(response) => return response,
-        };
+    let check = CodeCheck {
+        realm: &pending.realm_id,
+        user: &pending.user_id,
+        withdrawn: withdrawn.is_some(),
+        return_to: pending.return_to.as_deref(),
+        page: "/ui/mfa-challenge",
+    };
+    let verify_result = match verify_code(&state, &headers, &check, code).await {
+        Ok(result) => result,
+        Err(response) => return response,
+    };
     if let Err(e) = verify_result {
         return challenge_failure_response(
             &state,
@@ -233,7 +240,7 @@ pub async fn mfa_challenge_submit(
             pending.return_to.clone(),
             !is_totp_code(code),
             withdrawn.is_some(),
-            e,
+            &e,
         );
     }
 
@@ -375,16 +382,23 @@ async fn start_replacement(
     started.unwrap_or_else(|| Redirect::to("/ui/login").into_response())
 }
 
-async fn verify_challenge_code(
+pub(in crate::protocol::web) struct CodeCheck<'a> {
+    pub realm: &'a RealmId,
+    pub user: &'a UserId,
+    pub withdrawn: bool,
+    pub return_to: Option<&'a str>,
+    pub page: &'a str,
+}
+
+pub(in crate::protocol::web) async fn verify_code(
     state: &Arc<WebState>,
     headers: &HeaderMap,
-    pending: &super::auth::MfaPending,
+    check: &CodeCheck<'_>,
     code: &str,
-    withdrawn: bool,
 ) -> Result<Result<(), IdentityError>, Response> {
+    let (realm_id, user_id) = (check.realm, check.user);
     if is_totp_code(code) {
-        let (realm_id, user_id) = (&pending.realm_id, &pending.user_id);
-        return Ok(if withdrawn {
+        return Ok(if check.withdrawn {
             state
                 .identity
                 .verify_withdrawn_totp(realm_id, user_id, code)
@@ -393,19 +407,17 @@ async fn verify_challenge_code(
             state.identity.verify_totp(realm_id, user_id, code).await
         });
     }
-    let identity = state.identity.clone();
-    let realm_id = pending.realm_id.clone();
-    let user_id = pending.user_id.clone();
-    let candidate = code.to_string();
     match gate()
         .admitted(async {
-            if withdrawn {
-                identity
-                    .verify_withdrawn_totp(&realm_id, &user_id, &candidate)
+            if check.withdrawn {
+                state
+                    .identity
+                    .verify_withdrawn_totp(realm_id, user_id, code)
                     .await
             } else {
-                identity
-                    .verify_recovery_code(&realm_id, &user_id, &candidate)
+                state
+                    .identity
+                    .verify_recovery_code(realm_id, user_id, code)
                     .await
             }
         })
@@ -417,8 +429,8 @@ async fn verify_challenge_code(
             headers,
             retry_after,
             None,
-            pending.return_to.clone(),
-            Some("/ui/mfa-challenge".to_string()),
+            check.return_to.map(str::to_string),
+            Some(check.page.to_string()),
         )),
         Err(KdfGateError::Join(e)) => {
             tracing::warn!(error = %e, "mfa-challenge: recovery-code task failed");
@@ -427,15 +439,10 @@ async fn verify_challenge_code(
     }
 }
 
-fn challenge_failure_response(
-    state: &WebState,
-    headers: &HeaderMap,
-    return_to: Option<String>,
-    recovery: bool,
-    withdrawn: bool,
-    error: IdentityError,
-) -> Response {
-    let (message, status) = match error {
+pub(in crate::protocol::web) fn challenge_error(
+    error: &IdentityError,
+) -> (&'static str, StatusCode) {
+    match error {
         IdentityError::RateLimited => (
             "Too many failed attempts. Please wait a few minutes and try again.",
             StatusCode::TOO_MANY_REQUESTS,
@@ -447,7 +454,41 @@ fn challenge_failure_response(
             tracing::warn!(error = %e, "mfa-challenge: verification failed");
             ("Invalid code. Please try again.", StatusCode::UNAUTHORIZED)
         }
-    };
+    }
+}
+
+pub(in crate::protocol::web) struct OldCode<'a> {
+    pub form_action: &'a str,
+    pub recovery_page: &'a str,
+    pub recovery: bool,
+    pub csrf: Option<String>,
+    pub error: Option<(&'a str, StatusCode)>,
+}
+
+pub(in crate::protocol::web) fn old_code_page(state: &WebState, page: OldCode<'_>) -> Response {
+    let mut tmpl = MfaChallengeTemplate::new(
+        page.error.map(|(message, _)| message.to_string()),
+        state.product_name.clone(),
+        state.logo_url.clone(),
+        None,
+    );
+    tmpl.form_action = page.form_action.to_string();
+    tmpl.recovery_code_url = page.recovery_page.to_string();
+    tmpl.recovery = page.recovery;
+    tmpl.withdrawn = true;
+    tmpl.csrf = page.csrf;
+    render_status(&tmpl, page.error.map_or(StatusCode::OK, |(_, s)| s))
+}
+
+fn challenge_failure_response(
+    state: &WebState,
+    headers: &HeaderMap,
+    return_to: Option<String>,
+    recovery: bool,
+    withdrawn: bool,
+    error: &IdentityError,
+) -> Response {
+    let (message, status) = challenge_error(error);
     let mut tmpl = MfaChallengeTemplate::new(
         Some(message.to_string()),
         state.product_name.clone(),
@@ -466,6 +507,28 @@ async fn finish_mfa_sign_in(
     pending: &super::auth::MfaPending,
     session_ctx: SessionContext,
 ) -> Result<Response, IdentityError> {
+    let mfa_required = state
+        .identity
+        .effective_mfa_requirement(&pending.realm_id, &pending.user_id, None)
+        .await?;
+    let sign_in = pending.first_factor.sign_in_method();
+    let step = state
+        .identity
+        .second_factors(&pending.realm_id, &pending.user_id)
+        .await?
+        .next_step(sign_in, MfaProof::Proved, mfa_required);
+    if step == SignInStep::Prove(SecondFactor::Passkey) {
+        return Ok(super::second_factor::redirect_to_second_factor(
+            state,
+            &pending.realm_id,
+            &pending.user_id,
+            super::second_factor::SecondFactorStep::Passkey,
+            pending.first_factor,
+            pending.return_to.as_deref(),
+            state.is_secure_request(headers),
+        ));
+    }
+
     let now_ra = state.clock.now();
     if let Some(ra_response) = super::required_action::required_action_check_browser(
         state,
