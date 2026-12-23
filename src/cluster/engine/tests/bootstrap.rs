@@ -22,6 +22,18 @@ async fn clustered_node_with(
     peers: &[u64],
     join_existing: bool,
 ) -> ClusterEngine {
+    try_clustered_node(ca, dir, node_id, peers, join_existing)
+        .await
+        .unwrap()
+}
+
+async fn try_clustered_node(
+    ca: &TestCa,
+    dir: &std::path::Path,
+    node_id: u64,
+    peers: &[u64],
+    join_existing: bool,
+) -> Result<ClusterEngine, ClusterBuildError> {
     use crate::cluster::PeerConfig;
 
     let leaf = ca.leaf_for_node(node_id);
@@ -53,9 +65,7 @@ async fn clustered_node_with(
         experimental_opt_in: true,
         join_existing,
     };
-    ClusterEngine::build_clustered(inner, &config, &storage_cfg)
-        .await
-        .unwrap()
+    ClusterEngine::build_clustered(inner, &config, &storage_cfg).await
 }
 
 fn persisted_cluster_id(engine: &ClusterEngine) -> Option<ClusterId> {
@@ -91,6 +101,28 @@ async fn bootstrap_on_an_initialised_node_writes_no_cluster_id() {
 }
 
 #[tokio::test]
+async fn a_store_with_cluster_state_does_not_start_without_its_raft_log() {
+    let dir = tempdir().unwrap();
+    let ca = TestCa::new();
+    let engine = clustered_node_of(&ca, dir.path(), 1, &[]).await;
+    let members = engine.initial_members().cloned().unwrap();
+    engine.initialize_cluster(members).await.unwrap();
+    engine.put(&make_realm(), b"key", b"value").await.unwrap();
+    engine.shutdown().await;
+    drop(engine);
+    let raft_db = dir.path().join("data").join("raft.db");
+    std::fs::remove_file(&raft_db).unwrap();
+
+    for start in ["raft.db is gone", "the refused start left an empty raft.db"] {
+        let refused = try_clustered_node(&ca, dir.path(), 1, &[], false).await;
+        let message = refused.err().expect(start).to_string();
+        for part in ["raft.db", "vote", "new node ID", "members replace"] {
+            assert!(message.contains(part), "{start}: {message}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_retired_node_id_stands_as_retired() {
     use crate::cluster::server::IncomingRpcDispatch;
 
@@ -117,6 +149,28 @@ async fn a_retired_node_id_stands_as_retired() {
 }
 
 #[tokio::test]
+async fn one_voter_cannot_talk_a_member_out_of_its_cluster() {
+    use crate::cluster::test_fs::eventually;
+
+    let dir = tempdir().unwrap();
+    let node = clustered_node(dir.path(), 1, &[2, 3]).await;
+    let voters = || {
+        let metrics = node.raft_metrics().unwrap();
+        metrics.membership_config.membership().voter_ids().count()
+    };
+    assert!(eventually(|| voters() == 3).await, "node 1 initialises");
+    let removed = || node.not_ready_reason() == Some("removed");
+    let told = |peer| node.removal.as_ref().unwrap().told(peer);
+
+    told(3);
+    let one = tokio::time::timeout(Duration::from_millis(500), eventually(removed)).await;
+    assert!(one.is_err(), "one voter of three said so");
+
+    told(2);
+    assert!(eventually(removed).await, "every other voter said so");
+}
+
+#[tokio::test]
 async fn a_removed_node_refuses_to_vote() {
     use crate::cluster::server::IncomingRpcDispatch;
 
@@ -134,7 +188,9 @@ async fn a_removed_node_refuses_to_vote() {
 
     let removed_dir = tempdir().unwrap();
     let removed = clustered_node(removed_dir.path(), 2, &[1, 3]).await;
-    removed.removal.as_ref().unwrap().told();
+    for peer in [1, 3] {
+        removed.removal.as_ref().unwrap().told(peer);
+    }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while removed.not_ready_reason() != Some("removed") {
         assert!(

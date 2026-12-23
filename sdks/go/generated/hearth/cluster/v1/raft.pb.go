@@ -686,8 +686,13 @@ type GetNodeInfoResponse struct {
 	// Whether the node could unwrap the system realm's global signing key
 	// with its own key-encryption key.
 	SigningKeyCheck SigningKeyCheck `protobuf:"varint,4,opt,name=signing_key_check,json=signingKeyCheck,proto3,enum=hearth.cluster.v1.SigningKeyCheck" json:"signing_key_check,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// SHA-256 over the realm IDs in the node's store and the rows of its system
+	// realm, without the node-local rate limits, taken when the node started.
+	// Set only while the node belongs to no cluster: the node that forms one
+	// compares it with its own.
+	StoreDigest   []byte `protobuf:"bytes,5,opt,name=store_digest,json=storeDigest,proto3,oneof" json:"store_digest,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetNodeInfoResponse) Reset() {
@@ -748,6 +753,13 @@ func (x *GetNodeInfoResponse) GetSigningKeyCheck() SigningKeyCheck {
 	return SigningKeyCheck_SIGNING_KEY_CHECK_UNSPECIFIED
 }
 
+func (x *GetNodeInfoResponse) GetStoreDigest() []byte {
+	if x != nil {
+		return x.StoreDigest
+	}
+	return nil
+}
+
 var File_hearth_cluster_v1_raft_proto protoreflect.FileDescriptor
 
 const file_hearth_cluster_v1_raft_proto_rawDesc = "" +
@@ -780,14 +792,16 @@ const file_hearth_cluster_v1_raft_proto_rawDesc = "" +
 	"\apayload\x18\x01 \x01(\fR\apayload\";\n" +
 	"\x1fForwardMembershipChangeResponse\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\"\x14\n" +
-	"\x12GetNodeInfoRequest\"\xd6\x01\n" +
+	"\x12GetNodeInfoRequest\"\x8f\x02\n" +
 	"\x13GetNodeInfoResponse\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\x04R\x06nodeId\x12\"\n" +
 	"\n" +
 	"cluster_id\x18\x02 \x01(\tH\x00R\tclusterId\x88\x01\x01\x12#\n" +
 	"\rbuild_version\x18\x03 \x01(\tR\fbuildVersion\x12N\n" +
-	"\x11signing_key_check\x18\x04 \x01(\x0e2\".hearth.cluster.v1.SigningKeyCheckR\x0fsigningKeyCheckB\r\n" +
-	"\v_cluster_id*\x93\x01\n" +
+	"\x11signing_key_check\x18\x04 \x01(\x0e2\".hearth.cluster.v1.SigningKeyCheckR\x0fsigningKeyCheck\x12&\n" +
+	"\fstore_digest\x18\x05 \x01(\fH\x01R\vstoreDigest\x88\x01\x01B\r\n" +
+	"\v_cluster_idB\x0f\n" +
+	"\r_store_digest*\x93\x01\n" +
 	"\x0fSigningKeyCheck\x12!\n" +
 	"\x1dSIGNING_KEY_CHECK_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aSIGNING_KEY_CHECK_NOT_HELD\x10\x01\x12\x1f\n" +

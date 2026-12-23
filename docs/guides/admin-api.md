@@ -214,6 +214,19 @@ To update custom attributes, pass the full replacement map:
 
 Attributes are replaced atomically — the entire map is overwritten with the provided value. To clear all attributes, pass `"attributes": {}`.
 
+When `status` takes an account out of `pending_verification` for the first time and its address was
+never verified, the password, second factors, passkeys and provider links set until then are removed,
+and its open sessions and mailed links end. The response names what was removed in the header
+`Hearth-Removed-Sign-In-Methods`, for example `password, provider_link`, and the audit log has a
+`credential_changed` event with the same names. The person sets a new password with "forgot
+password", or you [send a password email](#send-a-password-email). Without an email transport, set a
+password on the user's edit page in the console. That page offers it only for a user who has no way
+to sign in, or whose methods the same save removes.
+
+An account that you set back to `pending_verification` keeps its sign-in methods. An imported or
+restored account that waits follows the rule above. An account that `hearth.yaml` declares is active
+from the start and keeps its password.
+
 ---
 
 ### Delete user

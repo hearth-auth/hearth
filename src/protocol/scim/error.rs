@@ -61,6 +61,10 @@ impl ScimError {
         Self::bad_request("invalidValue", detail)
     }
 
+    pub fn no_target(detail: impl Into<String>) -> Self {
+        Self::bad_request("noTarget", detail)
+    }
+
     pub fn invalid_path(detail: impl Into<String>) -> Self {
         Self::bad_request("invalidPath", detail)
     }
@@ -131,12 +135,26 @@ pub fn from_identity_error(err: &crate::identity::IdentityError) -> ScimError {
         IdentityError::DuplicateScimExternalId => {
             ScimError::uniqueness("externalId already in use")
         }
-        IdentityError::DuplicateOrgSlug => {
+        IdentityError::DuplicateOrgSlug
+        | IdentityError::ReservedSlug { .. }
+        | IdentityError::SlugInCooldown { .. } => {
             ScimError::uniqueness("displayName collides with existing group")
         }
+        IdentityError::VersionMismatch => ScimError::precondition_failed(err.to_string()),
+        IdentityError::MemberLimitReached
+        | IdentityError::OrganizationSuspended
+        | IdentityError::LastOwner
+        | IdentityError::OrganizationAdministrator { .. }
+        | IdentityError::QuotaExceeded { .. } => ScimError::forbidden(err.to_string()),
         IdentityError::InvalidInput { reason } => ScimError::invalid_value(reason.clone()),
         IdentityError::RealmNotFound | IdentityError::RealmSuspended => {
             ScimError::forbidden("realm unavailable")
+        }
+        _ if crate::protocol::http::credential_unavailable_response(err).is_some() => {
+            ScimError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "the server cannot serve this request right now; retry shortly",
+            )
         }
         _ => {
             tracing::warn!(error = %err, "SCIM mapping to internal error");
