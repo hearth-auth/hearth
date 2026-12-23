@@ -279,7 +279,7 @@ async fn a_change_made_through_an_acting_facade_names_the_person() {
 
 #[tokio::test]
 async fn a_call_over_the_limit_waits_and_a_full_queue_refuses_it() {
-    use super::{
+    use super::off_thread::{
         off_thread, ADMITTED_CALLS, MAX_IDENTITY_CALLS, MAX_WAITING_IDENTITY_CALLS, RUNNING_CALLS,
     };
     let running = RUNNING_CALLS
@@ -308,7 +308,9 @@ async fn a_call_over_the_limit_waits_and_a_full_queue_refuses_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_that_wait_for_a_password_hash_leave_places_for_the_others() {
-    use super::{ADMITTED_CALLS, MAX_IDENTITY_CALLS, MAX_WAITING_IDENTITY_CALLS, RUNNING_CALLS};
+    use super::off_thread::{
+        ADMITTED_CALLS, MAX_IDENTITY_CALLS, MAX_WAITING_IDENTITY_CALLS, RUNNING_CALLS,
+    };
     use crate::identity::kdf_gate::{without_permit, KdfGate, KdfGateConfig, KdfGateError};
     const WAITING: usize = 64;
 
@@ -372,7 +374,7 @@ async fn calls_that_wait_for_a_password_hash_leave_places_for_the_others() {
 
 #[tokio::test]
 async fn a_call_refused_after_a_write_of_its_request_has_an_unknown_outcome() {
-    use super::{ADMITTED_CALLS, MAX_IDENTITY_CALLS, MAX_WAITING_IDENTITY_CALLS};
+    use super::off_thread::{ADMITTED_CALLS, MAX_IDENTITY_CALLS, MAX_WAITING_IDENTITY_CALLS};
     use crate::storage::{RetryClass, WriteTrace};
 
     async fn refused_after(first: fn()) -> Option<RetryClass> {

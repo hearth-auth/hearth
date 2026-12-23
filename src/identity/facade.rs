@@ -1,11 +1,9 @@
 use std::sync::Arc;
 
-use tokio::sync::Semaphore;
-
 use super::prelude::*;
 use super::RealmConfig;
 use super::{
-    email, federation, kdf_gate, oidc, ra_token, types, AgentExport, AgentId, AuditContext,
+    email, federation, oidc, ra_token, types, AgentExport, AgentId, AuditContext,
     AuthenticationOptions, AuthorizationRequest, AuthorizationResponse, AuthorizationScopes,
     BulkResult, CleartextPassword, ClientCredentialsRequest, ClientCredentialsResponse,
     ClientExtensionResults, ClientId, CodeChallengeMethod, CompleteAuthenticationParams,
@@ -30,12 +28,14 @@ use super::{
     Webhook, WebhookId,
 };
 use crate::rbac::tool_permissions::ToolAccessDecision;
-use crate::storage::{ClusterUnavailableCause, WriteTrace};
 
 #[macro_use]
 mod calls;
 mod carried;
+mod off_thread;
 use carried::Carried;
+use off_thread::off_thread;
+pub use off_thread::MAX_IDENTITY_CALLS;
 
 #[derive(Clone)]
 pub struct IdentityFacade {
@@ -71,46 +71,6 @@ impl<E: IdentityEngine + 'static> From<Arc<E>> for IdentityFacade {
     fn from(engine: Arc<E>) -> Self {
         Self::new(engine)
     }
-}
-
-pub const MAX_IDENTITY_CALLS: usize = 512;
-
-pub const MAX_WAITING_IDENTITY_CALLS: usize = 1024;
-
-static RUNNING_CALLS: Semaphore = Semaphore::const_new(MAX_IDENTITY_CALLS);
-static ADMITTED_CALLS: Semaphore =
-    Semaphore::const_new(MAX_IDENTITY_CALLS + MAX_WAITING_IDENTITY_CALLS);
-
-fn too_many_calls() -> IdentityError {
-    IdentityError::Storage(Box::new(WriteTrace::unavailable(
-        ClusterUnavailableCause::WriteLimit,
-        format!("{MAX_IDENTITY_CALLS} identity calls run and {MAX_WAITING_IDENTITY_CALLS} wait"),
-    )))
-}
-
-async fn off_thread<T: Send + 'static>(
-    method: &'static str,
-    acting: Option<AuditContext>,
-    call: impl FnOnce() -> Result<T, IdentityError> + Send + 'static,
-) -> Result<T, IdentityError> {
-    let trace = WriteTrace::of_request();
-    let Ok(admitted) = ADMITTED_CALLS.try_acquire() else {
-        return Err(trace.during(too_many_calls));
-    };
-    let running = RUNNING_CALLS.acquire().await;
-    let permit = kdf_gate::shared_permit();
-    let call = move || trace.during(|| crate::audit::acting_as(acting, call));
-    tokio::task::spawn_blocking(move || {
-        let _until_the_call_ends = (admitted, running);
-        kdf_gate::with_shared_permit(permit, call)
-    })
-    .await
-    .unwrap_or_else(|error| {
-        tracing::error!(method, error = %error, "identity engine call panicked");
-        Err(IdentityError::Internal {
-            reason: format!("identity engine call {method} did not finish: {error}"),
-        })
-    })
 }
 
 identity_facade! {
