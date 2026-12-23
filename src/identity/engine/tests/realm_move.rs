@@ -16,15 +16,15 @@ use crate::rbac::{
 };
 use crate::storage::{ScanEntry, StorageError};
 
-struct FailingWrites {
+pub(super) struct FailingWrites {
     inner: EmbeddedStorageEngine,
-    writes: AtomicUsize,
+    pub(super) writes: AtomicUsize,
     fail_from: AtomicUsize,
     only_one: AtomicBool,
 }
 
 impl FailingWrites {
-    fn arm(&self, fail_from: usize, only_one: bool) {
+    pub(super) fn arm(&self, fail_from: usize, only_one: bool) {
         self.writes.store(0, Ordering::SeqCst);
         self.fail_from.store(fail_from, Ordering::SeqCst);
         self.only_one.store(only_one, Ordering::SeqCst);
@@ -96,21 +96,21 @@ impl StorageEngine for FailingWrites {
     }
 }
 
-struct Portal {
+pub(super) struct Portal {
     _dir: tempfile::TempDir,
-    storage: Arc<FailingWrites>,
-    engine: EmbeddedIdentityEngine,
-    rbac: Arc<dyn RbacEngine>,
+    pub(super) storage: Arc<FailingWrites>,
+    pub(super) engine: Arc<EmbeddedIdentityEngine>,
+    pub(super) rbac: Arc<dyn RbacEngine>,
     source: RealmId,
     destination: RealmId,
     other: RealmId,
     user: UserId,
 }
 
-const NEVER: usize = usize::MAX;
+pub(super) const NEVER: usize = usize::MAX;
 
 impl Portal {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         let storage = Arc::new(FailingWrites {
             inner: EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf()))
@@ -192,7 +192,7 @@ impl Portal {
         Self {
             _dir: dir,
             storage,
-            engine,
+            engine: Arc::new(engine),
             rbac,
             source,
             destination,
@@ -214,7 +214,7 @@ impl Portal {
         move_semantics: bool,
     ) -> Result<CrossRealmMigrationReport, CrossRealmMigrationError> {
         execute_cross_realm_migration(
-            &self.engine,
+            self.engine.as_ref(),
             self.rbac.as_ref(),
             self.storage.as_ref(),
             &self.source,

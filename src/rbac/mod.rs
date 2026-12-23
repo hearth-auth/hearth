@@ -22,7 +22,8 @@ pub(crate) use resolve::enforce_token_caps;
 #[cfg(test)]
 pub(crate) use seed::SEED_PERMISSIONS;
 pub use seed::{
-    is_admin_permission, seed_permission_description, ADMIN_PERMISSIONS, SUPERUSER_PERMISSION,
+    is_admin_permission, is_built_in_role, seed_permission_description, ADMIN_PERMISSIONS,
+    SUPERUSER_PERMISSION,
 };
 pub use types::{
     AccessRemoval, AssignRoleRequest, AssignmentId, CreateGroupRequest, CreateRoleRequest,

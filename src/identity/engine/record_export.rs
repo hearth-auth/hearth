@@ -12,8 +12,10 @@ use crate::identity::types::{
     RetiringSigningKeyExport, RevocationExport, ScimMappingExport, ScimMappingKind, User, Webhook,
 };
 
+use super::bulk_import::LiveImport;
 use super::retired_keys::KeyFamily;
-use super::{control, EmbeddedIdentityEngine, IMPORT_PIPELINE_DEPTH, RESTORE_PIPELINE_DEPTH};
+use super::{control, EmbeddedIdentityEngine, RESTORE_PIPELINE_DEPTH};
+use crate::audit::AuditContext;
 
 impl RecordEngine for EmbeddedIdentityEngine {
     fn import_organization(
@@ -692,8 +694,9 @@ impl RecordEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         requests: &[ImportUserRequest],
+        audit_ctx: &AuditContext,
     ) -> Vec<Result<User, IdentityError>> {
-        self.import_users_in_chunks(realm_id, requests, IMPORT_PIPELINE_DEPTH)
+        self.import_live_users(realm_id, requests, audit_ctx)
     }
 
     fn restore_users(
@@ -701,7 +704,12 @@ impl RecordEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         requests: &[ImportUserRequest],
     ) -> Vec<Result<User, IdentityError>> {
-        self.import_users_in_chunks(realm_id, requests, RESTORE_PIPELINE_DEPTH)
+        self.import_users_in_chunks(
+            realm_id,
+            requests,
+            RESTORE_PIPELINE_DEPTH,
+            &LiveImport::default(),
+        )
     }
 
     fn import_admin_user(&self, request: &ImportUserRequest) -> Result<User, IdentityError> {

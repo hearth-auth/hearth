@@ -316,12 +316,12 @@ async fn unsupported_password_algorithm_imports_user_without_credential() {
 }
 
 #[tokio::test]
-async fn organization_members_assigned_correct_roles() {
+async fn organization_members_are_imported_without_the_rights_of_their_source_roles() {
     let (identity, authz, _tmp) = build_engines();
     let importer = Auth0Importer::new(Arc::clone(&identity), Arc::clone(&authz));
     let bundle = Auth0Importer::parse(&build_bundle_bytes()).expect("parse bundle");
     let report = importer.import_bundle(&bundle, None).expect("import");
-    let realm_id = report.realm_id.expect("realm_id");
+    let realm_id = report.realm_id.clone().expect("realm_id");
 
     let org = identity
         .get_organization_by_slug(&realm_id, "acme-eng")
@@ -342,7 +342,9 @@ async fn organization_members_assigned_correct_roles() {
         .get_membership(&realm_id, org.id(), alice.id())
         .expect("lookup membership")
         .expect("alice is member");
-    assert_eq!(alice_membership.role(), OrganizationRole::Admin);
+    assert_eq!(alice_membership.role(), OrganizationRole::Member);
+    let named = |w: &String| w.contains("'acme-eng'") && w.contains("role(s) admin");
+    assert!(report.warnings.iter().any(named), "{:?}", report.warnings);
 
     let bob_membership = identity
         .get_membership(&realm_id, org.id(), bob.id())
@@ -420,4 +422,50 @@ async fn a_confidential_application_without_its_secret_is_refused_not_made_publi
         .find(|c| c.client_name() == "regular-web-with-secret")
         .expect("confidential with secret");
     assert!(web.is_confidential());
+}
+
+#[tokio::test]
+async fn the_report_names_new_client_ids_renamed_roles_and_what_is_left_out() {
+    let (identity, authz, _tmp) = build_engines();
+    let mut bundle: serde_json::Value =
+        serde_json::from_slice(&build_bundle_bytes()).expect("json");
+    bundle["roles"][0]["name"] = "Billing Admin".into();
+    bundle["connections"] = serde_json::json!([{"name": "google"}]);
+    bundle["users"][0]["app_metadata"] = serde_json::json!({"plan": "gold"});
+    let client = &mut bundle["clients"][0];
+    client["grant_types"] = serde_json::json!(["authorization_code", "implicit"]);
+    client["allowed_logout_urls"] = serde_json::json!(["https://app.acme.test"]);
+    let bundle = Auth0Importer::parse(bundle.to_string().as_bytes()).expect("parse");
+
+    let report = Auth0Importer::new(Arc::clone(&identity), Arc::clone(&authz))
+        .import_bundle(&bundle, None)
+        .expect("import");
+
+    let realm = report.realm_id.clone().expect("realm");
+    let [app] = &report.applications[..] else {
+        panic!("{report:?}");
+    };
+    assert_eq!(app.source_client_id, "ZXhhbXBsZWNsaWVudGlkMTIzNDU");
+    let stored = identity
+        .get_client(&realm, &app.client_id)
+        .expect("read")
+        .expect("client");
+    assert_eq!(stored.grant_types(), ["authorization_code"]);
+    let role = authz.get_role_by_name(&realm, "Billing-Admin");
+    assert!(role.expect("read").is_some());
+    for expected in [
+        "application 'Acme Web App': not imported: implicit, logout addresses",
+        "not imported: users with app_metadata (1 in the export)",
+        "not imported: connections (1 in the export)",
+    ] {
+        assert!(
+            report.warnings.iter().any(|w| w == expected),
+            "{expected}: {report:?}"
+        );
+    }
+    assert!(report
+        .warnings
+        .iter()
+        .any(|w| w.contains("'Billing Admin'")));
+    assert_eq!(report.failures, 0, "{report:?}");
 }

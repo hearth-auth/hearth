@@ -3,7 +3,7 @@ use serde::Deserialize;
 use crate::identity::migration::credentials::KeycloakCredential;
 use crate::identity::migration::keycloak::KeycloakUser;
 use crate::identity::totp::StoredMfaState;
-use crate::identity::{RealmConfig, RequiredAction};
+use crate::identity::{ImportedApplication, RealmConfig, RequiredAction};
 
 pub(super) fn imported_realm_config() -> RealmConfig {
     RealmConfig {
@@ -25,6 +25,23 @@ pub(super) fn third_party_note(client_names: &[String]) -> Option<String> {
             "imported as third party applications: {}; their tokens carry only the permissions of \
              the scopes they request; change the trust level of your own applications to first party",
             client_names.join(", ")
+        )
+    })
+}
+
+pub(super) fn pkce_note(applications: &[ImportedApplication]) -> Option<String> {
+    (!applications.is_empty()).then(|| {
+        "imported applications must use PKCE; for an application that cannot, set require_pkce to \
+         false after the import"
+            .to_string()
+    })
+}
+
+pub(super) fn client_settings_note(client_name: &str, left_out: &[&str]) -> Option<String> {
+    (!left_out.is_empty()).then(|| {
+        format!(
+            "application '{client_name}': not imported: {}",
+            left_out.join(", ")
         )
     })
 }
