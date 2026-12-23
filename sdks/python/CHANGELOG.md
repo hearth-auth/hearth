@@ -4,7 +4,31 @@ All notable changes to `hearth-python` are documented here.
 
 ## [Unreleased]
 
+### Changed
+- **Breaking: `HearthDjangoMiddleware` checks every Bearer token**, also without
+  `HEARTH_PERMISSION`. A bad token gets `401` and the view does not run; before,
+  `request.hearth_token` held it unchecked. In decision mode without `HEARTH_PERMISSION`,
+  `request.hearth_token` stays `None` until `@require_permission` has checked the token.
+  Without a client or with an unknown `HEARTH_MODE`, the middleware raises
+  `ConfigurationError` at startup.
+- **Breaking: an unknown `mode` raises `ConfigurationError`** in every adapter.
+- **Breaking: a decision-mode `HearthFastAPIDep` needs a permission**, its own or one from
+  `require_permission()`.
+- **`503` instead of `401` or `403`** when embedded mode cannot fetch the keys to verify a
+  token.
+
+### Added
+- **Handlers get the checked claims**: `request.hearth_claims` (Django),
+  `scope["state"]["hearth_claims"]` (ASGI) and `environ["hearth.claims"]` (WSGI).
+- `client_id` and `client_secret` for introspection default to the `HearthClient`'s own.
+
 ### Fixed
+- **`@require_permission` for Django uses the `HEARTH_*` settings**: `HEARTH_MODE`, the
+  client credentials, `HEARTH_ORGANIZATION_ID`, `HEARTH_RESOURCE`, and a client built from
+  `HEARTH_BASE_URL` and `HEARTH_REALM_ID`. It read only `HEARTH_CLIENT`.
+- **The ASGI middleware no longer fetches keys on the event loop.**
+- **The JWKS cache is thread-safe**, threads share one fetch, and the client's `timeout`
+  applies to it. A JWKS document without a key list raises `JWKSFetchError`.
 - **The device flow works** (#634): `start_device_flow()` posted to
   `/realms/{realm}/device/authorize`, which the server does not serve (`404`). It now
   posts to the `device_authorization_endpoint` of the realm's discovery document, fetched
@@ -19,6 +43,17 @@ All notable changes to `hearth-python` are documented here.
   `403`.
 
 ### Security
+- **`HearthFastAPIDep` follows its `mode`**: introspection and decision mode ask Hearth on
+  every request. The dependency verified the token locally in every mode, so a revoked
+  token or a removed permission counted until the token expired.
+- **The audience counts in introspection and decision mode too.** A token for another API
+  gets `401`.
+- **`organization_id` and `resource` apply in every mode.** Embedded and introspection mode
+  ignored them.
+- **A key that Hearth withdraws stops verifying** once the cache lifetime has passed. The
+  cache kept every key it had seen until the process restarted.
+- **A token without a `kid` is refused**, and so is an introspection answer without a
+  `mode`.
 - **Access-token audience is always checked** — `verify_token` requires `aud` to contain
   the expected audience (RFC 9068 §4): the new `HearthClient(..., audience=...)` keyword,
   default `"hearth"` (`hearth.client.DEFAULT_AUDIENCE`), the audience Hearth mints when a
