@@ -23,6 +23,12 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   `SessionVersionRevokedError`, `SessionVersionCacheStaleError` and their types. To see a
   revoked session at once, use introspection or decision mode.
 
+### Fixed
+- The React hooks (`useHasPermission`, `useHasRole`, `useInGroup`, `useInOrg`) no longer show a
+  stale answer for a moment after their argument changes. When the checked permission, role,
+  group or org changes, the hook returns `false` until the new check resolves, instead of
+  keeping the previous subject's answer. Public hook signatures are unchanged.
+
 ### Security
 - **Breaking: `verifyToken` accepts only access tokens.** A token whose header `typ` is not
   `at+jwt` (RFC 9068) is refused with `TokenInvalidError`, so a refresh token or an ID token never
