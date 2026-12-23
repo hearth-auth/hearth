@@ -16,8 +16,8 @@ use crate::identity::webauthn::WebAuthnChallengeStore;
 use crate::storage::{Precondition, StorageEngine};
 
 use super::{
-    control, orphan_audit, scim_paging, EmbeddedIdentityEngine, IdentityConfig, ShardedEpochMap,
-    REALM_EPOCH_WINDOWS,
+    control, failed_sign_ins, orphan_audit, scim_paging, EmbeddedIdentityEngine, IdentityConfig,
+    ShardedEpochMap, REALM_EPOCH_WINDOWS,
 };
 
 impl EmbeddedIdentityEngine {
@@ -82,6 +82,7 @@ impl EmbeddedIdentityEngine {
             dummy_hash,
             dummy_hashes: Mutex::new(std::collections::HashMap::new()),
             orphan_audit: orphan_audit::OrphanAuditLimiter::new(),
+            failed_sign_ins: failed_sign_ins::FailedSignInBudget::new(),
             scim_page_memo: scim_paging::PositionMemo::new(),
             signing_key,
             realm_signing_keys: Arc::new(ShardedEpochMap::new()),
@@ -180,6 +181,7 @@ impl EmbeddedIdentityEngine {
             dummy_hash,
             dummy_hashes: Mutex::new(std::collections::HashMap::new()),
             orphan_audit: orphan_audit::OrphanAuditLimiter::new(),
+            failed_sign_ins: failed_sign_ins::FailedSignInBudget::new(),
             scim_page_memo: scim_paging::PositionMemo::new(),
             signing_key,
             realm_signing_keys: Arc::new(ShardedEpochMap::new()),
@@ -331,15 +333,12 @@ impl EmbeddedIdentityEngine {
             .map(crate::storage::kek::StorageKek::as_bytes);
         let key_stored = crate::identity::key_encryption::wrap_key(&key_plaintext, kek)?;
 
-        let created = self
-            .storage
-            .write_batch_if(
-                &sys_realm,
-                &[Precondition::absent(realm_key.clone())],
-                &[(realm_key, realm_bytes), (key_storage_key, key_stored)],
-                &[],
-            )
-            .map_err(Self::storage_err)?;
+        let created = self.write_if(
+            &sys_realm,
+            &[Precondition::absent(realm_key.clone())],
+            &[(realm_key, realm_bytes), (key_storage_key, key_stored)],
+            &[],
+        )?;
         if !created {
             return Ok(());
         }

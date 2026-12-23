@@ -38,9 +38,11 @@ impl EmbeddedIdentityEngine {
         if let Some(jti) = claims.jti.as_deref().filter(|j| !j.is_empty()) {
             return format!("jti:{jti}");
         }
-        use sha2::{Digest, Sha256};
-        let digest = hex::encode(Sha256::digest(token.as_bytes()));
-        format!("sha256:{}", digest.get(..16).unwrap_or(digest.as_str()))
+        Self::audit_code_reference(&Self::sha256_hex(token.as_bytes()))
+    }
+
+    pub(super) fn audit_code_reference(sha256_hex: &str) -> String {
+        format!("sha256:{}", sha256_hex.get(..16).unwrap_or(sha256_hex))
     }
 
     fn token_issued_to_client(
@@ -343,33 +345,10 @@ impl EmbeddedIdentityEngine {
             let Ok(canonical) = Uri::try_from(aud.clone()) else {
                 continue;
             };
-            let Some(id_bytes) = self
-                .storage
-                .get(
-                    realm_id,
-                    &keys::encode_resource_server_uri_index(canonical.as_str()),
-                )
-                .map_err(Self::storage_err)?
+            let Some(resource) = self.protected_resource_by_uri(realm_id, canonical.as_str())?
             else {
                 continue;
             };
-            let Ok(id) = uuid::Uuid::from_slice(&id_bytes) else {
-                continue;
-            };
-            let Some(bytes) = self
-                .storage
-                .get(
-                    realm_id,
-                    &keys::encode_resource_server_id(&crate::core::ResourceServerId::new(id)),
-                )
-                .map_err(Self::storage_err)?
-            else {
-                continue;
-            };
-            let resource: crate::identity::ProtectedResource = serde_json::from_slice(&bytes)
-                .map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
             if resource.introspection_client_id.as_ref() == Some(caller) {
                 return Ok(self
                     .get_client(realm_id, caller)?

@@ -186,7 +186,8 @@ impl EmbeddedIdentityEngine {
                 if let Some(ref name) = request.name {
                     realm.set_name(name.clone());
                 }
-                if let Some(status) = request.status {
+                let from = request.only_from_status.unwrap_or(realm.status());
+                if let Some(status) = request.status.filter(|_| realm.status() == from) {
                     realm.set_status(status);
                 }
                 realm.set_updated_at(now);

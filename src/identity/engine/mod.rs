@@ -22,6 +22,7 @@ mod dpop;
 mod email_otp;
 mod encoding;
 mod epochs;
+mod failed_sign_ins;
 mod federation;
 mod grant_family;
 mod grant_family_revocation;
@@ -80,6 +81,7 @@ mod user_walk;
 mod user_write;
 mod users;
 mod webhooks;
+mod write_if;
 
 use account_email::{StoredEmailReservation, EMAIL_RESERVED_MICROS};
 use audit_record::AuditGap;

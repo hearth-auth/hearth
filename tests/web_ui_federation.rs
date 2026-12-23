@@ -162,6 +162,7 @@ fn set_link_mode(rig: &Rig, mode: LinkMode) {
         .update_realm(
             &rig.realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: None,
                 config: Some(RealmConfig {
@@ -564,6 +565,7 @@ fn callback_demands_mfa_when_the_realm_requires_it() {
         .update_realm(
             &rig.realm_id,
             &UpdateRealmRequest {
+                only_from_status: None,
                 name: None,
                 status: None,
                 config: Some(RealmConfig {
@@ -1738,9 +1740,8 @@ fn the_registration_page_shows_the_provider_buttons() {
         ..RealmConfig::default()
     };
     let request = UpdateRealmRequest {
-        name: None,
-        status: None,
         config: Some(config),
+        ..UpdateRealmRequest::default()
     };
     rig.identity
         .update_realm(&rig.realm_id, &request)
@@ -1756,12 +1757,11 @@ fn the_registration_page_shows_the_provider_buttons() {
 fn the_registration_page_keeps_where_the_user_was_going() {
     let rig = build_rig(Arc::new(StubFederationTransport::new()));
     let open = UpdateRealmRequest {
-        name: None,
-        status: None,
         config: Some(RealmConfig {
             registration_policy: Some(hearth::identity::RegistrationPolicy::Open),
             ..RealmConfig::default()
         }),
+        ..UpdateRealmRequest::default()
     };
     rig.identity
         .update_realm(&rig.realm_id, &open)

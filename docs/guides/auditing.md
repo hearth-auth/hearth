@@ -26,6 +26,14 @@ Every significant identity operation emits an audit event:
 
 Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID or "system"), `resource_type`, `resource_id`, and an optional `metadata` object.
 
+### Failed sign-ins
+
+A refused sign-in writes `login_failed` with the client's address in `metadata.ip`. `metadata.method` is `password`, `passkey` or `email_link`; for the second step, `metadata.stage` is `mfa` and `metadata.factor` names the factor instead (`totp`, `recovery_code`, `email_code`, `passkey`). A name that matches no account is recorded as `unknown_account`, never as typed. If `metadata.account` is `claimed`, the refused passkey or link named this account, but nobody proved to be its owner. A fault of the server itself, such as a storage error, is not recorded as a failed sign-in.
+
+To keep an attack from filling the disk, a realm records at most 600 failed sign-ins of these kinds in 10 minutes, known and unknown accounts together. Further ones are counted, and the next recorded event holds their number in `metadata.not_recorded`. `login_locked` and wrong second-factor codes are always recorded. The limit counts per server, so a cluster of three can record up to three times as many.
+
+`session_created` holds the method in `metadata.method` and, when one was used, the second factor in `metadata.second_factor`.
+
 ---
 
 ## Viewing events
@@ -139,21 +147,15 @@ Response:
 
 A value of `0` means unlimited retention — events are never automatically pruned.
 
-### Update the retention policy
+### Change the retention policy
 
-`PUT /admin/api/realms/{realm}/audit/config`
+Set it in `hearth.yaml`, then restart or reload Hearth:
 
-```bash
-curl -X PUT https://auth.example.com/admin/api/realms/production/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"retention_days": 365}'
-```
-
-The server responds with the updated config object:
-
-```json
-{ "retention_days": 365 }
+```yaml
+realms:
+  my-realm:
+    audit:
+      retention_days: 365   # 0 = never prune automatically
 ```
 
 **Special values:**
@@ -215,6 +217,8 @@ curl -X POST https://auth.example.com/admin/realms/production/audit/verify \
 
 A clean result returns `200 OK` with a summary of the verified event count. A broken chain returns a non-2xx status with the position of the first inconsistency.
 
+If a realm answers "not ok" right after an upgrade, see [Audit chain check after the move to one audit engine](./upgrading.md#audit-chain-check-after-the-move-to-one-audit-engine): older versions could split the chain without changing an event.
+
 ### Admin API (bearer token)
 
 Both operations are also available on the REST admin API, for scripts that authenticate
@@ -274,16 +278,12 @@ curl -sf "https://auth.example.com/admin/realms/$REALM/audit/export" \
 
 Each realm has its own retention policy. A multi-tenant deployment might set a short window for dev realms and a longer one for production:
 
-```bash
-# Short retention for dev
-curl -X PUT https://auth.example.com/admin/api/realms/dev/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"retention_days": 14}'
-
-# 1-year retention for production
-curl -X PUT https://auth.example.com/admin/api/realms/production/audit/config \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"retention_days": 365}'
+```yaml
+realms:
+  dev:
+    audit:
+      retention_days: 14
+  production:
+    audit:
+      retention_days: 365
 ```

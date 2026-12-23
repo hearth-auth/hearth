@@ -5,9 +5,6 @@
  * by the time these tests run. We verify the "already configured" redirect and
  * then drive steps 2–4 directly against the seed realm (each step accepts the
  * realm name via query param, so they're independently navigable).
- *
- * A full step-1 smoke is included by exercising the POST handler against a
- * fresh wizard-test realm name; the handler redirects to step 2 on success.
  */
 
 import * as fs from 'fs';

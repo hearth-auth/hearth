@@ -77,6 +77,11 @@ fn duration_settings(config: &Config) -> Vec<(String, &str)> {
                     .and_then(|r| r.lockout_duration.as_ref()),
             ),
             (
+                "auth.email_code.ttl",
+                auth.and_then(|a| a.email_code.as_ref())
+                    .and_then(|c| c.ttl.as_ref()),
+            ),
+            (
                 "auth.token.access_token_ttl",
                 token.and_then(|t| t.access_token_ttl.as_ref()),
             ),

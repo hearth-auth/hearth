@@ -20,6 +20,7 @@ struct Hook {
 pub struct HookedStorage {
     inner: Arc<dyn StorageEngine>,
     hook: Mutex<Option<Hook>>,
+    lose_answer: Mutex<Option<Vec<u8>>>,
 }
 
 impl HookedStorage {
@@ -28,6 +29,7 @@ impl HookedStorage {
         Self {
             inner,
             hook: Mutex::new(None),
+            lose_answer: Mutex::new(None),
         }
     }
 
@@ -37,6 +39,10 @@ impl HookedStorage {
 
     pub fn before_next_write(&self, prefix: &str, act: impl FnOnce() + Send + 'static) {
         self.arm(Moment::BeforeWrite, prefix, act);
+    }
+
+    pub fn lose_answer_of_next_conditional_write(&self, prefix: &str) {
+        *self.lose_answer.lock().expect("lose_answer") = Some(prefix.as_bytes().to_vec());
     }
 
     fn arm(&self, moment: Moment, prefix: &str, act: impl FnOnce() + Send + 'static) {
@@ -140,8 +146,20 @@ impl StorageEngine for HookedStorage {
         for (key, _) in puts {
             self.run_hook(Moment::BeforeWrite, key);
         }
-        self.inner
-            .enqueue_write_batch_if(realm_id, conditions, puts, deletes)
+        let written = self
+            .inner
+            .enqueue_write_batch_if(realm_id, conditions, puts, deletes);
+        let lost = self
+            .lose_answer
+            .lock()
+            .expect("lose_answer")
+            .take_if(|prefix| puts.iter().any(|(key, _)| key.starts_with(prefix)));
+        if lost.is_some() {
+            return Err(StorageError::Io(std::io::Error::other(
+                "test: the answer was lost",
+            )));
+        }
+        written
     }
 
     fn put_if_absent(

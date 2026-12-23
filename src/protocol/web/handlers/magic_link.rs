@@ -151,10 +151,15 @@ async fn magic_link_redeem_impl(
         return expired(&state);
     };
 
-    let user_id = match state.identity.validate_magic_link(realm.id(), &token).await {
+    let session_ctx = SessionContext {
+        sign_in: crate::identity::SignInMethod::Inbox,
+        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+    };
+    let identity = state.identity_for(&session_ctx);
+    let user_id = match identity.validate_magic_link(realm.id(), &token).await {
         Ok(id) => id,
         Err(e) => {
-            tracing::info!(error = %e, "magic_link: redemption rejected");
+            tracing::debug!(error = %e, "magic_link: redemption rejected");
             return expired(&state);
         }
     };
@@ -191,10 +196,6 @@ async fn magic_link_redeem_impl(
         }
     }
 
-    let session_ctx = SessionContext {
-        sign_in: crate::identity::SignInMethod::Inbox,
-        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
-    };
     let now = state.clock.now();
     if let Some(ra_response) = super::required_action::required_action_check_browser(
         &state,
@@ -202,7 +203,7 @@ async fn magic_link_redeem_impl(
         &user_id,
         waiting.as_deref(),
         &session_ctx,
-        super::auth::FirstFactor::Inbox,
+        first,
         headers,
         now,
     )

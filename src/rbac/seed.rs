@@ -321,7 +321,7 @@ fn seed_roles(
             reason: e.to_string(),
         })?;
 
-        store.put_batch(realm_id, &[(role_key, role_bytes), (name_key, id_bytes)])?;
+        store.create_named(realm_id, (role_key, role_bytes), (name_key, id_bytes), &[])?;
     }
 
     Ok(())

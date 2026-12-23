@@ -104,11 +104,7 @@ impl EmbeddedIdentityEngine {
                     expected: reserved,
                 },
             ];
-            if self
-                .storage
-                .write_batch_if(realm_id, &conditions, &rows, &expired)
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(realm_id, &conditions, &rows, &expired)? {
                 break;
             }
         }
@@ -228,16 +224,12 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             let org_bytes = serde_json::to_vec(&org).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
-            if self
-                .storage
-                .write_batch_if(
-                    realm_id,
-                    &[Precondition::unchanged(id_key.clone(), seen)],
-                    &[(id_key.clone(), org_bytes)],
-                    &[],
-                )
-                .map_err(Self::storage_err)?
-            {
+            if self.write_if(
+                realm_id,
+                &[Precondition::unchanged(id_key.clone(), seen)],
+                &[(id_key.clone(), org_bytes)],
+                &[],
+            )? {
                 break (org, previous_mfa);
             }
         };
@@ -543,14 +535,12 @@ impl EmbeddedIdentityEngine {
         })?;
         let owner = org.id().as_uuid().as_bytes().to_vec();
         let reservation_key = keys::encode_org_slug_reservation(realm_id, org.slug());
-        self.storage
-            .write_batch_if(
-                realm_id,
-                &[Precondition::unchanged(slug_key.clone(), owner)],
-                &[(reservation_key, bytes)],
-                &[slug_key],
-            )
-            .map_err(Self::storage_err)?;
+        self.write_if(
+            realm_id,
+            &[Precondition::unchanged(slug_key.clone(), owner)],
+            &[(reservation_key, bytes)],
+            &[slug_key],
+        )?;
         Ok(())
     }
 
