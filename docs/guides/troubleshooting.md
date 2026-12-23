@@ -106,7 +106,7 @@ token:
 ```
 Then run:
 ```bash
-hearth config reload
+hearth config reload --config /etc/hearth/hearth.yaml
 ```
 
 ---
@@ -295,7 +295,7 @@ realms:
 
 After changing `hearth.yaml`, reload without a restart:
 ```bash
-hearth config reload
+hearth config reload --config /etc/hearth/hearth.yaml
 ```
 
 **Do not use `*` as an allowed origin** in production — Hearth does not support wildcard origins because doing so would allow any site to make authenticated cross-origin requests.
