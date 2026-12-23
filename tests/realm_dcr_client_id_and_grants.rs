@@ -71,6 +71,7 @@ async fn realm_dcr_client_id_is_accepted_by_the_token_endpoint() {
         &realm,
         serde_json::json!({
             "client_name": "Parseable App",
+            "token_endpoint_auth_method": "none",
             "redirect_uris": [REDIRECT_URI],
             "grant_types": ["authorization_code"],
         }),
