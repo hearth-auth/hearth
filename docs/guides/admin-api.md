@@ -184,7 +184,7 @@ Returns a single user record by UUID.
 }
 ```
 
-`required_actions` is omitted from the response when the array is empty. Possible values: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`.
+`required_actions` and `attributes` are omitted from the response when they are empty. Possible values: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`.
 
 ---
 
@@ -213,7 +213,7 @@ To update custom attributes, pass the full replacement map:
 }
 ```
 
-Attributes are replaced atomically — the entire map is overwritten with the provided value. To clear all attributes, pass `"attributes": {}`.
+Attributes are replaced atomically — the entire map is overwritten with the provided value. To keep a key, send it again: read the user first. To clear all attributes, pass `"clear_attributes": true`; an empty map (`"attributes": {}`) changes nothing.
 
 When `status` takes an account out of `pending_verification` for the first time and its address was
 never verified, the password, second factors, passkeys and provider links set until then are removed,

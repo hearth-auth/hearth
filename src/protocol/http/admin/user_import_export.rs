@@ -291,13 +291,7 @@ pub(super) async fn admin_export_users(
         after = step.last;
     }
 
-    let user_to_json = |u: &crate::identity::User| -> serde_json::Value {
-        let mut v = proto_to_rest_json(&pb::User::from(u));
-        if !u.attributes().is_empty() {
-            v["attributes"] = serde_json::json!(u.attributes());
-        }
-        v
-    };
+    let user_to_json = |u: &crate::identity::User| proto_to_rest_json(&pb::User::from(u));
 
     let ndjson = params.format.as_deref() == Some("ndjson");
     if ndjson {

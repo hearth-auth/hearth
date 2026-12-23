@@ -1807,3 +1807,47 @@ async fn export_users_takes_the_filters_of_the_list_and_refuses_any_other() {
         assert_eq!(export(query).await, refused, "{query}");
     }
 }
+
+#[tokio::test]
+async fn every_answer_with_a_user_shows_the_attributes_as_they_were_written() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = admin_token(&h, &realm);
+    let app = build_app(&h);
+    let send = |method: &str, path: &str, body: serde_json::Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/admin/users{path}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-Realm-ID", realm.as_uuid().to_string())
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let answer = app.clone().oneshot(request);
+        async move { resp_json(answer.await.expect("answer")).await }
+    };
+    let nothing = serde_json::Value::Null;
+    let written = serde_json::json!({"employee_id": "00123", "team": "red"});
+    let user = serde_json::json!({
+        "email": "ann@example.com", "display_name": "Ann", "attributes": written
+    });
+
+    let created = send("POST", "", user).await;
+    assert_eq!(created["attributes"], written, "create: {created}");
+    let id = format!("/{}", created["id"].as_str().expect("id"));
+    let read = send("GET", &id, nothing.clone()).await;
+    assert_eq!(read["attributes"], written, "read: {read}");
+    for query in ["?attr=team:red", "?email=ann@example.com", "?search=ann@"] {
+        let list = send("GET", query, nothing.clone()).await;
+        assert_eq!(list["items"][0]["attributes"], written, "{query}: {list}");
+    }
+
+    let empty = serde_json::json!({"attributes": {}});
+    let same = send("PATCH", &id, empty).await;
+    assert_eq!(same["attributes"], written, "an empty map changes nothing");
+    let clear = serde_json::json!({"clear_attributes": true});
+    let cleared = send("PATCH", &id, clear).await;
+    assert_eq!(cleared["id"], created["id"], "{cleared}");
+    assert!(cleared["attributes"].is_null(), "cleared: {cleared}");
+}

@@ -57,6 +57,12 @@ class V1User implements AdditionalPropertiesInterface
      */
     protected $requiredActions;
     /**
+     * Custom attributes. Left out of the JSON when the user has none.
+     *
+     * @var array<string, string>|null
+     */
+    protected $attributes;
+    /**
      * @return string|null
      */
     public function getId(): ?string
@@ -228,8 +234,30 @@ class V1User implements AdditionalPropertiesInterface
         $this->requiredActions = $requiredActions;
         return $this;
     }
+    /**
+     * Custom attributes. Left out of the JSON when the user has none.
+     *
+     * @return array<string, string>|null
+     */
+    public function getAttributes(): ?iterable
+    {
+        return $this->attributes;
+    }
+    /**
+     * Custom attributes. Left out of the JSON when the user has none.
+     *
+     * @param array<string, string>|null $attributes
+     *
+     * @return self
+     */
+    public function setAttributes(?iterable $attributes): self
+    {
+        $this->initialized['attributes'] = true;
+        $this->attributes = $attributes;
+        return $this;
+    }
     public function definedProperties(): array
     {
-        return ['id' => ['id', 'getId', 'setId'], 'email' => ['email', 'getEmail', 'setEmail'], 'displayName' => ['display_name', 'getDisplayName', 'setDisplayName'], 'status' => ['status', 'getStatus', 'setStatus'], 'createdAt' => ['created_at', 'getCreatedAt', 'setCreatedAt'], 'updatedAt' => ['updated_at', 'getUpdatedAt', 'setUpdatedAt'], 'firstName' => ['first_name', 'getFirstName', 'setFirstName'], 'lastName' => ['last_name', 'getLastName', 'setLastName'], 'requiredActions' => ['required_actions', 'getRequiredActions', 'setRequiredActions']];
+        return ['id' => ['id', 'getId', 'setId'], 'email' => ['email', 'getEmail', 'setEmail'], 'displayName' => ['display_name', 'getDisplayName', 'setDisplayName'], 'status' => ['status', 'getStatus', 'setStatus'], 'createdAt' => ['created_at', 'getCreatedAt', 'setCreatedAt'], 'updatedAt' => ['updated_at', 'getUpdatedAt', 'setUpdatedAt'], 'firstName' => ['first_name', 'getFirstName', 'setFirstName'], 'lastName' => ['last_name', 'getLastName', 'setLastName'], 'requiredActions' => ['required_actions', 'getRequiredActions', 'setRequiredActions'], 'attributes' => ['attributes', 'getAttributes', 'setAttributes']];
     }
 }

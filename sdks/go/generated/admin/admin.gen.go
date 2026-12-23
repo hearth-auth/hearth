@@ -970,12 +970,14 @@ type V1UpdateUserRequest struct {
 
 // V1User A user record within a realm.
 type V1User struct {
-	CreatedAt   *int64  `json:"created_at,omitempty"`
-	DisplayName *string `json:"display_name,omitempty"`
-	Email       *string `json:"email,omitempty"`
-	FirstName   *string `json:"first_name,omitempty"`
-	Id          *string `json:"id,omitempty"`
-	LastName    *string `json:"last_name,omitempty"`
+	// Attributes Custom attributes. Left out of the JSON when the user has none.
+	Attributes  *map[string]string `json:"attributes,omitempty"`
+	CreatedAt   *int64             `json:"created_at,omitempty"`
+	DisplayName *string            `json:"display_name,omitempty"`
+	Email       *string            `json:"email,omitempty"`
+	FirstName   *string            `json:"first_name,omitempty"`
+	Id          *string            `json:"id,omitempty"`
+	LastName    *string            `json:"last_name,omitempty"`
 
 	// RequiredActions Actions the user must complete before full access is granted.
 	// Values: "VERIFY_EMAIL", "UPDATE_PASSWORD".
