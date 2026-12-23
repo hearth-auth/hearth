@@ -137,7 +137,7 @@ pub struct EmailConfig {
     pub mailgun: Option<MailgunConfig>,
     #[serde(default)]
     pub mailtrap: Option<MailtrapConfig>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "super::branding_from_yaml")]
     pub branding: Option<EmailBranding>,
     #[serde(default)]
     pub templates_dir: Option<String>,

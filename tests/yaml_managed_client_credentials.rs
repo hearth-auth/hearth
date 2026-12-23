@@ -258,3 +258,23 @@ async fn reconcile_creates_an_application_in_one_write_or_not_at_all() {
         "a failed creation must not leave a (public) client behind"
     );
 }
+
+#[tokio::test]
+async fn a_declared_application_can_change_to_the_device_code_grant_only() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    reconcile(&h, &config("")).expect("create the application");
+    let mut device_only = Config::from_yaml_str_unchecked(
+        "auth: { mfa_required: false }\n\
+         realms:\n  yamlcreds:\n    applications:\n      svc:\n        name: Service\n        \
+         grant_types: ['urn:ietf:params:oauth:grant-type:device_code']\n",
+    )
+    .expect("parse yaml");
+    device_only.dev_mode = true;
+    let issues = device_only.validate_all();
+    assert!(issues.is_empty(), "{issues:?}");
+
+    reconcile(&h, &device_only).expect("a file that passes the check is applied");
+
+    let client = find_client(&h).expect("the application exists");
+    assert_eq!(client.redirect_uris(), &[] as &[String]);
+}
