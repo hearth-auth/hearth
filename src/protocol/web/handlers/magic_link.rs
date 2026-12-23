@@ -175,7 +175,7 @@ async fn magic_link_redeem_impl(
         }
     };
     let waiting =
-        super::super::federation::link_waiting_for(&state, headers, realm.name(), &user_id).await;
+        super::super::confirm_link::link_waiting_for(&state, headers, realm.name(), &user_id).await;
     let first = super::auth::FirstFactor::Inbox;
     match super::second_factor::second_factor_step(&state, &realm, &user, first).await {
         Ok(Some(step)) => {

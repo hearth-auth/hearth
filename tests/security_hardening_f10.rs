@@ -351,7 +351,7 @@ async fn rp_logout_rejects_unregistered_redirect_uri() {
 fn confirm_link_submit_redirect_on_failure_goes_to_login() {
     let src = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/protocol/web/federation.rs"
+        "/src/protocol/web/confirm_link.rs"
     ));
     assert!(
         src.contains("login_error(realm_name, \"fed_link_failed\", None)"),

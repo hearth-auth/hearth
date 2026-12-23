@@ -4,6 +4,7 @@ pub mod account_linked;
 pub mod admin;
 pub mod auth;
 mod authorize_gate;
+pub mod confirm_link;
 pub mod consent_delegations;
 mod continue_page;
 #[cfg(feature = "dev-endpoints")]
