@@ -299,3 +299,67 @@ async fn a_call_over_the_limit_waits_and_a_full_queue_refuses_it() {
     drop((queue, running));
     assert_eq!(waiting.await.unwrap(), 7);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_that_wait_for_a_password_hash_leave_places_for_the_others() {
+    use super::{ADMITTED_CALLS, MAX_IDENTITY_CALLS, MAX_WAITING_IDENTITY_CALLS, RUNNING_CALLS};
+    use crate::identity::kdf_gate::{without_permit, KdfGate, KdfGateConfig, KdfGateError};
+    const WAITING: usize = 64;
+
+    async fn in_time<T>(wait: impl std::future::Future<Output = T>) -> T {
+        let limit = std::time::Duration::from_secs(20);
+        tokio::time::timeout(limit, wait).await.expect("in time")
+    }
+
+    let gate = KdfGate::new(KdfGateConfig {
+        max_in_flight: 1,
+        max_queue_wait: std::time::Duration::from_secs(20),
+        ..KdfGateConfig::default()
+    });
+    let realm = RealmId::generate();
+    let (answer, lookup) = tokio::sync::watch::channel(false);
+    let (started, mut looks_up) = tokio::sync::mpsc::unbounded_channel();
+    let slow_call = |account: usize| {
+        let (gate, realm) = (gate.clone(), realm.clone());
+        let (mut lookup, started) = (lookup.clone(), started.clone());
+        let call = move || {
+            Ok(without_permit(&realm, &account.to_string(), || {
+                started.send(()).unwrap();
+                let answered = lookup.wait_for(|answered| *answered);
+                drop(tokio::runtime::Handle::current().block_on(answered));
+            }))
+        };
+        tokio::spawn(async move { gate.admitted(off_thread("slow", None, call)).await })
+    };
+
+    let slow: Vec<_> = (0..WAITING).map(slow_call).collect();
+    for _ in 0..WAITING {
+        in_time(looks_up.recv()).await.unwrap();
+    }
+    let refused = in_time(slow_call(WAITING)).await.unwrap().unwrap().unwrap();
+    assert!(matches!(refused, Err(KdfGateError::Overloaded { .. })));
+    assert_eq!(
+        RUNNING_CALLS.available_permits(),
+        MAX_IDENTITY_CALLS - WAITING
+    );
+    assert_eq!(
+        in_time(off_thread("other", None, || Ok(1))).await.unwrap(),
+        1
+    );
+
+    let only_hash_permit = in_time(gate.admit()).await.unwrap();
+    answer.send_replace(true);
+    assert_eq!(
+        in_time(off_thread("other", None, || Ok(2))).await.unwrap(),
+        2
+    );
+    drop(only_hash_permit);
+    for call in slow {
+        in_time(call).await.unwrap().unwrap().unwrap().unwrap();
+    }
+    assert_eq!(RUNNING_CALLS.available_permits(), MAX_IDENTITY_CALLS);
+    assert_eq!(
+        ADMITTED_CALLS.available_permits(),
+        MAX_IDENTITY_CALLS + MAX_WAITING_IDENTITY_CALLS
+    );
+}
