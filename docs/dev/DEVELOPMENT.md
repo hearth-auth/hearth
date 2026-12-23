@@ -30,7 +30,7 @@ make tailwind-install  # downloads Tailwind standalone CLI to ui/tailwindcss
 | `bacon test` | TDD watch loop (configured in `bacon.toml`) |
 | `make ui-test-smoke` | Playwright crawler smoke against a running dev server |
 | `make ui-test-accessibility` | axe-core scan — critical/serious = FAIL, minor/moderate = WARN |
-| `make ui-test-exploratory` | Deep crawl with pagination + form discovery (always exits 0) |
+| `make ui-test-exploratory` | Deep crawl with pagination + form discovery (fails on a broken page) |
 | `make ui-coverage-check` | Diff crawl manifest vs declared routes → `reports/coverage-gaps.txt` |
 | `make ui-test-visual` | Visual regression baselines; `UPDATE=1` locks new snapshots |
 | `make ui-test-cross-browser` | Smoke + flows + regression on Chromium, Firefox, WebKit |
@@ -60,7 +60,7 @@ make ui-test-accessibility   # ~60 s — axe-core audit on major pages
 # 3. Review any gaps between declared routes and crawled pages
 make ui-coverage-check       # writes tests/ui/reports/coverage-gaps.txt
 
-# 4. Optionally run the exploratory deep crawl (pagination + forms, non-blocking)
+# 4. Optionally run the exploratory deep crawl (pagination + forms)
 make ui-test-exploratory
 ```
 

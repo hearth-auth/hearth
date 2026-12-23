@@ -40,6 +40,8 @@ from .admin_organization_page import AdminOrganizationPage
 from .admin_organization_status import AdminOrganizationStatus
 from .admin_patch_user_required_actions_body import AdminPatchUserRequiredActionsBody
 from .admin_remove_group_member_type import AdminRemoveGroupMemberType
+from .admin_replace_saml_key_response_200 import AdminReplaceSamlKeyResponse200
+from .admin_replace_saml_key_step import AdminReplaceSamlKeyStep
 from .admin_role import AdminRole
 from .admin_role_assignment import AdminRoleAssignment
 from .admin_role_assignment_list import AdminRoleAssignmentList
@@ -131,6 +133,8 @@ __all__ = (
     "AdminOrganizationStatus",
     "AdminPatchUserRequiredActionsBody",
     "AdminRemoveGroupMemberType",
+    "AdminReplaceSamlKeyResponse200",
+    "AdminReplaceSamlKeyStep",
     "AdminRole",
     "AdminRoleAssignment",
     "AdminRoleAssignmentList",

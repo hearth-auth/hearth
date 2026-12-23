@@ -13,7 +13,7 @@ import (
 func main() {
 	// The realm's issuer is the only place signing keys come from. Never derive
 	// it from the token: a caller chooses what an unverified token says.
-	client := hearth.NewClient(mustEnv("HEARTH_ISSUER"), mustEnv("HEARTH_REALM_ID"))
+	client := hearth.NewClient(mustEnv("HEARTH_URL"), mustEnv("HEARTH_REALM"))
 	port := getenv("PORT", "8080")
 
 	slog.Info("listening", "port", port)

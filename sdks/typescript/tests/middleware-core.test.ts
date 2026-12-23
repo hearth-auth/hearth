@@ -27,7 +27,6 @@ function makeClient(overrides: Partial<ConstructorParameters<typeof HearthClient
     issuerUrl: ISSUER,
     clientId: "app",
     clientSecret: "secret",
-    realmId: "11111111-1111-1111-1111-111111111111",
     introspectionEndpoint: `${ISSUER}/introspect`,
     ...overrides,
   });

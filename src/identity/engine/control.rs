@@ -549,7 +549,7 @@ impl ControlPlane {
             .map_err(|e| IdentityError::Storage(Box::new(e)))
     }
 
-    fn scan_realms(storage: &dyn StorageEngine) -> Result<Vec<Realm>, IdentityError> {
+    pub(super) fn scan_realms(storage: &dyn StorageEngine) -> Result<Vec<Realm>, IdentityError> {
         let sys_realm = keys::system_realm_id();
         let prefix = keys::realm_id_scan_prefix();
         let end = keys::prefix_end(&prefix);

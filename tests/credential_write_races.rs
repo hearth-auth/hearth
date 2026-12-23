@@ -4,15 +4,16 @@ use std::sync::Arc;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine};
-use hearth::core::{Clock, FakeClock, IdpId, RealmId, Timestamp, UserId};
+use hearth::core::{Clock, FakeClock, IdpId, PageRequest, RealmId, Timestamp, UserId};
 use hearth::identity::federation::{FederationSecret, IdpConfig, IdpKind};
 use hearth::identity::prelude::*;
 use hearth::identity::{
     AuthenticationOptions, CleartextPassword, ClientExtensionResults, CompleteAuthenticationParams,
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmailBranding, EmailError,
     EmailMessage, EmailSender, EmailService, EmbeddedIdentityEngine, IdentityConfig, IdentityError,
-    ImportUserRequest, MfaProof, PasswordPolicy, RawCredential, RealmConfig, RegistrationOptions,
-    SessionContext, UpdateRealmRequest, UserStatus, WebAuthnAuthResult,
+    ImportUserRequest, MfaProof, PasswordPolicy, ProviderSignIn, RawCredential, RealmConfig,
+    RegistrationOptions, SessionContext, SignInMethod, UpdateRealmRequest, UserStatus,
+    WebAuthnAuthResult,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use hearth_test_support::hooked_storage::HookedStorage;
@@ -1083,4 +1084,106 @@ fn a_user_who_is_deleted_during_a_link_leaves_no_link() {
         "{refused:?}"
     );
     assert_eq!(owner(&f, &idp, "sub-a"), None, "a link to nobody");
+}
+
+#[test]
+fn sessions_end_in_the_write_that_removes_their_link() {
+    type End = fn(&EmbeddedIdentityEngine, &RealmId, &UserId, &IdpId);
+    let ends: [(&str, End); 2] = [
+        ("unlink", |engine, realm, user, idp| {
+            engine.unlink_external_identity(realm, user, idp).unwrap();
+        }),
+        ("connector removed", |engine, realm, _, idp| {
+            engine.delete_idp(realm, idp).unwrap();
+        }),
+    ];
+    for (name, end) in ends {
+        let f = Fixture::new();
+        let idp = connector(&f).id;
+        link(&f, &idp, "sub-a").unwrap();
+        let context = SessionContext {
+            sign_in: SignInMethod::FederatedBy(ProviderSignIn::new(&idp, None)),
+            ..SessionContext::default()
+        };
+        let first = f.engine.create_session(&f.realm, &f.user, &context);
+        let first = first.unwrap().id().clone();
+        let (late, began) = std::sync::mpsc::channel();
+        f.before_next_write("fed:ext_fwd:", move |engine, realm, user| {
+            assert!(engine.get_session(realm, &first).unwrap().is_some());
+            let meanwhile = if name == "unlink" {
+                SessionContext::default()
+            } else {
+                context
+            };
+            let session = engine.create_session(realm, user, &meanwhile).unwrap();
+            late.send((first, session.id().clone())).unwrap();
+        });
+
+        end(&f.engine, &f.realm, &f.user, &idp);
+
+        f.storage.assert_hook_ran();
+        let (first, meanwhile) = began.recv().unwrap();
+        assert_eq!(owner(&f, &idp, "sub-a"), None, "{name}");
+        for (which, id) in [("before", first), ("meanwhile", meanwhile)] {
+            let session = f.engine.get_session(&f.realm, &id).unwrap();
+            assert!(session.is_none(), "{name}: a session made {which}");
+        }
+    }
+}
+
+#[test]
+fn of_two_unlinks_at_once_the_last_way_in_stays() {
+    let mut f = Fixture::new();
+    f.user = f.another_user();
+    let [one, two] = ["one", "two"].map(|sub| {
+        let idp = connector(&f).id;
+        link(&f, &idp, sub).unwrap();
+        idp
+    });
+    let first = one.clone();
+    before_the_next_write(&f, "fed:ext:", move |engine, realm, user| {
+        engine
+            .unlink_external_identity(realm, user, &first)
+            .unwrap();
+    });
+
+    let second = f.engine.unlink_external_identity(&f.realm, &f.user, &two);
+
+    f.storage.assert_hook_ran();
+    assert!(
+        matches!(second, Err(IdentityError::LastSignInMethod)),
+        "{second:?}"
+    );
+    assert_eq!(owner(&f, &one, "one"), None);
+    assert_eq!(owner(&f, &two, "two"), Some(f.user.clone()));
+}
+
+#[test]
+fn a_sign_in_that_loses_its_link_gets_no_session() {
+    let f = Fixture::new();
+    let idp = connector(&f).id;
+    link(&f, &idp, "sub-a").unwrap();
+    let same = idp.clone();
+    f.during_next_read("usr:id:", move |engine, realm, user| {
+        engine.unlink_external_identity(realm, user, &same).unwrap();
+    });
+    let context = SessionContext {
+        sign_in: SignInMethod::FederatedBy(ProviderSignIn::new(&idp, None)),
+        ..SessionContext::default()
+    };
+
+    let refused = f.engine.create_session(&f.realm, &f.user, &context);
+
+    f.storage.assert_hook_ran();
+    assert!(
+        matches!(refused, Err(IdentityError::FederationNotLinked)),
+        "{refused:?}"
+    );
+    let page = PageRequest::new(0, 10);
+    let sessions = f.engine.list_sessions_by_user(&f.realm, &f.user, &page);
+    let live = sessions.unwrap().items.into_iter().filter(|session| {
+        let found = f.engine.get_session(&f.realm, session.id()).unwrap();
+        found.is_some()
+    });
+    assert_eq!(live.count(), 0, "the session that was written is ended");
 }

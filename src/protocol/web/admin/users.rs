@@ -1,5 +1,6 @@
 use super::*;
 use crate::core::FormSecret;
+use crate::protocol::web::scope_rows::{ScopeRow, ScopeTexts};
 
 mod bulk;
 mod create;
@@ -605,7 +606,7 @@ struct AdminConsentRow {
     client_id: String,
     client_name: String,
     client_logo_url: Option<String>,
-    scopes: Vec<String>,
+    scopes: Vec<ScopeRow>,
     granted_at: String,
     granted_at_iso: String,
     updated_at: String,
@@ -652,6 +653,9 @@ pub async fn admin_user_consents_list(
         }
     };
 
+    let texts = ScopeTexts::read(&state, target_realm.id())
+        .await
+        .unwrap_or_default();
     let rows = state
         .identity
         .list_consents_by_user(target_realm.id(), &user_id)
@@ -662,7 +666,7 @@ pub async fn admin_user_consents_list(
             client_id: e.record.client_id.as_uuid().to_string(),
             client_name: e.client_name,
             client_logo_url: e.client_logo_url,
-            scopes: e.record.granted_scopes,
+            scopes: texts.consented(&e.scopes_by_resource),
             granted_at: format_ts_admin(e.record.granted_at),
             granted_at_iso: super::super::format_ts_iso(e.record.granted_at),
             updated_at: format_ts_admin(e.record.updated_at),

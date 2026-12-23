@@ -19,11 +19,7 @@ pub(super) const TURNSTILE_CONNECT_TIMEOUT: std::time::Duration = std::time::Dur
 pub(super) const TURNSTILE_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(super) fn turnstile_agent_config() -> ureq::config::Config {
-    ureq::config::Config::builder()
-        .timeout_connect(Some(TURNSTILE_CONNECT_TIMEOUT))
-        .timeout_global(Some(TURNSTILE_REQUEST_TIMEOUT))
-        .max_redirects(crate::webhook::ssrf::MAX_WEBHOOK_REDIRECTS)
-        .build()
+    crate::webhook::outbound::config(TURNSTILE_CONNECT_TIMEOUT, TURNSTILE_REQUEST_TIMEOUT).build()
 }
 
 impl TurnstileConfig {
@@ -99,7 +95,7 @@ impl CaptchaProvider for TurnstileCaptchaProvider {
             secret: &self.secret_key,
         };
 
-        let agent = ureq::Agent::new_with_config(turnstile_agent_config());
+        let agent = crate::webhook::outbound::agent_for_one_call(turnstile_agent_config());
         let result = agent
             .post(&self.verify_url)
             .header("Content-Type", "application/json")
@@ -113,7 +109,7 @@ impl CaptchaProvider for TurnstileCaptchaProvider {
                 );
                 true
             }
-            Ok(mut resp) => match resp.body_mut().read_json::<TurnstileVerifyResponse>() {
+            Ok(resp) => match crate::webhook::outbound::json::<TurnstileVerifyResponse>(resp) {
                 Ok(data) => {
                     if !data.success && !data.error_codes.is_empty() {
                         warn!(

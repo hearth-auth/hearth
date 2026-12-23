@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use super::editor::hidden_secret_issue;
@@ -13,6 +14,7 @@ use super::types::{
 use crate::cluster::ClusterConfig;
 use crate::identity::credentials::{CredentialConfig, PepperConfig, PepperKey};
 use crate::identity::email::transport::{EmailConfig, EmailTransport};
+use crate::identity::mfa_can_be_met;
 use crate::telemetry::ObservabilityConfig;
 
 mod config_checks;
@@ -74,7 +76,7 @@ pub fn check_mfa_methods(methods: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-const VALID_AUTH_METHODS: &[&str] = &["password", "magic_link", "passkey"];
+const VALID_AUTH_METHODS: &[&str] = &["password", "magic_link", "passkey", "federation"];
 
 const VALID_GRANT_TYPES: &[&str] = &[
     "authorization_code",
@@ -248,6 +250,7 @@ impl Config {
                 });
             }
         }
+        validate_migration_sources(self.realms.as_ref(), &mut issues);
         validate_realm_web_configs_all(self.realms.as_ref(), &mut issues);
         if let Some(methods) = &self.auth.mfa_methods {
             if let Err(reason) = check_mfa_methods(methods) {
@@ -526,7 +529,7 @@ fn validate_auth_password_costs(auth: &AuthConfig, issues: &mut Vec<ValidationIs
 
 fn validate_argon2_ceilings(
     auth: &AuthConfig,
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let mut check = |field: String, memory: Option<u32>, time: Option<u32>| {
@@ -596,7 +599,7 @@ pub fn cluster_join_existing_warning(cluster: &ClusterConfig) -> Option<String> 
 
 fn validate_argon2_costs_all(
     auth: &crate::config::AuthConfig,
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     dev_mode: bool,
     issues: &mut Vec<ValidationIssue>,
 ) {
@@ -633,7 +636,7 @@ fn validate_argon2_costs_all(
 }
 
 fn validate_cidr_policies(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let Some(realms) = realms else { return };
@@ -833,7 +836,7 @@ fn email_transport_log_reason(realm_name: &str, why: &str) -> String {
 }
 
 fn validate_email_transport_log_prod_all(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let Some(realms) = realms else { return };
@@ -848,7 +851,7 @@ fn validate_email_transport_log_prod_all(
 }
 
 fn validate_realm_protected_resources_all(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     dev_mode: bool,
     issues: &mut Vec<ValidationIssue>,
 ) {
@@ -924,7 +927,7 @@ fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue
 }
 
 fn validate_realm_introspection_clients_all(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let Some(realms) = realms else { return };
@@ -959,7 +962,7 @@ fn validate_realm_introspection_clients_all(
 }
 
 fn validate_realm_federation_keys_all(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let Some(realms) = realms else { return };
@@ -1156,7 +1159,7 @@ fn validate_branding_all(branding: &BrandingConfig, issues: &mut Vec<ValidationI
 }
 
 fn validate_realm_web_configs_all(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let Some(realms) = realms else { return };
@@ -1194,9 +1197,34 @@ fn validate_realm_web_configs_all(
     }
 }
 
+fn validate_migration_sources(
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let mut destinations: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (name, realm) in realms.into_iter().flatten() {
+        if let Some(source) = realm.migrate_from.as_ref().or(realm.copy_from.as_ref()) {
+            destinations.entry(source).or_default().push(name);
+        }
+    }
+    for (source, mut names) in destinations {
+        names.sort_unstable();
+        if let [first, second, ..] = names[..] {
+            issues.push(ValidationIssue {
+                field: format!("realms.{second}"),
+                reason: format!(
+                    "the realms '{first}' and '{second}' both take their users from the realm \
+                     '{source}'; a source realm is migrated once, so the second one would get \
+                     no users. Remove `migrate_from` or `copy_from` from one of them"
+                ),
+            });
+        }
+    }
+}
+
 fn validate_mfa_is_satisfiable(
     global: &AuthConfig,
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let Some(realms) = realms else { return };
@@ -1213,15 +1241,42 @@ fn validate_mfa_is_satisfiable(
                 global.mfa_methods.as_ref(),
             ),
         };
-        let Some(methods) = methods else { continue };
-        if required && !methods.iter().any(|m| m == "totp" || m == "webauthn") {
+        let methods = methods.map(Vec::as_slice);
+        let passkey_required = auth
+            .and_then(|a| a.webauthn_required)
+            .or(global.webauthn_required)
+            .unwrap_or(false);
+        let mut refuse = |field: String, why: &str, needed: &str| {
             issues.push(ValidationIssue {
-                field: format!("realms.{name}.auth.mfa_methods"),
-                reason: format!(
-                    "this realm requires MFA, so mfa_methods{source} must include totp or \
-                     webauthn: email OTP does not satisfy MFA"
-                ),
+                field: format!("realms.{name}.{field}"),
+                reason: format!("{why}, so mfa_methods{source} must include {needed}"),
             });
+        };
+        let on_list = || "auth.mfa_methods".to_string();
+        if passkey_required && !mfa_can_be_met(methods, true) {
+            refuse(on_list(), "webauthn_required is set", "webauthn");
+        }
+        if mfa_can_be_met(methods, false) {
+            continue;
+        }
+        let strong = "totp or webauthn: email OTP does not satisfy MFA";
+        if required {
+            refuse(on_list(), "this realm requires MFA", strong);
+            continue;
+        }
+        let roles = auth.and_then(|a| a.mfa_required_roles.as_ref());
+        if roles.is_some_and(|roles| !roles.is_empty()) {
+            refuse(
+                on_list(),
+                "mfa_required_roles names roles that need MFA",
+                strong,
+            );
+        }
+        for (key, app) in cfg.applications.iter().flatten() {
+            if app.mfa_required == Some(true) {
+                let field = format!("applications.{key}.mfa_required");
+                refuse(field, "this application requires MFA", strong);
+            }
         }
     }
 }
@@ -1333,7 +1388,7 @@ fn validate_app_jwks(
 }
 
 fn validate_realm_applications_all(
-    realms: Option<&std::collections::HashMap<String, RealmYamlConfig>>,
+    realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
     let Some(realms) = realms else { return };

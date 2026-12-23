@@ -66,7 +66,7 @@ impl IdentityError {
                 Some("HEARTH_REALM_RESTORE_RUNNING")
             }
 
-            Self::InvalidInput { .. } | Self::InvalidAttribute { .. } => {
+            Self::InvalidInput { .. } | Self::InvalidAttribute { .. } | Self::MfaCannotBeMet => {
                 Some("HEARTH_INVALID_INPUT")
             }
 
@@ -96,7 +96,9 @@ impl IdentityError {
             Self::RegistrationRequiresInvitation => Some("HEARTH_REGISTRATION_REQUIRES_INVITATION"),
 
             Self::MagicLinkTokenInvalid => Some("HEARTH_MAGIC_LINK_INVALID"),
-            Self::VerificationTokenInvalid => Some("HEARTH_VERIFICATION_TOKEN_INVALID"),
+            Self::VerificationTokenInvalid | Self::RegistrationPasswordRequired => {
+                Some("HEARTH_VERIFICATION_TOKEN_INVALID")
+            }
             Self::PasswordResetTokenInvalid => Some("HEARTH_PASSWORD_RESET_TOKEN_INVALID"),
             Self::EmailChangeTokenInvalid => Some("HEARTH_EMAIL_CHANGE_TOKEN_INVALID"),
             Self::SilentAuthRateLimited => Some("HEARTH_SILENT_AUTH_RATE_LIMITED"),

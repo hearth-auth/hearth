@@ -164,12 +164,7 @@ pub fn reconcile_realms(
             let page = engine.list_realms(&crate::core::PageRequest::new(0, 1))?;
             if page.items.is_empty() {
                 let realm_config = default_realm_config(&config.auth, config);
-                let realm = engine.create_realm(&CreateRealmRequest {
-                    name: "default".to_string(),
-                    config: Some(realm_config),
-                })?;
-                seed_realm_or_log(rbac, realm.id(), "default");
-                report.created.push("default".to_string());
+                store_declared_realm(engine, rbac, "default", realm_config, &mut report)?;
             }
         }
         Some(yaml_realms) => {
@@ -269,6 +264,22 @@ pub(super) fn check_realm(name: &str, realm: &RealmYamlConfig) -> Vec<Validation
             format!("realms.{name}.federation.providers.{idp}"),
             check_provider(idp, provider),
         );
+    }
+    let methods = realm
+        .auth
+        .as_ref()
+        .and_then(|a| a.allowed_auth_methods.as_ref());
+    let has_providers = realm
+        .federation
+        .as_ref()
+        .is_some_and(|f| !f.providers.is_empty());
+    if has_providers && methods.is_some_and(|m| m.iter().all(|m| m != "federation")) {
+        issues.push(ValidationIssue {
+            field: format!("realms.{name}.auth.allowed_auth_methods"),
+            reason: "the realm has providers under `federation`, but its list of sign-in methods \
+                     leaves them out: add `federation` to the list, or remove the providers"
+                .to_string(),
+        });
     }
     issues
 }

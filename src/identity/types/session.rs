@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::core::{SessionId, Timestamp, UserId};
+use crate::core::{IdpId, SessionId, Timestamp, UserId};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MfaProof {
@@ -38,6 +38,33 @@ pub enum SignInMethod {
     Passkey,
     Inbox,
     Federated,
+    FederatedBy(ProviderSignIn),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderSignIn {
+    connector: uuid::Uuid,
+    until: Option<Timestamp>,
+}
+
+impl ProviderSignIn {
+    #[must_use]
+    pub fn new(connector: &IdpId, until: Option<Timestamp>) -> Self {
+        Self {
+            connector: *connector.as_uuid(),
+            until,
+        }
+    }
+
+    #[must_use]
+    pub fn connector(&self) -> IdpId {
+        IdpId::new(self.connector)
+    }
+
+    #[must_use]
+    pub fn until(&self) -> Option<Timestamp> {
+        self.until
+    }
 }
 
 impl SignInMethod {
@@ -48,7 +75,7 @@ impl SignInMethod {
             Self::Password => Some("password"),
             Self::Passkey => Some("passkey"),
             Self::Inbox => Some("email"),
-            Self::Federated => Some("federation"),
+            Self::Federated | Self::FederatedBy(_) => Some("federation"),
         }
     }
 
@@ -58,7 +85,7 @@ impl SignInMethod {
         match self {
             Self::Password => values.push("pwd"),
             Self::Passkey => values.extend(["hwk", "user"]),
-            Self::Unknown | Self::Inbox | Self::Federated => {}
+            Self::Unknown | Self::Inbox | Self::Federated | Self::FederatedBy(_) => {}
         }
         match proof {
             MfaProof::Proved => values.push("otp"),
@@ -141,6 +168,14 @@ impl Session {
             idle_timeout_secs.map(|s| created_at.add_micros(i64::from(s) * 1_000_000));
         let absolute_deadline =
             absolute_timeout_secs.map(|s| created_at.add_micros(i64::from(s) * 1_000_000));
+        let providers_end = match context.sign_in {
+            SignInMethod::FederatedBy(provider) => provider.until,
+            _ => None,
+        };
+        let absolute_deadline = [absolute_deadline, providers_end]
+            .into_iter()
+            .flatten()
+            .min();
         Self {
             id,
             user_id,

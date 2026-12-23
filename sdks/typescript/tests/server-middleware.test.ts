@@ -16,7 +16,7 @@ import { ConfigurationError, TokenExpiredError } from "../src/errors.js";
 import { hearthMiddleware, hearthFastifyHook } from "../src/middleware.js";
 
 const ISSUER = "https://auth.example.com";
-const REALM_ID = "11111111-1111-1111-1111-111111111111";
+const REALM_ID = "realm-1";
 
 function makeClient(overrides: Partial<ConstructorParameters<typeof HearthClient>[0]> = {}) {
   return new HearthClient({

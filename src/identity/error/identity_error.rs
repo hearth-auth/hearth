@@ -92,6 +92,8 @@ pub enum IdentityError {
     MagicLinkTokenInvalid,
     #[error("invalid or expired verification link")]
     VerificationTokenInvalid,
+    #[error("the verification link needs the password chosen at registration")]
+    RegistrationPasswordRequired,
     #[error("invalid or expired password reset link")]
     PasswordResetTokenInvalid,
     #[error("user email not verified")]
@@ -221,6 +223,11 @@ pub enum IdentityError {
     AuthMethodNotAllowed { method: &'static str },
     #[error("MFA method '{method}' is not offered by this realm")]
     MfaMethodNotAllowed { method: &'static str },
+    #[error(
+        "MFA cannot be required here: no method in the mfa_methods of this realm satisfies it. \
+         Allow totp or webauthn first, or webauthn when webauthn_required is set"
+    )]
+    MfaCannotBeMet,
     #[error("webhook not found")]
     WebhookNotFound,
     #[error("password has appeared in a known data breach")]

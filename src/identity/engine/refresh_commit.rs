@@ -20,19 +20,23 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<(Session, Precondition), IdentityError> {
-        let Some((session, unchanged)) = self.load_session_row(realm_id, session_id)? else {
-            self.session_cache_invalidate(realm_id, session_id);
-            return Err(IdentityError::SessionNotFound);
-        };
-        let now = self.clock.now();
-        if !session.is_valid(now) || session.is_policy_expired(now) {
-            if session.is_valid(now) && session.is_policy_expired(now) {
-                let _ = self.evict_session_by_policy(realm_id, &session, now);
+        while let Some((session, unchanged)) = self.load_session_row(realm_id, session_id)? {
+            let now = self.clock.now();
+            if !session.is_valid(now) {
+                break;
             }
-            self.session_cache_invalidate(realm_id, session_id);
-            return Err(IdentityError::SessionNotFound);
+            if !session.is_policy_expired(now) {
+                return Ok((session, unchanged));
+            }
+            if !matches!(
+                self.evict_session_by_policy(realm_id, &session, unchanged, now),
+                Ok(false)
+            ) {
+                break;
+            }
         }
-        Ok((session, unchanged))
+        self.session_cache_invalidate(realm_id, session_id);
+        Err(IdentityError::SessionNotFound)
     }
 
     pub(super) fn commit_refresh_rotation(

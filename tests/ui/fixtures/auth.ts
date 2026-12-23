@@ -15,10 +15,6 @@ const AUTH_DIR = path.join(__dirname, '..', '.auth');
 export const ADMIN_EMAIL = 'admin@hearth.test';
 export const ADMIN_PASSWORD = 'HearthTest123!';
 
-// Regular (non-admin) user credentials for user-portal session tests
-export const USER_EMAIL = ADMIN_EMAIL;
-export const USER_PASSWORD = ADMIN_PASSWORD;
-
 // Dev-realm user credentials (set by bootstrap handler for UI test access)
 export const DEV_REALM_NAME = 'dev-realm';
 export const DEV_REALM_USER_EMAIL = 'admin@dev.local';
@@ -157,7 +153,7 @@ export async function setupAdminAuth(): Promise<void> {
     headless: true,
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH || undefined,
   });
-  const context = await browser.newContext();
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
   const page = await context.newPage();
 
   await page.goto(`${BASE_URL}/ui/admin/login`);
@@ -209,7 +205,7 @@ export async function setupRealmUserAuth(): Promise<void> {
     headless: true,
     executablePath: process.env.CHROMIUM_EXECUTABLE_PATH || undefined,
   });
-  const context = await browser.newContext();
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
   const page = await context.newPage();
 
   try {
@@ -234,51 +230,6 @@ export async function setupRealmUserAuth(): Promise<void> {
     await context.storageState({ path: path.join(AUTH_DIR, 'realm-user.json') });
   } catch (err) {
     console.warn(`[setupRealmUserAuth] could not establish realm user session: ${err}`);
-  } finally {
-    await browser.close();
-  }
-}
-
-/**
- * Logs in as a regular (non-admin) user via the user-portal login form at
- * /ui/login and saves storageState to .auth/user.json. This session is used
- * for crawling and testing user-facing pages (/ui/account/*, /ui/device, etc.).
- *
- * Falls back silently (no user.json written) when the login fails so that
- * tests which depend on user.json can skip themselves rather than crash the
- * entire globalSetup.
- */
-export async function setupUserAuth(): Promise<void> {
-  fs.mkdirSync(AUTH_DIR, { recursive: true });
-
-  const browser = await chromium.launch({
-    headless: true,
-    executablePath: process.env.CHROMIUM_EXECUTABLE_PATH || undefined,
-  });
-  const context = await browser.newContext();
-  const page = await context.newPage();
-
-  try {
-    await page.goto(`${BASE_URL}/ui/login`, { waitUntil: 'domcontentloaded', timeout: 10_000 });
-
-    // Bare /ui/login returns 400 in multi-realm mode (no default realm) — the URL
-    // still ends with /login but the page has no login form.  Detect by checking
-    // for the email field; skip rather than waiting for a 5 s timeout.
-    if (!page.url().includes('/login') || (await page.locator('input[name="email"]').count()) === 0) {
-      console.warn('[setupUserAuth] /ui/login has no login form — skipping user.json');
-      return;
-    }
-
-    await page.fill('input[name="email"]', USER_EMAIL, { timeout: 5_000 });
-    await page.fill('input[name="password"]', USER_PASSWORD, { timeout: 5_000 });
-    await page.click('button[type="submit"]');
-
-    await passSecondFactor(page, adminTotpSecret());
-    await page.waitForURL((url) => !url.pathname.includes('/login'), { timeout: 15_000 });
-
-    await context.storageState({ path: path.join(AUTH_DIR, 'user.json') });
-  } catch (err) {
-    console.warn(`[setupUserAuth] could not establish user session: ${err}`);
   } finally {
     await browser.close();
   }

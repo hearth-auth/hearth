@@ -10,7 +10,7 @@ use crate::audit::Actor;
 use crate::core::{ClientId, RealmId, UserId};
 use crate::identity::{
     AuthenticationOptions, CompleteAuthenticationParams, FactorEnrolment, IdentityError, MfaProof,
-    Realm, SecondFactor, SessionContext, SignInMethod, SignInStep, User,
+    Realm, RequiredAction, SecondFactor, SessionContext, SignInMethod, SignInStep, User,
 };
 use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::{build_session_context, PeerAddr};
@@ -87,12 +87,15 @@ pub(super) async fn second_factor_step(
         .second_factors(realm.id(), user.id())
         .await?
         .email_otp();
+    let address_comes_first = user
+        .required_actions()
+        .contains(&RequiredAction::VerifyEmail);
     Ok(match sign_in_step(state, realm, user, first).await? {
         SignInStep::Prove(SecondFactor::Totp) => Some(SecondFactorStep::Totp),
         SignInStep::Prove(SecondFactor::WithdrawnTotp) => Some(SecondFactorStep::WithdrawnTotp),
         SignInStep::Prove(SecondFactor::EmailOtp) => Some(SecondFactorStep::Otp(OtpFactor::Email)),
         SignInStep::Prove(SecondFactor::Passkey) => Some(SecondFactorStep::Passkey),
-        SignInStep::Enrol(FactorEnrolment::Totp) if !holds_email_otp => {
+        SignInStep::Enrol(FactorEnrolment::Totp) if !holds_email_otp && !address_comes_first => {
             Some(SecondFactorStep::EnrolTotp)
         }
         SignInStep::VerifyPasskeyUser if realm.config().webauthn_required.unwrap_or(false) => {

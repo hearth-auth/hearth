@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::prelude::*;
 use super::RealmConfig;
 use super::{
-    email, federation, oidc, ra_token, types, AgentExport, AgentId, AuditContext,
+    email, federation, kdf_gate, oidc, ra_token, types, AgentExport, AgentId, AuditContext,
     AuthenticationOptions, AuthorizationRequest, AuthorizationResponse, AuthorizationScopes,
     BulkResult, CleartextPassword, ClientCredentialsRequest, ClientCredentialsResponse,
     ClientExtensionResults, ClientId, CodeChallengeMethod, CompleteAuthenticationParams,
@@ -74,7 +74,9 @@ async fn off_thread<T: Send + 'static>(
     acting: Option<AuditContext>,
     call: impl FnOnce() -> Result<T, IdentityError> + Send + 'static,
 ) -> Result<T, IdentityError> {
-    tokio::task::spawn_blocking(move || crate::audit::acting_as(acting, call))
+    let permit = kdf_gate::shared_permit();
+    let call = move || crate::audit::acting_as(acting, call);
+    tokio::task::spawn_blocking(move || kdf_gate::with_shared_permit(permit, call))
         .await
         .unwrap_or_else(|error| {
             tracing::error!(method, error = %error, "identity engine call panicked");
@@ -279,6 +281,7 @@ identity_facade! {
             user_id: &UserId,
             page: &PageRequest,
         ) -> Result<PagedResult<Session>, IdentityError>;
+        fn count_live_sessions() -> Result<u64, IdentityError>;
         fn list_sessions_by_realm(
             realm_id: &RealmId,
             page: &PageRequest,
@@ -433,7 +436,7 @@ identity_facade! {
         fn revoke_token(
             realm_id: &RealmId,
             request: &TokenRevocationRequest,
-        ) -> Result<bool, IdentityError>;
+        ) -> Result<(), IdentityError>;
         fn introspect_token(
             realm_id: &RealmId,
             request: &TokenIntrospectionRequest,
@@ -649,6 +652,20 @@ identity_facade! {
             realm_id: &RealmId,
             token: &str,
             origin: VerificationOrigin,
+        ) -> Result<UserId, IdentityError>;
+        fn verification_asks_for_password(
+            realm_id: &RealmId,
+            token: &str,
+        ) -> Result<bool, IdentityError>;
+        fn verify_email_with_password(
+            realm_id: &RealmId,
+            token: &str,
+            password: CleartextPassword,
+        ) -> Result<UserId, IdentityError>;
+        fn verify_email_with_new_password(
+            realm_id: &RealmId,
+            token: &str,
+            password: CleartextPassword,
         ) -> Result<UserId, IdentityError>;
         fn initiate_email_change(
             realm_id: &RealmId,
@@ -954,6 +971,14 @@ identity_facade! {
             realm_id: &RealmId,
             issuer_cn: &str,
         ) -> Result<std::sync::Arc<crate::identity::tokens::RsaSigningKey>, IdentityError>;
+        fn saml_signing_certificates(
+            realm_id: &RealmId,
+            issuer_cn: &str,
+        ) -> Result<Vec<Vec<u8>>, IdentityError>;
+        fn replace_saml_signing_key(
+            realm_id: &RealmId,
+            step: crate::identity::SamlKeyStep,
+        ) -> Result<Vec<u8>, IdentityError>;
         fn put_saml_state(bag: &federation::saml::SamlStateBag) -> Result<(), IdentityError>;
         fn take_saml_state(
             realm_id: &RealmId,

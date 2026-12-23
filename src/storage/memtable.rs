@@ -74,8 +74,8 @@ impl PublishedSize {
 }
 
 pub(crate) struct Memtable {
-    data: EpochCell<SkipMap<CompositeKey, MemtableValue>>,
-    flushing: EpochCellOption<SkipMap<CompositeKey, MemtableValue>>,
+    data: EpochCell<MemtableMap>,
+    flushing: EpochCellOption<MemtableMap>,
     write_lock: Mutex<PublishedSize>,
     approximate_size: AtomicUsize,
     config: MemtableConfig,
@@ -109,11 +109,7 @@ impl Memtable {
         let map = self.data.load_full();
 
         let new_entry_size = Self::entry_size(key, &new_value);
-        let old_entry_size = map
-            .get(&composite)
-            .map_or(0, |old| Self::entry_size(key, old.value()));
-
-        map.insert(composite, new_value);
+        let old_entry_size = Self::write_row(&map, composite, new_value);
 
         self.update_size(old_entry_size, new_entry_size);
         published.set(
@@ -166,11 +162,7 @@ impl Memtable {
             let new_value = MemtableValue::Data(value.clone());
 
             new_total += Self::entry_size(key, &new_value);
-            old_total += map
-                .get(&composite)
-                .map_or(0, |old| Self::entry_size(key, old.value()));
-
-            map.insert(composite, new_value);
+            old_total += Self::write_row(&map, composite, new_value);
         }
         for key in deletes {
             let composite = CompositeKey {
@@ -180,11 +172,7 @@ impl Memtable {
             let new_value = MemtableValue::Tombstone;
 
             new_total += Self::entry_size(key, &new_value);
-            old_total += map
-                .get(&composite)
-                .map_or(0, |old| Self::entry_size(key, old.value()));
-
-            map.insert(composite, new_value);
+            old_total += Self::write_row(&map, composite, new_value);
         }
 
         self.update_size(old_total, new_total);
@@ -195,6 +183,19 @@ impl Memtable {
         );
 
         Ok(())
+    }
+
+    fn write_row(map: &MemtableMap, key: CompositeKey, value: MemtableValue) -> usize {
+        // INVARIANT: a key that is in the map is never inserted again. `SkipMap::insert` takes
+        // the old entry out before it links the new one, and a reader in between would go on
+        // to an older version of the row. The caller holds `write_lock`.
+        if let Some(entry) = map.get(&key) {
+            let old_size = Self::entry_size(key.key(), &entry.value().load());
+            entry.value().store(Arc::new(value));
+            return old_size;
+        }
+        map.insert(key, EpochCell::from_pointee(value));
+        0
     }
 
     pub(crate) fn park(&self) -> Result<Option<Arc<MemtableMap>>, StorageError> {
@@ -248,15 +249,16 @@ impl Memtable {
         self.finish_flush(parked, write_sst).map(|()| true)
     }
 
-    fn reabsorb(&self, parked: &SkipMap<CompositeKey, MemtableValue>) -> Result<(), StorageError> {
+    fn reabsorb(&self, parked: &MemtableMap) -> Result<(), StorageError> {
         let mut published = self.write_lock.lock_or_refuse()?;
 
         let active = self.data.load_full();
         let mut restored: usize = 0;
         for entry in parked {
             if active.get(entry.key()).is_none() {
-                restored += Self::entry_size(entry.key().key(), entry.value());
-                active.insert(entry.key().clone(), entry.value().clone());
+                let value = MemtableValue::clone(&entry.value().load());
+                restored += Self::entry_size(entry.key().key(), &value);
+                Self::write_row(&active, entry.key().clone(), value);
             }
         }
         self.approximate_size.fetch_add(restored, Ordering::Relaxed);
@@ -281,11 +283,7 @@ impl Memtable {
         let map = self.data.load_full();
 
         let new_entry_size = Self::entry_size(key, &new_value);
-        let old_entry_size = map
-            .get(&composite)
-            .map_or(0, |old| Self::entry_size(key, old.value()));
-
-        map.insert(composite, new_value);
+        let old_entry_size = Self::write_row(&map, composite, new_value);
 
         self.update_size(old_entry_size, new_entry_size);
         published.set(
@@ -302,13 +300,15 @@ impl Memtable {
             realm_id: realm_id.clone(),
             key: key.to_vec(),
         };
-        if let Some(v) = self.data.load().get(&composite).map(|e| e.value().clone()) {
-            return Some(v);
-        }
-        self.flushing
-            .load()
-            .as_ref()
-            .and_then(|parked| parked.get(&composite).map(|e| e.value().clone()))
+        // INVARIANT: both maps are loaded before the first lookup. A failed flush puts the
+        // parked rows back into the active map and then clears the parked one, so a lookup
+        // between the two loads could miss a row in both.
+        let active = self.data.load();
+        let parked = self.flushing.load();
+        active
+            .get(&composite)
+            .or_else(|| parked.as_ref()?.get(&composite))
+            .map(|e| MemtableValue::clone(&e.value().load()))
     }
 
     pub(crate) fn should_flush(&self) -> bool {
@@ -341,7 +341,7 @@ impl Memtable {
     }
 
     fn scan_realm_range(
-        map: &SkipMap<CompositeKey, MemtableValue>,
+        map: &MemtableMap,
         realm_id: &RealmId,
         start: &[u8],
         end: &[u8],
@@ -354,7 +354,10 @@ impl Memtable {
             .take_while(|entry| {
                 entry.key().realm_id == *realm_id && entry.key().key.as_slice() < end
             })
-            .map(|entry| (entry.key().key.clone(), entry.value().clone()))
+            .map(|entry| {
+                let value = MemtableValue::clone(&entry.value().load());
+                (entry.key().key.clone(), value)
+            })
             .collect()
     }
 
@@ -380,7 +383,7 @@ impl Memtable {
     }
 
     fn scan_realm_range_keys(
-        map: &SkipMap<CompositeKey, MemtableValue>,
+        map: &MemtableMap,
         realm_id: &RealmId,
         start: &[u8],
         end: &[u8],
@@ -396,7 +399,7 @@ impl Memtable {
             .map(|entry| {
                 (
                     entry.key().key.clone(),
-                    matches!(entry.value(), MemtableValue::Data(_)),
+                    matches!(*entry.value().load(), MemtableValue::Data(_)),
                 )
             })
             .collect()
@@ -410,12 +413,11 @@ impl Memtable {
 
     pub(crate) fn list_realm_ids(&self) -> BTreeSet<RealmId> {
         let mut realms = BTreeSet::new();
-        let active = self.data.load_full();
-        for entry in active.iter() {
+        let maps = self.maps();
+        for entry in maps.active.iter() {
             realms.insert(entry.key().realm_id().clone());
         }
-        let flushing = self.flushing.load_full();
-        if let Some(parked) = flushing.as_ref() {
+        if let Some(parked) = maps.parked.as_ref() {
             for entry in parked.iter() {
                 realms.insert(entry.key().realm_id().clone());
             }
@@ -476,12 +478,13 @@ impl Memtable {
     }
 }
 
-pub(crate) type MemtableMap = SkipMap<CompositeKey, MemtableValue>;
+pub(crate) type MemtableMap = SkipMap<CompositeKey, EpochCell<MemtableValue>>;
+type MemtableEntry<'a> = Entry<'a, CompositeKey, EpochCell<MemtableValue>>;
 
 fn entries_from<'a>(
     map: &'a MemtableMap,
     start: &CompositeKey,
-) -> impl Iterator<Item = Entry<'a, CompositeKey, MemtableValue>> {
+) -> impl Iterator<Item = MemtableEntry<'a>> {
     std::iter::successors(map.lower_bound(Bound::Included(start)), Entry::next)
 }
 
@@ -491,7 +494,7 @@ pub(crate) struct MemtableMaps {
 }
 
 pub(crate) struct MemtableKeyCursor<'a> {
-    current: Option<Entry<'a, CompositeKey, MemtableValue>>,
+    current: Option<(MemtableEntry<'a>, Arc<MemtableValue>)>,
     end: CompositeKey,
 }
 
@@ -499,36 +502,36 @@ impl<'a> MemtableKeyCursor<'a> {
     pub(crate) fn new(map: &'a MemtableMap, realm_id: &RealmId, start: &[u8], end: &[u8]) -> Self {
         let start = CompositeKey::new(realm_id.clone(), start.to_vec());
         let end = CompositeKey::new(realm_id.clone(), end.to_vec());
-        let current = map
-            .lower_bound(Bound::Included(&start))
-            .filter(|entry| *entry.key() < end);
-        Self { current, end }
+        let mut cursor = Self { current: None, end };
+        cursor.move_to(map.lower_bound(Bound::Included(&start)));
+        cursor
+    }
+
+    fn move_to(&mut self, entry: Option<MemtableEntry<'a>>) {
+        self.current = entry.filter(|entry| *entry.key() < self.end).map(|entry| {
+            let value = entry.value().load_full();
+            (entry, value)
+        });
     }
 }
 
 impl KeyCursor for MemtableKeyCursor<'_> {
     fn current(&self) -> Option<(&[u8], bool)> {
-        self.current.as_ref().map(|entry| {
-            (
-                entry.key().key(),
-                matches!(entry.value(), MemtableValue::Data(_)),
-            )
-        })
+        self.current
+            .as_ref()
+            .map(|(entry, value)| (entry.key().key(), matches!(**value, MemtableValue::Data(_))))
     }
 
     fn value(&self) -> Option<&[u8]> {
-        match self.current.as_ref()?.value() {
+        match self.current.as_ref()?.1.as_ref() {
             MemtableValue::Data(data) => Some(data),
             MemtableValue::Tombstone => None,
         }
     }
 
     fn advance(&mut self) -> Result<(), StorageError> {
-        self.current = self
-            .current
-            .take()
-            .and_then(|entry| entry.next())
-            .filter(|entry| *entry.key() < self.end);
+        let next = self.current.take().and_then(|(entry, _)| entry.next());
+        self.move_to(next);
         Ok(())
     }
 }

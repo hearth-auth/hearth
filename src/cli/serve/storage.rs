@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 
 use super::{shutdown_requested, ShutdownSignal};
 use crate::cli::restore_marker;
+use crate::cli::store::{open_cluster_store, open_store};
 use crate::report_startup_fatal;
 
 const PRODUCTION_DATA_DIR_MARKER: &str = ".hearth-production";
@@ -184,12 +185,9 @@ fn open_node_storage(
     clustered: bool,
 ) -> Result<EmbeddedStorageEngine, hearth::storage::StorageError> {
     if clustered {
-        hearth::cluster::state_machine::open_storage(
-            storage_config.clone(),
-            Arc::new(hearth::storage::RealFs),
-        )
+        open_cluster_store(storage_config.clone())
     } else {
-        EmbeddedStorageEngine::open(storage_config.clone())
+        open_store(storage_config.clone())
     }
 }
 

@@ -7,34 +7,11 @@ use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::types::{ExternalIdChange, OrganizationRole, User};
 
-use super::access_cut::RowChange;
+use super::access_cut::{Ending, RowChange};
 use super::scim_ids::ScimSubject;
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
-pub(super) const VERIFIED_ELSEWHERE: &str = "email_verified_outside_federated_login_browser";
-
 impl EmbeddedIdentityEngine {
-    pub(super) fn drop_federated_links_on_verification(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<(), IdentityError> {
-        for (idp_id, external_sub) in self.list_external_identities_for_user(realm_id, user_id)? {
-            let reverse_key = keys::encode_federation_ext_key(&idp_id, &external_sub);
-            self.storage
-                .delete(realm_id, &reverse_key)
-                .map_err(Self::storage_err)?;
-            self.storage
-                .delete(
-                    realm_id,
-                    &keys::encode_federation_ext_fwd_key(user_id, &idp_id),
-                )
-                .map_err(Self::storage_err)?;
-            self.record_federated_unlink(realm_id, user_id, &idp_id, VERIFIED_ELSEWHERE)?;
-        }
-        Ok(())
-    }
-
     pub(super) fn record_federated_unlink(
         &self,
         realm_id: &RealmId,
@@ -144,16 +121,21 @@ impl EmbeddedIdentityEngine {
             .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
             .map_err(Self::storage_err)?;
         for entry in &entries {
-            if let Ok(user) = <[u8; 16]>::try_from(entry.value.as_slice()) {
-                let user_id = UserId::new(uuid::Uuid::from_bytes(user));
-                let fwd_key = keys::encode_federation_ext_fwd_key(&user_id, idp_id);
+            let owner = <[u8; 16]>::try_from(entry.value.as_slice()).ok();
+            let owner = owner.map(|user| UserId::new(uuid::Uuid::from_bytes(user)));
+            if let Some(user_id) = &owner {
+                self.end_access_with(realm_id, user_id, Ending::Through(idp_id), || {
+                    let forward = keys::encode_federation_ext_fwd_key(user_id, idp_id);
+                    Ok(RowChange {
+                        deletes: vec![forward, entry.key.clone()],
+                        ..RowChange::default()
+                    })
+                })?;
+            } else {
                 self.storage
-                    .delete(realm_id, &fwd_key)
+                    .delete(realm_id, &entry.key)
                     .map_err(Self::storage_err)?;
             }
-            self.storage
-                .delete(realm_id, &entry.key)
-                .map_err(Self::storage_err)?;
         }
         Ok(entries.len())
     }
@@ -422,20 +404,26 @@ impl FederationEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
-        let forward_key = keys::encode_federation_ext_fwd_key(user_id, idp_id);
-        self.remove_sign_in_way(
-            realm_id,
-            user_id,
-            &forward_key,
-            |held| {
-                let external_sub =
-                    std::str::from_utf8(held).map_err(|e| IdentityError::Serialization {
-                        reason: e.to_string(),
-                    })?;
-                Ok(vec![keys::encode_federation_ext_key(idp_id, external_sub)])
-            },
-            || IdentityError::FederationNotLinked,
-        )?;
+        self.end_access_with(realm_id, user_id, Ending::All, || {
+            let forward = keys::encode_federation_ext_fwd_key(user_id, idp_id);
+            let forward = self.row_as_seen(realm_id, forward)?;
+            let held = forward.expected.as_deref();
+            let held = std::str::from_utf8(held.ok_or(IdentityError::FederationNotLinked)?);
+            let external_sub = held.map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+            let deletes = vec![
+                keys::encode_federation_ext_key(idp_id, external_sub),
+                forward.key.clone(),
+            ];
+            let other = self.another_way_in(realm_id, user_id, &forward.key)?;
+            let conditions = other.into_iter().chain([forward]).collect();
+            Ok(RowChange {
+                conditions,
+                deletes,
+                ..RowChange::default()
+            })
+        })?;
         self.record_audit(
             realm_id,
             None,
@@ -506,6 +494,22 @@ impl FederationEngine for EmbeddedIdentityEngine {
         issuer_cn: &str,
     ) -> Result<Arc<crate::identity::tokens::RsaSigningKey>, IdentityError> {
         self.load_or_create_saml_signing_key(realm_id, issuer_cn)
+    }
+
+    fn saml_signing_certificates(
+        &self,
+        realm_id: &RealmId,
+        issuer_cn: &str,
+    ) -> Result<Vec<Vec<u8>>, IdentityError> {
+        self.saml_certificates(realm_id, issuer_cn)
+    }
+
+    fn replace_saml_signing_key(
+        &self,
+        realm_id: &RealmId,
+        step: crate::identity::SamlKeyStep,
+    ) -> Result<Vec<u8>, IdentityError> {
+        self.replace_saml_key(realm_id, step)
     }
 
     fn put_saml_state(

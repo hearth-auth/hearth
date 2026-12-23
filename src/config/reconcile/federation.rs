@@ -23,9 +23,10 @@ pub(super) fn reconcile_federation_for_realm(
         yaml_ids.insert(idp_id.clone());
 
         let applied = build_idp_config(realm_id, &idp_id, idp_name, provider)
-            .and_then(|cfg| engine.register_idp(&cfg));
+            .and_then(|cfg| engine.register_idp(&cfg).map(|()| cfg));
         let what = format!("federation.providers.{idp_name}");
-        if failures.keep(realm_name, &what, applied).is_some() {
+        if let Some(cfg) = failures.keep(realm_name, &what, applied) {
+            warn_about_certificates(realm_name, &cfg);
             info!(realm = %realm_name, idp = %idp_name, "reconciled federation connector");
         }
     }
@@ -71,6 +72,19 @@ fn remove_undeclared_idps(
         }
     }
     Ok(())
+}
+
+fn warn_about_certificates(realm: &str, cfg: &crate::identity::federation::IdpConfig) {
+    use crate::core::Clock as _;
+    use crate::identity::federation::{saml::certificate_expiry_notices, IdpKind};
+
+    if cfg.kind != IdpKind::Saml {
+        return;
+    }
+    let now = crate::core::SystemClock.now();
+    for notice in certificate_expiry_notices(cfg.client_secret.expose_secret(), now) {
+        tracing::warn!(%realm, idp = %cfg.name, "{notice}; sign-in still works: Hearth trusts the key");
+    }
 }
 
 const MICROSOFT_REFUSAL: &str = "`type: microsoft` is not supported yet. Use \

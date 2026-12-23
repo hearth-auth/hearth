@@ -64,6 +64,13 @@ function sessionCookiePresent(resp) {
   );
 }
 
+async function leadsToSecondFactor(resp) {
+  const body = await resp.clone().text();
+  return (
+    resp.ok && !sessionCookiePresent(resp) && body.includes("/ui/mfa-enroll-required")
+  );
+}
+
 /// Submits the realm-scoped login form. Returns the raw response with redirects
 /// disabled so we can inspect the 303 + Set-Cookie directly.
 async function submitLogin(password) {
@@ -111,18 +118,13 @@ async function main() {
   // ── 2. Browser login with the migrated credential ───────────────────────
   log("login", `interactive login for ${TEST_EMAIL} (migrated PBKDF2 hash)`);
   const loginResp = await submitLogin(TEST_PASSWORD);
-  if (loginResp.status !== 303) {
-    const body = await loginResp.text().catch(() => "(no body)");
-    assert(
-      false,
-      `login expected 303, got ${loginResp.status}: ${body.slice(0, 400)}`,
-    );
-  }
+  // The imported realm requires MFA, so a correct password leads to the
+  // enrolment of a second factor, not to a session.
   assert(
-    sessionCookiePresent(loginResp),
-    "login returned 303 but set no hearth_ui_session cookie",
+    await leadsToSecondFactor(loginResp),
+    `login expected the second-factor step, got ${loginResp.status}`,
   );
-  console.log(`  303 → ${loginResp.headers.get("location")}  (session established)`);
+  console.log("  password accepted → set up a second factor");
 
   // Negative control: the same form with a wrong password must NOT succeed.
   // Without this, a server that accepted any password would pass every other
@@ -130,7 +132,7 @@ async function main() {
   log("login", "negative control — wrong password must be rejected");
   const badResp = await submitLogin("definitely-not-the-password");
   assert(
-    badResp.status !== 303 && !sessionCookiePresent(badResp),
+    !(await leadsToSecondFactor(badResp)) && !sessionCookiePresent(badResp),
     `wrong password was accepted (status ${badResp.status}) — credential ` +
       `verification is not actually running`,
   );

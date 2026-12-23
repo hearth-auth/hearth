@@ -5,6 +5,28 @@ All notable changes to `hearth-go` are documented here.
 ## [Unreleased]
 
 ### Security
+- The discovery and JWKS responses are read with a 1 MiB cap, so a malfunctioning or hostile
+  endpoint cannot exhaust client memory (`*DiscoveryError` / `*JWKSFetchError` when exceeded).
+- Every discovered endpoint must share the client base URL's origin and use `https`; plaintext
+  `http` is accepted only on a loopback address (`localhost` and `127.0.0.1` are treated as one
+  origin). A discovery document that points the token, JWKS or another endpoint at a different
+  host, or serves one over plaintext on a public host, is refused with `*DiscoveryError`.
+- The discovery document's `issuer` must equal the configured issuer (RFC 8414 §3.3), ignoring one
+  trailing slash. A document whose `issuer` differs, or that omits it, is refused with a
+  `*DiscoveryError` that names both values; set the public issuer URL so they agree.
+- The client refuses to follow HTTP redirects on every call to Hearth: a 3xx response is an
+  error, not a silent hop to another host that would resend the request body (a client secret
+  included) or take JWKS keys from there. A caller-supplied `*http.Client` is copied, not
+  mutated. A trailing slash on the base URL is trimmed, so discovery no longer relies on a
+  redirect to the clean path.
+- **Breaking: plaintext `http` to a non-loopback host is refused.** Every request, and the login
+  URL `BeginLogin` builds, now requires `https` unless the host is loopback
+  (`localhost`/`127.0.0.1`); otherwise the call fails with `*ConfigurationError`. If your backend
+  uses an internal address such as `http://hearth:8420`, set the public issuer URL instead.
+- An empty organization on a permission check no longer fails open. A `CheckPermissionRequest`
+  with an empty `OrganizationID` was sent with no `organization_id`, so Hearth answered for no
+  organization (an unscoped decision) instead of refusing it. The field is now a `*string`
+  (see Changed): `nil` is unscoped, and an explicit empty organization is sent and refused.
 - **Breaking: `VerifyToken` accepts only access tokens.** A token whose header `typ` is not
   `at+jwt` (RFC 9068) is refused with `*TokenInvalidError`, so a refresh token or an ID token never
   works as an access token. Hearth sends this header from v5.0.0; upgrade the server first.
@@ -42,6 +64,34 @@ All notable changes to `hearth-go` are documented here.
   roles, permissions and groups.
 
 ### Changed
+- **The realm is given by its name, and every call goes under the issuer.** The first argument to
+  `NewClient` may be the realm issuer Hearth advertises (e.g. `https://hearth.example.com/realms/acme`)
+  or the server root with the realm name in the second argument; discovery, the expected `iss` and
+  every realm call are derived from whichever you set, and no request carries an `X-Realm-ID`
+  header. One client both verifies realm tokens and runs live permissions and the decision. A realm
+  argument in the form of a UUID is a `*ConfigurationError` at construction (use the realm's name or
+  its address), as is one that names a different realm than a `/realms/{name}` base URL, or a base
+  URL carrying a query or fragment.
+- **BREAKING: `Admin(accessToken, realmID)` takes the realm's UUID.** The admin API addresses a
+  realm by its UUID (`GET /admin/realms`, or the realm page of the console), not by the name the
+  main client uses; a name is a `*ConfigurationError`. `Admin` no longer derives the realm from
+  the main client.
+- **`CheckPermission` and `VerifyToken` return a construction-time misconfiguration as an error.**
+  A client built with a realm UUID, or a realm that disagrees with the address, now surfaces that
+  `*ConfigurationError` from these calls (found with `errors.As`) instead of a silent
+  `Allowed=false` or a wrapped fetch error. `CheckPermission` also raises a `*ConfigurationError`
+  on a `400` from the decision endpoint. It still fails closed (`Allowed=false`, no error) on a
+  network error or a `5xx`. A misconfigured client now answers `5xx` from the middleware rather
+  than denying every user: the `net/http` decision and introspection paths answer `500` (logged
+  once), and `RefusalResponse` — shared by the `net/http`, gin and echo embedded middleware —
+  maps a `*ConfigurationError` to `503` instead of `401`. The gin and echo middleware log that
+  misconfiguration once per instance, as `net/http` does, so a misconfigured-client `503` is
+  distinguishable in the log from a Hearth-unreachable `503`.
+- **BREAKING: `CheckPermissionRequest.OrganizationID` is now `*string`.** A nil pointer omits
+  the field, leaving the check unscoped; a non-nil pointer — even to `""` — is sent to the
+  server, so an explicit empty organization now makes the decision fail closed, matching the
+  TypeScript SDK. The old `string` with `omitempty` silently dropped an empty value and ran the
+  check unscoped.
 - **BREAKING: the module path is `github.com/hearth-auth/hearth/sdks/go/v5`** — change `/v4`
   to `/v5` in `go.mod` and in every import. Go needs the major version in the path.
 - **BREAKING: `FinishWebAuthnAuthentication` returns `*WebAuthnAuthenticationCompleteResponse`**
@@ -77,6 +127,9 @@ All notable changes to `hearth-go` are documented here.
   in the supported surface referenced it.
 
 ### Fixed
+- **A discovery document that advertises no endpoints is no longer cached.** Such a response is
+  treated as a failed discovery (`*DiscoveryError`), so a later call refetches once the server
+  serves a complete document, instead of the client being wedged for its lifetime.
 - **`CompleteLogin` refuses an empty code verifier** with `*ConfigurationError`, before any request.
 - **The `Authorization` scheme may be written `bearer`** — its case does not count (RFC 9110 §11.1).
 - **Junk tokens no longer cause a key download each** — for tokens that name an unknown

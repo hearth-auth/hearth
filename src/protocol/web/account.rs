@@ -222,6 +222,13 @@ pub async fn account_change_password(
         Err(IdentityError::InvalidInput { reason }) => {
             render_with_password_error(&state, &session, &reason).await
         }
+        Err(IdentityError::KdfOverloaded { retry_after }) => {
+            super::handlers::kdf_shed_html_response(
+                &state,
+                retry_after,
+                Some("/ui/account".to_string()),
+            )
+        }
         Err(e) => {
             tracing::warn!(error = %e, "change_password failed");
             render_with_password_error(&state, &session, "Unable to change password right now.")

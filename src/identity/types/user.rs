@@ -15,7 +15,7 @@ pub struct BulkResult<T> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VerificationOrigin {
-    FederatedLoginBrowser,
+    SameBrowser,
     Elsewhere,
 }
 

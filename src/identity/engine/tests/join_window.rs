@@ -137,6 +137,7 @@ impl StorageEngine for NodeStorage {
         key: &[u8],
         value: &[u8],
     ) -> Result<bool, StorageError> {
+        self.record(realm_id, [key]);
         self.inner.put_if_absent(realm_id, key, value)
     }
 

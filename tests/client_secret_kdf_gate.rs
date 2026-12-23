@@ -73,6 +73,37 @@ async fn assert_shed(resp: reqwest::Response, what: &str) {
     );
 }
 
+async fn introspect(
+    base: &str,
+    realm: &RealmId,
+    client: &ClientId,
+    secret: &str,
+) -> reqwest::Response {
+    post(
+        format!("{base}/introspect"),
+        Some(realm),
+        client,
+        secret,
+        &[("token", "not-a-token")],
+    )
+    .await
+}
+
+async fn occupy_the_only_permit() -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder = tokio::spawn(async move {
+        let _ = hearth::identity::gate()
+            .run(move || {
+                let _ = tx.send(());
+                let _ = release_rx.recv_timeout(Duration::from_secs(30));
+            })
+            .await;
+    });
+    rx.await.expect("holder acquired the only permit");
+    (release_tx, holder)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn argon2_client_secrets_are_verified_behind_the_kdf_gate() {
     let installed = hearth::identity::init_gate(KdfGateConfig {
@@ -98,27 +129,9 @@ async fn argon2_client_secrets_are_verified_behind_the_kdf_gate() {
     let generated = GeneratedClientSecret::generate();
     let fast_client = register(&h, &realm, RegisterSecret::Generated(generated.clone()));
 
-    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let holder = tokio::spawn(async move {
-        let _ = hearth::identity::gate()
-            .run(move || {
-                let _ = tx.send(());
-                let _ = release_rx.recv_timeout(Duration::from_secs(30));
-            })
-            .await;
-    });
-    rx.await.expect("holder acquired the only permit");
+    let (release_tx, holder) = occupy_the_only_permit().await;
 
-    let introspect = [("token", "not-a-token")];
-    let resp = post(
-        format!("{base}/introspect"),
-        Some(&realm),
-        &argon2_client,
-        ARGON2_SECRET,
-        &introspect,
-    )
-    .await;
+    let resp = introspect(&base, &realm, &argon2_client, ARGON2_SECRET).await;
     assert_shed(resp, "POST /introspect").await;
 
     let resp = post(
@@ -152,14 +165,7 @@ async fn argon2_client_secrets_are_verified_behind_the_kdf_gate() {
     .await;
     assert_shed(resp, "POST /realms/{realm}/device_authorization").await;
 
-    let resp = post(
-        format!("{base}/introspect"),
-        Some(&realm),
-        &fast_client,
-        generated.expose(),
-        &introspect,
-    )
-    .await;
+    let resp = introspect(&base, &realm, &fast_client, generated.expose()).await;
     assert_eq!(
         resp.status().as_u16(),
         200,
@@ -168,19 +174,24 @@ async fn argon2_client_secrets_are_verified_behind_the_kdf_gate() {
 
     release_tx.send(()).expect("release the permit");
     holder.await.expect("holder joins");
-    let resp = post(
-        format!("{base}/introspect"),
-        Some(&realm),
-        &argon2_client,
-        ARGON2_SECRET,
-        &introspect,
-    )
-    .await;
+    let resp = introspect(&base, &realm, &argon2_client, ARGON2_SECRET).await;
     assert_eq!(
         resp.status().as_u16(),
         200,
         "with a free permit the Argon2id client must authenticate"
     );
+
+    let (release_tx, holder) = occupy_the_only_permit().await;
+    let resp = introspect(&base, &realm, &argon2_client, "a-wrong-secret").await;
+    assert_shed(resp, "a wrong secret on the full gate").await;
+    let resp = introspect(&base, &realm, &argon2_client, ARGON2_SECRET).await;
+    assert_eq!(
+        resp.status().as_u16(),
+        200,
+        "callers with a wrong secret must not lock out an app that has signed in before"
+    );
+    release_tx.send(()).expect("release the permit");
+    holder.await.expect("holder joins");
 }
 
 #[test]

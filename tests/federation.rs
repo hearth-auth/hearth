@@ -399,6 +399,7 @@ async fn confirm_link_ticket_is_single_use() {
         identity: ExternalIdentity {
             idp_id: idp.clone(),
             issuer: ISSUER.to_string(),
+            session_until: None,
             external_sub: "s".to_string(),
             email: "a@x.c".to_string(),
             email_verified: true,
@@ -534,6 +535,7 @@ fn unverified_or_missing_email_identity_is_not_linkable_by_email() {
     let base = ExternalIdentity {
         idp_id: IdpId::generate(),
         issuer: ISSUER.to_string(),
+        session_until: None,
         external_sub: "sub-1".to_string(),
         email: "alice@example.com".to_string(),
         email_verified: true,
@@ -703,6 +705,7 @@ async fn an_answer_of_the_former_issuer_does_not_sign_in_the_same_number_at_the_
             first_name: String::new(),
             last_name: String::new(),
             picture_url: None,
+            session_until: None,
         };
         let mode = hearth::identity::federation::LinkMode::Confirm;
         let now = hearth::core::Timestamp::from_micros(1);

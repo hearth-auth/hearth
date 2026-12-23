@@ -14,6 +14,9 @@ pub enum SamlError {
     MetadataFetch { reason: String },
     UnknownIdp,
     InvalidAuthnRequest { reason: String },
+    NoSigningKey,
+    NoKeyWaiting,
+    KeyWaiting,
 }
 
 impl SamlError {
@@ -31,6 +34,9 @@ impl SamlError {
             Self::MetadataFetch { .. } => "metadata_fetch",
             Self::UnknownIdp => "unknown_idp",
             Self::InvalidAuthnRequest { .. } => "invalid_authn_request",
+            Self::NoSigningKey => "no_signing_key",
+            Self::NoKeyWaiting => "no_key_waiting",
+            Self::KeyWaiting => "key_waiting",
         }
     }
 
@@ -48,6 +54,9 @@ impl SamlError {
             | Self::InvalidAuthnRequest { .. } => Some("HEARTH_SAML_INVALID"),
             Self::MetadataFetch { .. } => Some("HEARTH_SAML_METADATA_FETCH_FAILED"),
             Self::UnknownIdp => Some("HEARTH_SAML_ENTITY_NOT_FOUND"),
+            Self::NoSigningKey | Self::NoKeyWaiting | Self::KeyWaiting => {
+                Some("HEARTH_SAML_KEY_STEP")
+            }
         }
     }
 }
@@ -70,6 +79,9 @@ impl fmt::Display for SamlError {
             Self::InvalidAuthnRequest { reason } => {
                 write!(f, "invalid SAML AuthnRequest: {reason}")
             }
+            Self::NoSigningKey => write!(f, "the realm has no SAML signing key yet"),
+            Self::NoKeyWaiting => write!(f, "no new SAML signing key waits for the switch"),
+            Self::KeyWaiting => write!(f, "a new SAML signing key already waits for the switch"),
         }
     }
 }

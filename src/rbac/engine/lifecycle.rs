@@ -83,6 +83,15 @@ impl LifecycleEngine for EmbeddedRbacEngine {
             self.store.write_batch(realm_id, &[], &row)?;
         }
 
+        for grant in self.load_user_permissions(realm_id, user_id)? {
+            let name = grant.permission.as_str();
+            let rows = [
+                keys::encode_user_permission(realm_id, user_id, &grant.scope, name),
+                keys::encode_user_permission_by_perm(realm_id, name, &grant.scope, user_id),
+            ];
+            self.store.write_batch(realm_id, &[], &rows)?;
+        }
+
         let org_role_prefix = keys::org_extra_role_realm_scan_prefix(realm_id);
         self.purge_org_role_rows(realm_id, &org_role_prefix, Some(user_id))?;
 

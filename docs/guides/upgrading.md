@@ -157,7 +157,12 @@ Work through this list for every upgrade, including patch releases.
   ran on it. Those releases start on it without an error, but they do not build the user lists
   that later releases read. The users themselves are complete and can sign in.
 
-  To recognise such a directory, open **Users** of a realm in the admin console. The first page
+  When the server or an offline command upgrades the store format of a data directory, it first counts the users and their
+  list entries on a copy. If entries are missing, it stops, names a realm, and changes
+  nothing, so the release that ran until now still starts on the directory. The copy takes at most
+  the size of `hearth.wal` on the same volume and is removed afterwards.
+
+  To check by hand, open **Users** of a realm in the admin console. The first page
   looks right. Sort the list by name, or search for a part of a name: users are missing. New users
   and changed users do appear, so check with a user who has not changed since.
 
@@ -554,6 +559,34 @@ providers are not affected.
 If a provider takes only one address, change it right after the upgrade. Sign-in through that
 provider may not work between the two steps.
 
+### Tokens from before v5.0.0
+
+v5.0.0 names the kind of each token in its header and refuses tokens without it. So every token from
+an earlier version stops working with the upgrade, even if it has not expired:
+
+- **Access tokens**, also of service clients, and operator tokens from the admin console or
+  `hearth admin token` answer `401`. Introspection says `"active": false`.
+- **Refresh tokens** answer `400` with `invalid_grant`.
+
+What to do:
+
+1. Tell your users that they sign in once more in every application. An application that follows the
+   OAuth standard starts that sign-in by itself after `invalid_grant`.
+2. After the upgrade, create new operator tokens, and give them to every script and metrics scraper
+   that holds one.
+
+The signing keys stay, so applications and APIs need no new key set. Client secrets and the SCIM
+token of `hearth.yaml` also keep working. An ID token from before the upgrade still works as
+`id_token_hint` at sign-out. Links in password reset and email verification mails keep working until
+they expire.
+
+### Realms that list their sign-in methods
+
+`allowed_auth_methods` now covers sign-in through a provider (`federation:`) too. If a realm sets the
+list and has providers, add `federation` to the list before the upgrade. Otherwise Hearth does not
+start, and names the realm and the setting; `hearth config validate` shows the same message. A realm
+without the list needs no change.
+
 ### Objects stored twice under one name
 
 Up to v4.18.7, nodes that started at the same moment could store a protected resource, a role or
@@ -567,7 +600,9 @@ application changes nowhere else. Before the upgrade:
 
 1. An application without `trust_level` becomes third party: its users see a consent page, its
    tokens carry only what the granted scopes allow, and each token request must name a scope. For
-   your own applications, add `trust_level: first_party`.
+   your own applications, add `trust_level: first_party`. This includes an application whose token a
+   script or tool uses for the admin API: as a third party it gets `403`, because its token no longer
+   carries the user's permissions.
 2. If you generated a new secret for an application of the file, write that secret into
    `client_secret`. The file's value replaces the stored one.
 3. Write into the file what you set for such an application over the admin API or in the console,
@@ -576,13 +611,44 @@ application changes nowhere else. Before the upgrade:
 4. If an application has a `grant_types` list without `refresh_token`, add it when the application
    needs refresh tokens. Hearth now enforces the list.
 
+### MFA that no allowed method can meet
+
+`hearth config validate` and the start now refuse `webauthn_required` where `mfa_methods` has no
+`webauthn`, and `mfa_required_roles` or an application with `mfa_required: true` where it has
+neither `totp` nor `webauthn`. Add the method to the list, or remove the requirement. Look also for
+the startup warning that names organizations and applications whose stored requirement nobody can
+meet.
+
 ### Realm names
 
 `hearth config validate` and the start now refuse a realm with a reserved name: a word of the admin
 URLs, such as `users` or `webhooks`, or an entry of `security.reserved_slugs`, such as `login`. If
 you already have such a realm and the name is in `security.reserved_slugs`, set that list without the
-name. For a word of the admin URLs, declare a realm with another name and move the users with
-`migrate_from`.
+name.
+
+For a word of the admin URLs, move the users to a realm with another name. Try the steps on a copy
+of the data directory first: a user who cannot move stays in the old realm, which is archived, and
+cannot sign in until the move is complete.
+
+1. Stop Hearth and make a backup. `migrate_from` deletes each moved user from the old realm.
+2. Declare the new realm. Write its applications, roles, groups, permissions and sign-in providers
+   into `hearth.yaml`, also those that were made in the console or over the API.
+3. Set `migrate_from: <old name>` on the new realm, remove the old realm from the file and run
+   `hearth config validate`.
+4. Start Hearth. The log names each user who could not move, with the reason, and everything of a
+   user that stays behind. Add what is missing and start again: the other users have moved already.
+
+| Comes along | Does not come along |
+|-------------|---------------------|
+| The account, the password, the authenticator app, recovery codes and passkeys | Applications that were made in the console or over the API: they get a new client ID in the new realm |
+| Membership of an organization with the same slug | Organizations themselves, webhooks and the settings of the old realm |
+| Roles, groups and permissions, when the new realm has the same ones | Roles, groups and permissions that give administrator rights |
+| | Agents and links to outside sign-in providers |
+| | SCIM external IDs: the directory has to link the users again |
+| | Sessions and consents: everyone signs in again, at the new realm's addresses |
+
+[Moving users between realms](config-migration.md#cross-realm-user-migration) has the details. A
+cluster does not run a move by itself: follow [A move in a cluster](config-migration.md#a-move-in-a-cluster).
 
 ## Cluster upgrades
 

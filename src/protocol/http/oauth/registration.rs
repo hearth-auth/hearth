@@ -337,7 +337,7 @@ async fn dcr_grant_types(
         Ok(discovery) => discovery.grant_types_supported,
         Err(e) => return Err(identity_error_to_response(&e).into_response()),
     };
-    let mut grant_types = Vec::with_capacity(requested.len());
+    let mut grant_types = Vec::new();
     for name in requested {
         if !supported.contains(&name) {
             return Err(dcr_invalid_metadata(&format!(

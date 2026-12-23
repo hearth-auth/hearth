@@ -2,6 +2,10 @@ use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use ring::rand::{generate, SystemRandom};
 use zeroize::Zeroizing;
 
+use crate::core::RealmId;
+
+use super::{existing_or_created, StorageEngine, StorageError};
+
 const MAGIC: &[u8; 4] = b"HKEY";
 const VERSION_V1: u8 = 1;
 const NONCE_LEN: usize = 12;
@@ -10,6 +14,8 @@ const HEADER_LEN: usize = 4 + 1 + NONCE_LEN;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum KeyEnvelopeError {
+    SecretGeneration,
+    WrongSecretLength(usize),
     NonceGeneration,
     CipherInit,
     Encryption,
@@ -24,6 +30,10 @@ impl KeyEnvelopeError {
     #[must_use]
     pub fn reason(&self) -> String {
         match self {
+            Self::SecretGeneration => "secret generation failed".into(),
+            Self::WrongSecretLength(length) => {
+                format!("stored secret has {length} bytes (expected 32)")
+            }
             Self::NonceGeneration => "key envelope: nonce generation failed".into(),
             Self::CipherInit => "key envelope: AES-256-GCM init failed".into(),
             Self::Encryption => "key envelope: encryption failed".into(),
@@ -108,6 +118,51 @@ pub(crate) fn wrap_key(
     out.extend_from_slice(&nonce_bytes);
     out.extend_from_slice(&ciphertext);
     Ok(out)
+}
+
+pub(crate) fn stored_secret<E>(
+    storage: &dyn StorageEngine,
+    realm: &RealmId,
+    key: &[u8],
+    kek: Option<&[u8; 32]>,
+) -> Result<Option<[u8; 32]>, E>
+where
+    E: From<StorageError> + From<KeyEnvelopeError>,
+{
+    let Some(row) = storage.get(realm, key)? else {
+        return Ok(None);
+    };
+    let plaintext = unwrap_key_strict(&row, kek)?;
+    let secret = <[u8; 32]>::try_from(plaintext.as_slice())
+        .map_err(|_| KeyEnvelopeError::WrongSecretLength(plaintext.len()))?;
+    Ok(Some(secret))
+}
+
+pub(crate) fn existing_or_new_secret<E>(
+    storage: &dyn StorageEngine,
+    realm: &RealmId,
+    key: &[u8],
+    kek: Option<&[u8; 32]>,
+) -> Result<[u8; 32], E>
+where
+    E: From<StorageError> + From<KeyEnvelopeError>,
+{
+    existing_or_created(
+        || stored_secret(storage, realm, key, kek),
+        || {
+            let candidate = Zeroizing::new(
+                generate::<[u8; 32]>(&SystemRandom::new())
+                    .map_err(|_| KeyEnvelopeError::SecretGeneration)?
+                    .expose(),
+            );
+            if storage.put_if_absent(realm, key, &wrap_key(candidate.as_slice(), kek)?)? {
+                Ok(*candidate)
+            } else {
+                Err(KeyEnvelopeError::SecretGeneration.into())
+            }
+        },
+    )
+    .map(|(secret, _)| secret)
 }
 
 pub(crate) fn is_enveloped(bytes: &[u8]) -> bool {

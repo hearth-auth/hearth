@@ -658,7 +658,7 @@ pub async fn consent_page(
     let scopes = &pending.requested_scopes;
     let consent = match ConsentView::load(&state, &session.realm_id, &key, scopes).await {
         Ok(consent) => consent,
-        Err(response) => return response,
+        Err(e) => return handlers_common::lookup_failed(&e),
     };
 
     let admin = super::handlers::is_admin(state.as_ref(), &session);

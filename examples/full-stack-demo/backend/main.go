@@ -4,7 +4,8 @@
 // Environment variables (see .env.example):
 //
 //	HEARTH_URL  — base URL of the running Hearth server (required)
-//	REALM_ID    — realm name configured in hearth.yaml (required)
+//	REALM_SLUG  — the realm's name, as configured in hearth.yaml (required);
+//	              the SDK addresses the realm by this name
 //	HEARTH_ISSUER — the realm's issuer, the `iss` of its tokens (default:
 //	              HEARTH_URL/realms/REALM_SLUG; demo.sh reads it from discovery)
 //	PORT        — TCP port to bind (default: 8421)
@@ -39,17 +40,16 @@ const (
 
 func main() {
 	hearthURL := mustEnv("HEARTH_URL")
-	realmID := mustEnv("REALM_ID")     // UUID — used for admin API X-Realm-ID header
-	realmSlug := mustEnv("REALM_SLUG") // slug — used for OIDC/JWKS URL path
+	realmSlug := mustEnv("REALM_SLUG") // the realm's name; the SDK addresses the realm by it
 	port := getenv("PORT", "8421")
 
-	// The API client calls Hearth's root endpoints (userinfo, permissions).
-	// Role and permission checks verify the token first, and the SDK compares
-	// `iss` with its client's base URL, so they use a client rooted at the
-	// realm issuer: Hearth issues a realm's tokens as `.../realms/{slug}`.
-	client := hearth.NewClient(hearthURL, realmID)
+	// Every SDK call, and the token `iss` the verifier checks, sits under the
+	// realm issuer `.../realms/{slug}` — that is how Hearth issues a realm's
+	// tokens. The client addresses the realm by its name; the verifier is built
+	// on the issuer URL directly, which already names the realm in its path.
+	client := hearth.NewClient(hearthURL, realmSlug)
 	issuer := getenv("HEARTH_ISSUER", fmt.Sprintf("%s/realms/%s", hearthURL, realmSlug))
-	verifier := hearth.NewClient(issuer, realmID)
+	verifier := hearth.NewClient(issuer, "")
 
 	// Layer revocation-aware validation on top of the signature check. Signature
 	// verification alone accepts a revoked-but-unexpired token (HEA-2094): a JWT

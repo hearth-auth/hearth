@@ -75,7 +75,7 @@ pub struct Metrics {
 
     pub tokens_issued_total: CounterVec,
 
-    pub active_sessions: Gauge,
+    pub active_sessions: IntGauge,
 
     pub storage_operation_duration_seconds: HistogramVec,
 
@@ -408,6 +408,16 @@ impl Metrics {
 }
 
 impl Metrics {
+    pub(crate) fn count_sign_in(&self, realm_id: &crate::core::RealmId, outcome: &str) {
+        self.auth_attempts_total
+            .with_label_values(&[realm_id.as_uuid().to_string().as_str(), outcome])
+            .inc();
+    }
+
+    pub(crate) fn set_active_sessions(&self, sessions: u64) {
+        self.active_sessions.set(gauge_value(sessions));
+    }
+
     pub fn record_compaction(
         &self,
         kind: CompactionKindLabel,

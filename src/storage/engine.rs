@@ -41,6 +41,7 @@ pub type RestoreFinisher<'a> = &'a dyn Fn(&EmbeddedStorageEngine, &str) -> Resul
 mod compaction;
 mod files;
 mod open;
+mod upgrade_copy;
 
 use files::SstFiles;
 

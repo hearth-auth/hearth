@@ -366,11 +366,9 @@ async fn passkey_complete_for_user(
 ) -> Response {
     let _ = user_id;
 
-    if let Some(ref methods) = realm.config().allowed_auth_methods {
-        if !methods.iter().any(|m| m == "passkey") {
-            tracing::warn!(realm = %realm.id(), "passkey-login: blocked by realm policy");
-            return (StatusCode::FORBIDDEN, "Authentication method not permitted").into_response();
-        }
+    if !realm.config().allows_auth_method("passkey") {
+        tracing::warn!(realm = %realm.id(), "passkey-login: blocked by realm policy");
+        return (StatusCode::FORBIDDEN, "Authentication method not permitted").into_response();
     }
 
     let params = CompleteAuthenticationParams {

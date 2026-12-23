@@ -1,6 +1,5 @@
 use crate::audit::{Actor, AuditAction, AuditContext};
 use crate::core::{LockUnpoisoned, RealmId, UserId};
-use crate::identity::credentials;
 use crate::identity::error::IdentityError;
 use crate::identity::magic_link;
 use crate::identity::prelude::*;
@@ -67,6 +66,19 @@ impl EmbeddedIdentityEngine {
         client_ip: Option<&str>,
     ) {
         let now = self.clock.now().as_micros();
+        self.count_registration_attempt(realm_id, email, client_ip, |tracker, max| {
+            tracker.count_failure(max, Self::REGISTRATION_RATE_WINDOW_MICROS, now);
+        });
+    }
+
+    fn count_registration_attempt(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+        client_ip: Option<&str>,
+        change: impl Fn(&mut AttemptTracker, u32),
+    ) {
+        let now = self.clock.now().as_micros();
 
         let email_key = Self::registration_email_tracker_key(realm_id, email);
         let new_count = {
@@ -75,11 +87,7 @@ impl EmbeddedIdentityEngine {
                 failed_count: 0,
                 last_failure_micros: now,
             });
-            tracker.count_failure(
-                Self::REGISTRATION_EMAIL_MAX_REQUESTS,
-                Self::REGISTRATION_RATE_WINDOW_MICROS,
-                now,
-            );
+            change(tracker, Self::REGISTRATION_EMAIL_MAX_REQUESTS);
             tracker.failed_count
         };
         let wal_key = keys::encode_registration_email_rl_tracker(email);
@@ -101,11 +109,7 @@ impl EmbeddedIdentityEngine {
                 failed_count: 0,
                 last_failure_micros: now,
             });
-            tracker.count_failure(
-                Self::REGISTRATION_IP_MAX_REQUESTS,
-                Self::REGISTRATION_RATE_WINDOW_MICROS,
-                now,
-            );
+            change(tracker, Self::REGISTRATION_IP_MAX_REQUESTS);
         }
     }
 
@@ -176,30 +180,19 @@ impl EmbeddedIdentityEngine {
 
         self.check_registration_rate_limit(realm_id, &email, request.client_ip.as_deref())?;
 
-        self.record_registration_attempt(realm_id, &email, request.client_ip.as_deref());
+        let client_ip = request.client_ip.as_deref();
+        self.record_registration_attempt(realm_id, &email, client_ip);
 
-        self.refuse_breached_password(realm_id, &request.password, "registration")?;
+        self.refuse_breached_password(realm_id, &request.password, "registration", &email)
+            .inspect_err(|e| {
+                if matches!(e, IdentityError::KdfOverloaded { .. }) {
+                    self.count_registration_attempt(realm_id, &email, client_ip, |tracker, _| {
+                        tracker.failed_count = tracker.failed_count.saturating_sub(1);
+                    });
+                }
+            })?;
 
-        let email_key = keys::encode_user_email(&email);
-        let existing = self
-            .storage
-            .get(realm_id, &email_key)
-            .map_err(Self::storage_err)?;
-        if existing.is_some() {
-            let discarded = credentials::hash_password(
-                &request.password,
-                &self.config.credential,
-                self.clock.now().as_micros(),
-            );
-            drop(discarded);
-            let fake = magic_link::generate_magic_link_token()?;
-            return Ok(RegisterUserResponse {
-                user_id: UserId::generate(),
-                verification_token: fake.as_str().to_string(),
-            });
-        }
-
-        let user = self.create_user_record(
+        let created = self.create_user_record(
             realm_id,
             &profile,
             &NewUser {
@@ -207,7 +200,17 @@ impl EmbeddedIdentityEngine {
                 ..NewUser::with_status(UserStatus::PendingVerification)
             },
             None,
-        )?;
+        );
+        let user = match created {
+            Err(IdentityError::DuplicateEmail | IdentityError::EmailReserved) => {
+                let fake = magic_link::generate_magic_link_token()?;
+                return Ok(RegisterUserResponse {
+                    user_id: UserId::generate(),
+                    verification_token: fake.as_str().to_string(),
+                });
+            }
+            created => created?,
+        };
         self.record_audit(
             realm_id,
             None,

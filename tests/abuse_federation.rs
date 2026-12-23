@@ -83,6 +83,7 @@ fn sample_identity(verified: bool, email: &str) -> ExternalIdentity {
     ExternalIdentity {
         idp_id: IdpId::generate(),
         issuer: "https://idp.example".to_string(),
+        session_until: None,
         external_sub: "sub-adversarial-test".to_string(),
         email: email.to_string(),
         email_verified: verified,

@@ -59,6 +59,7 @@ mod migration_user_walk;
 mod par_consume_race;
 mod password_email;
 mod refresh_durable_write;
+mod replaced_secrets;
 mod retiring_key_import_kid;
 mod revocation_reload_races;
 mod rotation_atomicity;
@@ -88,7 +89,9 @@ mod locks_after_a_panic;
 mod login_rate_limit;
 mod mfa_verification;
 mod password_auth;
+mod provider_sessions;
 mod realm_lifecycle;
+mod realm_move;
 mod realm_restore;
 mod scim_external_ids;
 mod scim_write_races;
@@ -100,7 +103,12 @@ mod validate_and_introspect;
 struct NeverPwnedStub;
 
 impl HibpTransport for NeverPwnedStub {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
         Ok(String::new())
     }
 }
@@ -842,4 +850,9 @@ mod rate_limit_property {
             );
         }
     }
+}
+
+fn grant_unchecked(rbac: &dyn crate::rbac::RbacEngine, grant: &crate::rbac::UserPermissionGrant) {
+    rbac.seed_user_permission_unchecked(&grant.realm_id, grant)
+        .expect("grant");
 }

@@ -33,6 +33,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from functools import lru_cache, wraps
 
+from asgiref.sync import iscoroutinefunction, markcoroutinefunction, sync_to_async
+
 try:
     from django.conf import settings as django_settings
     from django.http import HttpRequest, HttpResponse
@@ -189,8 +191,7 @@ def require_permission(
     _named(permission)
 
     def decorator(view_func: Callable) -> Callable:
-        @wraps(view_func)
-        def wrapper(request: HttpRequest, *args, **kwargs):
+        def _check(request: HttpRequest) -> HttpResponse | None:
             token = getattr(request, "hearth_token", None) or _extract_bearer_environ(
                 request.META
             )
@@ -208,6 +209,25 @@ def require_permission(
             except _Refused as refusal:
                 return _refusal_response(refusal)
             request.hearth_token = token
+            return None
+
+        if iscoroutinefunction(view_func):
+
+            @wraps(view_func)
+            async def async_wrapper(request: HttpRequest, *args, **kwargs):
+                refusal = await sync_to_async(_check, thread_sensitive=False)(request)
+                if refusal is not None:
+                    return refusal
+                return await view_func(request, *args, **kwargs)
+
+            markcoroutinefunction(async_wrapper)
+            return async_wrapper
+
+        @wraps(view_func)
+        def wrapper(request: HttpRequest, *args, **kwargs):
+            refusal = _check(request)
+            if refusal is not None:
+                return refusal
             return view_func(request, *args, **kwargs)
 
         return wrapper

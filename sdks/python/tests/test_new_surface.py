@@ -56,7 +56,7 @@ def _sign_jwt(private_key, payload: dict, kid: str) -> str:
     )
 
 
-def _valid_payload(issuer: str = "http://localhost:8420") -> dict:
+def _valid_payload(issuer: str = "http://localhost:8420/realms/realm-1") -> dict:
     now = int(time.time())
     return {
         "sub": "user-abc",
@@ -133,10 +133,10 @@ class TestJwksCache:
 
         _private_key, x_b64, kid = _make_ed25519_key()
         jwks = _make_jwks(x_b64, kid)
-        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
-            return_value=httpx.Response(200, json=jwks)
-        )
-        cache = JwksCache("http://localhost:8420/.well-known/jwks.json")
+        respx_mock.get(
+            "http://localhost:8420/realms/realm-1/.well-known/jwks.json"
+        ).mock(return_value=httpx.Response(200, json=jwks))
+        cache = JwksCache("http://localhost:8420/realms/realm-1/.well-known/jwks.json")
         key = cache.get_key(kid)
         assert key is not None
 
@@ -144,11 +144,23 @@ class TestJwksCache:
         from hearth.errors import JWKSFetchError
         from hearth.jwks import JwksCache
 
-        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
-            return_value=httpx.Response(503, text="down")
-        )
-        cache = JwksCache("http://localhost:8420/.well-known/jwks.json")
+        respx_mock.get(
+            "http://localhost:8420/realms/realm-1/.well-known/jwks.json"
+        ).mock(return_value=httpx.Response(503, text="down"))
+        cache = JwksCache("http://localhost:8420/realms/realm-1/.well-known/jwks.json")
         with pytest.raises(JWKSFetchError):
+            cache.get_key("some-kid")
+
+    def test_refuses_an_oversized_jwks_body(self, respx_mock):
+        from hearth.errors import JWKSFetchError
+        from hearth.jwks import _MAX_BODY, JwksCache
+
+        respx_mock.get(
+            "http://localhost:8420/realms/realm-1/.well-known/jwks.json"
+        ).mock(return_value=httpx.Response(200, content=b"a" * (_MAX_BODY + 16)))
+        cache = JwksCache("http://localhost:8420/realms/realm-1/.well-known/jwks.json")
+        # The size guard must fire during streaming, before the body is parsed.
+        with pytest.raises(JWKSFetchError, match="exceeds"):
             cache.get_key("some-kid")
 
     def test_refetches_on_kid_cache_miss(self, respx_mock):
@@ -165,10 +177,10 @@ class TestJwksCache:
                 return httpx.Response(200, json={"keys": []})
             return httpx.Response(200, json=jwks)
 
-        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
-            side_effect=handler
-        )
-        cache = JwksCache("http://localhost:8420/.well-known/jwks.json")
+        respx_mock.get(
+            "http://localhost:8420/realms/realm-1/.well-known/jwks.json"
+        ).mock(side_effect=handler)
+        cache = JwksCache("http://localhost:8420/realms/realm-1/.well-known/jwks.json")
         key = cache.get_key(kid)
         assert key is not None
         assert call_count[0] == 2  # fetched twice (initial miss + retry)
@@ -179,10 +191,10 @@ class TestJwksCache:
         from hearth.errors import JWKSFetchError, TokenInvalidError
         from hearth.jwks import JwksCache
 
-        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
-            return_value=httpx.Response(200, json={"keys": []})
-        )
-        cache = JwksCache("http://localhost:8420/.well-known/jwks.json")
+        respx_mock.get(
+            "http://localhost:8420/realms/realm-1/.well-known/jwks.json"
+        ).mock(return_value=httpx.Response(200, json={"keys": []}))
+        cache = JwksCache("http://localhost:8420/realms/realm-1/.well-known/jwks.json")
         with pytest.raises(TokenInvalidError) as excinfo:
             cache.get_key("missing-kid")
         assert not isinstance(excinfo.value, JWKSFetchError)
@@ -208,10 +220,10 @@ class TestJwksCache:
                 },
             ]
         }
-        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
-            return_value=httpx.Response(200, json=jwks)
-        )
-        cache = JwksCache("http://localhost:8420/.well-known/jwks.json")
+        respx_mock.get(
+            "http://localhost:8420/realms/realm-1/.well-known/jwks.json"
+        ).mock(return_value=httpx.Response(200, json=jwks))
+        cache = JwksCache("http://localhost:8420/realms/realm-1/.well-known/jwks.json")
         # OKP key found; RSA skip didn't raise
         key = cache.get_key(kid)
         assert key is not None
@@ -221,12 +233,14 @@ class TestJwksCache:
 
         _private_key, x_b64, kid = _make_ed25519_key()
         jwks = _make_jwks(x_b64, kid)
-        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
+        respx_mock.get(
+            "http://localhost:8420/realms/realm-1/.well-known/jwks.json"
+        ).mock(
             return_value=httpx.Response(
                 200, json=jwks, headers={"Cache-Control": "max-age=120"}
             )
         )
-        cache = JwksCache("http://localhost:8420/.well-known/jwks.json")
+        cache = JwksCache("http://localhost:8420/realms/realm-1/.well-known/jwks.json")
         cache.get_key(kid)
         assert cache._ttl == 120.0
 
@@ -235,12 +249,14 @@ class TestJwksCache:
 
         _private_key, x_b64, kid = _make_ed25519_key()
         jwks = _make_jwks(x_b64, kid)
-        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
+        respx_mock.get(
+            "http://localhost:8420/realms/realm-1/.well-known/jwks.json"
+        ).mock(
             return_value=httpx.Response(
                 200, json=jwks, headers={"Cache-Control": "max-age=999999"}
             )
         )
-        cache = JwksCache("http://localhost:8420/.well-known/jwks.json")
+        cache = JwksCache("http://localhost:8420/realms/realm-1/.well-known/jwks.json")
         cache.get_key(kid)
         assert cache._ttl <= 86400.0
 
@@ -260,9 +276,9 @@ class TestVerifyToken:
 
     def _setup_jwks_mock(self, respx_mock, x_b64: str, kid: str):
         jwks = _make_jwks(x_b64, kid)
-        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
-            return_value=httpx.Response(200, json=jwks)
-        )
+        respx_mock.get(
+            "http://localhost:8420/realms/realm-1/.well-known/jwks.json"
+        ).mock(return_value=httpx.Response(200, json=jwks))
 
     def test_returns_claims_for_valid_token(self, respx_mock):
         private_key, x_b64, kid = _make_ed25519_key()
@@ -270,7 +286,7 @@ class TestVerifyToken:
         token = _sign_jwt(private_key, _valid_payload(), kid)
         claims = self._client().verify_token(token)
         assert claims.subject() == "user-abc"
-        assert claims.issuer() == "http://localhost:8420"
+        assert claims.issuer() == "http://localhost:8420/realms/realm-1"
 
     def test_raises_token_invalid_on_bad_signature(self, respx_mock):
         from hearth.errors import TokenInvalidError
@@ -290,9 +306,9 @@ class TestVerifyToken:
                 }
             ]
         }
-        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
-            return_value=httpx.Response(200, json=jwks)
-        )
+        respx_mock.get(
+            "http://localhost:8420/realms/realm-1/.well-known/jwks.json"
+        ).mock(return_value=httpx.Response(200, json=jwks))
         token = _sign_jwt(private_key, _valid_payload(), kid)
         with pytest.raises(TokenInvalidError):
             self._client().verify_token(token)
@@ -384,9 +400,9 @@ class TestVerifyToken:
             call_count[0] += 1
             return httpx.Response(200, json=jwks)
 
-        respx_mock.get("http://localhost:8420/.well-known/jwks.json").mock(
-            side_effect=handler
-        )
+        respx_mock.get(
+            "http://localhost:8420/realms/realm-1/.well-known/jwks.json"
+        ).mock(side_effect=handler)
         client = self._client()
         token = _sign_jwt(private_key, _valid_payload(), kid)
         client.verify_token(token)
@@ -509,6 +525,7 @@ class TestClientCredentials:
 
 
 DISCOVERY_URL = "http://localhost:8420/realms/realm-1/.well-known/openid-configuration"
+DISCOVERY_ISSUER = "http://localhost:8420/realms/realm-1"
 # The path the server serves (`/realms/{realm}/device_authorization`).
 DEVICE_URL = "http://localhost:8420/realms/realm-1/device_authorization"
 DEVICE_OK = {
@@ -533,7 +550,11 @@ class TestDeviceFlow:
 
     @staticmethod
     def _discovery(respx_mock, doc=None):
-        doc = {"device_authorization_endpoint": DEVICE_URL} if doc is None else doc
+        doc = (
+            {"issuer": DISCOVERY_ISSUER, "device_authorization_endpoint": DEVICE_URL}
+            if doc is None
+            else doc
+        )
         return respx_mock.get(DISCOVERY_URL).mock(
             return_value=httpx.Response(200, json=doc)
         )
@@ -581,7 +602,10 @@ class TestDeviceFlow:
     def test_start_device_flow_posts_to_the_discovered_endpoint(self, respx_mock):
         """The endpoint comes from discovery, not from a path the SDK builds (#634)."""
         elsewhere = "http://localhost:8420/realms/realm-1/somewhere/else"
-        self._discovery(respx_mock, {"device_authorization_endpoint": elsewhere})
+        self._discovery(
+            respx_mock,
+            {"issuer": DISCOVERY_ISSUER, "device_authorization_endpoint": elsewhere},
+        )
         route = respx_mock.post(elsewhere).mock(
             return_value=httpx.Response(200, json=DEVICE_OK)
         )
@@ -610,6 +634,27 @@ class TestDeviceFlow:
         from hearth.errors import DiscoveryError
 
         respx_mock.get(DISCOVERY_URL).mock(return_value=httpx.Response(503))
+        with pytest.raises(DiscoveryError):
+            self._client().start_device_flow()
+
+    def test_discovery_with_a_mismatched_issuer_is_refused(self, respx_mock):
+        """RFC 8414 §3.3: the issuer must equal the address it was fetched for."""
+        from hearth.errors import DiscoveryError
+
+        self._discovery(
+            respx_mock,
+            {
+                "issuer": "http://localhost:8420/realms/other",
+                "device_authorization_endpoint": DEVICE_URL,
+            },
+        )
+        with pytest.raises(DiscoveryError):
+            self._client().start_device_flow()
+
+    def test_discovery_with_no_issuer_is_refused(self, respx_mock):
+        from hearth.errors import DiscoveryError
+
+        self._discovery(respx_mock, {"device_authorization_endpoint": DEVICE_URL})
         with pytest.raises(DiscoveryError):
             self._client().start_device_flow()
 
@@ -817,3 +862,142 @@ class TestNewPublicTypes:
 
         names = [*dir(hearth), *dir(hearth.HearthClient)]
         assert [n for n in names if n.lower().startswith("sv")] == []
+
+
+def test_validate_discovery_endpoints():
+    import pytest
+
+    from hearth.client import _validate_discovery_endpoints
+    from hearth.errors import DiscoveryError
+
+    base = "https://auth.example.com"
+    good = {
+        "issuer": base + "/realms/acme",
+        "jwks_uri": base + "/realms/acme/.well-known/jwks.json",
+        "token_endpoint": base + "/realms/acme/token",
+    }
+    _validate_discovery_endpoints(good, base, base)
+
+    _validate_discovery_endpoints(
+        {"issuer": "https://auth.example.com:443", "token_endpoint": base + "/token"},
+        base,
+        base,
+    )
+
+    with pytest.raises(DiscoveryError):
+        _validate_discovery_endpoints(
+            {"issuer": base, "token_endpoint": "https://evil.example.com/token"},
+            base,
+            base,
+        )
+
+    insecure = "http://auth.example.com"
+    with pytest.raises(DiscoveryError):
+        _validate_discovery_endpoints(
+            {"issuer": insecure, "token_endpoint": insecure + "/token"},
+            insecure,
+            insecure,
+        )
+
+    loop = "http://127.0.0.1:8420"
+    _validate_discovery_endpoints(
+        {"issuer": "http://localhost:8420", "token_endpoint": loop + "/token"},
+        "http://localhost:8420",
+        loop,
+    )
+
+
+def test_http_clients_refuse_redirects():
+    from hearth import HearthClient
+    from hearth.jwks import JwksCache
+
+    c = HearthClient(base_url="https://auth.example.com/realms/acme", realm_id="acme")
+    assert c._http.follow_redirects is False
+
+    cache = JwksCache("https://auth.example.com/realms/acme/.well-known/jwks.json")
+    assert cache._http.follow_redirects is False
+
+
+def test_client_refuses_plaintext_non_loopback_base():
+    from hearth.admin import AdminClient
+    from hearth.client import HearthClient
+    from hearth.errors import ConfigurationError
+
+    for build in (
+        lambda u: HearthClient(u, "acme"),
+        lambda u: AdminClient(u, "token", "acme"),
+    ):
+        with pytest.raises(ConfigurationError):
+            build("http://auth.example.com")
+    # loopback http and https are accepted at construction
+    HearthClient("http://127.0.0.1:8420", "acme")
+    HearthClient("https://auth.example.com", "acme")
+
+
+def test_bootstrap_and_jwks_cache_refuse_unsafe_urls():
+    from hearth.client import HearthClient
+    from hearth.errors import ConfigurationError
+    from hearth.jwks import JwksCache
+
+    for bad in (
+        "http://auth.example.com",  # plaintext, non-loopback
+        "ftp://localhost",  # non-http(s) scheme, even on loopback
+        "https://",  # no host
+    ):
+        with pytest.raises(ConfigurationError):
+            HearthClient.bootstrap(bad)
+        with pytest.raises(ConfigurationError):
+            JwksCache(f"{bad}/.well-known/jwks.json" if bad != "https://" else bad)
+    # loopback http and https are accepted
+    JwksCache("http://127.0.0.1:8420/.well-known/jwks.json")
+    JwksCache("https://auth.example.com/.well-known/jwks.json")
+
+
+@pytest.mark.parametrize(
+    "base, setting, root, realm",
+    [
+        ("https://h.example.com", "acme", "https://h.example.com", "acme"),
+        ("https://h.example.com/realms/acme", "", "https://h.example.com", "acme"),
+        ("https://h.example.com/realms/acme", "acme", "https://h.example.com", "acme"),
+        (
+            "https://h.example.com/auth/realms/acme",
+            "acme",
+            "https://h.example.com/auth",
+            "acme",
+        ),
+        ("https://h.example.com/realms/acme/", "", "https://h.example.com", "acme"),
+        (
+            "https://h.example.com/realms/11111111-1111-1111-1111-111111111111",
+            "",
+            "https://h.example.com",
+            "11111111-1111-1111-1111-111111111111",
+        ),
+    ],
+)
+def test_split_base_table(base, setting, root, realm):
+    from hearth.client import _split_base
+
+    r, rl, iss = _split_base(base, setting)
+    assert (r, rl) == (root, realm)
+    assert iss == f"{root}/realms/{realm}"
+
+
+@pytest.mark.parametrize(
+    "base, setting",
+    [
+        ("https://h.example.com/realms/acme", "other"),
+        ("https://h.example.com", "11111111-1111-1111-1111-111111111111"),
+        (
+            "https://h.example.com/realms/11111111-1111-1111-1111-111111111111",
+            "11111111-1111-1111-1111-111111111111",
+        ),
+        ("https://h.example.com?x=1", "acme"),
+        ("https://h.example.com#frag", "acme"),
+    ],
+)
+def test_split_base_rejects(base, setting):
+    from hearth.client import _split_base
+    from hearth.errors import ConfigurationError
+
+    with pytest.raises(ConfigurationError):
+        _split_base(base, setting)

@@ -5,6 +5,31 @@ All notable changes to `hearth-python` are documented here.
 ## [Unreleased]
 
 ### Changed
+- **The realm is given by its name, and every call goes under the issuer.** `base_url` may be the
+  realm issuer Hearth advertises (e.g. `https://hearth.example.com/realms/acme`) or the server
+  root with the realm name in `realm_id`; the realm discovery, the expected `iss` and every realm
+  call are derived from whichever you set, and no request carries an `X-Realm-ID` header. One
+  client both verifies realm tokens and runs live permissions and the decision. A `realm_id` in
+  the form of a UUID is refused with `ConfigurationError` at construction (use the realm's name or
+  its address), as is a `realm_id` that names a different realm than a `/realms/{name}` base URL,
+  or a base URL carrying a query or fragment.
+- **Breaking: `AdminClient(base_url, admin_token, realm_id)` takes the realm's UUID.** The admin
+  API addresses a realm by its UUID (`GET /admin/realms`, or the realm page of the console), not
+  by the name the main client uses; a name raises `ConfigurationError`.
+- **`check_permission()` raises `ConfigurationError` on a `400`.** It still fails closed
+  (`allowed=False`, no raise) on a network error or a `5xx`, but a `400` — a malformed request,
+  e.g. a misconfigured realm — now raises instead of a silent denial.
+- **Breaking: a plaintext `http` URL on a non-loopback host is refused.** `HearthClient(...)`,
+  `AdminClient(...)`, `HearthClient.bootstrap(...)` and `JwksCache(...)` raise `ConfigurationError`
+  unless the URL is `https`; plaintext `http` is allowed only for a loopback host, and a
+  non-`http(s)` scheme or a URL with no host is refused too. If your backend uses an internal
+  address such as `http://hearth:8420`, set the public issuer URL instead.
+- **Breaking: `AdminClient.list_realms()` is paginated.** It takes `cursor` and `limit` and
+  returns a `PageResponse[Realm]` (was a plain `list[Realm]`), so a long realm list is no longer
+  silently truncated to the first page. Read `.items` and follow `.next_cursor`.
+- **Breaking: `introspect()` raises `IntrospectionError`** (was `HearthError`) when the
+  introspection request fails (non-200). The original `HearthError`, with its status code and
+  body, is available on the exception's `.cause`.
 - **Breaking: the package needs Python 3.11 or later.** It never worked on 3.10: `import hearth`
   failed there. pip on 3.10 now refuses the package.
 - **Breaking: `HearthDjangoMiddleware` checks every Bearer token**, also without
@@ -29,16 +54,24 @@ All notable changes to `hearth-python` are documented here.
   token.
 
 ### Removed
+- **Breaking: `HearthClient.authorize()` and `AuthorizeResponse`.** The method did a `GET
+  /authorize` and parsed a JSON body, but the server answers that endpoint with a `303`
+  redirect to the sign-in page, so the call never worked. Use `begin_login()`, which builds the
+  authorization URL (with PKCE) for the browser to open.
 - **Breaking: the session-version feed**, together with the server feature —
   `HearthClient.sv_snapshot()` and `sv_delta()`, `SvSnapshotResponse`, `SvDeltaResponse` and
   `SvDeltaEntry`. To see a revoked session at once, use introspection or decision mode.
 
 ### Added
+- The published package declares its license as `Apache-2.0`.
 - **Handlers get the checked claims**: `request.hearth_claims` (Django),
   `scope["state"]["hearth_claims"]` (ASGI) and `environ["hearth.claims"]` (WSGI).
 - `client_id` and `client_secret` for introspection default to the `HearthClient`'s own.
 
 ### Fixed
+- **`@require_permission` (Django) now supports `async def` views.** The decorator detects a
+  coroutine view and returns an async wrapper (running the permission check off the event loop),
+  so an async view no longer returns an un-awaited coroutine and 500s.
 - **`complete_login` refuses an empty code verifier** with `ConfigurationError`, before any request.
 - **The `Authorization` scheme may be written `bearer`** — its case does not count (RFC 9110 §11.1).
 - **A public client can sign in** — `complete_login`, `exchange_code` and `refresh_tokens` work
@@ -78,6 +111,19 @@ All notable changes to `hearth-python` are documented here.
   `403`.
 
 ### Security
+- The JWKS and the realm discovery document are each read with a 1 MiB cap (`JWKSFetchError` /
+  `DiscoveryError` when exceeded), so a hostile or broken endpoint cannot exhaust client memory.
+- Every discovered endpoint must share the base URL's origin and use `https`; plaintext `http` is
+  accepted only on a loopback address (`localhost` and `127.0.0.1` are treated as one origin). A
+  realm discovery document that points the token, JWKS or another endpoint at a different host, or
+  serves one over plaintext on a public host, is refused with `DiscoveryError`.
+- The discovery document's `issuer` must equal the configured issuer (RFC 8414 §3.3), ignoring one
+  trailing slash. A document whose `issuer` differs, or that omits it, is refused with a
+  `DiscoveryError` that names both values; set the public issuer URL so they agree.
+- The HTTP clients refuse to follow redirects (`follow_redirects=False`), so a 3xx response cannot
+  silently resend a request (a client secret included) to another host or take JWKS keys from there.
+- `OAuthClient.secret` is kept out of the model's `repr`, so a freshly generated client secret is
+  not shown when the object is logged or printed. The value is still readable as `.secret`.
 - **Breaking: `verify_token` accepts only access tokens.** A token whose header `typ` is not
   `at+jwt` (RFC 9068) is refused with `TokenInvalidError`, so a refresh token or an ID token never
   works as an access token. Hearth sends this header from v5.0.0; upgrade the server first.

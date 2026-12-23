@@ -284,7 +284,7 @@ realms:
       email_code: { ttl: "10m", max_attempts: 5 }
       passkey_requires_mfa: false
       mfa_methods: [totp, webauthn]
-      allowed_auth_methods: [password, magic_link, passkey]
+      allowed_auth_methods: [password, magic_link, passkey, federation]
       # Per-realm WebAuthn policy; overrides the global `auth.webauthn_*`.
       webauthn_required: false              # B2C realm: passkeys offered, not forced
       webauthn_resident_key: "preferred"    # required | preferred | discouraged
@@ -528,7 +528,7 @@ realms:
       mfa_required: true
       passkey_requires_mfa: true            # regulated: TOTP even after passkey
       mfa_methods: [totp, webauthn]
-      allowed_auth_methods: [password, passkey]
+      allowed_auth_methods: [password, passkey, federation]
       # Regulated realm: a passkey is mandatory and must be discoverable +
       # user-verified.
       webauthn_required: true
@@ -676,9 +676,7 @@ realms:
       product_name: "New Tenant"
     copy_from: legacy-tenant                # `migrate_from: legacy-tenant` would MOVE instead
     migrate:
-      users: true
       orgs: true
-      applications: false
       on_conflict: skip                     # error | skip
     auth:
       registration: { mode: open }

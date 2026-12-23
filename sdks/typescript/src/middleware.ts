@@ -213,8 +213,10 @@ export function assertMiddlewareOptions(opts: HearthMiddlewareOptions): void {
     );
   }
   if (mode === "decision") {
-    if (!client.realmId) {
-      throw new ConfigurationError("decision mode needs a client with realmId");
+    if (!client.realm) {
+      throw new ConfigurationError(
+        "decision mode needs a client with a realm (a realmId or a /realms/{name} issuerUrl)",
+      );
     }
     // Without a permission there is nothing to ask the server, so the live
     // check that decision mode stands for would silently not happen.

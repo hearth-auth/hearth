@@ -1,6 +1,0 @@
-{% match s.display_name %}{% when Some with (label) %}<span class="block font-medium text-ht-content-primary">{{ label }}</span>{% when None %}{% endmatch %}
-<code class="font-mono text-[13px] text-ht-content-primary">{{ s.name }}</code>
-{% if s.previously_granted %}
-<span class="ml-2 text-[11px] font-medium uppercase tracking-wider text-ht-content-muted">Previously granted</span>
-{% endif %}
-{% match s.description %}{% when Some with (text) %}<span class="block text-[13px] text-ht-content-muted">{{ text }}</span>{% when None %}{% endmatch %}

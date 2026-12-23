@@ -371,27 +371,6 @@ async fn register_pre_gate(
     })
 }
 
-async fn register_with_create_permit(
-    state: Arc<WebState>,
-    headers: HeaderMap,
-    form: RegisterForm,
-    prepared: PreparedRegister,
-    peer_addr: SocketAddr,
-) -> Response {
-    let _create_permit = match crate::identity::user_create_gate().try_admit() {
-        Ok(permit) => permit,
-        Err(crate::identity::UserCreateGateError::Overloaded { retry_after }) => {
-            return kdf_shed_html_response(
-                &state,
-                retry_after,
-                Some(format!("{}/register", prepared.action_prefix)),
-            );
-        }
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
-    register_submit_impl(state, headers, form, prepared, peer_addr).await
-}
-
 pub async fn register_submit(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -406,7 +385,7 @@ pub async fn register_submit(
     let shed_state = Arc::clone(&state);
     let shed_action = format!("{}/register", prepared.action_prefix);
     match gate()
-        .admitted(register_with_create_permit(
+        .admitted_to_create(register_submit_impl(
             state, headers, form, prepared, peer_addr,
         ))
         .await
@@ -435,7 +414,7 @@ pub async fn register_submit_scoped(
     let shed_state = Arc::clone(&state);
     let shed_action = format!("{}/register", prepared.action_prefix);
     match gate()
-        .admitted(register_with_create_permit(
+        .admitted_to_create(register_submit_impl(
             state, headers, form, prepared, peer_addr,
         ))
         .await
@@ -521,6 +500,9 @@ async fn register_submit_impl(
 
     let response = match state.identity.register_user(realm.id(), request).await {
         Ok(r) => r,
+        Err(IdentityError::KdfOverloaded { retry_after }) => {
+            return kdf_shed_html_response(&state, retry_after, Some(form_action.clone()));
+        }
         Err(e) => {
             if !matches!(
                 e,
@@ -544,7 +526,16 @@ async fn register_submit_impl(
         &action_prefix,
     );
 
-    Redirect::to(&sent_url).into_response()
+    let mut answer = Redirect::to(&sent_url).into_response();
+    append_cookie(
+        &mut answer,
+        &super::super::link_token::origin_cookie(
+            &state.cookie_secret,
+            &response.verification_token,
+            state.is_secure_request(&headers),
+        ),
+    );
+    answer
 }
 
 pub(in crate::protocol::web) fn send_verification_email_off_path(
@@ -575,6 +566,29 @@ pub(in crate::protocol::web) fn send_verification_email_off_path(
             url: verify_url,
             branding,
             stored: stored_verification,
+        },
+    );
+}
+
+pub(in crate::protocol::web) fn send_address_not_accepted_off_path(
+    state: &Arc<WebState>,
+    realm: &Realm,
+    recipient: String,
+) {
+    let Some(email_service) = state.email.clone() else {
+        return;
+    };
+    email_service.send_address_not_accepted_off_request_path(
+        crate::identity::email::OutboundCheck {
+            guards: Arc::clone(&state.abuse_guards),
+            audit: Arc::clone(&state.audit),
+            realm_id: realm.id().clone(),
+        },
+        crate::identity::email::LinkEmail {
+            recipient,
+            url: String::new(),
+            branding: realm.config().email_branding.clone(),
+            stored: None,
         },
     );
 }

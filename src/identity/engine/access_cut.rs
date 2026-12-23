@@ -1,10 +1,10 @@
 use uuid::Uuid;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{RealmId, SessionId, UserId};
+use crate::core::{IdpId, RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::types::Session;
+use crate::identity::types::{Session, SignInMethod};
 use crate::storage::Precondition;
 
 use super::{audit_metadata, EmbeddedIdentityEngine};
@@ -15,6 +15,26 @@ const ROUNDS_AGAINST_NEW_SESSIONS: usize = 3;
 pub(super) struct AccessEnded {
     pub(super) sessions: u32,
     pub(super) access_generation: Uuid,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Ending<'a> {
+    All,
+    AllBut(&'a SessionId),
+    Through(&'a IdpId),
+}
+
+impl Ending<'_> {
+    fn covers(self, session: &Session) -> bool {
+        match (self, session.sign_in()) {
+            (Self::AllBut(kept), _) => session.id() != kept,
+            (Self::Through(connector), SignInMethod::FederatedBy(provider)) => {
+                provider.connector() == *connector
+            }
+            (Self::All, _) | (Self::Through(_), SignInMethod::Federated) => true,
+            (Self::Through(_), _) => false,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -73,11 +93,11 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        keep: Option<&SessionId>,
+        ending: Ending<'_>,
         change: impl Fn() -> Result<RowChange, IdentityError>,
     ) -> Result<u32, IdentityError> {
         loop {
-            if let Some(ended) = self.write_and_end_access(realm_id, user_id, keep, &change()?)? {
+            if let Some(ended) = self.write_and_end_access(realm_id, user_id, ending, &change()?)? {
                 return Ok(ended.sessions);
             }
         }
@@ -87,7 +107,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        keep: Option<&SessionId>,
+        ending: Ending<'_>,
         change: &RowChange,
     ) -> Result<Option<AccessEnded>, IdentityError> {
         for round in 0..=ROUNDS_AGAINST_NEW_SESSIONS {
@@ -97,9 +117,9 @@ impl EmbeddedIdentityEngine {
             } else {
                 Some(self.row_as_seen(realm_id, keys::encode_latest_session(user_id))?)
             };
-            if let Some(mut ended) = self.cut_access(realm_id, user_id, keep, change, latest)? {
+            if let Some(mut ended) = self.cut_access(realm_id, user_id, ending, change, latest)? {
                 if last {
-                    let late = self.live_sessions_of(realm_id, user_id, keep)?;
+                    let late = self.live_sessions_of(realm_id, user_id, ending)?;
                     self.end_sessions(realm_id, &late)?;
                     ended.sessions = ended.sessions.saturating_add(count_of(&late));
                 }
@@ -117,14 +137,14 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        keep: Option<&SessionId>,
+        ending: Ending<'_>,
         change: &RowChange,
         latest: Option<Precondition>,
     ) -> Result<Option<AccessEnded>, IdentityError> {
         let mut change = change.clone();
         change.conditions.extend(latest);
         let (_, [realm_row, _]) = self.access_generation_rows(realm_id, user_id)?;
-        let mut sessions = self.live_sessions_of(realm_id, user_id, keep)?;
+        let mut sessions = self.live_sessions_of(realm_id, user_id, ending)?;
         let count = count_of(&sessions);
         if sessions.len() > SESSIONS_PER_WRITE {
             let surplus = sessions.split_off(SESSIONS_PER_WRITE);
@@ -207,11 +227,11 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        keep: Option<&SessionId>,
+        ending: Ending<'_>,
     ) -> Result<Vec<Session>, IdentityError> {
         let now = self.clock.now();
         let mut sessions = self.sessions_of_user(realm_id, user_id)?;
-        sessions.retain(|s| s.is_valid(now) && Some(s.id()) != keep);
+        sessions.retain(|s| s.is_valid(now) && ending.covers(s));
         Ok(sessions)
     }
 

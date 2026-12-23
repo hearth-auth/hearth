@@ -414,58 +414,76 @@ pub async fn admin_org_edit_form(
 
     match state.identity.get_organization(target.id(), &org_id).await {
         Ok(Some(org)) => {
-            let form_attributes: Vec<(String, String)> = org
-                .attributes()
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            let attr_defs = target
-                .0
-                .config()
-                .attribute_definitions
-                .as_ref()
-                .map(|d| d.organizations.clone())
-                .unwrap_or_default();
-            let attr_fields: Vec<(crate::identity::AttributeDefinition, String)> = attr_defs
-                .into_iter()
-                .map(|def| {
-                    let val = form_attributes
-                        .iter()
-                        .find(|(k, _)| k == &def.key)
-                        .map(|(_, v)| v.clone())
-                        .unwrap_or_default();
-                    (def, val)
-                })
-                .collect();
-            render(&OrgEditTemplate {
-                form_name: org.name().to_string(),
-                form_description: org.description().to_string(),
-                form_status: format!("{:?}", org.status()),
-                form_max_members: org.config().max_members,
-                form_mfa_required: org.config().mfa_required == OrgMfaSetting::from(true),
-                org,
-                realm_name: target.0.name().to_string(),
-                error: None,
-                form_attributes,
-                attr_fields,
-                chrome: true,
-                active: "organizations",
-                user_email: Some(session.user_email.clone()),
-                is_admin: true,
-                flash: None,
-                csrf: session.csrf.clone(),
-                narrow: false,
-                product_name: state.product_name.clone(),
-                logo_url: state.logo_url.clone(),
-                realm_theme_url: state.realm_theme_url(),
-                inline_theme_css: state.inline_theme_css(),
-            })
+            let form = EditOrgForm {
+                name: org.name().to_string(),
+                description: org.description().to_string(),
+                status: format!("{:?}", org.status()),
+                max_members: org.config().max_members,
+                mfa_required: org.config().mfa_required == OrgMfaSetting::from(true),
+                attr_keys: org.attributes().keys().cloned().collect(),
+                attr_vals: org.attributes().values().cloned().collect(),
+                csrf: String::new(),
+            };
+            render(&org_edit_page(&state, &session, &target, org, form, None))
         }
         Ok(None) => super::handlers_common::not_found("Organization not found"),
         Err(e) => {
             tracing::warn!(error = %e, "get_organization failed");
             super::handlers_common::server_error()
         }
+    }
+}
+
+fn org_edit_page(
+    state: &WebState,
+    session: &super::auth::UiSession,
+    target: &TargetRealm,
+    org: Organization,
+    form: EditOrgForm,
+    error: Option<String>,
+) -> OrgEditTemplate {
+    let form_attributes: Vec<(String, String)> =
+        form.attr_keys.into_iter().zip(form.attr_vals).collect();
+    let attr_defs = target
+        .0
+        .config()
+        .attribute_definitions
+        .as_ref()
+        .map(|d| d.organizations.clone())
+        .unwrap_or_default();
+    let attr_fields: Vec<(crate::identity::AttributeDefinition, String)> = attr_defs
+        .into_iter()
+        .map(|def| {
+            let val = form_attributes
+                .iter()
+                .find(|(k, _)| k == &def.key)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            (def, val)
+        })
+        .collect();
+    OrgEditTemplate {
+        form_name: form.name,
+        form_description: form.description,
+        form_status: form.status,
+        form_max_members: form.max_members,
+        form_mfa_required: form.mfa_required,
+        org,
+        realm_name: target.0.name().to_string(),
+        error,
+        form_attributes,
+        attr_fields,
+        chrome: true,
+        active: "organizations",
+        user_email: Some(session.user_email.clone()),
+        is_admin: true,
+        flash: None,
+        csrf: session.csrf.clone(),
+        narrow: false,
+        product_name: state.product_name.clone(),
+        logo_url: state.logo_url.clone(),
+        realm_theme_url: state.realm_theme_url(),
+        inline_theme_css: state.inline_theme_css(),
     }
 }
 
@@ -587,6 +605,17 @@ pub async fn admin_org_edit_submit(
         .into_response(),
         Err(IdentityError::OrganizationNotFound) => {
             super::handlers_common::not_found("Organization not found")
+        }
+        Err(e @ IdentityError::MfaCannotBeMet) => {
+            match state.identity.get_organization(target.id(), &org_id).await {
+                Ok(Some(org)) => {
+                    let error = Some(e.to_string());
+                    let page = org_edit_page(&state, &session, &target, org, form, error);
+                    super::templates::render_status(&page, StatusCode::BAD_REQUEST)
+                }
+                Ok(None) => super::handlers_common::not_found("Organization not found"),
+                Err(_) => super::handlers_common::server_error(),
+            }
         }
         Err(e) => {
             tracing::warn!(error = %e, "update_organization failed");

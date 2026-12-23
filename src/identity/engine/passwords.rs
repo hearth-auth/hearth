@@ -4,11 +4,12 @@ use crate::audit::AuditAction;
 use crate::core::{LockUnpoisoned, RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, CleartextPassword, CredentialConfig, StoredCredential};
 use crate::identity::error::IdentityError;
+use crate::identity::kdf_gate::{without_permit, KdfGateError};
 use crate::identity::prelude::*;
 use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
-use super::access_cut::RowChange;
+use super::access_cut::{Ending, RowChange};
 use super::failed_sign_ins::{Account, Step};
 use super::{remaining_lockout, AuditGap, EmbeddedIdentityEngine};
 
@@ -26,6 +27,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         password: &CleartextPassword,
         subject: &str,
+        account: &str,
     ) -> Result<(), IdentityError> {
         let Some(realm) = self.get_realm(realm_id)? else {
             return Ok(());
@@ -39,7 +41,19 @@ impl EmbeddedIdentityEngine {
         } else {
             Some(bc.hibp_api_key.expose_secret().as_str())
         };
-        match self.hibp.is_pwned(password.as_bytes(), api_key) {
+        let timeout = std::time::Duration::from_millis(bc.timeout_ms);
+        let lookup = without_permit(realm_id, account, || {
+            self.hibp.is_pwned(password.as_bytes(), api_key, timeout)
+        })
+        .map_err(|error| match error {
+            KdfGateError::Overloaded { retry_after } => {
+                IdentityError::KdfOverloaded { retry_after }
+            }
+            KdfGateError::Join(e) => IdentityError::Internal {
+                reason: e.to_string(),
+            },
+        })?;
+        match lookup {
             Ok(true) => {
                 self.record_audit(
                     realm_id,
@@ -155,7 +169,30 @@ impl EmbeddedIdentityEngine {
         let _ = credentials::verify_hash(password, &dummy);
     }
 
+    pub(super) fn check_password_rules(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<usize, IdentityError> {
+        let history_depth = self.vet_password_policy(realm_id, user_id, password)?;
+        let account = user_id.as_uuid().to_string();
+        self.refuse_breached_password(realm_id, password, &account, &account)?;
+        Ok(history_depth)
+    }
+
     pub(super) fn vet_new_password(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<usize, IdentityError> {
+        let history_depth = self.check_password_rules(realm_id, user_id, password)?;
+        self.refuse_reused_password(realm_id, user_id, password, history_depth)?;
+        Ok(history_depth)
+    }
+
+    fn vet_password_policy(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -179,10 +216,16 @@ impl EmbeddedIdentityEngine {
             )?;
         }
 
-        self.refuse_breached_password(realm_id, password, &user_id.as_uuid().to_string())?;
+        Ok(policy.as_ref().and_then(|p| p.history_depth).unwrap_or(0))
+    }
 
-        let history_depth = policy.as_ref().and_then(|p| p.history_depth).unwrap_or(0);
-
+    fn refuse_reused_password(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+        history_depth: usize,
+    ) -> Result<(), IdentityError> {
         if history_depth > 0 {
             let current_key = keys::encode_credential_key(user_id);
             if let Some(bytes) = self
@@ -211,7 +254,7 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        Ok(history_depth)
+        Ok(())
     }
 
     pub(super) fn password_rows(
@@ -274,7 +317,8 @@ impl EmbeddedIdentityEngine {
         }
         change.conditions = vec![seen.user, seen.credential, seen.history, seen.watermark];
         change.conditions.extend(seen.access);
-        let Some(ended) = self.write_and_end_access(realm_id, user_id, None, &change)? else {
+        let Some(ended) = self.write_and_end_access(realm_id, user_id, Ending::All, &change)?
+        else {
             return Ok(None);
         };
         self.clear_attempts(realm_id, user_id);
@@ -503,7 +547,7 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         let token_hash = hex::encode(sha2::Sha256::digest(ra_session_token.as_bytes()));
         let marker = keys::encode_consumed_ra_password(&token_hash);
         let lock = self.token_redemption_lock(&format!("ra-password:{token_hash}"));
-        let _guard = lock.hold();
+        let _guard = Self::redeem_alone(&lock)?;
         if !self.claim_single_use(realm_id, &marker, ra_expires_at)? {
             return Err(IdentityError::InvalidToken);
         }

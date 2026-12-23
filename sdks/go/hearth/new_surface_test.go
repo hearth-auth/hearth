@@ -11,6 +11,7 @@ package hearth
 //   - WebAuthn: registration and authentication round-trip shapes
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -20,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -151,6 +153,24 @@ func TestJwksCache_RaisesJWKSFetchErrorOnHTTPFailure(t *testing.T) {
 	}
 	if _, ok := err.(*JWKSFetchError); !ok {
 		t.Fatalf("expected *JWKSFetchError, got %T: %v", err, err)
+	}
+}
+
+func TestJwksCache_RefusesAnOversizedBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(bytes.Repeat([]byte("a"), maxMetadataBody+16))
+	}))
+	defer srv.Close()
+
+	cache := NewJwksCache(srv.URL+"/.well-known/jwks.json", nil, 0)
+	_, err := cache.GetKey("any")
+	if _, ok := err.(*JWKSFetchError); !ok {
+		t.Fatalf("expected *JWKSFetchError for an oversized body, got %T: %v", err, err)
+	}
+	// The size guard must fire before the body is parsed, not a later JSON error.
+	if !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected a size-limit error, got: %v", err)
 	}
 }
 
@@ -313,7 +333,7 @@ func verifyTestClient(
 func TestVerifyToken_ReturnsClaimsForValidToken(t *testing.T) {
 	priv, _, x := makeEd25519Key(t)
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	client, _ := verifyTestClient(t, x, kid, issuer)
 	token := signJWT(t, priv,
@@ -337,7 +357,7 @@ func TestVerifyToken_RaisesTokenInvalidOnBadSignature(t *testing.T) {
 	priv, _, _ := makeEd25519Key(t)
 	_, _, xWrong := makeEd25519Key(t) // different key
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	client, _ := verifyTestClient(t, xWrong, kid, issuer)
 	token := signJWT(t, priv,
@@ -357,7 +377,7 @@ func TestVerifyToken_RaisesTokenInvalidOnBadSignature(t *testing.T) {
 func TestVerifyToken_RaisesTokenExpiredError(t *testing.T) {
 	priv, _, x := makeEd25519Key(t)
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	client, _ := verifyTestClient(t, x, kid, issuer)
 	payload := validPayload(issuer)
@@ -401,7 +421,7 @@ func TestVerifyToken_RaisesTokenIssuerError(t *testing.T) {
 func TestVerifyToken_RaisesTokenAudienceError(t *testing.T) {
 	priv, _, x := makeEd25519Key(t)
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	client, _ := verifyTestClient(t, x, kid, issuer)
 	token := signJWT(t, priv,
@@ -421,7 +441,7 @@ func TestVerifyToken_RaisesTokenAudienceError(t *testing.T) {
 func TestVerifyToken_AudienceCheckedWhenNotSpecified(t *testing.T) {
 	priv, _, x := makeEd25519Key(t)
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	client, _ := verifyTestClient(t, x, kid, issuer)
 	payload := validPayload(issuer)
@@ -437,7 +457,7 @@ func TestVerifyToken_AudienceCheckedWhenNotSpecified(t *testing.T) {
 func TestVerifyToken_RaisesTokenInvalidForWrongAlgorithm(t *testing.T) {
 	priv, _, x := makeEd25519Key(t)
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	client, _ := verifyTestClient(t, x, kid, issuer)
 	// Use HS256 header
@@ -458,7 +478,7 @@ func TestVerifyToken_RaisesTokenInvalidForWrongAlgorithm(t *testing.T) {
 func TestVerifyToken_RaisesTokenInvalidForMalformedJWT(t *testing.T) {
 	_, _, x := makeEd25519Key(t)
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	client, _ := verifyTestClient(t, x, kid, issuer)
 
@@ -490,7 +510,7 @@ func TestVerifyToken_RaisesTokenInvalidForMalformedJWT(t *testing.T) {
 func TestVerifyToken_DoesNotFallBackToIntrospection(t *testing.T) {
 	priv, _, x := makeEd25519Key(t)
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	// Introspect is not mocked — if VerifyToken called it the test would hang or error.
 	client, _ := verifyTestClient(t, x, kid, issuer)
@@ -928,7 +948,7 @@ func TestExchangeMagicLink_RaisesAPIErrorOnInvalidToken(t *testing.T) {
 
 func TestStartWebAuthnRegistration_ReturnsOptions(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/webauthn/register/begin" {
+		if r.URL.Path != "/realms/realm-1/webauthn/register/begin" {
 			t.Errorf("unexpected path: %q", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -964,7 +984,7 @@ func TestStartWebAuthnRegistration_ReturnsOptions(t *testing.T) {
 
 func TestFinishWebAuthnRegistration_ReturnsCredential(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/webauthn/register/complete" {
+		if r.URL.Path != "/realms/realm-1/webauthn/register/complete" {
 			t.Errorf("unexpected path: %q", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -994,7 +1014,7 @@ func TestFinishWebAuthnRegistration_ReturnsCredential(t *testing.T) {
 
 func TestStartWebAuthnAuthentication_ReturnsOptions(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/webauthn/auth/begin" {
+		if r.URL.Path != "/realms/realm-1/webauthn/auth/begin" {
 			t.Errorf("unexpected path: %q", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -1020,7 +1040,7 @@ func TestStartWebAuthnAuthentication_ReturnsOptions(t *testing.T) {
 
 func TestFinishWebAuthnAuthentication_NamesTheUser(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/webauthn/auth/complete" {
+		if r.URL.Path != "/realms/realm-1/webauthn/auth/complete" {
 			t.Errorf("unexpected path: %q", r.URL.Path)
 		}
 		w.Header().Set("Content-Type", "application/json")

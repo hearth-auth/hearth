@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-ISSUER = "http://localhost:8420"
+ISSUER = "http://localhost:8420/realms/realm-1"
 ED_KID = "ed-1"
 RSA_KID = "rsa-id-token-key"
 

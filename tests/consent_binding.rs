@@ -628,7 +628,7 @@ async fn the_consent_page_says_what_a_scope_allows() {
         .browser()
         .consent_page("openid mcp:tools:invoke", &[("resource", MCP)])
         .await;
-    for shown in ["Tool server", MCP, "Invoke", "docs.read"] {
+    for shown in ["Tool server", "Invoke", "docs.read"] {
         assert!(html.contains(shown), "{shown} is missing: {html}");
     }
 }

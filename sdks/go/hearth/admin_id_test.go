@@ -19,7 +19,7 @@ func TestAdminRefusesIDsThatChangeTheRoute(t *testing.T) {
 		_, _ = w.Write([]byte("{}"))
 	}))
 	defer srv.Close()
-	a := reflect.ValueOf(NewClient(srv.URL, "r1").Admin("tok"))
+	a := reflect.ValueOf(NewClient(srv.URL, "r1").Admin("tok", "11111111-1111-1111-1111-111111111111"))
 
 	checked := 0
 	for i := range a.NumMethod() {
@@ -72,7 +72,7 @@ func TestAdminKeepsAnIDWithASlashInItsSegment(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
-	if err := NewClient(srv.URL, "r1").Admin("tok").DeleteUser(context.Background(), "../roles/r"); err != nil {
+	if err := NewClient(srv.URL, "r1").Admin("tok", "11111111-1111-1111-1111-111111111111").DeleteUser(context.Background(), "../roles/r"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(got, "/admin/users/..%2F") {
