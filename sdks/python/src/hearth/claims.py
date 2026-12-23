@@ -19,6 +19,16 @@ from .errors import (
     TokenNotYetValidError,
 )
 
+_SENDER_BOUND = (
+    "the token is bound to a DPoP key, and this SDK does not check DPoP proofs"
+)
+
+
+def _refuse_sender_bound(claims: Claims) -> None:
+    """Refuse a token that is only good with a proof the SDK does not check."""
+    if claims.get("cnf") is not None:
+        raise TokenInvalidError(_SENDER_BOUND)
+
 
 class Claims:
     """Typed accessor for a decoded JWT's claims (spec §4).
@@ -44,6 +54,8 @@ class Claims:
             payload: dict[str, Any] = json.loads(payload_bytes)
         except Exception as exc:
             raise TokenInvalidError(f"failed to decode JWT payload: {exc}") from exc
+        if not isinstance(payload, dict):
+            raise TokenInvalidError("JWT payload is not a JSON object")
         return cls(payload)
 
     def assert_valid(self, clock_skew_seconds: int = 0) -> None:
@@ -103,14 +115,18 @@ class Claims:
         """Return True iff the token contains the given scope."""
         return scope in self.scopes()
 
+    def _lists(self, name: str, value: str) -> bool:
+        held = self._payload.get(name)
+        # "in" also finds a part of a string, and a key of an object.
+        return isinstance(held, list) and value in held
+
     def scope(self) -> str:
         """Return the ``scope`` claim as a space-delimited string (spec §4)."""
         return str(self._payload.get("scope", ""))
 
     def in_group(self, group_id: str) -> bool:
         """Return True iff the token's ``groups`` claim contains the given group."""
-        groups: list[str] = self._payload.get("groups", []) or []
-        return group_id in groups
+        return self._lists("groups", group_id)
 
     def in_org(self, org_id: str) -> bool:
         """Return True iff the token's ``oid`` claim matches org_id (exact)."""
@@ -133,13 +149,11 @@ class Claims:
 
     def hasRole(self, role: str) -> bool:
         """Return True iff the token's ``roles`` claim contains the given role."""
-        roles: list[str] = self._payload.get("roles", [])
-        return role in roles
+        return self._lists("roles", role)
 
     def hasPermission(self, permission: str) -> bool:
         """Return True iff the token's ``permissions`` claim contains the given permission."""
-        permissions: list[str] = self._payload.get("permissions", [])
-        return permission in permissions
+        return self._lists("permissions", permission)
 
     def get(self, key: str) -> Any:
         """Return an arbitrary claim by key."""
