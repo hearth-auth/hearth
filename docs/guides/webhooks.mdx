@@ -400,6 +400,8 @@ Hearth retries failed deliveries up to **5 attempts** total with exponential bac
 
 A delivery is considered successful when your endpoint returns a **2xx** status code. Any other response (including network errors) is treated as a failure. After 5 failed attempts the delivery is marked `failed` and no further retries occur.
 
+Hearth stores a delivery until it succeeds or its last attempt fails, so a restart does not lose it: attempts that are due go out when the server is back. A receiver can get the same event twice, for example when Hearth stops right after a delivery. Use the event `id` to recognise a repeat. A pending delivery is dropped if its webhook is deleted or disabled when Hearth starts.
+
 **Your endpoint must respond within the HTTP client timeout.** Return `200 OK` immediately and process the event asynchronously to avoid timeouts causing spurious retries.
 
 ---

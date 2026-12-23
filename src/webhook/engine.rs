@@ -6,8 +6,8 @@ use crate::storage::StorageEngine;
 use super::error::WebhookError;
 use super::keys;
 use super::types::{
-    CreateWebhookRequest, DeliveryQuery, DeliveryStatus, UpdateWebhookRequest, WebhookDelivery,
-    WebhookQuery, WebhookSubscription, MIN_SECRET_LEN,
+    CreateWebhookRequest, DeliveryQuery, DeliveryStatus, PendingDelivery, UpdateWebhookRequest,
+    WebhookDelivery, WebhookQuery, WebhookSubscription, MAX_DELIVERY_ATTEMPTS, MIN_SECRET_LEN,
 };
 use super::WebhookEngine;
 
@@ -155,12 +155,53 @@ impl WebhookEngine for EmbeddedWebhookEngine {
         })
     }
 
-    fn record_delivery(&self, delivery: &WebhookDelivery) -> Result<(), WebhookError> {
-        let key = keys::dlv_key(&delivery.webhook_id, delivery.attempted_at, &delivery.id);
-        let value = serde_json::to_vec(delivery).map_err(|e| WebhookError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage.put(&delivery.realm_id, &key, &value)?;
+    fn save_pending(&self, pending: &PendingDelivery) -> Result<(), WebhookError> {
+        let key = keys::pending_key(&pending.webhook_id, &pending.event.id);
+        self.storage
+            .put(&pending.event.realm_id, &key, &encode(pending)?)?;
+        Ok(())
+    }
+
+    fn drop_pending(&self, pending: &PendingDelivery) -> Result<(), WebhookError> {
+        let key = keys::pending_key(&pending.webhook_id, &pending.event.id);
+        self.storage.delete(&pending.event.realm_id, &key)?;
+        Ok(())
+    }
+
+    fn list_pending(&self) -> Result<Vec<PendingDelivery>, WebhookError> {
+        let prefix = keys::pending_scan_prefix();
+        let end = keys::prefix_end(&prefix);
+        let mut pending = Vec::new();
+        for realm_id in self.storage.list_realms()? {
+            for entry in self.storage.scan(&realm_id, &prefix, &end)? {
+                match serde_json::from_slice(&entry.value) {
+                    Ok(row) => pending.push(row),
+                    Err(e) => {
+                        tracing::error!(%realm_id, error = %e, "unreadable pending webhook delivery");
+                    }
+                }
+            }
+        }
+        Ok(pending)
+    }
+
+    fn record_attempt(
+        &self,
+        delivery: &WebhookDelivery,
+        pending: &PendingDelivery,
+    ) -> Result<(), WebhookError> {
+        let log_key = keys::dlv_key(&delivery.webhook_id, delivery.attempted_at, &delivery.id);
+        let pending_key = keys::pending_key(&pending.webhook_id, &pending.event.id);
+        let mut puts = vec![(log_key, encode(delivery)?)];
+        let mut deletes = Vec::new();
+        if delivery.status == DeliveryStatus::Failed && pending.next_attempt < MAX_DELIVERY_ATTEMPTS
+        {
+            puts.push((pending_key, encode(pending)?));
+        } else {
+            deletes.push(pending_key);
+        }
+        self.storage
+            .write_batch(&delivery.realm_id, &puts, &deletes)?;
         Ok(())
     }
 
@@ -188,6 +229,12 @@ impl WebhookEngine for EmbeddedWebhookEngine {
         }
         Ok(deliveries)
     }
+}
+
+fn encode(row: &impl serde::Serialize) -> Result<Vec<u8>, WebhookError> {
+    serde_json::to_vec(row).map_err(|e| WebhookError::Serialization {
+        reason: e.to_string(),
+    })
 }
 
 pub(crate) fn make_delivery(
