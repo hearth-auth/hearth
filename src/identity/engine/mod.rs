@@ -64,6 +64,7 @@ mod search_merge;
 mod session_versions;
 mod sessions;
 mod sharded_cache;
+mod sign_in_ways;
 mod signing_keys;
 mod single_use;
 pub(super) mod spiffe;

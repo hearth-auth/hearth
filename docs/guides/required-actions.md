@@ -132,6 +132,8 @@ When the enrolment is part of an authorization request, the new factor counts fo
 
 ### Passkey enrolment during login
 
+A user who is already signed in can reach these pages from an app or a device approval. Hearth then starts every action except `VERIFY_EMAIL` only within 5 minutes after a sign-in that proved the second factor the user holds. Otherwise the user signs in again first and comes back to the app or the device page. An app that used a pushed authorization request gets `login_required` and starts again.
+
 In a realm with `webauthn_required: true`, a user who has no passkey is not locked out: after the password and any second factor they already hold, `/required-action/enroll-mfa` asks them to register a passkey on the spot.
 
 - The registration requires **user verification** (a PIN, fingerprint or face on the authenticator), whatever the realm's `webauthn_user_verification` setting. A security key that proves presence only is refused, because it could never satisfy the realm.

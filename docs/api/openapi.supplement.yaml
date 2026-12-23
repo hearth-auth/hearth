@@ -660,6 +660,11 @@ paths:
           description: Credential deleted
         "403":
           description: Missing or wrong step-up proof (step_up_required), or a third-party client's token
+        "409":
+          description: >
+            The passkey is the last way to sign in to the account
+            (`error_code` `HEARTH_LAST_SIGN_IN_METHOD`). Add a password,
+            another passkey or an outside sign-in first.
         "429":
           description: >
             `too_many_attempts` (`error_code` `HEARTH_RATE_LIMITED`) — the

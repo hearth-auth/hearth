@@ -7,6 +7,10 @@
 - **WHEN** a first-party token whose sign-in proved no second factor calls `DELETE /webauthn/credentials/{credential_id}` with no step-up proof
 - **THEN** the response is `403 step_up_required` and the passkey stays
 
+#### Scenario: The last way to sign in
+- **WHEN** the passkey is the last way to sign in to the account
+- **THEN** the response is `409` with `error_code` `HEARTH_LAST_SIGN_IN_METHOD` and the passkey stays
+
 #### Scenario: A locked-out account
 - **WHEN** a locked-out account attempts a passkey removal with a step-up proof
 - **THEN** the response is `429 too_many_attempts` with `Retry-After`

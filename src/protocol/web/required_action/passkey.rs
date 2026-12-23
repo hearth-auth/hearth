@@ -287,12 +287,13 @@ pub async fn passkey_complete(
         return (StatusCode::BAD_REQUEST, "Registration failed").into_response();
     }
 
-    crate::protocol::method_added_mail::notify_method_added(
+    crate::protocol::sign_in_change_mail::notify_sign_in_change(
         &state.identity,
         state.email.as_ref(),
+        &state.audit,
         &realm,
         &user_id,
-        crate::identity::email::AddedMethod::Passkey,
+        crate::identity::email::SignInChange::Passkey,
     )
     .await;
     clear_persisted_action(&state, &realm, &user_id, RequiredAction::EnrollMfa).await;

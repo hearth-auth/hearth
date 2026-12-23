@@ -327,12 +327,13 @@ async fn webauthn_register_complete(
         .await
     {
         Ok(info) => {
-            crate::protocol::method_added_mail::notify_method_added(
+            crate::protocol::sign_in_change_mail::notify_sign_in_change(
                 &state.identity,
                 state.email.as_ref(),
+                &state.audit,
                 &realm_id,
                 &user_id,
-                crate::identity::email::AddedMethod::Passkey,
+                crate::identity::email::SignInChange::Passkey,
             )
             .await;
             (
@@ -626,7 +627,7 @@ async fn webauthn_delete_credential(
     }
     match state
         .identity
-        .revoke_webauthn_credential(&realm_id, &user_id, &credential_id)
+        .remove_own_passkey(&realm_id, &user_id, &credential_id)
         .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),

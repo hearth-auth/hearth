@@ -132,8 +132,8 @@ struct TestText<'a> {
 }
 
 #[derive(Template)]
-#[template(path = "email/method_added.html")]
-struct MethodAddedHtml<'a> {
+#[template(path = "email/sign_in_changed.html")]
+struct SignInChangedHtml<'a> {
     what: &'a str,
     product_name: &'a str,
     logo_url: &'a Option<String>,
@@ -144,8 +144,8 @@ struct MethodAddedHtml<'a> {
 }
 
 #[derive(Template)]
-#[template(path = "email/method_added.txt")]
-struct MethodAddedText<'a> {
+#[template(path = "email/sign_in_changed.txt")]
+struct SignInChangedText<'a> {
     what: &'a str,
     product_name: &'a str,
     support_email: &'a Option<String>,
@@ -414,14 +414,14 @@ pub(crate) fn render_test(
     })
 }
 
-pub(crate) fn render_method_added(
+pub(crate) fn render_sign_in_changed(
     what: &str,
     branding: &ResolvedBranding,
 ) -> Result<EmailMessage, EmailError> {
     let failed = |e: askama::Error| EmailError::Template {
-        reason: format!("askama render method_added failed: {e}"),
+        reason: format!("askama render sign_in_changed failed: {e}"),
     };
-    let html = MethodAddedHtml {
+    let html = SignInChangedHtml {
         what,
         product_name: &branding.product_name,
         logo_url: &branding.logo_url,
@@ -430,7 +430,7 @@ pub(crate) fn render_method_added(
         support_email: &branding.support_email,
         custom_footer_text: &branding.custom_footer_text,
     };
-    let text = MethodAddedText {
+    let text = SignInChangedText {
         what,
         product_name: &branding.product_name,
         support_email: &branding.support_email,
@@ -439,7 +439,7 @@ pub(crate) fn render_method_added(
     Ok(EmailMessage {
         to: String::new(),
         subject: format!(
-            "New sign-in method on your {} account",
+            "The sign-in methods of your {} account changed",
             branding.product_name
         ),
         text_body: text.render().map_err(failed)?,

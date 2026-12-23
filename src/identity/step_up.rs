@@ -3,8 +3,8 @@ use std::sync::Arc;
 use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::webauthn::CompleteAuthenticationParams;
 use crate::identity::{
-    CleartextPassword, IdentityEngine, IdentityError, IdentityFacade, KdfGateError, MfaProof,
-    Session,
+    is_totp_code, CleartextPassword, IdentityError, IdentityFacade, KdfGateError, MfaProof,
+    SecondFactors, Session, SignInMethod,
 };
 
 #[derive(Debug)]
@@ -41,6 +41,8 @@ impl std::fmt::Debug for StepUpProof {
 #[non_exhaustive]
 pub enum StepUpError {
     Required,
+    PasswordRequired,
+    WrongPassword,
     SecondFactorRequired,
     SignInAgain,
     Overloaded { retry_after: std::time::Duration },
@@ -55,6 +57,8 @@ impl std::fmt::Display for StepUpError {
                 "Supply the account password, a current TOTP code, or an assertion from an \
                  enrolled passkey.",
             ),
+            Self::PasswordRequired => f.write_str("Supply the account password."),
+            Self::WrongPassword => f.write_str("The password is not correct."),
             Self::SecondFactorRequired => f.write_str(
                 "Supply a current TOTP code, or an assertion from an enrolled passkey that \
                  verifies you with a PIN or biometric. If you cannot, sign in again.",
@@ -72,6 +76,15 @@ impl std::fmt::Display for StepUpError {
 }
 
 impl std::error::Error for StepUpError {}
+
+impl StepUpError {
+    fn instead_of_required(self, other: Self) -> Self {
+        match self {
+            Self::Required => other,
+            e => e,
+        }
+    }
+}
 
 const MIN_RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -103,6 +116,7 @@ const RECENT_SIGN_IN_MICROS: i64 = 5 * 60 * 1_000_000;
 pub struct SignedIn {
     pub at: Timestamp,
     pub proof: MfaProof,
+    pub sign_in: SignInMethod,
 }
 
 impl From<&Session> for SignedIn {
@@ -110,6 +124,7 @@ impl From<&Session> for SignedIn {
         Self {
             at: session.created_at(),
             proof: session.mfa_proof(),
+            sign_in: session.sign_in(),
         }
     }
 }
@@ -122,6 +137,38 @@ pub enum StepUpNeed {
     SignInAgain,
 }
 
+struct Standing {
+    factors: SecondFactors,
+    recent: bool,
+    proof: MfaProof,
+}
+
+impl Standing {
+    fn proved(&self, beside_a_passkey: bool) -> bool {
+        match self.proof {
+            MfaProof::Proved | MfaProof::ProvedWebAuthn => true,
+            MfaProof::PasskeyPossession => !beside_a_passkey,
+            MfaProof::None | MfaProof::EmailOtp => false,
+        }
+    }
+}
+
+fn standing(
+    identity: &IdentityFacade,
+    realm_id: &RealmId,
+    user_id: &UserId,
+    signed_in: SignedIn,
+    now: Timestamp,
+) -> Result<Standing, IdentityError> {
+    let factors = identity.engine.second_factors(realm_id, user_id)?;
+    let age = now.as_micros().saturating_sub(signed_in.at.as_micros());
+    Ok(Standing {
+        factors,
+        recent: age <= RECENT_SIGN_IN_MICROS,
+        proof: signed_in.proof,
+    })
+}
+
 pub fn step_up_need(
     identity: &IdentityFacade,
     realm_id: &RealmId,
@@ -129,49 +176,51 @@ pub fn step_up_need(
     signed_in: SignedIn,
     now: Timestamp,
 ) -> Result<StepUpNeed, IdentityError> {
-    let engine = identity.engine.as_ref();
-    let age = now.as_micros().saturating_sub(signed_in.at.as_micros());
-    let recent = age <= RECENT_SIGN_IN_MICROS;
-    let factors = engine.second_factors(realm_id, user_id)?;
-    let totp = factors.totp();
-    let passkey = factors.passkey()
-        || (!engine
-            .list_webauthn_credentials(realm_id, user_id)?
-            .is_empty()
-            && passkeys_sign_in(engine, realm_id)?);
+    let standing = standing(identity, realm_id, user_id, signed_in, now)?;
+    let totp = standing.factors.holds_totp();
+    let passkey = standing.factors.holds_passkey();
     if totp || passkey {
-        let proved = match signed_in.proof {
-            MfaProof::Proved | MfaProof::ProvedWebAuthn => true,
-            MfaProof::PasskeyPossession => !totp,
-            MfaProof::None | MfaProof::EmailOtp => false,
-        };
-        return Ok(if recent && proved {
+        return Ok(if standing.recent && standing.proved(totp) {
             StepUpNeed::Nothing
         } else {
             StepUpNeed::SecondFactor { totp, passkey }
         });
     }
-    Ok(if engine.has_password_credential(realm_id, user_id)? {
-        StepUpNeed::Password
-    } else if recent {
-        StepUpNeed::Nothing
-    } else {
-        StepUpNeed::SignInAgain
-    })
+    Ok(
+        if identity.engine.has_password_credential(realm_id, user_id)? {
+            StepUpNeed::Password
+        } else if standing.recent {
+            StepUpNeed::Nothing
+        } else {
+            StepUpNeed::SignInAgain
+        },
+    )
 }
 
-fn passkeys_sign_in(
-    engine: &dyn IdentityEngine,
+pub fn set_up_needs_new_sign_in(
+    identity: &IdentityFacade,
     realm_id: &RealmId,
+    user_id: &UserId,
+    signed_in: SignedIn,
+    now: Timestamp,
 ) -> Result<bool, IdentityError> {
-    let realm = engine
-        .get_realm(realm_id)?
-        .ok_or(IdentityError::RealmNotFound)?;
-    Ok(realm
-        .config()
-        .allowed_auth_methods
-        .as_ref()
-        .is_none_or(|methods| methods.iter().any(|m| m == "passkey")))
+    let standing = standing(identity, realm_id, user_id, signed_in, now)?;
+    let totp = standing.factors.totp();
+    let asked_at_sign_in = totp || standing.factors.passkey();
+    Ok(!standing.recent || (asked_at_sign_in && !standing.proved(totp)))
+}
+
+pub fn step_up_takes_a_tap(
+    identity: &IdentityFacade,
+    realm_id: &RealmId,
+    user_id: &UserId,
+    signed_in: SignedIn,
+    now: Timestamp,
+) -> Result<bool, IdentityError> {
+    let standing = standing(identity, realm_id, user_id, signed_in, now)?;
+    Ok(standing.recent
+        && signed_in.sign_in == SignInMethod::Password
+        && !standing.factors.passkey())
 }
 
 pub async fn verify_step_up(
@@ -182,22 +231,28 @@ pub async fn verify_step_up(
     now: Timestamp,
     proof: StepUpProof,
 ) -> Result<(), StepUpError> {
-    let need = step_up_need(identity, realm_id, user_id, signed_in, now).map_err(|e| {
+    let failed = |e: IdentityError| {
         tracing::warn!(error = %e, "step-up lookup failed");
         StepUpError::Required
-    })?;
+    };
+    let need = step_up_need(identity, realm_id, user_id, signed_in, now).map_err(failed)?;
     match (need, proof) {
         (StepUpNeed::SignInAgain, _) => Err(StepUpError::SignInAgain),
-        (_, StepUpProof::TotpCode(code)) => check_totp(identity, realm_id, user_id, &code),
+        (_, StepUpProof::TotpCode(code)) => check_totp(identity, realm_id, user_id, &code)
+            .map_err(|e| e.instead_of_required(StepUpError::SecondFactorRequired)),
         (_, StepUpProof::WebAuthnAssertion(assertion)) => {
-            check_assertion(identity, realm_id, user_id, &assertion)
+            let tap =
+                step_up_takes_a_tap(identity, realm_id, user_id, signed_in, now).map_err(failed)?;
+            check_assertion(identity, realm_id, user_id, &assertion, tap)
         }
         (StepUpNeed::SecondFactor { .. }, _) => Err(StepUpError::SecondFactorRequired),
         (_, StepUpProof::Password(password)) => {
-            check_password(identity, realm_id, user_id, password).await
+            check_password(identity, realm_id, user_id, password)
+                .await
+                .map_err(|e| e.instead_of_required(StepUpError::WrongPassword))
         }
         (StepUpNeed::Nothing, StepUpProof::None) => Ok(()),
-        (StepUpNeed::Password, StepUpProof::None) => Err(StepUpError::Required),
+        (StepUpNeed::Password, StepUpProof::None) => Err(StepUpError::PasswordRequired),
     }
 }
 
@@ -236,7 +291,16 @@ fn check_totp(
     user_id: &UserId,
     code: &str,
 ) -> Result<(), StepUpError> {
-    match identity.engine.verify_totp(realm_id, user_id, code) {
+    let engine = identity.engine.as_ref();
+    let withdrawn = engine
+        .second_factors(realm_id, user_id)
+        .is_ok_and(SecondFactors::withdrawn_totp);
+    let checked = if withdrawn && is_totp_code(code) {
+        engine.verify_withdrawn_totp(realm_id, user_id, code)
+    } else {
+        engine.verify_totp(realm_id, user_id, code)
+    };
+    match checked {
         Ok(()) => Ok(()),
         Err(IdentityError::RateLimited) => Err(StepUpError::Locked {
             retry_after: totp_retry_after(identity, realm_id, user_id),
@@ -250,6 +314,7 @@ fn check_assertion(
     realm_id: &RealmId,
     user_id: &UserId,
     assertion: &StepUpAssertion,
+    tap: bool,
 ) -> Result<(), StepUpError> {
     let params = CompleteAuthenticationParams {
         credential_id: &assertion.credential_id,
@@ -263,7 +328,7 @@ fn check_assertion(
         .engine
         .complete_webauthn_authentication(realm_id, params)
     {
-        Ok(result) if result.user_id() == user_id && result.user_verified() => Ok(()),
+        Ok(result) if result.user_id() == user_id && (tap || result.user_verified()) => Ok(()),
         _ => Err(StepUpError::SecondFactorRequired),
     }
 }
@@ -314,7 +379,7 @@ pub async fn verify_operator_step_up(
             check_totp(identity, realm_id, user_id, &code)
         }
         SecondFactorProof::WebAuthnAssertion(assertion) if has_passkey => {
-            check_assertion(identity, realm_id, user_id, &assertion)
+            check_assertion(identity, realm_id, user_id, &assertion, false)
         }
         _ => Err(StepUpError::Required),
     }

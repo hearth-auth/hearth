@@ -658,7 +658,7 @@ async fn ra_enroll_mfa(fx: &Fx, v: Option<Violation>) -> bool {
     let html = open(&mut b, &page).await;
     let secret =
         fx.h.identity()
-            .load_pending_totp_secret(&fx.realm, fx.uid())
+            .load_pending_totp_secret(&fx.realm, fx.uid(), None)
             .expect("load pending secret")
             .expect("a pending enrolment");
     let mut fields = hidden_fields(&html, &page);

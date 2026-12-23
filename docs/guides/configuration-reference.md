@@ -642,7 +642,7 @@ agree on every endpoint. Enforcement is unconditional; advertisement is not:
 |---|---|
 | Passkey login challenge — `passkey_login_begin{,_scoped,_admin}` (`src/protocol/web/handlers/passkey_login.rs`) | Yes — reads the realm config |
 | `POST /ui/account/passkeys/register-begin` (`src/protocol/web/account.rs`) | Yes — reads the realm config |
-| `POST /ui/account/passkeys/step-up-begin` (`src/protocol/web/account.rs`) | Always `"required"`: a passkey that confirms a change of sign-in methods must verify the user |
+| `POST /ui/account/passkeys/step-up-begin` (`src/protocol/web/account.rs`) | `"required"`: a passkey that confirms a change of sign-in methods must verify the user. `"preferred"` in the first 5 minutes after a password sign-in, if `mfa_methods` no longer offers passkeys: the password and the key together are the proof |
 | `POST /webauthn/auth/begin` (`src/protocol/http/mfa.rs`) | **No — hard-codes `"preferred"`** |
 
 On the hard-coded endpoint a realm set to `"required"` still refuses an unverified

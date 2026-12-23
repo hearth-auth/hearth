@@ -585,6 +585,10 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::InvalidMfaCode => (StatusCode::UNAUTHORIZED, "invalid MFA code"),
         IdentityError::MfaNotEnabled => (StatusCode::BAD_REQUEST, "MFA not enabled"),
         IdentityError::MfaAlreadyEnabled => (StatusCode::CONFLICT, "MFA already enabled"),
+        IdentityError::LastSignInMethod => (
+            StatusCode::CONFLICT,
+            "this is the last way to sign in; add another one first",
+        ),
         IdentityError::WebAuthnRegistrationFailed { .. } => {
             (StatusCode::BAD_REQUEST, "webauthn registration failed")
         }
@@ -998,6 +1002,7 @@ pub(crate) async fn extract_first_party_user_sign_in(
         crate::identity::SignedIn {
             at: crate::core::Timestamp::from_micros(0),
             proof: crate::identity::MfaProof::None,
+            sign_in: crate::identity::SignInMethod::Unknown,
         },
         crate::identity::SignedIn::from,
     );

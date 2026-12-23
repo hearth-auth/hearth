@@ -1015,7 +1015,7 @@ async fn an_operators_totp_activation_runs_on_the_admin_kdf_gate() {
     let session = console_session(&rig, &id);
     let enrollment = rig
         .identity
-        .enroll_totp(&system_realm(), &id)
+        .enroll_totp_in_session(&system_realm(), &id, Some(&session))
         .expect("pending enrolment");
     let code = totp_code(&enrollment.secret_base32, rig.now_secs());
 

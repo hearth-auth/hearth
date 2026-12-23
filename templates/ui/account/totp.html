@@ -151,7 +151,7 @@
               {% endmatch %}
               {% if step_up.passkey %}
               <input type="hidden" name="step_up_assertion" value="" data-passkey-proof>
-              <div id="passkey-proof-error" hidden
+              <div data-passkey-proof-error hidden
                    class="rounded-lg bg-danger/[0.12] px-4 py-3 text-sm font-medium text-danger-fg" role="alert"></div>
               {% endif %}
               {% if step_up.password %}

@@ -181,6 +181,9 @@ async fn authorize_get_impl(
     params.mfa_proof = session.mfa_proof;
     params.sign_in = session.sign_in;
     params.session_id = Some(session.session_id.clone());
+    params.resume = (q.request_uri.is_none())
+        .then(|| raw_query.map(str::to_string))
+        .flatten();
     let max_age = if q.request_uri.is_some() {
         None
     } else {
@@ -346,6 +349,7 @@ async fn plain_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        resume: None,
     })
 }
 
@@ -403,6 +407,7 @@ async fn par_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        resume: None,
     })
 }
 
@@ -659,6 +664,7 @@ async fn approve_consent(
         mfa_proof: session.mfa_proof,
         sign_in: session.sign_in,
         session_id: Some(session.session_id.clone()),
+        resume: None,
     };
     let refusal = consent_gate_refusal(state, session, headers, &params).await;
     if let Some(mut refusal) = refusal {
@@ -906,6 +912,7 @@ async fn jar_params(
         mfa_proof: MfaProof::None,
         sign_in: SignInMethod::Unknown,
         session_id: None,
+        resume: None,
     })
 }
 

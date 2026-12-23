@@ -19,18 +19,22 @@ pub struct EmailService {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AddedMethod {
+pub enum SignInChange {
     Totp,
     Passkey,
     EmailOtp,
+    Password,
+    Unlinked,
 }
 
-impl AddedMethod {
+impl SignInChange {
     fn sentence(self) -> &'static str {
         match self {
             Self::Totp => "An authenticator app was added to",
             Self::Passkey => "A passkey was added to",
             Self::EmailOtp => "E-mail codes were turned on for",
+            Self::Password => "The password was changed for",
+            Self::Unlinked => "An outside sign-in was removed from",
         }
     }
 }
@@ -250,29 +254,31 @@ impl EmailService {
         })
     }
 
-    pub fn send_method_added_off_request_path(
+    pub fn send_sign_in_changed_off_request_path(
         self: &std::sync::Arc<Self>,
         to: String,
-        method: AddedMethod,
+        method: SignInChange,
         realm_branding: Option<EmailBranding>,
+        on_failure: impl FnOnce() + Send + 'static,
     ) {
         let service = std::sync::Arc::clone(self);
         tokio::task::spawn_blocking(move || {
-            if let Err(e) = service.send_method_added(&to, method, realm_branding.as_ref()) {
+            if let Err(e) = service.send_sign_in_changed(&to, method, realm_branding.as_ref()) {
                 let error = crate::telemetry::log_text::sanitize_log_text(&e.to_string());
                 tracing::warn!(error = %error, "sign-in method notice: delivery failed");
+                on_failure();
             }
         });
     }
 
-    fn send_method_added(
+    fn send_sign_in_changed(
         &self,
         to: &str,
-        method: AddedMethod,
+        method: SignInChange,
         realm_branding: Option<&EmailBranding>,
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
-        let mut msg = templates::render_method_added(method.sentence(), &branding)?;
+        let mut msg = templates::render_sign_in_changed(method.sentence(), &branding)?;
         msg.to = to.to_string();
         self.sender.send(&msg)
     }

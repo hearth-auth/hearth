@@ -7,10 +7,15 @@
 
 - [x] 2.1 The account page and the TOTP page ask for that proof only
 - [x] 2.2 The TOTP page takes a passkey
+- [x] 2.3 Password change and unlinking ask for the proof
+- [x] 2.4 An app or a device approval starts a set-up only after a fresh sign-in
+- [x] 2.5 A started TOTP set-up belongs to one session
+- [x] 2.6 The last way to sign in stays
 
 ## 3. Mail
 
-- [x] 3.1 Mail the user when TOTP, a passkey or e-mail codes are added
+- [x] 3.1 Mail the user when a method is added, the password is changed or an outside sign-in is unlinked
+- [x] 3.2 Audit a mail that could not be sent
 
 ## 4. Documents
 

@@ -934,3 +934,27 @@ async fn setting_up_totp_at_sign_in_mails_the_user() {
     assert!(browser.has_cookie(SESSION));
     rig.mail_says("An authenticator app was added").await;
 }
+
+#[tokio::test]
+async fn the_set_up_form_does_not_take_a_code_before_the_old_factor_was_proved() {
+    let rig = rig(&["webauthn"], true).await;
+    rig.set_password();
+    let key = rig.enrol_passkey(true);
+    rig.set_realm(&["totp"], true);
+    let (mut browser, _) = rig.password_step().await;
+    let page = body_text(browser.get(OLD_PASSKEY).await).await;
+    let csrf = page_token(&page);
+    let set_up = rig
+        .h
+        .identity()
+        .enroll_totp(&rig.realm, &rig.user)
+        .expect("a set-up that somebody started");
+    let code = totp_code(&set_up.secret_base32, 0);
+    let fields = [("_csrf", csrf), ("code", code)].map(|(k, v)| (k.to_string(), v));
+    let resp = browser.post_form(ENROL_MFA, &fields).await;
+    assert_eq!(location(&resp).as_deref(), Some(ENROL_MFA));
+    let on = rig.h.identity().mfa_enabled(&rig.realm, &rig.user);
+    assert!(!on.expect("mfa state"), "the old passkey comes first");
+    let (status, text) = rig.answer_passkey(&mut browser, OLD_PASSKEY, &key).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+}

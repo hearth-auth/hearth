@@ -326,7 +326,33 @@ impl EmbeddedIdentityEngine {
         }
 
         self.delete_passkey_rows(realm_id, user_id, &cred_id_b64)?;
+        self.audit_passkey_removal(realm_id, user_id)
+    }
 
+    pub(super) fn remove_passkey_but_not_the_last_way_in(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        credential_id: &[u8],
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        let cred_id_b64 = URL_SAFE_NO_PAD.encode(credential_id);
+        let index = self.owned_passkey_index(realm_id, user_id, &cred_id_b64)?;
+        self.remove_sign_in_way(
+            realm_id,
+            user_id,
+            &keys::encode_webauthn_credential(user_id, &cred_id_b64),
+            index.as_slice(),
+            || IdentityError::WebAuthnCredentialNotFound,
+        )?;
+        self.audit_passkey_removal(realm_id, user_id)
+    }
+
+    fn audit_passkey_removal(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
         self.record_audit(
             realm_id,
             Some(&AuditContext {
@@ -337,7 +363,6 @@ impl EmbeddedIdentityEngine {
             "credential",
             &user_id.as_uuid().to_string(),
         )?;
-
         Ok(())
     }
 

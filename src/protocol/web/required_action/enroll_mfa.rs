@@ -284,12 +284,13 @@ pub async fn enroll_mfa_page(
 }
 
 async fn record_totp_set_up(state: &Arc<WebState>, realm: &RealmId, user_id: &UserId) {
-    crate::protocol::method_added_mail::notify_method_added(
+    crate::protocol::sign_in_change_mail::notify_sign_in_change(
         &state.identity,
         state.email.as_ref(),
+        &state.audit,
         realm,
         user_id,
-        crate::identity::email::AddedMethod::Totp,
+        crate::identity::email::SignInChange::Totp,
     )
     .await;
     clear_persisted_action(state, realm, user_id, RequiredAction::EnrollMfa).await;
@@ -325,10 +326,12 @@ pub async fn enroll_mfa_submit(
         Ok(user_id) => user_id,
         Err(response) => return response,
     };
-    if let Ok(EnrollMfaStatus::ProveOld(_)) =
-        enroll_mfa_status(&state, &realm, &user_id, &claims).await
-    {
-        return Redirect::to("/required-action/enroll-mfa").into_response();
+    match enroll_mfa_status(&state, &realm, &user_id, &claims).await {
+        Ok(EnrollMfaStatus::ProveOld(_)) => {
+            return Redirect::to("/required-action/enroll-mfa").into_response();
+        }
+        Ok(_) => {}
+        Err(()) => return handlers_common::server_error(),
     }
     let realm_clone = realm.clone();
     let user_id_clone = user_id.clone();

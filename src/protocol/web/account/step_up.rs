@@ -1,12 +1,16 @@
 use std::sync::Arc;
 
-use crate::identity::{step_up_need, SignedIn, StepUpError, StepUpNeed, StepUpProof};
+use serde::Deserialize;
+
+use crate::core::{FormSecret, RealmId};
+use crate::identity::{step_up_need, StepUpError, StepUpNeed, StepUpProof};
+use crate::protocol::step_up::{StepUpAssertionBody, StepUpProofBody};
 
 use super::super::auth::{login_url_for_realm, UiSession};
 use super::super::WebState;
 
 #[derive(Default)]
-pub(super) struct StepUpView {
+pub(in crate::protocol::web) struct StepUpView {
     pub password: bool,
     pub totp: bool,
     pub passkey: bool,
@@ -14,19 +18,12 @@ pub(super) struct StepUpView {
 }
 
 impl StepUpView {
-    pub(super) async fn load(state: &Arc<WebState>, session: &UiSession) -> Self {
-        let need = step_up_need(
-            &state.identity,
-            &session.realm_id,
-            &session.user_id,
-            signed_in(session),
-            state.clock.now(),
-        )
-        .unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "account: step-up lookup failed");
-            StepUpNeed::SignInAgain
-        });
-        match need {
+    pub(in crate::protocol::web) async fn load(
+        state: &Arc<WebState>,
+        session: &UiSession,
+        page: &str,
+    ) -> Self {
+        match need(state, session) {
             StepUpNeed::Nothing => Self::default(),
             StepUpNeed::Password => Self {
                 password: true,
@@ -38,7 +35,7 @@ impl StepUpView {
                 ..Self::default()
             },
             StepUpNeed::SignInAgain => Self {
-                sign_in_url: Some(sign_in_url(state, session).await),
+                sign_in_url: Some(sign_in_url(state, &session.realm_id, page).await),
                 ..Self::default()
             },
         }
@@ -53,23 +50,59 @@ impl StepUpView {
     }
 }
 
-async fn sign_in_url(state: &Arc<WebState>, session: &UiSession) -> String {
-    let realm = state.identity.get_realm(&session.realm_id).await;
-    let name = realm.ok().flatten().map(|r| r.name().to_string());
-    format!(
-        "{}?return_to=%2Fui%2Faccount",
-        login_url_for_realm(name.as_deref())
+fn need(state: &Arc<WebState>, session: &UiSession) -> StepUpNeed {
+    step_up_need(
+        &state.identity,
+        &session.realm_id,
+        &session.user_id,
+        session.signed_in(),
+        state.clock.now(),
     )
+    .unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "account: step-up lookup failed");
+        StepUpNeed::SignInAgain
+    })
 }
 
-fn signed_in(session: &UiSession) -> SignedIn {
-    SignedIn {
-        at: session.authenticated_at,
-        proof: session.mfa_proof,
+pub(in crate::protocol::web) async fn sign_in_url(
+    state: &Arc<WebState>,
+    realm_id: &RealmId,
+    page: &str,
+) -> String {
+    let realm = state.identity.get_realm(realm_id).await;
+    let name = realm.ok().flatten().map(|r| r.name().to_string());
+    let return_to = form_urlencoded::Serializer::new(String::new())
+        .append_pair("return_to", page)
+        .finish();
+    format!("{}?{return_to}", login_url_for_realm(name.as_deref()))
+}
+
+#[derive(Default, Deserialize)]
+pub struct ProofFields {
+    #[serde(default)]
+    password: Option<FormSecret>,
+    #[serde(default)]
+    totp_code: Option<String>,
+    #[serde(default)]
+    step_up_assertion: Option<String>,
+}
+
+impl ProofFields {
+    pub(in crate::protocol::web) fn into_proof(self, origin: &str) -> StepUpProof {
+        StepUpProofBody {
+            password: self.password,
+            totp_code: self.totp_code,
+            assertion: parse_assertion(self.step_up_assertion.as_deref()),
+        }
+        .into_proof(origin)
     }
 }
 
-pub(super) async fn verify(
+pub(super) fn parse_assertion(field: Option<&str>) -> Option<StepUpAssertionBody> {
+    serde_json::from_str(field?).ok()
+}
+
+pub(in crate::protocol::web) async fn verify(
     state: &Arc<WebState>,
     session: &UiSession,
     proof: StepUpProof,
@@ -78,9 +111,20 @@ pub(super) async fn verify(
         &state.identity,
         &session.realm_id,
         &session.user_id,
-        signed_in(session),
+        session.signed_in(),
         state.clock.now(),
         proof,
     )
     .await
+}
+
+pub(super) async fn verify_beside_password(
+    state: &Arc<WebState>,
+    session: &UiSession,
+    proof: StepUpProof,
+) -> Result<(), StepUpError> {
+    match need(state, session) {
+        StepUpNeed::Password => Ok(()),
+        _ => verify(state, session, proof).await,
+    }
 }

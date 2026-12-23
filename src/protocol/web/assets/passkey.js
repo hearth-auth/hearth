@@ -252,21 +252,23 @@
 
   // ── passkeyProof ────────────────────────────────────────────────────
   //
-  // Fills a hidden [data-passkey-proof] field with an assertion before its
-  // form is sent. Runs in the capture phase, ahead of the loading indicator.
+  // Fills a form's hidden [data-passkey-proof] field with an assertion before
+  // the form is sent, unless the user typed a code. Runs in the capture phase,
+  // ahead of the loading indicator.
 
   function initPasskeyProof() {
-    var field = document.querySelector('input[data-passkey-proof]');
-    if (!field) return;
-    var errorEl = document.getElementById('passkey-proof-error');
     document.addEventListener('submit', function (ev) {
-      if (ev.target !== field.form || field.value) return;
+      var form = ev.target;
+      var field = form.querySelector('input[data-passkey-proof]');
+      var code = form.querySelector('input[name="totp_code"]');
+      if (!field || field.value || (code && code.value.trim())) return;
+      var errorEl = form.querySelector('[data-passkey-proof-error]');
       ev.preventDefault();
       ev.stopImmediatePropagation();
       if (errorEl) errorEl.hidden = true;
       assertionProof().then(function (p) {
         field.value = JSON.stringify(p.assertion);
-        field.form.requestSubmit();
+        form.requestSubmit();
       }).catch(function (e) {
         if (!errorEl) return;
         errorEl.textContent = e.name === 'NotAllowedError'
@@ -351,7 +353,9 @@
             });
           })
           .then(function (resp) {
-            if (resp.status === 403) return stepUpRefusal(resp).then(function (e) { throw e; });
+            if (resp.status === 403 || resp.status === 409) {
+              return stepUpRefusal(resp).then(function (e) { throw e; });
+            }
             if (!resp.ok) throw new Error('Could not remove the passkey');
             window.location.reload();
           })

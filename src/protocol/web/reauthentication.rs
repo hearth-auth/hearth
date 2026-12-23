@@ -169,6 +169,16 @@ async fn admit_marker(
     }
 }
 
+pub(super) async fn sign_in_again(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    raw_query: &str,
+    now: Timestamp,
+) -> Response {
+    let (binding, _) = split_marker(raw_query);
+    sign_in_redirect(state, realm, &binding, now).await
+}
+
 async fn sign_in_redirect(
     state: &Arc<WebState>,
     realm: &RealmId,

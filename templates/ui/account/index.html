@@ -56,6 +56,9 @@
                class="mt-1 input">
       </div>
 
+      {% let proof_id = "password" %}
+      {% include "ui/account/_second_factor_fields.html" %}
+
       <div>
         <button type="submit"
                 class="btn-ember rounded px-4 py-2 text-sm font-semibold">

@@ -593,7 +593,8 @@ the strongest proof that the account has:
 | None of them | No field, if the user signed in within the last 5 minutes. After that, the user must sign in again. |
 
 A sign-in within the last 5 minutes that used TOTP, a recovery code or a passkey
-also counts, with no field.
+also counts, with no field. A method that the realm no longer offers still counts
+as held: its owner confirms with it.
 
 The `assertion` object carries the result of a `navigator.credentials.get()`
 ceremony started at `POST /webauthn/auth/begin`. All fields are base64url, no

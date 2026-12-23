@@ -502,7 +502,7 @@ async fn totp_enrolment_completes_in_a_real_browser() {
     let html = open(&mut browser, &page).await;
     let secret = rig
         .identity
-        .load_pending_totp_secret(&rig.realm_id, &user)
+        .load_pending_totp_secret(&rig.realm_id, &user, None)
         .expect("load secret")
         .expect("a pending enrolment");
     let resp = submit(&mut browser, &html, &page, &[("code", &totp_now(&secret))]).await;
@@ -521,7 +521,7 @@ async fn totp_enrolment_refuses_a_forged_post() {
     let html = open(&mut browser, &page).await;
     let secret = rig
         .identity
-        .load_pending_totp_secret(&rig.realm_id, &user)
+        .load_pending_totp_secret(&rig.realm_id, &user, None)
         .expect("load secret")
         .expect("a pending enrolment");
     let forged = submit_forged(&mut browser, &html, &page, &[("code", &totp_now(&secret))]).await;
@@ -706,7 +706,7 @@ async fn completing_enrol_mfa_clears_it_from_the_account() {
     let html = open(&mut browser, &page).await;
     let secret = rig
         .identity
-        .load_pending_totp_secret(&rig.realm_id, &user)
+        .load_pending_totp_secret(&rig.realm_id, &user, None)
         .expect("load secret")
         .expect("a pending enrolment");
     let resp = submit(&mut browser, &html, &page, &[("code", &totp_now(&secret))]).await;

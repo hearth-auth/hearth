@@ -1,6 +1,7 @@
 mod email_otp;
 mod enroll_email_otp;
 mod enroll_mfa;
+mod fresh_sign_in;
 mod old_factor;
 mod passkey;
 mod update_password;
@@ -24,7 +25,9 @@ use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{ClientId, FormSecret, RealmId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::ra_token::{self, OidcParams};
-use crate::identity::{MfaProof, SessionContext, SignInMethod, SignInStep, UpdateUserRequest};
+use crate::identity::{
+    MfaProof, SessionContext, SignInMethod, SignInStep, SignedIn, UpdateUserRequest,
+};
 use crate::identity::{RequiredAction, SecondFactor};
 use crate::protocol::client_info::PeerAddr;
 use crate::protocol::web::auth::{issue_auth_cookies, FirstFactor, IssuedCookies};
@@ -88,7 +91,7 @@ pub(super) async fn required_action_intercept(
         user_id,
         &ActionScope {
             client_id: Some(&params.client_id),
-            set_up: None,
+            ..ActionScope::default()
         },
         params.sign_in,
         params.mfa_proof,
@@ -113,6 +116,11 @@ pub(super) async fn required_action_intercept(
     .await
     {
         return Some(refusal);
+    }
+    if let Some(sign_in) =
+        fresh_sign_in::before_app(state, realm, user_id, params, &actions, now).await
+    {
+        return Some(sign_in);
     }
 
     actions.sort_by_key(|a| a.priority());
@@ -141,6 +149,7 @@ pub(super) async fn required_action_intercept(
 pub(super) struct ActionScope<'a> {
     pub client_id: Option<&'a ClientId>,
     pub set_up: Option<RequiredAction>,
+    pub open_session: Option<(SignedIn, &'a str)>,
 }
 
 async fn pending_required_actions(
@@ -203,6 +212,9 @@ async fn pending_required_actions(
     )
     .await
     .map_err(|()| handlers_common::server_error())?;
+    if let Some(open_session) = scope.open_session {
+        fresh_sign_in::before_page(state, realm, user_id, &actions, open_session).await?;
+    }
     Ok(Some(actions))
 }
 

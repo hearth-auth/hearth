@@ -40,7 +40,7 @@ pub use placeholder::{
     allowed_placeholders, render as render_email_template, validate as validate_email_template,
 };
 pub use sender::SharedEmailSender;
-pub use service::{AddedMethod, EmailService};
+pub use service::{EmailService, SignInChange};
 pub use stored_templates::{EmailTemplateBody, LocalizedEmailTemplate};
 
 pub trait EmailSender: Send + Sync {

@@ -176,6 +176,7 @@ pub async fn device_approve_submit(
         &super::required_action::ActionScope {
             client_id: client_id.as_ref(),
             set_up: None,
+            open_session: Some((session.signed_in(), "/ui/device")),
         },
     )
     .await

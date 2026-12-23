@@ -4,12 +4,17 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use hearth::core::{Clock as _, FakeClock, RealmId, SystemClock, UserId};
+use hearth::audit::{AuditAction, AuditQuery};
+use hearth::core::{ClientId, Clock as _, FakeClock, IdpId, RealmId, SystemClock, UserId};
 use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
+use hearth::identity::federation::{FederationSecret, IdpConfig, IdpKind};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    CleartextPassword, ClientExtensionResults, CreateRealmRequest, CreateUserRequest, MfaProof,
-    RealmConfig, RegistrationOptions, SessionContext, SignInMethod, UpdateUserRequest, UserStatus,
+    CleartextPassword, ClientExtensionResults, ClientTrustLevel, CodeChallengeMethod,
+    CreateRealmRequest, CreateUserRequest, DeviceAuthorizationRequest, IdentityError, MfaProof,
+    PushedAuthorizationRequest, RealmConfig, RegisterClientRequest, RegistrationOptions,
+    RequiredAction, SessionContext, SignInMethod, UpdateRealmRequest, UpdateUserRequest,
+    UserStatus,
 };
 use hearth::protocol::http::{router as http_router, AppState};
 use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -30,11 +35,22 @@ const TOTP_PAGE: &str = "/ui/account/totp";
 const SIGN_IN_AGAIN: &str = "Sign in again";
 const TWO_HOURS: i64 = 2 * 60 * 60;
 
+const ENROL_MFA: &str = "/required-action/enroll-mfa";
+const CALLBACK: &str = "https://app.example.com/cb";
+const NEW_PASSWORD: &str = "another-horse-staple-22";
+const RECOVERY_CODES: &str = "/ui/account/totp/recovery-codes.txt";
+const LINKED: &str = "/ui/account/linked-accounts";
+
 #[derive(Default)]
-struct Mailbox(Mutex<Vec<String>>);
+struct Mailbox(Mutex<Vec<String>>, std::sync::atomic::AtomicBool);
 
 impl EmailSender for Mailbox {
     fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
+        if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(EmailError::Transport {
+                reason: "the mail server is down".to_string(),
+            });
+        }
         let mail = format!("{}\n{}", message.to, message.text_body);
         self.0.lock().expect("mailbox").push(mail);
         Ok(())
@@ -258,7 +274,6 @@ async fn assertion(
     let (status, options) = post(browser, STEP_UP, json!({})).await;
     assert_eq!(status, StatusCode::OK, "{options}");
     let options: serde_json::Value = serde_json::from_str(&options).expect("options JSON");
-    assert_eq!(options["userVerification"], "required");
     let challenge = URL_SAFE_NO_PAD
         .decode(options["challenge"].as_str().expect("challenge"))
         .expect("b64 challenge");
@@ -522,4 +537,612 @@ async fn a_passkey_added_through_the_api_mails_the_user() {
     let status = resp.status();
     assert_eq!(status, StatusCode::OK, "{}", body_text(resp).await);
     rig.mail_says("A passkey was added").await;
+}
+
+impl Rig {
+    fn offer(&self, methods: &[&str]) {
+        let methods = methods.iter().map(|m| (*m).to_string()).collect();
+        self.h
+            .identity()
+            .update_realm(
+                &self.realm,
+                &UpdateRealmRequest {
+                    config: Some(RealmConfig {
+                        mfa_required: Some(false).into(),
+                        mfa_methods: Some(methods),
+                        ..RealmConfig::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .expect("update realm");
+    }
+
+    fn app_with_mfa(&self, grant: &str) -> ClientId {
+        self.h
+            .identity()
+            .register_client(
+                &self.realm,
+                &RegisterClientRequest {
+                    client_name: "App".to_string(),
+                    redirect_uris: vec![CALLBACK.to_string()],
+                    grant_types: vec![grant.to_string()],
+                    trust_level: ClientTrustLevel::FirstParty,
+                    mfa_required: Some(true),
+                    ..Default::default()
+                },
+            )
+            .expect("register client")
+            .client_id()
+            .clone()
+    }
+
+    async fn authorize(&self, browser: &mut Browser, query: &str) -> String {
+        let realm = self
+            .h
+            .identity()
+            .get_realm(&self.realm)
+            .expect("realm lookup")
+            .expect("realm");
+        let uri = format!("/ui/realms/{}/oauth/authorize?{query}", realm.name());
+        let resp = browser.get(&uri).await;
+        let status = resp.status();
+        location(&resp).unwrap_or_else(|| panic!("authorize did not redirect: {status}"))
+    }
+
+    async fn approve_device(&self, browser: &mut Browser, client: &ClientId) -> String {
+        let user_code = self
+            .h
+            .identity()
+            .device_authorize(
+                &self.realm,
+                &DeviceAuthorizationRequest {
+                    client_id: client.clone(),
+                    scope: Some("openid".to_string()),
+                },
+            )
+            .expect("start device flow")
+            .user_code;
+        let fields = [("user_code", user_code.as_str()), ("decision", "approve")];
+        let resp = submit(browser, "/ui/device", "csrf_token", &fields).await;
+        location(&resp).unwrap_or_default()
+    }
+
+    fn passkeys(&self) -> usize {
+        self.h
+            .identity()
+            .list_webauthn_credentials(&self.realm, &self.user)
+            .expect("list passkeys")
+            .len()
+    }
+
+    fn link_provider(&self) -> IdpId {
+        let idp = IdpId::new(uuid::Uuid::new_v4());
+        let identity = self.h.identity();
+        identity
+            .register_idp(&provider(&self.realm, &idp))
+            .expect("register provider");
+        identity
+            .link_external_identity(&self.realm, &self.user, &idp, "outside-user")
+            .expect("link");
+        idp
+    }
+
+    fn links(&self) -> usize {
+        self.h
+            .identity()
+            .list_external_identities_for_user(&self.realm, &self.user)
+            .expect("list links")
+            .len()
+    }
+
+    fn password_is(&self, password: &str) -> bool {
+        self.h
+            .identity()
+            .verify_password(
+                &self.realm,
+                &self.user,
+                &CleartextPassword::from_string(password.to_string()),
+            )
+            .expect("verify password")
+    }
+}
+
+fn provider(realm: &RealmId, idp: &IdpId) -> IdpConfig {
+    IdpConfig {
+        id: idp.clone(),
+        realm_id: realm.clone(),
+        name: "outside".to_string(),
+        kind: IdpKind::Oidc,
+        display_name: "Outside".to_string(),
+        issuer: "https://idp.example".to_string(),
+        authorization_endpoint: "https://idp.example/auth".to_string(),
+        token_endpoint: "https://idp.example/token".to_string(),
+        userinfo_endpoint: None,
+        jwks_uri: Some("https://idp.example/jwks".to_string()),
+        scopes: vec!["openid".to_string()],
+        client_id: "c".to_string(),
+        client_secret: FederationSecret::new("s".to_string()),
+        claim_mappings: std::collections::BTreeMap::new(),
+        leeway_seconds: IdpConfig::default_leeway_seconds(),
+        want_assertions_signed: false,
+        trust_asserted_email: false,
+        apple: None,
+        created_at: SystemClock.now(),
+        updated_at: SystemClock.now(),
+    }
+}
+
+fn plain_query(client: &ClientId) -> String {
+    format!(
+        "response_type=code&client_id={}&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb\
+         &scope=openid&state=s1&nonce=n1&code_challenge={}&code_challenge_method=S256",
+        client.as_uuid(),
+        "A".repeat(43)
+    )
+}
+
+async fn submit(
+    browser: &mut Browser,
+    uri: &str,
+    csrf_field: &str,
+    fields: &[(&str, &str)],
+) -> axum::response::Response {
+    let csrf = browser.cookie("hearth_ui_csrf").expect("csrf cookie");
+    let mut form = vec![(csrf_field.to_string(), csrf)];
+    form.extend(fields.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    browser.post_form(uri, &form).await
+}
+
+async fn change_password(browser: &mut Browser, proof: &[(&str, &str)]) -> String {
+    let mut fields = vec![
+        ("current_password", PASSWORD),
+        ("new_password", NEW_PASSWORD),
+        ("confirm_password", NEW_PASSWORD),
+    ];
+    fields.extend_from_slice(proof);
+    body_text(submit(browser, "/ui/account/password", "_csrf", &fields).await).await
+}
+
+async fn remove_passkey(browser: &mut Browser, id: &[u8], proof: &[(&str, &str)]) -> StatusCode {
+    let uri = format!("/ui/account/passkeys/{}/delete", URL_SAFE_NO_PAD.encode(id));
+    submit(browser, &uri, "_csrf", proof).await.status()
+}
+
+async fn unlink(browser: &mut Browser, idp: &IdpId, proof: &[(&str, &str)]) -> String {
+    let uri = format!("{LINKED}/{}/unlink", idp.as_uuid());
+    body_text(submit(browser, &uri, "_csrf", proof).await).await
+}
+
+#[tokio::test]
+async fn an_app_or_device_that_needs_mfa_starts_set_up_only_after_a_fresh_sign_in() {
+    for (who, sign_in, proof) in [
+        ("password", SignInMethod::Password, MfaProof::None),
+        ("email code", SignInMethod::Password, MfaProof::EmailOtp),
+        ("nothing", SignInMethod::Inbox, MfaProof::None),
+        (
+            "passkey tap",
+            SignInMethod::Passkey,
+            MfaProof::PasskeyPossession,
+        ),
+        (
+            "passkey tap beside withdrawn TOTP",
+            SignInMethod::Passkey,
+            MfaProof::PasskeyPossession,
+        ),
+        ("withdrawn TOTP", SignInMethod::Password, MfaProof::None),
+        ("withdrawn passkey", SignInMethod::Password, MfaProof::None),
+    ] {
+        let rig = rig().await;
+        if sign_in == SignInMethod::Password {
+            rig.set_password();
+        }
+        let [mut old, mut at_app, mut at_device] = [(); 3].map(|()| rig.sign_in(sign_in, proof));
+        match who {
+            "passkey tap" => drop(rig.enrol_passkey()),
+            "passkey tap beside withdrawn TOTP" => {
+                rig.enrol_passkey();
+                rig.enrol_totp();
+                rig.offer(&["webauthn"]);
+            }
+            "withdrawn TOTP" => {
+                rig.enrol_totp();
+                rig.offer(&["webauthn"]);
+            }
+            "withdrawn passkey" => {
+                rig.enrol_passkey();
+                rig.offer(&["totp"]);
+            }
+            _ => {}
+        }
+        let app = rig.app_with_mfa("authorization_code");
+        let device = rig.app_with_mfa("urn:ietf:params:oauth:grant-type:device_code");
+        let to = rig.authorize(&mut at_app, &plain_query(&app)).await;
+        assert_eq!(to, ENROL_MFA, "{who}: app");
+        let to = rig.approve_device(&mut at_device, &device).await;
+        assert_eq!(to, ENROL_MFA, "{who}: device");
+
+        rig.wait(TWO_HOURS);
+        let to = rig.authorize(&mut old, &plain_query(&app)).await;
+        assert!(to.contains("/login?return_to="), "{who}: app: {to}");
+        assert!(to.contains("oauth%2Fauthorize"), "{who}: comes back: {to}");
+        let to = rig.approve_device(&mut old, &device).await;
+        assert!(
+            to.contains("/login?return_to=%2Fui%2Fdevice"),
+            "{who}: device: {to}"
+        );
+        assert_ne!(old.get(ENROL_MFA).await.status(), StatusCode::OK, "{who}");
+    }
+}
+
+#[tokio::test]
+async fn an_action_that_an_administrator_asked_for_needs_a_fresh_sign_in_too() {
+    for action in [
+        RequiredAction::EnrollMfa,
+        RequiredAction::EnrollEmailOtp,
+        RequiredAction::UpdatePassword,
+    ] {
+        let rig = rig().await;
+        let app = rig.app_with_mfa("authorization_code");
+        let mut old = rig.sign_in(SignInMethod::Inbox, MfaProof::None);
+        rig.h
+            .identity()
+            .update_user(
+                &rig.realm,
+                &rig.user,
+                &UpdateUserRequest {
+                    required_actions: Some(vec![action]),
+                    ..Default::default()
+                },
+            )
+            .expect("ask for the action");
+        rig.wait(TWO_HOURS);
+        let to = rig.authorize(&mut old, &plain_query(&app)).await;
+        assert!(to.contains("/login?return_to="), "{action:?}: {to}");
+    }
+}
+
+#[tokio::test]
+async fn a_pushed_request_from_an_old_session_ends_it_and_asks_the_app_to_start_again() {
+    let rig = rig().await;
+    rig.set_password();
+    let app = rig.app_with_mfa("authorization_code");
+    let mut old = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    rig.wait(TWO_HOURS);
+    let pushed = rig
+        .h
+        .identity()
+        .push_authorization_request(
+            &rig.realm,
+            &PushedAuthorizationRequest {
+                client_id: app.clone(),
+                redirect_uri: CALLBACK.to_string(),
+                scope: "openid".to_string(),
+                state: "s1".to_string(),
+                resource: None,
+                organization: None,
+                response_type: "code".to_string(),
+                code_challenge: Some("A".repeat(43)),
+                code_challenge_method: Some(CodeChallengeMethod::S256),
+                nonce: None,
+                request: None,
+                response_mode: None,
+                prompt: None,
+            },
+        )
+        .expect("push");
+    let query: String = form_urlencoded::Serializer::new(String::new())
+        .append_pair("client_id", &app.as_uuid().to_string())
+        .append_pair("request_uri", &pushed.request_uri)
+        .finish();
+    let to = rig.authorize(&mut old, &query).await;
+    assert!(to.starts_with(CALLBACK), "{to}");
+    assert!(to.contains("error=login_required"), "{to}");
+    let to = rig.authorize(&mut old, &plain_query(&app)).await;
+    assert!(to.contains("/login"), "the old session is over: {to}");
+}
+
+#[tokio::test]
+async fn a_started_totp_set_up_belongs_to_the_session_that_started_it() {
+    let rig = rig().await;
+    rig.set_password();
+    let mut other = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let mut owner = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let set_up = open_totp(&rig, &mut owner).await;
+    let codes = other.get(RECOVERY_CODES).await;
+    assert_eq!(codes.status(), StatusCode::NOT_FOUND);
+    let secret = set_up
+        .page
+        .split("hearth-secret\">")
+        .nth(1)
+        .expect("secret");
+    let secret = secret.split('<').next().expect("secret");
+    let fields = [("code", "000000"), ("password", PASSWORD)];
+    let answer = submit(&mut other, ACTIVATE, "_csrf", &fields).await;
+    assert_eq!(location(&answer).as_deref(), Some(TOTP_PAGE));
+    assert!(!body_text(answer).await.contains(secret));
+
+    let codes = owner.get(RECOVERY_CODES).await;
+    assert_eq!(codes.status(), StatusCode::OK);
+    assert_eq!(body_text(codes).await.lines().count(), 8);
+    let status = activate(&mut owner, &set_up, &[("password", PASSWORD)]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert!(rig.totp_on());
+}
+
+#[tokio::test]
+async fn a_withdrawn_totp_is_still_the_proof_for_a_new_passkey() {
+    let rig = rig().await;
+    rig.set_password();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let secret = rig.enrol_totp();
+    rig.offer(&["webauthn"]);
+    let (status, body) = post(&mut browser, REGISTER, json!({"password": PASSWORD})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let account = body_text(browser.get("/ui/account").await).await;
+    assert!(account.contains("6-digit code"), "{account}");
+    let code = rig.totp_code(&secret, 1);
+    let (status, body) = post(&mut browser, REGISTER, json!({"totp_code": code})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn a_withdrawn_passkey_is_still_the_proof_for_totp() {
+    let rig = rig().await;
+    rig.set_password();
+    let key = rig.enrol_passkey();
+    rig.offer(&["totp"]);
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let set_up = open_totp(&rig, &mut browser).await;
+    activate(&mut browser, &set_up, &[("password", PASSWORD)]).await;
+    assert!(!rig.totp_on(), "the password alone is not enough");
+
+    rig.wait(TWO_HOURS);
+    let set_up = open_totp(&rig, &mut browser).await;
+    let tap = assertion(&mut browser, &key, 1, false).await.to_string();
+    activate(&mut browser, &set_up, &[("step_up_assertion", &tap)]).await;
+    assert!(!rig.totp_on(), "an old session needs a PIN or biometric");
+
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let set_up = open_totp(&rig, &mut browser).await;
+    let (_, options) = post(&mut browser, STEP_UP, json!({})).await;
+    assert!(
+        options.contains("\"preferred\""),
+        "a key without a PIN can answer: {options}"
+    );
+    let tap = assertion(&mut browser, &key, 2, false).await.to_string();
+    activate(&mut browser, &set_up, &[("step_up_assertion", &tap)]).await;
+    assert!(rig.totp_on(), "a password sign-in and the key are enough");
+}
+
+#[tokio::test]
+async fn unlinking_a_provider_needs_the_strongest_proof_and_mails_the_user() {
+    let rig = rig().await;
+    rig.set_password();
+    let idp = rig.link_provider();
+    let mut browser = rig.sign_in(SignInMethod::Federated, MfaProof::None);
+    let page = body_text(browser.get(LINKED).await).await;
+    assert!(page.contains("name=\"password\""), "{page}");
+    unlink(&mut browser, &idp, &[]).await;
+    assert_eq!(rig.links(), 1, "being signed in is not enough");
+    let page = unlink(&mut browser, &idp, &[("password", "wrong-wrong-wrong-1")]).await;
+    assert!(page.contains("password is not correct"), "{page}");
+    assert_eq!(rig.links(), 1);
+    unlink(&mut browser, &idp, &[("password", PASSWORD)]).await;
+    assert_eq!(rig.links(), 0);
+    rig.mail_says("An outside sign-in was removed").await;
+}
+
+#[tokio::test]
+async fn unlinking_from_an_old_session_without_a_credential_asks_for_a_sign_in() {
+    let rig = rig().await;
+    let idp = rig.link_provider();
+    let mut browser = rig.sign_in(SignInMethod::Federated, MfaProof::None);
+    rig.wait(TWO_HOURS);
+    let page = body_text(browser.get(LINKED).await).await;
+    assert!(page.contains(SIGN_IN_AGAIN), "{page}");
+    let page = unlink(&mut browser, &idp, &[]).await;
+    assert!(page.contains(SIGN_IN_AGAIN), "{page}");
+    assert_eq!(rig.links(), 1);
+}
+
+#[tokio::test]
+async fn a_password_change_asks_for_the_second_factor_and_mails_the_user() {
+    let rig = rig().await;
+    rig.set_password();
+    let secret = rig.enrol_totp();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::Proved);
+    rig.wait(TWO_HOURS);
+    let page = change_password(&mut browser, &[]).await;
+    assert!(page.contains("TOTP code"), "{page}");
+    assert!(rig.password_is(PASSWORD));
+    let code = rig.totp_code(&secret, 0);
+    let page = change_password(&mut browser, &[("totp_code", &code)]).await;
+    assert!(page.contains("Password changed."), "{page}");
+    assert!(rig.password_is(NEW_PASSWORD));
+    rig.mail_says("The password was changed").await;
+}
+
+#[tokio::test]
+async fn a_password_change_takes_a_passkey_and_a_user_without_one_needs_only_the_password() {
+    let rig = rig().await;
+    rig.set_password();
+    let key = rig.enrol_passkey();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::ProvedWebAuthn);
+    rig.wait(TWO_HOURS);
+    let page = body_text(browser.get("/ui/account").await).await;
+    assert!(page.contains("name=\"step_up_assertion\""), "{page}");
+    change_password(&mut browser, &[]).await;
+    assert!(rig.password_is(PASSWORD));
+    let proof = assertion(&mut browser, &key, 1, true).await.to_string();
+    change_password(&mut browser, &[("step_up_assertion", &proof)]).await;
+    assert!(rig.password_is(NEW_PASSWORD));
+
+    let rig = self::rig().await;
+    rig.set_password();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    rig.wait(TWO_HOURS);
+    let page = body_text(browser.get("/ui/account").await).await;
+    assert!(!page.contains("name=\"step_up_assertion\""), "{page}");
+    change_password(&mut browser, &[]).await;
+    assert!(rig.password_is(NEW_PASSWORD));
+}
+
+#[tokio::test]
+async fn the_last_way_to_sign_in_stays() {
+    let rig = rig().await;
+    let key = rig.enrol_passkey();
+    let mut browser = rig.sign_in(SignInMethod::Passkey, MfaProof::PasskeyPossession);
+    let status = remove_passkey(&mut browser, &key.credential_id, &[]).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(rig.passkeys(), 1);
+
+    let idp = rig.link_provider();
+    let status = remove_passkey(&mut browser, &key.credential_id, &[]).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(rig.passkeys(), 0);
+
+    let page = unlink(&mut browser, &idp, &[]).await;
+    assert!(page.contains("Add another way to sign in first"), "{page}");
+    assert_eq!(rig.links(), 1);
+    rig.set_password();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    unlink(&mut browser, &idp, &[("password", PASSWORD)]).await;
+    assert_eq!(rig.links(), 0);
+}
+
+#[tokio::test]
+async fn a_way_that_the_realm_does_not_allow_does_not_count() {
+    let rig = rig().await;
+    rig.set_password();
+    let key = rig.enrol_passkey();
+    rig.h
+        .identity()
+        .update_realm(
+            &rig.realm,
+            &UpdateRealmRequest {
+                config: Some(RealmConfig {
+                    allowed_auth_methods: Some(vec!["passkey".to_string()]),
+                    ..RealmConfig::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("update realm");
+    let refused = rig
+        .h
+        .identity()
+        .remove_own_passkey(&rig.realm, &rig.user, &key.credential_id);
+    assert!(matches!(refused, Err(IdentityError::LastSignInMethod)));
+    assert_eq!(rig.passkeys(), 1);
+}
+
+#[tokio::test]
+async fn two_removals_at_once_leave_one_way_to_sign_in() {
+    for _ in 0..20 {
+        let rig = rig().await;
+        let keys = [rig.enrol_passkey(), rig.enrol_passkey()];
+        let start = std::sync::Barrier::new(2);
+        let removed = std::thread::scope(|scope| {
+            let handles = keys.each_ref().map(|key| {
+                scope.spawn(|| {
+                    start.wait();
+                    rig.h
+                        .identity()
+                        .remove_own_passkey(&rig.realm, &rig.user, &key.credential_id)
+                })
+            });
+            handles.map(|h| h.join().expect("thread"))
+        });
+        assert_eq!(rig.passkeys(), 1, "{removed:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_password_names_only_the_password() {
+    let rig = rig().await;
+    rig.set_password();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    for body in [json!({"password": "wrong-wrong-wrong-1"}), json!({})] {
+        let (status, text) = post(&mut browser, REGISTER, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+        assert!(text.contains("password"), "{text}");
+        assert!(
+            !text.contains("TOTP") && !text.contains("passkey"),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_mail_server_that_fails_does_not_undo_the_change_and_is_audited() {
+    let rig = rig().await;
+    rig.set_password();
+    rig.mail.1.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let page = change_password(&mut browser, &[]).await;
+    assert!(page.contains("Password changed."), "{page}");
+    assert!(rig.password_is(NEW_PASSWORD));
+    let audited = async {
+        loop {
+            let found = rig
+                .h
+                .audit()
+                .query(&AuditQuery {
+                    action: Some(AuditAction::SignInNoticeFailed),
+                    ..AuditQuery::for_realm(rig.realm.clone())
+                })
+                .expect("audit query");
+            if !found.is_empty() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), audited)
+        .await
+        .expect("the failed notice is in the audit log");
+}
+
+#[tokio::test]
+async fn a_method_removed_after_the_sign_in_proved_it_proves_nothing_more() {
+    let rig = rig().await;
+    rig.set_password();
+    let key = rig.enrol_passkey();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::ProvedWebAuthn);
+    let proof = assertion(&mut browser, &key, 1, true).await;
+    rig.h
+        .identity()
+        .revoke_webauthn_credential(&rig.realm, &rig.user, &key.credential_id)
+        .expect("an administrator removes the passkey");
+    let (status, body) = post(&mut browser, REGISTER, json!({"assertion": proof})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = post(&mut browser, REGISTER, json!({})).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the password is next: {body}"
+    );
+    let (status, body) = post(&mut browser, REGISTER, json!({"password": PASSWORD})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn signing_in_again_leads_back_to_the_app_and_its_set_up() {
+    let rig = rig().await;
+    rig.set_password();
+    let app = rig.app_with_mfa("authorization_code");
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    rig.wait(TWO_HOURS);
+    let login = rig.authorize(&mut browser, &plain_query(&app)).await;
+    let page = body_text(browser.get(&login).await).await;
+    let action = login.split('?').next().expect("path");
+    let mut fields = hidden_fields(&page, action);
+    fields.push(("email".to_string(), "user@example.com".to_string()));
+    fields.push(("password".to_string(), PASSWORD.to_string()));
+    let resp = browser.post_form(action, &fields).await;
+    let back = location(&resp).expect("the sign-in goes on");
+    assert!(back.contains("/oauth/authorize?"), "{back}");
+    let resp = browser.get(&back).await;
+    assert_eq!(location(&resp).as_deref(), Some(ENROL_MFA));
 }

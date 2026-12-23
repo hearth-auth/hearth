@@ -1004,7 +1004,7 @@ async fn web_passkey_removal_with_only_the_password_is_refused() {
 
 #[tokio::test]
 async fn web_passkey_removal_with_a_passkey_assertion_is_allowed() {
-    let rig = build_web_rig(false);
+    let rig = build_web_rig(true);
     let passkey = enrol_web_passkey(&rig);
     let challenge = rig
         .identity
