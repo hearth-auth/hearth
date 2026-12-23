@@ -1,20 +1,22 @@
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::Arc;
 
 use fs2::FileExt as _;
 
-use crate::core::{EpochCell, RealmId};
+use crate::core::RealmId;
 use crate::storage::block_cache::BlockCache;
 use crate::storage::encryption::{self, KekId, KeyEncryptionKey};
 use crate::storage::error::StorageError;
+use crate::storage::format::{self, StoreFormat};
 use crate::storage::fs::Fs;
 use crate::storage::key_count;
 use crate::storage::key_registry::KeyRegistry;
-use crate::storage::memtable::Memtable;
-use crate::storage::sst::{self, SstReader, SstWriter};
-use crate::storage::wal::WalEntry;
+use crate::storage::manifest::{sst_path, FileId, ListedSst, Listing, Manifest, Segment};
+use crate::storage::sst::{self, SstReader};
+use crate::storage::wal::{segment, Wal};
 
-use super::{load_sst_readers, record_sst_readers, DirLockGuard, RestoreFinisher, OPEN_DIRS};
+use super::files::SstFiles;
+use super::{DirLockGuard, RestoreFinisher, OPEN_DIRS};
 
 pub(super) fn lock_data_dir(
     data_dir: &Path,
@@ -100,7 +102,7 @@ pub(super) fn remove_orphaned_staging_files(
 ) -> Result<(), StorageError> {
     for p in fs.read_dir(data_dir)? {
         if p.extension()
-            .is_some_and(|ext| ext == "tmp" || ext == "staging")
+            .is_some_and(|ext| ext == "tmp" || ext == "staging" || ext == "wal-recovering")
         {
             match fs.remove_file(&p) {
                 Ok(()) => tracing::warn!(
@@ -118,31 +120,75 @@ pub(super) fn remove_orphaned_staging_files(
     Ok(())
 }
 
-pub(super) fn sst_paths(fs: &dyn Fs, data_dir: &Path) -> Result<Vec<(PathBuf, u64)>, StorageError> {
-    let mut sst_paths: Vec<(PathBuf, u64)> = fs
+pub(super) fn sst_numbers(fs: &dyn Fs, data_dir: &Path) -> Result<Vec<u64>, StorageError> {
+    let mut numbers: Vec<u64> = fs
         .read_dir(data_dir)?
         .into_iter()
         .filter(|p| p.extension().is_some_and(|ext| ext == "sst"))
-        .filter_map(|p| {
-            let num = p.file_stem()?.to_str()?.parse::<u64>().ok()?;
-            Some((p, num))
-        })
+        .filter_map(|p| p.file_stem()?.to_str()?.parse::<u64>().ok())
         .collect();
-    sst_paths.sort_by_key(|(_, num)| std::cmp::Reverse(*num));
-    Ok(sst_paths)
+    numbers.sort_unstable_by_key(|number| std::cmp::Reverse(*number));
+    Ok(numbers)
+}
+
+pub(super) fn listing_of_format_6(data_dir: &Path, fs: &dyn Fs) -> Result<Listing, StorageError> {
+    let mut ssts = Vec::new();
+    for number in sst_numbers(fs, data_dir)? {
+        let (_, header) = sst::read_encryption_header(&sst_path(data_dir, number), fs)?;
+        ssts.push(ListedSst {
+            number,
+            id: FileId::of(&header),
+        });
+    }
+    Ok(Listing {
+        ssts,
+        wal: segment::id_on_disk(&data_dir.join("hearth.wal"), fs)?
+            .map(|id| Segment { id, first: 0 }),
+        ..Listing::default()
+    })
+}
+
+pub(super) fn next_sst_number(
+    listing: &Listing,
+    fs: &dyn Fs,
+    data_dir: &Path,
+) -> Result<u64, StorageError> {
+    let on_disk = sst_numbers(fs, data_dir)?;
+    for number in &on_disk {
+        if !listing.ssts.iter().any(|s| s.number == *number) && !listing.retired.contains(number) {
+            tracing::warn!(
+                path = %sst_path(data_dir, *number).display(),
+                "this SST is not in MANIFEST, so the store does not read it"
+            );
+        }
+    }
+    let listed = listing.ssts.iter().map(|s| s.number);
+    let highest = listed.chain(on_disk).max().unwrap_or(0);
+    Ok(highest + 1)
 }
 
 pub(super) fn open_sst_readers(
-    sst_paths: &[(PathBuf, u64)],
+    manifest: &Manifest,
+    data_dir: &Path,
     fs: &dyn Fs,
     key_registry: &KeyRegistry,
     block_cache: &Arc<BlockCache>,
     allow_missing_keks: bool,
-) -> Result<(Vec<Arc<SstReader>>, u64), StorageError> {
+) -> Result<Vec<Arc<SstReader>>, StorageError> {
     let mut sst_readers = Vec::new();
-    let mut max_sst_num: u64 = 0;
-    for (path, sst_num) in sst_paths {
-        let (kek_id, enc_header) = sst::read_encryption_header(path, fs)?;
+    for ListedSst { number, id } in &manifest.listing().ssts {
+        let path = &sst_path(data_dir, *number);
+        let (kek_id, enc_header) = match sst::read_encryption_header(path, fs) {
+            Err(StorageError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(manifest.mismatch(format!("{number:06}.sst is missing")));
+            }
+            header => header?,
+        };
+        if FileId::of(&enc_header) != *id {
+            return Err(manifest.mismatch(format!(
+                "{number:06}.sst is another file than the one in MANIFEST"
+            )));
+        }
         let realm_for_kek = RealmId::new(uuid::Uuid::from_bytes(kek_id));
         let Some(kek) = key_registry.get_kek_for_realm(&realm_for_kek) else {
             if allow_missing_keks {
@@ -177,39 +223,42 @@ pub(super) fn open_sst_readers(
                 });
             }
         };
-        let reader = SstReader::open_with_fs(path, fs, *sst_num, &dek, Arc::clone(block_cache))
+        let reader = SstReader::open_with_fs(path, fs, *number, &dek, Arc::clone(block_cache))
             .map_err(|e| StorageError::Crypto {
                 reason: format!("SST {} failed to open reader: {}", path.display(), e),
             })?;
-        max_sst_num = max_sst_num.max(*sst_num);
         sst_readers.push(Arc::new(reader));
     }
-    Ok((sst_readers, max_sst_num))
+    Ok(sst_readers)
 }
 
-pub(super) fn replay_wal(
-    memtable: &Memtable,
-    sst_readers: &[Arc<SstReader>],
-    entries: &[WalEntry],
-) -> Result<(), StorageError> {
-    let replay_ssts = Arc::new(sst_readers.to_vec());
-    let ssts = || Arc::clone(&replay_ssts);
-    for entry in entries {
-        key_count::replay_counted(memtable, &ssts, entry)?;
-    }
-    Ok(())
+pub(super) fn replay_wal(wal: &Wal, files: &SstFiles) -> Result<usize, StorageError> {
+    let flushed = files.lock()?.listing().flushed;
+    let ssts = || files.readers.load_full();
+    let mut replayed = 0;
+    wal.replay(&*files.fs, flushed, &mut |position, entry| {
+        key_count::replay_counted(&files.memtable, &ssts, entry)?;
+        replayed += 1;
+        if files.memtable.should_flush() {
+            files.flush(&mut *files.lock()?, |memtable| {
+                Ok((position + 1, memtable.park()?))
+            })?;
+        }
+        Ok(())
+    })?;
+    Ok(replayed)
 }
 
 pub(super) fn log_opened(
-    entries: &[WalEntry],
-    sst_readers: &[Arc<SstReader>],
+    wal_records: usize,
+    sst_files: usize,
     open_started: std::time::Instant,
     wal_read: std::time::Duration,
     ssts_opened: std::time::Duration,
 ) {
     tracing::info!(
-        wal_records = entries.len(),
-        sst_files = sst_readers.len(),
+        wal_records,
+        sst_files,
         wal_read_ms = wal_read.as_millis(),
         sst_open_ms = ssts_opened.saturating_sub(wal_read).as_millis(),
         wal_replay_ms = open_started
@@ -220,71 +269,29 @@ pub(super) fn log_opened(
     );
 }
 
-pub(super) struct RotationFlush {
-    pub(super) memtable: Arc<Memtable>,
-    pub(super) sst_readers: Arc<EpochCell<Vec<Arc<SstReader>>>>,
-    pub(super) flush_lock: Arc<Mutex<()>>,
-    pub(super) sst_counter: Arc<std::sync::atomic::AtomicU64>,
-    pub(super) data_dir: PathBuf,
-    pub(super) key_registry: Arc<KeyRegistry>,
-    pub(super) system_realm: RealmId,
-    pub(super) fs: Arc<dyn Fs>,
-    pub(super) block_cache: Arc<BlockCache>,
-    pub(super) allow_missing_keks: bool,
-}
-
-impl RotationFlush {
-    pub(super) fn run(&self) -> Result<(), StorageError> {
-        let Ok(_guard) = self.flush_lock.lock() else {
-            return Err(StorageError::Io(std::io::Error::other(
-                "flush mutex poisoned",
-            )));
-        };
-        let flushed = self.memtable.flush_streaming(|map| {
-            let sst_num = self
-                .sst_counter
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let sst_path = self.data_dir.join(format!("{sst_num:06}.sst"));
-            let system_kek = self
-                .key_registry
-                .get_kek_for_realm(&self.system_realm)
-                .ok_or_else(|| StorageError::Crypto {
-                    reason: "system KEK not found during WAL rotation flush".to_string(),
-                })?;
-            let system_kek_id = KeyRegistry::kek_id_for_realm(&self.system_realm);
-            let dek = encryption::generate_dek()?;
-            let enc_header = encryption::wrap_dek(&dek, &system_kek, system_kek_id)?;
-            SstWriter::write_sst_with_fs(
-                &sst_path,
-                |sink| {
-                    for e in map {
-                        sink(e.key(), e.value())?;
-                    }
-                    Ok(())
-                },
-                &*self.fs,
-                sst_num,
-                &dek,
-                &enc_header,
-            )?;
-            let open = self.sst_readers.load_full();
-            let rebuilt = load_sst_readers(
-                &*self.fs,
-                &self.data_dir,
-                &self.key_registry,
-                &self.block_cache,
-                self.allow_missing_keks,
-                &open,
-            )?;
-            drop(open);
-            record_sst_readers(&rebuilt);
-            self.sst_readers.store(Arc::new(rebuilt));
-            Ok(())
-        })?;
-        self.sst_readers.reclaim();
-        if flushed {
-            crate::storage::heap::release_free_heap();
+pub(super) fn manifest(
+    store_format: StoreFormat,
+    data_dir: &Path,
+    fs: &Arc<dyn Fs>,
+) -> Result<Manifest, StorageError> {
+    if store_format == StoreFormat::Previous {
+        let listing = listing_of_format_6(data_dir, &**fs)?;
+        if listing.wal.is_none() && !listing.ssts.is_empty() {
+            tracing::warn!(
+                data_dir = %data_dir.display(),
+                "hearth.wal is missing or has no complete header: the writes since the last \
+                 flush are lost if it held any"
+            );
         }
-        Ok(())
+        Manifest::write_for_upgrade(data_dir, &**fs, &listing)?;
+        format::write_format(data_dir, &**fs)?;
+        tracing::warn!(
+            data_dir = %data_dir.display(),
+            ssts = ?listing.ssts.iter().map(|s| s.number).collect::<Vec<_>>(),
+            "data directory brought to the current store format with the SSTs it holds now; \
+             the old format keeps no list of files, so a file that was already missing or \
+             left over cannot be noticed"
+        );
     }
+    Manifest::load(data_dir, Arc::clone(fs))
 }
