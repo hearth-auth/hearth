@@ -8,7 +8,7 @@ use hearth::audit::EmbeddedAuditEngine;
 use hearth::core::SystemClock;
 use hearth::identity::{CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine};
 use hearth::protocol::http::{router as http_router, AppState};
-use hearth::rbac::{EmbeddedRbacEngine, RbacEngine, SvBumper};
+use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const VECTORS: &str = include_str!("fixtures/rfc9728/conformance_vectors.json");
@@ -43,9 +43,7 @@ fn make_app_state() -> Arc<AppState> {
         .expect("identity engine"),
     );
 
-    rbac.init_sv_bumper(&(Arc::clone(&identity_concrete) as Arc<dyn SvBumper>));
-
-    let identity = Arc::clone(&identity_concrete) as Arc<dyn IdentityEngine>;
+    let identity = identity_concrete as Arc<dyn IdentityEngine>;
     Arc::new(AppState::new_dev(identity, rbac, audit, Arc::clone(&clock)))
 }
 

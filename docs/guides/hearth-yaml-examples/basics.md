@@ -188,6 +188,9 @@ Valid `registration.mode` values:
 For `domain_restricted`, add:
 
 ```yaml
+realms:
+  default:
+    auth:
       registration:
         mode: domain_restricted
         allowed_domains:

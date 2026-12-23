@@ -182,7 +182,7 @@ impl EmbeddedIdentityEngine {
 
         self.record_registration_attempt(realm_id, &email, request.client_ip.as_deref());
 
-        self.refuse_breached_password(realm_id, &request.password, "registration")?;
+        self.refuse_breached_password(realm_id, &request.password, "registration", &email)?;
 
         let email_key = keys::encode_user_email(&email);
         let existing = self

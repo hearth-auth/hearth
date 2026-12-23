@@ -585,7 +585,7 @@ async fn reset_password_submit_gated(
     };
     let shed_state = Arc::clone(&state);
     match gate()
-        .admitted(reset_password_submit_impl(state, form, prepared))
+        .admitted(reset_password_submit_impl(state, &headers, form, prepared))
         .await
     {
         Ok(resp) => resp,
@@ -598,6 +598,7 @@ async fn reset_password_submit_gated(
 
 async fn reset_password_submit_impl(
     state: Arc<WebState>,
+    headers: &HeaderMap,
     form: ResetPasswordFormData,
     prepared: PreparedReset,
 ) -> Response {
@@ -654,6 +655,9 @@ async fn reset_password_submit_impl(
                 "That password has been used before. Please choose a different one.".to_string(),
             )
             .await
+        }
+        Err(IdentityError::KdfOverloaded { retry_after }) => {
+            kdf_shed_html_response(&state, headers, retry_after, None, None, None)
         }
         Err(e) => {
             tracing::warn!(error = %e, "reset_password: error resetting password");

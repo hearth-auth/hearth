@@ -8,9 +8,10 @@ use hearth::core::{Clock, RealmId, SystemClock, Timestamp, UserId};
 use hearth::identity::hibp::{HibpError, HibpTransport};
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    BreachCheckConfig, CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityFacade, KdfGate, KdfGateConfig, RealmConfig,
-    RegisterUserRequest, RegistrationPolicy,
+    init_user_create_gate, user_create_gate, BreachCheckConfig, CleartextPassword,
+    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
+    IdentityConfig, IdentityError, IdentityFacade, KdfGate, KdfGateConfig, RealmConfig,
+    RegisterUserRequest, RegistrationPolicy, UserCreateGateConfig,
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -90,6 +91,7 @@ struct Setup {
     gate: KdfGate,
     realm: RealmId,
     user: UserId,
+    others: Vec<UserId>,
     clock: Arc<Barrier>,
     lookup: Arc<SlowLookup>,
 }
@@ -150,6 +152,19 @@ fn setup() -> Setup {
         .expect("user")
         .id()
         .clone();
+    let others = (0..64)
+        .map(|i| {
+            let request = CreateUserRequest {
+                email: format!("user{i}@example.com"),
+                display_name: "User".to_string(),
+                first_name: String::new(),
+                last_name: String::new(),
+                attributes: BTreeMap::new(),
+            };
+            let user = engine.create_user(&realm, &request).expect("user");
+            user.id().clone()
+        })
+        .collect();
     Setup {
         _dir: dir,
         identity: IdentityFacade::from(Arc::new(engine)),
@@ -160,8 +175,21 @@ fn setup() -> Setup {
         }),
         realm,
         user,
+        others,
         clock: slow,
         lookup,
+    }
+}
+
+fn registration(email: &str) -> RegisterUserRequest {
+    RegisterUserRequest {
+        email: email.to_string(),
+        display_name: "Grace".to_string(),
+        first_name: String::new(),
+        last_name: String::new(),
+        password: password(),
+        invitation_token: None,
+        client_ip: None,
     }
 }
 
@@ -247,20 +275,153 @@ async fn a_breach_lookup_takes_no_permit_and_obeys_its_timeout() {
     assert_eq!(s.gate.available_permits(), 1);
 }
 
+type Change = tokio::task::JoinHandle<Result<(), IdentityError>>;
+
+fn change(s: &Arc<Setup>, user: &UserId) -> Change {
+    let (s, user) = (Arc::clone(s), user.clone());
+    tokio::spawn(async move {
+        let change = s.identity.set_password(&s.realm, &user, password());
+        s.gate.admitted(change).await.expect("admitted")
+    })
+}
+
+async fn lookups(s: &Setup, expected: u32) {
+    poll::eventually(SOON, async || {
+        match s.lookup.lookups.load(Ordering::SeqCst) {
+            n if n == expected => Ok(()),
+            n => Err(n),
+        }
+    })
+    .await;
+}
+
+fn refused(result: &Result<(), IdentityError>) -> bool {
+    matches!(result, Err(IdentityError::KdfOverloaded { .. }))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_finds_every_waiting_place_taken_is_refused_and_keeps_no_permit() {
+    let s = Arc::new(setup());
+    s.lookup.barrier.set_closed(true);
+    let mut waiting = Vec::new();
+    for (i, user) in s.others.iter().enumerate() {
+        waiting.push(change(&s, user));
+        lookups(&s, u32::try_from(i + 1).expect("count")).await;
+    }
+    assert_eq!(waiting.len(), 64);
+
+    let extra = change(&s, &s.user).await.expect("join");
+
+    assert!(refused(&extra), "{extra:?}");
+    assert_eq!(s.gate.available_permits(), 1, "sign-ins go on");
+    s.lookup.barrier.set_closed(false);
+    for change in waiting {
+        change.await.expect("join").expect("password set");
+    }
+    change(&s, &s.user)
+        .await
+        .expect("join")
+        .expect("a place is free again");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_account_waits_for_one_breach_lookup() {
+    let s = Arc::new(setup());
+    s.lookup.barrier.set_closed(true);
+    let first = change(&s, &s.user);
+    lookups(&s, 1).await;
+
+    let second = change(&s, &s.user).await.expect("join");
+
+    assert!(refused(&second), "{second:?}");
+    let other = change(&s, &s.others[0]);
+    lookups(&s, 2).await;
+    s.lookup.barrier.set_closed(false);
+    first.await.expect("join").expect("password set");
+    other.await.expect("join").expect("password set");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_required_update_that_waits_makes_no_other_request_wait() {
+    let s = Arc::new(setup());
+    s.identity
+        .set_password(&s.realm, &s.user, password())
+        .await
+        .expect("set password");
+    s.lookup.barrier.set_closed(true);
+    let update = || {
+        let s = Arc::clone(&s);
+        tokio::spawn(async move {
+            let new = CleartextPassword::from_string("a brand new passphrase".to_string());
+            let expires = Timestamp::from_micros(i64::MAX);
+            let update = s.identity.complete_required_password_update(
+                &s.realm,
+                &s.user,
+                "one session",
+                expires,
+                password(),
+                new,
+            );
+            s.gate.admitted(update).await.expect("admitted")
+        })
+    };
+    let first = update();
+    lookups(&s, 2).await;
+
+    let second = update().await.expect("join");
+
+    assert!(refused(&second), "{second:?}");
+    assert_eq!(s.gate.available_permits(), 1);
+    s.lookup.barrier.set_closed(false);
+    first.await.expect("join").expect("password set");
+}
+
+fn sign_up(s: &Arc<Setup>, email: &str) -> Change {
+    let (s, email) = (Arc::clone(s), email.to_string());
+    tokio::spawn(async move {
+        let request = registration(&email);
+        let sign_up = s.identity.register_user(&s.realm, request);
+        let done = s.gate.admitted_to_create(sign_up).await.expect("admitted");
+        done.map(|_| ())
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_up_that_waits_for_the_network_holds_no_create_permit() {
+    init_user_create_gate(UserCreateGateConfig {
+        max_in_flight: 1,
+        max_queue_wait: Duration::from_millis(50),
+        retry_after: Duration::from_secs(1),
+    });
+    let creates = user_create_gate();
+    let s = Arc::new(setup());
+    s.lookup.barrier.set_closed(true);
+    let first = sign_up(&s, "grace@example.com");
+    lookups(&s, 1).await;
+    let second = sign_up(&s, "alan@example.com");
+    lookups(&s, 2).await;
+
+    let admin = creates.admit().await.expect("an administrator can create");
+    assert_eq!(s.gate.available_permits(), 1);
+    s.lookup.barrier.set_closed(false);
+    for sign_up in [first, second] {
+        let shed = sign_up.await.expect("join");
+        assert!(refused(&shed), "created a user without a permit: {shed:?}");
+    }
+    drop(admin);
+    sign_up(&s, "grace@example.com")
+        .await
+        .expect("join")
+        .expect("registered");
+    assert_eq!(creates.available_permits(), 1);
+    assert_eq!(s.gate.available_permits(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_registration_looks_its_password_up_once() {
     let s = setup();
-    let request = RegisterUserRequest {
-        email: "grace@example.com".to_string(),
-        display_name: "Grace".to_string(),
-        first_name: String::new(),
-        last_name: String::new(),
-        password: password(),
-        invitation_token: None,
-        client_ip: None,
-    };
     s.identity
-        .register_user(&s.realm, request)
+        .register_user(&s.realm, registration("grace@example.com"))
         .await
         .expect("register");
     assert_eq!(s.lookup.lookups.load(Ordering::SeqCst), 1);

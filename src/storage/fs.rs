@@ -152,19 +152,20 @@ impl Fs for RealFs {
         // inode is written once — to a temp file, fsync'd, then published by an
         // atomic rename — and no writer ever mutates it afterwards.
         //
-        // A path CAN be reused. `compact_partial` renames its merge output over
-        // the run's highest-numbered file (audit 2026-08-28 §4.21#6), so the
-        // name `{num:06}.sst` may point at a different inode afterwards.
-        // `rename(2)` replaces the directory entry; it does not write through to
-        // the inode this mapping holds. The replaced inode stays alive, with its
-        // pages intact, until the last reference — this mapping among them — is
-        // dropped. So the mapped range is stable for as long as this
-        // `FileBacking` (and the `SstReader` owning it) lives, even when the
-        // path it was opened from now resolves elsewhere.
+        // A path can be reused: the name may point at a different inode later.
+        // `rename(2)` and `unlink(2)` change the directory entry and do not
+        // write through to the inode this mapping holds. That inode stays
+        // alive, with its pages intact, until the last reference — this mapping
+        // among them — is dropped.
         //
         // The one shape this argument does NOT cover is a truncation of the live
         // inode. Nothing in the storage engine truncates an SST; a `set_len` on
         // a published SST would make every existing mapping fault with SIGBUS.
+        //
+        // The WAL is written in place, so its mapping is short-lived: only the
+        // open of the store maps it, before any writer exists, and drops the
+        // mapping before the file is truncated or appended to. The directory
+        // lock keeps every other Hearth process out.
         let mmap = unsafe { memmap2::Mmap::map(&file)? };
         Ok(FileBacking::Mmap(mmap))
     }
@@ -178,11 +179,7 @@ impl Fs for RealFs {
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<std::path::PathBuf>> {
-        let entries = std::fs::read_dir(path)?
-            .filter_map(std::result::Result::ok)
-            .map(|entry| entry.path())
-            .collect();
-        Ok(entries)
+        whole_listing(std::fs::read_dir(path)?.map(|entry| Ok(entry?.path())))
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {
@@ -202,5 +199,38 @@ impl Fs for RealFs {
     #[cfg(not(unix))]
     fn sync_dir(&self, _dir: &Path) -> io::Result<()> {
         Ok(())
+    }
+}
+
+fn whole_listing(
+    entries: impl Iterator<Item = io::Result<std::path::PathBuf>>,
+) -> io::Result<Vec<std::path::PathBuf>> {
+    entries.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_directory_entry_fails_the_whole_listing() {
+        let entries = [
+            Ok(std::path::PathBuf::from("000002.sst")),
+            Err(io::Error::from_raw_os_error(5)),
+            Ok(std::path::PathBuf::from("000001.sst")),
+        ];
+        let err = whole_listing(entries.into_iter()).expect_err("a short list must not pass");
+        assert_eq!(err.raw_os_error(), Some(5));
+    }
+
+    #[test]
+    fn a_complete_listing_has_every_entry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in ["a", "b", "c"] {
+            std::fs::write(dir.path().join(name), "x").expect("write");
+        }
+        let mut names = RealFs.read_dir(dir.path()).expect("read_dir");
+        names.sort();
+        assert_eq!(names, ["a", "b", "c"].map(|n| dir.path().join(n)));
     }
 }

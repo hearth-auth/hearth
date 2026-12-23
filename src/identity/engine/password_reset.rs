@@ -283,7 +283,7 @@ impl EmbeddedIdentityEngine {
         let key = keys::encode_password_reset_token(&token_hash);
 
         let lock = self.token_redemption_lock(&token_hash);
-        let _guard = lock.lock().expect("token_redemption_lock poisoned");
+        let _guard = Self::redeem_alone(&lock)?;
 
         let bytes = self
             .storage

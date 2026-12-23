@@ -19,6 +19,7 @@ the guide once the incident is closed.
 |---|---|
 | `ERROR storage: ChecksumMismatch` on startup, single SST file affected | [SST corruption recovery](#sst-corruption-recovery) |
 | `ERROR storage: WAL replay: CRC mismatch with trailing data` on startup | [WAL torn-write recovery](#wal-torn-write-recovery) |
+| `the files of data directory '…' are not the ones the store wrote last` | [Missing or replaced store file](#missing-or-replaced-store-file) |
 | `ERROR storage: data directory '…' is already locked by another process` | [Data directory already locked](#data-directory-already-locked) |
 | `ERROR storage: torn Raft snapshot restore detected: marker file '…'` | [Torn Raft snapshot restore](#torn-raft-snapshot-restore) |
 | Cluster will not elect a leader / followers refuse to join | [Raft divergence and split-brain](#raft-divergence-and-split-brain) |
@@ -65,7 +66,7 @@ yourself about to break one, stop and escalate before continuing.
 
 ### Failure shape
 
-On startup, Hearth opens every SST file in `data/sst/` and verifies the
+On startup, Hearth opens every SST file in the data directory and verifies the
 CRC32 of its decrypted contents. A mismatch surfaces as:
 
 ```
@@ -95,7 +96,7 @@ This usually indicates one of:
    the byte offset within the file. Find the file by running:
 
    ```bash
-   ls -la /var/lib/hearth/data/sst/*.sst
+   ls -la /var/lib/hearth/data/*.sst
    # Compare mtimes against the time the error first appeared
    ```
 
@@ -135,14 +136,18 @@ This usually indicates one of:
 
 4. **If no backup is available**, you must accept the data loss in the
    corrupted SST and let Hearth scan the remaining tiers to converge.
-   Move the corrupt file aside and restart:
+   Move the corrupt file aside, remove its line from `MANIFEST`, and restart.
+   For the file `000012.sst`:
 
    ```bash
-   mv /var/lib/hearth/data/sst/<corrupt-file>.sst \
-      /var/lib/hearth/data.pre-recovery.<timestamp>/
+   mv /var/lib/hearth/data/000012.sst /var/lib/hearth/data.pre-recovery.<timestamp>/
+   sed -i '/^sst 12 /d' /var/lib/hearth/data/MANIFEST
 
    systemctl start hearth
    ```
+
+   The deletions that lived in that file are gone too, so a deleted user or a
+   removed role can come back. Check the users and roles after the start.
 
    Any keys whose only durable copy lived in that SST are gone. The
    prefix scans that converge cleanly without the file are: any key range
@@ -169,6 +174,53 @@ This usually indicates one of:
 
 ---
 
+## Missing or replaced store file
+
+### Failure shape
+
+The file `MANIFEST` in the data directory lists the files of the store: the
+write-ahead log (`hearth.wal`) and each SST, with a fingerprint. At startup
+Hearth compares the directory with this list. It refuses to start when a listed
+file is missing, or is another file than the one it wrote:
+
+```
+the files of data directory '/var/lib/hearth/data' are not the ones the store wrote last:
+000012.sst is missing. Refusing to start, because deleted data could come back or acknowledged
+writes could be missing.
+```
+
+The usual cause is an incomplete copy of the data directory, a copy taken while
+Hearth was running, or a file from an older copy.
+
+The message can also name `MANIFEST` itself (`the MANIFEST file is missing`,
+`cannot be used`), or say that `FORMAT says store format 6, but there is a MANIFEST
+file`. The last one means that an old `FORMAT` file, or a whole older copy, was put
+into a directory that Hearth had already upgraded.
+
+An SST that is not in `MANIFEST` does not stop the start. Hearth does not read
+it and logs a warning with its name.
+
+### Recovery steps
+
+1. **Stop the server** and keep a copy of the directory as it is.
+2. **Put the right file back** from the place the directory was copied from. Copy
+   the whole directory, `MANIFEST` included, while Hearth is stopped. Do not mix
+   files from two copies.
+3. **If the file is lost,** restore a backup into a new data directory. See
+   [Full-restore procedure](#full-restore-procedure).
+4. **If there is no backup,** accept the loss: remove the line of the missing file
+   from `MANIFEST` (`sst 12 …` for `000012.sst`, `wal …` for `hearth.wal`) and
+   start. Writes and deletions that were only in that file are gone, so a deleted
+   user or a removed role can come back. Check the users and roles after the start.
+
+**A lost or damaged `MANIFEST` cannot be made again.** The SSTs do not say in which
+order they are read, so a list made by hand can bring back old values and deleted
+records. Put back the `MANIFEST` of the same copy as the other files, or restore a
+backup into a new data directory. Do not set `FORMAT` back to 6 to make Hearth build
+the list again: it would take a wrong order without a message.
+
+---
+
 ## WAL torn-write recovery
 
 ### Failure shape
@@ -186,6 +238,21 @@ This is **handled automatically**: Hearth's WAL reader (see
 `src/storage/wal.rs:656`) stops at the first CRC failure and truncates
 everything after the last fully-verified record. Operators do not
 intervene for the normal torn-write case.
+
+A power loss can also leave a run of zero bytes at the end of the WAL. Hearth
+drops it in the same way.
+
+### When Hearth refuses to start
+
+If complete records follow the damaged part, the damage is not a torn tail:
+
+```
+WAL segment is corrupt at byte offset N, but valid records follow it
+```
+
+Hearth stops, whatever the length of the damaged part, and leaves the file as it
+is, because truncation would discard acknowledged writes. Copy the data directory
+first, then restore the latest backup.
 
 ### When operator action is required
 
@@ -217,15 +284,16 @@ that moment (a full disk, a failing device) can still leave the header short.
 You see this at startup:
 
 ```
-WARN storage: WAL recovery: header is shorter than one complete header
-              (write fault during segment creation or rotation) —
+WARN storage: WAL recovery: header is incomplete (write fault or power
+              loss during segment creation or rotation) —
               re-initialising an empty segment; no record can be lost
               because the record region starts at byte 82
 ```
 
 This is **handled automatically**, and it loses nothing. Records begin at byte
 82, and the shortest record is 24 bytes, so a segment of 81 bytes or fewer holds
-no record at all. Hearth re-initialises it as an empty segment and starts.
+no record at all. The same is true of a segment of exactly 82 zero bytes, which a
+power loss can leave. Hearth re-initialises it as an empty segment and starts.
 
 If the fault happened during a *rotation*, the writes that segment held were
 already flushed to an SST before the truncation, so they are still on disk.
@@ -252,6 +320,10 @@ that one does hold records.
 A write fault in the WAL fences it. A fenced node serves reads normally and
 refuses **every** write, because bytes written after a torn record are discarded
 on replay: acknowledging them would acknowledge data that recovery throws away.
+Writes that were already waiting when the fault happened are refused too. The node
+also stops flushing its memtable, on shutdown too, because the memtable holds the
+refused writes. The log then says `memtable flush on shutdown failed; the WAL still
+holds every acknowledged write`, which is expected.
 
 You see this once, when it engages:
 
@@ -644,22 +716,16 @@ tokens fail. Never use a window after a compromise.
    its local signing-key and token-claims caches when it sees the epoch
    move. You do not need to restart the other nodes.
 
-2. **Force re-issuance of all in-flight tokens.** Existing access tokens
-   stay valid until they hit `exp`. To invalidate all active sessions
-   immediately, bump the session version for the realm — clients will
-   re-authenticate against the new key on their next request:
+2. **Know when tokens signed by the old key stop working.** After a
+   revoking rotation Hearth refuses them at once, access tokens and refresh
+   tokens alike, so every app has to sign its users in again. A resource
+   server that checks tokens by itself refuses them once it has fetched the
+   new JWKS: restart it, or clear its JWKS cache, if you cannot wait for the
+   cache to expire.
 
-   ```bash
-   curl -s -X POST \
-     -H "Authorization: Bearer $ADMIN_TOKEN" \
-     -H "X-Realm-ID: <realm-uuid>" \
-     https://auth.example.com/admin/realms/<realm-uuid>/sv-bump-all
-   # Returns: {"bumped":<n>}
-   # Returns 404 if session versioning is disabled for this realm.
-   ```
-
-   Also requires `hearth.realm.admin`. This is a heavy operation — it
-   generates one delta entry per active session.
+   A rotation does not end browser sign-ins. To end one, revoke the session
+   with `DELETE /admin/sessions/{id}` (list a user's sessions with
+   `GET /admin/users/{id}/sessions`).
 
 3. **Verify rotation took effect.** After a revoking rotation the
    realm's JWKS carries only the new key. After a rotation with a

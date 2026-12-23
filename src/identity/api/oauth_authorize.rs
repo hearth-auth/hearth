@@ -37,6 +37,12 @@ pub trait AuthorizeEngine: Send + Sync {
         bearer: &TokenClaims,
     ) -> Result<AuthorizationResponse, IdentityError>;
 
+    fn session_signed_in_at(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<crate::core::Timestamp>, IdentityError>;
+
     fn verify_jar(
         &self,
         realm_id: &RealmId,

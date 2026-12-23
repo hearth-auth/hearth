@@ -48,6 +48,19 @@ pub fn cap_federation_leeway(requested: Option<u32>) -> u32 {
     )
 }
 
+pub(super) fn check_provider(
+    idp_name: &str,
+    provider: &FederationProviderYaml,
+) -> Result<(), IdentityError> {
+    build_idp_config(
+        &RealmId::new(Uuid::nil()),
+        &crate::core::IdpId::new(Uuid::nil()),
+        idp_name,
+        provider,
+    )
+    .map(|_| ())
+}
+
 fn build_idp_config(
     realm_id: &RealmId,
     idp_id: &crate::core::IdpId,
@@ -149,6 +162,8 @@ fn build_idp_config(
         client_secret: FederationSecret::new(provider.client_secret.clone().unwrap_or_default()),
         claim_mappings: provider.claim_mappings.clone().unwrap_or_default(),
         leeway_seconds: cap_federation_leeway(provider.leeway_seconds),
+        sign_authn_requests: false,
+        portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
         apple: apple_cfg,
@@ -251,6 +266,8 @@ fn build_saml_idp_config(
         client_secret: FederationSecret::new(cert),
         claim_mappings: attribute_map,
         leeway_seconds: crate::identity::federation::IdpConfig::default_leeway_seconds(),
+        sign_authn_requests: provider.sign_authn_requests.unwrap_or(false),
+        portal_sign_in: provider.portal_sign_in.unwrap_or(false),
         want_assertions_signed: provider.want_assertions_signed.unwrap_or(false),
         trust_asserted_email: provider.trust_asserted_email.unwrap_or(false),
         apple: None,

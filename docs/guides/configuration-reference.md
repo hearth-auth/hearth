@@ -99,6 +99,14 @@ realms:
 
 A referenced variable that is **not set** is a **startup error** — there is no silent fallback. This prevents accidental deployment with missing secrets.
 
+## The Config Editor in the Console
+
+The editor (**Settings → Config Editor**) opens a copy of `hearth.yaml`. You can edit it, check it, compare it with the file on the server and download it. The console does not write the file. Put the downloaded file on the server, then reload (`hearth config reload`) or restart.
+
+- A secret that is written into the file as a literal value shows as `<hidden-secret>`, on the page and in the download. So do the values of `observability.otlp.headers` and the user part of a URL (`https://user:password@host`). Put your value back before you use the file: Hearth refuses a file that still holds `<hidden-secret>`. A `${VAR}` reference shows as it is written.
+- The check uses the server's environment variables, but its answer never holds their values. When a value from the environment is not valid, the answer names the key only. Run `hearth config validate` on the server for the details.
+- If the edited file does not declare a realm that exists, the check names it. Hearth archives such a realm when you apply the file, and its users are signed out.
+
 ## Strict Key Validation
 
 All configuration structs reject **unknown keys** at startup. A misspelled or removed key in `hearth.yaml` is a hard parse error — Hearth will refuse to start rather than silently ignoring it.
@@ -125,6 +133,8 @@ Duration fields accept human-readable strings with a single suffix:
 | `d`    | days    | `"7d"`   | 7 days             |
 
 No spaces between the number and suffix. Fractional values are not supported — use a smaller unit instead (e.g. `"90s"` not `"1.5m"`).
+
+A duration is more than zero and at most 100 years. Hearth refuses to load a file with a zero, a negative or an unreadable duration. The one exception is `token.signing_key_rotation_grace_period`, which accepts `"0s"`. To turn a protection off, use its own switch, for example `enabled: false`.
 
 ---
 
@@ -422,7 +432,7 @@ Together, `max_connections_per_ip`, `header_read_timeout_secs` and `tls_handshak
 
 #### `operational.user_create`
 
-Admission limit for user creation (#446). Every route that creates users takes a permit first: `POST /admin/users`, `POST /users`, `POST /admin/users/bulk` (`create`), `POST /admin/users/import`, SCIM `POST /Users` (under `/realms/{realm_name}/scim/v2` or `/scim/v2`), self-registration (`POST /ui/register` and its realm-scoped twin), and the admin console's create-user form and CSV imports. A bulk call, a JSON import or a CSV import takes one permit for the whole batch. A create waits for a permit without holding a thread, for at most `max_queue_wait_ms`; past that it is shed with **`503 Service Unavailable` + `Retry-After`** (REST body: `"error": "user_create_overloaded"`, `"error_code": "HEARTH_RATE_LIMITED"`; SCIM: a SCIM error with status `503`). Creating a user hashes no password, so it takes no KDF permit (`security.password.kdf`); without this limit a provisioning job or SCIM sync could fill the blocking thread pool that password hashing shares and slow sign-in for everyone. A self-registration takes this permit only after it holds its KDF permit, and does not wait for it: with every permit in use it is shed with `503` + `Retry-After` at once. So a surge of sign-ins cannot use up this limit. The one exception is the breach lookup of a registration: it gives the KDF permit back while it waits for the network and then waits for a new one, with the create permit in its hand. At most 64 lookups do this at once.
+Admission limit for user creation (#446). Every route that creates users takes a permit first: `POST /admin/users`, `POST /users`, `POST /admin/users/bulk` (`create`), `POST /admin/users/import`, SCIM `POST /Users` (under `/realms/{realm_name}/scim/v2` or `/scim/v2`), self-registration (`POST /ui/register` and its realm-scoped twin), and the admin console's create-user form and CSV imports. A bulk call, a JSON import or a CSV import takes one permit for the whole batch. A create waits for a permit without holding a thread, for at most `max_queue_wait_ms`; past that it is shed with **`503 Service Unavailable` + `Retry-After`** (REST body: `"error": "user_create_overloaded"`, `"error_code": "HEARTH_RATE_LIMITED"`; SCIM: a SCIM error with status `503`). Creating a user hashes no password, so it takes no KDF permit (`security.password.kdf`); without this limit a provisioning job or SCIM sync could fill the blocking thread pool that password hashing shares and slow sign-in for everyone. A self-registration takes this permit only after it holds its KDF permit, and does not wait for it: with every permit in use it is shed with `503` + `Retry-After` at once. So a registration never holds a create permit while it waits for a KDF permit, and a surge of sign-ins cannot use up this limit. While a registration waits for the breach lookup of its password, it holds neither permit; after the lookup it takes both again, in the same order, and is shed if no create permit is free. At most 64 password changes and registrations wait for a breach lookup at once, and one per account; the next one is shed with `503` + `Retry-After`.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -593,10 +603,10 @@ JWT issuance parameters.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `issuer` | string | `oidc.issuer` | The `iss` claim value. Defaults to `oidc.issuer` when omitted. Set this only if your token issuer differs from the OIDC issuer. |
-| `audience` | string | `"hearth"` | The `aud` claim of an access token when the client names no `resource`. Every SDK checks `hearth` by default. To give an API its own audience, register it as a protected resource; its clients then request tokens with `resource=<its URI>`. |
+| `audience` | string | `"hearth"` | The `aud` claim of an access token when the client names no `resource`. Every SDK checks `hearth` by default. To give an API its own audience, register it as a protected resource; its clients then request tokens with `resource=<its URI>`. Such a token names that API alone and works there only: Hearth's own APIs, UserInfo included, answer it with `401`. A client that needs both asks for two tokens. |
 | `access_token_ttl` | duration | `"15m"` | Access token lifetime. |
 | `refresh_token_ttl` | duration | `"7d"` | Refresh token lifetime. |
-| `signing_key_rotation_grace_period` | duration | longest refresh-token TTL in the config (`"7d"` unless overridden) | How long a **config-driven** rotation (`realms.<name>.rotate_signing_key: true`, applied at startup) keeps the outgoing Ed25519 key in JWKS and accepts tokens signed with it. Defaulting to the refresh-token lifetime stops a planned rotation invalidating refresh tokens that have not reached their own `exp`; a shorter explicit value is honoured but logs a startup warning. Maximum `30d`. Does **not** apply to `POST /admin/realms/{id}/rotate-signing-key`, whose default is `0` — a revoking rotation, the remedy for a leaked key. |
+| `signing_key_rotation_grace_period` | duration | longest refresh-token TTL in the config (`"7d"` unless overridden) | How long a **config-driven** rotation (`realms.<name>.rotate_signing_key: true`, applied at startup) keeps the outgoing Ed25519 key in JWKS and accepts tokens signed with it. Defaulting to the refresh-token lifetime stops a planned rotation invalidating refresh tokens that have not reached their own `exp`; a shorter explicit value is honoured but logs a startup warning. Maximum `30d`. `"0s"` drops the outgoing key at once. Does **not** apply to `POST /admin/realms/{id}/rotate-signing-key`, whose default is `0` — a revoking rotation, the remedy for a leaked key. |
 | `claims_cache_max` | integer | `65536` | Maximum entries in the in-process token-claims cache on the `validate_token` hot path. A cache hit skips the Ed25519 verify + JSON parse. The cache is TTL-aware and evicts expired, then soonest-to-expire, entries once full (rather than refusing inserts), so the fast path stays reachable in steady state. Size this to the expected number of distinct access tokens validated concurrently; values are clamped to at least `1`. |
 
 ```yaml
@@ -1143,7 +1153,7 @@ Staged capability gate for agent authentication. Features are enabled per-capabi
 |-------|------|---------|-------------|
 | `capabilities.identity` | bool | `false` | **Phase A.** Agent identity surface: `POST/GET/PATCH/DELETE /v1/agents`, credential management (`/v1/agents/{id}/credentials/keys`, `/v1/agents/{id}/credentials`), and `GET /.well-known/agent.json`. |
 | `capabilities.approval` | bool | `false` | **Phase B+C.** Approval request lifecycle and tool-level permissions. Adds `POST/GET /v1/approval-requests`, `POST /v1/approval-requests/{id}/approve`, `POST /v1/approval-requests/{id}/deny`, and `POST /v1/tools/invoke`. Requires `identity: true`. |
-| `capabilities.advanced` | bool | `false` | **Phase D.** Attenuating Authorization Tokens (AATs), transaction tokens, cross-realm trust policies, and SPIFFE/mTLS workload identity. Adds `/v1/aats`, `/v1/transaction-tokens`, `/v1/spiffe-mappings`, `/v1/cross-realm-policies`. Requires `identity: true`. |
+| `capabilities.advanced` | bool | `false` | **Phase D.** Attenuating Authorization Tokens (AATs), transaction tokens, and cross-realm trust policies. Adds `/v1/aats`, `/v1/transaction-tokens`, `/v1/cross-realm-policies`. Requires `identity: true`. |
 
 All three capabilities default to `false` and all routes in each group return 404 (not 401) when the capability is disabled, preventing route fingerprinting (HEA-1138).
 
@@ -1152,7 +1162,7 @@ agent_auth:
   capabilities:
     identity: true    # Phase A — /v1/agents, /.well-known/agent.json
     # approval: true  # Phase B+C — /v1/approval-requests, /v1/tools/invoke
-    # advanced: true  # Phase D — /v1/aats, /v1/transaction-tokens, SPIFFE, cross-realm
+    # advanced: true  # Phase D — /v1/aats, /v1/transaction-tokens, cross-realm
 ```
 
 > **See also:** `openspec/specs/agent-identity/spec.md` for the full milestone map, normative phase definitions, and current implementation status.
@@ -1208,8 +1218,7 @@ Each realm entry supports:
 | `web` | object | — | Per-realm UI theme overrides. |
 | `auth` | object | — | Per-realm auth policy (MFA, password policy, rate limits, token TTLs, self-registration, and DCR). |
 | `applications` | map | — | Declarative OAuth 2.0 client definitions. |
-| `organizations` | map | — | Declarative organization definitions. |
-| `breach_check` | object | — | HIBP k-anonymity breach check on every password set/change. See below. |
+| `audit` | object | — | How long this realm keeps audit events. |
 
 ### `realms.<name>.email`
 
@@ -1218,6 +1227,34 @@ Each realm entry supports:
 | `branding.accent_color` | string | Override the email accent color for this realm. |
 | `branding.support_email` | string | Override the support email shown in footers. |
 | `branding.custom_footer_text` | string | Override the email footer text. |
+| `templates.<kind>` | object | Your own text for one kind of mail: `verification`, `password_reset`, `welcome` or `invitation`. |
+
+Each template holds `subject`, `html_body` and `text_body`. A part that you leave out keeps the built-in text.
+
+| Kind | Placeholders | A body must contain |
+|------|--------------|---------------------|
+| `verification` | `{{verification_url}}` | `{{verification_url}}` |
+| `password_reset` | `{{reset_url}}` | `{{reset_url}}` |
+| `welcome` | `{{user_email}}`, `{{set_password_url}}` | — |
+| `invitation` | `{{accept_url}}`, `{{org_name}}`, `{{inviter_email}}` | `{{accept_url}}` |
+
+Every kind also has `{{product_name}}`, `{{support_email}}` and `{{custom_footer_text}}`. An unknown kind, an unknown placeholder, or a body without its link stops startup, and `hearth config validate` reports it.
+
+```yaml
+realms:
+  my-realm:
+    email:
+      templates:
+        verification:
+          subject: "Confirm your e-mail address"
+          text_body: "Confirm: {{verification_url}}"
+```
+
+### `realms.<name>.audit`
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `retention_days` | integer | `90` | The daily prune deletes audit events older than this. `0` keeps events for ever. `quotas.max_audit_rows` still applies. |
 
 ### `realms.<name>.security`
 
@@ -1271,6 +1308,11 @@ realms:
 |-------|------|-------------|
 | `theme` | string | Named theme override for this realm's UI sessions. |
 | `custom_css` | string | Path to a CSS file for this realm's UI sessions. Same validation as `branding.custom_css`; served at `GET /ui/static/realm-theme/{realm_id}`. |
+| `product_name` | string | Product name on this realm's sign-in page. |
+| `primary_color` | string | Color of buttons and links on this realm's pages, `#RGB` or `#RRGGBB`. It replaces the accent colors of `theme`. Text on buttons stays dark, so choose a light or medium color. For mail, set `email.branding.accent_color`. |
+| `logo_file` | string | Path to this realm's logo for its pages: `.svg`, `.png` or `.jpg`, at most 1 MiB. Served at `GET /ui/static/realm-logo/{realm_id}`. A file that cannot be read stops startup. Mail keeps the logo of `branding.logo_url`. |
+
+These settings are read at startup. Restart Hearth after you change them.
 
 ### `realms.<name>.auth`
 
@@ -1279,6 +1321,10 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `mfa_required` | bool | inherits `auth.mfa_required`; `true` when both are unset | Whether MFA is required for all users in this realm. The realm value wins over the global value. MFA is required by default; set `false` to opt out. The YAML loader records `mfa_required: true` on a realm when both values are absent. This holds under `serve --dev` too. When it is `false`, startup logs one `WARN` that names the realm, and the realm page in the admin console shows "MFA is disabled for this realm". The system realm always requires MFA. Only a user-verified passkey, a TOTP code or a recovery code satisfies MFA. Email OTP and magic links do not. After a password and email OTP, the user must enrol a passkey or TOTP (`ENROLL_MFA`). |
+| `mfa_required_roles` | list | — | Names of roles whose holders must use MFA, also when `mfa_required` is `false`. It does not matter how a user holds the role: directly, through a group, through a parent role, or in an organization. A role that no one holds has no effect, so check the spelling. |
+| `default_required_actions` | list | `[]` | Actions that every new user must complete at the first sign-in: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`. Existing users do not change. |
+| `email_code.ttl` | duration | `"10m"` | How long a sign-in code sent by e-mail is valid. From `"1s"` to `"1h"`. |
+| `email_code.max_attempts` | integer | `5` | Wrong tries before an e-mail code stops working. From 1 to 10. |
 | `passkey_requires_mfa` | bool | `false` | Whether passkey (WebAuthn) login still requires a TOTP challenge. Passkeys are inherently multi-factor, but regulated environments (healthcare, finance) may require an additional TOTP step. When `true` and the user has TOTP enrolled, passkey login redirects to the MFA challenge page. When `true` but the user has no TOTP enrolled, login proceeds normally. |
 | `mfa_methods` | list | inherits `auth.mfa_methods` | Allowed MFA methods: `"totp"`, `"webauthn"`, `"email_otp"`. When set, only the listed methods may be **enrolled or presented**; a request to enrol or verify a method not in the list is refused with `HEARTH_MFA_METHOD_NOT_ALLOWED` (HTTP 403). This applies to factors users already hold — dropping a method from the list stops it working for them, so check the list names every factor in use before narrowing it. Absent (here and globally) = all methods allowed. Unknown method names (including `"sms"`, removed in 3.0.0) are refused. When the realm requires MFA and the list is set (here or inherited), it must include `"totp"` or `"webauthn"`. A list with only `"email_otp"` is a validation error that stops startup. |
 | `allowed_auth_methods` | list | — | Allowed login methods: `"password"`, `"magic_link"`, `"passkey"`. |
@@ -1297,6 +1343,7 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 | `require_uppercase` | bool | — | Require at least one uppercase letter. |
 | `require_number` | bool | — | Require at least one digit. |
 | `require_special` | bool | — | Require at least one special character. |
+| `breach_check` | bool | `true` | Refuse a new password that is in the Have I Been Pwned list. Only the first 5 characters of the password's SHA-1 hash leave the server. If the service does not answer, the password is accepted and Hearth writes a `breach_check_unavailable` audit event. Set `false` on a server without internet access. |
 
 #### `realms.<name>.auth.token`
 
@@ -1369,7 +1416,7 @@ realms:
 
 Controls Dynamic Client Registration (RFC 7591) for this realm — whether third-party applications may self-register OAuth clients via `POST /register`. When absent, DCR defaults to `disabled` and only admins may create clients via the admin API.
 
-The DCR policy can also be changed at runtime without restarting the server via `PATCH /admin/realms/{realm_id}/config` with `{"dcr_policy": "disabled"|"open"|"authenticated"|null}`. A `null` value resets to the `hearth.yaml` value.
+The policy comes from this file only. To change it, edit `hearth.yaml` and reload.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1390,38 +1437,6 @@ realms:
 
 > **Security note:** `open` DCR allows any caller to register an OAuth client without authentication — suitable only for developer sandboxes and internal networks. Use `authenticated` when DCR must be available in production, or `disabled` (the default) if all clients are managed by administrators.
 
-### `realms.<name>.breach_check`
-
-> **Not settable in `hearth.yaml`, and not settable via the admin API.** The realm
-> YAML schema has no `breach_check` key — a config file containing one is rejected at
-> startup by `deny_unknown_fields`. The feature is real and enforced at runtime, but the
-> only way to populate it today is programmatically, by constructing `RealmConfig`
-> in-process (embedded use and tests). The YAML block below is **illustrative of the
-> shape only**. See `tests/docs_config_snippets.rs`.
-
-HIBP Pwned Passwords k-anonymity breach-check configuration. When enabled, every password-set or password-change call queries the [HIBP Range API](https://haveibeenpwned.com/API/v3#PwnedPasswords) before accepting the new credential. Only the first 5 hex characters of the SHA-1 hash are transmitted — no plaintext password or full hash leaves the process.
-
-On API timeout or network error the check **fails open**: the password is accepted and a `breach_check_unavailable` audit event is emitted. This prevents a third-party API outage from locking out all password changes.
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `enabled` | bool | `true` | Query the HIBP k-anonymity Range API on every password set or change. Enabled by default for new realms (NIST SP 800-63B). Existing realms deserialised without this key default to `false` for safe backwards-compatible migration — set `true` explicitly for upgraded realms. |
-| `timeout_ms` | integer | `3000` | HIBP API request timeout in milliseconds. On timeout the call fails open (password accepted, `breach_check_unavailable` audit event emitted). |
-| `hibp_api_key` | string | — | Optional HIBP API key sent as the `hibp-api-key` request header. Required for paid HIBP Enterprise plans. Supply via `${ENV_VAR}` — never commit a plaintext key. |
-
-```yaml
-realms:
-  corp:
-    breach_check:
-      enabled: true
-      timeout_ms: 3000
-      hibp_api_key: "${HEARTH_REALM_CORP_HIBP_API_KEY}"
-```
-
-> **Privacy note:** The k-anonymity model means only the first 5 characters of the SHA-1 hash are sent. The HIBP API returns all hash suffixes matching that prefix; the comparison is done locally. Hearth never sends the full hash or the plaintext password.
-
----
-
 ### `realms.<name>.applications`
 
 Declarative OAuth 2.0 client definitions. Keyed by a **slug** (used to derive a deterministic `client_id` via UUID v5).
@@ -1437,7 +1452,7 @@ Declarative OAuth 2.0 client definitions. Keyed by a **slug** (used to derive a 
 | `access_token_authorization` | *not a YAML key* | `embedded` | **Admin API / admin UI only — not settable in `hearth.yaml`.** Controls how resource servers resolve RBAC permissions for tokens issued to this client. One of: `embedded`, `introspection`, `decision`. Set it via `POST /admin/applications` / `PATCH /admin/applications/{id}` or the client edit form. Putting it under `applications.<slug>` in a config file is rejected at startup by `deny_unknown_fields`. See [Token Authorization Modes](rbac.mdx#token-authorization-modes). |
 | `require_consent` | bool | `true` | Whether users must approve the OAuth consent screen before tokens are issued. Set `false` only for first-party clients you control. |
 | `jwks` | mapping or string | — | The client's public JWK Set (RFC 7517), inline: a YAML mapping `{keys: [...]}` or the same object as a JSON string. Its keys verify the client's `private_key_jwt` assertions and signed request objects (JAR). Public keys only. YAML is authoritative: removing the key removes the client's JWKS on the next reconcile — unless that would leave the client with no credential at all (no secret, no JWKS), which would make it a public client: that change is refused with a warning, reported in the reconcile report, and the application is left unchanged. The REST admin API refuses runtime changes to `jwks`, `assertion_public_key` and `dpop_bound_access_tokens` of a YAML-declared application (`409`). |
-| `access_token_authorization` | string | `embedded` | How the client's tokens deliver RBAC data: `embedded`, `introspection` or `decision` (see [Token Authorization Modes](rbac.mdx#token-authorization-modes)). A client in `introspection` or `decision` mode is a declared resource server: it may introspect every user-session token of the realm that has no `azp`, such as the access tokens an SPA gets from the authorization-code flow. Config load refuses any other value, including the admin API's upper-case spelling. YAML is authoritative: every reconcile applies the value, and an omitted key sets `embedded`. The REST admin API refuses a different mode for a YAML-declared application (`409`). |
+| `access_token_authorization` | string | `embedded` | How the client's tokens deliver RBAC data: `embedded`, `introspection` or `decision` (see [Token Authorization Modes](rbac.mdx#token-authorization-modes)). A client in `introspection` or `decision` mode is a declared resource server: it may introspect every user-session token for Hearth (`aud` `hearth`) of the realm that has no `azp`, such as the access tokens an SPA gets from the authorization-code flow. A token issued for a protected resource is visible to that resource's `introspection_client` (see `protected_resources`). Config load refuses any other value, including the admin API's upper-case spelling. YAML is authoritative: every reconcile applies the value, and an omitted key sets `embedded`. The REST admin API refuses a different mode for a YAML-declared application (`409`). |
 | `require_pkce` | bool | `true` | Whether every authorization request from this client must carry a PKCE `code_challenge` (S256). Set `false` only for a confidential client (`confidential: true` or `jwks`) that cannot send PKCE; for any other client, `false` fails `hearth config validate` and startup. A public client always needs PKCE. With `false`, a request that does carry `code_challenge` is still checked, and a token request that sends `code_verifier` for a code issued without `code_challenge` is refused (`invalid_grant`). YAML is authoritative: the value is re-applied on every reconcile, and the REST admin API refuses a runtime change of a YAML-declared application (`409`). |
 | `dpop_bound_access_tokens` | bool | `false` | RFC 9449 §5.2 client metadata. When `true`, every token request from this client — `authorization_code`, `refresh_token`, `client_credentials`, `jwt-bearer` and `device_code` — must carry a `DPoP` proof, or it is refused with `invalid_dpop_proof`; the issued tokens are bound to the proof key (`cnf.jkt`, `token_type: DPoP`). YAML is authoritative: the value is re-applied on every reconcile. |
 | `id_token_signed_response_alg` | string | `"EdDSA"` | Algorithm this client's **ID tokens** are signed with: `"EdDSA"` or `"RS256"` (case-sensitive; anything else fails `hearth config validate` and startup). `RS256` is for relying parties that only verify the OpenID Connect default; it creates the realm's RSA-3072 ID-token key on first use and publishes it in the realm JWKS. Access and refresh tokens are always EdDSA. Clients registered through Dynamic Client Registration default to `RS256` instead — see [openspec/specs/oidc-provider/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/oidc-provider/spec.md). |
@@ -1467,36 +1482,6 @@ realms:
         grant_types:
           - client_credentials
         # `access_token_authorization` is NOT a YAML key — set it via the admin API.
-```
-
-### `realms.<name>.organizations`
-
-Declarative organization definitions. Keyed by **slug**. Members and invitations are managed at runtime — not via YAML.
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `name` | string | *required* | Human-readable organization name. |
-| `description` | string | — | Optional description. |
-| `config.max_members` | integer | — | Maximum number of members allowed. `null`/omitted means unlimited. |
-| `config.mfa_required` | bool | `false` | Whether every member of this organization must use MFA. It can only tighten the realm policy. It cannot turn MFA off. |
-
-Reconciliation:
-- New slug → organization **created**
-- Existing slug → `name`, `description`, `config` **updated** if changed
-- Removed slug → organization left in place (not archived, since it may have runtime members)
-
-```yaml
-realms:
-  prod:
-    organizations:
-      acme-corp:
-        name: "Acme Corporation"
-        description: "Enterprise customer"
-        config:
-          max_members: 500
-          mfa_required: true
-      beta-testers:
-        name: "Beta Testers"
 ```
 
 ### `realms.<name>.federation`
@@ -1546,10 +1531,10 @@ Each entry under `providers` declares one external identity provider. The `type`
 
 #### Callback URL
 
-The `redirect_uri` Hearth sends upstream is **realm-scoped**:
+The `redirect_uri` Hearth sends upstream names the realm and the provider key:
 
 ```
-{onboarding.base_url}/ui/realms/{realm}/federation/callback
+{onboarding.base_url}/ui/realms/{realm}/federation/callback/{provider key}
 ```
 
 Register that exact string at each upstream provider. The admin Identity
@@ -1686,7 +1671,7 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `protected_resources[].resource_uri` | string | *required* | URI of the protected resource and its identifier. Stored in **canonical form** — scheme and host lowercased, the scheme's default port and trailing slashes dropped, path and query case kept (`HTTPS://MCP.Example.com:443/api/` → `https://mcp.example.com/api`). The canonical form is the token `aud` claim, and an RFC 8693 token exchange may name any spelling of it as `audience` or `resource`; RBAC's resource scope lookup uses the same form. MUST be an absolute URI with a scheme and host, no userinfo, no fragment and no surrounding whitespace, unique within the realm after canonicalization, and — unless the server runs with `--dev` — `https` (loopback included). Config load refuses anything else, naming `protected_resources[i].resource_uri`. |
 | `protected_resources[].display_name` | string | *required* | Shown on consent screens. |
 | `protected_resources[].scopes` | array of scope bundle | `[]` | Resource-local scope bundles. Same shape as the realm-level `scopes` entries. Looked up only when a token request includes `resource = <this URI>`; the realm-level `scopes` block is NOT consulted under a resource. A bundle name starting `mcp:` MUST be `mcp:{category}:{action}` (openspec/specs/mcp-authorization/spec.md), else config load refuses `protected_resources[i].scopes`. |
-| `protected_resources[].introspection_client` | string | *none* | Key of an application (under `applications` / `oauth_clients`) in the same realm that this resource server authenticates as at the introspection endpoint. That client may introspect any access token whose `aud` names this resource — including a token exchanged with `audience=` only, which no other caller can introspect. Config load refuses a key that names no application of the realm (`protected_resources[i].introspection_client`). See `openspec/specs/mcp-authorization/spec.md`. |
+| `protected_resources[].introspection_client` | string | *none* | Key of an application (under `applications` / `oauth_clients`) in the same realm that this resource server authenticates as at the introspection endpoint. That client may introspect any access token whose `aud` names this resource, also one from a token exchange. Config load refuses a key that names no application of the realm (`protected_resources[i].introspection_client`). See `openspec/specs/mcp-authorization/spec.md`. |
 | `oauth_clients[].slug` | string | the client's YAML key | Realm-unique handle that `allowed_clients` gates name. Config load refuses two clients with one slug. Runtime-registered (DCR) clients cannot be named in a gate. |
 
 > **Unknown keys under a mapping are refused at boot.** A misspelled release gate (`first_party_onlyy`, `required_scope`) used to be discarded in silence, leaving the claim on the permissive default and emitting it to every client. The server now refuses to start and names the offending key.
@@ -1929,78 +1914,6 @@ realms:
 
 ---
 
-### `realms.<name>.pre_token_webhook`
-
-> **Not settable in `hearth.yaml`, and not settable via the admin API.** The realm
-> YAML schema has no `pre_token_webhook` key — a config file containing one is rejected
-> at startup by `deny_unknown_fields`. The feature is real and enforced at runtime, but
-> the only way to populate it today is programmatically, by constructing `RealmConfig`
-> in-process (embedded use and tests). The YAML block below is **illustrative of the
-> shape only**. See `tests/docs_config_snippets.rs`.
-
-Call an external HTTP endpoint immediately before issuing an access token. The endpoint
-receives user and session context and may return `extra_claims` that are merged into the
-token. This is the minimal escape hatch for claim-enrichment logic that must run outside
-Hearth (equivalent to Auth0 Actions / Keycloak Token Mappers via HTTP).
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `url` | string | *required* | HTTPS endpoint to POST to. Hearth rejects non-HTTPS URLs in production. |
-| `timeout_ms` | integer | `1000` | Request timeout in milliseconds. Exceeded requests are treated as errors and handled per `on_error`. |
-| `on_error` | string | `fail_closed` | `fail_closed` — token issuance is rejected with an error. `fail_open` — token issuance continues without the extra claims, and a warning is logged. |
-| `hmac_secret` | string | — | HMAC-SHA256 signing key. When set, the request body is signed and `X-Hearth-Signature-256: sha256=<hex>` is added so the endpoint can verify the request is authentic. |
-
-**Security requirements:**
-
-- `hmac_secret` **MUST** be set in production. Without it, any party that can reach your webhook endpoint can forge enrichment responses and inject arbitrary claims into issued tokens.
-- `on_error` defaults to `fail_closed`: a webhook failure stops token issuance. Set `on_error: fail_open` only when a token without the extra claims is acceptable.
-- Supply `hmac_secret` via an environment variable — never commit a plaintext secret.
-- The webhook cannot overwrite reserved JWT claims. Keys silently dropped from `extra_claims`: `sub`, `iss`, `aud`, `exp`, `iat`, `nbf`, `jti`, `sid`, `nonce`, `roles`, `permissions`, `required_actions`, `amr`, `cnf`, `sv`, `oid`, `act`, `azp`, `client_id`, `auth_time`, `acr`. The `act`, `azp`, and `client_id` keys are blocked specifically to prevent a compromised enrichment endpoint from injecting a delegation chain or misrepresenting the authorized party.
-
-```yaml
-realms:
-  corp:
-    pre_token_webhook:
-      url: "https://claims.internal.example.com/enrich"
-      timeout_ms: 500
-      on_error: fail_closed
-      hmac_secret: "${HEARTH_REALM_CORP_WEBHOOK_SECRET}"
-```
-
-**Webhook request body** (POSTed as JSON):
-
-```json
-{
-  "event": "pre_token",
-  "realm_id": "<realm-id>",
-  "user_id": "<user-uuid>",
-  "client_id": "<oauth-client-id>",
-  "grant_type": "authorization_code",
-  "scope": "openid profile",
-  "session_id": "<session-uuid>",
-  "existing_claims": {
-    "roles": ["viewer"],
-    "groups": ["engineering"],
-    "permissions": ["read:reports"]
-  }
-}
-```
-
-**Webhook response** (return JSON with an `extra_claims` object):
-
-```json
-{
-  "extra_claims": {
-    "cost_center": "eng-42",
-    "feature_flags": ["beta_dashboard"]
-  }
-}
-```
-
-Return `2xx` with no body (or `{}`) to issue the token without extra claims. Any non-2xx response is treated as an error and handled per `on_error`.
-
----
-
 ### `realms.<name>.tool_registry`
 
 Declares named tool groups for the realm. Used by the Phase C agent tool-permission grammar (`toolgroup.*` permissions).
@@ -2127,11 +2040,6 @@ realms:
         redirect_uris:
           - "https://portal.example.com/callback"
         grant_types: [authorization_code, refresh_token]
-    organizations:
-      acme:
-        name: "Acme Corp"
-        config:
-          max_members: 100
 
   internal:
     session_ttl: "8h"
@@ -2212,8 +2120,10 @@ Every field's default value at a glance.
 | `realms.<name>.auth.webauthn_attestation` | `require_large_blob` | `false` |
 | `realms.<name>.auth.registration` | `mode` | `"disabled"` |
 | `realms.<name>.auth.dcr` | `mode` | `"disabled"` |
-| `realms.<name>.breach_check` | `enabled` | `true` (new realms); `false` (existing realms migrated without this key) |
-| `realms.<name>.breach_check` | `timeout_ms` | `3000` |
+| `realms.<name>.auth.password_policy` | `breach_check` | `true` |
+| `realms.<name>.auth.email_code` | `ttl` | `"10m"` |
+| `realms.<name>.auth.email_code` | `max_attempts` | `5` |
+| `realms.<name>.audit` | `retention_days` | `90` |
 | `realms.<name>.auth.token` | `password_reset_token_ttl` | `"30m"` |
 | `realms.<name>.auth.token` | `magic_link_ttl` | `"15m"` |
 | `realms.<name>.auth.token` | `set_password_token_ttl` | `"72h"` |

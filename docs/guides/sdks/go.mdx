@@ -375,7 +375,7 @@ if err != nil {
 
 ## Framework middleware
 
-Apply token verification and permission checks to your routes using the adapter that matches your router. All adapters validate the Bearer token, set the verified claims on the request context, and return `401`/`403` on failure.
+Apply token verification and permission checks to your routes using the adapter that matches your router. All adapters validate the Bearer token, set the verified claims on the request context, and return `401` or `403` on failure, or `503` when Hearth's keys cannot be fetched for a local check.
 
 <Tabs groupId="framework">
 <TabItem value="nethttp" label="net/http" default>

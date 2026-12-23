@@ -2124,3 +2124,88 @@ async fn a_backup_without_a_backup_passphrase_is_refused() {
         "the refusal must name HEARTH_BACKUP_PASSPHRASE, got {status}: {body}"
     );
 }
+
+#[tokio::test]
+async fn a_restore_whose_caller_disconnects_is_recorded_with_the_admin() {
+    use std::future::Future as _;
+    use std::io::{Seek as _, Write as _};
+
+    set_master_key();
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = make_admin_token(&h, &realm);
+    let lost = h
+        .identity()
+        .create_user(
+            &realm,
+            &CreateUserRequest {
+                email: "lost@example.com".to_string(),
+                display_name: "Lost".to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("user");
+    let archive = export_archive(&h, &realm, &token).await;
+    h.identity()
+        .delete_user(&realm, lost.id())
+        .expect("delete user");
+
+    let mut file = tempfile::tempfile().expect("tempfile");
+    file.write_all(&archive).expect("write archive");
+    file.rewind().expect("rewind");
+    let admin = hearth::core::UserId::generate();
+    let backup = hearth::backup::OnlineBackup::from(h.identity_arc());
+    let mut restore = Box::pin(backup.restore(hearth::backup::RestoreJob {
+        audit: h.audit_arc(),
+        rbac: h.rbac_arc(),
+        webhooks: h.webhooks_arc(),
+        archive: file,
+        mode: "merge".to_string(),
+        realm_filter: None,
+        dry_run: false,
+        verify_key: Some(test_verify_key()),
+        allow_unsigned: false,
+        allowed_realm: Some(realm.clone()),
+        requested_by: hearth::audit::AuditContext {
+            actor: hearth::audit::Actor::User(admin.clone()),
+            metadata: None,
+        },
+        requested_in: realm.clone(),
+    }));
+    let first = std::future::poll_fn(|cx| std::task::Poll::Ready(restore.as_mut().poll(cx))).await;
+    assert!(first.is_pending(), "the restore must still be running");
+    drop(restore);
+
+    let restored = AuditQuery {
+        action: Some(AuditAction::BackupRestored),
+        ..AuditQuery::for_realm(realm.clone())
+    };
+    let event = hearth_test_support::poll::eventually(std::time::Duration::from_secs(20), || {
+        let found = h.audit().query(&restored).expect("audit query").pop();
+        std::future::ready(found.ok_or("the finished restore must be recorded"))
+    })
+    .await;
+    assert_eq!(event.actor, admin.as_uuid().to_string());
+    let details = event.metadata.expect("details");
+    assert_eq!(details["outcome"], "completed");
+    assert_eq!(details["mode"], "merge");
+
+    let back = h
+        .identity()
+        .get_user(&realm, lost.id())
+        .expect("read user")
+        .expect("the user is back");
+    let of_user: Vec<_> = h
+        .audit()
+        .query(&AuditQuery::for_realm(realm))
+        .expect("audit query")
+        .into_iter()
+        .filter(|e| e.resource_id == back.id().as_uuid().to_string())
+        .filter(|e| e.actor == admin.as_uuid().to_string())
+        .collect();
+    assert!(
+        !of_user.is_empty(),
+        "what the restore changed must name the admin who ran it"
+    );
+}

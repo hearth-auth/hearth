@@ -366,19 +366,6 @@ impl EmbeddedIdentityEngine {
             client.set_client_name(trimmed.to_string());
         }
         if let Some(uris) = &request.redirect_uris {
-            if uris.is_empty() {
-                return Err(IdentityError::InvalidInput {
-                    reason: "redirect_uris cannot be empty".to_string(),
-                });
-            }
-            for uri in uris {
-                if uri.trim().is_empty() {
-                    return Err(IdentityError::InvalidInput {
-                        reason: "redirect URIs must not be empty".to_string(),
-                    });
-                }
-                validation::validate_redirect_uri(uri)?;
-            }
             client.set_redirect_uris(uris.clone());
         }
         if let Some(grant_types) = &request.grant_types {
@@ -389,6 +376,9 @@ impl EmbeddedIdentityEngine {
             }
             refuse_password_grant(grant_types)?;
             client.set_grant_types(grant_types.clone());
+        }
+        if request.redirect_uris.is_some() || request.grant_types.is_some() {
+            check_registration_redirect_uris(client.grant_types(), client.redirect_uris())?;
         }
         if let Some(require) = request.require_consent {
             client.set_require_consent(require);
@@ -660,32 +650,13 @@ impl ClientEngine for EmbeddedIdentityEngine {
         client_id: &crate::core::ClientId,
         client_secret: Option<&str>,
     ) -> Result<(), IdentityError> {
-        let client = self.get_client(realm_id, client_id)?;
-
-        let archived = client
-            .as_ref()
-            .is_some_and(|c| Self::refuse_inactive_client(c).is_err());
-
-        let Some(secret) = client_secret else {
-            return match client.as_ref() {
-                Some(c) if c.is_public() && !archived => Ok(()),
-                _ => Err(IdentityError::InvalidClientSecret),
-            };
-        };
-
-        let stored_hash = client.as_ref().and_then(OAuthClient::client_secret_hash);
-        let is_public = client.as_ref().is_some_and(OAuthClient::is_public);
-        let matched = Self::verify_presented_client_secret(stored_hash, secret)?;
-        if archived {
-            return Err(IdentityError::InvalidClientSecret);
+        if client_secret.is_some() {
+            return self.authenticate_confidential_client(realm_id, client_id, client_secret);
         }
-        if is_public {
-            return Ok(());
+        match self.get_client(realm_id, client_id)? {
+            Some(c) if c.is_public() && Self::refuse_inactive_client(&c).is_ok() => Ok(()),
+            _ => Err(IdentityError::InvalidClientSecret),
         }
-        if !matched {
-            return Err(IdentityError::InvalidClientSecret);
-        }
-        Ok(())
     }
 
     fn authenticate_confidential_client(

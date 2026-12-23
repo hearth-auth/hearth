@@ -3,8 +3,8 @@ use hearth_test_support::common;
 use hearth::core::{ClientId, RealmId, UserId};
 use hearth::identity::{
     decode_claims_unverified, AuthorizationRequest, ClientTrustLevel, CodeChallengeMethod,
-    CreateRealmRequest, CreateUserRequest, DeviceAuthorizationRequest, RegisterClientRequest,
-    TokenExchangeRequest,
+    CreateRealmRequest, CreateUserRequest, DeviceAuthorizationRequest, RealmConfig,
+    RegisterClientRequest, TokenExchangeRequest,
 };
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, Scope, ScopeSpec, Subject};
 
@@ -21,12 +21,23 @@ struct Fixture {
 }
 
 async fn setup() -> Fixture {
-    let h = common::TestHarness::in_process().await.expect("harness");
+    setup_on(common::TestHarness::in_process().await.expect("harness"))
+}
+
+fn mail_tool_group() -> RealmConfig {
+    let mut config = RealmConfig::default();
+    config
+        .tool_groups
+        .insert("mail".into(), vec!["send_email".into()]);
+    config
+}
+
+fn setup_on(h: common::TestHarness) -> Fixture {
     let realm = h
         .identity()
         .create_realm(&CreateRealmRequest {
             name: format!("narrow-{}", uuid::Uuid::new_v4()),
-            config: None,
+            config: Some(mail_tool_group()),
         })
         .expect("realm")
         .id()
@@ -74,10 +85,16 @@ async fn setup() -> Fixture {
     h.rbac()
         .reconcile_scopes(
             &realm,
-            &[ScopeSpec {
-                name: "docs:read".into(),
-                permissions: Some(vec!["docs.view".into()]),
-            }],
+            &[
+                ScopeSpec {
+                    name: "docs:read".into(),
+                    permissions: Some(vec!["docs.view".into()]),
+                },
+                ScopeSpec {
+                    name: "mail:send".into(),
+                    permissions: Some(vec!["tool.send_email.invoke".into()]),
+                },
+            ],
         )
         .expect("scope bundle");
     let client = h
@@ -99,6 +116,8 @@ async fn setup() -> Fixture {
                     "profile".into(),
                     "offline_access".into(),
                     "docs:read".into(),
+                    "mail:send".into(),
+                    "tool.send_email.invoke".into(),
                 ],
                 ..RegisterClientRequest::default()
             },
@@ -162,6 +181,50 @@ impl Fixture {
             tokens.access_token().to_string(),
             tokens.refresh_token().to_string(),
         )
+    }
+
+    fn grant(&self, permissions: &[&str]) {
+        let role = self
+            .h
+            .rbac()
+            .create_role(
+                &self.realm,
+                &CreateRoleRequest {
+                    name: format!("role-{}", uuid::Uuid::new_v4()),
+                    permissions: permissions
+                        .iter()
+                        .map(|p| Permission::new(*p).unwrap())
+                        .collect(),
+                    ..Default::default()
+                },
+            )
+            .expect("role");
+        self.h
+            .rbac()
+            .assign_role(
+                &self.realm,
+                &AssignRoleRequest {
+                    subject: Subject::User(self.user.clone()),
+                    role_id: role.id,
+                    scope: Scope::Realm,
+                    assigned_by: None,
+                },
+            )
+            .expect("assign");
+    }
+
+    async fn invoke_send_email(&self, access_token: &str) -> u16 {
+        let base = self.h.base_url().expect("server mode");
+        reqwest::Client::new()
+            .post(format!("{base}/v1/tools/invoke"))
+            .bearer_auth(access_token)
+            .header("X-Realm-ID", self.realm.as_uuid().to_string())
+            .json(&serde_json::json!({"tool": "send_email", "action": "invoke"}))
+            .send()
+            .await
+            .expect("tool call")
+            .status()
+            .as_u16()
     }
 }
 
@@ -233,6 +296,7 @@ async fn the_device_grant_narrows_to_its_scope() {
                 &DeviceAuthorizationRequest {
                     client_id: f.client.clone(),
                     scope: Some("openid docs:read".into()),
+                    resource: None,
                 },
             )
             .expect("device authorize");
@@ -241,7 +305,7 @@ async fn the_device_grant_narrows_to_its_scope() {
         .expect("approve");
     let tokens =
         f.h.identity()
-            .poll_device_token(&f.realm, &started.device_code, &f.client, None)
+            .poll_device_token(&f.realm, &started.device_code, &f.client, None, None)
             .expect("poll");
 
     let claims = decode_claims_unverified(tokens.access_token()).expect("decode");
@@ -263,4 +327,46 @@ async fn the_device_grant_narrows_to_its_scope() {
         permissions(rotated.access_token()),
         vec!["docs.view".to_string()]
     );
+}
+
+#[tokio::test]
+async fn a_tool_deny_survives_every_narrowing_scope() {
+    for deny in ["tool.send_email.deny", "toolgroup.mail.deny"] {
+        let f = setup_on(
+            common::TestHarness::server_with_agent_approval()
+                .await
+                .expect("harness"),
+        );
+        f.grant(&["tool.send_email.invoke", deny]);
+        for scope in ["tool.send_email.invoke", "mail:send", "openid mail:send"] {
+            let (access, _) = f.code_flow(scope);
+            let mut expected = vec!["tool.send_email.invoke".to_string(), deny.to_string()];
+            expected.sort();
+            assert_eq!(
+                permissions(&access),
+                expected,
+                "{scope} keeps {deny} and adds nothing else"
+            );
+            assert_eq!(f.invoke_send_email(&access).await, 403, "{scope}, {deny}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_tool_deny_added_later_reaches_a_narrowed_grant_at_refresh() {
+    let f = setup_on(
+        common::TestHarness::server_with_agent_approval()
+            .await
+            .expect("harness"),
+    );
+    f.grant(&["tool.send_email.invoke"]);
+    let (access, refresh) = f.code_flow("mail:send");
+    assert_eq!(f.invoke_send_email(&access).await, 200);
+
+    f.grant(&["tool.send_email.deny"]);
+    let rotated =
+        f.h.identity()
+            .refresh_tokens(&f.realm, &refresh, None, None)
+            .expect("refresh");
+    assert_eq!(f.invoke_send_email(rotated.access_token()).await, 403);
 }

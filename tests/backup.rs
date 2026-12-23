@@ -263,7 +263,6 @@ async fn test_restore_preserves_signing_keys() {
         custom: hearth::core::CustomClaims::new(),
         act: None,
         amr: Vec::new(),
-        sv: None,
     };
     let pre_restore_jwt = src_signing_key.issue_token(&claims).expect("issue jwt");
 
@@ -2058,6 +2057,8 @@ async fn restore_carries_identity_providers_and_their_federation_links() {
         ),
         claim_mappings: BTreeMap::new(),
         leeway_seconds: hearth::identity::federation::IdpConfig::default_leeway_seconds(),
+        sign_authn_requests: false,
+        portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
         apple: None,
@@ -2350,7 +2351,6 @@ async fn restore_carries_retiring_signing_keys_still_inside_their_grace_window()
         custom: hearth::core::CustomClaims::new(),
         act: None,
         amr: Vec::new(),
-        sv: None,
     };
     let pre_rotation_jwt = outgoing.issue_token(&claims).expect("issue jwt");
     let outgoing_kid = src

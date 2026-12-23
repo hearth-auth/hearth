@@ -346,30 +346,6 @@ async fn register_pre_gate(
     })
 }
 
-async fn register_with_create_permit(
-    state: Arc<WebState>,
-    headers: HeaderMap,
-    form: RegisterForm,
-    prepared: PreparedRegister,
-    peer_addr: SocketAddr,
-) -> Response {
-    let _create_permit = match crate::identity::user_create_gate().try_admit() {
-        Ok(permit) => permit,
-        Err(crate::identity::UserCreateGateError::Overloaded { retry_after }) => {
-            return kdf_shed_html_response(
-                &state,
-                &headers,
-                retry_after,
-                Some(form.email.trim().to_string()),
-                None,
-                Some(format!("{}/register", prepared.action_prefix)),
-            );
-        }
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
-    register_submit_impl(state, headers, form, prepared, peer_addr).await
-}
-
 pub async fn register_submit(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
@@ -386,7 +362,7 @@ pub async fn register_submit(
     let shed_headers = headers.clone();
     let shed_action = format!("{}/register", prepared.action_prefix);
     match gate()
-        .admitted(register_with_create_permit(
+        .admitted_to_create(register_submit_impl(
             state, headers, form, prepared, peer_addr,
         ))
         .await
@@ -422,7 +398,7 @@ pub async fn register_submit_scoped(
     let shed_headers = headers.clone();
     let shed_action = format!("{}/register", prepared.action_prefix);
     match gate()
-        .admitted(register_with_create_permit(
+        .admitted_to_create(register_submit_impl(
             state, headers, form, prepared, peer_addr,
         ))
         .await
@@ -512,6 +488,16 @@ async fn register_submit_impl(
 
     let response = match state.identity.register_user(realm.id(), request).await {
         Ok(r) => r,
+        Err(IdentityError::KdfOverloaded { retry_after }) => {
+            return kdf_shed_html_response(
+                &state,
+                &headers,
+                retry_after,
+                Some(form.email.trim().to_string()),
+                None,
+                Some(form_action.clone()),
+            );
+        }
         Err(e) => {
             if !matches!(
                 e,

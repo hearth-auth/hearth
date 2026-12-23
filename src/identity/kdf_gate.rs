@@ -1,8 +1,12 @@
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::sync::Semaphore;
+
+use super::user_create_gate::{user_create_gate, UserCreateGateError, UserCreatePermit};
+use crate::core::RealmId;
 
 #[derive(Debug, Clone, Copy)]
 pub struct KdfGateConfig {
@@ -40,12 +44,22 @@ impl std::fmt::Display for KdfGateError {
 
 impl std::error::Error for KdfGateError {}
 
+impl From<UserCreateGateError> for KdfGateError {
+    fn from(error: UserCreateGateError) -> Self {
+        match error {
+            UserCreateGateError::Overloaded { retry_after } => Self::Overloaded { retry_after },
+            UserCreateGateError::Join(e) => Self::Join(e),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pool {
     Shared,
     Admin,
 }
 
+#[derive(Clone)]
 pub struct KdfGate {
     semaphore: Arc<Semaphore>,
     max_queue_wait: Duration,
@@ -106,12 +120,31 @@ impl KdfGate {
         &self,
         work: impl std::future::Future<Output = T>,
     ) -> Result<T, KdfGateError> {
+        let permit = self.admit().await?;
+        Ok(self.scoped(permit, None, work).await)
+    }
+
+    pub async fn admitted_to_create<T>(
+        &self,
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<T, KdfGateError> {
+        let permit = self.admit().await?;
+        let create = user_create_gate().try_admit()?;
+        Ok(self.scoped(permit, Some(create), work).await)
+    }
+
+    async fn scoped<T>(
+        &self,
+        kdf: KdfPermit,
+        create: Option<UserCreatePermit>,
+        work: impl std::future::Future<Output = T>,
+    ) -> T {
         let shared = Arc::new(SharedPermit {
-            permit: Mutex::new(Some(self.admit().await?)),
-            semaphore: Arc::clone(&self.semaphore),
-            gauge: self.in_flight_gauge(),
+            creates: create.is_some(),
+            held: Mutex::new(Some((kdf, create))),
+            gate: self.clone(),
         });
-        Ok(OF_REQUEST.scope(shared, work).await)
+        OF_REQUEST.scope(shared, work).await
     }
 
     pub async fn run<F, T>(&self, f: F) -> Result<T, KdfGateError>
@@ -224,9 +257,28 @@ pub struct KdfPermit {
     compute_start: Instant,
 }
 
-const MAX_PAUSED: usize = 64;
+const MAX_WAITING: usize = 64;
 
-static PAUSED: Semaphore = Semaphore::const_new(MAX_PAUSED);
+static WAITING: Mutex<BTreeSet<(uuid::Uuid, String)>> = Mutex::new(BTreeSet::new());
+
+struct Waiting((uuid::Uuid, String));
+
+impl Waiting {
+    fn enter(realm: &RealmId, account: &str) -> Option<Self> {
+        let account = (*realm.as_uuid(), account.to_string());
+        let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
+        (waiting.len() < MAX_WAITING && waiting.insert(account.clone())).then(|| Self(account))
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WAITING
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
+}
 
 tokio::task_local! {
     static OF_REQUEST: Arc<SharedPermit>;
@@ -234,14 +286,14 @@ tokio::task_local! {
 }
 
 pub(super) struct SharedPermit {
-    permit: Mutex<Option<KdfPermit>>,
-    semaphore: Arc<Semaphore>,
-    gauge: &'static prometheus::Gauge,
+    creates: bool,
+    held: Mutex<Option<(KdfPermit, Option<UserCreatePermit>)>>,
+    gate: KdfGate,
 }
 
 impl SharedPermit {
-    fn set(&self, permit: Option<KdfPermit>) {
-        *self.permit.lock().unwrap_or_else(PoisonError::into_inner) = permit;
+    fn set(&self, held: Option<(KdfPermit, Option<UserCreatePermit>)>) {
+        *self.held.lock().unwrap_or_else(PoisonError::into_inner) = held;
     }
 }
 
@@ -259,23 +311,35 @@ pub(super) fn with_shared_permit<T>(
     }
 }
 
-pub(super) fn without_permit<T>(work: impl FnOnce() -> T) -> T {
+pub(super) fn without_permit<T>(
+    realm: &RealmId,
+    account: &str,
+    work: impl FnOnce() -> T,
+) -> Result<T, KdfGateError> {
     let Ok(shared) = OF_ENGINE_CALL.try_with(Arc::clone) else {
-        return work();
+        return Ok(work());
     };
-    let Ok(_paused) = PAUSED.try_acquire() else {
-        return work();
+    let gate = &shared.gate;
+    let Some(_waiting) = Waiting::enter(realm, account) else {
+        return Err(gate.shed());
     };
     shared.set(None);
     let out = work();
-    let next = Arc::clone(&shared.semaphore).acquire_owned();
-    if let Ok(permit) = tokio::runtime::Handle::current().block_on(next) {
-        shared.set(Some(KdfPermit {
-            _in_flight: InFlight::enter(shared.gauge, permit),
-            compute_start: Instant::now(),
-        }));
-    }
-    out
+    let next = Arc::clone(&gate.semaphore).acquire_owned();
+    let Ok(permit) = tokio::runtime::Handle::current().block_on(next) else {
+        return Err(gate.shed());
+    };
+    let kdf = KdfPermit {
+        _in_flight: InFlight::enter(gate.in_flight_gauge(), permit),
+        compute_start: Instant::now(),
+    };
+    let create = if shared.creates {
+        Some(user_create_gate().try_admit()?)
+    } else {
+        None
+    };
+    shared.set(Some((kdf, create)));
+    Ok(out)
 }
 
 impl Drop for KdfPermit {

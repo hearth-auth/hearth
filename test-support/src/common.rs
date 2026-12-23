@@ -10,7 +10,7 @@ use hearth::identity::{
     hibp::{HibpError, HibpTransport},
     CreateRealmRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
 };
-use hearth::rbac::{EmbeddedRbacEngine, RbacEngine, SvBumper};
+use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 struct NotPwnedStub;
@@ -135,7 +135,6 @@ impl TestHarness {
         .expect("identity engine creation")
         .with_hibp_transport(Arc::new(NotPwnedStub));
         let identity_engine = Arc::new(identity_engine);
-        rbac_engine.init_sv_bumper(&(Arc::clone(&identity_engine) as Arc<dyn SvBumper>));
 
         Ok(Self {
             mode: HarnessMode::InProcess,
@@ -180,56 +179,6 @@ impl TestHarness {
         .expect("identity engine creation")
         .with_hibp_transport(Arc::new(NotPwnedStub));
         let identity_engine = Arc::new(identity_engine);
-        rbac_engine.init_sv_bumper(&(Arc::clone(&identity_engine) as Arc<dyn SvBumper>));
-
-        Ok(Self {
-            mode: HarnessMode::InProcess,
-            engine,
-            rbac_engine,
-            identity_engine,
-            audit_engine,
-            clock,
-            base_url: None,
-            _server_handle: None,
-            _temp_dir: temp_dir,
-        })
-    }
-
-    #[allow(clippy::unused_async)]
-    pub async fn in_process_with_pre_token_transport(
-        transport: std::sync::Arc<
-            dyn hearth::identity::pre_token_webhook::PreTokenWebhookTransport,
-        >,
-    ) -> Result<Self, TestHarnessError> {
-        let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
-        let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
-        let mut config = StorageConfig::dev(temp_dir.path().to_path_buf());
-        config.clock = Arc::clone(&clock);
-        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
-        let rbac_engine = Arc::new(EmbeddedRbacEngine::new(
-            Arc::clone(&engine) as Arc<dyn StorageEngine>,
-            Arc::clone(&clock),
-        ));
-        let identity_config = IdentityConfig {
-            credential: CredentialConfig::fast_for_testing(),
-            ..IdentityConfig::default()
-        };
-        let audit_engine = Arc::new(EmbeddedAuditEngine::new(
-            Arc::clone(&engine) as Arc<dyn StorageEngine>,
-            Arc::clone(&clock),
-        ));
-        let identity_engine = EmbeddedIdentityEngine::with_rbac(
-            Arc::clone(&engine) as Arc<dyn StorageEngine>,
-            Arc::clone(&clock),
-            identity_config,
-            Arc::clone(&rbac_engine) as Arc<dyn RbacEngine>,
-            Arc::clone(&audit_engine) as Arc<dyn AuditEngine>,
-        )
-        .expect("identity engine creation")
-        .with_hibp_transport(Arc::new(NotPwnedStub))
-        .with_pre_token_transport(transport);
-        let identity_engine = Arc::new(identity_engine);
-        rbac_engine.init_sv_bumper(&(Arc::clone(&identity_engine) as Arc<dyn SvBumper>));
 
         Ok(Self {
             mode: HarnessMode::InProcess,
@@ -278,7 +227,6 @@ impl TestHarness {
         .with_hibp_transport(Arc::new(NotPwnedStub))
         .with_approval_transport(transport);
         let identity_engine = Arc::new(identity_engine);
-        rbac_engine.init_sv_bumper(&(Arc::clone(&identity_engine) as Arc<dyn SvBumper>));
 
         Ok(Self {
             mode: HarnessMode::InProcess,
@@ -321,7 +269,6 @@ impl TestHarness {
         .expect("identity engine creation")
         .with_hibp_transport(Arc::new(NotPwnedStub));
         let identity_engine = Arc::new(identity_engine);
-        rbac_engine.init_sv_bumper(&(Arc::clone(&identity_engine) as Arc<dyn SvBumper>));
 
         let app_state = Arc::new(
             hearth::protocol::http::AppState::new_dev(
@@ -392,7 +339,6 @@ impl TestHarness {
         .expect("identity engine creation")
         .with_hibp_transport(Arc::new(NotPwnedStub));
         let identity_engine = Arc::new(identity_engine);
-        rbac_engine.init_sv_bumper(&(Arc::clone(&identity_engine) as Arc<dyn SvBumper>));
 
         let app_state = Arc::new(
             hearth::protocol::http::AppState::new_dev(
@@ -463,7 +409,6 @@ impl TestHarness {
         .expect("identity engine creation")
         .with_hibp_transport(Arc::new(NotPwnedStub));
         let identity_engine = Arc::new(identity_engine);
-        rbac_engine.init_sv_bumper(&(Arc::clone(&identity_engine) as Arc<dyn SvBumper>));
 
         let app_state = Arc::new(
             hearth::protocol::http::AppState::new_dev(

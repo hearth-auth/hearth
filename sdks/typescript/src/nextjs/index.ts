@@ -8,7 +8,7 @@
 
 import type { Claims } from "../claims.js";
 import type { HearthClient } from "../hearth-client.js";
-import { hearthMiddleware } from "../middleware.js";
+import { assertMiddlewareOptions, authenticateRequest, hearthMiddleware } from "../middleware.js";
 import type { HearthMiddlewareOptions } from "../middleware.js";
 
 /** A request whose headers have a `get()` accessor (`NextRequest`, `Request`). */
@@ -41,7 +41,7 @@ export type ApiHandler<
  *
  * Verifies the `Authorization: Bearer` token, applies the guards in `options`,
  * sets `req.hearthClaims` and calls `handler`. When the request fails it
- * answers 401 or 403 and `handler` is not called.
+ * answers 401, 403 or 503 and `handler` is not called.
  *
  * @throws {@link ConfigurationError} when the client cannot serve the mode.
  */
@@ -63,25 +63,30 @@ export function withHearthAuth<Req extends ApiRequest, Res extends ApiResponse>(
 }
 
 /**
- * Verify the bearer token on an App Router Route Handler request.
+ * Authenticate an App Router Route Handler request.
  *
- * Returns the verified {@link Claims}, or `null` when the `Authorization`
- * header is missing or not a bearer token, the token does not verify, or the
- * token is a `required_action` token. Create the {@link HearthClient} once at
- * module scope so its JWKS cache is shared across requests.
+ * Runs the same check as {@link withHearthAuth}, in the client's `expectedMode`
+ * unless `guards.mode` says otherwise. Returns the verified {@link Claims}, or
+ * `null` when there is no bearer token, the token is not valid or no longer
+ * active, or a guard refuses it. Create the {@link HearthClient} once at module
+ * scope so its JWKS cache is shared across requests.
+ *
+ * @throws {@link ConfigurationError} when the client cannot serve the mode;
+ *   decision mode needs `guards.requiredPermission`.
+ * @throws {@link DiscoveryError} or {@link JWKSFetchError} when the issuer's
+ *   keys cannot be fetched: the token may be good, so do not answer 401.
  */
 export async function getHearthClaims(
   req: RequestLike,
   client: HearthClient,
+  guards: Omit<HearthMiddlewareOptions, "client" | "required"> = {},
 ): Promise<Claims | null> {
-  const match = /^Bearer[ ]+(\S+)\s*$/i.exec(req.headers.get("authorization") ?? "");
-  if (!match) return null;
-  try {
-    const claims = await client.verifyToken(match[1]);
-    return claims.tokenType() === "required_action" ? null : claims;
-  } catch {
-    return null;
-  }
+  const options = { ...guards, client };
+  assertMiddlewareOptions(options);
+  const result = await authenticateRequest(req.headers.get("authorization"), options);
+  if (result.ok) return result.claims;
+  if (result.cause) throw result.cause;
+  return null;
 }
 
 export type { HearthMiddlewareOptions } from "../middleware.js";

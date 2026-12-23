@@ -19,7 +19,7 @@ use hearth::identity::{
 };
 use hearth::protocol::http::{router_with, AppState};
 use hearth::protocol::web::{self, CookieSecret, WebState};
-use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Subject, SvBumper};
+use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Subject};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tower::ServiceExt as _;
 
@@ -175,7 +175,6 @@ fn rig() -> Rig {
         .expect("identity engine")
         .with_hibp_transport(Arc::new(NotPwned)),
     );
-    rbac.init_sv_bumper(&(Arc::clone(&identity) as Arc<dyn SvBumper>));
     let identity_dyn = Arc::clone(&identity) as Arc<dyn IdentityEngine>;
     let rbac_dyn = Arc::clone(&rbac) as Arc<dyn RbacEngine>;
     let audit_dyn = Arc::clone(&audit) as Arc<dyn AuditEngine>;
