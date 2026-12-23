@@ -57,12 +57,12 @@ impl ScimError {
         Self::bad_request("invalidSyntax", detail)
     }
 
-    pub fn no_target(detail: impl Into<String>) -> Self {
-        Self::bad_request("noTarget", detail)
-    }
-
     pub fn invalid_value(detail: impl Into<String>) -> Self {
         Self::bad_request("invalidValue", detail)
+    }
+
+    pub fn no_target(detail: impl Into<String>) -> Self {
+        Self::bad_request("noTarget", detail)
     }
 
     pub fn invalid_path(detail: impl Into<String>) -> Self {
@@ -135,9 +135,16 @@ pub fn from_identity_error(err: &crate::identity::IdentityError) -> ScimError {
         IdentityError::DuplicateScimExternalId => {
             ScimError::uniqueness("externalId already in use")
         }
-        IdentityError::DuplicateOrgSlug => {
+        IdentityError::DuplicateOrgSlug
+        | IdentityError::ReservedSlug { .. }
+        | IdentityError::SlugInCooldown { .. } => {
             ScimError::uniqueness("displayName collides with existing group")
         }
+        IdentityError::VersionMismatch => ScimError::precondition_failed(err.to_string()),
+        IdentityError::MemberLimitReached
+        | IdentityError::OrganizationSuspended
+        | IdentityError::LastOwner
+        | IdentityError::QuotaExceeded { .. } => ScimError::forbidden(err.to_string()),
         IdentityError::InvalidInput { reason } => ScimError::invalid_value(reason.clone()),
         IdentityError::RealmNotFound | IdentityError::RealmSuspended => {
             ScimError::forbidden("realm unavailable")
