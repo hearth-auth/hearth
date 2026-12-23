@@ -506,16 +506,12 @@ impl EmbeddedIdentityEngine {
         found_any |= !webauthn_entries.is_empty();
         for entry in &webauthn_entries {
             if let Ok(stored) = serde_json::from_slice::<StoredWebAuthnCredential>(&entry.value) {
-                if stored.discoverable {
-                    let disc_key = keys::encode_webauthn_discoverable(&stored.credential_id_b64);
-                    self.storage
-                        .delete(realm_id, &disc_key)
-                        .map_err(Self::storage_err)?;
-                }
+                self.delete_passkey_rows(realm_id, user_id, &stored.credential_id_b64)?;
+            } else {
+                self.storage
+                    .delete(realm_id, &entry.key)
+                    .map_err(Self::storage_err)?;
             }
-            self.storage
-                .delete(realm_id, &entry.key)
-                .map_err(Self::storage_err)?;
         }
 
         Ok(found_any)

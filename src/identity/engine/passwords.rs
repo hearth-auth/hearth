@@ -6,6 +6,7 @@ use crate::identity::credentials::{self, CleartextPassword, CredentialConfig, St
 use crate::identity::error::IdentityError;
 use crate::identity::prelude::*;
 use crate::identity::{keys, validation};
+use crate::storage::Precondition;
 
 use super::{remaining_lockout, AuditGap, EmbeddedIdentityEngine};
 
@@ -219,35 +220,48 @@ impl EmbeddedIdentityEngine {
         let cred_bytes = Self::serialize_credential(&cred)?;
         let cred_key = keys::encode_credential_key(user_id);
 
-        if history_depth > 0 {
-            let old_bytes = self
-                .storage
-                .get(realm_id, &cred_key)
-                .map_err(Self::storage_err)?;
-            if let Some(bytes) = old_bytes {
-                let old_cred = Self::deserialize_credential(&bytes)?;
-                let hist_key = keys::encode_credential_history_key(user_id);
-                let hist_bytes = self
+        loop {
+            let mut conditions = Vec::new();
+            let mut rows = vec![(cred_key.clone(), cred_bytes.clone())];
+            if history_depth > 0 {
+                let old_bytes = self
                     .storage
-                    .get(realm_id, &hist_key)
+                    .get(realm_id, &cred_key)
                     .map_err(Self::storage_err)?;
-                let mut history = if let Some(b) = hist_bytes {
-                    Self::deserialize_credential_history(&b)?
-                } else {
-                    Vec::new()
-                };
-                history.insert(0, old_cred);
-                history.truncate(history_depth);
-                let new_hist_bytes = Self::serialize_credential_history(&history)?;
-                self.storage
-                    .put(realm_id, &hist_key, &new_hist_bytes)
-                    .map_err(Self::storage_err)?;
+                if let Some(old_cred) = &old_bytes {
+                    let hist_key = keys::encode_credential_history_key(user_id);
+                    let hist_bytes = self
+                        .storage
+                        .get(realm_id, &hist_key)
+                        .map_err(Self::storage_err)?;
+                    let mut history = match &hist_bytes {
+                        Some(b) => Self::deserialize_credential_history(b)?,
+                        None => Vec::new(),
+                    };
+                    history.insert(0, Self::deserialize_credential(old_cred)?);
+                    history.truncate(history_depth);
+                    rows.push((
+                        hist_key.clone(),
+                        Self::serialize_credential_history(&history)?,
+                    ));
+                    conditions.push(Precondition {
+                        key: hist_key,
+                        expected: hist_bytes,
+                    });
+                }
+                conditions.push(Precondition {
+                    key: cred_key.clone(),
+                    expected: old_bytes,
+                });
+            }
+            if self
+                .storage
+                .write_batch_if(realm_id, &conditions, &rows, &[])
+                .map_err(Self::storage_err)?
+            {
+                break;
             }
         }
-
-        self.storage
-            .put(realm_id, &cred_key, &cred_bytes)
-            .map_err(Self::storage_err)?;
 
         self.set_password_reset_watermark(realm_id, user_id, now)?;
 
@@ -329,58 +343,69 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         }
 
         let cred_key = keys::encode_credential_key(user_id);
-        let cred_bytes = self
-            .storage
-            .get(realm_id, &cred_key)
-            .map_err(Self::storage_err)?;
+        loop {
+            let cred_bytes = self
+                .storage
+                .get(realm_id, &cred_key)
+                .map_err(Self::storage_err)?;
 
-        let Some(cred_bytes) = cred_bytes else {
-            self.dummy_verify_for_realm(realm_id, password);
-            let count = self.record_failed_attempt(realm_id, user_id);
-            self.emit_login_failed_audit(realm_id, user_id, count);
-            return Err(IdentityError::InvalidCredential {
-                reason: "verification failed".to_string(),
-            });
-        };
+            let Some(cred_bytes) = cred_bytes else {
+                self.dummy_verify_for_realm(realm_id, password);
+                let count = self.record_failed_attempt(realm_id, user_id);
+                self.emit_login_failed_audit(realm_id, user_id, count);
+                return Err(IdentityError::InvalidCredential {
+                    reason: "verification failed".to_string(),
+                });
+            };
 
-        let cred = Self::deserialize_credential(&cred_bytes)?;
-        let credential_cfg = self.credential_config_for_realm(realm_id)?;
-        let (matches, needs_pepper_rehash) =
-            credentials::verify_password_with_pepper(password, &cred, &credential_cfg)?;
+            let cred = Self::deserialize_credential(&cred_bytes)?;
+            let credential_cfg = self.credential_config_for_realm(realm_id)?;
+            let (matches, needs_pepper_rehash) =
+                credentials::verify_password_with_pepper(password, &cred, &credential_cfg)?;
 
-        if matches {
-            self.clear_attempts(realm_id, user_id);
+            if matches {
+                self.clear_attempts(realm_id, user_id);
 
-            let max_age_days = self
-                .password_policy_for_realm(realm_id)?
-                .and_then(|p| p.max_age_days);
-            if let Some(days) = max_age_days {
-                let max_age_micros = i64::from(days) * 24 * 60 * 60 * 1_000_000;
-                let now = self.clock.now().as_micros();
-                if now - cred.created_at > max_age_micros {
-                    return Err(IdentityError::PasswordExpired);
+                let max_age_days = self
+                    .password_policy_for_realm(realm_id)?
+                    .and_then(|p| p.max_age_days);
+                if let Some(days) = max_age_days {
+                    let max_age_micros = i64::from(days) * 24 * 60 * 60 * 1_000_000;
+                    let now = self.clock.now().as_micros();
+                    if now - cred.created_at > max_age_micros {
+                        return Err(IdentityError::PasswordExpired);
+                    }
                 }
+
+                let needs_algo_upgrade = cred.algorithm != credentials::PasswordAlgorithm::Argon2id;
+                let needs_param_rehash = !needs_algo_upgrade
+                    && credentials::argon2_params_need_rehash(&cred.hash, &credential_cfg);
+
+                if needs_algo_upgrade || needs_param_rehash || needs_pepper_rehash {
+                    let now = self.clock.now().as_micros();
+                    let mut upgraded = credentials::hash_password(password, &credential_cfg, now)?;
+                    upgraded.created_at = cred.created_at;
+                    let upgraded_bytes = Self::serialize_credential(&upgraded)?;
+                    if !self
+                        .storage
+                        .write_batch_if(
+                            realm_id,
+                            &[Precondition::unchanged(cred_key.clone(), cred_bytes)],
+                            &[(cred_key.clone(), upgraded_bytes)],
+                            &[],
+                        )
+                        .map_err(Self::storage_err)?
+                    {
+                        continue;
+                    }
+                }
+            } else {
+                let count = self.record_failed_attempt(realm_id, user_id);
+                self.emit_login_failed_audit(realm_id, user_id, count);
             }
 
-            let needs_algo_upgrade = cred.algorithm != credentials::PasswordAlgorithm::Argon2id;
-            let needs_param_rehash = !needs_algo_upgrade
-                && credentials::argon2_params_need_rehash(&cred.hash, &credential_cfg);
-
-            if needs_algo_upgrade || needs_param_rehash || needs_pepper_rehash {
-                let now = self.clock.now().as_micros();
-                let mut upgraded = credentials::hash_password(password, &credential_cfg, now)?;
-                upgraded.created_at = cred.created_at;
-                let upgraded_bytes = Self::serialize_credential(&upgraded)?;
-                self.storage
-                    .put(realm_id, &cred_key, &upgraded_bytes)
-                    .map_err(Self::storage_err)?;
-            }
-        } else {
-            let count = self.record_failed_attempt(realm_id, user_id);
-            self.emit_login_failed_audit(realm_id, user_id, count);
+            return Ok(matches);
         }
-
-        Ok(matches)
     }
 
     fn has_password_credential(

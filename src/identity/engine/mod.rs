@@ -41,6 +41,7 @@ mod oauth_token;
 mod operator_token;
 mod organizations;
 mod orphan_audit;
+mod passkey_rows;
 mod passkeys;
 mod password_reset;
 mod passwords;
