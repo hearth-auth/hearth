@@ -45,6 +45,8 @@ When a user has multiple pending actions, Hearth presents interstitials in a fix
 | 3 | `ENROLL_MFA` |
 | 4 (last) | `ENROLL_EMAIL_OTP` |
 
+The `VERIFY_EMAIL` page sends its mail when it is opened, at most once an hour. The button on the page sends another one, at most three mails an hour in total.
+
 ---
 
 ## Assign required actions to a user

@@ -1,0 +1,6 @@
+- [x] 1.1 Test first: one test walks through every way to create a user in a full realm.
+- [x] 1.2 Check the quota where the rows of a new user are made.
+- [x] 1.3 Check the password before the account is stored, in the console and in the first setup.
+- [x] 1.4 Keep the setup token until the mail is accepted, and close the setup once an administrator is active.
+- [x] 1.5 Send a new link to a waiting account, and a notice to the owner of an existing one.
+- [x] 1.6 Limit the mails of the verification page and send them through the shared sender.
