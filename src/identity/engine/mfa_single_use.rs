@@ -51,6 +51,18 @@ impl EmbeddedIdentityEngine {
         )
     }
 
+    pub(super) fn recovery_code_is_claimed(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        stored_hash: &str,
+    ) -> Result<bool, IdentityError> {
+        let digest = Self::sha256_hex(stored_hash.as_bytes());
+        let claim = keys::encode_consumed_recovery_code(user_id, &digest);
+        let claimed = self.storage.get(realm_id, &claim);
+        Ok(claimed.map_err(Self::storage_err)?.is_some())
+    }
+
     pub(super) fn claim_recovery_code(
         &self,
         realm_id: &RealmId,

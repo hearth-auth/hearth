@@ -8,8 +8,8 @@ use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, UpdateUserRequest,
-    UserStatus,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, RequiredAction,
+    UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::auth::{CSRF_COOKIE, MFA_PENDING_COOKIE};
 use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -221,10 +221,9 @@ fn continue_target(resp: &Response<Body>) -> Option<String> {
         .map(|(_, url)| url.to_string())
 }
 
-async fn login_to_forced_enrolment(rig: &Rig) -> String {
+async fn post_login(rig: &Rig) -> Response<Body> {
     let (csrf_cookie, csrf_field) = login_csrf(rig).await;
-    let resp = rig
-        .app
+    rig.app
         .clone()
         .oneshot(
             Request::builder()
@@ -239,7 +238,17 @@ async fn login_to_forced_enrolment(rig: &Rig) -> String {
                 .expect("build login request"),
         )
         .await
-        .expect("login");
+        .expect("login")
+}
+
+async fn login_to_forced_enrolment(rig: &Rig) -> String {
+    login_to(rig, "/ui/mfa-enroll-required")
+        .await
+        .expect("login issues a pending cookie")
+}
+
+async fn login_to(rig: &Rig, page: &str) -> Option<String> {
+    let resp = post_login(rig).await;
     assert_eq!(
         resp.status(),
         StatusCode::OK,
@@ -247,10 +256,10 @@ async fn login_to_forced_enrolment(rig: &Rig) -> String {
     );
     assert_eq!(
         continue_target(&resp).as_deref(),
-        Some("/ui/mfa-enroll-required"),
-        "an mfa_required realm with no enrolled factor must route to forced enrolment"
+        Some(page),
+        "the first page after the password"
     );
-    set_cookie_values(&resp, MFA_PENDING_COOKIE).expect("login issues a pending cookie")
+    set_cookie_values(&resp, MFA_PENDING_COOKIE)
 }
 
 async fn open_enrolment_page(rig: &Rig, pending: &str) -> (String, String) {
@@ -309,6 +318,31 @@ async fn post_activate(rig: &Rig, pending: &str, csrf: Option<&str>, code: &str)
         )
         .await
         .expect("activate")
+}
+
+#[tokio::test]
+async fn an_unverified_address_is_verified_before_a_second_factor_is_set_up() {
+    let rig = build_rig();
+    let change = |request: UpdateUserRequest| {
+        rig.identity
+            .update_user(&rig.realm_id, &rig.user_id, &request)
+            .expect("update user");
+    };
+    change(UpdateUserRequest {
+        add_required_actions: vec![RequiredAction::VerifyEmail],
+        ..Default::default()
+    });
+    let pending = login_to(&rig, "/required-action/VERIFY_EMAIL").await;
+    assert_eq!(
+        pending, None,
+        "nothing that opens the set-up page is issued"
+    );
+
+    change(UpdateUserRequest {
+        remove_required_actions: vec![RequiredAction::VerifyEmail],
+        ..Default::default()
+    });
+    login_to_forced_enrolment(&rig).await;
 }
 
 #[tokio::test]

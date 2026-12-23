@@ -9,6 +9,7 @@
       "firstName": "Alice",
       "lastName": "Anderson",
       "enabled": true,
+      "emailVerified": true,
       "credentials": [
         {
           "type": "password",
@@ -27,6 +28,7 @@
       "firstName": "Bob",
       "lastName": "Baker",
       "enabled": true,
+      "emailVerified": true,
       "credentials": [
         {
           "type": "password",
@@ -44,6 +46,7 @@
       "firstName": "Charlie",
       "lastName": "Chen",
       "enabled": true,
+      "emailVerified": true,
       "credentials": [],
       "realmRoles": ["member"]
     }
@@ -56,6 +59,7 @@
       "secret": "top-secret-value",
       "redirectUris": ["https://app.acme.test/callback"],
       "publicClient": false,
+      "consentRequired": false,
       "enabled": true
     }
   ],

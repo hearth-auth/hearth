@@ -13,6 +13,7 @@ use hearth::protocol::tls::{
     build_reloadable_server_config, ReloadableClientVerifier, ReloadableTlsConfig, TlsConfigParams,
 };
 use hearth::rbac::RbacEngine;
+use hearth::storage::StorageEngine;
 
 use crate::cli::serve::{reload_config, shutdown_requested};
 
@@ -70,6 +71,7 @@ pub(crate) async fn run_serve_tls(
     shutdown_signal: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
     identity_engine: Arc<dyn IdentityEngine>,
     rbac_engine: Arc<dyn RbacEngine>,
+    storage: Arc<dyn StorageEngine>,
     permission_registry: RegistrySwap,
     reload_config_path: Option<PathBuf>,
     dev: bool,
@@ -112,7 +114,6 @@ pub(crate) async fn run_serve_tls(
         let rbac = rbac_engine;
         let registry = permission_registry;
         let cfg_path = reload_config_path;
-        let is_dev = dev;
         tokio::spawn(async move {
             let mut sig = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
                 .expect("failed to register SIGHUP handler");
@@ -142,7 +143,7 @@ pub(crate) async fn run_serve_tls(
                 if let Err(e) = reload.await {
                     error!(error = %e, "TLS certificate reload stopped before it finished");
                 }
-                reload_config(&engine, &rbac, cfg_path.clone(), is_dev, &registry).await;
+                reload_config(&engine, &rbac, &storage, cfg_path.clone(), dev, &registry).await;
             }
         });
     }

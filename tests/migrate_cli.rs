@@ -1,0 +1,81 @@
+use std::path::Path;
+use std::process::Command;
+
+fn migrate(source: &str, file: &Path, data_dir: &Path, dry_run: bool) -> Vec<String> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hearth"));
+    command
+        .args(["migrate", source, "--file"])
+        .arg(file)
+        .arg("--data-dir")
+        .arg(data_dir)
+        .env("HEARTH_MASTER_KEY", "11".repeat(32))
+        .env("NO_COLOR", "1");
+    if dry_run {
+        command.arg("--dry-run");
+    }
+    let output = command.output().expect("run hearth");
+    let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}");
+    text.lines()
+        .skip_while(|line| !line.contains("Migration summary"))
+        .filter_map(|line| line.split_once("INFO ").map(|(_, text)| text.to_string()))
+        .collect()
+}
+
+#[test]
+fn a_dry_run_shows_the_report_of_the_import_and_writes_nothing() {
+    for (source, export, notes) in [
+        (
+            "keycloak",
+            r#"{"realm": "acme", "id": "b0000000-0000-4000-8000-000000000001",
+                "users": [
+                    {"email": "alice@acme.test", "credentials": [{"type": "webauthn"}]},
+                    {"username": "no-address"}
+                ],
+                "clients": [{"clientId": "shop", "publicClient": true,
+                    "redirectUris": ["https://shop.acme.test/cb"], "consentRequired": false}]}"#,
+            [
+                "requires MFA",
+                "alice@acme.test: credential 'webauthn'",
+                "failed to import user #1",
+                "no consent page",
+            ],
+        ),
+        (
+            "auth0",
+            r#"{"tenant": {"name": "acme", "id": "b0000000-0000-4000-8000-000000000001"},
+                "users": [
+                    {"user_id": "auth0|1", "email": "alice@acme.test",
+                     "custom_password_hash": {"algorithm": "md5", "hash": {"value": "x"}}},
+                    {"user_id": "auth0|2"}
+                ],
+                "clients": [{"client_id": "shop", "app_type": "spa", "is_first_party": true,
+                    "callbacks": ["https://shop.acme.test/cb"]}]}"#,
+            [
+                "requires MFA",
+                "alice@acme.test: credential skipped",
+                "failed to import user #1",
+                "as first party",
+            ],
+        ),
+    ] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let file = temp.path().join("export.json");
+        std::fs::write(&file, export).expect("write export");
+        let data_dir = temp.path().join("data");
+
+        let dry = migrate(source, &file, &data_dir, true);
+        assert!(!data_dir.exists(), "{source}: a dry run writes nothing");
+        let real = migrate(source, &file, &data_dir, false);
+
+        for note in notes {
+            assert!(
+                real.iter().any(|line| line.contains(note)),
+                "{source}: '{note}' is missing: {real:#?}"
+            );
+        }
+        let (last, report) = dry.split_last().expect("a report");
+        assert!(last.contains("dry run: nothing was written"), "{last}");
+        assert_eq!(report, real, "{source}");
+    }
+}

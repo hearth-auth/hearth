@@ -90,6 +90,7 @@ mod login_rate_limit;
 mod mfa_verification;
 mod password_auth;
 mod realm_lifecycle;
+mod realm_move;
 mod realm_restore;
 mod scim_external_ids;
 mod scim_write_races;
@@ -848,4 +849,9 @@ mod rate_limit_property {
             );
         }
     }
+}
+
+fn grant_unchecked(rbac: &dyn crate::rbac::RbacEngine, grant: &crate::rbac::UserPermissionGrant) {
+    rbac.seed_user_permission_unchecked(&grant.realm_id, grant)
+        .expect("grant");
 }
