@@ -7,7 +7,7 @@ use hearth::config::{Config, GlobalRateLimitYaml};
 use hearth::identity::{
     EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RateLimitConfig, StartUpWindow,
 };
-use hearth::rbac::{EmbeddedRbacEngine, RbacEngine, SvBumper};
+use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::StorageEngine;
 use hearth::webhook::dispatcher::AuditEventReceiver;
 use hearth::webhook::NotifyingAuditEngine;
@@ -90,7 +90,6 @@ pub(super) async fn load_identity<'a>(
         elapsed_ms = identity_started.elapsed().as_millis(),
         "identity engine loaded"
     );
-    raw_rbac_engine.init_sv_bumper(&(Arc::clone(&raw_identity_engine) as Arc<dyn SvBumper>));
     node.cluster.set_replicated_write_observer(
         &(Arc::clone(&raw_identity_engine) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>),
     );

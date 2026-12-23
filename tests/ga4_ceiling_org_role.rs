@@ -1372,8 +1372,6 @@ async fn an_admin_role_held_in_one_organization_opens_no_admin_route() {
         ("GET", user_uri.as_str(), None),
         ("PATCH", user_uri.as_str(), Some(&rename)),
         ("GET", "/scim/v2/Users", None),
-        ("GET", "/oauth/session-versions?since=0", None),
-        ("GET", "/oauth/session-versions/snapshot", None),
         ("POST", "/register", Some(&registration)),
     ] {
         assert_eq!(

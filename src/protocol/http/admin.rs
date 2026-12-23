@@ -53,9 +53,7 @@ use roles::{
     admin_list_user_assignments, admin_unassign_role, admin_update_role, audit_role_change,
     parse_role_id, parse_user_id_path, resolve_org_scope, ChangedRole,
 };
-use sessions::{
-    admin_list_user_sessions, admin_revoke_session, admin_sv_bump_all, admin_sv_bump_session,
-};
+use sessions::{admin_list_user_sessions, admin_revoke_session};
 use user_import_export::{admin_export_users, admin_import_users};
 use users::{
     admin_bulk_users, admin_create_user, admin_delete_user, admin_get_user, admin_list_users,
@@ -282,13 +280,8 @@ fn backup_config_and_session_routes(
             "/realms/{realm_id}/cross-realm-policies/{policy_id}",
             delete(admin_delete_cross_realm_policy),
         )
-        .route(
-            "/sessions/{session_id}/sv-bump",
-            post(admin_sv_bump_session),
-        )
         .route("/sessions/{id}", delete(admin_revoke_session))
         .route("/users/{id}/sessions", get(admin_list_user_sessions))
-        .route("/realms/{realm_id}/sv-bump-all", post(admin_sv_bump_all))
 }
 
 fn cluster_routes(router: axum::Router<Arc<AppState>>) -> axum::Router<Arc<AppState>> {

@@ -8,6 +8,7 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
 use crate::core::{RealmId, Timestamp};
+use crate::identity::ResponseMode;
 
 use super::auth::{cookie_secret_bytes, login_url_for_realm, CookieSecret, UiSession};
 use super::authorize_gate::{refuse_if_silent, AuthorizeParams};
@@ -80,6 +81,35 @@ pub(super) async fn reauthentication_gate(
         return Some(refusal);
     }
     Some(sign_in_redirect(state, realm, &binding, now).await)
+}
+
+pub(super) fn plain_query(params: &AuthorizeParams, max_age: Option<&str>) -> String {
+    let client_id = params.client_id.as_uuid().to_string();
+    let method = params.code_challenge_method.as_ref().map(|_| "S256");
+    form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(
+            [
+                ("client_id", Some(client_id.as_str())),
+                ("response_type", Some("code")),
+                ("redirect_uri", Some(params.redirect_uri.as_str())),
+                ("scope", Some(params.scope.as_str())),
+                ("state", Some(params.state.as_str())),
+                ("code_challenge", params.code_challenge.as_deref()),
+                ("code_challenge_method", method),
+                ("nonce", params.nonce.as_deref()),
+                ("prompt", Some(params.prompt.as_str())),
+                ("max_age", max_age),
+                (
+                    "response_mode",
+                    params.response_mode.as_ref().map(ResponseMode::as_str),
+                ),
+                ("resource", params.resource.as_deref()),
+                ("organization", params.organization.as_deref()),
+            ]
+            .into_iter()
+            .filter_map(|(name, value)| Some((name, value.filter(|v| !v.is_empty())?))),
+        )
+        .finish()
 }
 
 fn split_marker(raw_query: &str) -> (String, Option<String>) {
