@@ -352,9 +352,9 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
 | `hearth_http_request_duration_seconds` | histogram | `method`, `route`, `status` | HTTP request latency |
-| `hearth_auth_attempts_total` | counter | `realm`, `outcome` | Authentication attempts by outcome (`success`/`failure`) |
+| `hearth_auth_attempts_total` | counter | `realm`, `outcome` | Sign-ins and `client_credentials` requests by outcome (`success`/`failure`). A wrong password, second factor or SAML answer is a failure; a sign-in succeeds when its session starts |
 | `hearth_tokens_issued_total` | counter | `realm`, `grant_type` | Tokens issued by OAuth 2.0 grant type |
-| `hearth_active_sessions` | gauge | — | Current active session count across all realms |
+| `hearth_active_sessions` | gauge | — | Stored sessions of all realms that have not ended, counted at each scrape. In a cluster every node reports the same total |
 | `hearth_storage_operation_duration_seconds` | histogram | `operation` | Storage write/scan latency |
 | `hearth_storage_hot_tier_evictions_total` | counter | — | Hot-tier evictions (clock-sweep and capacity-driven) |
 | `hearth_storage_hot_tier_promotions_total` | counter | — | Hot-tier promotions admitted (write lock taken and entry inserted) |
