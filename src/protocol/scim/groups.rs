@@ -153,7 +153,7 @@ fn audit(
             realm_id: realm_id.clone(),
             actor: actor.to_string(),
             action,
-            resource_type: "organization".to_string(),
+            resource_type: "org".to_string(),
             resource_id: org_id.as_uuid().to_string(),
             metadata: Some(crate::audit::AuditMetadata::of(
                 &json!({"via": "scim", "external_id": external_id}),

@@ -5,6 +5,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use hearth_test_support::common;
 
+use hearth::audit::AuditQuery;
 use hearth::core::{OrganizationId, RealmId, UserId};
 use hearth::identity::{
     CreateOrganizationRequest, CreateUserRequest, OrganizationRole, SessionContext,
@@ -144,6 +145,11 @@ impl Fixture {
         bearer: &str,
         body: &Value,
     ) -> (StatusCode, Value) {
+        let events = || {
+            let query = AuditQuery::for_realm(self.realm.clone());
+            self.h.audit().query(&query).expect("audit").len()
+        };
+        let before = events();
         let request = Request::builder()
             .method(method)
             .uri(uri)
@@ -156,6 +162,11 @@ impl Fixture {
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
         let answer = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        if status == StatusCode::FORBIDDEN {
+            assert_eq!(events(), before, "{method} {uri}: a refusal is no change");
+        } else if method != "GET" {
+            assert!(events() > before, "{method} {uri}: a change is recorded");
+        }
         (status, answer)
     }
 }

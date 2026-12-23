@@ -201,7 +201,11 @@ pub async fn admin_user_edit_submit(
         email_otp_enabled: None,
     };
 
-    match state.identity.update_user(target.id(), &uid, &req).await {
+    match state
+        .identity_as(&session)
+        .update_user(target.id(), &uid, &req)
+        .await
+    {
         Ok(_updated) => {
             let want_admin = form.admin.is_some();
             let has_admin = check_user_admin(&state, target.id(), &uid);
@@ -224,7 +228,6 @@ pub async fn admin_user_edit_submit(
                     }
                 }
             }
-            audit_user_event(&state, &session, &target.0, &uid, "update");
             Redirect::to(&format!(
                 "/ui/admin/realms/{}/users/{}",
                 target.0.name(),
@@ -287,9 +290,12 @@ pub async fn admin_user_delete(
         Err(_) => return super::handlers_common::not_found("User not found"),
     };
 
-    match state.identity.delete_user(target.id(), &uid).await {
+    match state
+        .identity_as(&session)
+        .delete_user(target.id(), &uid)
+        .await
+    {
         Ok(()) => {
-            audit_user_event(&state, &session, &target.0, &uid, "delete");
             Redirect::to(&format!("/ui/admin/realms/{}/users", target.0.name())).into_response()
         }
         Err(IdentityError::UserNotFound) => super::handlers_common::not_found("User not found"),

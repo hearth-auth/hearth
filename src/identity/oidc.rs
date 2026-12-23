@@ -1206,6 +1206,8 @@ pub(crate) struct StoredDeviceCode {
     pub(crate) mfa_proof: crate::identity::MfaProof,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) resource: Option<crate::core::Uri>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) signed_in_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

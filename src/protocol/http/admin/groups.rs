@@ -6,11 +6,12 @@ use axum::response::IntoResponse;
 use axum::Json;
 use serde::Deserialize;
 
-use crate::rbac::{CreateGroupRequest, GroupId, GroupMember, UpdateGroupRequest};
+use crate::audit::AuditAction;
+use crate::rbac::{CreateGroupRequest, Group, GroupId, GroupMember, UpdateGroupRequest};
 
 use super::super::{
     ceiling_refusal, extract_admin_auth, rbac_error_to_response, require_admin_permission,
-    require_any_admin_permission, AppState,
+    require_any_admin_permission, AdminAuth, AppState,
 };
 use super::common::{reject_system_realm_write, require_group_in_realm, PaginationParams};
 use super::roles::parse_user_id_path;
@@ -54,6 +55,26 @@ pub(super) fn parse_group_id(raw: &str) -> Result<GroupId, (StatusCode, Json<ser
                 Json(serde_json::json!({"error": "invalid group id"})),
             )
         })
+}
+
+fn record_group(state: &AppState, auth: &AdminAuth, action: AuditAction, group: &Group) {
+    let fields = serde_json::json!({ "name": group.name, "slug": group.slug });
+    auth.record_change(state, action, ("group", group.id.as_uuid()), &fields);
+}
+
+fn record_member(
+    state: &AppState,
+    auth: &AdminAuth,
+    action: AuditAction,
+    group_id: &GroupId,
+    member: &GroupMember,
+) {
+    let (member_type, member_id) = match member {
+        GroupMember::User(id) => ("user", id.as_uuid()),
+        GroupMember::Group(id) => ("group", id.as_uuid()),
+    };
+    let fields = serde_json::json!({ "member_type": member_type, "member_id": member_id });
+    auth.record_change(state, action, ("group", group_id.as_uuid()), &fields);
 }
 
 pub(super) async fn admin_list_groups(
@@ -116,7 +137,10 @@ pub(super) async fn admin_create_group(
             description: body.description,
         },
     ) {
-        Ok(g) => (StatusCode::CREATED, Json(g)).into_response(),
+        Ok(g) => {
+            record_group(&state, &auth, AuditAction::GroupCreated, &g);
+            (StatusCode::CREATED, Json(g)).into_response()
+        }
         Err(e) => rbac_error_to_response(&e).into_response(),
     }
 }
@@ -191,7 +215,10 @@ pub(super) async fn admin_update_group(
             description: body.description,
         },
     ) {
-        Ok(g) => (StatusCode::OK, Json(g)).into_response(),
+        Ok(g) => {
+            record_group(&state, &auth, AuditAction::GroupUpdated, &g);
+            (StatusCode::OK, Json(g)).into_response()
+        }
         Err(e) => rbac_error_to_response(&e).into_response(),
     }
 }
@@ -227,7 +254,11 @@ pub(super) async fn admin_delete_group(
         return ceiling_refusal(e).into_response();
     }
     match state.rbac.delete_group(&auth.realm_id, &group_id) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            let group = ("group", group_id.as_uuid());
+            auth.record_change(&state, AuditAction::GroupDeleted, group, &());
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => rbac_error_to_response(&e).into_response(),
     }
 }
@@ -324,7 +355,11 @@ pub(super) async fn admin_add_group_member(
         .rbac
         .add_group_member(&auth.realm_id, &group_id, &member)
     {
-        Ok(m) => (StatusCode::CREATED, Json(m)).into_response(),
+        Ok(m) => {
+            let action = AuditAction::GroupMemberAdded;
+            record_member(&state, &auth, action, &group_id, &member);
+            (StatusCode::CREATED, Json(m)).into_response()
+        }
         Err(e) => rbac_error_to_response(&e).into_response(),
     }
 }
@@ -382,7 +417,11 @@ pub(super) async fn admin_remove_group_member(
         .rbac
         .remove_group_member(&auth.realm_id, &group_id, &member)
     {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(()) => {
+            let action = AuditAction::GroupMemberRemoved;
+            record_member(&state, &auth, action, &group_id, &member);
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => rbac_error_to_response(&e).into_response(),
     }
 }

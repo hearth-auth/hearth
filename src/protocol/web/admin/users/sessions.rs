@@ -285,12 +285,11 @@ pub async fn admin_session_revoke(
     };
 
     match state
-        .identity
+        .identity_as(&session)
         .revoke_session(target.id(), &session_id)
         .await
     {
         Ok(()) => {
-            audit_session_event(&state, &session, &target.0, &session_id, "revoke");
             if htmx.0 {
                 super::templates::htmx_toast_response("Session revoked.", "success")
             } else {
@@ -305,31 +304,5 @@ pub async fn admin_session_revoke(
             tracing::warn!(error = %e, "revoke_session failed");
             super::handlers_common::server_error()
         }
-    }
-}
-
-fn audit_session_event(
-    state: &Arc<WebState>,
-    session: &super::auth::UiSession,
-    target_realm: &Realm,
-    target_session_id: &SessionId,
-    op: &'static str,
-) {
-    use crate::audit::{AuditAction, CreateAuditEvent};
-    let action = match op {
-        "revoke" => AuditAction::SessionRevoked,
-        _ => return,
-    };
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: target_realm.id().clone(),
-        actor: session.user_id.as_uuid().to_string(),
-        action,
-        resource_type: "session".to_string(),
-        resource_id: target_session_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({ "via": "ui" }),
-        )),
-    }) {
-        tracing::warn!(error = %e, "session admin audit append failed");
     }
 }
