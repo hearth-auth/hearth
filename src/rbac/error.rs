@@ -44,8 +44,8 @@ pub enum RbacError {
     AdminRoleNeedsRealmScope {
         permission: String,
     },
-    NotAMemberOfTheOrganization,
     OperatorTurnTaken,
+    NotAMemberOfTheOrganization,
     RoleArchived,
     RoleInUse {
         assignments: usize,
