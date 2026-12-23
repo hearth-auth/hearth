@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -10,10 +10,7 @@ use crate::protocol::client_info::PeerAddr;
 use crate::protocol::convert::oauth::proto_authorize_to_domain;
 use crate::protocol::proto::identity::v1 as pb;
 
-use super::super::{
-    extract_realm_id, identity_error_to_response, proto_to_rest_json, resolve_realm_by_name,
-    AppState,
-};
+use super::super::{extract_realm_id, identity_error_to_response, proto_to_rest_json, AppState};
 
 use super::client_auth::{
     check_claimed_client_rate_limit, client_auth_refusal, invalid_client_response,
@@ -21,14 +18,17 @@ use super::client_auth::{
 };
 use super::{is_form_urlencoded, JsonOrForm};
 
-pub(super) async fn authorize_browser_redirect(uri: axum::http::Uri) -> Response {
-    ui_authorize_redirect("/ui/oauth/authorize", uri.query())
+pub(super) async fn authorize_browser_redirect(
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+) -> Response {
+    ui_authorize_redirect(uri.path(), uri.query())
 }
 
-fn ui_authorize_redirect(ui_page: &str, query: Option<&str>) -> Response {
+fn ui_authorize_redirect(path: &str, query: Option<&str>) -> Response {
+    let base = path.strip_suffix("/authorize").unwrap_or_default();
     let target = match query {
-        Some(q) if !q.is_empty() => format!("{ui_page}?{q}"),
-        _ => ui_page.to_string(),
+        Some(q) if !q.is_empty() => format!("/ui{base}/oauth/authorize?{q}"),
+        _ => format!("/ui{base}/oauth/authorize"),
     };
     match axum::http::HeaderValue::try_from(target) {
         Ok(location) => (
@@ -184,14 +184,14 @@ async fn non_interactive_authorization_request(
 pub(super) async fn authorize(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
-    uri: axum::http::Uri,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
     body: AuthorizePost,
 ) -> impl IntoResponse {
     let body = match body {
         AuthorizePost::Json(body) => *body,
         AuthorizePost::Browser(query) => {
-            return ui_authorize_redirect("/ui/oauth/authorize", Some(&query));
+            return ui_authorize_redirect(uri.path(), Some(&query));
         }
     };
     let realm_id = match extract_realm_id(&headers) {
@@ -281,22 +281,6 @@ pub(super) async fn pushed_authorization_request(
     let realm_id = match extract_realm_id(&headers) {
         Ok(t) => t,
         Err(e) => return e.into_response(),
-    };
-    par_handler(&state, &realm_id, &headers, body, peer_addr)
-        .await
-        .into_response()
-}
-
-pub(super) async fn realm_pushed_authorization_request(
-    State(state): State<Arc<AppState>>,
-    Path(realm_name): Path<String>,
-    PeerAddr(peer_addr): PeerAddr,
-    headers: HeaderMap,
-    JsonOrForm(body): JsonOrForm<HttpParRequest>,
-) -> impl IntoResponse {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
-        Ok(id) => id,
-        Err(e) => return e,
     };
     par_handler(&state, &realm_id, &headers, body, peer_addr)
         .await
@@ -426,78 +410,6 @@ async fn par_handler(
                 "request_uri": resp.request_uri,
                 "expires_in": resp.expires_in,
             })),
-        )
-            .into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
-}
-
-pub(super) async fn realm_authorize_browser_redirect(
-    Path(realm_name): Path<String>,
-    uri: axum::http::Uri,
-) -> Response {
-    ui_authorize_redirect(
-        &format!("/ui/realms/{realm_name}/oauth/authorize"),
-        uri.query(),
-    )
-}
-
-pub(super) async fn realm_authorize(
-    State(state): State<Arc<AppState>>,
-    method: axum::http::Method,
-    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
-    headers: HeaderMap,
-    Path(realm_name): Path<String>,
-    body: AuthorizePost,
-) -> impl IntoResponse {
-    let body = match body {
-        AuthorizePost::Json(body) => *body,
-        AuthorizePost::Browser(query) => {
-            return ui_authorize_redirect(
-                &format!("/ui/realms/{realm_name}/oauth/authorize"),
-                Some(&query),
-            );
-        }
-    };
-    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
-        Ok(id) => id,
-        Err(e) => return e,
-    };
-
-    let htu = match super::auth::issuer(&state.identity).await {
-        Ok(issuer) => format!("{issuer}{}", uri.path()),
-        Err(response) => return response,
-    };
-    let (authenticated_user_id, bearer) = match super::auth::extract_user_session_auth(
-        &headers,
-        &state,
-        &realm_id,
-        method.as_str(),
-        &htu,
-    )
-    .await
-    {
-        Ok(auth) => auth,
-        Err(e) => return e.into_response(),
-    };
-
-    let request =
-        match non_interactive_authorization_request(&state, &realm_id, body, authenticated_user_id)
-            .await
-        {
-            Ok(r) => r,
-            Err(resp) => return resp,
-        };
-    match state
-        .identity
-        .authorize_non_interactive(&realm_id, &request, &bearer)
-        .await
-    {
-        Ok(response) => (
-            StatusCode::OK,
-            Json(proto_to_rest_json(&pb::AuthorizationResponse::from(
-                &response,
-            ))),
         )
             .into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),

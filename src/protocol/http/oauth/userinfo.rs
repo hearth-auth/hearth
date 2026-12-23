@@ -10,7 +10,7 @@ use crate::core::{RealmId, UserId};
 use crate::protocol::proto::identity::v1 as pb;
 
 use super::super::{
-    extract_realm_id, identity_error_to_response, proto_to_rest_json, resolve_realm_by_name,
+    extract_realm_id, identity_error_to_response, proto_to_rest_json,
     validate_user_token_with_dpop, AppState,
 };
 
@@ -25,7 +25,7 @@ struct MePermissionsResponse {
 pub(super) async fn userinfo(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
-    uri: axum::http::Uri,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let realm_id = match extract_realm_id(&headers) {
@@ -69,7 +69,7 @@ pub(super) async fn userinfo(
 pub(super) async fn me_permissions(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
-    uri: axum::http::Uri,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response {
@@ -205,7 +205,7 @@ async fn requested_permissions_org(
 pub(super) async fn self_list_consents(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
-    uri: axum::http::Uri,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let realm_id = match extract_realm_id(&headers) {
@@ -250,12 +250,19 @@ pub(super) async fn self_list_consents(
     }
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct ConsentPath {
+    client_id: String,
+}
+
 pub(super) async fn self_revoke_consent(
     State(state): State<Arc<AppState>>,
     method: axum::http::Method,
-    uri: axum::http::Uri,
+    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
-    axum::extract::Path(client_id_str): axum::extract::Path<String>,
+    Path(ConsentPath {
+        client_id: client_id_str,
+    }): Path<ConsentPath>,
 ) -> impl IntoResponse {
     let realm_id = match extract_realm_id(&headers) {
         Ok(t) => t,
@@ -313,48 +320,6 @@ pub(super) async fn self_revoke_consent(
         .await
     {
         Ok(_) => (StatusCode::NO_CONTENT, ()).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
-}
-
-pub(super) async fn realm_userinfo(
-    State(state): State<Arc<AppState>>,
-    Path(realm_name): Path<String>,
-    method: axum::http::Method,
-    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
-    headers: HeaderMap,
-) -> impl IntoResponse {
-    let realm_id = match resolve_realm_by_name(&state, &realm_name).await {
-        Ok(id) => id,
-        Err(e) => return e,
-    };
-    let Some(token) = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-    else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error": "invalid_token"})),
-        )
-            .into_response();
-    };
-    let htu = match super::auth::issuer(&state.identity).await {
-        Ok(issuer) => format!("{issuer}{}", uri.path()),
-        Err(response) => return response,
-    };
-    if let Err(e) =
-        validate_user_token_with_dpop(&headers, &state, &realm_id, token, method.as_str(), &htu)
-            .await
-    {
-        return e.into_response();
-    }
-    match state.identity.userinfo(&realm_id, token).await {
-        Ok(info) => (
-            StatusCode::OK,
-            Json(proto_to_rest_json(&pb::UserInfoResponse::from(&info))),
-        )
-            .into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }

@@ -464,7 +464,7 @@ pub fn router_with(state: Arc<AppState>, extra: Router) -> Router {
             Arc::clone(&state),
             crate::protocol::scim::mount::bind_path_realm,
         ));
-    let realm_routes = oauth::realm_routes()
+    let realm_routes = oauth::realm_routes(&state, oauth::admin_routes().route_layer(admin_dpop()))
         .merge(session::realm_routes())
         .nest("/scim/v2", realm_scim_routes)
         .route_layer(axum::middleware::from_fn_with_state(
