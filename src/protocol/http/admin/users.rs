@@ -137,7 +137,7 @@ async fn search_users_response(
     }
 }
 
-struct UserFieldFilter {
+pub(super) struct UserFieldFilter {
     email_norm: Option<String>,
     username_lower: Option<String>,
     status: Option<crate::identity::UserStatus>,
@@ -145,7 +145,7 @@ struct UserFieldFilter {
 }
 
 impl UserFieldFilter {
-    fn from_params(params: &PaginationParams) -> Result<Self, Response> {
+    pub(super) fn from_params(params: &PaginationParams) -> Result<Self, Response> {
         let status_filter = if let Some(s) = &params.status {
             match s.as_str() {
                 "active" => Some(crate::identity::UserStatus::Active),
@@ -185,7 +185,12 @@ impl UserFieldFilter {
         })
     }
 
-    fn matches(&self, u: &crate::identity::User) -> bool {
+    pub(super) fn walk(&self) -> crate::identity::search::UserWalk {
+        use crate::identity::search::UserWalk;
+        self.status.map_or(UserWalk::All, UserWalk::Status)
+    }
+
+    pub(super) fn matches(&self, u: &crate::identity::User) -> bool {
         if let Some(ref ef) = self.email_norm {
             if u.email() != ef.as_str() {
                 return false;
@@ -217,10 +222,7 @@ async fn walk_filtered_users(
     after: Option<UserId>,
     limit: usize,
 ) -> Response {
-    let walk = filter.status.map_or(
-        crate::identity::search::UserWalk::All,
-        crate::identity::search::UserWalk::Status,
-    );
+    let walk = filter.walk();
     let mut items: Vec<serde_json::Value> = Vec::new();
     let mut cursor = after;
     let mut walked = 0usize;

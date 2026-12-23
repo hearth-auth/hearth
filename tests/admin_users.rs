@@ -1747,3 +1747,63 @@ async fn an_administrator_unlocks_an_account_through_the_admin_api() {
         assert_eq!(matches!(sign_in(right), Ok(true)), unlocked, "{body}");
     }
 }
+
+#[tokio::test]
+async fn export_users_takes_the_filters_of_the_list_and_refuses_any_other() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = admin_token(&h, &realm);
+    for (name, customer) in [("ann", "acme"), ("bob", "acme"), ("cid", "other")] {
+        let request = CreateUserRequest {
+            email: format!("{name}@example.com"),
+            display_name: name.to_uppercase(),
+            first_name: String::new(),
+            last_name: String::new(),
+            attributes: BTreeMap::from([("customer".to_owned(), customer.to_owned())]),
+        };
+        let user = h.identity().create_user(&realm, &request).expect("user");
+        let status = hearth::identity::UpdateUserRequest {
+            status: (name == "bob").then_some(hearth::identity::UserStatus::Disabled),
+            ..Default::default()
+        };
+        h.identity()
+            .update_user(&realm, user.id(), &status)
+            .expect("status");
+    }
+    let app = build_app(&h);
+    let export = |query: &str| {
+        let request = Request::builder()
+            .uri(format!("/admin/users/export?format=ndjson&{query}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-Realm-ID", realm.as_uuid().to_string())
+            .body(Body::empty())
+            .expect("request");
+        let answer = app.clone().oneshot(request);
+        async move {
+            let answer = answer.await.expect("answer");
+            let status = answer.status();
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+            let body = String::from_utf8(body.expect("body").to_vec()).expect("text");
+            let names = ["ann@", "bob@", "cid@"];
+            (status, names.map(|name| body.contains(name)))
+        }
+    };
+    for (query, users) in [
+        ("attr=customer:acme", [true, true, false]),
+        ("attr=customer:acme&status=disabled", [false, true, false]),
+        ("email=CID@example.com", [false, false, true]),
+        ("username=an", [true, false, false]),
+    ] {
+        assert_eq!(export(query).await, (StatusCode::OK, users), "{query}");
+    }
+    for query in [
+        "attr=customer",
+        "status=gone",
+        "search=ann",
+        "atr=customer:acme",
+    ] {
+        let refused = (StatusCode::BAD_REQUEST, [false; 3]);
+        assert_eq!(export(query).await, refused, "{query}");
+    }
+}

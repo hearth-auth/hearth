@@ -3547,15 +3547,32 @@ export interface operations {
     };
     adminExportUsers: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description `ndjson` for one user per line; JSON without it */
+                format?: "ndjson";
+                /** @description Exact email match */
+                email?: string;
+                /** @description Part of the display name */
+                username?: string;
+                status?: "active" | "disabled" | "pending_verification";
+                /** @description An attribute as `key:value` */
+                attr?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Exported users */
+            /** @description Exported users that match all filters */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A filter is malformed, or a parameter is not known */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
