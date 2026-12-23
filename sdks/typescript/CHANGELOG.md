@@ -30,6 +30,10 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   keeping the previous subject's answer. Public hook signatures are unchanged.
 
 ### Security
+- Browser auth `handleCallback` now surfaces an OAuth error redirect (`?error=…`) as a thrown
+  error instead of attempting a doomed code exchange, and strips `code`, `state` and `error` from
+  the address bar after handling, so the authorization code no longer lingers in history,
+  bookmarks or the `Referer` of later requests.
 - The OIDC discovery document is rejected with `DiscoveryError` when its `issuer` does not equal
   the configured `issuerUrl`, before its `jwks_uri` or `token_endpoint` is used. A misconfigured
   or substituted discovery document can no longer point the client at another issuer's keys or
