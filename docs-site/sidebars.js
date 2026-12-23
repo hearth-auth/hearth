@@ -100,12 +100,6 @@ const sidebars = {
           link: { type: 'doc', id: 'sdks/python' },
           items: ['sdks/python-fastapi', 'sdks/python-django'],
         },
-        {
-          type: 'category',
-          label: 'PHP',
-          link: { type: 'doc', id: 'sdks/php' },
-          items: ['sdks/php-laravel'],
-        },
       ],
     },
     {

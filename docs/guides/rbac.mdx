@@ -209,22 +209,6 @@ if not claims.hasPermission("docs.edit"):
 ```
 
 </TabItem>
-<TabItem value="php" label="PHP">
-
-```php
-use Hearth\HearthClient;
-
-$hearth = new HearthClient(issuerUrl: $hearthUrl, clientId: $clientId);
-
-// After verifyToken() — reads embedded JWT claims locally
-$claims = $hearth->verifyToken($bearerToken);
-if (!$claims->hasPermission('docs.edit')) {
-    http_response_code(403);
-    exit(json_encode(['error' => 'forbidden']));
-}
-```
-
-</TabItem>
 </Tabs>
 
 All checks above read from the `permissions` array embedded in the JWT at issuance time — no network call is needed. If you need permissions that reflect role changes made after the token was issued, use the live permission check below.

@@ -289,31 +289,6 @@ def hearth_events():
 ```
 
 </TabItem>
-<TabItem value="php" label="PHP">
-
-```php
-<?php
-function verifySignature(string $secret, string $body, string $header): bool {
-    $expected = 'sha256=' . hash_hmac('sha256', $body, $secret);
-    // hash_equals uses constant-time comparison
-    return hash_equals($expected, $header);
-}
-
-$body      = file_get_contents('php://input');
-$signature = $_SERVER['HTTP_X_HEARTH_SIGNATURE_256'] ?? '';
-
-if (!verifySignature($_ENV['WEBHOOK_SECRET'], $body, $signature)) {
-    http_response_code(401);
-    echo json_encode(['error' => 'invalid signature']);
-    exit;
-}
-
-$event = json_decode($body, true);
-error_log('event: ' . $event['action'] . ' ' . $event['resource_id']);
-http_response_code(200);
-```
-
-</TabItem>
 <TabItem value="rust" label="Rust">
 
 ```rust

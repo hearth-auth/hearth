@@ -237,45 +237,6 @@ def admin_data(request):
     return JsonResponse({'ok': True})
 `;
 
-// ── PHP ───────────────────────────────────────────────────────────────────────
-
-const PHP_SNIPPET = `\
-use Hearth\\HearthClient;
-
-$hearth = new HearthClient(issuerUrl: 'http://localhost:8420/realms/dev-realm');
-
-// 1. Redirect the user to log in (store verifier + state in the session):
-$verifier  = bin2hex(random_bytes(32));
-$challenge = rtrim(strtr(base64_encode(hash('sha256', $verifier, true)), '+/', '-_'), '=');
-$q = http_build_query([
-  'response_type' => 'code', 'client_id' => '<client-id>',
-  'redirect_uri' => 'http://localhost:3000/callback', 'scope' => 'openid',
-  'state' => $state, 'code_challenge' => $challenge, 'code_challenge_method' => 'S256',
-]);
-header("Location: http://localhost:8420/realms/dev-realm/authorize?" . $q); exit;
-
-// 2. On your /callback, exchange the code for tokens:
-$tokens = $hearth->exchangeCode($_GET['code'], 'http://localhost:3000/callback', $verifier);
-`;
-
-const PHP_LARAVEL_SNIPPET = `\
-// .env — configure once
-// HEARTH_ISSUER_URL=https://hearth.example.com
-// HEARTH_CLIENT_ID=<client_id>
-
-// routes/api.php — apply hearth.auth middleware to a route group
-Route::middleware('hearth.auth')->group(function () {
-    Route::get('/profile',    [ProfileController::class, 'show']);
-    Route::post('/documents', [DocumentController::class, 'create']);
-});
-
-// app/Http/Controllers/ProfileController.php — read verified claims
-public function show(Request $request): JsonResponse {
-    $claims = $request->attributes->get('hearth_claims');
-    return response()->json(['sub' => $claims->sub]);
-}
-`;
-
 const CURL_SNIPPET = `\
 # 1. Generate an S256 PKCE pair, then open the login URL in a browser:
 VERIFIER=$(openssl rand -hex 32)
@@ -327,8 +288,8 @@ function QuickstartTeaser() {
       <div className="container">
         <h2 className={styles.sectionHeading}>First authenticated request in 5 minutes</h2>
         <p className={styles.sectionSub}>
-          Drop Hearth into your stack — TypeScript (browser or Node.js), Go, Python, PHP, or plain
-          HTTP. Select your language then your framework; full guides live on the SDK pages.
+          Drop Hearth into your stack — TypeScript (browser or Node.js), Go, Python, or plain HTTP.
+          Select your language then your framework; full guides live on the SDK pages.
         </p>
         <div className={styles.quickstartTabs}>
           <Tabs groupId="lang">
@@ -387,23 +348,6 @@ function QuickstartTeaser() {
                 <Link to="/docs/sdks/python-fastapi">FastAPI</Link>
                 {' · '}
                 <Link to="/docs/sdks/python-django">Django →</Link>
-              </p>
-            </TabItem>
-
-            {/* ── PHP ── */}
-            <TabItem value="php" label="PHP">
-              <Tabs groupId="framework">
-                <TabItem value="raw" label="Raw" default>
-                  <CodeBlock language="php">{PHP_SNIPPET}</CodeBlock>
-                </TabItem>
-                <TabItem value="laravel" label="Laravel">
-                  <CodeBlock language="php">{PHP_LARAVEL_SNIPPET}</CodeBlock>
-                </TabItem>
-              </Tabs>
-              <p style={{ marginTop: '0.5rem', fontSize: '0.875rem' }}>
-                <Link to="/docs/sdks/php">PHP SDK</Link>
-                {' · '}
-                <Link to="/docs/sdks/php-laravel">Laravel adapter →</Link>
               </p>
             </TabItem>
 

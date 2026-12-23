@@ -97,18 +97,6 @@ if not claims.hasPermission("docs.edit"):
 ```
 
 </TabItem>
-<TabItem value="php" label="PHP">
-
-```php
-// Synchronous, no network call — reads from JWT claims
-$claims = $hearth->verifyToken($bearerToken);
-if (!$claims->hasPermission('docs.edit')) {
-    http_response_code(403);
-    exit;
-}
-```
-
-</TabItem>
 </Tabs>
 
 ### `introspection`
@@ -177,19 +165,6 @@ if "docs.edit" not in (resp.permissions or []):
 ```
 
 </TabItem>
-<TabItem value="php" label="PHP">
-
-```php
-$result = $hearth->introspect($bearerToken, clientId: '<cid>', clientSecret: '<sec>');
-if (!$result->active) {
-    http_response_code(401); exit;
-}
-if (!in_array('docs.edit', $result->permissions ?? [], strict: true)) {
-    http_response_code(403); exit;
-}
-```
-
-</TabItem>
 </Tabs>
 
 Hearth includes RBAC claims in introspection responses **only** when the requesting client has `access_token_authorization: introspection` configured. See [Configuring the mode](#configuring-the-mode).
@@ -241,16 +216,6 @@ if err != nil || !result.Allowed {
 result = client.check_permission(access_token, "docs.edit", mode="decision")
 if not result.allowed:
     raise HTTPException(status_code=403, detail="Forbidden")
-```
-
-</TabItem>
-<TabItem value="php" label="PHP">
-
-```php
-$result = $hearth->checkPermission($bearerToken, 'docs.edit', mode: 'decision');
-if (!$result->allowed) {
-    http_response_code(403); exit;
-}
 ```
 
 </TabItem>
@@ -323,7 +288,6 @@ The resulting token's `permissions` claim reflects only org-scoped assignments f
 - [Go SDK](sdks/go.mdx) — `HasPermission`, `RequirePermission` middleware, `ModeEmbedded`/`ModeIntrospection`/`ModeDecision`
 - [TypeScript SDK](sdks/typescript.md#permission-delivery-modes) — `hearthMiddleware({ client, mode })`, `introspect()`
 - [Python SDK](sdks/python.mdx) — `verify_token()`, `introspect()`, `check_permission()`
-- [PHP SDK](sdks/php.mdx) — `verifyToken()`, `introspect()`, `checkPermission()`
 
 ## Reference
 

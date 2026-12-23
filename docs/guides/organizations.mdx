@@ -188,14 +188,6 @@ perms = client.me_permissions(access_token, org_id="<org uuid>")
 ```
 
 </TabItem>
-<TabItem value="php" label="PHP">
-
-```php
-$perms = $hearth->mePermissions($accessToken, orgId: '<org uuid>');
-// $perms->roles, $perms->groups, $perms->permissions — includes org-scoped entries
-```
-
-</TabItem>
 </Tabs>
 
 See [openspec/specs/rbac-model/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/rbac-model/spec.md) for the full org-scoped permission resolution algorithm and the `oid` JWT claim specification.

@@ -671,7 +671,7 @@ The middleware in [Server-side (Node.js)](#server-side-nodejs) answers 401 to a
 
 `sdks/typescript/conformance/run.sh` runs the shared SDK scenarios
 (`sdks/conformance/scenarios.yaml`) through this SDK's public API. `make
-sdk-conformance` runs it against live servers, next to the Go, Python and PHP
+sdk-conformance` runs it against live servers, next to the other SDKs'
 runners, and fails when an SDK gives a different answer.
 
 ## Runnable example
