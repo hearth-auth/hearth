@@ -134,7 +134,7 @@ func (c *Client) PollDeviceToken(ctx context.Context, deviceCode string) (*Token
 // 202 whether or not the email address is registered.  Any 202 response
 // succeeds without surfacing detail.  HTTP 429 raises *APIError.
 func (c *Client) RequestMagicLink(ctx context.Context, email string) error {
-	path := fmt.Sprintf("/v1/%s/auth/magic-link", c.realmID)
+	path := fmt.Sprintf("/v1/%s/auth/magic-link", c.realm)
 	body, err := json.Marshal(map[string]string{"email": email})
 	if err != nil {
 		return err

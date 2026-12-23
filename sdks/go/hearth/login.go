@@ -20,6 +20,9 @@ import (
 //
 // scopes is the space-delimited scope string; defaults to "openid" when empty.
 func (c *Client) BeginLogin(ctx context.Context, redirectURI string, scopes ...string) (BeginLoginResult, error) {
+	if c.configErr != nil {
+		return BeginLoginResult{}, c.configErr
+	}
 	if c.clientID == "" {
 		return BeginLoginResult{}, &ConfigurationError{
 			Field:   "client_id",

@@ -90,7 +90,7 @@ func (c *Client) discoveredEndpoint(ctx context.Context, name string) (string, e
 
 // discoveryURL is the OIDC discovery document of the issuer at baseURL.
 func (c *Client) discoveryURL() string {
-	return c.baseURL + "/.well-known/openid-configuration"
+	return c.issuer + "/.well-known/openid-configuration"
 }
 
 // getDiscovery fetches the OIDC discovery document once and caches it for the
@@ -319,7 +319,7 @@ func (c *Client) VerifyToken(ctx context.Context, token string, audience ...stri
 	// iat with one 5 s clock-skew allowance.
 	// openspec/specs/sdk-support-contract/spec.md step 3: compare with the CONFIGURED issuer (the client's
 	// base URL), never with what discovery reports.
-	issuer := strings.TrimRight(c.baseURL, "/")
+	issuer := strings.TrimRight(c.issuer, "/")
 	wantAud := c.expectedAudience()
 	if len(audience) > 0 && audience[0] != "" {
 		wantAud = audience[0]

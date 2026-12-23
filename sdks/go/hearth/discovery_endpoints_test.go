@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -45,7 +46,7 @@ func newOAuthServer(t *testing.T, h http.Handler) *httptest.Server {
 	t.Helper()
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/.well-known/openid-configuration" {
+		if strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
 			w.Header().Set("Content-Type", "application/json")
 			writeJSON(t, w, oauthDiscovery(srv.URL))
 			return
@@ -90,7 +91,7 @@ func newRealmStub(t *testing.T) *realmStub {
 	t.Helper()
 	s := &realmStub{}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/.well-known/openid-configuration" {
+		if strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
 			s.mu.Lock()
 			s.discoveryHits++
 			s.mu.Unlock()
@@ -333,7 +334,7 @@ func TestTokenRequest_RealmHeader(t *testing.T) {
 			var srv *httptest.Server
 			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Path == "/.well-known/openid-configuration" {
+				if strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
 					writeJSON(t, w, map[string]any{
 						"issuer":         srv.URL,
 						"token_endpoint": srv.URL + tc.tokenPath,
@@ -392,7 +393,7 @@ func TestDiscovery_IncompleteDocIsNotCached(t *testing.T) {
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/.well-known/openid-configuration":
+		case "/.well-known/openid-configuration", "/realms/r1/.well-known/openid-configuration":
 			mu.Lock()
 			discHits++
 			first := discHits == 1
@@ -417,7 +418,7 @@ func TestDiscovery_IncompleteDocIsNotCached(t *testing.T) {
 
 	c := NewClient(srv.URL, "r1")
 	token := signJWT(t, priv,
-		map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": kid}, validPayload(srv.URL))
+		map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": kid}, validPayload(srv.URL+"/realms/r1"))
 
 	if _, err := c.VerifyToken(t.Context(), token); err == nil {
 		t.Fatal("expected the first VerifyToken to fail on the incomplete discovery document")
@@ -438,7 +439,7 @@ func TestClientCredentials_DiscoveryFailureIsDiscoveryError(t *testing.T) {
 	var mu sync.Mutex
 	var others []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/.well-known/openid-configuration" {
+		if strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -491,7 +492,7 @@ func TestVerifyToken_DiscoveryFailureDoesNotGuessJWKSPath(t *testing.T) {
 			var srv *httptest.Server
 			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/.well-known/openid-configuration":
+				case "/.well-known/openid-configuration", "/realms/r1/.well-known/openid-configuration":
 					tc.discovery(w, srv.URL)
 				case "/.well-known/jwks.json":
 					mu.Lock()

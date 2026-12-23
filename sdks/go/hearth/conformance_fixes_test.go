@@ -15,14 +15,15 @@ func TestVerifyToken_IssuerComparedWithConfiguredIssuer(t *testing.T) {
 	token := ti.sign(t, map[string]any{"sub": "user-1"}) // iss = 127.0.0.1 URL
 
 	configured := strings.Replace(ti.URL(), "127.0.0.1", "localhost", 1)
+	wantIssuer := configured + "/realms/r1"
 	claims, err := NewClient(configured, "r1").VerifyToken(context.Background(), token)
 
 	var issuerErr *TokenIssuerError
 	if !errors.As(err, &issuerErr) {
 		t.Fatalf("expected *TokenIssuerError, got %T: %v (claims %+v)", err, err, claims)
 	}
-	if issuerErr.Expected != configured {
-		t.Fatalf("Expected = %q, want the configured issuer %q", issuerErr.Expected, configured)
+	if issuerErr.Expected != wantIssuer {
+		t.Fatalf("Expected = %q, want the configured issuer %q", issuerErr.Expected, wantIssuer)
 	}
 }
 

@@ -21,9 +21,12 @@ import (
 
 // Client is a Go client for the Hearth identity API.
 type Client struct {
-	baseURL string
-	realmID string
-	http    *http.Client
+	baseURL   string
+	issuer    string
+	realm     string
+	realmID   string
+	configErr error
+	http      *http.Client
 
 	// optional client credentials for client_credentials and device_flow grants.
 	clientID     string
@@ -141,16 +144,65 @@ func (c *Client) setRealmHeader(req *http.Request) {
 // Every outbound HTTP call is bounded by DefaultHTTPTimeout; WithHTTPTimeout
 // sets another bound. The options are applied in order.
 func NewClient(baseURL, realmID string, opts ...ClientOption) *Client {
+	root, issuer, realm, cfgErr := splitBase(baseURL, realmID)
 	c := &Client{
-		baseURL:  strings.TrimRight(baseURL, "/"),
-		realmID:  realmID,
-		http:     guardedClient(&http.Client{Timeout: DefaultHTTPTimeout}),
-		audience: DefaultAudience,
+		baseURL:   root,
+		issuer:    issuer,
+		realm:     realm,
+		realmID:   realmID,
+		configErr: cfgErr,
+		http:      guardedClient(&http.Client{Timeout: DefaultHTTPTimeout}, cfgErr),
+		audience:  DefaultAudience,
 	}
 	for _, opt := range opts {
 		opt(c)
 	}
 	return c
+}
+
+// splitBase derives (root, issuer, realm) from the configured address, once at
+// construction. An address ending in /realms/{name} (a trailing slash allowed,
+// any path before it kept as the root, {name} decoded once) gives root = the
+// rest and realm = that name; otherwise root = the address and realm = the
+// setting. A setting that is a different realm *name* is a configuration error;
+// a UUID setting may name the same realm, so the paths use the name and
+// X-Realm-ID the setting. issuer is {root}/realms/{realm}.
+func splitBase(baseURL, realmID string) (root, issuer, realm string, cfgErr error) {
+	base := strings.TrimRight(baseURL, "/")
+	root = base
+	urlRealm := ""
+	if u, err := url.Parse(base); err == nil {
+		segs := strings.Split(u.Path, "/")
+		if len(segs) >= 2 && segs[len(segs)-2] == "realms" && segs[len(segs)-1] != "" {
+			if name, derr := url.PathUnescape(segs[len(segs)-1]); derr == nil {
+				urlRealm = name
+				u.Path = strings.Join(segs[:len(segs)-2], "/")
+				root = strings.TrimRight(u.String(), "/")
+			}
+		}
+	}
+	if urlRealm != "" {
+		if realmID != "" && !isUUID(realmID) && realmID != urlRealm {
+			return "", "", "", &ConfigurationError{
+				Field:   "baseURL",
+				Message: "the realm in the base URL does not match the configured realm",
+			}
+		}
+		realm = urlRealm
+	} else {
+		realm = realmID
+	}
+	if realm != "" {
+		issuer = root + "/realms/" + realm
+	} else {
+		issuer = root
+	}
+	return root, issuer, realm, nil
+}
+
+func isUUID(s string) bool {
+	_, err := uuid.Parse(s)
+	return err == nil
 }
 
 // Bootstrap calls POST /admin/bootstrap in dev mode.
@@ -162,7 +214,7 @@ func Bootstrap(ctx context.Context, baseURL string) (*BootstrapResponse, error) 
 		return nil, err
 	}
 	var result BootstrapResponse
-	if err := doRequest(guardedClient(&http.Client{Timeout: DefaultHTTPTimeout}), req, &result); err != nil {
+	if err := doRequest(guardedClient(&http.Client{Timeout: DefaultHTTPTimeout}, nil), req, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -502,18 +554,24 @@ var errNoRedirect = errors.New("hearth: refusing to follow an HTTP redirect")
 // host (which would resend the request body, a client secret included), and
 // (2) refuses to send any request over plaintext http to a non-loopback host.
 // The caller's client and transport are never mutated.
-func guardedClient(c *http.Client) *http.Client {
+func guardedClient(c *http.Client, configErr error) *http.Client {
 	clone := *c
 	clone.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return errNoRedirect
 	}
-	clone.Transport = schemeGuard{base: clone.Transport}
+	clone.Transport = schemeGuard{base: clone.Transport, configErr: configErr}
 	return &clone
 }
 
-type schemeGuard struct{ base http.RoundTripper }
+type schemeGuard struct {
+	base      http.RoundTripper
+	configErr error
+}
 
 func (g schemeGuard) RoundTrip(req *http.Request) (*http.Response, error) {
+	if g.configErr != nil {
+		return nil, g.configErr
+	}
 	if err := requireSecureURL(req.URL); err != nil {
 		return nil, err
 	}

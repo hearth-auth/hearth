@@ -94,7 +94,7 @@ func TestVerifyToken_JWKSWithAnRS256IDTokenKeyStillVerifiesEdDSA(t *testing.T) {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	priv, _, x := makeEd25519Key(t)
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 	client := mixedJWKSClient(t, &rsaKey.PublicKey, x, "ed-1", issuer)
 
 	token := signJWT(t, priv, map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": "ed-1"}, validPayload(issuer))
@@ -113,7 +113,7 @@ func TestVerifyToken_RefusesAnRS256TokenSignedByThePublishedRSAKey(t *testing.T)
 		t.Fatalf("GenerateKey: %v", err)
 	}
 	_, _, x := makeEd25519Key(t)
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 	client := mixedJWKSClient(t, &rsaKey.PublicKey, x, "ed-1", issuer)
 
 	payload := validPayload(issuer)

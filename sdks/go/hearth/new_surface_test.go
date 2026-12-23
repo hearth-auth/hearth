@@ -333,7 +333,7 @@ func verifyTestClient(
 func TestVerifyToken_ReturnsClaimsForValidToken(t *testing.T) {
 	priv, _, x := makeEd25519Key(t)
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	client, _ := verifyTestClient(t, x, kid, issuer)
 	token := signJWT(t, priv,
@@ -357,7 +357,7 @@ func TestVerifyToken_RaisesTokenInvalidOnBadSignature(t *testing.T) {
 	priv, _, _ := makeEd25519Key(t)
 	_, _, xWrong := makeEd25519Key(t) // different key
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	client, _ := verifyTestClient(t, xWrong, kid, issuer)
 	token := signJWT(t, priv,
@@ -377,7 +377,7 @@ func TestVerifyToken_RaisesTokenInvalidOnBadSignature(t *testing.T) {
 func TestVerifyToken_RaisesTokenExpiredError(t *testing.T) {
 	priv, _, x := makeEd25519Key(t)
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	client, _ := verifyTestClient(t, x, kid, issuer)
 	payload := validPayload(issuer)
@@ -421,7 +421,7 @@ func TestVerifyToken_RaisesTokenIssuerError(t *testing.T) {
 func TestVerifyToken_RaisesTokenAudienceError(t *testing.T) {
 	priv, _, x := makeEd25519Key(t)
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	client, _ := verifyTestClient(t, x, kid, issuer)
 	token := signJWT(t, priv,
@@ -441,7 +441,7 @@ func TestVerifyToken_RaisesTokenAudienceError(t *testing.T) {
 func TestVerifyToken_AudienceCheckedWhenNotSpecified(t *testing.T) {
 	priv, _, x := makeEd25519Key(t)
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	client, _ := verifyTestClient(t, x, kid, issuer)
 	payload := validPayload(issuer)
@@ -457,7 +457,7 @@ func TestVerifyToken_AudienceCheckedWhenNotSpecified(t *testing.T) {
 func TestVerifyToken_RaisesTokenInvalidForWrongAlgorithm(t *testing.T) {
 	priv, _, x := makeEd25519Key(t)
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	client, _ := verifyTestClient(t, x, kid, issuer)
 	// Use HS256 header
@@ -478,7 +478,7 @@ func TestVerifyToken_RaisesTokenInvalidForWrongAlgorithm(t *testing.T) {
 func TestVerifyToken_RaisesTokenInvalidForMalformedJWT(t *testing.T) {
 	_, _, x := makeEd25519Key(t)
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	client, _ := verifyTestClient(t, x, kid, issuer)
 
@@ -510,7 +510,7 @@ func TestVerifyToken_RaisesTokenInvalidForMalformedJWT(t *testing.T) {
 func TestVerifyToken_DoesNotFallBackToIntrospection(t *testing.T) {
 	priv, _, x := makeEd25519Key(t)
 	kid := "test-key"
-	issuer := "http://localhost:8420"
+	issuer := "http://localhost:8420/realms/realm-1"
 
 	// Introspect is not mocked — if VerifyToken called it the test would hang or error.
 	client, _ := verifyTestClient(t, x, kid, issuer)

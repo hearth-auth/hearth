@@ -73,10 +73,16 @@ func TestEveryCallRefusesPlaintextBaseURL(t *testing.T) {
 		"BeginLogin":        func() error { _, e := c.BeginLogin(ctx, "https://app.example.com/cb"); return e },
 		"CompleteLogin":     func() error { _, e := c.CompleteLogin(ctx, "code", "ver", "https://app.example.com/cb"); return e },
 
-		"StartWebAuthnRegistration":    func() error { _, e := c.StartWebAuthnRegistration(ctx, token, StepUpProof{}); return e },
-		"FinishWebAuthnRegistration":   func() error { _, e := c.FinishWebAuthnRegistration(ctx, token, WebAuthnRegistrationCompleteRequest{}); return e },
-		"StartWebAuthnAuthentication":  func() error { _, e := c.StartWebAuthnAuthentication(ctx, "user@example.com"); return e },
-		"FinishWebAuthnAuthentication": func() error { _, e := c.FinishWebAuthnAuthentication(ctx, WebAuthnAuthenticationCompleteRequest{}); return e },
+		"StartWebAuthnRegistration": func() error { _, e := c.StartWebAuthnRegistration(ctx, token, StepUpProof{}); return e },
+		"FinishWebAuthnRegistration": func() error {
+			_, e := c.FinishWebAuthnRegistration(ctx, token, WebAuthnRegistrationCompleteRequest{})
+			return e
+		},
+		"StartWebAuthnAuthentication": func() error { _, e := c.StartWebAuthnAuthentication(ctx, "user@example.com"); return e },
+		"FinishWebAuthnAuthentication": func() error {
+			_, e := c.FinishWebAuthnAuthentication(ctx, WebAuthnAuthenticationCompleteRequest{})
+			return e
+		},
 	}
 	for name, call := range wantsConfigError {
 		var cfg *ConfigurationError

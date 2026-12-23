@@ -52,14 +52,16 @@ func newTestIssuer(t *testing.T) *testIssuer {
 			}},
 		})
 	})
-	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+	discovery := func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer":                 ti.server.URL,
+			"issuer":                 ti.server.URL + "/realms/r1",
 			"jwks_uri":               ti.server.URL + "/.well-known/jwks.json",
 			"introspection_endpoint": ti.server.URL + "/introspect",
 		})
-	})
+	}
+	mux.HandleFunc("/.well-known/openid-configuration", discovery)
+	mux.HandleFunc("/realms/r1/.well-known/openid-configuration", discovery)
 	ti.mux = mux
 	ti.server = httptest.NewServer(mux)
 	t.Cleanup(ti.server.Close)
@@ -82,7 +84,7 @@ func (ti *testIssuer) sign(t *testing.T, claims map[string]any) string {
 		body[k] = v
 	}
 	if _, ok := body["iss"]; !ok {
-		body["iss"] = ti.server.URL
+		body["iss"] = ti.server.URL + "/realms/r1"
 	}
 	// A nil value drops exp.
 	if exp, ok := body["exp"]; !ok {
