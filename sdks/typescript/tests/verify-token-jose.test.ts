@@ -301,3 +301,16 @@ describe("iat in the future", () => {
     expect(claims.subject()).toBe("user123");
   });
 });
+
+it("refuses a token whose header names no kid, also when the JWKS holds one key", async () => {
+  mockFetch();
+  const token = await new SignJWT({ sub: "user123", aud: "hearth" })
+    .setProtectedHeader({ alg: "EdDSA" })
+    .setIssuedAt()
+    .setIssuer(ISSUER)
+    .setExpirationTime("1h")
+    .sign(privateKey);
+  await expect(new HearthClient({ issuerUrl: ISSUER }).verifyToken(token)).rejects.toBeInstanceOf(
+    TokenInvalidError,
+  );
+});

@@ -5,6 +5,28 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
 ## [Unreleased]
 
 ### Security
+- **One token check behind every request helper** — `hearthMiddleware`, `hearthFastifyHook`,
+  `withHearthAuth`, `hearthEdgeMiddleware` and `getHearthClaims` give the same answer for the
+  same token and mode. `getHearthClaims` now follows the client's `expectedMode` and takes
+  guards as a third argument. `requirePermission` checks the token's audience in every
+  mode. **BREAKING:** when `token.audience` in `hearth.yaml` is not `hearth`, or your clients
+  name a `resource`, set the client's `audience` to that value. In decision mode it now
+  returns `false` for a string that is not a JWT, and does not ask Hearth.
+- **BREAKING: a token whose header names no `kid` is refused**, as in the other SDKs.
+- **`hearthFastifyHook` ends a refused request itself** — the route handler does not run after
+  a refusal, also when the app has `onSend` hooks that wait, or the client hangs up early.
+  **BREAKING:** the hook takes Fastify's `done` callback as its third argument and returns
+  nothing. Pass it to `addHook`. A wrapper that calls it without `done` gets a `TypeError`.
+- **BREAKING: a guard that would not hold is refused at setup** — an empty `requiredScope`,
+  `requiredRole` or `requiredPermission`, also one that is `undefined` because an environment
+  variable is not set, and `required: false` together with a guard, throw `ConfigurationError`.
+- **BREAKING: roles follow the mode** — `requiredRole` reads the live roles in introspection
+  mode. Decision mode needs `requiredPermission` and refuses `requiredRole` at setup.
+- **BREAKING: a token that is sent must be valid**, also with `required: false`.
+- **BREAKING: an introspection answer without `mode` is refused**, and only a boolean `true`
+  counts as active.
+- **BREAKING: `503` when the issuer's keys cannot be fetched**, not `401`, so that a client
+  keeps a token that may be good. `getHearthClaims` throws in that case.
 - **Access-token audience is always checked** — `HearthClient.verifyToken` and
   `JwksClient.verify` require `aud` to contain the expected audience (RFC 9068 §4):
   the new `audience` option, default `"hearth"` (exported as `DEFAULT_AUDIENCE`), the

@@ -85,7 +85,7 @@ export const config = { matcher: ["/api/:path*"] };
 The guard resolves to:
 
 - `undefined` — the request may proceed; return `NextResponse.next()`.
-- a 401 or 403 JSON `Response` — return it as is.
+- a 401, 403 or 503 JSON `Response` — return it as is.
 
 Create the guard at module scope so the client's caches live as long as the isolate.
 
@@ -98,10 +98,10 @@ options:
 |---|---|
 | `client` | **Required.** The `HearthClient` to verify with. |
 | `mode` | `"embedded"`, `"introspection"` or `"decision"`. Default: `client.expectedMode`, then `"embedded"`. |
-| `required` | Default `true`. When `false`, a request with no token or a token that does not verify goes through. |
+| `required` | Default `true`. When `false`, a request with no token goes through. A token that is sent must still be valid. |
 | `requiredScope` | Answer 403 unless the token's `scope` contains this value. |
-| `requiredRole` | Answer 403 unless the token's `roles` claim contains this value. |
-| `requiredPermission` | Answer 403 unless the token holder has this permission (checked per `mode`). |
+| `requiredRole` | Answer 403 unless the token holder has this role: from the `roles` claim in embedded mode, from the live answer in introspection mode. Not available in decision mode. |
+| `requiredPermission` | Answer 403 unless the token holder has this permission (checked per `mode`). Decision mode needs it. |
 | `organizationId`, `resource` | Sent with the decision-mode `POST /oauth/authorize` call. |
 
 A client that cannot serve the mode makes the factory throw `ConfigurationError` at startup.
@@ -135,9 +135,10 @@ export const config = { matcher: ["/admin/:path*"] };
 
 ## App Router Route Handlers
 
-`getHearthClaims(request, client)` reads `Authorization: Bearer <token>`, verifies the JWT,
-and returns the verified `Claims`. It returns `null` when there is no bearer token, the token
-does not verify, or it is a `required_action` token.
+`getHearthClaims(request, client)` runs the same check as the other helpers, in the client's
+`expectedMode`, and returns the verified `Claims`. It returns `null` when there is no bearer
+token, or the token is not valid or no longer active. When the issuer's keys cannot be fetched
+it throws, because the token may be good: do not answer 401 then.
 
 ```typescript
 // app/api/profile/route.ts
@@ -175,7 +176,13 @@ export async function POST(request: Request) {
 }
 ```
 
-`claims.hasPermission` reads the `permissions` claim of the verified JWT (embedded mode).
+`claims.hasPermission` reads the `permissions` claim of the verified JWT (embedded mode). In
+introspection and decision mode, pass the permission as a guard instead. The result is `null`
+when the server says no:
+
+```typescript
+const claims = await getHearthClaims(request, hearth, { requiredPermission: "docs.write" });
+```
 
 ---
 
@@ -204,8 +211,9 @@ export default withHearthAuth(
   not verify, or is a `required_action` token.
 - `403 Forbidden` — the token verified but `requiredScope`, `requiredRole` or
   `requiredPermission` is not met.
+- `503 Service Unavailable` — the issuer's keys cannot be fetched, so the token was not checked.
 
-The handler is not called on either failure.
+The handler is not called on any of them.
 
 ---
 
