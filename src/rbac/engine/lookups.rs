@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::ops::ControlFlow;
 
@@ -17,6 +17,12 @@ use crate::rbac::api::RoleEngine;
 use crate::storage::ScanEntry;
 
 use super::EmbeddedRbacEngine;
+
+type RoleLinks<'a> = HashMap<&'a RoleId, HashSet<&'a RoleId>>;
+
+fn linked<'a, C: FromIterator<&'a RoleId>>(links: &RoleLinks<'a>, id: &RoleId) -> C {
+    links.get(id).into_iter().flatten().copied().collect()
+}
 
 fn chain_levels<T: Eq + Hash>(
     first: HashSet<T>,
@@ -140,48 +146,11 @@ impl EmbeddedRbacEngine {
         Ok(())
     }
 
-    pub(super) fn check_role_parents(
+    pub(super) fn check_first_role_parents(
         &self,
         realm_id: &RealmId,
-        role: &RoleId,
         parents: &[RoleId],
     ) -> Result<(), RbacError> {
-        self.role_levels_above(realm_id, role, parents).map(drop)
-    }
-
-    pub(super) fn check_new_role_parents(
-        &self,
-        realm_id: &RealmId,
-        role: &RoleId,
-        parents: &[RoleId],
-    ) -> Result<(), RbacError> {
-        let above = self.role_levels_above(realm_id, role, parents)?;
-        let all = self.list_roles(realm_id, None, usize::MAX)?.items;
-        let children = |id: &RoleId| {
-            Ok(all
-                .iter()
-                .filter(|r| r.parent_roles.contains(id))
-                .map(|r| r.id.clone())
-                .collect::<Vec<_>>())
-        };
-        let below = chain_levels(
-            children(role)?.into_iter().collect(),
-            resolve::MAX_ROLE_DEPTH,
-            children,
-        )?;
-        refuse_deeper(
-            above + below.len(),
-            resolve::MAX_ROLE_DEPTH,
-            TraversalKind::RoleComposition,
-        )
-    }
-
-    fn role_levels_above(
-        &self,
-        realm_id: &RealmId,
-        role: &RoleId,
-        parents: &[RoleId],
-    ) -> Result<usize, RbacError> {
         let above = chain_levels(
             parents.iter().cloned().collect(),
             resolve::MAX_ROLE_DEPTH,
@@ -191,18 +160,54 @@ impl EmbeddedRbacEngine {
                     .map_or_else(Vec::new, |r| r.parent_roles))
             },
         )?;
-        if above.iter().any(|level| level.contains(role)) {
-            return Err(RbacError::CycleDetected {
-                kind: CycleKind::RoleComposition,
-                entity: role.to_string(),
-            });
-        }
         refuse_deeper(
             above.len(),
             resolve::MAX_ROLE_DEPTH,
             TraversalKind::RoleComposition,
-        )?;
-        Ok(above.len())
+        )
+    }
+
+    pub(super) fn check_new_role_parents(
+        &self,
+        realm_id: &RealmId,
+        role: &Role,
+        parents: &[RoleId],
+    ) -> Result<(), RbacError> {
+        if parents.iter().all(|p| role.parent_roles.contains(p)) {
+            return Ok(());
+        }
+        let all = self.list_roles(realm_id, None, usize::MAX)?.items;
+        let mut parents_of = RoleLinks::new();
+        let mut children_of = RoleLinks::new();
+        for child in &all {
+            for parent in &child.parent_roles {
+                parents_of.entry(&child.id).or_default().insert(parent);
+                children_of.entry(parent).or_default().insert(&child.id);
+            }
+        }
+        let above = chain_levels(parents.iter().collect(), all.len(), |id| {
+            Ok(linked(&parents_of, id))
+        })?;
+        if above.iter().any(|level| level.contains(&role.id)) {
+            return Err(RbacError::CycleDetected {
+                kind: CycleKind::RoleComposition,
+                entity: role.id.to_string(),
+            });
+        }
+        let before = chain_levels(role.parent_roles.iter().collect(), all.len(), |id| {
+            Ok(linked(&parents_of, id))
+        })?;
+        if above.len() <= before.len() {
+            return Ok(());
+        }
+        let below = chain_levels(linked(&children_of, &role.id), all.len(), |id| {
+            Ok(linked(&children_of, id))
+        })?;
+        refuse_deeper(
+            above.len() + below.len(),
+            resolve::MAX_ROLE_DEPTH,
+            TraversalKind::RoleComposition,
+        )
     }
 
     pub(super) fn load_group(

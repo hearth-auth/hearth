@@ -12,6 +12,7 @@ use crate::rbac::types::{
     ProtectedResource, Role, RoleId, RoleSpec, RoleStatus, ScopeSpec,
 };
 
+use super::roles::distinct;
 use super::EmbeddedRbacEngine;
 
 impl LifecycleEngine for EmbeddedRbacEngine {
@@ -184,6 +185,8 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                 }
             }
 
+            let parent_roles = distinct(&parent_roles);
+
             if let Some(existing_id) = self.load_role_id_by_name(realm_id, &spec.name)? {
                 let Some(mut role) = self.load_role(realm_id, &existing_id)? else {
                     continue;
@@ -196,6 +199,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                     || was_archived
                     || !role.yaml_managed;
                 if drift {
+                    self.check_new_role_parents(realm_id, &role, &parent_roles)?;
                     role.description.clone_from(&spec.description);
                     role.permissions = permissions;
                     role.parent_roles = parent_roles;
@@ -203,7 +207,6 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                     role.status = RoleStatus::Active;
                     role.yaml_managed = true;
                     role.updated_at = now;
-                    self.check_role_parents(realm_id, &role.id, &role.parent_roles)?;
                     let role_key = keys::encode_role(&role.id);
                     self.store.put(realm_id, &role_key, &Self::ser(&role)?)?;
                 }
@@ -223,7 +226,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                 created_at: now,
                 updated_at: now,
             };
-            self.check_role_parents(realm_id, &role.id, &role.parent_roles)?;
+            self.check_first_role_parents(realm_id, &role.parent_roles)?;
             self.store_named_role(realm_id, &role)?;
         }
         Ok(())

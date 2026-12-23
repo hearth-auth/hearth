@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::core::RealmId;
 
 use crate::rbac::error::RbacError;
@@ -9,6 +11,15 @@ use crate::rbac::types::{
 
 use super::{EmbeddedRbacEngine, RoleReferences};
 
+pub(super) fn distinct(parents: &[RoleId]) -> Vec<RoleId> {
+    let mut seen = HashSet::new();
+    parents
+        .iter()
+        .filter(|p| seen.insert(*p))
+        .cloned()
+        .collect()
+}
+
 impl RoleEngine for EmbeddedRbacEngine {
     fn create_role(&self, realm_id: &RealmId, req: &CreateRoleRequest) -> Result<Role, RbacError> {
         Self::validate_role_name(&req.name)?;
@@ -19,7 +30,8 @@ impl RoleEngine for EmbeddedRbacEngine {
             return Err(RbacError::DuplicateRoleName);
         }
 
-        for p in &req.parent_roles {
+        let parent_roles = distinct(&req.parent_roles);
+        for p in &parent_roles {
             if self.load_role(realm_id, p)?.is_none() {
                 return Err(RbacError::RoleNotFound);
             }
@@ -32,7 +44,7 @@ impl RoleEngine for EmbeddedRbacEngine {
             name: req.name.clone(),
             description: req.description.clone(),
             permissions: req.permissions.clone(),
-            parent_roles: req.parent_roles.clone(),
+            parent_roles,
             scope_kind: req.scope_kind,
             status: RoleStatus::Active,
             yaml_managed: false,
@@ -40,7 +52,7 @@ impl RoleEngine for EmbeddedRbacEngine {
             updated_at: now,
         };
 
-        self.check_role_parents(realm_id, &role.id, &role.parent_roles)?;
+        self.check_first_role_parents(realm_id, &role.parent_roles)?;
 
         self.store_named_role(realm_id, &role)?;
 
@@ -91,16 +103,14 @@ impl RoleEngine for EmbeddedRbacEngine {
             role.permissions.clone_from(perms);
         }
 
-        if let Some(parents) = &req.parent_roles {
-            for p in parents {
+        if let Some(parents) = req.parent_roles.as_deref().map(distinct) {
+            for p in &parents {
                 if self.load_role(realm_id, p)?.is_none() {
                     return Err(RbacError::RoleNotFound);
                 }
             }
-            if !parents.iter().all(|p| role.parent_roles.contains(p)) {
-                self.check_new_role_parents(realm_id, role_id, parents)?;
-            }
-            role.parent_roles.clone_from(parents);
+            self.check_new_role_parents(realm_id, &role, &parents)?;
+            role.parent_roles = parents;
         }
 
         if let Some(scope_kind) = req.scope_kind {

@@ -23,6 +23,8 @@ include those it holds only through an organization-scoped role or grant. The ru
   and of groups nested in it), `DELETE /admin/groups/{id}/members/{member_id}`,
   `DELETE /admin/groups/{id}`, `DELETE /admin/users/{id}/permissions/{permission}`,
   `DELETE /admin/organizations/{id}/members/{user_id}/roles/{role_name}`;
+- group membership: `POST /admin/groups/{id}/members`, for the user, or for every user the added
+  group holds at any depth;
 - sign-out and consents: `DELETE /admin/sessions/{id}`, `POST /admin/sessions/{id}/sv-bump`,
   `DELETE /admin/users/{id}/consents/{client_id}`;
 - organizations: `DELETE /admin/organizations/{id}` and SCIM `DELETE /Groups/{id}` (every member
@@ -32,6 +34,10 @@ include those it holds only through an organization-scoped role or grant. The ru
   replacing its permissions or parents, by deleting it, or by renaming it. Every holder is checked: users assigned the role or a role that
   inherits from it, members of groups assigned one, and users holding one as an extra
   organization role. An edit that removes no admin permission is not checked.
+
+A chain of parent roles, and of nested groups, is at most 10 levels deep. A request that would make
+a longer one answers `413 resource_exhausted`. A chain that is already longer can still be changed,
+as long as it does not grow.
 
 `DELETE /admin/roles/{id}` answers `409 role_in_use` while the role is referenced (assignments,
 child roles, extra organization roles); `?cascade=true` removes those references atomically with

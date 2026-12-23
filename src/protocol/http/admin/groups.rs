@@ -299,6 +299,17 @@ pub(super) async fn admin_add_group_member(
     if let Some(refusal) = group_grant_ceiling_refusal(&state, &auth, &group_id) {
         return refusal;
     }
+    if let Err(e) = crate::protocol::admin_auth::check_member_admin_ceiling(
+        &state.identity,
+        state.rbac.as_ref(),
+        &auth.realm_id,
+        &member,
+        &auth.permissions,
+    )
+    .await
+    {
+        return ceiling_refusal(e).into_response();
+    }
     match state
         .rbac
         .add_group_member(&auth.realm_id, &group_id, &member)

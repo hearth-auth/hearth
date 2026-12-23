@@ -1178,10 +1178,16 @@
             }
           },
           "400": {
-            "description": "Invalid member type or id"
+            "description": "Invalid member type or id, or `cycle_detected`: the group would contain itself"
+          },
+          "403": {
+            "description": "The group holds permissions the caller lacks, or the member holds admin permissions the caller lacks"
           },
           "404": {
             "description": "No such group in the realm"
+          },
+          "413": {
+            "description": "`resource_exhausted`: the nested groups would be more than 10 levels deep"
           }
         }
       }
@@ -2153,6 +2159,9 @@
           },
           "409": {
             "description": "A role with this name exists"
+          },
+          "413": {
+            "description": "`resource_exhausted`: the chain of parent roles would be more than 10 levels deep"
           }
         }
       }
@@ -2218,8 +2227,14 @@
               }
             }
           },
+          "400": {
+            "description": "Invalid field, or `cycle_detected`: the role would inherit from itself"
+          },
           "404": {
             "description": "No such role in the realm"
+          },
+          "413": {
+            "description": "`resource_exhausted`: the chain of parent roles would be more than 10 levels deep"
           }
         }
       },

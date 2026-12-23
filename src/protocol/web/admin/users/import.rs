@@ -243,7 +243,7 @@ fn assign_role_by_slug(
     if role_slug.is_empty() {
         return;
     }
-    let Ok(page) = state.rbac.list_roles(realm_id, None, 500) else {
+    let Ok(page) = state.rbac.list_roles(realm_id, None, usize::MAX) else {
         return;
     };
     let roles = page.items;

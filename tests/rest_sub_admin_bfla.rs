@@ -629,3 +629,52 @@ async fn a_sub_admin_cannot_stop_a_superuser_from_resolving_with_a_parent_chain(
         .resolve_role_permissions(&f.realm, &superuser_role)
         .expect("the superuser role still resolves");
 }
+
+#[tokio::test]
+async fn a_sub_admin_cannot_put_somebody_who_outranks_them_into_a_group() {
+    let f = Fixture::new().await;
+    let caller = f.admin("hearth.realm.admin");
+    let full = f.admin("realm.admin");
+    let rbac = f.h.rbac();
+    let group = |slug: &str| {
+        let req = CreateGroupRequest {
+            name: slug.into(),
+            slug: slug.into(),
+            description: None,
+        };
+        rbac.create_group(&f.realm, &req).expect("group").id
+    };
+    let superuser_role = rbac
+        .get_role_by_name(&f.realm, "realm.admin")
+        .expect("lookup")
+        .expect("seed role")
+        .id;
+    let superuser = f.user("superuser");
+    let req = AssignRoleRequest {
+        subject: Subject::User(superuser.clone()),
+        role_id: superuser_role,
+        scope: Scope::Realm,
+        assigned_by: None,
+    };
+    rbac.assign_role(&f.realm, &req).expect("assign role");
+    let (inner, outer, target) = (group("inner"), group("outer"), group("target"));
+    rbac.add_group_member(&f.realm, &inner, &GroupMember::User(superuser.clone()))
+        .expect("member");
+    rbac.add_group_member(&f.realm, &outer, &GroupMember::Group(inner))
+        .expect("nested");
+
+    let uri = format!("/admin/groups/{}/members", target.as_uuid());
+    let plain = f.user("plain");
+    for (kind, id, expected) in [
+        ("user", superuser.as_uuid(), StatusCode::FORBIDDEN),
+        ("group", outer.as_uuid(), StatusCode::FORBIDDEN),
+        ("user", plain.as_uuid(), StatusCode::CREATED),
+    ] {
+        let body = json!({"type": kind, "id": id.to_string()});
+        let (status, answer) = f.call("POST", &uri, &caller, Some(&body)).await;
+        assert_eq!(status, expected, "{kind}: {answer}");
+    }
+    let body = json!({"type": "user", "id": superuser.as_uuid().to_string()});
+    let (status, answer) = f.call("POST", &uri, &full, Some(&body)).await;
+    assert_eq!(status, StatusCode::CREATED, "full admin: {answer}");
+}

@@ -686,3 +686,52 @@ realms:
         "a reconcile applies require_pkce: false to an existing client"
     );
 }
+
+#[tokio::test]
+async fn a_reload_moves_a_role_to_the_other_end_of_the_longest_chain() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let config = |names: &[String]| {
+        let mut roles: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| hearth::config::RoleYamlConfig {
+                name: name.clone(),
+                description: None,
+                permissions: vec![],
+                parents: i
+                    .checked_sub(1)
+                    .map(|p| names[p].clone())
+                    .into_iter()
+                    .collect(),
+                scope_kind: None,
+            })
+            .collect();
+        if names[0] != "r00" {
+            roles.reverse();
+        }
+        let realm = RealmYamlConfig {
+            roles: Some(roles),
+            ..RealmYamlConfig::default()
+        };
+        config_with_realms(Some(HashMap::from([("portal".to_string(), realm)])))
+    };
+    let mut names: Vec<String> = (0..10).map(|i| format!("r{i:02}")).collect();
+    reconcile_realms(harness.identity(), harness.authz(), &config(&names)).expect("first");
+    names.rotate_right(1);
+    reconcile_realms(harness.identity(), harness.authz(), &config(&names)).expect("reload");
+
+    let realm = harness
+        .identity()
+        .get_realm_by_name("portal")
+        .expect("get")
+        .expect("portal");
+    let role = |name: &str| {
+        harness
+            .rbac()
+            .get_role_by_name(realm.id(), name)
+            .expect("lookup")
+            .expect("role")
+    };
+    assert_eq!(role("r09").parent_roles, []);
+    assert_eq!(role("r00").parent_roles, [role("r09").id]);
+}
