@@ -277,6 +277,9 @@ pub(super) async fn self_revoke_consent(
         Ok(auth) => auth,
         Err(e) => return e.into_response(),
     };
+    if let Err(refused) = super::auth::refuse_delegated_token(&claims) {
+        return refused.into_response();
+    }
     let Ok(uuid) = client_id_str.parse::<uuid::Uuid>() else {
         return (
             StatusCode::BAD_REQUEST,

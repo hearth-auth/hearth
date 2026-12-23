@@ -204,7 +204,7 @@ See [openspec/specs/rbac-model/spec.md](https://github.com/hearth-auth/hearth/bl
 
 ### Sign in to an organization
 
-An OAuth client asks for an organization context with the `organization` parameter of `/authorize`. The value is the organization's ID or its slug. The parameter works in the browser query, in a signed request object (JAR), and in a pushed authorization request (PAR). The JSON `POST /authorize` takes it through a pushed `request_uri`.
+An OAuth client asks for an organization context with the `organization` parameter of `/authorize`. The value is the organization's ID or its slug. The parameter works in the browser query, in a signed request object (JAR), and in a pushed authorization request (PAR). The JSON `POST /authorize` starts from a token that the client already has, and keeps that token's organization: a pushed `organization` must name the same one. To change the organization, send the user through the browser.
 
 ```text
 GET /ui/oauth/authorize?client_id=<client-id>&response_type=code&scope=openid

@@ -3,7 +3,7 @@ use base64::Engine as _;
 use ring::rand::SecureRandom;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{ClientId, RealmId, SessionId, UserId};
+use crate::core::{ClientId, OrganizationId, RealmId, SessionId, Uri, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{
@@ -35,6 +35,9 @@ impl EmbeddedIdentityEngine {
         if Self::parse_user_id_claim(claims)? != request.user_id {
             return Err(IdentityError::InvalidToken);
         }
+        if claims.act.is_some() {
+            return Err(IdentityError::ClientMismatch);
+        }
         if let Some(raw) = claims.client_id() {
             if parse_issued_client_id(raw).as_ref() != Some(&request.client_id) {
                 return Err(IdentityError::ClientMismatch);
@@ -65,11 +68,7 @@ impl EmbeddedIdentityEngine {
 
         self.claim_authorization_nonce(realm_id, request)?;
 
-        let org_id = request
-            .organization
-            .as_deref()
-            .map(|o| self.resolve_org_parameter(realm_id, &request.user_id, o))
-            .transpose()?;
+        let org_id = self.grant_org_context(realm_id, request, bearer)?;
 
         Self::validate_client_scope_request(&client, &request.scope)?;
 
@@ -99,6 +98,10 @@ impl EmbeddedIdentityEngine {
                 issuing: false,
             },
         )?;
+
+        if let Some(claims) = bearer {
+            self.check_grant_within_bearer(realm_id, claims, &granted, resource.as_ref())?;
+        }
 
         if bearer_session.is_some()
             && self.consent_state(
@@ -168,6 +171,77 @@ impl EmbeddedIdentityEngine {
             request.redirect_uri.clone(),
         )
         .with_response_mode(response_mode))
+    }
+
+    fn grant_org_context(
+        &self,
+        realm_id: &RealmId,
+        request: &AuthorizationRequest,
+        bearer: Option<&TokenClaims>,
+    ) -> Result<Option<OrganizationId>, IdentityError> {
+        let requested = request
+            .organization
+            .as_deref()
+            .map(|o| self.resolve_org_parameter(realm_id, &request.user_id, o))
+            .transpose()?;
+        match bearer {
+            Some(claims) => {
+                self.bearer_org_context(realm_id, &request.user_id, claims, requested.as_ref())
+            }
+            None => Ok(requested),
+        }
+    }
+
+    fn bearer_org_context(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        claims: &TokenClaims,
+        requested: Option<&OrganizationId>,
+    ) -> Result<Option<OrganizationId>, IdentityError> {
+        let held = claims
+            .oid
+            .as_deref()
+            .map(|oid| self.resolve_org_parameter(realm_id, user_id, oid))
+            .transpose()?;
+        if requested.is_some() && requested != held.as_ref() {
+            return Err(IdentityError::OrganizationAccessDenied);
+        }
+        Ok(held)
+    }
+
+    fn check_grant_within_bearer(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        granted: &crate::rbac::ResolvedPermissions,
+        resource: Option<&Uri>,
+    ) -> Result<(), IdentityError> {
+        let bound_to = claims.aud.resource();
+        if bound_to.is_some() && bound_to != resource.map(Uri::as_str) {
+            return Err(IdentityError::InvalidTarget {
+                reason: "the bearer token is limited to another resource".to_string(),
+            });
+        }
+        let held = super::scope_grant::scope_list(claims.scope.as_deref());
+        let limited = claims.scope.is_some() || claims.client_id().is_some();
+        if limited && !granted.granted_scopes.iter().all(|s| held.contains(s)) {
+            return Err(IdentityError::InvalidScope {
+                reason: "the scope is wider than the bearer token's scope".to_string(),
+            });
+        }
+        if !granted.scope_narrowed && self.grant_family_narrowed(realm_id, claims.fid.as_deref()) {
+            return Err(IdentityError::InvalidScope {
+                reason: "the bearer token is limited to a permission scope; name that scope"
+                    .to_string(),
+            });
+        }
+        if !self.permissions_within_token(realm_id, claims, &granted.permissions)? {
+            return Err(IdentityError::InvalidScope {
+                reason: "the scope carries permissions that the bearer token does not".to_string(),
+            });
+        }
+        Ok(())
     }
 
     fn jar_authorization_request(

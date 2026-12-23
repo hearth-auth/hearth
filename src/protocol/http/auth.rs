@@ -987,6 +987,7 @@ pub(crate) async fn extract_first_party_user_auth(
     htu: &str,
 ) -> Result<UserId, (StatusCode, Json<serde_json::Value>)> {
     let (user_id, claims) = user_auth_claims(headers, state, realm_id, htm, htu).await?;
+    refuse_delegated_token(&claims)?;
     if !crate::protocol::admin_auth::token_client_may_administer(&state.identity, realm_id, &claims)
         .await
         .map_err(|e| identity_error_to_response(&e))?
@@ -994,6 +995,21 @@ pub(crate) async fn extract_first_party_user_auth(
         return Err(third_party_token_forbidden());
     }
     Ok(user_id)
+}
+
+pub(crate) fn refuse_delegated_token(
+    claims: &crate::identity::TokenClaims,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    if claims.act.is_none() {
+        return Ok(());
+    }
+    Err((
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "error": "forbidden",
+            "error_description": "a delegated token cannot use this endpoint"
+        })),
+    ))
 }
 
 pub(crate) fn third_party_token_forbidden() -> (StatusCode, Json<serde_json::Value>) {

@@ -83,8 +83,13 @@ async fn non_interactive_authorization_request(
     realm_id: &RealmId,
     body: pb::AuthorizationRequest,
     authenticated_user_id: UserId,
+    bearer: &crate::identity::TokenClaims,
 ) -> Result<crate::identity::AuthorizationRequest, Response> {
     use crate::identity::{AuthorizationRequest, IdentityError};
+
+    if bearer.act.is_some() {
+        return Err(identity_error_to_response(&IdentityError::ClientMismatch).into_response());
+    }
 
     Ok(if let Some(ref request_uri) = body.request_uri {
         let stored = match state.identity.consume_par(realm_id, request_uri).await {
@@ -216,13 +221,18 @@ pub(super) async fn authorize(
         Err(e) => return e.into_response(),
     };
 
-    let request =
-        match non_interactive_authorization_request(&state, &realm_id, body, authenticated_user_id)
-            .await
-        {
-            Ok(r) => r,
-            Err(resp) => return resp,
-        };
+    let request = match non_interactive_authorization_request(
+        &state,
+        &realm_id,
+        body,
+        authenticated_user_id,
+        &bearer,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
 
     match state
         .identity
@@ -481,13 +491,18 @@ pub(super) async fn realm_authorize(
         Err(e) => return e.into_response(),
     };
 
-    let request =
-        match non_interactive_authorization_request(&state, &realm_id, body, authenticated_user_id)
-            .await
-        {
-            Ok(r) => r,
-            Err(resp) => return resp,
-        };
+    let request = match non_interactive_authorization_request(
+        &state,
+        &realm_id,
+        body,
+        authenticated_user_id,
+        &bearer,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
     match state
         .identity
         .authorize_non_interactive(&realm_id, &request, &bearer)
