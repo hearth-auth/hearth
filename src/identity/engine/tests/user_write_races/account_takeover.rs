@@ -295,30 +295,31 @@ fn a_user_disabled_while_the_mail_is_opened_stays_disabled() {
 fn a_verified_sign_in_ends_every_link_mailed_before() {
     for verified in [true, false] {
         let w = Waiting::new();
-        let (engine, realm) = (&w.f.engine, &w.f.realm);
-        let registration = engine
-            .issue_email_verification_token(realm, w.user.id())
-            .expect("registration mail");
-        let magic = engine.request_magic_link(realm, OLD).expect("magic link");
-        let reset = engine
-            .request_password_reset(realm, OLD)
-            .expect("reset")
-            .expect("a link");
-
+        let magic = w.f.engine.request_magic_link(&w.f.realm, OLD);
+        let magic = magic.expect("magic link");
         let mail = w.mail(verified);
+        let opened = w.f.engine.validate_magic_link(&w.f.realm, magic.token());
+        assert_eq!(opened.is_err(), verified, "magic link");
+        assert_eq!(w.open(&mail).is_ok(), verified, "the newest mail");
 
-        assert_eq!(
-            engine.validate_magic_link(realm, magic.token()).is_err(),
-            verified
-        );
+        let w = Waiting::new();
+        let reset = w.f.engine.request_password_reset(&w.f.realm, OLD);
+        let reset = reset.expect("reset").expect("a link");
+        let mail = w.mail(verified);
         let new = password("a new password of the owner 3");
-        assert_eq!(
-            engine
-                .reset_password_with_token(realm, &reset, &new)
-                .is_err(),
-            verified
-        );
-        assert_eq!(w.open(&registration).is_err(), verified);
+        let used =
+            w.f.engine
+                .reset_password_with_token(&w.f.realm, &reset, &new);
+        assert_eq!(used.is_err(), verified, "reset link");
+        assert_eq!(w.open(&mail).is_ok(), verified, "the newest mail");
+
+        let w = Waiting::new();
+        let registration =
+            w.f.engine
+                .issue_email_verification_token(&w.f.realm, w.user.id());
+        let registration = registration.expect("registration mail");
+        let mail = w.mail(verified);
+        assert_eq!(w.open(&registration).is_err(), verified, "registration");
         w.open(&mail).expect("the newest mail works");
     }
 }

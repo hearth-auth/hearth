@@ -93,10 +93,8 @@ fn magic_link_respects_domain_restriction() {
     engine
         .validate_magic_link(&realm, &allowed_token)
         .expect("an allowed domain must still provision");
-    assert!(engine
-        .get_user_by_email(&realm, allowed)
-        .expect("lookup")
-        .is_some());
+    let user = engine.get_user_by_email(&realm, allowed).expect("lookup");
+    assert!(user.is_some_and(|user| user.email_verified()));
 }
 
 #[test]

@@ -24,4 +24,4 @@ None.
 ## Impact
 
 - **Code:** `src/identity/engine/users.rs`, `registration.rs`, `account_email.rs`, `src/identity/onboarding.rs`, `src/protocol/web/required_action.rs`.
-- **Library users:** `RegisterUserResponse` has `already_registered`; `create_user_with_password` and `request_verification_link` are new.
+- **Library users:** `RegisterUserResponse` has `mail`, the mail to send; `create_user_with_password` and `request_verification_link` are new.

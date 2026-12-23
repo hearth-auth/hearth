@@ -438,3 +438,63 @@ async fn a_registration_answers_the_same_for_a_free_a_waiting_a_taken_and_a_dele
     ];
     assert_eq!(to, expected, "a deleted address gets no mail");
 }
+
+async fn use_link(rig: &Rig, page: &str, token: &str, fields: &[(&str, &str)]) -> Answer {
+    let mut browser = Browser::default();
+    let link = format!("{page}?token={token}");
+    let first = browser.send(rig, "GET", &link, &[]).await;
+    assert_eq!(first.status, StatusCode::SEE_OTHER);
+    let html = browser.send(rig, "GET", page, &[]).await.body;
+    let binding = hidden(&html, "link_binding");
+    let csrf = hidden(&html, "_csrf");
+    let mut form = vec![("link_binding", binding.as_str()), ("_csrf", csrf.as_str())];
+    form.extend_from_slice(fields);
+    browser.send(rig, "POST", page, &form).await
+}
+
+fn signs_in(answer: &Answer) -> bool {
+    answer
+        .cookies
+        .iter()
+        .any(|line| line.starts_with("hearth_ui_session=") && !line.contains("Max-Age=0"))
+}
+
+#[tokio::test]
+async fn a_magic_link_opens_an_account_whose_first_mail_was_lost() {
+    let rig = rig();
+    rig.registered().await;
+    let mailed = rig.identity.request_magic_link(&rig.realm, OWNER);
+    let mailed = mailed.expect("magic link");
+
+    let page = "/ui/realms/acme/magic-link";
+    let answer = use_link(&rig, page, mailed.token(), &[]).await;
+
+    assert!(signs_in(&answer), "{} {}", answer.status, answer.body);
+    assert_eq!(rig.user().status(), UserStatus::Active);
+    assert!(rig.user().email_verified());
+    assert!(!rig.opens(REGISTERED));
+}
+
+#[tokio::test]
+async fn a_password_reset_opens_an_account_whose_first_mail_was_lost() {
+    let rig = rig();
+    rig.registered().await;
+    let mailed = rig.identity.request_password_reset(&rig.realm, OWNER);
+    let mailed = mailed.expect("reset").expect("a link");
+
+    let page = "/ui/realms/acme/reset-password";
+    let chosen = [("password", NEW), ("password_confirm", NEW)];
+    use_link(&rig, page, &mailed, &chosen).await;
+
+    let mut browser = Browser::default();
+    let login = "/ui/realms/acme/login";
+    let html = browser.send(&rig, "GET", login, &[]).await.body;
+    let csrf = hidden(&html, "_csrf");
+    let form = [
+        ("email", OWNER),
+        ("password", NEW),
+        ("_csrf", csrf.as_str()),
+    ];
+    let answer = browser.send(&rig, "POST", login, &form).await;
+    assert!(signs_in(&answer), "{} {}", answer.status, answer.body);
+}

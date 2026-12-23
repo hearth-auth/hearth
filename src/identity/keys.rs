@@ -729,6 +729,15 @@ pub(crate) fn encode_invitation_org_email(org_id: &OrganizationId, email: &str) 
     format!("{ORGI_ORG_PREFIX}{}:email:{email}", org_id.as_uuid()).into_bytes()
 }
 
+pub(crate) fn invitation_org_email_prefix() -> Vec<u8> {
+    ORGI_ORG_PREFIX.as_bytes().to_vec()
+}
+
+pub(crate) fn is_invitation_to(key: &[u8], email: &str) -> bool {
+    key.get(ORGI_ORG_PREFIX.len() + uuid::fmt::Hyphenated::LENGTH..)
+        == Some(format!(":email:{email}").as_bytes())
+}
+
 pub(crate) fn encode_invitation_list(
     org_id: &OrganizationId,
     invitation_id: &InvitationId,
