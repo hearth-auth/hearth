@@ -1434,3 +1434,35 @@ async fn a_step_that_the_flow_does_not_ask_for_cannot_be_done_in_it() {
         )
         .expect("the old password stays"));
 }
+
+#[tokio::test]
+async fn wrong_email_codes_at_set_up_count_as_failed_second_factors() {
+    const SEND: &str = "/required-action/ENROLL_EMAIL_OTP/send";
+    const VERIFY: &str = "/required-action/ENROLL_EMAIL_OTP/verify";
+    let rig = build_rig(&["email_otp"]);
+    let (mut browser, user) = signed_in_browser(
+        &rig,
+        "jar-otp-budget@example.com",
+        vec![RequiredAction::EnrollEmailOtp],
+    );
+    let page = start_flow(&rig, &mut browser).await;
+    let html = open(&mut browser, &page).await;
+    let mut form = String::new();
+    let mut code = String::new();
+    for _ in 0..2 {
+        form = body_text(submit(&mut browser, &html, SEND, &[]).await).await;
+        code = six_digit_code(&rig.outbox.last_mail());
+        let wrong = if code == "000000" { "111111" } else { "000000" };
+        for _ in 0..3 {
+            submit(&mut browser, &form, VERIFY, &[("code", wrong)]).await;
+        }
+    }
+    let resp = submit(&mut browser, &form, VERIFY, &[("code", &code)]).await;
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    let account = rig
+        .identity
+        .get_user(&rig.realm_id, &user)
+        .expect("lookup")
+        .expect("user");
+    assert!(!account.email_otp_enabled());
+}
