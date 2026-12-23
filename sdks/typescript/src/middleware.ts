@@ -199,7 +199,7 @@ export function assertMiddlewareOptions(opts: HearthMiddlewareOptions): void {
   const mode = resolveMode(opts);
   const { client } = opts;
   for (const guard of ["requiredScope", "requiredRole", "requiredPermission"] as const) {
-    if (opts[guard] === "") throw new ConfigurationError(`${guard} is empty`);
+    if (guard in opts && !opts[guard]) throw new ConfigurationError(`${guard} is empty`);
     if (opts[guard] && opts.required === false) {
       throw new ConfigurationError(
         `required: false lets a request without a token pass, so it cannot go with ${guard}`,
@@ -425,8 +425,18 @@ export function hearthFastifyHook(opts: HearthMiddlewareOptions) {
     reply: FastifyReplyLike,
     done: (err?: Error) => void,
   ): void => {
-    mayProceed(request, reply).then((proceed) => {
-      if (proceed) done();
-    }, done);
+    // Without `done` the caller could not learn of a refusal, and would go on.
+    if (typeof done !== "function") {
+      throw new TypeError(
+        "hearthFastifyHook: pass the hook to addHook, or call it with Fastify's done callback",
+      );
+    }
+    mayProceed(request, reply).then(
+      (proceed) => {
+        if (proceed) done();
+      },
+      // Fastify reads done(undefined) as "go on".
+      (err?: Error) => done(err ?? new Error("the token check failed")),
+    );
   };
 }

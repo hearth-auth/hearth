@@ -12,14 +12,14 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   mode. **BREAKING:** when `token.audience` in `hearth.yaml` is not `hearth`, or your clients
   name a `resource`, set the client's `audience` to that value. In decision mode it now
   returns `false` for a string that is not a JWT, and does not ask Hearth.
-- **A token whose header names no `kid` is refused**, as in the other SDKs.
+- **BREAKING: a token whose header names no `kid` is refused**, as in the other SDKs.
 - **`hearthFastifyHook` ends a refused request itself** — the route handler does not run after
   a refusal, also when the app has `onSend` hooks that wait, or the client hangs up early.
   **BREAKING:** the hook takes Fastify's `done` callback as its third argument and returns
-  nothing. Pass it to `addHook`; code of your own must not `await` it.
+  nothing. Pass it to `addHook`. A wrapper that calls it without `done` gets a `TypeError`.
 - **BREAKING: a guard that would not hold is refused at setup** — an empty `requiredScope`,
-  `requiredRole` or `requiredPermission`, and `required: false` together with a guard, throw
-  `ConfigurationError`.
+  `requiredRole` or `requiredPermission`, also one that is `undefined` because an environment
+  variable is not set, and `required: false` together with a guard, throw `ConfigurationError`.
 - **BREAKING: roles follow the mode** — `requiredRole` reads the live roles in introspection
   mode. Decision mode needs `requiredPermission` and refuses `requiredRole` at setup.
 - **BREAKING: a token that is sent must be valid**, also with `required: false`.

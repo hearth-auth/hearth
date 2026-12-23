@@ -9,7 +9,7 @@ Within one SDK, every request adapter SHALL give the same answer for the same to
 4. A token that is sent SHALL be valid, also on a route where a token is optional. Only a request without a token is anonymous.
 5. When the token must be verified locally and the discovery document or the JWKS cannot be fetched, the middleware SHALL answer `503 Service Unavailable` without `WWW-Authenticate`. The token was not checked, so the answer SHALL NOT say that it is invalid.
 6. After a refusal, the framework SHALL NOT run the route handler, also when the application registers other hooks, or the client closes the connection early.
-7. The TypeScript middleware SHALL raise `ConfigurationError` at setup for an empty scope, role or permission guard, and for a guard on a route where a token is optional.
+7. The TypeScript middleware SHALL raise `ConfigurationError` at setup for an empty scope, role or permission guard, also one given as `undefined`, and for a guard on a route where a token is optional.
 
 #### Scenario: Role removed after issuance, introspection mode
 - **WHEN** the token's `roles` claim holds `editor`, the introspection answer lists no roles, and the route requires the role `editor`

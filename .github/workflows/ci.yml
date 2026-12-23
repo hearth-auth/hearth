@@ -1402,7 +1402,7 @@ jobs:
       # Fastify before 5.12.10 goes on with a request in cases where newer
       # releases stop, so the refusal tests run there too. Not in the lockfile:
       # apps choose their Fastify, and 4.x has open advisories.
-      - name: Test the Fastify hook on older releases
+      - name: Test the Fastify hook on older releases (Fastify is pinned, its dependencies are not)
         working-directory: sdks/typescript
         run: |
           for version in 4.29.1 5.12.8; do
