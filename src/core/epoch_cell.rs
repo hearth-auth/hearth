@@ -1,8 +1,9 @@
+use super::locks::LockUnpoisoned;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crossbeam_epoch as epoch;
 
@@ -170,13 +171,10 @@ impl<T> EpochCell<T> {
         pin.flush();
         drop(pin);
 
-        self.retired
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(Retired {
-                _value: value,
-                grace_elapsed: Arc::clone(&grace_elapsed),
-            });
+        self.retired.lock_unpoisoned().push(Retired {
+            _value: value,
+            grace_elapsed: Arc::clone(&grace_elapsed),
+        });
 
         nudge_collector(&grace_elapsed);
         self.release_elapsed();
@@ -185,8 +183,7 @@ impl<T> EpochCell<T> {
     pub fn reclaim(&self) {
         let newest = self
             .retired
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_unpoisoned()
             .last()
             .map(|retired| Arc::clone(&retired.grace_elapsed));
         if let Some(grace_elapsed) = newest {
@@ -197,17 +194,13 @@ impl<T> EpochCell<T> {
 
     #[cfg(test)]
     pub(crate) fn retired_len(&self) -> usize {
-        self.retired
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        self.retired.lock_unpoisoned().len()
     }
 
     fn release_elapsed(&self) {
         let released: Vec<Retired<T>> = self
             .retired
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .lock_unpoisoned()
             .extract_if(.., |retired| retired.grace_elapsed())
             .collect();
         drop(released);

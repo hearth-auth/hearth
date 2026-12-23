@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::trace::{DefaultOnResponse, MakeSpan, TraceLayer};
 use tracing::Level;
 
@@ -45,11 +46,10 @@ pub(crate) use auth::{
 };
 
 pub(crate) use auth::{
-    check_anonymous_token_rate_limit, check_export_capability, check_export_rate_limit,
-    check_token_rate_limit, credential_unavailable_response, emit_export_watermark,
-    extract_bearer_token, extract_realm_id, identity_error_to_response,
+    check_export_capability, check_export_rate_limit, credential_unavailable_response,
+    emit_export_watermark, extract_access_token, extract_realm_id, identity_error_to_response,
     make_ip_rate_limit_response, proto_to_rest_json, rbac_error_to_response, resolve_realm_by_name,
-    validate_resource_token_with_dpop, validate_user_token_with_dpop,
+    token_rate_limit_outcome, validate_resource_token_with_dpop, validate_user_token_with_dpop,
 };
 
 const FALLBACK_PEER: std::net::SocketAddr =
@@ -321,12 +321,7 @@ fn is_loopback_host(host: &str) -> bool {
 
 async fn require_bearer_token(req: Request, next: Next) -> Response {
     use axum::http::StatusCode;
-    let has_bearer = req
-        .headers()
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("Bearer "));
-    if !has_bearer {
+    if auth::access_token(req.headers()).is_none() {
         return (
             StatusCode::UNAUTHORIZED,
             axum::Json(serde_json::json!({"error": "missing authorization header"})),
@@ -532,6 +527,7 @@ pub fn router_with(state: Arc<AppState>, extra: Router) -> Router {
 
     base.with_state(Arc::clone(&state))
         .merge(extra)
+        .route_layer(CatchPanicLayer::custom(|_| panic_response()))
         .route_layer(axum::middleware::from_fn(track_metrics))
         .route_layer(axum::middleware::from_fn(json_depth_guard))
         .route_layer(axum::middleware::from_fn_with_state(
@@ -544,6 +540,7 @@ pub fn router_with(state: Arc<AppState>, extra: Router) -> Router {
                 .on_response(DefaultOnResponse::new().level(Level::DEBUG)),
         )
         .layer(DefaultBodyLimit::max(BODY_LIMIT_DEFAULT))
+        .layer(CatchPanicLayer::custom(|_| panic_response()))
         .layer(axum::middleware::from_fn(retry_after_on_503))
         .layer(axum::middleware::from_fn(strip_server_header))
         .layer(axum::middleware::from_fn(minimal_security_headers))
@@ -555,6 +552,15 @@ pub fn router_with(state: Arc<AppState>, extra: Router) -> Router {
             state,
             strip_untrusted_forwarded_proto,
         ))
+}
+
+fn panic_response() -> Response {
+    tracing::error!("a request handler panicked; only its request failed");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        axum::Json(serde_json::json!({"error": "internal error"})),
+    )
+        .into_response()
 }
 
 async fn strip_untrusted_forwarded_proto(

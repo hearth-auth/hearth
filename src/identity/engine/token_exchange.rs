@@ -18,7 +18,11 @@ impl EmbeddedIdentityEngine {
 
         self.require_active_realm(realm_id)?;
 
-        self.require_token_exchange_client(realm_id, &request.client_id)?;
+        self.require_token_exchange_client(
+            realm_id,
+            &request.client_id,
+            request.dpop_jkt.as_deref(),
+        )?;
 
         let now_micros = self.clock.now().as_micros();
         let now_secs = now_micros / 1_000_000;

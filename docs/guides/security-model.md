@@ -150,10 +150,11 @@ The primary goals are credential theft, token forgery, and denial of service.
 
 - *Credential stuffing / brute force*: Per-IP rate limiting (10 attempts/60s window,
   in-memory) and per-account lockout after 5 consecutive failures (5-minute lockout,
-  WAL-persisted so it survives server restarts). Account lockout counters are wiped only by
-  successful authentication.
+  WAL-persisted so it survives server restarts). A successful login, a new password, the end of the
+  lockout or an administrator who sets the user to active through the admin API clears an account's counter. For second
+  factors the end of the lockout does not clear it, so one more wrong code locks again.
 - *Token forgery*: Ed25519 (EdDSA) for everything Hearth issues and validates — no HS256, no
-  `alg:none`. RS256 exists only for the ID tokens of clients that request it via
+  `alg:none`. RS256 exists only for the ID and logout tokens of clients that request it via
   `id_token_signed_response_alg` (OpenID Connect interop); the RSA key signs nothing else, and no
   access-token validation path accepts RS256. Because token validation
   is performed via session lookup rather than signature re-verification on the hot path, a

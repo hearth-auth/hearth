@@ -570,12 +570,13 @@ fn validate_argon2_ceilings(
 #[must_use]
 pub fn deferred_server_warnings(server: &ServerConfig) -> Vec<String> {
     let mut warnings = Vec::new();
-    if server.trusted_proxies.is_empty() && is_public_listener(&server.bind_address) {
+    if server.trusted_proxies.is_empty() {
         warnings.push(format!(
-            "server.trusted_proxies is empty on a public listener ({}) — all requests will use \
-             the direct socket IP for per-IP rate limiting and audit records. \
-             If Hearth is behind a reverse proxy, set server.trusted_proxies to the \
-             proxy IP(s) so the real client IP is read from X-Forwarded-For.",
+            "server.trusted_proxies is empty (listener {}): Hearth uses the address of the direct \
+             connection for rate limits and audit records. Behind a reverse proxy that is one \
+             address for everybody, so a stranger's requests can make Hearth answer every app of \
+             a realm with 429. If a proxy stands in front of Hearth, set server.trusted_proxies \
+             to its IP(s) so that the client address is read from X-Forwarded-For.",
             server.bind_address
         ));
     }

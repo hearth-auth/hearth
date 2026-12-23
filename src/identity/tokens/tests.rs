@@ -182,6 +182,7 @@ fn token_pair_refresh_has_extended_expiration() {
 
     let pair = key
         .issue_token_pair(&IssueTokenRequest {
+            amr: Vec::new(),
             sub: "user_abc",
             sid: "session_xyz",
             tid: "realm_123",
@@ -220,6 +221,7 @@ fn token_pair_refresh_has_extended_expiration() {
     let later_secs = now_secs + 600;
     let new_pair = key
         .issue_token_pair(&IssueTokenRequest {
+            amr: Vec::new(),
             sub: "user_abc",
             sid: "session_xyz",
             tid: "realm_123",
@@ -646,6 +648,7 @@ fn sec27_issue_token_pair_access_always_has_jti() {
 
     let pair = key
         .issue_token_pair(&IssueTokenRequest {
+            amr: Vec::new(),
             sub: "user_abc",
             sid: "session_xyz",
             tid: "realm_123",
@@ -678,6 +681,7 @@ fn sec27_issue_token_pair_access_always_has_jti() {
 
     let pair2 = key
         .issue_token_pair(&IssueTokenRequest {
+            amr: Vec::new(),
             sub: "user_abc",
             sid: "session_xyz",
             tid: "realm_123",

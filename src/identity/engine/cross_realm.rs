@@ -12,10 +12,17 @@ impl EmbeddedIdentityEngine {
         request: &CreateCrossRealmPolicyRequest,
     ) -> Result<CrossRealmTrustPolicy, IdentityError> {
         let now = self.clock.now();
-        let expires_at = request.expires_in_secs.map(|secs| {
-            let exp_micros = now.as_micros() + secs * 1_000_000;
-            crate::core::Timestamp::from_micros(exp_micros)
-        });
+        let expires_at = request
+            .expires_in_secs
+            .map(|secs| {
+                secs.checked_mul(1_000_000)
+                    .and_then(|micros| now.as_micros().checked_add(micros))
+                    .map(crate::core::Timestamp::from_micros)
+                    .ok_or_else(|| IdentityError::InvalidInput {
+                        reason: "expires_in_secs is out of range".to_string(),
+                    })
+            })
+            .transpose()?;
 
         let policy_id = uuid::Uuid::new_v4().to_string();
 

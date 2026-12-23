@@ -302,7 +302,9 @@ impl KeycloakImporter {
             Some(password_cred) => match parse_keycloak_credential(password_cred) {
                 Ok(parsed) => Some(RawCredential {
                     phc_string: parsed.phc_string,
-                    created_at_micros: password_cred.created_date.map(|ms| ms * 1_000),
+                    created_at_micros: password_cred
+                        .created_date
+                        .and_then(|ms| ms.checked_mul(1_000)),
                 }),
                 Err(MigrationError::UnsupportedAlgorithm { algorithm }) => {
                     credential_skipped = true;

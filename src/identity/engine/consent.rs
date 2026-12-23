@@ -66,6 +66,20 @@ impl EmbeddedIdentityEngine {
         })
     }
 
+    pub(super) fn consent_to_ask(
+        &self,
+        realm_id: &RealmId,
+        client: &OAuthClient,
+        key: &ConsentKey,
+        scopes: &[String],
+    ) -> Result<ConsentState, IdentityError> {
+        let state = self.consent_state(realm_id, client, key, scopes)?;
+        Ok(match state {
+            ConsentState::Held if client.metadata_document().is_some() => ConsentState::Missing,
+            state => state,
+        })
+    }
+
     pub(super) fn consent_state(
         &self,
         realm_id: &RealmId,
@@ -195,9 +209,7 @@ impl EmbeddedIdentityEngine {
             }
             let lock = self.grant_family_lock(realm_id, &listed.family_id);
             // INVARIANT: guard held only across the sync re-read + revoke-write; no .await in scope.
-            let _guard = lock.lock().map_err(|_| IdentityError::Internal {
-                reason: "grant family lock poisoned".to_string(),
-            })?;
+            let _guard = lock.hold();
             let Some(bytes) = self
                 .storage
                 .get(realm_id, &entry.key)

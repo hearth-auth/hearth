@@ -15,6 +15,12 @@ pub trait SessionEngine: Send + Sync {
         session_id: &SessionId,
     ) -> Result<Option<Session>, IdentityError>;
 
+    fn sign_out(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Vec<crate::identity::oidc::FrontchannelTarget>, IdentityError>;
+
     fn revoke_session(
         &self,
         realm_id: &RealmId,
