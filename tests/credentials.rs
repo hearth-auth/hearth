@@ -471,6 +471,46 @@ async fn password_expiry_enforced() {
 }
 
 #[tokio::test]
+async fn a_very_long_password_age_does_not_stop_the_sign_in() {
+    use hearth::identity::{CreateRealmRequest, PasswordPolicy, RealmConfig};
+
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let engine = harness.identity();
+    let realm = engine
+        .create_realm(&CreateRealmRequest {
+            name: "acme".to_string(),
+            config: Some(RealmConfig {
+                password_policy: Some(PasswordPolicy {
+                    max_age_days: Some(u32::MAX),
+                    ..PasswordPolicy::default()
+                }),
+                ..RealmConfig::default()
+            }),
+        })
+        .expect("create realm");
+    let user = engine
+        .create_user(
+            realm.id(),
+            &CreateUserRequest {
+                email: "ada@example.com".to_string(),
+                display_name: "Ada".to_string(),
+                first_name: String::new(),
+                last_name: String::new(),
+                attributes: BTreeMap::new(),
+            },
+        )
+        .expect("create user");
+    let password = CleartextPassword::from_string("never-too-old-1234".to_string());
+    engine
+        .set_password(realm.id(), user.id(), &password)
+        .expect("set password");
+
+    assert!(engine
+        .verify_password(realm.id(), user.id(), &password)
+        .expect("the age must not overflow"));
+}
+
+#[tokio::test]
 async fn set_password_uses_realm_argon2_parameters() {
     use hearth::identity::{CreateRealmRequest, RealmConfig};
 

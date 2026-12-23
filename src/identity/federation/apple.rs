@@ -359,7 +359,7 @@ fn verify_apple_claims(
         &cfg.client_id,
     )?;
     let leeway = i64::from(cfg.leeway_seconds);
-    if claims.exp + leeway < now_unix_secs {
+    if claims.exp.saturating_add(leeway) < now_unix_secs {
         return Err(IdentityError::FederationTokenVerificationFailed);
     }
     if let Some(nbf) = claims.nbf {
@@ -798,6 +798,15 @@ mod tests {
         let mut claims = sample_apple_claims("nnn", 1_700_000_000);
         claims.exp = 1_700_000_000;
         assert!(verify_apple_claims(&claims, &cfg, &state, 1_700_000_090).is_err());
+    }
+
+    #[test]
+    fn apple_claims_with_the_largest_expiry_do_not_overflow() {
+        let cfg = sample_apple_config_for_claims();
+        let state = sample_state("nnn");
+        let mut claims = sample_apple_claims("nnn", 1_700_000_000);
+        claims.exp = i64::MAX;
+        verify_apple_claims(&claims, &cfg, &state, 1_700_000_000).expect("not expired");
     }
 
     #[test]

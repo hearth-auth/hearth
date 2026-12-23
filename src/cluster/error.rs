@@ -9,7 +9,6 @@ pub enum TransportError {
     Deserialize(String),
     TooLarge(usize),
     Tls(String),
-    Internal(String),
     InjectedPartition(u64),
     Timeout(std::time::Duration),
     InjectedLostReply(u64),
@@ -23,7 +22,6 @@ impl fmt::Display for TransportError {
             Self::Serialize(e) => write!(f, "payload serialize: {e}"),
             Self::Deserialize(e) => write!(f, "payload deserialize: {e}"),
             Self::Tls(e) => write!(f, "TLS: {e}"),
-            Self::Internal(e) => write!(f, "internal: {e}"),
             Self::TooLarge(n) => write!(
                 f,
                 "a {n}-byte peer message exceeds the {}-byte limit",

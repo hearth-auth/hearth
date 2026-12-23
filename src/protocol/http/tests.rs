@@ -23,6 +23,7 @@ mod dev_endpoint_loopback;
 #[cfg(feature = "dev-endpoints")]
 mod effective_permissions;
 mod host_allowlist;
+mod panics;
 mod public_routes;
 #[cfg(feature = "dev-endpoints")]
 mod realm_scoped_admin;

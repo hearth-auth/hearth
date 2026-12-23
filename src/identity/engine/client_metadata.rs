@@ -97,7 +97,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let key = keys::encode_client_metadata_reads(user_id);
         let lock = self.token_redemption_lock(&format!("client-metadata:{}", user_id.as_uuid()));
-        let _guard = lock.lock().expect("client metadata lock");
+        let _guard = lock.hold();
         let now = self.clock.now().as_micros();
         let mut reads = self
             .storage

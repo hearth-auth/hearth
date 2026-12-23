@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
-use crate::core::{ImportOutcome, RealmId};
+use crate::core::{ImportOutcome, LockUnpoisoned, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{IdTokenSigningAlg, OAuthClient};
@@ -130,7 +130,7 @@ impl EmbeddedIdentityEngine {
         let created = {
             // INVARIANT: guard held only across the sync put_if_absent; no I/O
             // beyond the storage call it serialises, no .await in scope.
-            let _ops_guard = self.realm_ops_lock.lock().expect("realm ops lock");
+            let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
             self.storage
                 .put_if_absent(
                     &keys::system_realm_id(),
