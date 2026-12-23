@@ -29,6 +29,7 @@ const NOT_ON_FACADE: &[&str] = &[
     "remove_moved_user",
     "remove_unfinished_copy",
     "validate_magic_link",
+    "web_cookie_secret",
 ];
 
 fn trait_methods() -> BTreeSet<String> {
