@@ -30,7 +30,7 @@ use crate::identity::{
 };
 use crate::identity::{RequiredAction, SecondFactor};
 use crate::protocol::client_info::PeerAddr;
-use crate::protocol::web::auth::{issue_auth_cookies, FirstFactor, IssuedCookies};
+use crate::protocol::web::auth::{issue_auth_cookies, FirstFactor};
 
 use super::authorize_gate::{
     mfa_use_gate, refuse_if_silent, run_authorize_gates, AuthorizeParams, Gate,
@@ -528,10 +528,7 @@ pub async fn resume_browser_flow(
         }
     };
 
-    let IssuedCookies {
-        session_cookie,
-        csrf_cookie,
-    } = issue_auth_cookies(&state.cookie_secret, realm, session.id(), secure);
+    let cookies = issue_auth_cookies(&state.cookie_secret, realm, session.id(), secure);
 
     let last_realm_cookie = super::auth::last_realm_cookie(
         &super::auth::last_realm_value(&state.identity, realm).await,
@@ -545,8 +542,7 @@ pub async fn resume_browser_flow(
 
     let mut response = Redirect::to(&location).into_response();
     append_cookie(&mut response, &clear_cookie);
-    append_cookie(&mut response, &session_cookie);
-    append_cookie(&mut response, &csrf_cookie);
+    cookies.append_to(&mut response, secure);
     append_cookie(&mut response, &last_realm_cookie);
     response
 }
@@ -623,13 +619,8 @@ pub async fn resume_oidc_flow(
     )
     .await;
     append_cookie(&mut response, &clear_cookie);
-    if let Some(IssuedCookies {
-        session_cookie,
-        csrf_cookie,
-    }) = new_session_cookies
-    {
-        append_cookie(&mut response, &session_cookie);
-        append_cookie(&mut response, &csrf_cookie);
+    if let Some(cookies) = new_session_cookies {
+        cookies.append_to(&mut response, secure);
     }
     response
 }

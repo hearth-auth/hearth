@@ -11,7 +11,7 @@ use crate::identity::{MfaProof, SessionContext};
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 use crate::protocol::dev_accounts::{self, DevAccounts};
 
-use super::auth::{issue_auth_cookies, IssuedCookies};
+use super::auth::issue_auth_cookies;
 use super::handlers::append_cookie;
 use super::templates::render;
 use super::WebState;
@@ -321,10 +321,7 @@ async fn sign_in(
         }
     };
     let secure = state.is_secure_request(&headers);
-    let IssuedCookies {
-        session_cookie,
-        csrf_cookie,
-    } = issue_auth_cookies(&state.cookie_secret, &realm_id, session.id(), secure);
+    let cookies = issue_auth_cookies(&state.cookie_secret, &realm_id, session.id(), secure);
     state.set_current_realm(realm_id.clone());
 
     let target = if account == "console" {
@@ -333,8 +330,7 @@ async fn sign_in(
         "/ui"
     };
     let mut response = Redirect::to(target).into_response();
-    append_cookie(&mut response, &session_cookie);
-    append_cookie(&mut response, &csrf_cookie);
+    cookies.append_to(&mut response, secure);
     append_cookie(
         &mut response,
         &super::auth::last_realm_cookie(

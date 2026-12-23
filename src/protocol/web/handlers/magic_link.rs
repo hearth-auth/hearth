@@ -11,7 +11,7 @@ use crate::identity::SessionContext;
 use crate::identity::{IdentityError, Realm};
 use crate::protocol::client_info::PeerAddr;
 
-use super::super::auth::{issue_auth_cookies, IssuedCookies};
+use super::super::auth::issue_auth_cookies;
 use super::super::link_token;
 use super::super::templates::render_status;
 use super::super::WebState;
@@ -258,15 +258,11 @@ async fn start_magic_link_session(
         .start_session(realm.id(), user_id, access_generation, session_ctx)
         .await?;
 
-    let IssuedCookies {
-        session_cookie,
-        csrf_cookie,
-    } = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
+    let cookies = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
     state.set_current_realm(realm.id().clone());
 
     let mut response = Redirect::to(return_to).into_response();
-    append_cookie(&mut response, &session_cookie);
-    append_cookie(&mut response, &csrf_cookie);
+    cookies.append_to(&mut response, secure);
     append_cookie(
         &mut response,
         &super::auth::last_realm_cookie(

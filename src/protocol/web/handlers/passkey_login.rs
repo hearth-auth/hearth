@@ -12,7 +12,7 @@ use crate::identity::{
 };
 use crate::protocol::client_info::PeerAddr;
 
-use super::super::auth::{issue_auth_cookies, sanitize_return_to, IssuedCookies};
+use super::super::auth::{issue_auth_cookies, sanitize_return_to};
 use super::super::WebState;
 use super::dashboard::append_cookie;
 use super::realm_resolution::{resolve_admin_realm, resolve_pre_auth_realm, PreAuthRealm};
@@ -454,10 +454,8 @@ async fn start_passkey_session(
         .await
     {
         Ok(session) => {
-            let IssuedCookies {
-                session_cookie,
-                csrf_cookie,
-            } = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
+            let cookies =
+                issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
 
             state.set_current_realm(realm.id().clone());
 
@@ -465,8 +463,7 @@ async fn start_passkey_session(
                 "redirect": return_to.unwrap_or("/ui"),
             }))
             .into_response();
-            append_cookie(&mut response, &session_cookie);
-            append_cookie(&mut response, &csrf_cookie);
+            cookies.append_to(&mut response, secure);
             append_cookie(
                 &mut response,
                 &super::auth::last_realm_cookie(
