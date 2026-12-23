@@ -424,11 +424,13 @@ Operational limits and timeouts.
 | `max_connections` | integer | `1024` | Maximum concurrent connections served per listener (the HTTP(S) listener and the redirect listener each have their own allowance). |
 | `queue_depth` | integer | `4096` | Connections allowed to wait for one of the `max_connections` slots; past that, new connections are closed immediately. |
 | `max_connections_per_ip` | integer | `64` | Concurrent connections one client may hold — per IPv4 address, or per IPv6 `/64`. Further connections are closed immediately. `0` disables the cap. Peers listed in `server.trusted_proxies` are exempt, because every client behind a proxy shares its address; the cap is on the TCP peer, so `X-Forwarded-For` does not affect it. |
-| `header_read_timeout_secs` | integer | `10` | Seconds a client has to send its first bytes and each complete set of HTTP/1.1 request headers. Also closes an HTTP/1.1 keep-alive connection left idle this long. Must be greater than 0. |
+| `header_read_timeout_secs` | integer | `10` | Seconds a client has to send its first bytes and each complete set of HTTP/1.1 request headers. The pause between two requests is not counted. Must be greater than 0. |
 | `tls_handshake_timeout_secs` | integer | `10` | Seconds a client has to complete the TLS handshake on the HTTPS listener. Must be greater than 0. |
 | `http2_keepalive_interval_secs` | integer | `30` | Seconds between HTTP/2 keep-alive `PING`s (HTTP(S) listener); a peer that does not acknowledge within 20 s is disconnected. `0` disables pings. |
 
-Together, `max_connections_per_ip`, `header_read_timeout_secs`, `tls_handshake_timeout_secs` and `request_timeout_secs` stop one client from holding every connection slot with requests that it never finishes or responses that it never reads. One case has no time limit of its own: an HTTP/2 client that answers `PING`s but gives a stream no window. It can hold at most `security.http2.max_concurrent_streams` responses on each of its `max_connections_per_ip` connections.
+Together, `max_connections_per_ip`, `header_read_timeout_secs`, `tls_handshake_timeout_secs` and `request_timeout_secs` stop one client from holding every connection slot with requests that it never finishes or responses that it never reads.
+
+A connection without a request for 75 seconds is closed: an HTTP/2 client gets a `GOAWAY` first, so it opens a new connection for its next request. An answered `PING` does not count as a request. A request that the server still works on, an event stream included, keeps its connection. An HTTP/2 response that the client does not take has the same time limit as over HTTP/1.1. A load balancer in front of Hearth should keep idle connections for less than 75 seconds (60 is a usual value), so that it closes them first.
 
 #### `operational.user_create`
 

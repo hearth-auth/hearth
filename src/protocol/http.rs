@@ -13,6 +13,7 @@ use tracing::Level;
 
 use crate::abuse::shaper::{RealmKey, ShaperOutcome};
 
+mod activity;
 mod admin;
 mod advanced;
 mod agents;

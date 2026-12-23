@@ -25,6 +25,8 @@ const DEFAULT_MAX_CONNECTIONS_PER_IP: u32 = 64;
 
 const DEFAULT_HTTP2_KEEPALIVE_INTERVAL_SECS: u64 = 30;
 
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+
 const LARGE_ANSWER_BYTES: u64 = 1024 * 1024;
 
 const TIMEOUT_EXEMPT_PREFIXES: &[&str] = &["/admin/backup"];
@@ -41,6 +43,7 @@ pub struct ServerLimits {
     pub max_connections_per_ip: u32,
     pub per_ip_exempt: crate::core::TrustedProxies,
     pub http2_keepalive_interval: Option<Duration>,
+    pub idle_timeout: Duration,
 }
 
 impl Default for ServerLimits {
@@ -58,6 +61,7 @@ impl Default for ServerLimits {
             http2_keepalive_interval: Some(Duration::from_secs(
                 DEFAULT_HTTP2_KEEPALIVE_INTERVAL_SECS,
             )),
+            idle_timeout: IDLE_TIMEOUT,
         }
     }
 }

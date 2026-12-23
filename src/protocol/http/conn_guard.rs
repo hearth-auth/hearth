@@ -12,6 +12,7 @@ use axum::extract::MatchedPath;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Sleep;
 
+use super::activity::Activity;
 use crate::core::TrustedProxies;
 
 const LARGE_ANSWER_FACTOR: u32 = 10;
@@ -93,6 +94,7 @@ pub(crate) struct LastAnswer {
     route: Mutex<Option<MatchedPath>>,
     bytes_sent: AtomicUsize,
     slow_reader: AtomicBool,
+    pub(super) activity: Activity,
 }
 
 impl LastAnswer {
@@ -105,7 +107,15 @@ impl LastAnswer {
         self.slow_reader.store(true, Ordering::Relaxed);
     }
 
-    fn log_cut(&self, limit: Duration) {
+    pub(super) fn write_limit(&self, limit: Duration) -> Duration {
+        if self.slow_reader.load(Ordering::Relaxed) {
+            limit * LARGE_ANSWER_FACTOR
+        } else {
+            limit
+        }
+    }
+
+    pub(super) fn log_cut(&self, limit: Duration) {
         let route = self.route.lock().unwrap_or_else(PoisonError::into_inner);
         tracing::warn!(
             route = route.as_ref().map_or("unknown", MatchedPath::as_str),
@@ -116,10 +126,17 @@ impl LastAnswer {
     }
 }
 
+enum Protocol {
+    Unknown { matched: usize },
+    Http1 { begun: usize },
+    Http2,
+}
+
 pub(crate) struct ClientDeadlines<IO> {
     io: IO,
+    protocol: Protocol,
+    head_budget: Duration,
     deadline: Option<Pin<Box<Sleep>>>,
-    matched: usize,
     write_budget: Duration,
     write_deadline: Option<Pin<Box<Sleep>>>,
     answer: Arc<LastAnswer>,
@@ -128,14 +145,15 @@ pub(crate) struct ClientDeadlines<IO> {
 impl<IO> ClientDeadlines<IO> {
     pub(crate) fn new(
         io: IO,
-        first_bytes: Duration,
+        head_budget: Duration,
         write_budget: Duration,
         answer: Arc<LastAnswer>,
     ) -> Self {
         Self {
             io,
-            deadline: Some(Box::pin(tokio::time::sleep(first_bytes))),
-            matched: 0,
+            protocol: Protocol::Unknown { matched: 0 },
+            head_budget,
+            deadline: Some(Box::pin(tokio::time::sleep(head_budget))),
             write_budget,
             write_deadline: None,
             answer,
@@ -157,11 +175,7 @@ impl<IO> ClientDeadlines<IO> {
             self.write_deadline = None;
             return written;
         }
-        let budget = if self.answer.slow_reader.load(Ordering::Relaxed) {
-            self.write_budget * LARGE_ANSWER_FACTOR
-        } else {
-            self.write_budget
-        };
+        let budget = self.answer.write_limit(self.write_budget);
         let deadline = self
             .write_deadline
             .get_or_insert_with(|| Box::pin(tokio::time::sleep(budget)));
@@ -175,23 +189,46 @@ impl<IO> ClientDeadlines<IO> {
         Poll::Pending
     }
 
+    fn expect_head(&mut self) {
+        self.deadline = Some(Box::pin(tokio::time::sleep(self.head_budget)));
+    }
+
     fn observe(&mut self, bytes: &[u8]) {
-        if self.deadline.is_none() {
-            return;
-        }
         if bytes.is_empty() {
             self.deadline = None;
             return;
         }
-        for &byte in bytes {
-            if H2_PREFACE.get(self.matched) != Some(&byte) {
-                self.deadline = None;
-                return;
+        let activity = &self.answer.activity;
+        match &mut self.protocol {
+            Protocol::Unknown { matched } => {
+                let left = &H2_PREFACE[*matched..];
+                let compared = left.len().min(bytes.len());
+                if left[..compared] != bytes[..compared] {
+                    self.protocol = Protocol::Http1 {
+                        begun: activity.begun(),
+                    };
+                    self.expect_head();
+                } else if compared == left.len() {
+                    self.protocol = Protocol::Http2;
+                    self.deadline = None;
+                } else {
+                    *matched += compared;
+                }
             }
-            self.matched += 1;
-            if self.matched == H2_PREFACE.len() {
+            Protocol::Http1 { .. } => {
+                if self.deadline.is_none() && !activity.has_unfinished() {
+                    self.expect_head();
+                }
+            }
+            Protocol::Http2 => {}
+        }
+    }
+
+    fn forget_a_complete_head(&mut self) {
+        if let Protocol::Http1 { begun } = &mut self.protocol {
+            let now = self.answer.activity.begun();
+            if std::mem::replace(begun, now) != now {
                 self.deadline = None;
-                return;
             }
         }
     }
@@ -204,6 +241,7 @@ impl<IO: AsyncRead + Unpin> AsyncRead for ClientDeadlines<IO> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        this.forget_a_complete_head();
         let before = buf.filled().len();
         match Pin::new(&mut this.io).poll_read(cx, buf) {
             Poll::Ready(Ok(())) => {
@@ -269,6 +307,7 @@ impl<IO: AsyncWrite + Unpin> AsyncWrite for ClientDeadlines<IO> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::activity::Request;
     use super::*;
     use std::net::Ipv4Addr;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -422,26 +461,36 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn http1_bytes_disarm_the_deadline() {
+    async fn an_http1_head_has_its_own_time_limit_and_the_pause_before_it_has_none() {
+        let limit = Duration::from_secs(5);
         let (mut client, server) = tokio::io::duplex(64);
-        let mut guarded = ClientDeadlines::new(
-            server,
-            Duration::from_secs(5),
-            Duration::from_secs(5),
-            Arc::default(),
-        );
+        let answer = Arc::<LastAnswer>::default();
+        let mut guarded = ClientDeadlines::new(server, limit, limit, Arc::clone(&answer));
+        let mut buf = [0_u8; 64];
+        for _ in 0..2 {
+            client
+                .write_all(b"GET / HTTP/1.1\r\n\r\n")
+                .await
+                .expect("head");
+            assert!(guarded.read(&mut buf).await.expect("head") > 0);
+            drop(Request::begin(&answer));
+            let pause = tokio::time::timeout(limit * 4, guarded.read(&mut buf)).await;
+            assert!(
+                pause.is_err(),
+                "a pause between requests is not limited here"
+            );
+        }
+
         client
             .write_all(b"GET / HTTP/1.1\r\n")
             .await
             .expect("write");
-        let mut buf = [0_u8; 64];
-        let n = guarded.read(&mut buf).await.expect("first bytes");
-        assert!(n > 0, "the request line must be read");
-        let pending = tokio::time::timeout(Duration::from_secs(60), guarded.read(&mut buf)).await;
-        assert!(
-            pending.is_err(),
-            "once the protocol is known the wrapper must not time the connection out"
-        );
+        assert!(guarded.read(&mut buf).await.expect("the begin of a head") > 0);
+        let err = tokio::time::timeout(limit * 2, guarded.read(&mut buf))
+            .await
+            .expect("a head that has begun is limited")
+            .expect_err("the rest of the head never came");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 
     #[tokio::test(start_paused = true)]
