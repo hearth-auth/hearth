@@ -845,6 +845,23 @@ cross-origin POST, and the per-IP login rate limit — run **before** a KDF perm
 is acquired (HEA-1892 / F1), so a flood of soon-to-be-rejected requests cannot
 saturate the admission pool with real Argon2id verifies.
 
+The same two limits size the server's store of Argon2id working memory. A password
+hash or check takes a buffer of `auth.password_memory_cost` KiB from the store and
+gives it back cleared. The store keeps at most `max_in_flight + admin_max_in_flight`
+buffers, and they stay resident once that many runs were in flight at the same time:
+with the defaults on a 4-core host, 6 × 19 MiB (114 MiB). A hash with other parameters
+(a realm's own `password_memory_cost`, an imported or older hash) allocates its memory
+for each run, beside the buffers in the store. The same holds for a run that finds no
+free buffer; it never waits for one. The startup log line `argon2id memory pool sized
+from the kdf gates` gives the size.
+
+Resident memory of a small server (24 users, sign-ins from 12 clients at once):
+
+| | After the start | Under load | One minute later |
+|---|---|---|---|
+| 2 cores | 62 MiB | 102 MiB | 93 MiB |
+| 4 cores | 61 MiB | 146 MiB | 136 MiB |
+
 Observability: the gate exports `hearth_kdf_in_flight`, `hearth_kdf_permits`,
 `hearth_kdf_admin_permits`, `hearth_kdf_queue_wait_seconds`,
 `hearth_kdf_compute_seconds`, and `hearth_kdf_shed_total` (see the
