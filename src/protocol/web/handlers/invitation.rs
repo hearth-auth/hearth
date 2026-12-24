@@ -310,8 +310,8 @@ async fn accept_invitation_confirmed(
             page.open(&token, invited, form, Some(format!("{reason}.")))
         }
         Err(IdentityError::PasswordCompromised) => {
-            let message = "This password appears in a known data leak. Choose a different one.";
-            page.open(&token, invited, form, Some(message.to_string()))
+            let message = crate::protocol::web::handlers_common::PASSWORD_LEAKED.to_string();
+            page.open(&token, invited, form, Some(message))
         }
         Err(e @ IdentityError::InvalidAttribute { .. }) => {
             tracing::warn!(error = %e, "accept_invitation: this realm needs an attribute");

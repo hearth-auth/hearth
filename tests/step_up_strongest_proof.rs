@@ -732,7 +732,13 @@ async fn change_password(browser: &mut Browser, proof: &[(&str, &str)]) -> Strin
         ("confirm_password", NEW_PASSWORD),
     ];
     fields.extend_from_slice(proof);
-    body_text(submit(browser, "/ui/account/password", "_csrf", &fields).await).await
+    let answer = submit(browser, "/ui/account/password", "_csrf", &fields).await;
+    let Some(sign_in) = location(&answer) else {
+        return body_text(answer).await;
+    };
+    let account = browser.get("/ui/account").await;
+    assert_eq!(account.status(), StatusCode::SEE_OTHER, "still signed in");
+    body_text(browser.get(&sign_in).await).await
 }
 
 async fn remove_passkey(browser: &mut Browser, id: &[u8], proof: &[(&str, &str)]) -> StatusCode {

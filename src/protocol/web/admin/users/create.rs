@@ -189,7 +189,7 @@ fn user_create_error_message(error: IdentityError) -> String {
             reason
         }
         IdentityError::PasswordCompromised => {
-            "This password appears in a known data leak. Choose a different one.".to_string()
+            crate::protocol::web::handlers_common::PASSWORD_LEAKED.to_string()
         }
         e => {
             tracing::warn!(error = %e, "create_user failed");

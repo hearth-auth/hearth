@@ -15,8 +15,8 @@ use hearth::identity::{
     init_user_create_gate, user_create_gate, CleartextPassword, CreateInvitationRequest,
     CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, CredentialConfig,
     EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, OrganizationRole, RealmConfig,
-    RegistrationPolicy, UpdateRealmRequest, User, UserCreateGateConfig, UserCreatePermit,
-    UserStatus,
+    RegistrationPolicy, RequiredAction, UpdateRealmRequest, UpdateUserRequest, User,
+    UserCreateGateConfig, UserCreatePermit, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -28,6 +28,9 @@ const NO_PASSWORD: &str = "No password is set for this account.";
 const REGISTERED: &str = "chosen-at-registration-1";
 const NEW: &str = "chosen-on-the-page-2";
 const PAGE: &str = "/ui/realms/acme/verify-email";
+const LEAKED: &str = "a-leaked-password-1";
+const LEAKED_SHA1: (&str, &str) = ("018B0", "299E9B477BFA04F97C47B4687F7FFE2A9ED");
+const LEAK_MESSAGE: &str = "This password appears in a known data leak. Choose a different one.";
 
 #[derive(Default)]
 struct Lookup {
@@ -38,7 +41,7 @@ struct Lookup {
 impl HibpTransport for Lookup {
     fn get_range(
         &self,
-        _prefix: &str,
+        prefix: &str,
         _api_key: Option<&str>,
         _timeout: Duration,
     ) -> Result<String, HibpError> {
@@ -46,7 +49,11 @@ impl HibpTransport for Lookup {
             let place = user_create_gate().try_admit().expect("a free place");
             *self.place.lock().expect("place") = Some(place);
         }
-        Ok(String::new())
+        Ok(if prefix == LEAKED_SHA1.0 {
+            format!("{}:9", LEAKED_SHA1.1)
+        } else {
+            String::new()
+        })
     }
 }
 
@@ -725,4 +732,94 @@ async fn the_link_that_reloads_an_expired_registration_form_keeps_the_way_back()
     assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
     let link = format!("href=\"{page}\"");
     assert!(refused.body.contains(&link), "{}", refused.body);
+}
+
+#[tokio::test]
+async fn every_page_that_sets_a_password_says_that_it_is_leaked() {
+    const REGISTER: &str = "/ui/realms/acme/register";
+    const RESET: &str = "/ui/realms/acme/reset-password";
+    const UPDATE: &str = "/required-action/UPDATE_PASSWORD";
+    let rig = rig();
+    let mut browser = Browser::default();
+    let form = browser.send(&rig, "GET", REGISTER, &[]).await;
+    let csrf = hidden(&form.body, "_csrf");
+    let fields = [
+        ("email", OWNER),
+        ("first_name", "Ada"),
+        ("last_name", "Example"),
+        ("password", LEAKED),
+        ("password_confirm", LEAKED),
+        ("_csrf", csrf.as_str()),
+    ];
+    let page = browser.send(&rig, "POST", REGISTER, &fields).await;
+    assert!(page.body.contains(LEAK_MESSAGE), "{}", page.body);
+
+    let user = rig
+        .identity
+        .create_user(
+            &rig.realm,
+            &CreateUserRequest {
+                email: OWNER.to_string(),
+                display_name: "Ada".to_string(),
+                ..CreateUserRequest::default()
+            },
+        )
+        .expect("user")
+        .id()
+        .clone();
+    rig.identity
+        .set_password(&rig.realm, &user, &password(REGISTERED))
+        .expect("password");
+    let activate = |actions| {
+        rig.identity
+            .update_user(
+                &rig.realm,
+                &user,
+                &UpdateUserRequest {
+                    status: Some(UserStatus::Active),
+                    add_required_actions: actions,
+                    ..UpdateUserRequest::default()
+                },
+            )
+            .expect("activate");
+    };
+    activate(Vec::new());
+    let token = rig
+        .identity
+        .request_password_reset(&rig.realm, OWNER)
+        .expect("reset")
+        .expect("token");
+    let fields = [("password", LEAKED), ("password_confirm", LEAKED)];
+    let page = use_link(&rig, &mut Browser::default(), RESET, &token, &fields).await;
+    assert!(page.body.contains(LEAK_MESSAGE), "{}", page.body);
+
+    let mut browser = Browser::default();
+    let signed_in = sign_in(&rig, &mut browser, REGISTERED).await;
+    assert!(signs_in(&signed_in), "{}", signed_in.body);
+    let account = browser.send(&rig, "GET", "/ui/account", &[]).await;
+    let csrf = hidden(&account.body, "_csrf");
+    let fields = [
+        ("current_password", REGISTERED),
+        ("new_password", LEAKED),
+        ("confirm_password", LEAKED),
+        ("_csrf", csrf.as_str()),
+    ];
+    let page = browser
+        .send(&rig, "POST", "/ui/account/password", &fields)
+        .await;
+    assert!(page.body.contains(LEAK_MESSAGE), "{}", page.body);
+
+    activate(vec![RequiredAction::UpdatePassword]);
+    let mut browser = Browser::default();
+    sign_in(&rig, &mut browser, REGISTERED).await;
+    let form = browser.send(&rig, "GET", UPDATE, &[]).await;
+    let csrf = hidden(&form.body, "_csrf");
+    let fields = [
+        ("current_password", REGISTERED),
+        ("new_password", LEAKED),
+        ("confirm_password", LEAKED),
+        ("_csrf", csrf.as_str()),
+    ];
+    let page = browser.send(&rig, "POST", UPDATE, &fields).await;
+    assert!(page.body.contains(LEAK_MESSAGE), "{}", page.body);
 }
