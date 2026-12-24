@@ -1,6 +1,6 @@
 use std::sync::{Arc, Weak};
 
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::cluster::network::{ForwardFailure, ForwardedCall};
 use crate::cluster::types::{
@@ -83,6 +83,11 @@ impl ClusterEngine {
         Err(ClusterError::NotLeader {
             leader_addr: self.current_leader_addr(),
         })
+    }
+
+    fn leads_on(&self, raft: &openraft::Raft<crate::cluster::types::HearthRaftConfig>) -> bool {
+        let metrics = raft.metrics().borrow().clone();
+        metrics.running_state.is_ok() && metrics.current_leader == self.self_node_id
     }
 
     async fn audited_outcome(
@@ -178,11 +183,7 @@ impl ClusterEngine {
                 reason: "the audited write could not be decoded".to_string(),
             };
         };
-        let leads = {
-            let metrics = raft.metrics().borrow().clone();
-            metrics.running_state.is_ok() && metrics.current_leader == self.self_node_id
-        };
-        if !leads {
+        if !self.leads_on(raft) {
             return Outcome::NotLeader;
         }
         let Some(writer) = forwarding.chain_writer.get().and_then(Weak::upgrade) else {
@@ -205,6 +206,13 @@ impl ClusterEngine {
                 cause: ClusterUnavailableCause::LeaderBusy,
                 ..
             }) => return Outcome::Busy,
+            Err(StorageError::ClusterUnavailable {
+                cause: ClusterUnavailableCause::NotInContact,
+                ..
+            }) if self.leads_on(raft) => {
+                debug!("a new leader waits for its followers; the audited write is sent again");
+                return Outcome::TooLate;
+            }
             Err(StorageError::ClusterUnavailable { .. }) => return Outcome::NotLeader,
             Err(e @ StorageError::ClusterWriteOutcomeUnknown { .. }) => {
                 return Outcome::Unknown {
