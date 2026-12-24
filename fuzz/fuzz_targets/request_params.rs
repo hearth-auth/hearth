@@ -40,6 +40,7 @@ struct Rig {
     app: axum::Router,
     realm: RealmId,
     bearer: String,
+    operator: String,
     cookie: String,
 }
 
@@ -117,7 +118,11 @@ fn build() -> Rig {
     let bearer = user_token_pair(harness.identity(), &realm, &user)
         .access_token()
         .to_string();
-    let cookie = admin_cookie(&harness, &system, &admin(&harness, &system));
+    let operator = admin(&harness, &system);
+    let cookie = admin_cookie(&harness, &system, &operator);
+    let operator = user_token_pair(harness.identity(), &system, &operator)
+        .access_token()
+        .to_string();
 
     let email = EmailService::new(
         Arc::new(LoggingEmailSender::new()),
@@ -159,6 +164,7 @@ fn build() -> Rig {
         app,
         realm,
         bearer,
+        operator,
         cookie,
     };
     for path in QUERIES {
@@ -167,7 +173,7 @@ fn build() -> Rig {
         } else {
             "1"
         };
-        let status = send(&rig, Method::GET, &format!("{path}{value}"), Body::empty());
+        let status = get(&rig, &format!("{path}{value}"));
         assert_eq!(
             status,
             StatusCode::OK,
@@ -178,14 +184,32 @@ fn build() -> Rig {
     rig
 }
 
-fn send(rig: &Rig, method: Method, uri: &str, body: Body) -> StatusCode {
+fn get(rig: &Rig, uri: &str) -> StatusCode {
+    send(
+        rig,
+        Method::GET,
+        uri,
+        &rig.realm,
+        &rig.bearer,
+        Body::empty(),
+    )
+}
+
+fn send(
+    rig: &Rig,
+    method: Method,
+    uri: &str,
+    realm: &RealmId,
+    bearer: &str,
+    body: Body,
+) -> StatusCode {
     let request = Request::builder()
         .method(method)
         .uri(uri)
-        .header(header::AUTHORIZATION, format!("Bearer {}", rig.bearer))
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
         .header(header::COOKIE, &rig.cookie)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("x-realm-id", rig.realm.as_uuid().to_string())
+        .header("x-realm-id", realm.as_uuid().to_string())
         .body(body)
         .expect("request");
     let call = rig.app.clone().oneshot(request);
@@ -193,14 +217,15 @@ fn send(rig: &Rig, method: Method, uri: &str, body: Body) -> StatusCode {
 }
 
 fn create_policy(rig: &Rig, expires_in_secs: i64) -> StatusCode {
-    let source = rig.harness.create_realm();
+    let system = RealmId::new(uuid::Uuid::nil());
     let body = serde_json::json!({
-        "source_realm_id": source,
+        "source_realm_id": system,
         "allowed_capabilities": ["search:read"],
         "expires_in_secs": expires_in_secs,
     });
     let uri = format!("/admin/realms/{}/cross-realm-policies", rig.realm.as_uuid());
-    send(rig, Method::POST, &uri, Body::from(body.to_string()))
+    let body = Body::from(body.to_string());
+    send(rig, Method::POST, &uri, &system, &rig.operator, body)
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -227,6 +252,6 @@ fuzz_target!(|data: &[u8]| {
     );
     let encoded: String = form_urlencoded::byte_serialize(text.as_bytes()).collect();
     let uri = format!("{path}{encoded}");
-    let status = send(rig, Method::GET, &uri, Body::empty());
+    let status = get(rig, &uri);
     assert!(!status.is_server_error(), "{uri}: {status}");
 });
