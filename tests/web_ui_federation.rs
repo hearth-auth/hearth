@@ -3443,6 +3443,23 @@ fn a_linked_user_is_refused_on_the_login_page_when_the_realm_or_the_account_is_o
 }
 
 #[test]
+fn a_first_sign_in_that_gets_no_account_is_recorded_as_a_failed_sign_in() {
+    for (case, reason) in [("registration", "link"), ("method", "rejected")] {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        if case == "registration" {
+            set_allow_new_users(&rig, false);
+            set_registration_policy(&rig, Some(RegistrationPolicy::Disabled));
+        } else {
+            allow_methods(&rig, &["password"]);
+        }
+        sign_in_upstream(&rig, &stub, "sub-new", "new@example.com", true);
+        assert_eq!(linked(&rig, "sub-new"), None, "{case}");
+        one_refusal(&rig, case, reason);
+    }
+}
+
+#[test]
 fn a_waiting_link_is_refused_when_the_realm_is_suspended_meanwhile() {
     use hearth::audit::{Actor, AuditAction, AuditContext};
     let stub = Arc::new(StubFederationTransport::new());
