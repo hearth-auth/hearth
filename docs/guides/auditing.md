@@ -25,7 +25,9 @@ Every significant identity operation emits an audit event:
 | Webhooks | webhook created, updated, deleted |
 | Settings | reload of the configuration requested from the console (`config_updated`: `reload_requested`) |
 
-Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID or "system"; for a change made in the admin console, the admin's user ID, with the affected user in `metadata.subject`), `resource_type`, `resource_id`, and an optional `metadata` object.
+Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID or "system"; for a change made in the admin console or through the admin API, the admin's user ID, with the affected user in `metadata.subject`), `resource_type`, `resource_id`, and an optional `metadata` object.
+
+A sign-in, a token refresh and an import store the change and its event in one write. Other admin changes store the event right after the change, so a server that is killed at that moment can leave a change without an event. An event that cannot be stored for another reason is reported in the server log.
 
 ### Failed sign-ins
 

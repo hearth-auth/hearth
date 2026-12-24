@@ -131,12 +131,8 @@ async fn rest(
     path: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let app = router(Arc::new(AppState::new(
-        h.identity_arc(),
-        h.rbac_arc(),
-        h.audit_arc(),
-        h.clock_arc(),
-    )));
+    let state = AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc());
+    let app = router(Arc::new(state.with_agent_advanced(true)));
     let req = Request::builder()
         .method(method)
         .uri(path)
@@ -266,31 +262,60 @@ async fn a_cross_realm_policy_is_audited_by_the_admin_who_changes_it() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let (operator_id, token) = system_admin(&h);
     let target = tenant_realm(&h);
-    let policies = format!("/admin/realms/{}/cross-realm-policies", target.as_uuid());
+    let of_target = format!("/admin/realms/{}/cross-realm-policies", target.as_uuid());
 
-    let policy = serde_json::json!({
-        "source_realm_id": system_realm(),
-        "allowed_capabilities": ["hearth.admin"],
-    });
-    let (status, body) = rest(&h, "POST", &token, &policies, Some(policy)).await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let id = body["policy_id"].as_str().expect("policy id");
-    let (status, body) = rest(&h, "DELETE", &token, &format!("{policies}/{id}"), None).await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    for (policies, target) in [
+        (of_target.as_str(), target),
+        ("/v1/cross-realm-policies", system_realm()),
+    ] {
+        let policy = serde_json::json!({
+            "source_realm_id": system_realm(),
+            "allowed_capabilities": ["hearth.admin"],
+        });
+        let (status, body) = rest(&h, "POST", &token, policies, Some(policy)).await;
+        assert_eq!(status, StatusCode::CREATED, "{policies}: {body}");
+        let id = body["policy_id"].as_str().expect("policy id");
+        let (status, body) = rest(&h, "DELETE", &token, &format!("{policies}/{id}"), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{policies}: {body}");
+
+        let events = h
+            .audit()
+            .query(&hearth::audit::AuditQuery::for_realm(target))
+            .expect("query audit");
+        for action in [
+            hearth::audit::AuditAction::CrossRealmTrustCreated,
+            hearth::audit::AuditAction::CrossRealmTrustRevoked,
+        ] {
+            let actors: Vec<_> = events
+                .iter()
+                .filter(|e| e.action == action)
+                .map(|e| e.actor.clone())
+                .collect();
+            let admin = operator_id.as_uuid().to_string();
+            assert_eq!(actors, [admin], "{policies}: {action:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_bulk_disable_of_server_administrators_is_one_event_by_the_admin() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let (operator_id, token) = system_admin(&h);
+    let (victim, _) = system_admin(&h);
+    let body = serde_json::json!({ "operation": "disable", "user_ids": [victim.as_uuid()] });
+    let (status, body) = rest(&h, "POST", &token, "/admin/users/bulk", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     let events = h
         .audit()
-        .query(&hearth::audit::AuditQuery::for_realm(target))
+        .query(&hearth::audit::AuditQuery {
+            action: Some(hearth::audit::AuditAction::BulkUsersDisabled),
+            ..hearth::audit::AuditQuery::for_realm(system_realm())
+        })
         .expect("query audit");
-    for action in [
-        hearth::audit::AuditAction::CrossRealmTrustCreated,
-        hearth::audit::AuditAction::CrossRealmTrustRevoked,
-    ] {
-        let actors: Vec<_> = events
-            .iter()
-            .filter(|e| e.action == action)
-            .map(|e| e.actor.clone())
-            .collect();
-        assert_eq!(actors, [operator_id.as_uuid().to_string()], "{action:?}");
-    }
+    let written: Vec<_> = events
+        .iter()
+        .map(|e| (e.actor.clone(), e.resource_id.as_str()))
+        .collect();
+    assert_eq!(written, [(operator_id.as_uuid().to_string(), "1")]);
 }

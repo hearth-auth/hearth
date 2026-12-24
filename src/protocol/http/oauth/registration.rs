@@ -241,31 +241,16 @@ pub(super) async fn register_client(
         return e.into_response();
     }
 
-    match state
-        .identity
+    match auth
+        .identity(&state)
         .register_client(&auth.realm_id, &request)
         .await
     {
-        Ok(client) => {
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &CreateAuditEvent {
-                    realm_id: auth.realm_id.clone(),
-                    actor: auth.user_id.as_uuid().to_string(),
-                    action: crate::audit::AuditAction::ClientRegistered,
-                    resource_type: "client".to_string(),
-                    resource_id: client.client_id().as_uuid().to_string(),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({"via": "clients_api"}),
-                    )),
-                },
-            );
-            (
-                StatusCode::CREATED,
-                Json(admin_created_client_json(&client, &request)),
-            )
-                .into_response()
-        }
+        Ok(client) => (
+            StatusCode::CREATED,
+            Json(admin_created_client_json(&client, &request)),
+        )
+            .into_response(),
         Err(e) => admin_client_error(&e),
     }
 }

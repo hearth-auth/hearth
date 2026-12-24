@@ -9,8 +9,8 @@ use hearth::audit::{AuditAction, AuditEvent, AuditQuery};
 use hearth::core::{OrganizationId, RealmId, UserId};
 use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
 use hearth::identity::{
-    CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, OrganizationRole,
-    SessionContext,
+    AgentOwner, CreateAgentRequest, CreateOrganizationRequest, CreateRealmRequest,
+    CreateUserRequest, OrganizationRole, SessionContext,
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{
@@ -68,6 +68,7 @@ impl Fixture {
         let webhooks = EmbeddedWebhookEngine::new(h.storage_arc(), h.clock_arc());
         let app = router(Arc::new(
             AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+                .with_agent_advanced(true)
                 .with_webhook(Arc::new(webhooks))
                 .with_email(Some(Arc::new(no_mail()))),
         ));
@@ -644,6 +645,64 @@ async fn a_change_of_an_application_session_organization_user_or_key_is_one_even
         {
             wrong.push((method, path, events));
         }
+    }
+    assert_eq!(wrong.len(), 0, "wrong or missing events: {wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_change_of_an_agent_token_or_a_client_is_one_event_by_the_admin() {
+    use AuditAction as A;
+    let f = Fixture::new().await;
+    let agent =
+        f.h.identity()
+            .create_agent(
+                &f.realm,
+                &CreateAgentRequest {
+                    display_name: "Agent".to_string(),
+                    owner: AgentOwner::User(f.admin.clone()),
+                    capabilities: vec!["read".to_string()],
+                    max_delegation_depth: 3,
+                    endpoint_url: None,
+                    description: None,
+                },
+                None,
+            )
+            .expect("agent");
+    let tools = json!([{ "tool": "search", "actions": ["read"] }]);
+    let token = json!({ "agent_id": agent.id(), "tools": tools, "scope": ["read"] });
+    let client = json!({ "client_name": "App", "redirect_uris": ["https://app.example/cb"] });
+    let mut seen = HashSet::new();
+    new_events(&f, &mut seen);
+
+    let mut parent = String::new();
+    let mut changed = String::new();
+    let mut wrong = Vec::new();
+    let admin = f.admin.as_uuid().to_string();
+    for (method, path, body, action) in [
+        ("POST", "/v1/aats", Some(token), A::AatIssued),
+        (
+            "POST",
+            "/v1/aats/derive",
+            Some(json!({ "tools": tools, "scope": ["read"] })),
+            A::AatIssued,
+        ),
+        ("DELETE", "/v1/aats/{id}", None, A::AatRevoked),
+        ("POST", "/clients", Some(client), A::ClientRegistered),
+    ] {
+        let mut body = body;
+        if let Some(body) = body.as_mut().filter(|_| path.ends_with("/derive")) {
+            body["parent_aat"] = json!(parent);
+        }
+        let uri = path.replace("{id}", &changed);
+        let (status, answer) = f.call(method, &uri, body.as_ref()).await;
+        assert!(status.is_success(), "{method} {uri}: {status} {answer}");
+        parent = answer["aat"].as_str().unwrap_or_default().to_string();
+        let events = new_events(&f, &mut seen);
+        let by_admin = |e: &AuditEvent| e.actor == admin && meta(e, "via") == Some("admin_api");
+        if !matches!(&events[..], [e] if e.action == action && by_admin(e)) {
+            wrong.push((method, path, events.clone()));
+        }
+        changed.clone_from(&events[0].resource_id);
     }
     assert_eq!(wrong.len(), 0, "wrong or missing events: {wrong:#?}");
 }

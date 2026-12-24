@@ -683,6 +683,20 @@ async fn bulk_disable_users_response(
     };
     match operators.disable_users(&user_ids).await {
         Ok(results) => {
+            if operators.guarded() {
+                let who = auth.as_admin();
+                crate::protocol::audit_log::record(
+                    state.audit.as_ref(),
+                    &crate::audit::CreateAuditEvent {
+                        realm_id: auth.realm_id.clone(),
+                        actor: who.actor.label(),
+                        action: crate::audit::AuditAction::BulkUsersDisabled,
+                        resource_type: "user".to_string(),
+                        resource_id: results.len().to_string(),
+                        metadata: who.metadata,
+                    },
+                );
+            }
             let proto_results: Vec<_> = results.iter().map(void_bulk_result_to_proto).collect();
 
             (
