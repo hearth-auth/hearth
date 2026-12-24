@@ -322,7 +322,7 @@ async fn refresh_token_rotation_e2e() {
         )
         .expect("exchange code");
 
-    let original_refresh = token_resp.refresh_token().to_string();
+    let original_refresh = token_resp.refresh_token();
 
     let refresh_bind = hearth::identity::RefreshBindContext {
         authenticated_client_id: Some(client.client_id().clone()),
@@ -330,7 +330,7 @@ async fn refresh_token_rotation_e2e() {
     };
     let refreshed = harness
         .identity()
-        .refresh_tokens(&realm, &original_refresh, None, Some(&refresh_bind))
+        .refresh_tokens(&realm, original_refresh, None, Some(&refresh_bind))
         .expect("refresh tokens");
 
     let claims = harness
@@ -338,22 +338,22 @@ async fn refresh_token_rotation_e2e() {
         .validate_token(&realm, refreshed.access_token())
         .expect("validate new access token");
     assert_eq!(claims.sub, user.id().to_string());
+    let identity = harness.identity();
+    let refreshed = identity
+        .refresh_tokens(&realm, refreshed.refresh_token(), None, Some(&refresh_bind))
+        .expect("the successor is used");
 
-    let reuse_result = harness
-        .identity()
-        .refresh_tokens(&realm, &original_refresh, None, None);
-    let reuse_err = reuse_result.expect_err("reusing a rotated refresh token must fail");
+    let reuse_err = identity
+        .refresh_tokens(&realm, original_refresh, None, None)
+        .expect_err("reusing a rotated refresh token must fail");
     assert!(
         matches!(reuse_err, hearth::identity::IdentityError::TokenRevoked),
         "expected TokenRevoked (theft detection revokes the family), got {reuse_err:?}"
     );
 
-    let new_refresh = refreshed.refresh_token().to_string();
-    let new_refresh_result = harness
-        .identity()
-        .refresh_tokens(&realm, &new_refresh, None, None);
-    let new_refresh_err =
-        new_refresh_result.expect_err("current refresh token must be revoked after theft");
+    let new_refresh_err = identity
+        .refresh_tokens(&realm, refreshed.refresh_token(), None, None)
+        .expect_err("current refresh token must be revoked after theft");
     assert!(
         matches!(
             new_refresh_err,
@@ -1100,6 +1100,10 @@ async fn session_refresh_token_carries_fid_and_rotates() {
             .is_some(),
         "the rotated refresh token must keep its fid"
     );
+    harness
+        .identity()
+        .refresh_tokens(&realm, rotated.refresh_token(), None, None)
+        .expect("the successor is used");
 
     let replay = harness
         .identity()

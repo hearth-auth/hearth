@@ -5,14 +5,26 @@ use crate::identity::claims_config::ClaimTarget;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::{
-    AccessTokenAuthorization, OAuthClient, RefreshBindContext, StoredGrantFamily,
+    AccessTokenAuthorization, OAuthClient, RefreshBindContext, StoredGrantFamily, StoredRefresh,
 };
 use crate::identity::prelude::*;
 use crate::identity::tokens::{Audience, TokenClaims, TokenPair};
 use crate::identity::types::{ConsentKey, Session, UserStatus};
+use crate::storage::Precondition;
 
 use super::oauth::stored_row;
-use super::{refresh_commit, scope_grant, validate_claim_payload, EmbeddedIdentityEngine};
+use super::refresh_commit::RotationCommit;
+use super::write_if::ATTEMPTS_ON_UNCHANGED_ROWS;
+use super::{scope_grant, validate_claim_payload, EmbeddedIdentityEngine};
+
+const REPEAT_WINDOW_MICROS: i64 = 10_000_000;
+
+struct FamilyToRefresh {
+    row: Precondition,
+    family: StoredGrantFamily,
+    client_proves_itself: bool,
+    successor: Option<String>,
+}
 
 #[derive(Clone)]
 struct RefreshedClaims {
@@ -43,9 +55,94 @@ impl EmbeddedIdentityEngine {
         // INVARIANT: guard held only across the sync rotation window; no .await in scope.
         let _rotation = rotation_lock.hold();
 
-        let family_key = keys::encode_grant_family(fid);
-        let (mut family, client_proves_itself) = loop {
-            let row = self.row_as_seen(realm_id, family_key.clone())?;
+        let presented_hash = Self::sha256_hex(refresh_token.as_bytes());
+        let mut refused: Option<Precondition> = None;
+        let mut rounds = 0;
+        loop {
+            let seen = self.family_to_refresh(
+                realm_id,
+                fid,
+                refresh_token,
+                session_id,
+                dpop_jkt,
+                bind_ctx,
+            )?;
+            if refused.as_ref() == Some(&seen.row) {
+                rounds += 1;
+                if rounds == ATTEMPTS_ON_UNCHANGED_ROWS {
+                    return Err(Self::rows_differ_from_leader());
+                }
+            }
+            let mut family = seen.family;
+            Self::check_bound_key(&family, dpop_jkt)?;
+            if refused.is_none() {
+                if let Some(jti) = bind_ctx.and_then(|c| c.dpop_jti.as_deref()) {
+                    self.check_and_record_dpop_jti(realm_id, jti, now_secs)?;
+                }
+            }
+            let session =
+                self.session_to_refresh(realm_id, session_id, seen.successor.is_none())?;
+            if family.bound_jkt.is_none() && !seen.client_proves_itself {
+                family.bound_jkt = dpop_jkt.map(str::to_string);
+            }
+
+            let narrower = Self::narrower_grant(claims, &family, scope)?;
+            let refreshed = self.refreshed_claims(realm_id, user_id, claims, &family, resource)?;
+            let access = match narrower {
+                Some(ref claims) => {
+                    self.refreshed_claims(realm_id, user_id, claims, &family, resource)?
+                }
+                None => refreshed.clone(),
+            };
+
+            let signing_key = self.issuing_key(realm_id)?;
+            let ttl = self.token_ttl_within(realm_id, &session, self.clock.now());
+            let (new_access_claims, new_refresh_claims) = self.rotated_token_claims(
+                realm_id, fid, session_id, user_id, now_secs, claims, &family, dpop_jkt, ttl,
+                access, refreshed,
+            );
+            let new_access = signing_key.issue_token(&new_access_claims)?;
+
+            let (new_refresh, commit) = if let Some(successor) = seen.successor {
+                let commit = self.commit_repeated_refresh(realm_id, session_id, &seen.row)?;
+                (successor, commit)
+            } else {
+                let new_refresh = signing_key.issue_token(&new_refresh_claims)?;
+                let last_refresh = StoredRefresh {
+                    spent_hash: presented_hash.clone(),
+                    at: self.clock.now(),
+                    signed_by: signing_key.key_id().to_string(),
+                    successor: new_refresh_claims,
+                };
+                let updated =
+                    self.rotated_family_bytes(&family, &new_refresh, ttl.1, last_refresh)?;
+                let commit = self.commit_refresh_rotation(
+                    realm_id,
+                    session_id,
+                    &keys::encode_consumed_refresh(&presented_hash),
+                    crate::core::Timestamp::from_micros(claims.exp.saturating_mul(1_000_000)),
+                    &(seen.row.key.clone(), updated),
+                )?;
+                (new_refresh, commit)
+            };
+            match commit {
+                RotationCommit::Committed => return Ok(TokenPair::new(new_access, new_refresh)),
+                RotationCommit::AlreadyClaimed => refused = Some(seen.row),
+            }
+        }
+    }
+
+    fn family_to_refresh(
+        &self,
+        realm_id: &RealmId,
+        fid: &str,
+        refresh_token: &str,
+        session_id: &SessionId,
+        dpop_jkt: Option<&str>,
+        bind_ctx: Option<&RefreshBindContext>,
+    ) -> Result<FamilyToRefresh, IdentityError> {
+        loop {
+            let row = self.row_as_seen(realm_id, keys::encode_grant_family(fid))?;
             let bytes = row.expected.as_ref().ok_or(IdentityError::TokenRevoked)?;
             let family: StoredGrantFamily = stored_row(bytes)?;
             if self.grant_family_is_revoked(realm_id, &family)? {
@@ -57,68 +154,56 @@ impl EmbeddedIdentityEngine {
                 }
                 None => false,
             };
-            if Self::refresh_token_matches_hash(refresh_token, &family.current_refresh_hash) {
-                break (family, client_proves_itself);
+            let newest =
+                Self::refresh_token_matches_hash(refresh_token, &family.current_refresh_hash);
+            let successor = if newest {
+                None
+            } else {
+                self.successor_of_repeated(realm_id, &family, refresh_token)?
+            };
+            if newest || successor.is_some() {
+                return Ok(FamilyToRefresh {
+                    row,
+                    family,
+                    client_proves_itself,
+                    successor,
+                });
             }
             if self.revoke_family_as_seen(realm_id, fid, row)?.is_some() {
                 return Err(self.end_replayed_session(realm_id, session_id));
             }
-        };
-
-        let session = self
-            .check_refresh_binding(realm_id, &family, session_id, now_secs, dpop_jkt, bind_ctx)?;
-        if family.bound_jkt.is_none() && !client_proves_itself {
-            family.bound_jkt = dpop_jkt.map(str::to_string);
         }
+    }
 
-        let narrower = Self::narrower_grant(claims, &family, scope)?;
-        let refreshed = self.refreshed_claims(realm_id, user_id, claims, &family, resource)?;
-        let access = match narrower {
-            Some(ref claims) => {
-                self.refreshed_claims(realm_id, user_id, claims, &family, resource)?
-            }
-            None => refreshed.clone(),
+    fn successor_of_repeated(
+        &self,
+        realm_id: &RealmId,
+        family: &StoredGrantFamily,
+        refresh_token: &str,
+    ) -> Result<Option<String>, IdentityError> {
+        let now = self.clock.now();
+        let Some(last) = family.last_refresh.as_ref().filter(|last| {
+            now.as_micros() - last.at.as_micros() <= REPEAT_WINDOW_MICROS
+                && Self::refresh_token_matches_hash(refresh_token, &last.spent_hash)
+        }) else {
+            return Ok(None);
         };
-
-        let signing_key = self.issuing_key(realm_id)?;
-        let (access_ttl_secs, refresh_ttl_secs) =
-            self.token_ttl_within(realm_id, &session, self.clock.now());
-        let (new_access_claims, new_refresh_claims) = self.rotated_token_claims(
-            realm_id,
-            fid,
-            session_id,
-            user_id,
-            now_secs,
-            claims,
-            &family,
-            dpop_jkt,
-            (access_ttl_secs, refresh_ttl_secs),
-            access,
-            refreshed,
-        );
-
-        let new_access = signing_key.issue_token(&new_access_claims)?;
-        let new_refresh = signing_key.issue_token(&new_refresh_claims)?;
-
-        let updated = self.rotated_family_bytes(&family, &new_refresh, refresh_ttl_secs)?;
-
-        let presented_hash = Self::sha256_hex(refresh_token.as_bytes());
-        let commit = self.commit_refresh_rotation(
-            realm_id,
-            session_id,
-            &keys::encode_consumed_refresh(&presented_hash),
-            crate::core::Timestamp::from_micros(claims.exp.saturating_mul(1_000_000)),
-            &(family_key.clone(), updated),
-        )?;
-        if let refresh_commit::RotationCommit::AlreadyClaimed = commit {
-            if self.grant_family_is_revoked(realm_id, &family)? {
-                return Err(IdentityError::TokenRevoked);
-            }
-            self.revoke_family(realm_id, fid)?;
-            return Err(self.end_replayed_session(realm_id, session_id));
-        }
-
-        Ok(TokenPair::new(new_access, new_refresh))
+        let issuing = self.issuing_key(realm_id)?;
+        let successor = if issuing.key_id() == last.signed_by {
+            issuing.issue_token(&last.successor)?
+        } else {
+            let retiring = self.get_or_load_realm_retiring_keys(realm_id);
+            let Some(retired) = retiring.iter().find(|retired| {
+                retired.key.key_id() == last.signed_by && retired.deadline_secs > now.as_unix_secs()
+            }) else {
+                return Ok(None);
+            };
+            retired.key.issue_token(&last.successor)?
+        };
+        Ok(
+            Self::refresh_token_matches_hash(&successor, &family.current_refresh_hash)
+                .then_some(successor),
+        )
     }
 
     fn narrower_grant(
@@ -171,34 +256,33 @@ impl EmbeddedIdentityEngine {
         Ok(!client.is_public())
     }
 
-    fn check_refresh_binding(
+    fn check_bound_key(
+        family: &StoredGrantFamily,
+        dpop_jkt: Option<&str>,
+    ) -> Result<(), IdentityError> {
+        match family.bound_jkt.as_deref() {
+            Some(bound) if dpop_jkt != Some(bound) => Err(IdentityError::DPopBindingMismatch),
+            _ => Ok(()),
+        }
+    }
+
+    fn session_to_refresh(
         &self,
         realm_id: &RealmId,
-        family: &StoredGrantFamily,
         session_id: &SessionId,
-        now_secs: i64,
-        dpop_jkt: Option<&str>,
-        bind_ctx: Option<&RefreshBindContext>,
+        slides: bool,
     ) -> Result<Session, IdentityError> {
-        if let Some(ref required_jkt) = family.bound_jkt {
-            if dpop_jkt != Some(required_jkt.as_str()) {
-                return Err(IdentityError::DPopBindingMismatch);
-            }
-        }
-
-        if let Some(jti) = bind_ctx.and_then(|c| c.dpop_jti.as_deref()) {
-            self.check_and_record_dpop_jti(realm_id, jti, now_secs)?;
-        }
-
         let row_lock = self.session_row_lock(realm_id, session_id);
         // INVARIANT: guard held only across the sync load + check; no .await in scope.
         let _row = row_lock.hold();
         let (mut session, _) = self.refreshable_session_locked(realm_id, session_id)?;
-        session.refresh(
-            self.clock.now(),
-            self.session_limits(realm_id),
-            self.config.session.ttl_micros,
-        );
+        if slides {
+            session.refresh(
+                self.clock.now(),
+                self.session_limits(realm_id),
+                self.config.session.ttl_micros,
+            );
+        }
         Ok(session)
     }
 
@@ -448,8 +532,10 @@ impl EmbeddedIdentityEngine {
         family: &StoredGrantFamily,
         new_refresh: &str,
         refresh_ttl_secs: i64,
+        last_refresh: StoredRefresh,
     ) -> Result<Vec<u8>, IdentityError> {
         let mut rotated = family.clone();
+        rotated.last_refresh = Some(last_refresh);
         rotated.current_refresh_hash = Self::sha256_hex(new_refresh.as_bytes());
         rotated.expires_at = crate::core::Timestamp::from_micros(
             self.clock.now().as_micros() + refresh_ttl_secs * 1_000_000,

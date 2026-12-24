@@ -598,22 +598,21 @@ fn a_session_slide_on_another_node_does_not_make_a_refresh_look_like_a_replay() 
 }
 
 #[test]
-fn one_token_presented_on_two_nodes_at_once_is_redeemed_once() {
+fn one_token_presented_on_two_nodes_at_once_gets_one_successor() {
     let f = fixture();
     let (session, pair) = session_with_tokens(&f);
     let other_node = engine_over(&f.storage, &f.clock);
 
+    let mut first = None;
     let second = rotate_while(&f, &session, &pair, || {
-        other_node
+        first = other_node
             .refresh_tokens(&f.realm, pair.refresh_token(), None, None)
-            .expect("the first node to write wins");
+            .ok();
     });
 
-    assert!(
-        matches!(second, Err(IdentityError::TokenRevoked)),
-        "the token was redeemed twice: {:?}",
-        second.map(|_| "a token pair")
-    );
+    let first = first.expect("the first node to write wins");
+    let second = second.expect("the other node repeats its answer");
+    assert_eq!(first.refresh_token(), second.refresh_token());
 }
 
 #[test]

@@ -2071,8 +2071,10 @@ async fn a_refresh_token_rotates_once_across_a_leader_change() {
     cluster.converge().await;
 
     let realm = seeded.realm_id.clone();
+    let successors = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+    let seen = Arc::clone(&successors);
     let redeem: Redeem = Arc::new(move |identity: &EmbeddedIdentityEngine| {
-        identity
+        let refreshed = identity
             .refresh_tokens(
                 &realm,
                 &refresh_token,
@@ -2082,11 +2084,19 @@ async fn a_refresh_token_rotates_once_across_a_leader_change() {
                     dpop_jti: None,
                 }),
             )
-            .is_ok()
+            .map(|pair| pair.refresh_token().to_string());
+        let answered = refreshed.is_ok();
+        seen.lock().unwrap().extend(refreshed.ok());
+        answered
     });
-    let wins =
+    let answers =
         redemptions_across_a_leader_change(&cluster, &gates, b"oauth:family:", &redeem).await;
-    assert_eq!(wins, 1, "one refresh token was rotated {wins} times");
+    assert_eq!(answers, 3, "a repeat on another node was not answered");
+    let successors = successors.lock().unwrap().len();
+    assert_eq!(
+        successors, 1,
+        "one refresh token got {successors} successors"
+    );
 
     cluster.shutdown();
 }

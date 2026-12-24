@@ -1321,6 +1321,16 @@ pub(crate) struct StoredGrantFamily {
     pub(crate) scope_narrowed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) granted_scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_refresh: Option<StoredRefresh>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct StoredRefresh {
+    pub(crate) spent_hash: String,
+    pub(crate) at: Timestamp,
+    pub(crate) signed_by: String,
+    pub(crate) successor: crate::identity::tokens::TokenClaims,
 }
 
 #[derive(Debug, Clone, Default)]

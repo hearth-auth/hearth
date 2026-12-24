@@ -2,9 +2,12 @@
   "The single-use workload (W4; design decision 7, Open Question 3): clients
   on several nodes redeem the same refresh token at POST /oauth/token. Each
   :ok answer carries the next token, the next artifact. The history names an
-  artifact by its place in the chain (0, 1, 2 ...), never by the token.
+  artifact by its place in the chain (0, 1, 2 ...), never by the token, and
+  a successor by a hash.
 
-  Checker: at most one :ok redemption per artifact."
+  A repeat within 10 seconds gets the same successor again, so several :ok
+  redemptions of one artifact are allowed. Checker: at most one successor
+  per artifact."
   (:require [jepsen [checker :as checker]
                     [client :as client]
                     [generator :as gen]]
@@ -34,7 +37,9 @@
 
         :redeem  (let [{:keys [round refresh]} @state]
                    (if (= n round)
-                     (http/complete op :write (auth/redeem! db node refresh))
+                     (let [r (auth/redeem! db node refresh)]
+                       (assoc (http/complete op :write r)
+                              :successor (some-> (get-in r [:body "refresh_token"]) hash)))
                      (assoc op :type :fail :error :no-artifact))))))
 
   (teardown! [_ _test])
@@ -54,26 +59,33 @@
    :checker   (checker)})
 
 (defn checker
-  "Valid when no artifact has two :ok redemptions and at least one
-  redemption succeeded (a run with none proves nothing)."
+  "Valid when all :ok redemptions of an artifact name one successor and at
+  least one redemption succeeded (a run with none proves nothing)."
   []
   (reify checker/Checker
     (check [_ _test history _opts]
       (let [oks        (->> history
                             (filter #(and (= :redeem (:f %)) (= :ok (:type %))))
-                            (map :value)
-                            frequencies)
-            duplicates (into (sorted-map) (filter (fn [[_ n]] (< 1 n))) oks)]
+                            (group-by :value))
+            duplicates (into (sorted-map)
+                             (keep (fn [[n redemptions]]
+                                     (let [successors (count (set (map :successor redemptions)))]
+                                       (when (< 1 successors) [n successors]))))
+                             oks)]
         (cond
           (empty? oks)
           {:valid? false
            :error  "no redemption succeeded; the run proves nothing"}
 
+          (some (comp nil? :successor) (mapcat val oks))
+          {:valid? false
+           :error  "a redemption succeeded without a new refresh token"}
+
           (seq duplicates)
           {:valid?     false
            :redeemed   (count oks)
            :duplicates duplicates
-           :error      "an artifact was redeemed more than once"}
+           :error      "an artifact has more than one successor"}
 
           :else
           {:valid? true :redeemed (count oks)})))))

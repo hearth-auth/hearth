@@ -143,7 +143,9 @@ Hearth refuses a token whose header and claim do not match.
 
 ### Refresh token rotation
 
-Every use of a refresh token issues a *new* refresh token and invalidates the old one. If a refresh token is presented a second time (i.e., a token was stolen and used in parallel), Hearth detects the reuse and revokes the **entire grant family** — all access and refresh tokens derived from that original login. This prevents silent session hijacking.
+Every use of a refresh token issues a *new* refresh token and invalidates the old one. If an old refresh token is presented again (i.e., a token was stolen and used in parallel), Hearth detects the reuse and revokes the **entire grant family** — all access and refresh tokens derived from that original login. This prevents silent session hijacking.
+
+There is one exception, for a client that lost the answer to its refresh (a dropped connection, a node that stopped). For 10 seconds after a refresh, the same request gets the **same** new refresh token again, on any node of a cluster, with a fresh access token. This works only for the token just before the current one, and only until the new refresh token is used. All checks of a refresh run again, and a repeat extends neither the session nor the refresh token. The 10 seconds are not configurable.
 
 Rotation is not optional and has no fallback path. Every grant that mints a refresh
 token — authorization code, step-up MFA, device code and password reset alike —

@@ -420,6 +420,7 @@ fn refresh_token_rotation_issues_new_pair() {
         .expect("decode new refresh");
     assert_eq!(new_refresh_claims.fid, refresh_claims.fid);
 
+    clock.advance(11 * 1_000_000);
     let result = engine.refresh_tokens(&realm_id, tokens.refresh_token(), None, None);
     assert!(
         matches!(result, Err(IdentityError::TokenRevoked)),
@@ -802,7 +803,7 @@ fn adversarial_refresh_token_theft_detection() {
         .expect("legitimate rotation");
     let legitimate_refresh = new_pair.refresh_token().to_string();
 
-    clock.advance(1_000_000);
+    clock.advance(11 * 1_000_000);
     let attack_result = engine.refresh_tokens(&realm_id, &stolen_refresh, None, None);
     assert!(
         matches!(attack_result, Err(IdentityError::TokenRevoked)),
@@ -1191,6 +1192,7 @@ mod oauth_proptests {
                 prop_assert!(resp.active, "rotated access token must be active at rotation {}", i);
             }
 
+            clock.advance(11 * 1_000_000);
             for (i, old_token) in old_refresh_tokens.iter().enumerate() {
                 let result = engine.refresh_tokens(&realm_id, old_token, None, None);
                 if result.is_err() {
@@ -1661,9 +1663,9 @@ fn consent_records_are_realm_isolated() {
 }
 
 #[test]
-fn concurrent_refresh_of_one_token_yields_exactly_one_success() {
+fn concurrent_refreshes_of_one_token_all_get_the_same_successor() {
     const ROUNDS: usize = 8;
-    const THREADS: usize = 8;
+    const THREADS: usize = 20;
 
     let (_dir, engine, clock) = setup_engine();
     let engine = Arc::new(engine);
@@ -1731,21 +1733,17 @@ fn concurrent_refresh_of_one_token_yields_exactly_one_success() {
             .map(|h| h.join().expect("refresh thread panicked"))
             .collect();
 
-        let successes = results.iter().filter(|r| r.is_ok()).count();
-        assert_eq!(
-            successes, 1,
-            "round {round}: exactly one of {THREADS} concurrent presentations of one \
-             refresh token may succeed, got {successes} — rotation must be atomic (§4.16#1)"
+        let successors: Vec<String> = results
+            .into_iter()
+            .map(|r| r.expect("a repeat is answered").refresh_token().to_string())
+            .collect();
+        assert!(
+            successors.iter().all(|token| *token == successors[0]),
+            "round {round}: one refresh token got two different successors"
         );
-        for result in &results {
-            if let Err(e) = result {
-                assert!(
-                    matches!(e, IdentityError::TokenRevoked),
-                    "round {round}: a losing concurrent presentation must be refused as \
-                     reuse (TokenRevoked), got: {e:?}"
-                );
-            }
-        }
+        engine
+            .refresh_tokens(&realm_id, &successors[0], None, None)
+            .expect("the successor works");
     }
 }
 

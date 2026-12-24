@@ -373,3 +373,60 @@ async fn a_refresh_refused_as_unavailable_can_be_retried_with_the_same_token() {
         .expect("nothing was written, so the same token still works");
     r.cluster.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_client_that_lost_the_answer_gets_the_same_refresh_token_from_another_node() {
+    let r = Rig::start().await;
+    let lost = r
+        .refresh_on_follower(r.pair.refresh_token())
+        .await
+        .unwrap()
+        .expect("the refresh whose answer never arrives");
+    r.cluster
+        .partition(&[r.follower_id], &[r.cluster.leader_id, r.third_id]);
+
+    let third = Arc::clone(&r.cluster.node(r.third_id).storage);
+    let clock = Arc::clone(&r.clock);
+    let third = blocking(move || engine_over(&third, &clock)).await;
+    let (realm, first) = (r.realm.clone(), r.pair.refresh_token().to_string());
+    let repeated = blocking(move || third.refresh_tokens(&realm, &first, None, None))
+        .await
+        .expect("the repeat on another node");
+    assert_eq!(repeated.refresh_token(), lost.refresh_token());
+
+    let (leader, realm) = (Arc::clone(&r.leader), r.realm.clone());
+    blocking(move || {
+        leader
+            .refresh_tokens(&realm, repeated.refresh_token(), None, None)
+            .expect("the user stays signed in");
+    })
+    .await;
+    r.cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn twenty_refreshes_at_once_on_three_nodes_get_one_successor() {
+    let r = Rig::start().await;
+    let third = Arc::clone(&r.cluster.node(r.third_id).storage);
+    let clock = Arc::clone(&r.clock);
+    let third = blocking(move || engine_over(&third, &clock)).await;
+    let nodes = [Arc::clone(&r.leader), Arc::clone(&r.follower), third];
+    let start = Arc::new(std::sync::Barrier::new(20));
+    let refreshes: Vec<_> = (0..20)
+        .map(|i| {
+            let (node, start) = (Arc::clone(&nodes[i % 3]), Arc::clone(&start));
+            let (realm, token) = (r.realm.clone(), r.pair.refresh_token().to_string());
+            tokio::task::spawn_blocking(move || {
+                start.wait();
+                node.refresh_tokens(&realm, &token, None, None)
+            })
+        })
+        .collect();
+    let mut successors = std::collections::BTreeSet::new();
+    for refresh in refreshes {
+        let pair = refresh.await.unwrap().expect("each refresh is answered");
+        successors.insert(pair.refresh_token().to_string());
+    }
+    assert_eq!(successors.len(), 1, "one refresh token got two successors");
+    r.cluster.shutdown();
+}

@@ -591,6 +591,7 @@ impl EmbeddedIdentityEngine {
             bound_jkt: request.dpop_jkt.clone(),
             scope_narrowed,
             granted_scope: Some(stored_code.scope.clone()),
+            last_refresh: None,
         };
         let family_bytes =
             serde_json::to_vec(&family).map_err(|e| IdentityError::Serialization {

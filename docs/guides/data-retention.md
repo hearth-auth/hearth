@@ -145,7 +145,7 @@ Access tokens are short-lived JWTs. They are **not stored** in Hearth — they a
 
 ### Refresh tokens
 
-Refresh tokens are stored as a SHA-256 hash of the current token in a grant family record (`oauth:family:{family_id}`). The plaintext refresh token is never persisted. On rotation, the old hash is replaced in place. Revocation does **not** delete the record — it sets `revoked = true`, because the row is what a later presentation of a rotated-out token is checked against; deleting it would turn a revoked grant into an unknown one. A background sweep removes grant families whose `expires_at` has elapsed, revoked or not.
+Refresh tokens are stored as a SHA-256 hash of the current token in a grant family record (`oauth:family:{family_id}`). The plaintext refresh token is never persisted. On rotation, the old hash is replaced in place, and the record keeps the claims of the new refresh token without its signature, so that a repeated request can get the same token again. Revocation does **not** delete the record — it sets `revoked = true`, because the row is what a later presentation of a rotated-out token is checked against; deleting it would turn a revoked grant into an unknown one. A background sweep removes grant families whose `expires_at` has elapsed, revoked or not.
 
 | Config key | Default | Per-realm override |
 |---|---|---|

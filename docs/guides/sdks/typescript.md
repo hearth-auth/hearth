@@ -261,9 +261,9 @@ store. See [Browser SPA Token Handling](../browser-spa-tokens.md) for the
 trade-offs.
 
 If a tab reloads again before an in-flight refresh has finished, two loads can
-present the same refresh token; Hearth rotates refresh tokens and rejects the
-reused one with `invalid_grant`, so the SDK signs the user out. An ordinary
-reload is safe — only reloads quicker than one refresh round-trip collide.
+present the same refresh token. Hearth answers both with the same new refresh
+token if the second request comes within 10 seconds of the first, so the user
+stays signed in.
 
 ### Live permission check (post-issuance)
 

@@ -161,8 +161,12 @@ The primary goals are credential theft, token forgery, and denial of service.
   valid signature on a revoked session is not accepted.
 - *Replay attacks*: JTI (JWT ID) is included in all tokens; revoked JTIs are recorded in a
   blocklist. Client credentials tokens (which are sessionless) use a JTI-based blocklist in
-  storage. Refresh tokens are single-use; presenting a previously-used refresh token is
-  treated as theft and triggers family revocation.
+  storage. A refresh token has exactly one successor; presenting a previously-used refresh token is
+  treated as theft and triggers family revocation. For 10 seconds, and only until the successor
+  is used, a repeat gets that same successor again, so a client that lost the answer stays
+  signed in. A token stolen and used inside that window is not refused at once: the thief and
+  the client then hold the same refresh token, and the reuse shows when the second of them
+  uses it more than 10 seconds after the first.
 - *PKCE bypass*: All public OAuth 2.0 clients must supply a `code_challenge`. The
   authorization server rejects authorization requests without one. Confidential clients must
   too, unless an admin sets `require_pkce: false` for one client. A token request that sends a
@@ -219,7 +223,7 @@ client configurations, and read the audit log for that realm.
 | Credential stuffing | Argon2id slow-hash; per-IP rate limit; per-account WAL-persisted lockout |
 | Token forgery | Ed25519 for all issued/validated tokens (RS256 only for opted-in ID tokens, never accepted as access tokens); no HS256; no `alg:none`; per-realm keys |
 | Cross-realm data leakage | Compile-time `RealmId` enforcement; key prefix isolation; bounded scans |
-| Replay attacks | JTI blocklist; single-use refresh tokens with theft detection |
+| Replay attacks | JTI blocklist; refresh token rotation with theft detection |
 | Enumeration timing attacks | Constant-time comparisons via `subtle`; uniform error responses |
 | PKCE / OAuth flow manipulation | Mandatory PKCE for public clients; `state` round-trip CSRF protection; ACS URL pre-registration for SAML |
 | Audit log tampering | SHA-256 hash chain; append-only storage API; no delete path |

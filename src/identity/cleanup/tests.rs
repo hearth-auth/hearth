@@ -284,6 +284,7 @@ fn sweep_grant_families_deletes_expired() {
         bound_jkt: None,
         scope_narrowed: false,
         granted_scope: None,
+        last_refresh: None,
     };
 
     let key = keys::encode_grant_family("fid1");
@@ -320,6 +321,7 @@ fn sweep_grant_families_deletes_revoked_when_expired() {
         bound_jkt: None,
         scope_narrowed: false,
         granted_scope: None,
+        last_refresh: None,
     };
 
     let key = keys::encode_grant_family("fid2");
@@ -362,6 +364,7 @@ fn sweep_grant_families_keeps_valid() {
         bound_jkt: None,
         scope_narrowed: false,
         granted_scope: None,
+        last_refresh: None,
     };
 
     let key = keys::encode_grant_family("fid3");
@@ -451,6 +454,7 @@ fn expired_family_bytes(realm: &RealmId, id: &str) -> Vec<u8> {
         bound_jkt: None,
         scope_narrowed: false,
         granted_scope: None,
+        last_refresh: None,
     };
     serde_json::to_vec(&family).expect("serialize")
 }
@@ -1178,6 +1182,7 @@ fn sweep_expired_reclaims_orphaned_session_family_index_rows() {
         bound_jkt: None,
         scope_narrowed: false,
         granted_scope: None,
+        last_refresh: None,
     };
     s.put(
         &realm,

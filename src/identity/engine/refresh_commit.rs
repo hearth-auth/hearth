@@ -14,6 +14,12 @@ pub(super) enum RotationCommit {
     AlreadyClaimed,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionLife {
+    Slides,
+    Stays,
+}
+
 impl EmbeddedIdentityEngine {
     pub(super) fn refreshable_session_locked(
         &self,
@@ -51,27 +57,53 @@ impl EmbeddedIdentityEngine {
         claim_expires_at: Timestamp,
         family_row: &(Vec<u8>, Vec<u8>),
     ) -> Result<RotationCommit, IdentityError> {
-        let row_lock = self.session_row_lock(realm_id, session_id);
-        // INVARIANT: guard held only across the sync load + write + durability wait; no .await in scope.
-        let row = row_lock.hold();
         let marker = (
             claim_key.to_vec(),
             single_use_marker(claim_expires_at).to_vec(),
         );
+        let unspent = Precondition::absent(claim_key.to_vec());
+        let rows = [marker, family_row.clone()];
+        self.commit_refresh(realm_id, session_id, &unspent, &rows, SessionLife::Slides)
+    }
+
+    pub(super) fn commit_repeated_refresh(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+        family: &Precondition,
+    ) -> Result<RotationCommit, IdentityError> {
+        let row = family.expected.clone().ok_or(IdentityError::TokenRevoked)?;
+        let rows = [(family.key.clone(), row)];
+        self.commit_refresh(realm_id, session_id, family, &rows, SessionLife::Stays)
+    }
+
+    fn commit_refresh(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+        condition: &Precondition,
+        rows: &[(Vec<u8>, Vec<u8>)],
+        life: SessionLife,
+    ) -> Result<RotationCommit, IdentityError> {
+        let row_lock = self.session_row_lock(realm_id, session_id);
+        // INVARIANT: guard held only across the sync load + write + durability wait; no .await in scope.
+        let row = row_lock.hold();
         let mut refused: Option<Precondition> = None;
         let session = loop {
             let (mut session, unchanged) = self.refreshable_session_locked(realm_id, session_id)?;
             if refused.as_ref() == Some(&unchanged) {
                 return Ok(RotationCommit::AlreadyClaimed);
             }
-            session.refresh(
-                self.clock.now(),
-                self.session_limits(realm_id),
-                self.config.session.ttl_micros,
-            );
-            let mut rows = Self::slid_session_rows(&session)?;
-            rows.extend([marker.clone(), family_row.clone()]);
-            let conditions = [Precondition::absent(claim_key.to_vec()), unchanged];
+            let mut rows = rows.to_vec();
+            if life == SessionLife::Slides {
+                session.refresh(
+                    self.clock.now(),
+                    self.session_limits(realm_id),
+                    self.config.session.ttl_micros,
+                );
+                rows.extend(Self::slid_session_rows(&session)?);
+            }
+            let conditions = [condition.clone(), unchanged];
             if self.write_rotation(realm_id, session_id, &conditions, &rows)? {
                 break session;
             }

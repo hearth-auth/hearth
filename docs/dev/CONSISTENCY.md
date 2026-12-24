@@ -268,6 +268,13 @@ Evidence:
 - **V4.** `commit_refresh_rotation` (`src/identity/engine/refresh_commit.rs`) and
   `refresh_session` write on the condition that the session row still has the bytes they read
   (`tests/cluster_refresh_revocation.rs`).
+- A refresh repeated within 10 s gets the same successor. The grant row holds the claims of the
+  successor and the time of the refresh, so any node that has the row can sign the same token
+  again. The repeat writes on the condition that the grant row and the session row still have the
+  bytes it read, so a revocation or a use of the successor in between wins. The time comes from the
+  clock of the node that refreshed and is compared with the clock of the node that answers: clocks
+  that differ by some seconds make the 10 s that much longer or shorter. They never give a second
+  successor.
 - Access tokens already issued stay valid until they expire. That is the normal JWT trade-off
   and is outside V1 — see the `rbac-token-claims` spec ([openspec/specs/rbac-token-claims/spec.md](../../openspec/specs/rbac-token-claims/spec.md)).
 
@@ -452,7 +459,7 @@ G-item and flips to **pass** when the G-item lands (`jepsen/expectations.edn`).
 |---|---|---|---|---|---|
 | W1, W2, W3 | `register` | Write one user attribute per key; every node reads every key after the heal | Partitions, leader isolation, `kill -9` and restart | Knossos per key over the writes and final reads (an `:info` write may or may not have happened); every node reads the same final value | pass |
 | W1 | `set` | Add unique users; every node reads the full set after the heal | Partitions, `kill -9` | Every acknowledged add is in every node's final read; no failed add is | pass |
-| W4 | `single-use` | Every node redeems the same refresh token | Partitions, `kill -9` | At most one success per token | pass |
+| W4 | `single-use` | Every node redeems the same refresh token | Partitions, `kill -9` | At most one successor per token | pass |
 | W5 | none | — | — | Unit tests only (see below) | unit tests |
 | W7 | `audit` | Audited admin changes on every node at once; every node verifies the audit chain | none | The chain verifies on every node | xfail (G4) |
 | R1 | `same-node` | Write, then read back on the same node | Partitions, leader isolation | The read shows the write | pass |

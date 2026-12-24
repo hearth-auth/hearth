@@ -26,5 +26,5 @@ Hearth SHALL end a grant because of a reused refresh token only if the presented
 - **THEN** the refresh succeeds and the session stays signed in
 
 #### Scenario: A spent token reaches a node that is behind
-- **WHEN** a client presents a refresh token that was already used to a node that does not have the last change yet
+- **WHEN** a client presents a refresh token that counts as reused to a node that does not have the last change yet
 - **THEN** the refresh is refused and the grant and its session end

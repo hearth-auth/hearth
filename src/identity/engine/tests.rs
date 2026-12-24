@@ -32,6 +32,7 @@ use std::sync::Arc;
 mod filtered_lists;
 mod import_resume;
 mod refresh_races;
+mod repeated_refresh;
 
 mod aat_chain_links;
 mod aat_derive_expiry;
