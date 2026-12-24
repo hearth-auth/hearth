@@ -886,3 +886,36 @@ fn pruning_leaves_half_of_the_disk_reserve_for_what_ends_access() {
     w.set_free_space(ALMOST_FULL);
     assert_eq!(prune(stored).expect("the next run goes on"), stored - 1);
 }
+
+#[test]
+fn a_bump_made_up_later_goes_through_on_an_almost_full_disk() {
+    let w = World::new();
+    let (sys, key) = (keys::system_realm_id(), keys::encode_control_epoch());
+    let epoch = || {
+        let row = w.storage.get(&sys, &key).expect("read the epoch");
+        crate::storage::decode_u64_counter(row.as_deref()).expect("epoch")
+    };
+    w.set_free_space(ALMOST_FULL);
+    let refused = w.storage.increment_u64(&sys, &key);
+    assert!(
+        matches!(refused, Err(StorageError::DiskFull)),
+        "{refused:?}"
+    );
+
+    let control = &w.engine.control;
+    let owe = || control.owe_bump();
+    let win_an_election = || control.on_leadership_acquired();
+    let causes: [(&str, &dyn Fn()); 2] = [("owed", &owe), ("election", &win_an_election)];
+    for (cause, happens) in causes {
+        let before = epoch();
+        happens();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while (epoch() == before || control.owed_bumps() > 0)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(epoch(), before + 1, "{cause}: other nodes are never told");
+        assert_eq!(control.owed_bumps(), 0, "{cause}");
+    }
+}

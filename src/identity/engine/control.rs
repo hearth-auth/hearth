@@ -270,6 +270,7 @@ impl ControlPlane {
             armed: election,
         };
         let in_flight = (!election).then(|| self.begin_local_bump());
+        let _ending = crate::storage::ending_access();
         match self
             .storage
             .increment_u64(&keys::system_realm_id(), &keys::encode_control_epoch())
