@@ -14,13 +14,15 @@ use crate::storage::StorageEngine;
 const LARGEST_STEP_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 const REMEMBER_EVERY_MICROS: u64 = 60 * 60 * 1_000_000;
 
+pub const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
+
 pub const PAUSE: Duration = SWEEP_INTERVAL.saturating_sub(FIRST_SWEEP_DELAY);
 
 #[derive(Default)]
 struct Seen {
     last: Option<(Timestamp, Instant)>,
     stored: Option<Timestamp>,
-    paused_since: Option<Instant>,
+    pause: Option<(Duration, Instant)>,
 }
 
 pub struct ClockGuard {
@@ -56,48 +58,64 @@ impl ClockGuard {
         }
         let mut seen = self.seen.lock_unpoisoned();
         let (now, tick) = (self.clock.now(), Instant::now());
-        let expected = match seen.last {
-            Some((time, at)) => Some(after(time, tick.duration_since(at))),
-            None => match self.newest_known_time() {
-                Ok(known) => known,
-                Err(e) => {
-                    warn!(error = %e, "cleanup: the last known time could not be read");
-                    return false;
-                }
-            },
+        let known = match seen.last {
+            Some((time, at)) => Ok((Some(after(time, tick.duration_since(at))), Duration::ZERO)),
+            None => self.stored_time(),
+        };
+        let (expected, paused_before) = match known {
+            Ok(known) => known,
+            Err(e) => {
+                warn!(error = %e, "cleanup: the last known time could not be read");
+                return false;
+            }
         };
         let jumped = expected.filter(|known| {
             now.as_micros().saturating_sub(known.as_micros()) > LARGEST_STEP_MICROS
         });
         if let Some(known) = jumped {
-            if seen.paused_since.is_none() {
-                warn!(
-                    clock = %rfc3339(now),
-                    newest_known_time = %rfc3339(known),
-                    "the clock is more than a day ahead of the newest time in the store: nothing \
-                     is deleted by age for a day. If the server was switched off since then, all \
-                     is well. If not, correct the clock of this host (NTP) now"
-                );
-            }
-            let since = *seen.paused_since.get_or_insert(tick);
-            if tick.duration_since(since) < PAUSE {
+            let paused = match seen.pause {
+                Some((lasted, at)) => lasted.saturating_add(tick.duration_since(at)),
+                None => {
+                    warn!(
+                        clock = %rfc3339(now),
+                        newest_known_time = %rfc3339(known),
+                        "the clock is more than a day ahead of the newest time in the store: \
+                         nothing is deleted by age until the server has run for a day. If it was \
+                         switched off since then, all is well. If not, correct the clock of this \
+                         host (NTP) now"
+                    );
+                    paused_before
+                }
+            };
+            if paused < PAUSE {
+                seen.pause = Some((paused, tick));
+                seen.stored = None;
+                self.store(known, paused);
                 return false;
             }
         }
-        seen.paused_since = None;
+        seen.pause = None;
         seen.last = Some((now, tick));
-        self.remember(now, &mut seen.stored);
+        let fresh =
+            |at: &Timestamp| now.as_micros().abs_diff(at.as_micros()) < REMEMBER_EVERY_MICROS;
+        if !seen.stored.as_ref().is_some_and(fresh) && self.store(now, Duration::ZERO) {
+            seen.stored = Some(now);
+        }
         true
     }
 
-    fn newest_known_time(&self) -> Result<Option<Timestamp>, IdentityError> {
+    fn stored_time(&self) -> Result<(Option<Timestamp>, Duration), IdentityError> {
         let stored = self
             .storage
             .get(&RealmId::system(), &keys::cleanup_time_key())
             .map_err(|e| IdentityError::Storage(Box::new(e)))?;
-        if let Some(bytes) = stored.and_then(|bytes| bytes.try_into().ok()) {
-            return Ok(Some(Timestamp::from_micros(i64::from_le_bytes(bytes))));
+        if let Some((time, paused)) = stored.as_deref().and_then(decode) {
+            return Ok((Some(time), paused));
         }
+        Ok((self.newest_event_before_the_start()?, Duration::ZERO))
+    }
+
+    fn newest_event_before_the_start(&self) -> Result<Option<Timestamp>, IdentityError> {
         let mut newest = None;
         let mut failure = None;
         visit_realms(self.identity.as_ref(), &mut |realm| {
@@ -117,22 +135,27 @@ impl ClockGuard {
         }
     }
 
-    fn remember(&self, now: Timestamp, stored: &mut Option<Timestamp>) {
-        let fresh =
-            |at: &Timestamp| now.as_micros().abs_diff(at.as_micros()) < REMEMBER_EVERY_MICROS;
-        if stored.as_ref().is_some_and(fresh) {
-            return;
-        }
+    fn store(&self, time: Timestamp, paused: Duration) -> bool {
         let _ending = crate::storage::ending_access();
-        let row = now.as_micros().to_le_bytes();
-        match self
+        let paused = i64::try_from(paused.as_micros()).unwrap_or(i64::MAX);
+        let row = [time.as_micros().to_le_bytes(), paused.to_le_bytes()].concat();
+        let written = self
             .storage
-            .put(&RealmId::system(), &keys::cleanup_time_key(), &row)
-        {
-            Ok(()) => *stored = Some(now),
-            Err(e) => warn!(error = %e, "cleanup: the time could not be stored"),
+            .put(&RealmId::system(), &keys::cleanup_time_key(), &row);
+        if let Err(e) = &written {
+            warn!(error = %e, "cleanup: the time could not be stored");
         }
+        written.is_ok()
     }
+}
+
+fn decode(row: &[u8]) -> Option<(Timestamp, Duration)> {
+    let (time, paused) = row.split_first_chunk::<8>()?;
+    let paused = i64::from_le_bytes(paused.try_into().ok()?);
+    Some((
+        Timestamp::from_micros(i64::from_le_bytes(*time)),
+        Duration::from_micros(u64::try_from(paused).ok()?),
+    ))
 }
 
 fn rfc3339(at: Timestamp) -> String {

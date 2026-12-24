@@ -19,11 +19,18 @@ Deleting a user SHALL delete the sign-in, password, verification and address-cha
 - **THEN** no row of the realm except the reservation holds the address
 
 ### Requirement: A clock far ahead deletes nothing by age
-The server SHALL store the time of its cleanup. When the clock is more than one day ahead of that time, the cleanup and the audit prune SHALL delete nothing for about 24 hours and SHALL log one warning that names both times. Without a stored time, the newest audit event from before the start SHALL take its place. The pause SHALL end when the clock is corrected. In a cluster the leader decides.
+The server SHALL store the time of its cleanup. When the clock is more than one day ahead of that time, the cleanup and the audit prune SHALL delete nothing until the server has run for about 24 hours. Without a stored time, the newest audit event from before the start SHALL take its place. In a cluster the leader decides. Each start in such a pause SHALL log a warning that names both times.
 
 #### Scenario: A start with a clock 100 days ahead
 - **WHEN** a server starts with a clock 100 days ahead
 - **THEN** no audit event and no expired row is deleted for about 24 hours
+
+### Requirement: A pause of the cleanup ends
+The server SHALL store how long a pause has lasted, so that a restart does not begin it again. The pause SHALL end when the clock is corrected.
+
+#### Scenario: Daily restarts after a long stop
+- **WHEN** a server that was switched off for three days restarts after every 23 hours
+- **THEN** the cleanup goes on in the second run
 
 #### Scenario: The clock is corrected
 - **WHEN** the clock is corrected during the pause

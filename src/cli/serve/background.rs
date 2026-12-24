@@ -5,7 +5,7 @@ use tracing::{debug, error, info, warn};
 
 use hearth::audit::AuditEngine;
 use hearth::config::{CompactionSection, Config};
-use hearth::identity::clock_guard::ClockGuard;
+use hearth::identity::clock_guard::{ClockGuard, LOOK_EVERY};
 use hearth::identity::realm_rounds::{sweep_all_realms, visit_realms};
 use hearth::identity::IdentityEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageEngine};
@@ -35,8 +35,7 @@ pub(super) fn start_background_tasks(
         Arc::clone(&engines.audit),
         Arc::clone(&node.clock),
     ));
-    let first_look = Arc::clone(&clock_guard);
-    tokio::task::spawn_blocking(move || first_look.may_delete_by_age());
+    spawn_clock_look(&clock_guard);
 
     if engines.cleanup_enabled && engines.cleanup_interval_secs > 0 {
         spawn_expiry_sweep(
@@ -77,6 +76,20 @@ pub(super) fn start_background_tasks(
         webhook_rx,
         audit: Arc::clone(&engines.audit),
     }
+}
+
+fn spawn_clock_look(guard: &Arc<ClockGuard>) {
+    let guard = Arc::clone(guard);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(LOOK_EVERY);
+        loop {
+            interval.tick().await;
+            let guard = Arc::clone(&guard);
+            if let Err(e) = tokio::task::spawn_blocking(move || guard.may_delete_by_age()).await {
+                error!(error = %e, "cleanup: the look at the clock failed, retrying next tick");
+            }
+        }
+    });
 }
 
 fn spawn_expiry_sweep(

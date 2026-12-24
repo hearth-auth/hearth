@@ -58,7 +58,7 @@ impl Host {
     fn stored_time(&self) -> Option<Vec<u8>> {
         let key = keys::cleanup_time_key();
         let row = self.engine.storage.get(&RealmId::system(), &key);
-        row.expect("read")
+        row.expect("read").map(|row| row[..8].to_vec())
     }
 }
 
@@ -159,4 +159,44 @@ fn a_revoked_token_stays_revoked_after_a_start_with_a_clock_ahead() {
         matches!(refused, Err(IdentityError::InvalidToken)),
         "{refused:?}"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn daily_restarts_after_a_long_stop_do_not_prolong_the_pause() {
+    let host = Host::new();
+    assert!(host.start().may_delete_by_age());
+    let mut now = START + 3 * DAY;
+    let mut hours_until_cleaned = Vec::new();
+    for run in 0..4 {
+        host.set_clock(now);
+        let guard = host.start();
+        for hour in 0..23 {
+            if guard.may_delete_by_age() {
+                hours_until_cleaned.push(run * 23 + hour);
+            }
+            tokio::time::advance(Duration::from_secs(3_600)).await;
+            now += 3_600;
+            host.set_clock(now);
+        }
+    }
+    assert_eq!(hours_until_cleaned, (25..92).collect::<Vec<_>>());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_corrected_clock_forgets_how_long_the_pause_was() {
+    let host = Host::new();
+    assert!(host.start().may_delete_by_age());
+    host.set_clock(START + 100 * DAY);
+    let ahead = host.start();
+    assert!(!ahead.may_delete_by_age());
+    tokio::time::advance(PAUSE / 2).await;
+    assert!(!ahead.may_delete_by_age());
+    host.set_clock(START + 60);
+    assert!(host.start().may_delete_by_age());
+
+    host.set_clock(START + 100 * DAY);
+    let ahead = host.start();
+    assert!(!ahead.may_delete_by_age());
+    tokio::time::advance(PAUSE.saturating_sub(Duration::from_secs(1))).await;
+    assert!(!ahead.may_delete_by_age(), "a whole new pause");
 }
