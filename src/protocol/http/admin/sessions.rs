@@ -104,18 +104,11 @@ pub(super) async fn admin_revoke_session(
         .await
     {
         Ok(()) => {
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &crate::audit::CreateAuditEvent {
-                    realm_id: auth.realm_id.clone(),
-                    actor: auth.user_id.as_uuid().to_string(),
-                    action: crate::audit::AuditAction::SessionRevoked,
-                    resource_type: "session".to_string(),
-                    resource_id: session_id.as_uuid().to_string(),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({"via": "admin_api"}),
-                    )),
-                },
+            auth.record_change(
+                &state,
+                crate::audit::AuditAction::SessionRevoked,
+                ("session", session_id.as_uuid()),
+                &(),
             );
             (StatusCode::NO_CONTENT, ()).into_response()
         }

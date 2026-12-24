@@ -6,7 +6,6 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
-use crate::audit::CreateAuditEvent;
 use crate::core::ClientId;
 use crate::protocol::convert::oauth::client_page_to_proto;
 use crate::protocol::proto::identity::v1 as pb;
@@ -69,18 +68,11 @@ pub(super) async fn admin_register_client(
         .await
     {
         Ok(client) => {
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &CreateAuditEvent {
-                    realm_id: auth.realm_id.clone(),
-                    actor: auth.user_id.as_uuid().to_string(),
-                    action: crate::audit::AuditAction::ClientRegistered,
-                    resource_type: "client".to_string(),
-                    resource_id: client.client_id().as_uuid().to_string(),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({"via": "admin_api"}),
-                    )),
-                },
+            auth.record_change(
+                &state,
+                crate::audit::AuditAction::ClientRegistered,
+                ("client", client.client_id().as_uuid()),
+                &(),
             );
             (
                 StatusCode::CREATED,
@@ -112,9 +104,8 @@ pub(super) async fn admin_regenerate_client_secret(
         &state.identity,
         state.audit.as_ref(),
         &auth.realm_id,
-        &auth.user_id,
+        auth.as_admin(),
         &client_id,
-        "admin_api",
     )
     .await
     {
@@ -309,18 +300,11 @@ pub(super) async fn admin_update_client(
         )
             .into_response(),
         Ok(client) => {
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &CreateAuditEvent {
-                    realm_id: auth.realm_id.clone(),
-                    actor: auth.user_id.as_uuid().to_string(),
-                    action: crate::audit::AuditAction::ClientUpdated,
-                    resource_type: "client".to_string(),
-                    resource_id: client_uuid.to_string(),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({"via": "admin_api"}),
-                    )),
-                },
+            auth.record_change(
+                &state,
+                crate::audit::AuditAction::ClientUpdated,
+                ("client", &client_uuid),
+                &(),
             );
             (
                 StatusCode::OK,
@@ -359,18 +343,11 @@ pub(super) async fn admin_delete_client(
         .await
     {
         Ok(()) => {
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &CreateAuditEvent {
-                    realm_id: auth.realm_id.clone(),
-                    actor: auth.user_id.as_uuid().to_string(),
-                    action: crate::audit::AuditAction::ClientDeleted,
-                    resource_type: "client".to_string(),
-                    resource_id: client_uuid.to_string(),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({"via": "admin_api"}),
-                    )),
-                },
+            auth.record_change(
+                &state,
+                crate::audit::AuditAction::ClientDeleted,
+                ("client", &client_uuid),
+                &(),
             );
             StatusCode::NO_CONTENT.into_response()
         }

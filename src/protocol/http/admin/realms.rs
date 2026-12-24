@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use sha2::{Digest, Sha256};
 
-use crate::audit::{Actor, AuditAction, AuditContext, CreateAuditEvent};
+use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::identity::SamlKeyStep;
 use crate::protocol::convert::identity::realm_page_to_proto;
 use crate::protocol::proto::identity::v1 as pb;
@@ -93,9 +93,7 @@ pub(super) async fn admin_delete_realm(
                     action: crate::audit::AuditAction::RealmDeleted,
                     resource_type: "realm".to_string(),
                     resource_id: realm_id.as_uuid().to_string(),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({"via": "admin_api"}),
-                    )),
+                    metadata: auth.as_admin().metadata,
                 },
             );
             StatusCode::NO_CONTENT.into_response()
@@ -138,13 +136,11 @@ async fn admin_set_realm_suspended(
         )
             .into_response();
     }
-    let audit_ctx = AuditContext {
-        actor: Actor::User(auth.user_id.clone()),
-        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-            "via": "admin_api",
-            "operation": if suspended { "suspend" } else { "unsuspend" },
-        }))),
-    };
+    let mut audit_ctx = auth.as_admin();
+    let operation = if suspended { "suspend" } else { "unsuspend" };
+    audit_ctx.metadata = audit_ctx
+        .metadata
+        .map(|m| m.with(&serde_json::json!({ "operation": operation })));
     match state
         .identity
         .set_realm_suspended(&realm_id, suspended, &audit_ctx)
