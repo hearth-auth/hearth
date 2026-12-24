@@ -76,8 +76,8 @@
    ; cut-off node must answer unavailable after read_lag_threshold_ms, never
    ; serve its older data (G1, closed).
    "staleness"  {:workload "staleness" :nemesis [:partition :partition-leader]}
-   ; W7 (xfail G4): audited admin changes on every node at once. Two nodes
-   ; can chain an event from the same head, and the chain stops verifying.
+   ; W7: audited admin changes on every node at once. The leader chains the
+   ; events of all nodes, so the chain verifies on each (G4, closed).
    "audit"      {:workload "audit" :nemesis []}
    ; R3, R4: reads on a node while it installs a snapshot. The install
    ; deletes every key before it writes the snapshot, so it must fence reads
