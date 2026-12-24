@@ -619,3 +619,83 @@ fn only_the_leader_sweeps_shared_rows_and_each_node_its_own() {
     rig.sweep();
     assert_eq!(left(&rig), (0, 0));
 }
+
+fn exchanging_client(rig: &Rig) -> crate::core::ClientId {
+    let request = crate::identity::RegisterClientRequest {
+        client_name: "exchanger".to_string(),
+        redirect_uris: vec!["https://client.example.com/cb".to_string()],
+        client_secret: Some("exchanger-secret-1!".to_string()),
+        grant_types: vec!["urn:ietf:params:oauth:grant-type:token-exchange".to_string()],
+        require_consent: false,
+        ..Default::default()
+    };
+    let client = rig.engine.register_client(&rig.realm, &request);
+    client.expect("client").client_id().clone()
+}
+
+#[test]
+fn a_revoked_delegation_stays_revoked_while_the_user_token_lives() {
+    let rig = Rig::new();
+    let engine = &rig.engine;
+    let two_hours = RealmConfig {
+        access_token_ttl_micros: Some(2 * HOUR * SECOND),
+        ..RealmConfig::default()
+    };
+    let change = crate::identity::UpdateRealmRequest {
+        config: Some(two_hours),
+        ..Default::default()
+    };
+    engine.update_realm(&rig.realm, &change).expect("lifetime");
+    declare_test_scopes(engine, &rig.realm, &["mcp:tools:invoke"]);
+    let user = create_test_user(engine, &rig.realm);
+    let client_id = exchanging_client(&rig);
+    let session = engine.create_session(&rig.realm, user.id(), &SessionContext::default());
+    let context = crate::identity::TokenIssuanceContext {
+        amr: Vec::new(),
+        client_id: Some(client_id.clone()),
+        granted_scopes: std::iter::once("mcp:tools:invoke".to_string()).collect(),
+        oid: None,
+        resource: None,
+        dpop_jkt: None,
+    };
+    let session = session.expect("session");
+    let issued = engine.issue_tokens_with_context(&rig.realm, user.id(), session.id(), &context);
+    let subject = issued.expect("token").access_token().to_string();
+    let request = crate::identity::Rfc8693Request {
+        client_id,
+        subject_token: subject.clone(),
+        subject_token_type: "urn:ietf:params:oauth:token-type:access_token".to_string(),
+        actor_token: None,
+        actor_token_type: None,
+        requested_token_type: None,
+        scope: Some("mcp:tools:invoke".to_string()),
+        resource: None,
+        audience: None,
+        dpop_jkt: None,
+        dpop_jti: None,
+    };
+    let exchange = || engine.rfc8693_token_exchange(&rig.realm, &request);
+    let first = exchange().expect("exchange");
+    let user_sub = user.id().to_string();
+    let grants = engine.list_delegation_grants(&rig.realm, &user_sub);
+    let id = grants.expect("grants")[0].delegation_id.clone();
+    engine
+        .revoke_delegation_grant(&rig.realm, &id, &user_sub)
+        .expect("revoke");
+
+    assert!(first.expires_in < 2 * HOUR - 60);
+    for at in [1, first.expires_in + 10, 2 * HOUR - 10] {
+        rig.go_to(START + at);
+        rig.sweep();
+        let subject_lives = engine.validate_token(&rig.realm, &subject);
+        subject_lives.expect("the token of the user still works");
+        let again = exchange();
+        assert!(
+            matches!(again, Err(IdentityError::TokenExchangeRejected { .. })),
+            "after {at} s: {again:?}"
+        );
+    }
+    rig.go_to(START + 2 * HOUR + 10);
+    rig.sweep();
+    assert_eq!(rig.count(&rig.realm, b"dgrant:"), 0);
+}

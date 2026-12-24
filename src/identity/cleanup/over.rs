@@ -247,7 +247,7 @@ pub(super) fn sweep_delegation_grants(
         storage,
         &keys::delegation_grant_scan_prefix(),
         max_per_type,
-        |grant: &StoredDelegationGrant| grant.expires_at <= now,
+        |grant: &StoredDelegationGrant| grant.kept_until() <= now,
         |grant| {
             vec![keys::encode_delegation_grant_user_index(
                 &grant.user_sub,

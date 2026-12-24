@@ -568,6 +568,15 @@ pub struct StoredDelegationGrant {
     pub token_jti: String,
     #[serde(default)]
     pub parent_token_jti: Option<String>,
+    #[serde(default)]
+    pub parent_token_expires_at: Option<Timestamp>,
+}
+
+impl StoredDelegationGrant {
+    pub(crate) fn kept_until(&self) -> Timestamp {
+        self.parent_token_expires_at
+            .map_or(self.expires_at, |parent| parent.max(self.expires_at))
+    }
 }
 
 #[derive(Clone, Debug)]

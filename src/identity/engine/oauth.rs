@@ -505,7 +505,7 @@ impl EmbeddedIdentityEngine {
             ),
         ];
         if let Some(parent_jti) = &grant.parent_token_jti {
-            let exp_secs = grant.expires_at.as_micros() / 1_000_000;
+            let exp_secs = grant.kept_until().as_micros() / 1_000_000;
             entries.push((
                 keys::encode_delegation_grant_parent_index(parent_jti, &grant.delegation_id),
                 exp_secs.to_le_bytes().to_vec(),
