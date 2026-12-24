@@ -247,6 +247,36 @@ impl EmbeddedIdentityEngine {
         })
     }
 
+    fn delete_links_to(&self, realm_id: &RealmId, user: &User) -> Result<(), IdentityError> {
+        #[derive(serde::Deserialize)]
+        struct Holder {
+            user_id: Option<String>,
+            email: Option<String>,
+        }
+        let id = user.id().as_uuid().to_string();
+        let mut doomed = vec![keys::encode_newest_magic_link(user.email())];
+        for prefix in [
+            keys::magic_link_token_scan_prefix(),
+            keys::password_reset_scan_prefix(),
+            keys::email_verify_scan_prefix(),
+            keys::email_change_scan_prefix(),
+        ] {
+            self.walk_prefix(realm_id, &prefix, &mut |key, value| {
+                let theirs = serde_json::from_slice::<Holder>(value).is_ok_and(|link| {
+                    link.user_id.as_ref() == Some(&id)
+                        || link.email.as_deref() == Some(user.email())
+                });
+                if theirs {
+                    doomed.push(key.to_vec());
+                }
+                std::ops::ControlFlow::Continue(())
+            })?;
+        }
+        self.storage
+            .write_batch(realm_id, &[], &doomed)
+            .map_err(Self::storage_err)
+    }
+
     pub(super) fn remove_user(
         &self,
         realm_id: &RealmId,
@@ -258,6 +288,7 @@ impl EmbeddedIdentityEngine {
             };
             self.cascade_user_rows(realm_id, user_id)?;
             self.withdraw_invitations_to(realm_id, user.email())?;
+            self.delete_links_to(realm_id, &user)?;
 
             let (mut puts, mut deletes) = index_writes(Some(&user), None);
             deletes.extend([
@@ -281,6 +312,7 @@ impl EmbeddedIdentityEngine {
             if self.write_if(realm_id, &conditions, &puts, &deletes)? {
                 self.cascade_user_rows(realm_id, user_id)?;
                 self.withdraw_invitations_to(realm_id, user.email())?;
+                self.delete_links_to(realm_id, &user)?;
                 self.delete_second_factors(realm_id, user_id)?;
                 return Ok(true);
             }

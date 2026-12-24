@@ -43,6 +43,7 @@ mod delegation_revoke_race;
 mod disk_reserve;
 
 mod epoch_sync_debounce;
+mod expired_rows;
 mod join_window;
 mod read_fence;
 

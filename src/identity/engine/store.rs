@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use crate::audit::{AuditEngine, AuditMetadata};
-use crate::core::{LockUnpoisoned, RealmId};
+use crate::core::{LockUnpoisoned, RealmId, Timestamp};
+use crate::identity::cleanup::{
+    record, sweep_password_links, sweep_rate_trackers, CleanupStats, Tally, EXPIRY_MARGIN_MICROS,
+};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -92,12 +95,7 @@ impl EmbeddedIdentityEngine {
         pruned
     }
 
-    fn sweep_persisted_rate_trackers(
-        &self,
-        realm_id: &RealmId,
-        now: i64,
-        stats: &mut crate::identity::cleanup::CleanupStats,
-    ) {
+    fn sweep_rate_tracker_rows(&self, realm_id: &RealmId, now: i64, stats: &mut CleanupStats) {
         let rl_sweep_specs: &[(&[u8], i64)] = &[
             (
                 &keys::ip_login_tracker_scan_prefix(),
@@ -120,36 +118,69 @@ impl EmbeddedIdentityEngine {
                 Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
             ),
         ];
+        let mut tally = Tally {
+            limit: self.config.cleanup.max_per_type,
+            errors: 0,
+            unfinished: false,
+        };
         for (prefix, cutoff_age) in rl_sweep_specs {
-            let end = keys::prefix_end(prefix);
-            let Ok(entries) = self.storage.scan(realm_id, prefix, &end) else {
-                stats.errors += 1;
-                continue;
+            let over = |value: &[u8]| {
+                serde_json::from_slice(value).is_ok_and(|row: RateTrackerLastFailure| {
+                    now - row.last_failure_micros >= *cutoff_age
+                })
             };
-            for entry in entries {
-                let Ok(RateTrackerLastFailure {
-                    last_failure_micros: last_micros,
-                }) = serde_json::from_slice(&entry.value)
-                else {
-                    continue;
-                };
-                if now - last_micros >= *cutoff_age {
-                    if self.storage.delete(realm_id, &entry.key).is_err() {
-                        stats.errors += 1;
-                    } else {
-                        stats.rate_trackers_pruned += 1;
-                    }
-                }
-            }
+            let swept =
+                sweep_rate_trackers(realm_id, self.storage.as_ref(), prefix, over, tally.limit);
+            record(
+                realm_id,
+                &mut stats.rate_trackers_pruned,
+                &mut tally,
+                "rate tracker",
+                swept,
+            );
         }
+        stats.errors += tally.errors;
+        stats.unfinished |= tally.unfinished;
     }
 
-    fn forget_attempt_failures(
+    fn sweep_password_links_and_keys(
         &self,
         realm_id: &RealmId,
-        now: i64,
-        stats: &mut crate::identity::cleanup::CleanupStats,
+        now: Timestamp,
+        stats: &mut CleanupStats,
     ) {
+        let mut tally = Tally {
+            limit: self.config.cleanup.max_per_type,
+            errors: 0,
+            unfinished: false,
+        };
+        let links = sweep_password_links(
+            realm_id,
+            self.storage.as_ref(),
+            now,
+            |purpose| self.password_link_ttl_micros(realm_id, purpose),
+            tally.limit,
+        );
+        record(
+            realm_id,
+            &mut stats.password_links_deleted,
+            &mut tally,
+            "password link",
+            links,
+        );
+        let keys = self.sweep_retiring_keys(realm_id, now.as_unix_secs());
+        record(
+            realm_id,
+            &mut stats.retired_keys_deleted,
+            &mut tally,
+            "retired signing key",
+            keys,
+        );
+        stats.errors += tally.errors;
+        stats.unfinished |= tally.unfinished;
+    }
+
+    fn forget_attempt_failures(&self, realm_id: &RealmId, now: i64, stats: &mut CleanupStats) {
         let (max_attempts, _) = self.effective_rate_limit(realm_id);
         stats.rate_trackers_pruned += forget_failure_counts(
             &mut self.attempt_trackers.lock_unpoisoned(),
@@ -157,7 +188,6 @@ impl EmbeddedIdentityEngine {
             max_attempts,
             now,
         );
-        self.forget_old_mfa_guesses(realm_id, now, stats);
         let prefix = keys::attempt_tracker_scan_prefix();
         match self
             .storage
@@ -188,11 +218,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    fn audit_cleanup(
-        &self,
-        realm_id: &RealmId,
-        stats: &crate::identity::cleanup::CleanupStats,
-    ) -> Result<(), IdentityError> {
+    fn audit_cleanup(&self, realm_id: &RealmId, stats: &CleanupStats) -> Result<(), IdentityError> {
         let metadata = Some(AuditMetadata::of(&audit_metadata::CleanupCounts {
             auth_codes_deleted: stats.auth_codes_deleted,
             device_codes_deleted: stats.device_codes_deleted,
@@ -219,33 +245,34 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EngineControl for EmbeddedIdentityEngine {
-    fn sweep_expired(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<crate::identity::cleanup::CleanupStats, IdentityError> {
-        let mut stats = crate::identity::cleanup::sweep_expired(
-            realm_id,
-            self.storage.as_ref(),
-            self.clock.as_ref(),
-            &self.config.cleanup,
-        );
-
+    fn sweep_expired(&self, realm_id: &RealmId) -> Result<CleanupStats, IdentityError> {
         let now = self.clock.now().as_micros();
-        stats.rate_trackers_pruned += self.prune_in_memory_rate_trackers(now);
-        self.sweep_persisted_rate_trackers(realm_id, now, &mut stats);
-        self.forget_attempt_failures(realm_id, now, &mut stats);
-
-        match self.sweep_expired_sessions(realm_id) {
-            Ok(n) => stats.sessions_evicted += n,
-            Err(e) => {
-                stats.errors += 1;
-                tracing::warn!(
-                    realm = %realm_id,
-                    error = %e,
-                    "cleanup: expired-session sweep failed"
-                );
+        let shared_now = Timestamp::from_micros(now - EXPIRY_MARGIN_MICROS);
+        let mut stats = CleanupStats::default();
+        if self.storage.accepts_writes() {
+            stats = crate::identity::cleanup::sweep_expired(
+                realm_id,
+                self.storage.as_ref(),
+                self.clock.as_ref(),
+                &self.config.cleanup,
+            );
+            self.sweep_password_links_and_keys(realm_id, shared_now, &mut stats);
+            self.forget_old_mfa_guesses(realm_id, now, &mut stats);
+            match self.sweep_expired_sessions(realm_id) {
+                Ok(n) => stats.sessions_evicted += n,
+                Err(e) => {
+                    stats.errors += 1;
+                    tracing::warn!(
+                        realm = %realm_id,
+                        error = %e,
+                        "cleanup: expired-session sweep failed"
+                    );
+                }
             }
         }
+        stats.rate_trackers_pruned += self.prune_in_memory_rate_trackers(now);
+        self.sweep_rate_tracker_rows(realm_id, now, &mut stats);
+        self.forget_attempt_failures(realm_id, now, &mut stats);
 
         self.agent_rate_monitor
             .prune_idle(std::time::Instant::now());

@@ -25,23 +25,23 @@ use super::unproven_sign_in::ProviderSubject;
 use super::users::NewUser;
 use super::EmbeddedIdentityEngine;
 
-pub(super) const EMAIL_VERIFY_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+pub(in crate::identity) const EMAIL_VERIFY_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 
 const EMAIL_RESERVED_MICROS: i64 = 90 * 24 * 60 * 60 * 1_000_000;
 
-pub(super) const EMAIL_CHANGE_TOKEN_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+pub(in crate::identity) const EMAIL_CHANGE_TOKEN_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct StoredEmailVerification {
-    pub(super) user_id: String,
-    pub(super) created_at_micros: i64,
-    pub(super) used: bool,
+pub(in crate::identity) struct StoredEmailVerification {
+    pub(in crate::identity) user_id: String,
+    pub(in crate::identity) created_at_micros: i64,
+    pub(in crate::identity) used: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) provider: Option<ProviderSubject>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) email: Option<String>,
+    pub(in crate::identity) email: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) link_mark: Option<uuid::Uuid>,
+    pub(in crate::identity) link_mark: Option<uuid::Uuid>,
 }
 
 impl StoredEmailVerification {
@@ -71,13 +71,13 @@ impl StoredEmailReservation {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct StoredEmailChangeToken {
-    pub(super) user_id: String,
-    pub(super) new_email: String,
-    pub(super) old_email: String,
-    pub(super) created_at_micros: i64,
+pub(in crate::identity) struct StoredEmailChangeToken {
+    pub(in crate::identity) user_id: String,
+    pub(in crate::identity) new_email: String,
+    pub(in crate::identity) old_email: String,
+    pub(in crate::identity) created_at_micros: i64,
     #[serde(default)]
-    pub(super) access_generation: uuid::Uuid,
+    pub(in crate::identity) access_generation: uuid::Uuid,
 }
 
 impl EmbeddedIdentityEngine {

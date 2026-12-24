@@ -1,3 +1,4 @@
+use crate::cluster::CLOCK_OFFSET_LIMIT_MICROS;
 use crate::core::{Clock, RealmId, Timestamp};
 use crate::identity::engine::StoredEmailReservation;
 use crate::identity::federation::saml::SAML_STATE_TTL_SECS;
@@ -8,9 +9,13 @@ use crate::identity::oidc::{
 };
 use crate::identity::types::session::decode_session_record;
 use crate::identity::types::{PendingAuthorizationRequest, Session};
-use crate::storage::{Precondition, StorageEngine};
+use crate::storage::StorageEngine;
 
+mod ended;
+mod over;
 mod sweep_groups;
+
+pub(in crate::identity) use over::{sweep_password_links, sweep_rate_trackers};
 
 #[derive(Debug, Clone)]
 pub struct CleanupConfig {
@@ -24,7 +29,7 @@ impl Default for CleanupConfig {
         Self {
             enabled: true,
             interval_secs: 300,
-            max_per_type: 1000,
+            max_per_type: 10_000,
         }
     }
 }
@@ -55,7 +60,20 @@ pub struct CleanupStats {
     pub sessions_evicted: u64,
     pub sessions_deleted: u64,
     pub rate_trackers_pruned: u64,
+    pub address_links_deleted: u64,
+    pub password_links_deleted: u64,
+    pub mail_codes_deleted: u64,
+    pub mfa_nonces_deleted: u64,
+    pub slug_reservations_deleted: u64,
+    pub delegation_grants_deleted: u64,
+    pub aat_revocations_deleted: u64,
+    pub legacy_assertion_jtis_deleted: u64,
+    pub approval_records_deleted: u64,
+    pub invitations_deleted: u64,
+    pub webhook_deliveries_deleted: u64,
+    pub retired_keys_deleted: u64,
     pub errors: u64,
+    pub unfinished: bool,
 }
 
 impl CleanupStats {
@@ -84,20 +102,41 @@ impl CleanupStats {
             + self.rate_trackers_pruned
             + self.sessions_evicted
             + self.sessions_deleted
+            + self.address_links_deleted
+            + self.password_links_deleted
+            + self.mail_codes_deleted
+            + self.mfa_nonces_deleted
+            + self.slug_reservations_deleted
+            + self.delegation_grants_deleted
+            + self.aat_revocations_deleted
+            + self.legacy_assertion_jtis_deleted
+            + self.approval_records_deleted
+            + self.invitations_deleted
+            + self.webhook_deliveries_deleted
+            + self.retired_keys_deleted
     }
 }
 
-fn record<E: std::fmt::Display>(
+pub(in crate::identity) struct Tally {
+    pub(in crate::identity) limit: usize,
+    pub(in crate::identity) errors: u64,
+    pub(in crate::identity) unfinished: bool,
+}
+
+pub(in crate::identity) fn record<E: std::fmt::Display>(
     realm_id: &RealmId,
     slot: &mut u64,
-    errors: &mut u64,
+    tally: &mut Tally,
     what: &str,
     result: Result<u64, E>,
 ) {
     match result {
-        Ok(n) => *slot = n,
+        Ok(n) => {
+            *slot += n;
+            tally.unfinished |= usize::try_from(n).is_ok_and(|n| n >= tally.limit.max(1));
+        }
         Err(e) => {
-            *errors += 1;
+            tally.errors += 1;
             tracing::warn!(
                 realm = %realm_id,
                 error = %e,
@@ -115,19 +154,28 @@ pub(crate) fn sweep_expired(
     config: &CleanupConfig,
 ) -> CleanupStats {
     let mut stats = CleanupStats::default();
-    let now = clock.now();
-    let mut errors = 0_u64;
+    let now = clock.now().add_micros(-EXPIRY_MARGIN_MICROS);
+    let mut tally = Tally {
+        limit: config.max_per_type,
+        errors: 0,
+        unfinished: false,
+    };
 
-    sweep_groups::sweep_short_lived_grants(realm_id, storage, now, config, &mut stats, &mut errors);
+    sweep_groups::sweep_short_lived_grants(realm_id, storage, now, &mut stats, &mut tally);
+
+    sweep_groups::sweep_ended_records(realm_id, storage, now, &mut stats, &mut tally);
 
     let now_secs = now.as_micros() / 1_000_000;
-    sweep_groups::sweep_replay_sentinels(realm_id, storage, now_secs, &mut stats, &mut errors);
+    sweep_groups::sweep_replay_sentinels(realm_id, storage, now_secs, &mut stats, &mut tally);
 
-    sweep_groups::sweep_session_rows(realm_id, storage, now, &mut stats, &mut errors);
+    sweep_groups::sweep_session_rows(realm_id, storage, now, &mut stats, &mut tally);
 
-    stats.errors = errors;
+    stats.errors = tally.errors;
+    stats.unfinished = tally.unfinished;
     stats
 }
+
+pub(in crate::identity) const EXPIRY_MARGIN_MICROS: i64 = CLOCK_OFFSET_LIMIT_MICROS + 1_000_000;
 
 const SWEEP_CHUNK: usize = 512;
 
@@ -135,7 +183,7 @@ fn sweep_prefix<T, D>(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     prefix: &[u8],
-    limit: Option<usize>,
+    limit: usize,
     mut select: impl FnMut(&[u8], &[u8]) -> Result<Option<T>, crate::storage::StorageError>,
     mut delete: D,
 ) -> Result<u64, crate::storage::StorageError>
@@ -146,12 +194,9 @@ where
     let mut start = prefix.to_vec();
     let mut deleted: u64 = 0;
     loop {
-        let chunk = match limit {
-            None => SWEEP_CHUNK,
-            Some(limit) => limit
-                .saturating_sub(usize::try_from(deleted).unwrap_or(usize::MAX))
-                .min(SWEEP_CHUNK),
-        };
+        let chunk = limit
+            .saturating_sub(usize::try_from(deleted).unwrap_or(usize::MAX))
+            .min(SWEEP_CHUNK);
         if chunk == 0 {
             return Ok(deleted);
         }
@@ -217,12 +262,13 @@ fn sweep_le_expiring(
     storage: &dyn StorageEngine,
     prefix: &[u8],
     now_secs: i64,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     sweep_prefix(
         realm_id,
         storage,
         prefix,
-        None,
+        max_per_type,
         |_, value| {
             Ok(<[u8; 8]>::try_from(value)
                 .ok()
@@ -248,7 +294,7 @@ fn sweep_auth_codes(
         realm_id,
         storage,
         &keys::oauth_code_scan_prefix(),
-        Some(max_per_type),
+        max_per_type,
         |_, value| {
             let exp: Expiry = serde_json::from_slice(value).map_err(|e| {
                 crate::storage::StorageError::DeserializationFailed {
@@ -271,7 +317,7 @@ fn sweep_device_codes(
         realm_id,
         storage,
         &keys::device_code_scan_prefix(),
-        Some(max_per_type),
+        max_per_type,
         |_, value| {
             let stored: StoredDeviceCode = serde_json::from_slice(value).map_err(|e| {
                 crate::storage::StorageError::DeserializationFailed {
@@ -298,7 +344,7 @@ fn sweep_pending_tickets(
         realm_id,
         storage,
         &keys::oauth_pending_auth_scan_prefix(),
-        Some(max_per_type),
+        max_per_type,
         |_, value| {
             let ticket: PendingAuthorizationRequest =
                 serde_json::from_slice(value).map_err(|e| {
@@ -316,12 +362,13 @@ fn sweep_grant_families(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now: Timestamp,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     sweep_prefix(
         realm_id,
         storage,
         &keys::grant_family_scan_prefix(),
-        None,
+        max_per_type,
         |_, value| {
             let family: StoredGrantFamily = serde_json::from_slice(value).map_err(|e| {
                 crate::storage::StorageError::DeserializationFailed {
@@ -348,7 +395,7 @@ fn sweep_par_requests(
         realm_id,
         storage,
         &keys::par_scan_prefix(),
-        Some(max_per_type),
+        max_per_type,
         |_, value| {
             let par: StoredPushedAuthorizationRequest =
                 serde_json::from_slice(value).map_err(|e| {
@@ -366,36 +413,59 @@ pub(crate) fn sweep_jar_jtis(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now_secs: i64,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
-    sweep_le_expiring(realm_id, storage, &keys::jar_jti_scan_prefix(), now_secs)
+    sweep_le_expiring(
+        realm_id,
+        storage,
+        &keys::jar_jti_scan_prefix(),
+        now_secs,
+        max_per_type,
+    )
 }
 
 pub(crate) fn sweep_dpop_jtis(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now_secs: i64,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
-    sweep_le_expiring(realm_id, storage, &keys::dpop_jti_scan_prefix(), now_secs)
+    sweep_le_expiring(
+        realm_id,
+        storage,
+        &keys::dpop_jti_scan_prefix(),
+        now_secs,
+        max_per_type,
+    )
 }
 
 pub(crate) fn sweep_actor_jtis(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now_secs: i64,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
-    sweep_le_expiring(realm_id, storage, &keys::actor_jti_scan_prefix(), now_secs)
+    sweep_le_expiring(
+        realm_id,
+        storage,
+        &keys::actor_jti_scan_prefix(),
+        now_secs,
+        max_per_type,
+    )
 }
 
 pub(crate) fn sweep_delegation_parent_index(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now_secs: i64,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     sweep_le_expiring(
         realm_id,
         storage,
         &keys::delegation_grant_parent_scan_prefix(),
         now_secs,
+        max_per_type,
     )
 }
 
@@ -403,6 +473,7 @@ pub(crate) fn sweep_aat_records(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now_secs: i64,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     #[derive(serde::Deserialize)]
     struct Expiry {
@@ -412,7 +483,7 @@ pub(crate) fn sweep_aat_records(
         realm_id,
         storage,
         &keys::aat_record_scan_prefix(),
-        None,
+        max_per_type,
         |_, value| {
             Ok(serde_json::from_slice::<Expiry>(value)
                 .ok()
@@ -427,12 +498,14 @@ pub(crate) fn sweep_client_assertion_jtis(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now_secs: i64,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     sweep_le_expiring(
         realm_id,
         storage,
         &keys::client_assertion_jti_scan_prefix(),
         now_secs,
+        max_per_type,
     )
 }
 
@@ -440,12 +513,13 @@ pub(crate) fn sweep_magic_links(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now: Timestamp,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     let links = sweep_prefix(
         realm_id,
         storage,
         &keys::magic_link_token_scan_prefix(),
-        None,
+        max_per_type,
         |_, value| {
             Ok(serde_json::from_slice::<StoredMagicLink>(value)
                 .ok()
@@ -463,7 +537,7 @@ pub(crate) fn sweep_magic_links(
         realm_id,
         storage,
         &keys::newest_magic_link_scan_prefix(),
-        None,
+        max_per_type,
         |_, value| {
             Ok(serde_json::from_slice::<NewestMagicLink>(value)
                 .ok()
@@ -479,12 +553,13 @@ pub(crate) fn sweep_saml_states(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now_secs: i64,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     sweep_prefix(
         realm_id,
         storage,
         &keys::saml_state_scan_prefix(),
-        None,
+        max_per_type,
         |_, value| {
             let Ok(bag) =
                 serde_json::from_slice::<crate::identity::federation::saml::SamlStateBag>(value)
@@ -502,6 +577,7 @@ pub(crate) fn sweep_federation_states(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now: Timestamp,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     #[derive(serde::Deserialize)]
     struct Expiry {
@@ -517,7 +593,7 @@ pub(crate) fn sweep_federation_states(
             realm_id,
             storage,
             &prefix,
-            None,
+            max_per_type,
             |_, value| {
                 Ok(serde_json::from_slice::<Expiry>(value)
                     .ok()
@@ -536,25 +612,12 @@ fn sweep_email_reservations(
     now: Timestamp,
     max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
-    sweep_prefix(
+    over::sweep_unchanged_rows_over(
         realm_id,
         storage,
         &keys::email_reserved_scan_prefix(),
-        Some(max_per_type),
-        |_, value| {
-            Ok(serde_json::from_slice::<StoredEmailReservation>(value)
-                .ok()
-                .filter(|row| row.user_id.is_none() && row.is_over(now))
-                .map(|_| value.to_vec()))
-        },
-        |key, seen, _| {
-            let key = key.to_vec();
-            let unchanged = Precondition {
-                key: key.clone(),
-                expected: Some(seen),
-            };
-            storage.write_batch_if(realm_id, &[unchanged], &[], &[key])
-        },
+        max_per_type,
+        |row: &StoredEmailReservation| row.user_id.is_none() && row.is_over(now),
     )
 }
 
@@ -562,12 +625,14 @@ pub(crate) fn sweep_saml_assertions(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now_secs: i64,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     sweep_le_expiring(
         realm_id,
         storage,
         &keys::saml_assertion_scan_prefix(),
         now_secs,
+        max_per_type,
     )
 }
 
@@ -575,20 +640,28 @@ pub(crate) fn sweep_oidc_nonces(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now_secs: i64,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
-    sweep_le_expiring(realm_id, storage, &keys::oidc_nonce_scan_prefix(), now_secs)
+    sweep_le_expiring(
+        realm_id,
+        storage,
+        &keys::oidc_nonce_scan_prefix(),
+        now_secs,
+        max_per_type,
+    )
 }
 
 pub(crate) fn sweep_consumed_markers(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now_secs: i64,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     sweep_prefix(
         realm_id,
         storage,
         &keys::consumed_marker_scan_prefix(),
-        None,
+        max_per_type,
         |_, value| {
             let Ok(bytes) = value.try_into() else {
                 tracing::warn!(
@@ -607,24 +680,27 @@ pub(crate) fn sweep_revoked_jtis(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now_secs: i64,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     sweep_le_expiring(
         realm_id,
         storage,
         &keys::revoked_jti_scan_prefix(),
         now_secs,
+        max_per_type,
     )
 }
 
 pub(crate) fn sweep_session_family_index(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     sweep_prefix(
         realm_id,
         storage,
         &keys::session_grant_family_scan_prefix(),
-        None,
+        max_per_type,
         |key, _| Ok(keys::decode_session_grant_family_id(key).map(keys::encode_grant_family)),
         |key, family_key, batch| {
             if storage.get_uncached(realm_id, &family_key)?.is_some() {
@@ -638,18 +714,21 @@ pub(crate) fn sweep_session_family_index(
 pub(crate) fn sweep_session_parent_links(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     let by_token_session = sweep_session_links(
         realm_id,
         storage,
         &keys::session_parent_scan_prefix(),
         keys::decode_session_parent_key,
+        max_per_type,
     )?;
     let by_parent = sweep_session_links(
         realm_id,
         storage,
         &keys::session_child_scan_prefix(),
         keys::decode_session_child_key,
+        max_per_type,
     )?;
     Ok(by_token_session + by_parent)
 }
@@ -659,12 +738,13 @@ fn sweep_session_links(
     storage: &dyn StorageEngine,
     prefix: &[u8],
     token_session: fn(&[u8]) -> Option<crate::core::SessionId>,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     sweep_prefix(
         realm_id,
         storage,
         prefix,
-        None,
+        max_per_type,
         |key, _| Ok(token_session(key).map(|s| keys::encode_session_id(&s))),
         |key, session_key, batch| {
             if storage.get_uncached(realm_id, &session_key)?.is_some() {
@@ -712,12 +792,13 @@ fn sweep_sessions(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now: Timestamp,
+    max_per_type: usize,
 ) -> Result<u64, crate::storage::StorageError> {
     sweep_prefix(
         realm_id,
         storage,
         &keys::session_id_scan_prefix(),
-        None,
+        max_per_type,
         |_, value| {
             let Ok(record) = decode_session_record(value) else {
                 return Ok(None);

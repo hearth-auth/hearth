@@ -21,9 +21,9 @@ use super::retired_keys::KeyFamily;
 use super::{audit_metadata, control, EmbeddedIdentityEngine};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct StoredSlugReservation {
+pub(in crate::identity) struct StoredSlugReservation {
     pub(super) slug: String,
-    pub(super) expires_at_micros: i64,
+    pub(in crate::identity) expires_at_micros: i64,
 }
 
 impl EmbeddedIdentityEngine {

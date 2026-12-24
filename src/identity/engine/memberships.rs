@@ -539,12 +539,8 @@ impl EmbeddedIdentityEngine {
         let email = validation::validate_email(&request.email)?;
 
         let dedup_key = keys::encode_invitation_org_email(&request.org_id, &email);
-        if self
-            .storage
-            .get(realm_id, &dedup_key)
-            .map_err(Self::storage_err)?
-            .is_some()
-        {
+        let earlier = self.row_as_seen(realm_id, dedup_key.clone())?;
+        if self.is_open_invitation(realm_id, earlier.expected.as_deref())? {
             return Err(IdentityError::DuplicateInvitation);
         }
 
@@ -602,7 +598,7 @@ impl EmbeddedIdentityEngine {
                 Vec::new(),
             ),
         ];
-        if !self.write_if(realm_id, &[Precondition::absent(dedup_key)], &puts, &[])? {
+        if !self.write_if(realm_id, &[earlier], &puts, &[])? {
             return Err(IdentityError::DuplicateInvitation);
         }
 
@@ -633,6 +629,34 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
         self.withdraw_invitation(realm_id, invitation_id)
+    }
+
+    fn is_open_invitation(
+        &self,
+        realm_id: &RealmId,
+        id: Option<&[u8]>,
+    ) -> Result<bool, IdentityError> {
+        let Some(id) = id else {
+            return Ok(false);
+        };
+        let id = InvitationId::new(uuid::Uuid::from_slice(id).map_err(|e| {
+            IdentityError::Serialization {
+                reason: format!("invalid stored invitation id: {e}"),
+            }
+        })?);
+        let Some(bytes) = self
+            .storage
+            .get(realm_id, &keys::encode_invitation_id(&id))
+            .map_err(Self::storage_err)?
+        else {
+            return Ok(false);
+        };
+        let invitation: OrganizationInvitation =
+            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        Ok(invitation.status() == InvitationStatus::Pending
+            && self.clock.now() < invitation.expires_at())
     }
 
     pub(super) fn withdraw_invitations_to(
@@ -689,13 +713,27 @@ impl EmbeddedIdentityEngine {
         let consumed = keys::encode_consumed_invitation(invitation_id);
         let mark = single_use_marker(invitation.expires_at()).to_vec();
         let dedup_key = keys::encode_invitation_org_email(invitation.org_id(), invitation.email());
-        if !self.write_if(
-            realm_id,
-            &[Precondition::absent(consumed.clone())],
-            &[(consumed, mark), (inv_key, updated_bytes)],
-            &[dedup_key],
-        )? {
-            return Err(IdentityError::InvitationInvalid);
+        let puts = [(consumed.clone(), mark), (inv_key, updated_bytes)];
+        loop {
+            let open = self.row_as_seen(realm_id, dedup_key.clone())?;
+            let is_this_one =
+                open.expected.as_deref() == Some(invitation_id.as_uuid().as_bytes().as_slice());
+            let deletes: &[Vec<u8>] = if is_this_one {
+                std::slice::from_ref(&dedup_key)
+            } else {
+                &[]
+            };
+            let conditions = [Precondition::absent(consumed.clone()), open];
+            if self.write_if(realm_id, &conditions, &puts, deletes)? {
+                break;
+            }
+            if self
+                .row_as_seen(realm_id, consumed.clone())?
+                .expected
+                .is_some()
+            {
+                return Err(IdentityError::InvitationInvalid);
+            }
         }
 
         let ctx = AuditContext {

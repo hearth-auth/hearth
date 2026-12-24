@@ -62,7 +62,7 @@ An organization must always have at least one owner. Removing the last owner is 
 
 From the organization detail page, click **Invite Member** and enter an email address and desired role. Hearth generates a secure invitation token (SHA-256 hashed before storage, plaintext returned only once) and sends an invitation email if email delivery is configured.
 
-- Invitations expire after 7 days.
+- Invitations expire after 7 days. An expired invitation does not block a new one. Hearth deletes the record 90 days after the expiry.
 - Pending invitations can be revoked or resent from the **Invitations** panel.
 - When a user accepts an invitation, Hearth finds or creates the user account for that email address and adds them to the organization.
 - Inviting an email address that already has a pending invitation for the same org returns a `DuplicateInvitation` error.

@@ -148,7 +148,10 @@ fn a_consumed_par_marker_outlives_the_request_uri_then_is_swept() {
         .expect("get")
         .is_some());
 
-    clock.advance(crate::identity::engine::single_use::CONSUMED_MARKER_GRACE_SECS * 1_000_000);
+    clock.advance(
+        crate::identity::engine::single_use::CONSUMED_MARKER_GRACE_SECS * 1_000_000
+            + crate::identity::cleanup::EXPIRY_MARGIN_MICROS,
+    );
     let stats = engine.sweep_expired(&realm).expect("sweep");
     assert_eq!(stats.consumed_markers_deleted, 1);
     assert!(engine
