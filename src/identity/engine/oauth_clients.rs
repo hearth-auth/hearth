@@ -1,7 +1,7 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 
-use crate::audit::AuditAction;
+use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{ClientId, RealmId};
 use crate::identity::credentials;
 use crate::identity::error::IdentityError;
@@ -15,7 +15,7 @@ use crate::identity::tokens::{self, issued_client_id};
 use crate::identity::validation;
 use crate::storage::takes_away;
 
-use super::EmbeddedIdentityEngine;
+use super::{audit_metadata, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
     pub(super) fn store_new_client(
@@ -807,9 +807,15 @@ impl ClientEngine for EmbeddedIdentityEngine {
         })?
         .ok_or(IdentityError::ClientNotFound)?;
 
+        let renewed = AuditContext {
+            actor: Actor::System,
+            metadata: Some(AuditMetadata::of(&audit_metadata::ClientChange {
+                change: "client_secret_regenerated",
+            })),
+        };
         self.record_audit(
             realm_id,
-            None,
+            Some(&renewed),
             AuditAction::ClientUpdated,
             "client",
             &client_id.as_uuid().to_string(),

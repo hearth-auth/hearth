@@ -37,11 +37,11 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
 }
 
 async fn issue_aat(
-    Admin { realm_id, .. }: Admin<AgentsAdmin>,
+    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
     Json(body): Json<IssueAatRequest>,
 ) -> impl IntoResponse {
-    let identity = state.identity.clone();
+    let identity = auth.identity(&state);
     match identity.issue_aat(&realm_id, &body).await {
         Ok(resp) => (StatusCode::CREATED, Json(resp)).into_response(),
         Err(e) => identity_error_response(&e),
@@ -49,11 +49,11 @@ async fn issue_aat(
 }
 
 async fn derive_aat(
-    Admin { realm_id, .. }: Admin<AgentsAdmin>,
+    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
     Json(body): Json<DeriveAatRequest>,
 ) -> impl IntoResponse {
-    let identity = state.identity.clone();
+    let identity = auth.identity(&state);
     match identity.derive_aat(&realm_id, &body).await {
         Ok(resp) => Json(resp).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
@@ -102,11 +102,11 @@ async fn validate_aat(
 }
 
 async fn revoke_aat(
-    Admin { realm_id, .. }: Admin<AgentsAdmin>,
+    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
     Path(jti): Path<String>,
 ) -> impl IntoResponse {
-    let identity = state.identity.clone();
+    let identity = auth.identity(&state);
     match identity.revoke_aat(&realm_id, &jti).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
@@ -179,14 +179,14 @@ pub(super) fn reject_tenant_authored_system_source(
 }
 
 async fn create_cross_realm_policy(
-    Admin { realm_id, .. }: Admin<AgentsAdmin>,
+    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
     Json(body): Json<CreateCrossRealmPolicyRequest>,
 ) -> impl IntoResponse {
     if let Err(e) = reject_tenant_authored_system_source(&realm_id, &body.source_realm_id) {
         return e;
     }
-    let identity = state.identity.clone();
+    let identity = auth.identity(&state);
     match identity.create_cross_realm_policy(&realm_id, &body).await {
         Ok(policy) => (StatusCode::CREATED, Json(policy)).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
@@ -218,11 +218,11 @@ async fn get_cross_realm_policy(
 }
 
 async fn delete_cross_realm_policy(
-    Admin { realm_id, .. }: Admin<AgentsAdmin>,
+    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let identity = state.identity.clone();
+    let identity = auth.identity(&state);
     match identity.delete_cross_realm_policy(&realm_id, &id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),

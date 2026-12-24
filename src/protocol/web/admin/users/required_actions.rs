@@ -41,34 +41,36 @@ fn audit_required_action_changes(
     use crate::audit::{AuditAction, CreateAuditEvent};
 
     for a in add_actions {
-        if let Err(e) = state.audit.append(&CreateAuditEvent {
-            realm_id: realm_id.clone(),
-            actor: admin_id.to_string(),
-            action: AuditAction::RequiredActionAssigned,
-            resource_type: "user".to_string(),
-            resource_id: uid.as_uuid().to_string(),
-            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                "action_type": serde_json::to_value(a).unwrap_or(serde_json::Value::Null),
-                "admin_id": admin_id,
-            }))),
-        }) {
-            tracing::warn!(error = %e, "required_action_assigned audit append failed");
-        }
+        crate::protocol::audit_log::record(
+            state.audit.as_ref(),
+            &CreateAuditEvent {
+                realm_id: realm_id.clone(),
+                actor: admin_id.to_string(),
+                action: AuditAction::RequiredActionAssigned,
+                resource_type: "user".to_string(),
+                resource_id: uid.as_uuid().to_string(),
+                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
+                    "action_type": serde_json::to_value(a).unwrap_or(serde_json::Value::Null),
+                    "admin_id": admin_id,
+                }))),
+            },
+        );
     }
     for a in remove_actions {
-        if let Err(e) = state.audit.append(&CreateAuditEvent {
-            realm_id: realm_id.clone(),
-            actor: admin_id.to_string(),
-            action: AuditAction::RequiredActionRemoved,
-            resource_type: "user".to_string(),
-            resource_id: uid.as_uuid().to_string(),
-            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                "action_type": serde_json::to_value(a).unwrap_or(serde_json::Value::Null),
-                "admin_id": admin_id,
-            }))),
-        }) {
-            tracing::warn!(error = %e, "required_action_removed audit append failed");
-        }
+        crate::protocol::audit_log::record(
+            state.audit.as_ref(),
+            &CreateAuditEvent {
+                realm_id: realm_id.clone(),
+                actor: admin_id.to_string(),
+                action: AuditAction::RequiredActionRemoved,
+                resource_type: "user".to_string(),
+                resource_id: uid.as_uuid().to_string(),
+                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
+                    "action_type": serde_json::to_value(a).unwrap_or(serde_json::Value::Null),
+                    "admin_id": admin_id,
+                }))),
+            },
+        );
     }
 }
 

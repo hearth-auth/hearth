@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use super::{AuditContext, AuditMetadata, CreateAuditEvent};
+use super::{Actor, AuditContext, AuditMetadata, CreateAuditEvent};
 
 thread_local! {
     static ACTING: RefCell<Option<AuditContext>> = const { RefCell::new(None) };
@@ -26,7 +26,8 @@ pub(super) fn attribute(mut event: CreateAuditEvent) -> CreateAuditEvent {
         };
         let replaced = std::mem::replace(&mut event.actor, acting.actor.label());
         let mut metadata = acting.metadata.clone();
-        if replaced != event.actor && uuid::Uuid::parse_str(&replaced).is_ok() {
+        let nobody = [Actor::System, Actor::Anonymous].map(|a| a.label());
+        if replaced != event.actor && !nobody.contains(&replaced) {
             let subject = Subject { subject: &replaced };
             metadata = Some(match metadata {
                 Some(m) => m.with(&subject),
@@ -49,7 +50,7 @@ struct Subject<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audit::{Actor, AuditAction};
+    use crate::audit::AuditAction;
     use crate::core::{RealmId, UserId};
 
     #[derive(serde::Serialize)]
@@ -107,6 +108,18 @@ mod tests {
             json(written),
             format!(r#"{{"subject":"{}","via":"admin_api"}}"#, owner.label())
         );
+    }
+
+    #[test]
+    fn a_replaced_actor_without_an_account_stays_as_the_subject() {
+        let id = UserId::generate();
+        let command = CreateAuditEvent {
+            actor: "cli".to_string(),
+            ..event(&Actor::System, None)
+        };
+        let written = acting_as(Some(admin(&id)), || attribute(command));
+        assert_eq!(written.actor, id.as_uuid().to_string());
+        assert_eq!(json(written), r#"{"subject":"cli","via":"admin_api"}"#);
     }
 
     #[test]

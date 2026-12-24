@@ -1,3 +1,4 @@
+use crate::audit::CreateAuditEvent;
 use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::{CleartextPassword, IdentityError};
 
@@ -50,6 +51,8 @@ pub trait CredentialEngine: Send + Sync {
     fn record_ip_login_attempt(&self, realm_id: &RealmId, ip: &str);
 
     fn record_failed_sign_in(&self, realm_id: &RealmId, method: &str, reason: &str);
+
+    fn record_provider_sign_in(&self, event: &CreateAuditEvent);
 
     fn ip_login_retry_after_secs(&self, realm_id: &RealmId, ip: &str) -> u64;
 

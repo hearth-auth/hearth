@@ -64,7 +64,5 @@ fn record_failure(audit: &dyn AuditEngine, realm_id: RealmId, user_id: &UserId) 
         resource_id: user,
         metadata: None,
     };
-    if let Err(e) = audit.append(&event) {
-        tracing::warn!(error = %e, "sign-in method notice: audit append failed");
-    }
+    crate::protocol::audit_log::record(audit, &event);
 }

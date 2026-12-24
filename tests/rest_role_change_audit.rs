@@ -1,5 +1,5 @@
 use hearth_test_support::common;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use std::sync::Arc;
 
@@ -9,8 +9,8 @@ use hearth::audit::{AuditAction, AuditEvent, AuditQuery};
 use hearth::core::{OrganizationId, RealmId, UserId};
 use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
 use hearth::identity::{
-    CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, OrganizationRole,
-    SessionContext,
+    AgentOwner, CreateAgentRequest, CreateOrganizationRequest, CreateRealmRequest,
+    CreateUserRequest, OrganizationRole, SessionContext,
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{
@@ -68,6 +68,7 @@ impl Fixture {
         let webhooks = EmbeddedWebhookEngine::new(h.storage_arc(), h.clock_arc());
         let app = router(Arc::new(
             AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+                .with_agent_advanced(true)
                 .with_webhook(Arc::new(webhooks))
                 .with_email(Some(Arc::new(no_mail()))),
         ));
@@ -494,4 +495,214 @@ async fn an_import_names_the_admin_and_says_that_a_password_came_with_the_user()
         assert_eq!(meta(of_user[0], "via"), Some("admin_api"));
         assert_eq!(meta(of_user[0], "password"), password);
     }
+}
+
+fn new_events(f: &Fixture, seen: &mut HashSet<String>) -> Vec<AuditEvent> {
+    let system = RealmId::new(uuid::Uuid::nil());
+    let mut events = Vec::new();
+    for realm in [&f.realm, &system] {
+        let query = AuditQuery::for_realm(realm.clone());
+        events.extend(f.h.audit().query(&query).expect("audit query"));
+    }
+    events.retain(|event| seen.insert(event.id.as_uuid().to_string()));
+    events
+}
+
+type Written = (
+    &'static str,
+    String,
+    Option<serde_json::Value>,
+    Vec<AuditAction>,
+);
+
+fn identity_changes(realm: &str, user: &str, session: &str) -> Vec<Written> {
+    use AuditAction as A;
+    let org = json!({ "slug": "acme", "display_name": "Acme" });
+    let app = json!({
+        "client_name": "App",
+        "redirect_uris": ["https://app.example/cb"],
+        "grant_types": ["authorization_code"],
+        "token_endpoint_auth_method": "client_secret_basic",
+    });
+    let actions = format!("/realms/{realm}/users/{user}/required-actions");
+    let to_create = json!({ "email": "bulk@role-audit.test", "display_name": "Bulk" });
+    let create = json!({ "operation": "create", "users": [to_create] });
+    let disable = json!({ "operation": "disable", "user_ids": [user] });
+    let org_path = || "/organizations/{id}".to_string();
+    let app_path = || "/applications/{id}".to_string();
+    vec![
+        (
+            "POST",
+            "/organizations".into(),
+            Some(org),
+            vec![A::OrgCreated],
+        ),
+        (
+            "PATCH",
+            org_path(),
+            Some(json!({ "display_name": "B" })),
+            vec![A::OrgUpdated],
+        ),
+        ("DELETE", org_path(), None, vec![A::OrgDeleted]),
+        (
+            "POST",
+            "/applications".into(),
+            Some(app),
+            vec![A::ClientRegistered],
+        ),
+        (
+            "PATCH",
+            app_path(),
+            Some(json!({ "client_name": "B" })),
+            vec![A::ClientUpdated],
+        ),
+        (
+            "PATCH",
+            app_path(),
+            Some(json!({ "client_name": "B" })),
+            vec![],
+        ),
+        (
+            "POST",
+            "/applications/{id}/regenerate-secret".into(),
+            None,
+            vec![A::ClientUpdated],
+        ),
+        ("DELETE", app_path(), None, vec![A::ClientDeleted]),
+        (
+            "DELETE",
+            format!("/sessions/{session}"),
+            None,
+            vec![A::SessionRevoked],
+        ),
+        (
+            "PATCH",
+            actions,
+            Some(json!({ "add": ["UPDATE_PASSWORD"] })),
+            vec![A::RequiredActionAssigned, A::UserUpdated],
+        ),
+        (
+            "POST",
+            "/users/bulk".into(),
+            Some(create),
+            vec![A::BulkUsersCreated, A::UserCreated],
+        ),
+        (
+            "POST",
+            "/users/bulk".into(),
+            Some(disable),
+            vec![A::BulkUsersDisabled, A::UserUpdated],
+        ),
+        (
+            "POST",
+            format!("/realms/{realm}/rotate-signing-key"),
+            None,
+            vec![A::RealmUpdated],
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_change_of_an_application_session_organization_user_or_key_is_one_event_by_the_admin() {
+    let f = Fixture::new().await;
+    let user = f.user("target");
+    let session =
+        f.h.identity()
+            .create_session(&f.realm, &user, &SessionContext::default())
+            .expect("session");
+    let changes = identity_changes(
+        &f.realm.as_uuid().to_string(),
+        &user.as_uuid().to_string(),
+        &session.id().as_uuid().to_string(),
+    );
+    let admin = f.admin.as_uuid().to_string();
+    let mut seen = HashSet::new();
+    new_events(&f, &mut seen);
+    let mut id = String::new();
+    let mut wrong = Vec::new();
+    for (method, path, body, expected) in changes {
+        let uri = format!("/admin{path}").replace("{id}", &id);
+        let (status, answer) = f.call(method, &uri, body.as_ref()).await;
+        assert!(status.is_success(), "{method} {uri}: {status} {answer}");
+        let created = ["id", "client_id"]
+            .iter()
+            .find_map(|key| answer[key].as_str());
+        if let Some(created) = created {
+            id = created.rsplit('_').next().expect("id").to_string();
+        }
+        let events = new_events(&f, &mut seen);
+        let mut written: Vec<_> = events.iter().map(|e| e.action.as_str()).collect();
+        written.sort_unstable();
+        let mut expected: Vec<_> = expected.iter().map(AuditAction::as_str).collect();
+        expected.sort_unstable();
+        let by_admin = |e: &AuditEvent| e.actor == admin && meta(e, "via") == Some("admin_api");
+        let renewed = events
+            .iter()
+            .any(|e| meta(e, "change") == Some("client_secret_regenerated"));
+        if written != expected
+            || !events.iter().all(by_admin)
+            || renewed != path.ends_with("/regenerate-secret")
+        {
+            wrong.push((method, path, events));
+        }
+    }
+    assert_eq!(wrong.len(), 0, "wrong or missing events: {wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_change_of_an_agent_token_or_a_client_is_one_event_by_the_admin() {
+    use AuditAction as A;
+    let f = Fixture::new().await;
+    let agent =
+        f.h.identity()
+            .create_agent(
+                &f.realm,
+                &CreateAgentRequest {
+                    display_name: "Agent".to_string(),
+                    owner: AgentOwner::User(f.admin.clone()),
+                    capabilities: vec!["read".to_string()],
+                    max_delegation_depth: 3,
+                    endpoint_url: None,
+                    description: None,
+                },
+                None,
+            )
+            .expect("agent");
+    let tools = json!([{ "tool": "search", "actions": ["read"] }]);
+    let token = json!({ "agent_id": agent.id(), "tools": tools, "scope": ["read"] });
+    let client = json!({ "client_name": "App", "redirect_uris": ["https://app.example/cb"] });
+    let mut seen = HashSet::new();
+    new_events(&f, &mut seen);
+
+    let mut parent = String::new();
+    let mut changed = String::new();
+    let mut wrong = Vec::new();
+    let admin = f.admin.as_uuid().to_string();
+    for (method, path, body, action) in [
+        ("POST", "/v1/aats", Some(token), A::AatIssued),
+        (
+            "POST",
+            "/v1/aats/derive",
+            Some(json!({ "tools": tools, "scope": ["read"] })),
+            A::AatIssued,
+        ),
+        ("DELETE", "/v1/aats/{id}", None, A::AatRevoked),
+        ("POST", "/clients", Some(client), A::ClientRegistered),
+    ] {
+        let mut body = body;
+        if let Some(body) = body.as_mut().filter(|_| path.ends_with("/derive")) {
+            body["parent_aat"] = json!(parent);
+        }
+        let uri = path.replace("{id}", &changed);
+        let (status, answer) = f.call(method, &uri, body.as_ref()).await;
+        assert!(status.is_success(), "{method} {uri}: {status} {answer}");
+        parent = answer["aat"].as_str().unwrap_or_default().to_string();
+        let events = new_events(&f, &mut seen);
+        let by_admin = |e: &AuditEvent| e.actor == admin && meta(e, "via") == Some("admin_api");
+        if !matches!(&events[..], [e] if e.action == action && by_admin(e)) {
+            wrong.push((method, path, events.clone()));
+        }
+        changed.clone_from(&events[0].resource_id);
+    }
+    assert_eq!(wrong.len(), 0, "wrong or missing events: {wrong:#?}");
 }

@@ -1073,7 +1073,7 @@ impl EmbeddedIdentityEngine {
                     .await_batch_durable(handle)
                     .map_err(Self::storage_err)?;
                 if supported {
-                    let _ = self.audit.append(&audit_request);
+                    crate::audit::record::record(self.audit.as_ref(), &audit_request);
                 } else {
                     self.record_audit(
                         realm_id,
