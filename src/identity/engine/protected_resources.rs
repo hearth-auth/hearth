@@ -140,37 +140,28 @@ impl EmbeddedIdentityEngine {
     ) -> Result<ProtectedResource, IdentityError> {
         self.require_realm_to_configure(realm_id)?;
         let key = keys::encode_resource_server_id(resource_id);
-        let bytes = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::ProtectedResourceNotFound)?;
-        let mut resource: ProtectedResource =
-            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        if let Some(name) = &request.display_name {
-            resource.display_name.clone_from(name);
-        }
         if let Some(scopes) = &request.scopes {
             crate::identity::mcp::validate_mcp_scope_vocabulary(scopes)
                 .map_err(|reason| IdentityError::InvalidInput { reason })?;
-            resource.scopes.clone_from(scopes);
         }
-        if let Some(claims) = &request.required_claims {
-            resource.required_claims.clone_from(claims);
-        }
-        if let Some(client) = &request.introspection_client_id {
-            resource.introspection_client_id.clone_from(client);
-        }
-        resource.updated_at = self.clock.now();
-        let new_bytes =
-            serde_json::to_vec(&resource).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        self.storage
-            .put(realm_id, &key, &new_bytes)
-            .map_err(Self::storage_err)?;
+        let (_, resource) = self
+            .modify_row(realm_id, &key, |resource: &mut ProtectedResource| {
+                if let Some(name) = &request.display_name {
+                    resource.display_name.clone_from(name);
+                }
+                if let Some(scopes) = &request.scopes {
+                    resource.scopes.clone_from(scopes);
+                }
+                if let Some(claims) = &request.required_claims {
+                    resource.required_claims.clone_from(claims);
+                }
+                if let Some(client) = &request.introspection_client_id {
+                    resource.introspection_client_id.clone_from(client);
+                }
+                resource.updated_at = self.clock.now();
+                Ok(())
+            })?
+            .ok_or(IdentityError::ProtectedResourceNotFound)?;
         let ctx = AuditContext {
             actor: Actor::System,
             metadata: None,

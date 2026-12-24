@@ -199,25 +199,6 @@ impl FederationEngine for EmbeddedIdentityEngine {
         config: &crate::identity::federation::IdpConfig,
     ) -> Result<(), IdentityError> {
         let key = keys::encode_idp_key(&config.id);
-        let before = self
-            .storage
-            .get(&config.realm_id, &key)
-            .map_err(Self::storage_err)?;
-        let moved = match before {
-            Some(bytes) => {
-                let before = Self::parse_idp(&bytes)?;
-                before.issuer != config.issuer || before.kind != config.kind
-            }
-            None => false,
-        };
-        if moved {
-            let removed = self.remove_idp_links(&config.realm_id, &config.id)?;
-            tracing::warn!(
-                idp = %config.name,
-                removed,
-                "the connector points at another issuer: its links to accounts were removed"
-            );
-        }
         let bytes = serde_json::to_vec(config).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),
         })?;
@@ -228,9 +209,26 @@ impl FederationEngine for EmbeddedIdentityEngine {
             "idp",
             &config.id.as_uuid().to_string(),
         )?;
-        self.storage
-            .put(&config.realm_id, &key, &bytes)
-            .map_err(Self::storage_err)?;
+        let mut moved = false;
+        loop {
+            let unchanged = self.row_as_seen(&config.realm_id, key.clone())?;
+            if let Some(before) = unchanged.expected.as_deref() {
+                let before = Self::parse_idp(before)?;
+                moved |= before.issuer != config.issuer || before.kind != config.kind;
+            }
+            if moved {
+                let removed = self.remove_idp_links(&config.realm_id, &config.id)?;
+                tracing::warn!(
+                    idp = %config.name,
+                    removed,
+                    "the connector points at another issuer: its links to accounts were removed"
+                );
+            }
+            let puts = [(key.clone(), bytes.clone())];
+            if self.write_if(&config.realm_id, &[unchanged], &puts, &[])? {
+                break;
+            }
+        }
         if moved {
             self.remove_idp_links(&config.realm_id, &config.id)?;
         }
@@ -276,14 +274,10 @@ impl FederationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
-        let Some(mut config) = self.get_idp(realm_id, idp_id)? else {
+        if self.get_idp(realm_id, idp_id)?.is_none() {
             return Ok(());
-        };
+        }
         self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Keep)?;
-        config.disabled = true;
-        let bytes = serde_json::to_vec(&config).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
         self.record_audit(
             realm_id,
             None,
@@ -291,9 +285,15 @@ impl FederationEngine for EmbeddedIdentityEngine {
             "idp",
             &idp_id.as_uuid().to_string(),
         )?;
-        self.storage
-            .put(realm_id, &keys::encode_idp_key(idp_id), &bytes)
-            .map_err(Self::storage_err)?;
+        let key = keys::encode_idp_key(idp_id);
+        self.modify_row(
+            realm_id,
+            &key,
+            |idp: &mut crate::identity::federation::IdpConfig| {
+                idp.disabled = true;
+                Ok(())
+            },
+        )?;
         self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Keep)?;
         Ok(())
     }

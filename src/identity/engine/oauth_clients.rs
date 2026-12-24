@@ -345,61 +345,34 @@ impl EmbeddedIdentityEngine {
         client_id: &crate::core::ClientId,
         request: &UpdateClientRequest,
         declared: Option<&DeclaredClient>,
-        metadata_document: Option<crate::identity::oidc::MetadataDocument>,
+        metadata_document: Option<&crate::identity::oidc::MetadataDocument>,
     ) -> Result<OAuthClient, IdentityError> {
         let key = keys::encode_oauth_client(client_id);
-        let bytes = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
+        let (stored, client) = self
+            .modify_row(realm_id, &key, |client: &mut OAuthClient| {
+                let stored = client.clone();
+                self.apply_client_request(realm_id, client, request, declared)?;
+                if let Some(document) = metadata_document {
+                    client.set_metadata_document(document.clone());
+                }
+                if *client == stored || declared.is_some() {
+                    return Ok(());
+                }
+                if stored.is_yaml_managed() {
+                    return Err(IdentityError::YamlManagedResource {
+                        kind: "application",
+                    });
+                }
+                self.check_client_mfa(realm_id, stored.mfa_required(), client.mfa_required())
+            })?
             .ok_or(IdentityError::ClientNotFound)?;
-
-        let mut client: OAuthClient =
-            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-
-        let stored = client.clone();
-        Self::apply_client_identity_update(&mut client, request)?;
-        Self::apply_client_logout_update(&mut client, request)?;
-        let archiving = request
-            .status
-            .is_some_and(|s| s != ApplicationStatus::Active)
-            && client.status() == ApplicationStatus::Active;
-        if let Some(status) = request.status {
-            client.set_status(status);
-        }
-        if let Some(declared) = declared {
-            self.apply_declaration(&mut client, declared)?;
-        }
-        Self::apply_client_credential_update(&mut client, request)?;
-        if let Some(alg) = request.id_token_signed_response_alg.as_deref() {
-            client.set_id_token_signed_response_alg(
-                self.resolve_client_id_token_alg(realm_id, Some(alg))?,
-            );
-        }
-        if let Some(document) = metadata_document {
-            client.set_metadata_document(document);
-        }
         if client == stored {
             return Ok(client);
         }
-        if stored.is_yaml_managed() && declared.is_none() {
-            return Err(IdentityError::YamlManagedResource {
-                kind: "application",
-            });
-        }
-        if declared.is_none() {
-            self.check_client_mfa(realm_id, stored.mfa_required(), client.mfa_required())?;
-        }
-
-        let updated_bytes =
-            serde_json::to_vec(&client).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        self.storage
-            .put(realm_id, &key, &updated_bytes)
-            .map_err(Self::storage_err)?;
+        let archiving = request
+            .status
+            .is_some_and(|s| s != ApplicationStatus::Active)
+            && stored.status() == ApplicationStatus::Active;
         if archiving {
             self.revoke_client_grants(realm_id, client_id)?;
         }
@@ -413,6 +386,30 @@ impl EmbeddedIdentityEngine {
         )?;
 
         Ok(client)
+    }
+
+    fn apply_client_request(
+        &self,
+        realm_id: &RealmId,
+        client: &mut OAuthClient,
+        request: &UpdateClientRequest,
+        declared: Option<&DeclaredClient>,
+    ) -> Result<(), IdentityError> {
+        Self::apply_client_identity_update(client, request)?;
+        Self::apply_client_logout_update(client, request)?;
+        if let Some(status) = request.status {
+            client.set_status(status);
+        }
+        if let Some(declared) = declared {
+            self.apply_declaration(client, declared)?;
+        }
+        Self::apply_client_credential_update(client, request)?;
+        if let Some(alg) = request.id_token_signed_response_alg.as_deref() {
+            client.set_id_token_signed_response_alg(
+                self.resolve_client_id_token_alg(realm_id, Some(alg))?,
+            );
+        }
+        Ok(())
     }
 
     fn apply_declaration(
@@ -783,38 +780,23 @@ impl ClientEngine for EmbeddedIdentityEngine {
     ) -> Result<String, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.refuse_agent_login(realm_id, client_id)?;
-        let key = keys::encode_oauth_client(client_id);
-        let bytes = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::ClientNotFound)?;
-
-        let mut client: OAuthClient =
-            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-
-        if client.is_yaml_managed() {
-            return Err(IdentityError::YamlManagedResource {
-                kind: "application",
-            });
-        }
-        if !client.is_confidential() {
-            return Err(IdentityError::InvalidInput {
-                reason: "cannot regenerate secret for a public client".to_string(),
-            });
-        }
         let secret = crate::identity::oidc::GeneratedClientSecret::generate();
-        client.set_client_secret_hash(credentials::hash_generated_client_secret(&secret));
-
-        let updated_bytes =
-            serde_json::to_vec(&client).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        self.storage
-            .put(realm_id, &key, &updated_bytes)
-            .map_err(Self::storage_err)?;
+        let key = keys::encode_oauth_client(client_id);
+        self.modify_row(realm_id, &key, |client: &mut OAuthClient| {
+            if client.is_yaml_managed() {
+                return Err(IdentityError::YamlManagedResource {
+                    kind: "application",
+                });
+            }
+            if !client.is_confidential() {
+                return Err(IdentityError::InvalidInput {
+                    reason: "cannot regenerate secret for a public client".to_string(),
+                });
+            }
+            client.set_client_secret_hash(credentials::hash_generated_client_secret(&secret));
+            Ok(())
+        })?
+        .ok_or(IdentityError::ClientNotFound)?;
 
         self.record_audit(
             realm_id,
@@ -874,19 +856,16 @@ impl ClientEngine for EmbeddedIdentityEngine {
         client_id: &crate::core::ClientId,
     ) -> Result<(), IdentityError> {
         self.require_realm_to_configure(realm_id)?;
-        let mut client = self
-            .get_client(realm_id, client_id)?
+        let key = keys::encode_oauth_client(client_id);
+        let (before, _) = self
+            .modify_row(realm_id, &key, |client: &mut OAuthClient| {
+                client.set_yaml_managed(true);
+                Ok(())
+            })?
             .ok_or(IdentityError::ClientNotFound)?;
-        if client.is_yaml_managed() {
+        if before.is_yaml_managed() {
             return Ok(());
         }
-        client.set_yaml_managed(true);
-        let bytes = serde_json::to_vec(&client).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(realm_id, &keys::encode_oauth_client(client_id), &bytes)
-            .map_err(Self::storage_err)?;
         self.record_audit(
             realm_id,
             None,
