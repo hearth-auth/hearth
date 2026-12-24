@@ -6,7 +6,7 @@ use crate::identity::realm_rounds::sweep_all_realms;
 use crate::identity::types::{AatToolPermission, IssueAatRequest};
 use crate::identity::{
     AgentOwner, CreateAgentRequest, CreateApprovalRequestInput, CreateInvitationRequest,
-    DeriveAatRequest,
+    CreateTransactionTokenRequest, DeriveAatRequest,
 };
 use crate::storage::{ScanEntry, StorageError};
 
@@ -737,4 +737,228 @@ fn a_password_link_stays_when_the_realm_cannot_be_read() {
     rig.go_to(START + 3 * DAY + 10);
     rig.sweep();
     assert_eq!(links(), 0);
+}
+
+struct Transaction {
+    rig: Rig,
+    request: CreateTransactionTokenRequest,
+}
+
+impl Transaction {
+    fn new() -> Self {
+        let rig = Rig::new();
+        rig.go_to(START);
+        let owner = create_test_user(&rig.engine, &rig.realm);
+        let request = CreateTransactionTokenRequest {
+            requesting_agent_id: rig.agent(owner.id()),
+            target_agent_id: rig.agent(owner.id()),
+            txn_id: "order-1".to_string(),
+            delegation_context: None,
+        };
+        Self { rig, request }
+    }
+
+    fn issue(&self) -> Result<String, IdentityError> {
+        let issued = self
+            .rig
+            .engine
+            .issue_transaction_token(&self.rig.realm, &self.request);
+        issued.map(|answer| answer.token)
+    }
+
+    fn consume(&self, token: &str) -> Result<String, IdentityError> {
+        let consumed = self
+            .rig
+            .engine
+            .consume_transaction_token(&self.rig.realm, token);
+        consumed.map(|claims| claims.txn)
+    }
+
+    fn assert_refused(&self, when: &str) {
+        let answer = self.issue();
+        assert!(
+            matches!(answer, Err(IdentityError::TransactionTokenReplayed)),
+            "{when}: {answer:?}"
+        );
+    }
+}
+
+#[test]
+fn a_transaction_id_is_refused_for_24_hours_and_then_free_without_a_cleanup() {
+    let t = Transaction::new();
+    let first = t.issue().expect("first token");
+    t.consume(&first).expect("consume");
+    t.assert_refused("at once");
+    t.rig.go_to(START + 60 + DAY - 1);
+    t.assert_refused("a second before the end");
+
+    t.rig.go_to(START + 60 + DAY);
+    let second = t.issue().expect("the ID is free again");
+    t.assert_refused("right after the second token");
+    let old = t.consume(&first);
+    assert!(matches!(old, Err(IdentityError::TokenExpired)), "{old:?}");
+    assert_eq!(t.consume(&second).expect("consume"), "order-1");
+    let again = t.consume(&second);
+    assert!(
+        matches!(again, Err(IdentityError::TransactionTokenReplayed)),
+        "{again:?}"
+    );
+    t.rig.go_to(START + 2 * (60 + DAY) - 1);
+    t.rig.sweep();
+    t.assert_refused("the second token counts for 24 hours too");
+}
+
+#[test]
+fn the_cleanup_does_not_free_a_transaction_id_early_or_revive_a_token() {
+    let t = Transaction::new();
+    let first = t.issue().expect("first token");
+    t.consume(&first).expect("consume");
+    t.rig.go_to(START + 60 + DAY - 1);
+    t.rig.sweep();
+    t.assert_refused("a second before the end, after a cleanup");
+
+    t.rig.go_to(START + 60 + DAY + 3);
+    t.rig.sweep();
+    let row = keys::encode_txn_token_used("order-1");
+    assert_eq!(t.rig.count(&t.rig.realm, &row), 0);
+    let old = t.consume(&first);
+    assert!(matches!(old, Err(IdentityError::TokenExpired)), "{old:?}");
+    t.rig.go_to(START + 1);
+    let clock_set_back = t.consume(&first);
+    assert!(
+        matches!(clock_set_back, Err(IdentityError::InvalidToken)),
+        "{clock_set_back:?}"
+    );
+}
+
+#[test]
+fn a_transaction_id_with_an_unreadable_end_stays_refused() {
+    let t = Transaction::new();
+    let row = keys::encode_txn_token_used("order-1");
+    t.rig.put(&t.rig.realm, &[(row.clone(), b"?".to_vec())]);
+    t.rig.go_to(START + 400 * DAY);
+    t.rig.sweep();
+    t.assert_refused("unreadable");
+}
+
+#[test]
+fn the_used_mark_of_the_first_release_goes_too() {
+    let rig = Rig::new();
+    let row = keys::encode_txn_token_used("consumed:0b1f");
+    rig.put(&rig.realm, &[(row.clone(), b"1".to_vec())]);
+    rig.sweep();
+    assert_eq!(rig.count(&rig.realm, &row), 0);
+}
+
+#[test]
+fn one_of_many_gets_a_transaction_id_that_is_free_again() {
+    let t = Transaction::new();
+    t.issue().expect("first token");
+    t.rig.go_to(START + 60 + DAY);
+    let start = std::sync::Barrier::new(8);
+    let issued = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    t.issue().is_ok()
+                })
+            })
+            .collect();
+        let answers = threads.into_iter().map(|t| t.join().expect("thread"));
+        answers.filter(|issued| *issued).count()
+    });
+    assert_eq!(issued, 1);
+}
+
+struct ReissuedDuringTheSweep {
+    inner: Follower,
+    row: Row,
+}
+
+impl StorageEngine for ReissuedDuringTheSweep {
+    fn get(&self, realm: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        self.inner.get(realm, key)
+    }
+
+    fn put(&self, realm: &RealmId, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+        self.inner.put(realm, key, value)
+    }
+
+    fn delete(&self, realm: &RealmId, key: &[u8]) -> Result<(), StorageError> {
+        self.inner.delete(realm, key)
+    }
+
+    fn scan(
+        &self,
+        realm: &RealmId,
+        start: &[u8],
+        end: &[u8],
+    ) -> Result<Vec<ScanEntry>, StorageError> {
+        let seen = self.inner.scan(realm, start, end)?;
+        if start == b"txn:used:" {
+            self.inner.put(realm, &self.row.0, &self.row.1)?;
+        }
+        Ok(seen)
+    }
+
+    fn list_realms(&self) -> Result<Vec<RealmId>, StorageError> {
+        self.inner.list_realms()
+    }
+
+    fn begin_snapshot_restore(&self, snapshot_id: &str) -> Result<(), StorageError> {
+        self.inner.begin_snapshot_restore(snapshot_id)
+    }
+
+    fn complete_snapshot_restore(&self) -> Result<(), StorageError> {
+        self.inner.complete_snapshot_restore()
+    }
+}
+
+#[test]
+fn the_cleanup_leaves_a_transaction_id_that_was_used_again_meanwhile() {
+    let rig = Rig::new();
+    let (again, other) = (
+        keys::encode_txn_token_used("again"),
+        keys::encode_txn_token_used("other"),
+    );
+    let end = |secs: i64| secs.to_string().into_bytes();
+    let old = end(START + 60);
+    rig.put(
+        &rig.realm,
+        &[(again.clone(), old.clone()), (other.clone(), old)],
+    );
+    rig.go_to(START + 2 * DAY);
+    let new = end(START + 2 * DAY + 60);
+    let storage = ReissuedDuringTheSweep {
+        inner: Follower(Arc::clone(&rig.engine.storage)),
+        row: (again.clone(), new.clone()),
+    };
+    let config = CleanupConfig::default();
+    let clock = rig.clock.as_ref();
+    crate::identity::cleanup::sweep_expired(&rig.realm, &storage, clock, &config, &[]);
+
+    let left = |key: &[u8]| rig.engine.storage.get(&rig.realm, key).expect("get");
+    assert_eq!(left(&again), Some(new), "the new mark stays");
+    assert_eq!(left(&other), None, "the rest of the batch goes");
+}
+
+#[test]
+fn many_old_transaction_ids_go_in_rounds() {
+    let rig = Rig::with_limit(700);
+    let rows: Vec<Row> = (0..1_000)
+        .map(|n| {
+            (
+                keys::encode_txn_token_used(&n.to_string()),
+                (START + 60).to_string().into_bytes(),
+            )
+        })
+        .collect();
+    rig.put(&rig.realm, &rows);
+    rig.go_to(START + 2 * DAY);
+    let first = rig.sweep();
+    assert_eq!(first.total_deleted(), 700);
+    assert_eq!(first.unfinished, ["transaction ID"]);
+    assert_eq!(rig.sweep().total_deleted(), 300);
+    assert_eq!(rig.count(&rig.realm, b"txn:used:"), 0);
 }

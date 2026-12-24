@@ -130,6 +130,14 @@ pub(super) fn sweep_ended_records(
         "webhook delivery",
         |limit| ended::sweep_webhook_deliveries(realm_id, storage, now, limit),
     );
+    let now_secs = now.as_micros() / 1_000_000;
+    record(
+        realm_id,
+        &mut stats.transaction_ids_deleted,
+        tally,
+        "transaction ID",
+        |limit| ended::sweep_transaction_ids(realm_id, storage, now_secs, limit),
+    );
 }
 
 pub(super) fn sweep_replay_sentinels(
