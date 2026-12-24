@@ -6,7 +6,6 @@ use crate::core::{
 pub(crate) use crate::storage::prefix_scan_end as prefix_end;
 
 const USER_ID_PREFIX: &str = "usr:id:";
-
 const USER_EMAIL_PREFIX: &str = "usr:email:";
 
 const CREDENTIAL_PREFIX: &str = "cred:user:";
