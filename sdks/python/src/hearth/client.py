@@ -490,7 +490,8 @@ class HearthClient:
         request is sent.
 
         :raises ConfigurationError: when ``client_id`` or ``client_secret`` is missing.
-        :raises IntrospectionError: when the introspection request fails (non-200).
+        :raises IntrospectionError: when the endpoint is unreachable, answers non-200, or
+            its answer is not a valid introspection response.
         """
         if not client_id or not client_secret:
             raise ConfigurationError(
@@ -504,16 +505,24 @@ class HearthClient:
         }
         if token_type_hint is not None:
             body["token_type_hint"] = token_type_hint
-        resp = self._http.post(
-            f"{self._base}/realms/{self._realm}/introspect",
-            json=body,
-        )
+        try:
+            resp = self._http.post(
+                f"{self._base}/realms/{self._realm}/introspect",
+                json=body,
+            )
+        except httpx.HTTPError as exc:
+            raise IntrospectionError("introspection request failed", cause=exc) from exc
         if resp.status_code != 200:
             raise IntrospectionError(
                 f"introspection failed: HTTP {resp.status_code}",
                 cause=HearthError(resp.status_code, resp.text),
             )
-        return IntrospectResponse(**resp.json())
+        try:
+            return IntrospectResponse(**resp.json())
+        except (ValueError, TypeError) as exc:  # not JSON, or not the RFC 7662 shape
+            raise IntrospectionError(
+                "introspection answer is not valid", cause=exc
+            ) from exc
 
     # ------------------------------------------------------------------
     # WebAuthn

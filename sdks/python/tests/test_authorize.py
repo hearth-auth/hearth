@@ -177,6 +177,25 @@ class TestIntrospect:
         assert isinstance(exc.value.cause, HearthError)
         assert exc.value.cause.status_code == 401
 
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            {"side_effect": httpx.ConnectError("refused")},
+            {"side_effect": httpx.ReadTimeout("slow")},
+            {"return_value": httpx.Response(200, text="<html>")},
+            {"return_value": httpx.Response(200, json=["active"])},
+            {"return_value": httpx.Response(200, json={"active": "perhaps"})},
+        ],
+        ids=["unreachable", "timeout", "not-json", "not-an-object", "wrong-type"],
+    )
+    def test_raises_on_no_usable_answer(self, respx_mock, answer):
+        respx_mock.post("http://localhost:8420/realms/realm-1/introspect").mock(
+            **answer
+        )
+        with pytest.raises(IntrospectionError) as exc:
+            self._client().introspect("tok", client_id="cid", client_secret="sec")
+        assert exc.value.cause is not None
+
 
 # ---------------------------------------------------------------------------
 # WSGI middleware — sync, covers all three modes
