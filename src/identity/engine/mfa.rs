@@ -147,6 +147,18 @@ impl EmbeddedIdentityEngine {
         self.write_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)
     }
 
+    fn set_up_started_by(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        session: Option<&SessionId>,
+    ) -> Result<Option<StoredMfaState>, IdentityError> {
+        let access = self.access_generation(realm_id, user_id)?;
+        Ok(self
+            .load_mfa_state(realm_id, user_id)?
+            .filter(|state| state.set_up_started_by(session) && state.started_under == access))
+    }
+
     fn end_access_proved_under(
         &self,
         realm_id: &RealmId,
@@ -382,16 +394,23 @@ impl EmbeddedIdentityEngine {
                 state.recovery_code_hashes.clone_from(&recovery_hashes);
                 state.pending_recovery_codes = None;
                 state.pending_session = None;
+                state.started_under = uuid::Uuid::nil();
                 Ok(())
             };
+            let started_under = state.started_under;
             let current = (seen, state);
             let access_generation = if let Some(proved) = replacing {
                 self.modify_mfa_state_with(realm_id, user_id, current, change, |rows| {
                     self.end_access_proved_under(realm_id, user_id, proved, rows)
                 })?
             } else {
-                self.modify_mfa_state(realm_id, user_id, current, change)?;
-                self.access_generation(realm_id, user_id)?
+                self.modify_mfa_state_with(realm_id, user_id, current, change, |mut rows| {
+                    let access = self.access_unchanged_since(realm_id, user_id, started_under)?;
+                    rows.conditions
+                        .extend(access.ok_or(IdentityError::MfaNotEnabled)?);
+                    self.write_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)
+                        .map(|written| written.then_some(started_under))
+                })?
             };
             self.forget_mfa_guesses(realm_id, user_id);
             self.record_audit(
@@ -451,6 +470,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
             enabled_at: None,
             pending_recovery_codes: Some(recovery_codes.clone()),
             pending_session: session.map(|id| id.as_uuid().to_string()),
+            started_under: self.access_generation(realm_id, user_id)?,
             replacement: None,
         };
         loop {
@@ -672,10 +692,8 @@ impl MfaEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         session: Option<&SessionId>,
     ) -> Result<Option<Vec<String>>, IdentityError> {
-        match self.load_mfa_state(realm_id, user_id)? {
-            Some(state) if state.set_up_started_by(session) => Ok(state.pending_recovery_codes),
-            _ => Ok(None),
-        }
+        let started = self.set_up_started_by(realm_id, user_id, session)?;
+        Ok(started.and_then(|state| state.pending_recovery_codes))
     }
 
     fn load_pending_totp_secret(
@@ -684,10 +702,8 @@ impl MfaEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         session: Option<&SessionId>,
     ) -> Result<Option<String>, IdentityError> {
-        match self.load_mfa_state(realm_id, user_id)? {
-            Some(state) if state.set_up_started_by(session) => Ok(Some(state.secret_base32)),
-            _ => Ok(None),
-        }
+        let started = self.set_up_started_by(realm_id, user_id, session)?;
+        Ok(started.map(|state| state.secret_base32))
     }
 
     fn regenerate_recovery_codes(

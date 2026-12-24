@@ -17,6 +17,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         stored: &StoredWebAuthnCredential,
+        started_under: uuid::Uuid,
     ) -> Result<(), IdentityError> {
         let cred_key = keys::encode_webauthn_credential(user_id, &stored.credential_id_b64);
         let mut unregistered = vec![cred_key.clone()];
@@ -36,6 +37,13 @@ impl EmbeddedIdentityEngine {
                     reason: "credential is already registered".to_string(),
                 });
             }
+            let access = self.access_unchanged_since(realm_id, user_id, started_under)?;
+            conditions.extend(
+                access.ok_or_else(|| IdentityError::WebAuthnRegistrationFailed {
+                    reason: "the registration was started before the sessions of the user ended"
+                        .to_string(),
+                })?,
+            );
             if self.write_if(realm_id, &conditions, &rows, &[])? {
                 return Ok(());
             }

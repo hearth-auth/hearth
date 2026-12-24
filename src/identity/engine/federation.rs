@@ -6,6 +6,7 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::types::{ExternalIdChange, OrganizationRole, User};
+use crate::storage::Precondition;
 
 use super::access_cut::{Ending, RowChange};
 use super::scim_ids::ScimSubject;
@@ -125,6 +126,25 @@ impl EmbeddedIdentityEngine {
             deletes,
             ..RowChange::default()
         })
+    }
+
+    fn link_when(
+        &self,
+        (realm_id, user_id): (&RealmId, &UserId),
+        (idp_id, issuer, external_sub): (&IdpId, &str, &str),
+        allowed: impl Fn() -> Result<Option<[Precondition; 2]>, IdentityError>,
+    ) -> Result<(), IdentityError> {
+        loop {
+            let (user, unchanged) = self
+                .load_user_row(realm_id, user_id)?
+                .ok_or(IdentityError::UserNotFound)?;
+            let mut link = self.link_write(realm_id, &user, idp_id, issuer, external_sub)?;
+            link.conditions.push(unchanged);
+            link.conditions.extend(allowed()?.into_iter().flatten());
+            if self.write_if(realm_id, &link.conditions, &link.puts, &link.deletes)? {
+                return self.record_link_made(realm_id, idp_id);
+            }
+        }
     }
 
     fn remove_idp_links(
@@ -359,7 +379,11 @@ impl FederationEngine for EmbeddedIdentityEngine {
         ticket: &crate::identity::federation::ConfirmLinkTicket,
     ) -> Result<(), IdentityError> {
         let key = keys::encode_federation_confirm_key(&ticket.ticket);
-        let bytes = serde_json::to_vec(ticket).map_err(|e| IdentityError::Serialization {
+        let ticket = crate::identity::federation::ConfirmLinkTicket {
+            offered_under: self.access_generation(&ticket.realm_id, &ticket.user_id)?,
+            ..ticket.clone()
+        };
+        let bytes = serde_json::to_vec(&ticket).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),
         })?;
         self.storage
@@ -413,16 +437,25 @@ impl FederationEngine for EmbeddedIdentityEngine {
         issuer: &str,
         external_sub: &str,
     ) -> Result<(), IdentityError> {
-        loop {
-            let (user, unchanged) = self
-                .load_user_row(realm_id, user_id)?
-                .ok_or(IdentityError::UserNotFound)?;
-            let mut link = self.link_write(realm_id, &user, idp_id, issuer, external_sub)?;
-            link.conditions.push(unchanged);
-            if self.write_if(realm_id, &link.conditions, &link.puts, &link.deletes)? {
-                return self.record_link_made(realm_id, idp_id);
-            }
-        }
+        self.link_when((realm_id, user_id), (idp_id, issuer, external_sub), || {
+            Ok(None)
+        })
+    }
+
+    fn link_confirmed_identity(
+        &self,
+        ticket: &crate::identity::federation::ConfirmLinkTicket,
+    ) -> Result<(), IdentityError> {
+        let (realm_id, user_id, outside) = (&ticket.realm_id, &ticket.user_id, &ticket.identity);
+        self.link_when(
+            (realm_id, user_id),
+            (&outside.idp_id, &outside.issuer, &outside.external_sub),
+            || {
+                self.access_unchanged_since(realm_id, user_id, ticket.offered_under)?
+                    .ok_or(IdentityError::FederationInvalidState)
+                    .map(Some)
+            },
+        )
     }
 
     fn unlink_external_identity(

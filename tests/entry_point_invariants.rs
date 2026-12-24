@@ -71,7 +71,7 @@ const FILES_WITH_AN_OWN_ADMIN_CHECK: [&str; 3] = [
     "src/protocol/scim/auth.rs",
 ];
 
-const OPEN_CONSOLE_PAGES: [&str; 14] = [
+const OPEN_CONSOLE_PAGES: [&str; 16] = [
     "GET /admin closure",
     "GET /admin/admin-users/new admin_admin_user_create_alias",
     "GET /admin/forgot-password admin_forgot_password_form",
@@ -80,11 +80,13 @@ const OPEN_CONSOLE_PAGES: [&str; 14] = [
     "GET /admin/login/passkey-begin passkey_login_begin_admin",
     "GET /admin/realms/{realm}/permissions/resolve admin_permissions_resolve_alias",
     "GET /admin/reset-password admin_reset_password_form",
+    "GET /admin/change-email admin_change_link",
     "GET /admin/verify-email admin_verify_email",
     "POST /admin/forgot-password admin_forgot_password_submit",
     "POST /admin/login admin_login_submit",
     "POST /admin/login/passkey-complete passkey_login_complete_admin",
     "POST /admin/reset-password admin_reset_password_submit",
+    "POST /admin/change-email admin_change_link_submit",
     "POST /admin/verify-email admin_verify_email_submit",
 ];
 const OAUTH: &str = "src/protocol/http/oauth.rs";
@@ -537,12 +539,16 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /realms/{realm}/reset-password reset_password_form_scoped",
             "POST /realms/{realm}/reset-password reset_password_submit_scoped",
             "GET /realms/{realm}/magic-link magic_link_page_scoped",
+            "GET /realms/{realm}/change-email change_link",
+            "POST /realms/{realm}/change-email change_link_submit",
             "GET /realms/{realm}/verify-email verify_email_scoped",
             "POST /realms/{realm}/verify-email verify_email_submit_scoped",
             "GET /realms/{realm}/accept-invitation accept_invitation_page_scoped",
             "POST /realms/{realm}/accept-invitation accept_invitation_submit_scoped",
             "GET /admin/login admin_login_form",
             "GET /admin/login/passkey-begin passkey_login_begin_admin",
+            "GET /admin/change-email admin_change_link",
+            "POST /admin/change-email admin_change_link_submit",
             "GET /admin/verify-email admin_verify_email",
             "POST /admin/verify-email admin_verify_email_submit",
             "GET /admin/forgot-password admin_forgot_password_form",
@@ -581,6 +587,8 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /account/applications/{client_id}/revoke revoke_consent",
             "GET /consent/delegations delegations_index",
             "POST /consent/delegations/{delegation_id}/revoke revoke_delegation",
+            "GET /account/email email_page",
+            "POST /account/email email_submit",
             "GET /account/linked-accounts linked_accounts_index",
             "POST /account/linked-accounts/{idp_id}/unlink unlink",
             "GET /federation/begin begin",

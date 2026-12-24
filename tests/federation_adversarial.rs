@@ -172,6 +172,7 @@ async fn confirm_link_ticket_cannot_be_replayed() {
         },
         return_to: "/ui/account".to_string(),
         expires_at: Timestamp::from_micros(i64::MAX),
+        offered_under: uuid::Uuid::nil(),
     };
     h.identity().put_confirm_link_ticket(&ticket).unwrap();
     h.identity().take_confirm_link_ticket(&realm, "t").unwrap();

@@ -107,7 +107,7 @@ impl EmbeddedIdentityEngine {
         };
         stored.discoverable = discoverable;
 
-        self.insert_passkey(realm_id, user_id, &stored)?;
+        self.insert_passkey(realm_id, user_id, &stored, pending.started_under)?;
 
         self.record_audit(
             realm_id,
@@ -143,6 +143,7 @@ impl EmbeddedIdentityEngine {
             user_id: Some(user_id.clone()),
             ceremony_type: CeremonyType::Registration,
             created_at: now,
+            started_under: self.access_generation(realm_id, user_id)?,
         };
         webauthn::seal_challenge(&self.web_cookie_secret()?, &pending)
     }
@@ -166,6 +167,7 @@ impl EmbeddedIdentityEngine {
             user_id: user_id.cloned(),
             ceremony_type: CeremonyType::Authentication,
             created_at: now,
+            started_under: uuid::Uuid::nil(),
         };
         webauthn::seal_challenge(&self.web_cookie_secret()?, &pending)
     }

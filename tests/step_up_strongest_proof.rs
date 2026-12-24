@@ -59,7 +59,7 @@ impl EmailSender for Mailbox {
                 reason: "the mail server is down".to_string(),
             });
         }
-        let mail = format!("{}\n{}", message.to, message.text_body);
+        let mail = format!("{}\n{}\n{}", message.to, message.subject, message.text_body);
         self.0.lock().expect("mailbox").push(mail);
         Ok(())
     }
@@ -925,6 +925,42 @@ async fn unlinking_from_an_old_session_without_a_credential_asks_for_a_sign_in()
     assert_eq!(rig.links(), 1);
 }
 
+#[tokio::test]
+async fn a_passkey_started_before_a_cut_off_is_not_added_after_it() {
+    let rig = rig().await;
+    let identity = rig.h.identity();
+    let options = RegistrationOptions {
+        rp_id: RP_ID.to_string(),
+        discoverable: true,
+    };
+    let challenge = identity
+        .start_webauthn_registration(&rig.realm, &rig.user, &options)
+        .expect("start registration");
+    identity
+        .revoke_all_user_sessions(&rig.realm, &rig.user, None)
+        .expect("end all sessions");
+
+    let key = TestAuthenticator::new(RP_ID);
+    let (client_data, attestation) = key.build_registration_response(&challenge, ORIGIN);
+    let added = identity.complete_webauthn_registration(
+        &rig.realm,
+        &rig.user,
+        &client_data,
+        &attestation,
+        ORIGIN,
+        true,
+        &ClientExtensionResults::default(),
+    );
+
+    assert!(
+        matches!(added, Err(IdentityError::WebAuthnRegistrationFailed { .. })),
+        "{added:?}"
+    );
+    let held = identity.list_webauthn_credentials(&rig.realm, &rig.user);
+    assert!(held.expect("read").is_empty());
+    rig.enrol_passkey();
+}
+
 async fn ask_for(browser: &mut Browser, address: &str, proof: &str) -> (StatusCode, String) {
     let fields = [("new_email", address), ("password", proof)];
     let answer = submit(browser, EMAIL, "_csrf", &fields).await;
@@ -991,6 +1027,8 @@ async fn a_user_changes_the_address_after_a_fresh_proof_and_through_the_new_mail
     let (status, page) = ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     rig.mail_says(ASKED).await;
+    let asked = rig.mail_to("user@example.com").await;
+    assert!(!asked.contains("account changed"), "{asked}");
     assert_eq!(rig.address(), ("user@example.com".to_owned(), false));
 
     let mut elsewhere = Browser::new(rig.app.clone());
@@ -1037,6 +1075,23 @@ async fn a_taken_address_gets_the_same_answer_as_a_free_one() {
     }
     assert_eq!(answers[0].0, StatusCode::OK);
     assert_eq!(answers[0], answers[1]);
+}
+
+#[tokio::test]
+async fn a_user_mails_only_a_few_links_an_hour() {
+    let rig = rig().await;
+    rig.set_password();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    for address in ["a@example.com", "b@example.com", "c@example.com"] {
+        let (status, page) = ask_for(&mut browser, address, PASSWORD).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+    }
+    let (status, page) = ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{page}");
+    assert!(page.contains("Try again in an hour"), "{page}");
+    rig.wait(60 * 60);
+    let (status, page) = ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
 }
 
 #[tokio::test]

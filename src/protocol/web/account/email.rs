@@ -8,7 +8,7 @@ use axum::Form;
 use serde::Deserialize;
 
 use crate::identity::email::{LinkEmail, OutboundCheck, SignInChange};
-use crate::identity::{IdentityError, RealmConfig};
+use crate::identity::IdentityError;
 use crate::protocol::sign_in_change_mail::{notify_address, notify_sign_in_change};
 
 use super::super::auth::{
@@ -134,6 +134,12 @@ pub async fn email_submit(
             *refusal.status_mut() = StatusCode::BAD_REQUEST;
             return refusal;
         }
+        Err(IdentityError::RateLimited) => {
+            let why = "Too many requests to change the address. Try again in an hour.";
+            let mut refusal = page(&state, &session, Some(why.to_string()), None).await;
+            *refusal.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+            return refusal;
+        }
         Err(e) => {
             tracing::warn!(error = %e, "email change: could not be started");
             return internal_error_response();
@@ -157,7 +163,6 @@ async fn mail_link(state: &Arc<WebState>, session: &UiSession, to: &str, token: 
     };
     let realm_id = &session.realm_id;
     let realm = state.identity.get_realm(realm_id).await.ok().flatten();
-    let config = realm.as_ref().map(|realm| realm.config());
     let login = login_url_for_realm(Some(&last_realm_value(&state.identity, realm_id).await));
     let prefix = login.trim_end_matches("/login");
     let base = state.public_base_url();
@@ -170,7 +175,7 @@ async fn mail_link(state: &Arc<WebState>, session: &UiSession, to: &str, token: 
         LinkEmail {
             recipient: to.to_owned(),
             url: format!("{base}{prefix}/change-email?token={token}"),
-            branding: config.and_then(|config: &RealmConfig| config.email_branding.clone()),
+            branding: realm.and_then(|realm| realm.config().email_branding.clone()),
             stored: None,
         },
     );

@@ -513,17 +513,7 @@ async fn confirm_link_submit_impl(
             Ok(proven) => proven,
             Err(refusal) => return refusal,
         };
-    if let Err(e) = state
-        .identity
-        .link_external_identity(
-            &realm_id,
-            &ticket_rec.user_id,
-            &ticket_rec.identity.idp_id,
-            &ticket_rec.identity.issuer,
-            &ticket_rec.identity.external_sub,
-        )
-        .await
-    {
+    if let Err(e) = state.identity.link_confirmed_identity(&ticket_rec).await {
         tracing::warn!(error = %e, "link_external_identity failed");
         return login_error(&realm, link_error_code(&e), None);
     }

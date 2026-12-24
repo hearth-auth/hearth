@@ -975,6 +975,9 @@ identity_facade! {
             issuer: &str,
             external_sub: &str,
         ) -> Result<(), IdentityError>;
+        fn link_confirmed_identity(
+            ticket: &federation::ConfirmLinkTicket,
+        ) -> Result<(), IdentityError>;
         fn unlink_external_identity(
             realm_id: &RealmId,
             user_id: &UserId,

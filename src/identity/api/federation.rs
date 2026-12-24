@@ -61,6 +61,11 @@ pub trait FederationEngine: Send + Sync {
         external_sub: &str,
     ) -> Result<(), IdentityError>;
 
+    fn link_confirmed_identity(
+        &self,
+        ticket: &federation::ConfirmLinkTicket,
+    ) -> Result<(), IdentityError>;
+
     fn unlink_external_identity(
         &self,
         realm_id: &RealmId,

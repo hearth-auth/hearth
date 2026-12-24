@@ -405,6 +405,12 @@ impl EmailService {
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
         let mut msg = templates::render_sign_in_changed(method.sentence(), &branding)?;
+        if method == SignInChange::EmailAsked {
+            msg.subject = format!(
+                "A new email address for your {} account",
+                branding.product_name
+            );
+        }
         msg.to = to.to_string();
         self.sender.send(&msg)
     }

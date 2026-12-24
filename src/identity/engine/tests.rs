@@ -72,6 +72,7 @@ mod session_created_index;
 mod session_fill_race;
 mod session_list_reads;
 mod session_rmw_race;
+mod set_up_after_cut_off;
 mod stale_read_single_use;
 mod user_list_reads;
 mod user_search_index;

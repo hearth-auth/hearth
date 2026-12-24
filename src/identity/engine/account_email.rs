@@ -349,6 +349,17 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             });
         }
 
+        let counted = [
+            format!("change|{}", user_id.as_uuid()),
+            format!("change|{normalized}"),
+        ];
+        for counted in &counted {
+            self.check_registration_rate_limit(realm_id, counted, None)?;
+        }
+        for counted in &counted {
+            self.record_registration_attempt(realm_id, counted, None);
+        }
+
         let new_email_key = keys::encode_user_email(&normalized);
         if self
             .storage

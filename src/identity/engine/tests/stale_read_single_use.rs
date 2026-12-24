@@ -342,6 +342,7 @@ fn a_confirm_link_ticket_is_taken_once_despite_a_stale_read() {
             },
             return_to: "/ui/account".to_string(),
             expires_at: f.engine.clock.now().add_micros(600_000_000),
+            offered_under: uuid::Uuid::nil(),
         })
         .expect("put ticket");
     f.engine

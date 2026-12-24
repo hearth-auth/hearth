@@ -7,4 +7,4 @@
 
 - [x] 2.1 The token is bound to the access of the user; a directory account is refused.
 - [x] 2.2 The form on the account page, the page of the link, two messages.
-- [ ] 2.3 Guide.
+- [x] 2.3 Guide.
