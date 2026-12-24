@@ -139,12 +139,12 @@ jobs:
           registry-url: "https://registry.npmjs.org"
 
       # Node 20 bundles npm 10, which predates OIDC trusted publishing.
-      # Pinned to the 11.x line (GA audit): `npm@latest` became npm 12, whose
+      # Pinned to one 11.x release (GA audit): `npm@latest` became npm 12, whose
       # engines require Node ^22.22.2, so on this Node 20 job the upgrade died
       # with EBADENGINE and the sdk-ts-v1.6.9..v1.6.11 publishes all failed
       # here. 11.x supports Node ^20.17 and has OIDC trusted publishing.
       - name: Upgrade npm for OIDC trusted publishing (>= 11.5.1)
-        run: npm install -g --ignore-scripts "npm@^11.5.1"
+        run: npm install -g --ignore-scripts "npm@11.21.3"
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:

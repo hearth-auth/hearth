@@ -1,4 +1,5 @@
 use hearth_test_support::poll;
+use hearth_test_support::ports::free_port;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -54,19 +55,6 @@ fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf,
         leafs.push((cert_path, key_path));
     }
     (ca_path, leafs)
-}
-
-fn pick_free_loopback_ports(n: usize) -> Vec<u16> {
-    use std::net::TcpListener;
-    let mut ports = Vec::with_capacity(n);
-    let mut listeners = Vec::with_capacity(n);
-    for _ in 0..n {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        ports.push(l.local_addr().unwrap().port());
-        listeners.push(l);
-    }
-    drop(listeners);
-    ports
 }
 
 struct Node {
@@ -202,7 +190,7 @@ impl LeaderOnly {
     async fn start(clock: &Arc<FakeClock>, wrap: &StorageWrap, seed: Option<&Path>) -> Self {
         let tempdir = tempfile::tempdir().unwrap();
         let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), 3);
-        let ports = pick_free_loopback_ports(3);
+        let ports = [(); 3].map(|()| free_port());
 
         let mut engines = Vec::with_capacity(3);
         let mut handles = Vec::with_capacity(3);
@@ -789,7 +777,7 @@ async fn cold_cluster_nodes(
     Vec<Arc<PeerFaults>>,
 ) {
     let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), n);
-    let ports = pick_free_loopback_ports(n);
+    let ports: Vec<u16> = (0..n).map(|_| free_port()).collect();
     let addrs: Vec<String> = ports.iter().map(|p| format!("127.0.0.1:{p}")).collect();
 
     let mut engines: Vec<Arc<ClusterEngine>> = Vec::with_capacity(n);

@@ -2,6 +2,9 @@ use askama::Template;
 
 use super::templates::Flash;
 
+pub(crate) const PASSWORD_LEAKED: &str =
+    "This password appears in a known data leak. Choose a different one.";
+
 #[derive(Template)]
 #[template(path = "ui/errors/not_found.html")]
 pub(crate) struct NotFoundTemplate {

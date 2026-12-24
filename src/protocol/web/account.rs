@@ -19,7 +19,10 @@ use crate::identity::{
 use crate::protocol::client_info::PeerAddr;
 use crate::protocol::step_up::{step_up_error_response, StepUpProofBody};
 
-use super::auth::{verify_csrf_form_field, CsrfToken, FirstFactor, UiSession};
+use super::auth::{
+    last_realm_value, login_url_for_realm, verify_csrf_form_field, CsrfToken, FirstFactor,
+    UiSession,
+};
 use super::handlers::{verify_code, CodeCheck};
 use super::templates::{render, Flash};
 use super::WebState;
@@ -70,7 +73,6 @@ impl AccountIndexTemplate {
         session: &UiSession,
         mfa_enabled: bool,
         passkey_credentials: Vec<PasskeyRow>,
-        flash: Option<Flash>,
         password_error: Option<String>,
         is_admin: bool,
         product_name: String,
@@ -85,7 +87,7 @@ impl AccountIndexTemplate {
             active: "account",
             user_email: Some(session.user_email.clone()),
             is_admin,
-            flash,
+            flash: None,
             csrf: session.csrf.clone(),
             narrow: true,
             product_name,
@@ -109,7 +111,6 @@ pub async fn account_index(State(state): State<Arc<WebState>>, session: UiSessio
         &session,
         mfa_enabled,
         passkey_credentials,
-        None,
         None,
         admin,
         state.product_name.clone(),
@@ -229,7 +230,7 @@ pub async fn account_change_password(
                 crate::identity::email::SignInChange::Password,
             )
             .await;
-            render_with_flash(&state, &session, Flash::success("Password changed.")).await
+            sign_in_again(&state, &session, "password_changed").await
         }
         Err(IdentityError::InvalidCredential { .. }) => {
             render_with_password_error(&state, &session, "Current password is incorrect.").await
@@ -244,6 +245,18 @@ pub async fn account_change_password(
         ),
         Err(IdentityError::InvalidInput { reason }) => {
             render_with_password_error(&state, &session, &reason).await
+        }
+        Err(IdentityError::PasswordCompromised) => {
+            render_with_password_error(&state, &session, super::handlers_common::PASSWORD_LEAKED)
+                .await
+        }
+        Err(IdentityError::PasswordReused) => {
+            render_with_password_error(
+                &state,
+                &session,
+                "That password has been used before. Please choose a different one.",
+            )
+            .await
         }
         Err(IdentityError::KdfOverloaded { retry_after }) => {
             super::handlers::kdf_shed_html_response(
@@ -288,7 +301,6 @@ async fn render_with_password_error(
         session,
         mfa_enabled,
         passkey_credentials,
-        None,
         Some(msg.to_string()),
         admin,
         state.product_name.clone(),
@@ -301,29 +313,10 @@ async fn render_with_password_error(
     render(&tmpl)
 }
 
-async fn render_with_flash(state: &Arc<WebState>, session: &UiSession, flash: Flash) -> Response {
-    let mfa_enabled = state
-        .identity
-        .mfa_enabled(&session.realm_id, &session.user_id)
-        .await
-        .unwrap_or(false);
-    let passkey_credentials = load_passkey_rows(state, session).await;
-    let admin = super::handlers::is_admin(state, session);
-    let mut tmpl = AccountIndexTemplate::new(
-        session,
-        mfa_enabled,
-        passkey_credentials,
-        Some(flash),
-        None,
-        admin,
-        state.product_name.clone(),
-        state.logo_url.clone(),
-    );
-    tmpl.step_up = step_up::StepUpView::load(state, session, "/ui/account").await;
-    tmpl.set_password_url = set_password_url(state, session).await;
-    tmpl.realm_theme_url = state.realm_theme_url();
-    tmpl.inline_theme_css = state.inline_theme_css();
-    render(&tmpl)
+pub(super) async fn sign_in_again(state: &WebState, session: &UiSession, notice: &str) -> Response {
+    let realm = last_realm_value(&state.identity, &session.realm_id).await;
+    let sign_in = login_url_for_realm(Some(&realm));
+    Redirect::to(&format!("{sign_in}?notice={notice}")).into_response()
 }
 
 fn audit_password_changed(state: &Arc<WebState>, session: &UiSession) {
@@ -810,7 +803,7 @@ pub async fn totp_disable(
             };
             mail_totp_change(&state, &session, change).await;
             audit_mfa_event(&state, &session, "mfa_disable", Some(proof));
-            Redirect::to("/ui/account").into_response()
+            sign_in_again(&state, &session, "totp_removed").await
         }
         Err(e) => {
             tracing::warn!(error = %e, "disable_mfa failed");
@@ -899,7 +892,7 @@ pub async fn totp_regenerate_codes(
     let admin = super::handlers::is_admin(&state, &session);
     let mut tmpl = TotpEnrollTemplate::new(
         &session,
-        false,
+        true,
         String::new(),
         String::new(),
         String::new(),

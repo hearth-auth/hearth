@@ -3716,3 +3716,32 @@ async fn restore_refuses_a_member_whose_chunks_are_reordered_removed_or_cut() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_backup_holds_every_role_of_a_realm_with_more_than_two_pages_of_them() {
+    let src = common::TestHarness::in_process()
+        .await
+        .expect("src harness");
+    let (realm, _email, _password) = seeded_realm(&src);
+    let created: Vec<_> = (0..1_100)
+        .map(|n| {
+            let request = hearth::rbac::CreateRoleRequest {
+                name: format!("team.role-{n}"),
+                ..Default::default()
+            };
+            src.rbac().create_role(&realm, &request).expect("role")
+        })
+        .collect();
+
+    let archive = export_realm_to_file(&src, &realm, &ExportOptions::default());
+    let dst = common::TestHarness::in_process()
+        .await
+        .expect("dst harness");
+    let (restored, report) = restore_into(&dst, &archive, &realm_slug(&src, &realm));
+
+    assert_eq!((report.roles.skipped, report.roles.errored), (0, 0));
+    for role in created {
+        let found = dst.rbac().get_role(&restored, &role.id).expect("read");
+        assert_eq!(found, Some(role));
+    }
+}

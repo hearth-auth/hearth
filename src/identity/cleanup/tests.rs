@@ -17,6 +17,7 @@ fn fake_clock(micros: i64) -> FakeClock {
     FakeClock::new(Timestamp::from_micros(micros))
 }
 
+const ALL: usize = usize::MAX;
 const T0: i64 = 1_700_000_000_000_000;
 const ONE_HOUR: i64 = 3_600_000_000;
 const TEN_MINUTES: i64 = 600_000_000;
@@ -55,7 +56,7 @@ fn sweep_auth_codes_deletes_expired() {
         .expect("put");
 
     let config = CleanupConfig::default();
-    let stats = sweep_expired(&realm, &s, &clock, &config);
+    let stats = sweep_expired(&realm, &s, &clock, &config, &[]);
     assert_eq!(stats.auth_codes_deleted, 1);
     assert!(s.get(&realm, &key).expect("get").is_none());
 }
@@ -94,7 +95,7 @@ fn sweep_auth_codes_keeps_valid() {
         .expect("put");
 
     let config = CleanupConfig::default();
-    let stats = sweep_expired(&realm, &s, &clock, &config);
+    let stats = sweep_expired(&realm, &s, &clock, &config, &[]);
     assert_eq!(stats.auth_codes_deleted, 0);
     assert!(s.get(&realm, &key).expect("get").is_some());
 }
@@ -136,7 +137,7 @@ fn sweep_device_codes_deletes_expired() {
     s.put(&realm, &uc_key, b"dch1").expect("put");
 
     let config = CleanupConfig::default();
-    let stats = sweep_expired(&realm, &s, &clock, &config);
+    let stats = sweep_expired(&realm, &s, &clock, &config, &[]);
     assert_eq!(stats.device_codes_deleted, 1);
     assert!(s.get(&realm, &dc_key).expect("get").is_none());
     assert!(s.get(&realm, &uc_key).expect("get").is_none());
@@ -177,7 +178,7 @@ fn sweep_device_codes_keeps_valid() {
     .expect("put");
 
     let config = CleanupConfig::default();
-    let stats = sweep_expired(&realm, &s, &clock, &config);
+    let stats = sweep_expired(&realm, &s, &clock, &config, &[]);
     assert_eq!(stats.device_codes_deleted, 0);
     assert!(s.get(&realm, &dc_key).expect("get").is_some());
 }
@@ -218,7 +219,7 @@ fn sweep_pending_tickets_deletes_expired() {
     .expect("put");
 
     let config = CleanupConfig::default();
-    let stats = sweep_expired(&realm, &s, &clock, &config);
+    let stats = sweep_expired(&realm, &s, &clock, &config, &[]);
     assert_eq!(stats.pending_tickets_deleted, 1);
     assert!(s.get(&realm, &key).expect("get").is_none());
 }
@@ -259,7 +260,7 @@ fn sweep_pending_tickets_keeps_valid() {
     .expect("put");
 
     let config = CleanupConfig::default();
-    let stats = sweep_expired(&realm, &s, &clock, &config);
+    let stats = sweep_expired(&realm, &s, &clock, &config, &[]);
     assert_eq!(stats.pending_tickets_deleted, 0);
     assert!(s.get(&realm, &key).expect("get").is_some());
 }
@@ -295,7 +296,7 @@ fn sweep_grant_families_deletes_expired() {
     .expect("put");
 
     let config = CleanupConfig::default();
-    let stats = sweep_expired(&realm, &s, &clock, &config);
+    let stats = sweep_expired(&realm, &s, &clock, &config, &[]);
     assert_eq!(stats.grant_families_deleted, 1);
     assert!(s.get(&realm, &key).expect("get").is_none());
 }
@@ -333,7 +334,7 @@ fn sweep_grant_families_deletes_revoked_when_expired() {
     s.put(&realm, &tombstone, &[]).expect("put tombstone");
 
     let config = CleanupConfig::default();
-    let stats = sweep_expired(&realm, &s, &clock, &config);
+    let stats = sweep_expired(&realm, &s, &clock, &config, &[]);
     assert_eq!(stats.grant_families_deleted, 1);
     assert!(s.get(&realm, &key).expect("get").is_none());
     assert!(
@@ -375,7 +376,7 @@ fn sweep_grant_families_keeps_valid() {
     s.put(&realm, &tombstone, &[]).expect("put tombstone");
 
     let config = CleanupConfig::default();
-    let stats = sweep_expired(&realm, &s, &clock, &config);
+    let stats = sweep_expired(&realm, &s, &clock, &config, &[]);
     assert_eq!(stats.grant_families_deleted, 0);
     assert!(s.get(&realm, &key).expect("get").is_some());
     assert!(
@@ -423,7 +424,7 @@ fn sweep_respects_max_per_type() {
         max_per_type: 3,
         ..Default::default()
     };
-    let stats = sweep_expired(&realm, &s, &clock, &config);
+    let stats = sweep_expired(&realm, &s, &clock, &config, &[]);
     assert_eq!(stats.auth_codes_deleted, 3);
 }
 
@@ -455,8 +456,23 @@ fn expired_family_bytes(realm: &RealmId, id: &str) -> Vec<u8> {
     serde_json::to_vec(&family).expect("serialize")
 }
 
+fn rounds_until_finished(
+    realm: &RealmId,
+    s: &EmbeddedStorageEngine,
+    clock: &FakeClock,
+    config: &CleanupConfig,
+) -> Vec<CleanupStats> {
+    let mut rounds = Vec::new();
+    loop {
+        rounds.push(sweep_expired(realm, s, clock, config, &[]));
+        if rounds.last().is_none_or(|r| r.unfinished.is_empty()) {
+            return rounds;
+        }
+    }
+}
+
 #[test]
-fn one_sweep_deletes_every_expired_grant_family_whatever_max_per_type() {
+fn sweeps_until_finished_delete_every_expired_grant_family() {
     let (s, _dir) = storage();
     let realm = RealmId::generate();
     for i in 0..5 {
@@ -467,9 +483,10 @@ fn one_sweep_deletes_every_expired_grant_family_whatever_max_per_type() {
         ..Default::default()
     };
 
-    let stats = sweep_expired(&realm, &s, &fake_clock(T0 + 2 * ONE_HOUR), &config);
+    let rounds = rounds_until_finished(&realm, &s, &fake_clock(T0 + 2 * ONE_HOUR), &config);
 
-    assert_eq!(stats.grant_families_deleted, 5);
+    let deleted: Vec<u64> = rounds.iter().map(|r| r.grant_families_deleted).collect();
+    assert_eq!(deleted, [2, 2, 1]);
     for i in 0..5 {
         let key = keys::encode_grant_family(&format!("fam-{i}"));
         assert!(s.get(&realm, &key).expect("get").is_none(), "fam-{i}");
@@ -477,7 +494,7 @@ fn one_sweep_deletes_every_expired_grant_family_whatever_max_per_type() {
 }
 
 #[test]
-fn one_sweep_reclaims_every_orphaned_session_family_row_whatever_max_per_type() {
+fn sweeps_until_finished_reclaim_every_orphaned_session_family_row() {
     let (s, _dir) = storage();
     let realm = RealmId::generate();
     let session_id = crate::core::SessionId::generate();
@@ -492,9 +509,13 @@ fn one_sweep_reclaims_every_orphaned_session_family_row_whatever_max_per_type() 
         ..Default::default()
     };
 
-    let stats = sweep_expired(&realm, &s, &fake_clock(T0), &config);
+    let rounds = rounds_until_finished(&realm, &s, &fake_clock(T0), &config);
 
-    assert_eq!(stats.session_family_rows_deleted, 5);
+    let deleted: Vec<u64> = rounds
+        .iter()
+        .map(|r| r.session_family_rows_deleted)
+        .collect();
+    assert_eq!(deleted, [2, 2, 1]);
     for row in &rows {
         assert!(s.get(&realm, row).expect("get").is_none());
     }
@@ -540,6 +561,7 @@ fn a_sweep_deletes_each_chunk_of_expired_rows_in_one_durable_write() {
         &s,
         &fake_clock(T0 + 2 * ONE_HOUR),
         &CleanupConfig::default(),
+        &[],
     );
 
     let n_rows = n as u64;
@@ -588,7 +610,7 @@ fn sweep_jar_jtis_deletes_expired_keeps_active() {
     seed_jar_jti(&s, &realm, "expired-2", NOW_SECS - 3600);
     seed_jar_jti(&s, &realm, "active-1", NOW_SECS + 300);
 
-    let deleted = sweep_jar_jtis(&realm, &s, NOW_SECS).expect("sweep");
+    let deleted = sweep_jar_jtis(&realm, &s, NOW_SECS, ALL).expect("sweep");
     assert_eq!(deleted, 2, "both expired entries must be removed");
 
     assert!(
@@ -616,7 +638,7 @@ fn sweep_delegation_parent_index_deletes_rows_of_expired_children() {
     s.put(&realm, &live, &(NOW_SECS + 300).to_le_bytes())
         .expect("put live");
 
-    let deleted = sweep_delegation_parent_index(&realm, &s, NOW_SECS).expect("sweep");
+    let deleted = sweep_delegation_parent_index(&realm, &s, NOW_SECS, ALL).expect("sweep");
     assert_eq!(deleted, 1, "only the expired child's row is removed");
     assert!(s.get(&realm, &expired).expect("get").is_none());
     assert!(s.get(&realm, &live).expect("get").is_some());
@@ -641,7 +663,7 @@ fn sweep_aat_records_deletes_records_of_expired_aats() {
     )
     .expect("put live");
 
-    let deleted = sweep_aat_records(&realm, &s, NOW_SECS).expect("sweep");
+    let deleted = sweep_aat_records(&realm, &s, NOW_SECS, ALL).expect("sweep");
     assert_eq!(deleted, 1, "only the expired AAT's record is removed");
     assert!(s.get(&realm, &expired).expect("get").is_none());
     assert!(s.get(&realm, &live).expect("get").is_some());
@@ -654,7 +676,7 @@ fn sweep_jar_jtis_boundary_at_exactly_now_is_expired() {
 
     seed_jar_jti(&s, &realm, "boundary", NOW_SECS);
 
-    let deleted = sweep_jar_jtis(&realm, &s, NOW_SECS).expect("sweep boundary");
+    let deleted = sweep_jar_jtis(&realm, &s, NOW_SECS, ALL).expect("sweep boundary");
     assert_eq!(deleted, 1, "entry expiring exactly at now must be evicted");
 }
 
@@ -662,7 +684,7 @@ fn sweep_jar_jtis_boundary_at_exactly_now_is_expired() {
 fn sweep_jar_jtis_empty_realm_is_ok() {
     let (s, _dir) = storage();
     let realm = RealmId::generate();
-    let deleted = sweep_jar_jtis(&realm, &s, NOW_SECS).expect("sweep empty");
+    let deleted = sweep_jar_jtis(&realm, &s, NOW_SECS, ALL).expect("sweep empty");
     assert_eq!(deleted, 0);
 }
 
@@ -675,10 +697,10 @@ fn sweep_jar_jtis_isolated_across_realms() {
     seed_jar_jti(&s, &realm_a, "jti-expired", NOW_SECS - 1);
     seed_jar_jti(&s, &realm_b, "jti-active", NOW_SECS + 86400);
 
-    let deleted_a = sweep_jar_jtis(&realm_a, &s, NOW_SECS).expect("sweep realm_a");
+    let deleted_a = sweep_jar_jtis(&realm_a, &s, NOW_SECS, ALL).expect("sweep realm_a");
     assert_eq!(deleted_a, 1);
 
-    let deleted_b = sweep_jar_jtis(&realm_b, &s, NOW_SECS).expect("sweep realm_b");
+    let deleted_b = sweep_jar_jtis(&realm_b, &s, NOW_SECS, ALL).expect("sweep realm_b");
     assert_eq!(deleted_b, 0, "realm_b entry must be untouched");
     assert!(s
         .get(&realm_b, &keys::encode_jar_jti("jti-active"))
@@ -696,7 +718,7 @@ fn sweep_expired_includes_jar_jtis() {
     seed_jar_jti(&s, &realm, "jar-expired", expires_at_secs);
 
     let config = CleanupConfig::default();
-    let stats = sweep_expired(&realm, &s, &clock, &config);
+    let stats = sweep_expired(&realm, &s, &clock, &config, &[]);
     assert_eq!(
         stats.jar_jtis_deleted, 1,
         "sweep_expired must include JAR JTI sweep"
@@ -737,7 +759,7 @@ fn sweep_consumed_markers_deletes_expired_keeps_active_for_every_kind() {
         seed_marker(&s, &realm, key, NOW_SECS + 1);
     }
 
-    let deleted = sweep_consumed_markers(&realm, &s, NOW_SECS).expect("sweep");
+    let deleted = sweep_consumed_markers(&realm, &s, NOW_SECS, ALL).expect("sweep");
     assert_eq!(deleted, 7, "exactly the markers at or past expiry go");
     for key in &expired {
         assert!(s.get(&realm, key).expect("get").is_none(), "{key:?} kept");
@@ -754,7 +776,7 @@ fn sweep_consumed_markers_keeps_a_marker_it_cannot_date() {
     let key = keys::encode_consumed_par("undatable");
     s.put(&realm, &key, b"1").expect("put");
 
-    let deleted = sweep_consumed_markers(&realm, &s, NOW_SECS).expect("sweep");
+    let deleted = sweep_consumed_markers(&realm, &s, NOW_SECS, ALL).expect("sweep");
     assert_eq!(deleted, 0);
     assert!(s.get(&realm, &key).expect("get").is_some());
 }
@@ -769,7 +791,7 @@ fn sweep_consumed_markers_is_realm_scoped() {
     seed_marker(&s, &realm_b, &key, NOW_SECS - 1);
 
     assert_eq!(
-        sweep_consumed_markers(&realm_a, &s, NOW_SECS).expect("sweep a"),
+        sweep_consumed_markers(&realm_a, &s, NOW_SECS, ALL).expect("sweep a"),
         1
     );
     assert!(
@@ -784,7 +806,7 @@ fn sweep_expired_includes_consumed_markers() {
     let realm = RealmId::generate();
     let clock = fake_clock(T0 + ONE_HOUR);
     let now_secs = (T0 + ONE_HOUR) / 1_000_000;
-    seed_marker(&s, &realm, &keys::encode_consumed_par("gone"), now_secs - 1);
+    seed_marker(&s, &realm, &keys::encode_consumed_par("gone"), now_secs - 3);
     seed_marker(
         &s,
         &realm,
@@ -792,7 +814,7 @@ fn sweep_expired_includes_consumed_markers() {
         now_secs + 60,
     );
 
-    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default());
+    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default(), &[]);
     assert_eq!(stats.consumed_markers_deleted, 1);
     assert_eq!(stats.errors, 0);
     assert!(stats.total_deleted() >= 1);
@@ -816,7 +838,7 @@ fn sweep_client_assertion_jtis_deletes_expired_keeps_active() {
     seed_ca_jti(&s, &realm, "ca-boundary", NOW_SECS);
     seed_ca_jti(&s, &realm, "ca-active", NOW_SECS + 1);
 
-    let deleted = sweep_client_assertion_jtis(&realm, &s, NOW_SECS).expect("sweep");
+    let deleted = sweep_client_assertion_jtis(&realm, &s, NOW_SECS, ALL).expect("sweep");
     assert_eq!(
         deleted, 2,
         "expired and exactly-now entries must be removed"
@@ -845,7 +867,7 @@ fn sweep_client_assertion_jtis_leaves_legacy_and_malformed_rows() {
     let legacy = keys::encode_client_assertion_jti("ca-legacy");
     s.put(&realm, &legacy, b"1").expect("put legacy");
 
-    let deleted = sweep_client_assertion_jtis(&realm, &s, NOW_SECS).expect("sweep");
+    let deleted = sweep_client_assertion_jtis(&realm, &s, NOW_SECS, ALL).expect("sweep");
     assert_eq!(deleted, 1, "only the expiry-carrying row is reclaimable");
     assert!(
         s.get(&realm, &legacy).expect("get").is_some(),
@@ -863,7 +885,7 @@ fn sweep_client_assertion_jtis_isolated_across_realms() {
     seed_ca_jti(&s, &realm_b, "ca-b", NOW_SECS - 1);
 
     assert_eq!(
-        sweep_client_assertion_jtis(&realm_a, &s, NOW_SECS).expect("sweep a"),
+        sweep_client_assertion_jtis(&realm_a, &s, NOW_SECS, ALL).expect("sweep a"),
         1
     );
     assert!(
@@ -884,7 +906,7 @@ fn sweep_expired_includes_client_assertion_jtis() {
     seed_ca_jti(&s, &realm, "ca-expired", now_secs - 60);
     seed_ca_jti(&s, &realm, "ca-live", now_secs + 60);
 
-    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default());
+    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default(), &[]);
     assert_eq!(
         stats.client_assertion_jtis_deleted, 1,
         "sweep_expired must include the client-assertion JTI sweep"
@@ -907,7 +929,7 @@ fn sweep_dpop_jtis_deletes_expired_keeps_active() {
     seed_dpop_jti(&s, &realm, "dpop-expired-2", NOW_SECS - 3600);
     seed_dpop_jti(&s, &realm, "dpop-active-1", NOW_SECS + 120);
 
-    let deleted = sweep_dpop_jtis(&realm, &s, NOW_SECS).expect("sweep");
+    let deleted = sweep_dpop_jtis(&realm, &s, NOW_SECS, ALL).expect("sweep");
     assert_eq!(deleted, 2, "both expired entries must be removed");
 
     assert!(
@@ -931,7 +953,7 @@ fn sweep_dpop_jtis_boundary_at_exactly_now_is_expired() {
 
     seed_dpop_jti(&s, &realm, "dpop-boundary", NOW_SECS);
 
-    let deleted = sweep_dpop_jtis(&realm, &s, NOW_SECS).expect("sweep boundary");
+    let deleted = sweep_dpop_jtis(&realm, &s, NOW_SECS, ALL).expect("sweep boundary");
     assert_eq!(deleted, 1, "entry expiring exactly at now must be evicted");
 }
 
@@ -939,7 +961,7 @@ fn sweep_dpop_jtis_boundary_at_exactly_now_is_expired() {
 fn sweep_dpop_jtis_empty_realm_is_ok() {
     let (s, _dir) = storage();
     let realm = RealmId::generate();
-    let deleted = sweep_dpop_jtis(&realm, &s, NOW_SECS).expect("sweep empty");
+    let deleted = sweep_dpop_jtis(&realm, &s, NOW_SECS, ALL).expect("sweep empty");
     assert_eq!(deleted, 0);
 }
 
@@ -952,10 +974,10 @@ fn sweep_dpop_jtis_isolated_across_realms() {
     seed_dpop_jti(&s, &realm_a, "jti-expired", NOW_SECS - 1);
     seed_dpop_jti(&s, &realm_b, "jti-active", NOW_SECS + 86400);
 
-    let deleted_a = sweep_dpop_jtis(&realm_a, &s, NOW_SECS).expect("sweep realm_a");
+    let deleted_a = sweep_dpop_jtis(&realm_a, &s, NOW_SECS, ALL).expect("sweep realm_a");
     assert_eq!(deleted_a, 1);
 
-    let deleted_b = sweep_dpop_jtis(&realm_b, &s, NOW_SECS).expect("sweep realm_b");
+    let deleted_b = sweep_dpop_jtis(&realm_b, &s, NOW_SECS, ALL).expect("sweep realm_b");
     assert_eq!(deleted_b, 0, "realm_b entry must be untouched");
 }
 
@@ -969,7 +991,7 @@ fn sweep_expired_includes_dpop_jtis() {
     seed_dpop_jti(&s, &realm, "dpop-expired", expires_at_secs);
 
     let config = CleanupConfig::default();
-    let stats = sweep_expired(&realm, &s, &clock, &config);
+    let stats = sweep_expired(&realm, &s, &clock, &config, &[]);
     assert_eq!(
         stats.dpop_jtis_deleted, 1,
         "sweep_expired must include DPoP JTI sweep"
@@ -987,7 +1009,7 @@ fn sweep_jar_jtis_malformed_and_legacy_entries_are_skipped() {
     let bad_key = keys::encode_jar_jti("malformed-jti");
     s.put(&realm, &bad_key, b"bad").expect("put malformed");
 
-    let deleted = sweep_jar_jtis(&realm, &s, NOW_SECS).expect("sweep with legacy/malformed");
+    let deleted = sweep_jar_jtis(&realm, &s, NOW_SECS, ALL).expect("sweep with legacy/malformed");
     assert_eq!(deleted, 1, "only the valid expired entry should be deleted");
     assert!(
         s.get(&realm, &legacy_key).expect("get").is_some(),
@@ -1038,7 +1060,7 @@ fn sweep_saml_states_deletes_expired_keeps_active() {
     seed_saml_state(&s, &realm, "stale-2", NOW_SECS - 7200);
     seed_saml_state(&s, &realm, "fresh-1", NOW_SECS - 30);
 
-    let deleted = sweep_saml_states(&realm, &s, NOW_SECS).expect("sweep");
+    let deleted = sweep_saml_states(&realm, &s, NOW_SECS, ALL).expect("sweep");
     assert_eq!(deleted, 2, "both expired state bags must be removed");
     assert!(
         s.get(&realm, &keys::encode_saml_state_key("stale-1"))
@@ -1063,7 +1085,7 @@ fn sweep_saml_assertions_deletes_expired_keeps_active() {
     seed_saml_assertion(&s, &realm, &idp, "_a-expired", NOW_SECS - 1);
     seed_saml_assertion(&s, &realm, &idp, "_a-active", NOW_SECS + 300);
 
-    let deleted = sweep_saml_assertions(&realm, &s, NOW_SECS).expect("sweep");
+    let deleted = sweep_saml_assertions(&realm, &s, NOW_SECS, ALL).expect("sweep");
     assert_eq!(deleted, 1, "only the expired replay sentinel is reclaimed");
     assert!(
         s.get(&realm, &keys::encode_saml_assertion_id(&idp, "_a-active"))
@@ -1084,11 +1106,11 @@ fn sweep_saml_key_spaces_are_isolated_across_realms() {
     seed_saml_assertion(&s, &realm_b, &idp, "_a-other", NOW_SECS - 1);
 
     assert_eq!(
-        sweep_saml_states(&realm_a, &s, NOW_SECS).expect("sweep states"),
+        sweep_saml_states(&realm_a, &s, NOW_SECS, ALL).expect("sweep states"),
         0
     );
     assert_eq!(
-        sweep_saml_assertions(&realm_a, &s, NOW_SECS).expect("sweep assertions"),
+        sweep_saml_assertions(&realm_a, &s, NOW_SECS, ALL).expect("sweep assertions"),
         0
     );
     assert!(
@@ -1110,7 +1132,7 @@ fn sweep_expired_includes_saml_key_spaces() {
     seed_saml_state(&s, &realm, "stale", now_secs - 7200);
     seed_saml_assertion(&s, &realm, &idp, "_a-expired", now_secs - 60);
 
-    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default());
+    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default(), &[]);
     assert_eq!(
         stats.saml_states_deleted, 1,
         "sweep_expired must reclaim expired SAML request state"
@@ -1129,7 +1151,7 @@ fn sweep_expired_reclaims_expired_revoked_jtis() {
     let now_secs = (T0 + ONE_HOUR) / 1_000_000;
 
     let stale = keys::encode_revoked_jti("jti-stale");
-    s.put(&realm, &stale, &(now_secs - 1).to_le_bytes())
+    s.put(&realm, &stale, &(now_secs - 3).to_le_bytes())
         .expect("put stale");
     let live = keys::encode_revoked_jti("jti-live");
     s.put(&realm, &live, &(now_secs + 3600).to_le_bytes())
@@ -1137,7 +1159,7 @@ fn sweep_expired_reclaims_expired_revoked_jtis() {
     let legacy = keys::encode_revoked_jti("jti-legacy");
     s.put(&realm, &legacy, b"1").expect("put legacy");
 
-    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default());
+    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default(), &[]);
 
     assert_eq!(
         stats.revoked_jtis_deleted, 1,
@@ -1191,7 +1213,7 @@ fn sweep_expired_reclaims_orphaned_session_family_index_rows() {
     let orphan_row = keys::encode_session_grant_family(&session_id, "fam-gone");
     s.put(&realm, &orphan_row, &[]).expect("put orphan row");
 
-    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default());
+    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default(), &[]);
 
     assert_eq!(
         stats.session_family_rows_deleted, 1,
@@ -1226,7 +1248,7 @@ fn a_session_parent_link_goes_with_its_token_session() {
         .expect("put link");
     }
 
-    let deleted = sweep_session_parent_links(&realm, &s).expect("sweep");
+    let deleted = sweep_session_parent_links(&realm, &s, ALL).expect("sweep");
 
     assert_eq!(deleted, 1, "only the link whose token session is gone");
     assert!(
@@ -1262,7 +1284,7 @@ fn the_session_family_sweep_caches_none_of_the_families_it_checks() {
     s.flush_memtable().expect("flush");
     let before = s.cache_footprint();
 
-    let deleted = sweep_session_family_index(&realm, &s).expect("sweep");
+    let deleted = sweep_session_family_index(&realm, &s, ALL).expect("sweep");
 
     assert_eq!(deleted, 0, "every family exists, so no index row goes");
     assert_eq!(
@@ -1280,7 +1302,10 @@ fn sweep_expired_removes_abandoned_provider_sign_ins_and_keeps_open_ones() {
     let realm = RealmId::generate();
     let clock = fake_clock(T0 + ONE_HOUR);
     let mut kept = Vec::new();
-    for (name, expires_at) in [("old", T0 + ONE_HOUR - 1), ("open", T0 + ONE_HOUR + 1)] {
+    for (name, expires_at) in [
+        ("old", T0 + ONE_HOUR - EXPIRY_MARGIN_MICROS - 1),
+        ("open", T0 + ONE_HOUR - EXPIRY_MARGIN_MICROS + 1),
+    ] {
         let bag = serde_json::to_vec(&StateBag {
             state_token: name.to_string(),
             realm_id: realm.clone(),
@@ -1301,7 +1326,7 @@ fn sweep_expired_removes_abandoned_provider_sign_ins_and_keeps_open_ones() {
         kept = vec![state, confirm];
     }
 
-    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default());
+    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default(), &[]);
 
     assert_eq!(stats.federation_states_deleted, 2, "{stats:?}");
     for key in kept {
@@ -1338,9 +1363,9 @@ fn a_reservation_of_a_deleted_user_goes_after_90_days() {
     reserve(&s, &realm, "over", T0, false);
     reserve(&s, &realm, "holds", T0 + 1, false);
     reserve(&s, &realm, "user-exists", T0, true);
-    let clock = fake_clock(T0 + ninety_days);
+    let clock = fake_clock(T0 + ninety_days + EXPIRY_MARGIN_MICROS);
 
-    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default());
+    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default(), &[]);
 
     assert_eq!(stats.email_reservations_deleted, 1, "{stats:?}");
     assert_eq!(reserved(&s, &realm), ["holds", "user-exists"]);
@@ -1359,8 +1384,32 @@ fn one_run_deletes_at_most_max_per_type_reservations() {
         ..CleanupConfig::default()
     };
 
-    sweep_expired(&realm, &s, &clock, &config);
+    sweep_expired(&realm, &s, &clock, &config, &[]);
     assert_eq!(reserved(&s, &realm), ["c"]);
-    sweep_expired(&realm, &s, &clock, &config);
+    sweep_expired(&realm, &s, &clock, &config, &[]);
     assert_eq!(reserved(&s, &realm), Vec::<String>::new());
+}
+
+#[test]
+fn a_row_that_is_renewed_between_the_read_and_the_delete_stays() {
+    let (s, _dir) = storage();
+    let realm = RealmId::generate();
+    reserve(&s, &realm, "over", T0, false);
+    reserve(&s, &realm, "renewed", T0 + 1, false);
+
+    let deleted = super::over::sweep_unchanged_rows_over(
+        &realm,
+        &s,
+        &keys::email_reserved_scan_prefix(),
+        ALL,
+        |row: &StoredEmailReservation| {
+            if row.reserved_at_micros == T0 + 1 {
+                reserve(&s, &realm, "renewed", T0 + ONE_HOUR, false);
+            }
+            true
+        },
+    );
+
+    assert_eq!(deleted.expect("sweep"), 1);
+    assert_eq!(reserved(&s, &realm), ["renewed"]);
 }

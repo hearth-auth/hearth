@@ -629,3 +629,54 @@ async fn list_delegation_grants_empty_for_new_user() {
         "new user should have no delegation grants"
     );
 }
+
+#[tokio::test]
+async fn t_reexchange_after_revoke_is_refused() {
+    let harness = common::TestHarness::in_process()
+        .await
+        .expect("test setup failed");
+    let identity = harness.identity();
+    let realm_id = make_realm(&harness);
+    let user_id = make_user(identity, &realm_id);
+
+    let subject_token = build_subject_jwt(identity, &user_id, &realm_id, "mcp:tools:invoke");
+    let (actor_client_id, actor_token) = make_actor_token(identity, &realm_id, "mcp:tools:invoke");
+
+    let mk = |subj: String, act: String| Rfc8693Request {
+        client_id: actor_client_id.clone(),
+        subject_token: subj,
+        subject_token_type: "urn:ietf:params:oauth:token-type:access_token".to_string(),
+        actor_token: Some(act),
+        actor_token_type: Some("urn:ietf:params:oauth:token-type:jwt".to_string()),
+        requested_token_type: None,
+        scope: Some("mcp:tools:invoke".to_string()),
+        resource: None,
+        audience: None,
+        dpop_jkt: None,
+        dpop_jti: None,
+    };
+
+    identity
+        .listed_exchange(&realm_id, &mk(subject_token.clone(), actor_token.clone()))
+        .expect("first exchange should succeed");
+
+    let user_sub = user_id.to_string();
+    let grants = identity
+        .list_delegation_grants(&realm_id, &user_sub)
+        .expect("list");
+    assert_eq!(grants.len(), 1, "setup: one delegation expected");
+    let delegation_id = grants[0].delegation_id.clone();
+    identity
+        .revoke_delegation_grant(&realm_id, &delegation_id, &user_sub)
+        .expect("revoke should succeed");
+
+    let after = identity.listed_exchange(&realm_id, &mk(subject_token, actor_token));
+    assert!(
+        matches!(
+            &after,
+            Err(IdentityError::TokenExchangeRejected { reason, .. })
+                if reason == "the user revoked this delegation"
+        ),
+        "re-exchange with the still-live subject token after the user revoked consent must be refused, got: {after:?}"
+    );
+}

@@ -204,7 +204,6 @@ struct AppNewTemplate {
     form_grant_refresh_token: bool,
     form_grant_device_code: bool,
     form_trust_level: String,
-    form_require_consent: bool,
     form_declared_scopes: String,
     form_client_logo_url: String,
     form_access_token_authorization: String,
@@ -236,7 +235,6 @@ impl AppNewTemplate {
             form_grant_refresh_token: true,
             form_grant_device_code: false,
             form_trust_level: "third_party".to_string(),
-            form_require_consent: true,
             form_declared_scopes: String::new(),
             form_client_logo_url: String::new(),
             form_access_token_authorization: "embedded".to_string(),
@@ -285,8 +283,6 @@ pub struct AppCreateForm {
     pub grant_device_code: String,
     #[serde(default)]
     pub trust_level: String,
-    #[serde(default)]
-    pub require_consent: String,
     #[serde(default)]
     pub declared_scopes: String,
     #[serde(default)]
@@ -364,7 +360,7 @@ fn parse_app_create_form(form: &AppCreateForm) -> RegisterClientRequest {
         client_secret: None,
         generated_client_secret,
         grant_types,
-        require_consent: form.require_consent == "1",
+        require_consent: trust_level == ClientTrustLevel::ThirdParty,
         client_logo_url,
         slug,
         trust_level,
@@ -428,7 +424,6 @@ pub async fn admin_app_create_submit(
             tpl.form_grant_refresh_token = form.grant_refresh_token == "1";
             tpl.form_grant_device_code = form.grant_device_code == "1";
             tpl.form_trust_level.clone_from(&form.trust_level);
-            tpl.form_require_consent = form.require_consent == "1";
             tpl.form_declared_scopes.clone_from(&form.declared_scopes);
             tpl.form_client_logo_url.clone_from(&form.client_logo_url);
             tpl.form_access_token_authorization
@@ -463,7 +458,6 @@ struct AppEditTemplate {
     form_grant_refresh_token: bool,
     form_grant_device_code: bool,
     form_trust_level: String,
-    form_require_consent: bool,
     form_declared_scopes: String,
     form_token_exchange_clients: String,
     form_client_logo_url: String,
@@ -530,7 +524,6 @@ impl AppEditTemplate {
             .join("\n");
         let client_logo_url = app.client_logo_url().unwrap_or("").to_string();
         let slug = app.slug().to_string();
-        let require_consent = app.require_consent();
 
         use crate::identity::oidc::AccessTokenAuthorization;
         let access_token_authorization_mode = match app.access_token_authorization() {
@@ -554,7 +547,6 @@ impl AppEditTemplate {
             form_grant_refresh_token: grant_refresh_token,
             form_grant_device_code: grant_device_code,
             form_trust_level: trust_level,
-            form_require_consent: require_consent,
             form_declared_scopes: declared_scopes,
             form_token_exchange_clients: token_exchange_clients,
             form_client_logo_url: client_logo_url,
@@ -631,8 +623,6 @@ pub struct AppEditForm {
     pub grant_device_code: String,
     #[serde(default)]
     pub trust_level: String,
-    #[serde(default)]
-    pub require_consent: String,
     #[serde(default)]
     pub declared_scopes: String,
     pub token_exchange_clients: Option<String>,
@@ -752,7 +742,7 @@ fn build_app_update_request(
         },
         redirect_uris: Some(redirect_uris),
         grant_types: Some(grant_types),
-        require_consent: Some(form.require_consent == "1"),
+        require_consent: None,
         client_logo_url,
         slug,
         trust_level,

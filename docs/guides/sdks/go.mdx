@@ -290,7 +290,7 @@ client := hearth.NewClient("http://127.0.0.1:8420", "<realm-name>",
     hearth.WithClientCredentials("<service-client-id>", "<service-client-secret>"),
 )
 
-tokens, err := client.ClientCredentials(ctx)
+tokens, err := client.ClientCredentials(ctx, "read:users")
 if err != nil {
     panic(err)
 }
@@ -298,7 +298,7 @@ fmt.Println("access_token:", tokens.AccessToken)
 // tokens.ExpiresIn — seconds until expiry
 ```
 
-Pass optional scopes as variadic strings:
+Name at least one scope: without one the server answers 400 `invalid_scope`. Pass more as further strings:
 
 ```go
 tokens, err := client.ClientCredentials(ctx, "read:users", "write:reports")
@@ -309,7 +309,7 @@ tokens, err := client.ClientCredentials(ctx, "read:users", "write:reports")
 For CLI tools or headless servers that need interactive user approval:
 
 ```go
-resp, err := client.StartDeviceFlow(ctx)
+resp, err := client.StartDeviceFlow(ctx, "openid")
 if err != nil {
     panic(err)
 }
@@ -319,8 +319,8 @@ fmt.Printf("Visit %s\nEnter code: %s\n", resp.VerificationURI, resp.UserCode)
 for {
     tokens, err := client.PollDeviceToken(ctx, resp.DeviceCode)
     if err != nil {
-        var tokenErr *hearth.TokenError
-        if errors.As(err, &tokenErr) && tokenErr.Code == "expired_token" {
+        var expired *hearth.TokenExpiredError
+        if errors.As(err, &expired) {
             fmt.Println("device code expired")
             return
         }
@@ -337,8 +337,8 @@ for {
 ```
 
 `PollDeviceToken` handles `authorization_pending` and `slow_down` by returning
-`nil` (the caller is responsible for the sleep loop). It raises a `TokenError`
-with `Code == "expired_token"` when the device code expires.
+`nil` (the caller is responsible for the sleep loop). It returns a
+`*hearth.TokenExpiredError` when the device code expires.
 
 ## Magic-link (passwordless) initiation
 

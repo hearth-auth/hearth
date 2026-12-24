@@ -349,8 +349,8 @@ impl StorageEngine for ClusterStorageAdapter {
         self.engine.inner.is_disk_full()
     }
 
-    fn is_half_of_the_disk_reserve_used(&self) -> bool {
-        self.engine.inner.is_half_of_the_disk_reserve_used()
+    fn is_a_quarter_of_the_disk_reserve_used(&self) -> bool {
+        self.engine.inner.is_a_quarter_of_the_disk_reserve_used()
     }
 
     fn put_batch(

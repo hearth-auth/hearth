@@ -154,6 +154,7 @@ impl Reloader {
             realms_updated = report.updated.len(),
             realms_archived = report.archived.len(),
             realms_unarchived = report.unarchived.len(),
+            realms_still_suspended = report.still_suspended.len(),
             apps_created = apps(|a| *a == AppReconcileAction::Created),
             apps_updated = apps(|a| *a == AppReconcileAction::Updated),
             apps_archived = apps(|a| *a == AppReconcileAction::Archived),

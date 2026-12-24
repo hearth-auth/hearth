@@ -417,6 +417,69 @@ impl EmbeddedIdentityEngine {
             }
         }
     }
+
+    fn compare_password(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<bool, IdentityError> {
+        let user = self.get_user(realm_id, user_id)?;
+        if user.is_none() {
+            self.dummy_verify_for_realm(realm_id, password);
+            return Err(IdentityError::InvalidCredential {
+                reason: "verification failed".to_string(),
+            });
+        }
+
+        let cred_key = keys::encode_credential_key(user_id);
+        loop {
+            let cred_bytes = self
+                .storage
+                .get(realm_id, &cred_key)
+                .map_err(Self::storage_err)?;
+
+            let Some(cred_bytes) = cred_bytes else {
+                self.dummy_verify_for_realm(realm_id, password);
+                return Err(IdentityError::InvalidCredential {
+                    reason: "verification failed".to_string(),
+                });
+            };
+
+            let cred = Self::deserialize_credential(&cred_bytes)?;
+            let credential_cfg = self.credential_config_for_realm(realm_id)?;
+            let (matches, needs_pepper_rehash) =
+                credentials::verify_password_with_pepper(password, &cred, &credential_cfg)?;
+
+            if matches {
+                let needs_algo_upgrade = cred.algorithm != credentials::PasswordAlgorithm::Argon2id;
+                let needs_param_rehash = !needs_algo_upgrade
+                    && credentials::argon2_params_need_rehash(&cred.hash, &credential_cfg);
+
+                let verified_whole = cred.algorithm != credentials::PasswordAlgorithm::Bcrypt
+                    || password.as_bytes().len() < credentials::BCRYPT_MAX_BYTES;
+
+                if verified_whole
+                    && (needs_algo_upgrade || needs_param_rehash || needs_pepper_rehash)
+                {
+                    let now = self.clock.now().as_micros();
+                    let mut upgraded = credentials::hash_password(password, &credential_cfg, now)?;
+                    upgraded.created_at = cred.created_at;
+                    let upgraded_bytes = Self::serialize_credential(&upgraded)?;
+                    if !self.write_if(
+                        realm_id,
+                        &[Precondition::unchanged(cred_key.clone(), cred_bytes)],
+                        &[(cred_key.clone(), upgraded_bytes)],
+                        &[],
+                    )? {
+                        continue;
+                    }
+                }
+            }
+
+            return Ok(matches);
+        }
+    }
 }
 
 pub(super) fn classify_phc_algorithm(
@@ -442,7 +505,7 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Option<std::time::Duration> {
-        let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
+        let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id).ok()?;
         let trackers = self.attempt_trackers.lock_unpoisoned();
         let tracker = trackers.get(&Self::tracker_key(realm_id, user_id))?;
         remaining_lockout(
@@ -461,70 +524,23 @@ impl CredentialEngine for EmbeddedIdentityEngine {
     ) -> Result<bool, IdentityError> {
         self.check_allowed_auth_method(realm_id, "password")?;
 
-        if let Err(locked) = self.check_rate_limit(realm_id, user_id) {
-            self.dummy_verify_for_realm(realm_id, password);
-            return Err(locked);
-        }
-
-        let user = self.get_user(realm_id, user_id)?;
-        if user.is_none() {
-            self.dummy_verify_for_realm(realm_id, password);
-            let count = self.record_failed_attempt(realm_id, user_id);
-            self.emit_login_failed_audit(realm_id, user_id, count);
-            return Err(IdentityError::InvalidCredential {
-                reason: "verification failed".to_string(),
-            });
-        }
-
-        let cred_key = keys::encode_credential_key(user_id);
-        loop {
-            let cred_bytes = self
-                .storage
-                .get(realm_id, &cred_key)
-                .map_err(Self::storage_err)?;
-
-            let Some(cred_bytes) = cred_bytes else {
+        let guess = match self.claim_password_guess(realm_id, user_id) {
+            Ok(guess) => guess,
+            Err(refused) => {
                 self.dummy_verify_for_realm(realm_id, password);
-                let count = self.record_failed_attempt(realm_id, user_id);
-                self.emit_login_failed_audit(realm_id, user_id, count);
-                return Err(IdentityError::InvalidCredential {
-                    reason: "verification failed".to_string(),
-                });
-            };
-
-            let cred = Self::deserialize_credential(&cred_bytes)?;
-            let credential_cfg = self.credential_config_for_realm(realm_id)?;
-            let (matches, needs_pepper_rehash) =
-                credentials::verify_password_with_pepper(password, &cred, &credential_cfg)?;
-
-            if matches {
-                self.clear_attempts(realm_id, user_id);
-
-                let needs_algo_upgrade = cred.algorithm != credentials::PasswordAlgorithm::Argon2id;
-                let needs_param_rehash = !needs_algo_upgrade
-                    && credentials::argon2_params_need_rehash(&cred.hash, &credential_cfg);
-
-                if needs_algo_upgrade || needs_param_rehash || needs_pepper_rehash {
-                    let now = self.clock.now().as_micros();
-                    let mut upgraded = credentials::hash_password(password, &credential_cfg, now)?;
-                    upgraded.created_at = cred.created_at;
-                    let upgraded_bytes = Self::serialize_credential(&upgraded)?;
-                    if !self.write_if(
-                        realm_id,
-                        &[Precondition::unchanged(cred_key.clone(), cred_bytes)],
-                        &[(cred_key.clone(), upgraded_bytes)],
-                        &[],
-                    )? {
-                        continue;
-                    }
-                }
-            } else {
-                let count = self.record_failed_attempt(realm_id, user_id);
-                self.emit_login_failed_audit(realm_id, user_id, count);
+                return Err(refused);
             }
-
-            return Ok(matches);
+        };
+        let answer = self.compare_password(realm_id, user_id, password);
+        match &answer {
+            Ok(true) => self.clear_attempts(realm_id, user_id),
+            Ok(false) | Err(IdentityError::InvalidCredential { .. }) => {
+                self.store_password_guesses(realm_id, user_id);
+                self.emit_login_failed_audit(realm_id, user_id, &guess);
+            }
+            Err(_) => self.give_back_password_guess(realm_id, user_id),
         }
+        answer
     }
 
     fn has_password_credential(

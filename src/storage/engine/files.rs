@@ -3,15 +3,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::core::{EpochCell, RealmId};
+use crate::core::EpochCell;
 use crate::storage::block_cache::BlockCache;
 use crate::storage::encryption::{self, DataEncryptionKey, EncryptionHeader};
 use crate::storage::error::StorageError;
 use crate::storage::fs::Fs;
 use crate::storage::key_registry::KeyRegistry;
 use crate::storage::manifest::{sst_path, FileId, ListedSst, Manifest};
-use crate::storage::memtable::{Memtable, MemtableMap};
-use crate::storage::sst::{self, SstReader, SstWriter};
+use crate::storage::memtable::{Memtable, MemtableMap, MemtableValue};
+use crate::storage::sst::{self, KMergeIter, SstReader, SstWriter};
 
 use super::{open, record_sst_readers, StorageConfig};
 
@@ -22,7 +22,6 @@ pub(super) struct SstFiles {
     pub(super) next_number: AtomicU64,
     pub(super) data_dir: PathBuf,
     pub(super) key_registry: Arc<KeyRegistry>,
-    pub(super) system_realm: RealmId,
     pub(super) fs: Arc<dyn Fs>,
     pub(super) block_cache: Arc<BlockCache>,
     pub(super) skipped_ssts: AtomicBool,
@@ -34,7 +33,6 @@ impl SstFiles {
         config: &StorageConfig,
         fs: Arc<dyn Fs>,
         key_registry: Arc<KeyRegistry>,
-        system_realm: RealmId,
     ) -> Result<Self, StorageError> {
         let files = Self {
             memtable: Arc::new(Memtable::new(config.memtable_config.clone())),
@@ -43,7 +41,6 @@ impl SstFiles {
             next_number: AtomicU64::new(1),
             data_dir: config.data_dir.clone(),
             key_registry,
-            system_realm,
             fs,
             block_cache: Arc::new(BlockCache::new(config.block_cache_bytes)),
             skipped_ssts: AtomicBool::new(false),
@@ -78,18 +75,9 @@ impl SstFiles {
     }
 
     fn new_key(&self) -> Result<(DataEncryptionKey, EncryptionHeader), StorageError> {
-        let system_kek = self
-            .key_registry
-            .get_kek_for_realm(&self.system_realm)
-            .ok_or_else(|| StorageError::Crypto {
-                reason: "system KEK not found".to_string(),
-            })?;
+        let (kek_id, kek) = self.key_registry.kek_for_new_files()?;
         let dek = encryption::generate_dek()?;
-        let header = encryption::wrap_dek(
-            &dek,
-            &system_kek,
-            KeyRegistry::kek_id_for_realm(&self.system_realm),
-        )?;
+        let header = encryption::wrap_dek(&dek, &kek, kek_id)?;
         Ok((dek, header))
     }
 
@@ -167,23 +155,48 @@ impl SstFiles {
         Ok(())
     }
 
+    pub(super) fn bytes_of(&self, run: &[Arc<SstReader>]) -> Result<u64, StorageError> {
+        let mut bytes = 0;
+        for reader in run {
+            let path = sst_path(&self.data_dir, reader.sst_number());
+            bytes += std::fs::metadata(path)?.len();
+        }
+        Ok(bytes)
+    }
+
     pub(super) fn merge(
         &self,
         run: &[Arc<SstReader>],
         drop_tombstones: bool,
+        room: &dyn Fn() -> Result<(), StorageError>,
     ) -> Result<u32, StorageError> {
+        const BYTES_BETWEEN_LOOKS: usize = 1024 * 1024;
+
         let number = self.next_number.fetch_add(1, Ordering::Relaxed);
         let tmp_path = sst_path(&self.data_dir, number).with_extension("sst.tmp");
         let (dek, header) = self.new_key()?;
         let oldest_first: Vec<&SstReader> = run.iter().rev().map(Arc::as_ref).collect();
-        sst::compact_with_fs_opts(
-            &oldest_first,
+        let mut bytes = 0;
+        let entries = KMergeIter::new(&oldest_first).map(|entry| {
+            let (key, value) = entry?;
+            bytes += key.key().len();
+            if let MemtableValue::Data(data) = &value {
+                bytes += data.len();
+            }
+            if bytes >= BYTES_BETWEEN_LOOKS {
+                bytes = 0;
+                room()?;
+            }
+            Ok((key, value))
+        });
+        SstWriter::write_sst_streaming_with_fs(
             &tmp_path,
+            entries,
+            drop_tombstones,
             &*self.fs,
             number,
             &dek,
             &header,
-            drop_tombstones,
         )?;
 
         let mut manifest = self.hold()?;

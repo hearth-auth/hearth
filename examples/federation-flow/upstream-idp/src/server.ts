@@ -19,7 +19,7 @@
  * not copy this file into anything that handles real users.
  */
 
-// oidc-provider 8.x ships its types via a companion package; to keep
+// oidc-provider ships its types via a companion package; to keep
 // this demo zero-ceremony we import with implicit `any` and rely on
 // the library's runtime validation.
 // @ts-expect-error — no TypeScript declarations published
@@ -126,6 +126,10 @@ const configuration = {
   // userinfo.
   conformIdTokenClaims: false,
 
+  // oidc-provider 9 asks only public clients for PKCE. Hearth always sends it,
+  // so every client must.
+  pkce: { required: () => true },
+
   // Session-cookie signing keys. Hard-coded demo values; rotate these
   // the moment this file ever ships outside a learning context.
   cookies: {
@@ -144,9 +148,7 @@ const configuration = {
 const oidc = new Provider(ISSUER, configuration);
 oidc.proxy = true;
 
-const app = oidc.app;
-
-app.listen(PORT, () => {
+oidc.listen(PORT, () => {
   console.log(`Local OIDC upstream listening on ${ISSUER}`);
   console.log(`  Discovery: ${ISSUER}/.well-known/openid-configuration`);
   console.log(`  Accounts:  alice-ext-id (alice@example.com), bob-ext-id (bob@example.com)`);

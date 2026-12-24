@@ -266,9 +266,13 @@ fn nonce_set_does_not_grow_unbounded() {
     );
 
     let now_secs = clock.now().as_micros() / 1_000_000;
-    let deleted =
-        crate::identity::cleanup::sweep_oidc_nonces(&realm, engine.storage.as_ref(), now_secs)
-            .expect("sweep");
+    let deleted = crate::identity::cleanup::sweep_oidc_nonces(
+        &realm,
+        engine.storage.as_ref(),
+        now_secs,
+        usize::MAX,
+    )
+    .expect("sweep");
     assert_eq!(deleted, 5, "sweep must reclaim exactly the expired batch A");
     assert_eq!(
         count_nonce_sentinels(&engine, &realm),

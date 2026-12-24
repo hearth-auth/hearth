@@ -333,6 +333,8 @@ pub struct Realm {
     unfinished_restore: Option<UnfinishedRestore>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     restored_from: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    suspended_before_archive: bool,
 }
 
 impl Realm {
@@ -353,6 +355,7 @@ impl Realm {
             updated_at,
             unfinished_restore: None,
             restored_from: None,
+            suspended_before_archive: false,
         }
     }
 
@@ -364,6 +367,9 @@ impl Realm {
 
     pub(crate) fn finish_restore(&mut self) {
         if let Some(restore) = self.unfinished_restore.take() {
+            self.suspended_before_archive = restore.suspended_before_archive
+                || (self.status == RealmStatus::Archived
+                    && restore.status == RealmStatus::Suspended);
             if self.status == RealmStatus::Suspended {
                 self.status = restore.status;
             }
@@ -423,12 +429,27 @@ impl Realm {
         self.name = name;
     }
 
+    pub(crate) fn suspended_before_archive(&self) -> bool {
+        self.suspended_before_archive
+    }
+
     pub(crate) fn set_status(&mut self, status: RealmStatus) {
+        let status = match status {
+            RealmStatus::Active if self.suspended_before_archive => RealmStatus::Suspended,
+            status => status,
+        };
         if status == RealmStatus::Active
             || (status == RealmStatus::Suspended && !self.is_unfinished_import())
         {
             self.unfinished_restore = None;
         }
+        self.suspended_before_archive = match status {
+            RealmStatus::Active | RealmStatus::Suspended => false,
+            RealmStatus::Archived | RealmStatus::DeletingInProgress => {
+                self.suspended_before_archive
+                    || (self.status == RealmStatus::Suspended && self.unfinished_restore.is_none())
+            }
+        };
         self.status = status;
     }
 

@@ -425,7 +425,8 @@ impl FsFile for FaultFsFile {
         if self.config.fail_next_sync.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other("injected sync fault"));
         }
-        if self.path.extension().is_some_and(|ext| ext == "wal")
+        let extension = self.path.extension();
+        if extension.is_some_and(|ext| ext == "wal" || ext == "wal-recovering")
             && self
                 .config
                 .fail_next_wal_header_sync
@@ -471,7 +472,11 @@ impl FsFile for FaultFsFile {
 impl Fs for FaultFs {
     fn disk_space(&self, _dir: &Path) -> io::Result<hearth::storage::DiskSpace> {
         Ok(hearth::storage::DiskSpace {
-            available: self.config.free_space.load(Ordering::SeqCst),
+            available: self
+                .config
+                .free_space
+                .load(Ordering::SeqCst)
+                .min(self.config.room.load(Ordering::SeqCst)),
             total: u64::MAX,
         })
     }

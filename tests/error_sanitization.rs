@@ -3,12 +3,12 @@ fn storage_error_display_contains_sensitive_detail_not_forwarded() {
     use hearth::storage::StorageError;
 
     let err = StorageError::HostKeyMismatch {
-        affected_realms: vec!["realm-alpha".into(), "realm-beta".into()],
+        keys: vec!["key-alpha".into(), "key-beta".into()],
     };
     let msg = err.to_string();
     assert!(
-        msg.contains("realm-alpha"),
-        "HostKeyMismatch Display must include realm names for logs: {msg}"
+        msg.contains("key-alpha"),
+        "HostKeyMismatch Display must include the keys for logs: {msg}"
     );
     assert!(
         msg.to_lowercase().contains("affected"),

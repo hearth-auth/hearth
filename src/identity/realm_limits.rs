@@ -1,6 +1,6 @@
 use crate::identity::{IdentityError, RealmConfig, ARGON2_MAX_MEMORY_KIB, ARGON2_MAX_TIME_COST};
 
-const MAX_DAYS: u32 = 36_500;
+pub(crate) const MAX_DAYS: u32 = 36_500;
 const MAX_SECS: u32 = MAX_DAYS * 86_400;
 const MAX_MICROS: i64 = MAX_SECS as i64 * 1_000_000;
 const MAX_WAIT_MS: u64 = 60_000;

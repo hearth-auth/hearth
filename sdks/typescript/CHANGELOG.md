@@ -56,6 +56,8 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
   stale answer for a moment after their argument changes. When the checked permission, role,
   group or org changes, the hook returns `false` until the new check resolves, instead of
   keeping the previous subject's answer. Public hook signatures are unchanged.
+- The same hooks return `false` until the new check resolves when `HearthProvider` gets another
+  client. Before, one render still showed the old client's answer.
 
 ### Security
 - The OIDC discovery and JWKS responses are read as a size-capped stream (1 MiB), cancelling the

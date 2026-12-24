@@ -336,7 +336,8 @@ log or SST files, Hearth refuses to start and changes nothing:
 ```
 
 Put `hearth.keys` back from a copy of **this** data directory; the file of
-another node or of another directory does not fit. Without such a copy the
+another node or of another directory does not fit, nor does a copy from before the last
+[rotation of the master key](./config-migration.md#host-key-master-key-rotation). Without such a copy the
 files cannot be read. Restore a backup into a new directory: an archive does
 not need `hearth.keys`.
 
@@ -360,7 +361,8 @@ You see this once, when it engages:
 
 ```
 ERROR storage: WAL write fence engaged — every subsequent write is refused
-               for the life of this process; restart to clear it.
+               for the life of this process; restart to clear it, and
+               free space first if the disk is full.
                /readyz reports not-ready.
 ```
 
@@ -424,10 +426,14 @@ so that a full disk does not fence the WAL.
 | Removing a role, a member, a passkey, a provider or a webhook; an update that only takes permissions, scopes or exchange clients away | |
 | Audit retention, and the regular removal of expired sessions, codes and tokens | |
 
-Flushing and compaction are never refused. Audit retention needs some space itself until the next
-compaction, so it stops when half of the reserve is used and leaves the rest for the other lines of
-the table. The log then says `audit prune: prune failed` with the reason; the next run goes on where
-it stopped.
+Flushing is never refused. A compaction writes a copy of the files that it merges. It is left out when the
+copy does not fit, and it stops when half of the reserve is used. The log then says once
+`SST files were not merged`.
+
+Audit retention needs some space itself until the next compaction, so it stops earlier, when a quarter
+of the reserve is used. The log then says `audit prune: prune failed` with the reason. The next run
+goes on where it stopped once there is space again. If the log keeps saying this, give the volume
+more space: compaction needs free space for its copy.
 
 ### How to detect it
 

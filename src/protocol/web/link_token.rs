@@ -91,21 +91,27 @@ pub fn origin_cookie(secret: &CookieSecret, token: &str, secure: bool) -> String
     )
 }
 
-const FEDERATED_RETURN_COOKIE: &str = "hearth_fed_return";
+const RETURN_COOKIE: &str = "hearth_fed_return";
 
 #[must_use]
-pub fn federated_return_cookie(return_to: &str, secure: bool) -> String {
+pub fn return_cookie(return_to: &str, secure: bool) -> String {
     let secure_attr = if secure { "; Secure" } else { "" };
     let value: String = form_urlencoded::byte_serialize(return_to.as_bytes()).collect();
     format!(
-        "{FEDERATED_RETURN_COOKIE}={value}; HttpOnly; Path=/ui; SameSite=Lax; \
+        "{RETURN_COOKIE}={value}; HttpOnly; Path=/ui; SameSite=Lax; \
          Max-Age={ORIGIN_TTL_SECS}{secure_attr}"
     )
 }
 
 #[must_use]
-pub fn federated_return_query(headers: &HeaderMap) -> Option<String> {
-    let kept = cookie_value_from_headers(headers, FEDERATED_RETURN_COOKIE)?;
+pub fn clear_return_cookie(secure: bool) -> String {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    format!("{RETURN_COOKIE}=; HttpOnly; Path=/ui; SameSite=Lax; Max-Age=0{secure_attr}")
+}
+
+#[must_use]
+pub fn return_query(headers: &HeaderMap) -> Option<String> {
+    let kept = cookie_value_from_headers(headers, RETURN_COOKIE)?;
     let query = format!("return_to={kept}");
     let (_, return_to) = form_urlencoded::parse(query.as_bytes()).next()?;
     super::auth::sanitize_return_to(&return_to)?;

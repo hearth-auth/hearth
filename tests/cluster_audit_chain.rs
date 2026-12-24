@@ -8,7 +8,9 @@ use hearth::audit::{
     EmbeddedAuditEngine,
 };
 use hearth::cluster::{AuditChainWriter, ClusterEngine};
-use hearth::core::{AuditEventId, RealmId, SystemClock, Timestamp};
+use hearth::core::{AuditEventId, Clock, RealmId, SystemClock, Timestamp};
+use hearth::identity::audit_prune::prune_all_realms;
+use hearth::identity::{EmbeddedIdentityEngine, IdentityConfig};
 use hearth::storage::{Precondition, RetryClass, RowWrite, StorageError};
 use hearth_test_support::cluster_fixture::{
     applied, blocking, realm, wait_converged, wait_for_leader, Node, ThreeNodes,
@@ -400,4 +402,63 @@ async fn the_audit_log_does_not_keep_its_cluster_alive() {
         }
     })
     .await;
+}
+
+async fn prune_in_200_days(node: &Node, audit: &Arc<EmbeddedAuditEngine>) {
+    let (audit, storage) = (Arc::clone(audit), Arc::clone(&node.storage));
+    blocking(move || {
+        let identity = EmbeddedIdentityEngine::new(
+            Arc::clone(&storage),
+            Arc::new(SystemClock),
+            IdentityConfig::default(),
+            Arc::clone(&audit) as Arc<dyn AuditEngine>,
+        )
+        .expect("identity");
+        let then = SystemClock.now().add_micros(200 * 86_400 * 1_000_000);
+        prune_all_realms(audit.as_ref(), &identity, storage.as_ref(), then);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_the_leader_prunes_the_audit_log_of_the_system_realm() {
+    let cluster = ThreeNodes::start().await;
+    let audit_with = |node: &Node, days: Option<u32>| {
+        let audit = EmbeddedAuditEngine::new(Arc::clone(&node.storage), Arc::new(SystemClock));
+        let audit = Arc::new(audit.with_system_retention_days(days));
+        node.cluster
+            .set_audit_chain_writer(&(Arc::clone(&audit) as Arc<dyn AuditChainWriter>));
+        audit
+    };
+    let (leader, follower) = (cluster.leader(), cluster.followers()[0]);
+    let keeps_for_ever = audit_with(leader, Some(0));
+    let has_no_setting = audit_with(follower, None);
+    let audit = Arc::clone(&keeps_for_ever);
+    blocking(move || {
+        for i in 0..5 {
+            let event = event(&RealmId::system(), &i.to_string());
+            audit.append(&event).expect("append");
+        }
+    })
+    .await;
+    cluster.converge().await;
+    let left = || {
+        let audit = Arc::clone(&keeps_for_ever);
+        blocking(move || audit.count_events(&RealmId::system()).expect("count"))
+    };
+
+    let before = left().await;
+    prune_in_200_days(leader, &keeps_for_ever).await;
+    let after_leader = left().await;
+    prune_in_200_days(follower, &has_no_setting).await;
+    cluster.converge().await;
+    let after_follower = left().await;
+    prune_in_200_days(leader, &audit_with(leader, None)).await;
+    let after_change = left().await;
+    cluster.shutdown();
+
+    assert!(before >= 5, "{before}");
+    assert!(after_leader >= before, "the leader keeps them for ever");
+    assert_eq!(after_follower, after_leader, "a follower deletes nothing");
+    assert_eq!(after_change, 0);
 }

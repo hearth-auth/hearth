@@ -133,6 +133,7 @@ pub struct EmbeddedAuditEngine {
     kek: Option<[u8; 32]>,
     hmac_key_cache: Mutex<HashMap<RealmId, [u8; 32]>>,
     known_realms_only: bool,
+    system_retention_days: Option<u32>,
 }
 
 fn lock_off_worker(
@@ -160,6 +161,7 @@ impl EmbeddedAuditEngine {
             kek: None,
             hmac_key_cache: Mutex::new(HashMap::new()),
             known_realms_only: false,
+            system_retention_days: None,
         }
     }
 
@@ -172,6 +174,12 @@ impl EmbeddedAuditEngine {
     #[must_use]
     pub fn with_known_realms_only(mut self) -> Self {
         self.known_realms_only = true;
+        self
+    }
+
+    #[must_use]
+    pub fn with_system_retention_days(mut self, days: Option<u32>) -> Self {
+        self.system_retention_days = days;
         self
     }
 
@@ -736,12 +744,21 @@ impl AuditEngine for EmbeddedAuditEngine {
 
     fn get_retention_config(&self, realm_id: &RealmId) -> Result<AuditRetentionConfig, AuditError> {
         let key = keys::retention_config_key();
-        match self.storage.get(realm_id, &key)? {
-            Some(bytes) => serde_json::from_slice(&bytes).map_err(|e| AuditError::Serialization {
-                reason: e.to_string(),
-            }),
-            None => Ok(AuditRetentionConfig::default()),
+        let mut config = match self.storage.get(realm_id, &key)? {
+            Some(bytes) => {
+                serde_json::from_slice(&bytes).map_err(|e| AuditError::Serialization {
+                    reason: e.to_string(),
+                })?
+            }
+            None => AuditRetentionConfig::default(),
+        };
+        if let Some(days) = self
+            .system_retention_days
+            .filter(|_| *realm_id == RealmId::system())
+        {
+            config.retention_days = days;
         }
+        Ok(config)
     }
 
     fn set_retention_config(

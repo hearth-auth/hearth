@@ -265,3 +265,32 @@ async fn a_realm_whose_prune_fails_does_not_stop_the_prune_of_the_others() {
             .expect("repair");
     }
 }
+
+#[tokio::test]
+async fn the_daily_prune_covers_the_system_realm_with_its_own_retention() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let system = RealmId::system();
+    let request = CreateRealmRequest {
+        name: format!("prune-{}", uuid::Uuid::new_v4()),
+        config: None,
+    };
+    let tenant = h.identity().create_realm(&request).expect("realm");
+    for realm in [&system, tenant.id()] {
+        fill_to(h.audit(), realm, 5);
+    }
+    let retention = AuditRetentionConfig {
+        retention_days: 10,
+        ..AuditRetentionConfig::default()
+    };
+    h.audit()
+        .set_retention_config(&system, &retention)
+        .expect("retention of the system realm");
+    let left = || [&system, tenant.id()].map(|realm| h.audit().count_events(realm).expect("count"));
+    let before = left();
+    let after_days = |days: i64| SystemClock.now().add_micros(days * 86_400 * 1_000_000);
+
+    prune_all_realms(h.audit(), h.identity(), h.storage(), after_days(9));
+    assert_eq!(left(), before);
+    prune_all_realms(h.audit(), h.identity(), h.storage(), after_days(11));
+    assert_eq!(left(), [0, before[1]]);
+}

@@ -361,19 +361,15 @@ pub fn cookie_value_from_headers<'a>(
     headers: &'a axum::http::HeaderMap,
     name: &str,
 ) -> Option<&'a str> {
-    let prefix = format!("{name}=");
-    for value in headers.get_all(header::COOKIE) {
-        let Ok(header_str) = value.to_str() else {
-            continue;
-        };
-        for pair in header_str.split(';') {
-            let trimmed = pair.trim();
-            if let Some(v) = trimmed.strip_prefix(&prefix) {
-                return Some(v);
-            }
-        }
-    }
-    None
+    let mut values = headers
+        .get_all(header::COOKIE)
+        .into_iter()
+        .filter_map(|line| line.to_str().ok())
+        .flat_map(|line| line.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .filter_map(|(key, value)| (key == name).then_some(value));
+    let value = values.next()?;
+    values.next().is_none().then_some(value)
 }
 
 pub struct IssuedCookies {
@@ -519,25 +515,7 @@ fn cookie_value<'a>(parts: &'a Parts, name: &str) -> Option<&'a str> {
 
 #[must_use]
 pub fn csrf_cookie_value_from_headers(headers: &axum::http::HeaderMap) -> Option<&str> {
-    let mut found: Option<&str> = None;
-    for value in headers.get_all(header::COOKIE) {
-        let Ok(header_str) = value.to_str() else {
-            continue;
-        };
-        for pair in header_str.split(';') {
-            let candidate = pair
-                .trim()
-                .strip_prefix(CSRF_COOKIE)
-                .and_then(|rest| rest.strip_prefix('='));
-            if let Some(v) = candidate {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(v);
-            }
-        }
-    }
-    found
+    cookie_value_from_headers(headers, CSRF_COOKIE)
 }
 
 fn csrf_cookie_value(parts: &Parts) -> Option<&str> {

@@ -431,14 +431,14 @@ import { HearthProvider, useHasRole, useHasPermission } from "@hearth-auth/sdk/r
 
 // Server-side token verification
 const client = new HearthClient({
-  issuerUrl: "https://hearth.example.com",
+  issuerUrl: "https://hearth.example.com/realms/<realm-slug>",
   audience: "https://api.example.com", // the `aud` your API accepts; default "hearth"
 });
 const claims = await client.verifyToken(accessToken);
 
 // Browser-side RBAC — access token stays in memory via createHearthAuth;
 // the refresh token goes to sessionStorage — see /docs/guides/browser-spa-tokens
-const apiClient = new HearthApiClient({ baseUrl: "https://hearth.example.com", realmId: "<realm_id>" });
+const apiClient = new HearthApiClient({ baseUrl: "https://hearth.example.com", realmId: "<realm-slug>" });
 const auth = createHearthAuth(apiClient, {
   clientId:    "<client_id>",
   redirectUri: "https://myapp.example.com/callback",
@@ -449,7 +449,7 @@ const auth = createHearthAuth(apiClient, {
 // RBAC — each check verifies the token (cached JWKS), then reads its claims
 const hearth = createHearth({
   baseUrl:   "https://hearth.example.com",
-  realmId:   "<realm_id>",
+  realmId:   "<realm-slug>",
   issuerUrl: "https://hearth.example.com/realms/<realm-slug>",
   getToken:  () => auth.getAccessToken(),
 });
@@ -458,7 +458,7 @@ if (await hearth.hasRole("admin")) { ... }
 if (await hearth.hasPermission("billing.read")) { ... }
 
 // Token refresh
-const legacyClient = new HearthApiClient({ baseUrl: "https://hearth.example.com", realmId: "<realm_id>" });
+const legacyClient = new HearthApiClient({ baseUrl: "https://hearth.example.com", realmId: "<realm-slug>" });
 const tokens = await legacyClient.refreshTokens("<client_id>", refreshToken);
 ```
 
@@ -502,7 +502,7 @@ userInfo, _ := client.GetRawUserInfo(ctx, token, realm)
 ```go
 import "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 
-client := hearth.NewClient("https://hearth.example.com", "<realm_id>",
+client := hearth.NewClient("https://hearth.example.com", "<realm-slug>",
     hearth.WithClientCredentials("<client_id>", ""),
     hearth.WithAudience("https://api.example.com"), // the `aud` your API accepts; default "hearth"
 )
@@ -510,7 +510,7 @@ client := hearth.NewClient("https://hearth.example.com", "<realm_id>",
 // Validate token against JWKS (full Ed25519/EdDSA local verification, `aud` included)
 claims, err := client.VerifyToken(ctx, token)
 if err != nil {
-    // typed error: *hearth.TokenError
+    // typed error, for example *hearth.TokenExpiredError
 }
 
 // Role and permission checks — no introspect call. Each verifies the token

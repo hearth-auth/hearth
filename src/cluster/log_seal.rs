@@ -28,6 +28,14 @@ pub(super) fn db_err(e: impl Into<redb::Error>) -> StorageError {
     StorageError::Io(io::Error::other(e.into().to_string()))
 }
 
+pub(super) fn wrapped_key(
+    number: u64,
+    row: &[u8],
+) -> Result<[u8; ENCRYPTION_HEADER_SIZE], StorageError> {
+    row.try_into()
+        .map_err(|_| damaged(format!("raft.db: data key {number} is damaged")))
+}
+
 fn aad(index: u64, key: u64) -> [u8; AAD_LEN] {
     let mut aad = [0; AAD_LEN];
     aad[..8].copy_from_slice(&index.to_be_bytes());
@@ -49,10 +57,7 @@ impl LogSeal {
         if let Some(table) = table {
             for row in table.iter().map_err(db_err)? {
                 let (key, wrapped) = row.map_err(db_err)?;
-                let wrapped: [u8; ENCRYPTION_HEADER_SIZE] =
-                    wrapped.value().try_into().map_err(|_| {
-                        damaged(format!("raft.db: data key {} is damaged", key.value()))
-                    })?;
+                let wrapped = wrapped_key(key.value(), wrapped.value())?;
                 let data_key = files
                     .data_key(&wrapped)
                     .map_err(|error| StorageError::Crypto {

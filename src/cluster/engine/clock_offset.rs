@@ -6,7 +6,7 @@ use crate::cluster::types::{HearthRaftConfig, RaftCommand};
 #[cfg(test)]
 use crate::cluster::wire;
 
-const CLOCK_OFFSET_LIMIT_MICROS: i64 = 1_000_000;
+pub(crate) const CLOCK_OFFSET_LIMIT_MICROS: i64 = 1_000_000;
 
 const CLOCK_OFFSET_WINDOW_MICROS: i64 = 30_000_000;
 

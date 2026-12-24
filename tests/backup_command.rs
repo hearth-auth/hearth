@@ -12,6 +12,7 @@ use hearth::identity::{
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const MASTER_KEY: &str = "5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e";
+const KEY_OF_THE_4_18_7_ARCHIVE: &str = "Mf00UVMpd0ZpjI4NZcRKbwduXyUoCc6d_IoZw7l4A_k";
 const OPEN: Option<&str> = Some("the backup passphrase of the command test");
 
 fn open(dir: &Path) -> Arc<dyn IdentityEngine> {
@@ -322,7 +323,7 @@ fn a_server_refuses_the_folder_of_a_restore_that_was_killed() {
         &[("--data-dir", &target), ("--input", &archive)],
     );
     assert_eq!(code, 0, "{text}");
-    assert!(!marker.exists(), "a dry run restores nothing");
+    assert!(!target.exists(), "a dry run writes nothing");
 
     let mut killed = Command::new(env!("CARGO_BIN_EXE_hearth"))
         .args(["backup", "restore", "--allow-unsigned", "--data-dir"])
@@ -483,4 +484,166 @@ fn a_restore_to_a_volume_without_room_is_refused_before_it_writes() {
             && out.contains("0 MiB free"),
         "{out}"
     );
+}
+
+fn with_kek(args: &[&str], paths: &[(&str, &Path)]) -> (i32, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hearth"));
+    command
+        .args(args)
+        .env("HEARTH_MASTER_KEY", MASTER_KEY)
+        .env("HEARTH_BACKUP_PASSPHRASE", OPEN.expect("passphrase"))
+        .env("HEARTH_KEK", "7b".repeat(32))
+        .stdin(std::process::Stdio::null());
+    for (flag, path) in paths {
+        command.arg(flag).arg(path);
+    }
+    let out = command.output().expect("run hearth");
+    let text = [out.stdout, out.stderr].concat();
+    (
+        out.status.code().expect("exit code"),
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+#[test]
+fn a_dry_run_does_not_wrap_the_keys_of_a_store() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = store_with(dir.path(), &["acme"]);
+    let archive = dir.path().join("a.bak");
+    let (code, text) = create(OPEN, &data, &archive);
+    assert_eq!(code, 0, "{text}");
+    let restore_args = ["backup", "restore", "--allow-unsigned", "--dry-run"];
+    let paths: [(&str, &Path); 2] = [("--data-dir", &data), ("--input", &archive)];
+
+    let (code, text) = with_kek(&restore_args, &paths);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("were not compared"), "{text}");
+    let orphans = ["rbac", "orphans", "purge", "--dry-run"];
+    let (code, text) = with_kek(&orphans, &paths[..1]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(realm_names(&data), ["acme"], "opens without the key");
+
+    let (code, text) = with_kek(&["rbac", "orphans", "purge"], &paths[..1]);
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = with_kek(&restore_args, &paths);
+    assert_eq!(code, 0, "a dry run opens a store with wrapped keys: {text}");
+}
+
+#[test]
+fn a_dry_run_of_the_role_cleanup_does_not_create_a_store() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("missing");
+    for args in [
+        &["rbac", "orphans", "list"][..],
+        &["rbac", "orphans", "purge", "--dry-run"],
+    ] {
+        let (code, text) = hearth(None, args, &[("--data-dir", &missing)]);
+        assert_eq!(code, 0, "{text}");
+        assert!(!missing.exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn a_restore_says_that_old_passwords_and_deleted_users_come_back() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = store_with(dir.path(), &["acme"]);
+    let archive = dir.path().join("a.bak");
+    let (code, text) = create(OPEN, &data, &archive);
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = restore(&dir.path().join("target"), &archive);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("Passwords and client secrets that were replaced since then"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_archive_that_4_18_7_signed_is_restored_with_its_audit_log() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path().join("restored");
+    let archive = Path::new("tests/fixtures/backup-4.18.7/signed.hearth-backup");
+    let (code, output) = hearth(
+        OPEN,
+        &[
+            "backup",
+            "restore",
+            "--verify-key",
+            KEY_OF_THE_4_18_7_ARCHIVE,
+        ],
+        &[("--data-dir", &data), ("--input", archive)],
+    );
+    assert_eq!(code, 0, "{output}");
+    assert!(realm_names(&data).contains(&"acme".to_string()));
+    assert!(output.contains("audit        — created: 7"), "{output}");
+
+    let (code, output) = hearth(OPEN, &["backup", "verify"], &[("--input", archive)]);
+    assert_eq!(code, 0, "{output}");
+    assert!(output.contains("the audit chains are intact"), "{output}");
+}
+
+fn webhook_rows(data: &Path) -> Vec<Vec<u8>> {
+    std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
+    let storage =
+        EmbeddedStorageEngine::open(StorageConfig::dev(data.to_path_buf())).expect("storage");
+    let mut found = Vec::new();
+    for realm in storage.list_realms().expect("realms") {
+        for row in storage.scan(&realm, b"wh:sub:", b"wh:sub;").expect("scan") {
+            found.push(row.value);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_dry_run_does_not_wrap_the_webhooks_of_a_store_with_wrapped_keys() {
+    use hearth::webhook::{CreateWebhookRequest, EmbeddedWebhookEngine, WebhookEngine};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = store_with(dir.path(), &["acme"]);
+    let archive = dir.path().join("a.bak");
+    let (code, text) = create(OPEN, &data, &archive);
+    assert_eq!(code, 0, "{text}");
+    let realm = open(&data)
+        .get_realm_by_name("acme")
+        .expect("read")
+        .expect("realm")
+        .id()
+        .clone();
+    let (code, text) = with_kek(&["rbac", "orphans", "purge"], &[("--data-dir", &data)]);
+    assert_eq!(code, 0, "wrap the keys, as 4.18.7 does: {text}");
+    {
+        let storage = Arc::new(
+            EmbeddedStorageEngine::open(StorageConfig::dev(data.clone())).expect("storage"),
+        );
+        EmbeddedWebhookEngine::new(storage, Arc::new(SystemClock))
+            .create(&CreateWebhookRequest {
+                realm_id: realm,
+                url: "https://hooks.example.com/in".to_string(),
+                secret: "a-webhook-secret-of-32-characters".to_string(),
+                enabled: true,
+                event_filters: Vec::new(),
+            })
+            .expect("a webhook in clear, as 4.18.7 stores it");
+    }
+    let before = webhook_rows(&data);
+    assert_eq!(before.len(), 1, "setup");
+    assert!(!before[0].starts_with(b"HKEY"), "setup: stored in clear");
+
+    let inputs: [(&str, &Path); 2] = [("--data-dir", &data), ("--input", &archive)];
+    let restore = ["backup", "restore", "--allow-unsigned", "--dry-run"];
+    let purge = ["rbac", "orphans", "purge", "--dry-run"];
+    let list = ["rbac", "orphans", "list"];
+    for (args, paths) in [
+        (&restore[..], &inputs[..]),
+        (&purge[..], &inputs[..1]),
+        (&list[..], &inputs[..1]),
+    ] {
+        let (code, text) = with_kek(args, paths);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            webhook_rows(&data) == before,
+            "{args:?} changed the webhook"
+        );
+    }
 }

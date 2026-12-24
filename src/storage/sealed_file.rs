@@ -6,15 +6,16 @@ use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use ring::rand::{SecureRandom, SystemRandom};
 use zeroize::Zeroizing;
 
-use crate::core::RealmId;
 use crate::storage::encryption::{
-    self, EncryptionHeader, ENCRYPTION_HEADER_SIZE, NONCE_SIZE, TAG_SIZE,
+    self, EncryptionHeader, KekId, KeyEncryptionKey, ENCRYPTION_HEADER_SIZE, NONCE_SIZE, TAG_SIZE,
 };
 use crate::storage::fs::{Fs, FsFile};
 use crate::storage::key_registry::KeyRegistry;
 use crate::storage::StorageError;
 
 pub const CHUNK_LEN: usize = 64 * 1024;
+
+pub const RAFT_SNAPSHOT_DIR: &str = "raft-snapshots";
 
 const MAGIC: &[u8; 8] = b"HSEALF01";
 const HEADER_LEN: usize = MAGIC.len() + ENCRYPTION_HEADER_SIZE;
@@ -26,20 +27,11 @@ const AAD_LEN: usize = HEADER_LEN + 8 + 1;
 pub struct SealedFiles {
     fs: Arc<dyn Fs>,
     key_registry: Arc<KeyRegistry>,
-    system_realm: RealmId,
 }
 
 impl SealedFiles {
-    pub(crate) fn new(
-        fs: Arc<dyn Fs>,
-        key_registry: Arc<KeyRegistry>,
-        system_realm: RealmId,
-    ) -> Self {
-        Self {
-            fs,
-            key_registry,
-            system_realm,
-        }
+    pub(crate) fn new(fs: Arc<dyn Fs>, key_registry: Arc<KeyRegistry>) -> Self {
+        Self { fs, key_registry }
     }
 
     #[cfg(test)]
@@ -49,10 +41,9 @@ impl SealedFiles {
 
     #[cfg(test)]
     pub(crate) fn for_tests_with(dir: &Path, fs: Arc<dyn Fs>) -> Self {
-        let registry = Arc::new(KeyRegistry::load_with_fs(dir, Arc::clone(&fs), true).unwrap());
-        let realm = RealmId::new(uuid::Uuid::from_u128(1));
-        registry.ensure_kek_for_realm(&realm).unwrap();
-        Self::new(fs, registry, realm)
+        let mut registry = KeyRegistry::load_with_fs(dir, Arc::clone(&fs), true).unwrap();
+        registry.write_what_the_load_found().unwrap();
+        Self::new(fs, Arc::new(registry))
     }
 
     #[must_use]
@@ -63,13 +54,7 @@ impl SealedFiles {
     pub(crate) fn new_data_key(
         &self,
     ) -> Result<([u8; ENCRYPTION_HEADER_SIZE], LessSafeKey), StorageError> {
-        let kek = self
-            .key_registry
-            .get_kek_for_realm(&self.system_realm)
-            .ok_or_else(|| StorageError::Crypto {
-                reason: "system KEK not found for a sealed file".to_string(),
-            })?;
-        let kek_id = KeyRegistry::kek_id_for_realm(&self.system_realm);
+        let (kek_id, kek) = self.key_registry.kek_for_new_files()?;
         let dek = encryption::generate_dek()?;
         let wrapped = encryption::wrap_dek(&dek, &kek, kek_id)?;
         Ok((wrapped.to_bytes(), aead_key(dek.as_bytes())?))
@@ -80,15 +65,67 @@ impl SealedFiles {
         wrapped: &[u8; ENCRYPTION_HEADER_SIZE],
     ) -> Result<LessSafeKey, StorageError> {
         let wrapped = EncryptionHeader::from_bytes(wrapped);
-        let kek_realm = RealmId::new(uuid::Uuid::from_bytes(wrapped.kek_id));
-        let kek = self
-            .key_registry
-            .get_kek_for_realm(&kek_realm)
-            .ok_or_else(|| StorageError::Crypto {
-                reason: "the KEK of a sealed file is not registered".to_string(),
-            })?;
+        let kek = self.kek_of(&wrapped)?;
         let dek = encryption::unwrap_dek(&wrapped, &kek)?;
         Ok(aead_key(dek.as_bytes())?)
+    }
+
+    pub(crate) fn wrapped_by_the_new_key(
+        &self,
+        wrapped: &[u8; ENCRYPTION_HEADER_SIZE],
+    ) -> Result<Option<[u8; ENCRYPTION_HEADER_SIZE]>, StorageError> {
+        let header = EncryptionHeader::from_bytes(wrapped);
+        let (newest_id, newest) = self.key_registry.kek_for_new_files()?;
+        if header.kek_id == newest_id {
+            return Ok(None);
+        }
+        let kek = self.kek_of(&header)?;
+        let moved = encryption::rewrap_header(&header, &kek, &newest, newest_id)?;
+        Ok(Some(moved.to_bytes()))
+    }
+
+    pub(crate) fn raft_log_is_under_the_new_key(&self) {
+        self.key_registry.raft_log_needs_no_old_kek();
+    }
+
+    pub(crate) fn is_under_an_old_key(&self, path: &Path) -> Result<bool, StorageError> {
+        let (newest, _) = self.key_registry.kek_for_new_files()?;
+        Ok(self.kek_id_of(path)?.is_some_and(|kek_id| kek_id != newest))
+    }
+
+    pub(crate) fn raft_files_and_their_keks(
+        &self,
+        data_dir: &Path,
+    ) -> Result<Vec<(KekId, PathBuf)>, StorageError> {
+        let log = data_dir.join("raft.db");
+        let log_keks = self.key_registry.old_keks_for_the_raft_log();
+        let mut found: Vec<_> = log_keks.into_iter().map(|id| (id, log.clone())).collect();
+        let snapshots = data_dir.join(RAFT_SNAPSHOT_DIR);
+        if snapshots.try_exists()? {
+            for path in self.fs.read_dir(&snapshots)? {
+                if let Some(kek_id) = self.kek_id_of(&path)? {
+                    found.push((kek_id, path));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    fn kek_id_of(&self, path: &Path) -> Result<Option<KekId>, StorageError> {
+        let head = match self.fs.read_prefix(path, HEADER_LEN) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            head => head?,
+        };
+        let sealed = head.strip_prefix(MAGIC.as_slice());
+        let wrapped = sealed.and_then(|header| header.first_chunk());
+        Ok(wrapped.map(|wrapped| EncryptionHeader::from_bytes(wrapped).kek_id))
+    }
+
+    fn kek_of(&self, wrapped: &EncryptionHeader) -> Result<KeyEncryptionKey, StorageError> {
+        let kek = self.key_registry.kek_of(&wrapped.kek_id);
+        kek.ok_or_else(|| StorageError::Crypto {
+            reason: "the KEK of a sealed file is not registered".to_string(),
+        })
     }
 
     pub fn create(&self, path: &Path) -> Result<SealedWriter, StorageError> {

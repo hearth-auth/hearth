@@ -17,8 +17,8 @@ use crate::rbac::{
 };
 use crate::storage::{RetryClass, StorageError};
 
-const ALMOST_FULL: u64 = 40 << 20;
-const HALF_THE_RESERVE_GONE: u64 = 32 << 20;
+const ALMOST_FULL: u64 = 52 << 20;
+const A_QUARTER_OF_THE_RESERVE_GONE: u64 = 50 << 20;
 const PASSKEY: &[u8] = b"key";
 
 struct World {
@@ -766,9 +766,29 @@ async fn the_cleanup_deletes_an_old_reservation_on_an_almost_full_disk() {
     assert!(matches!(refused, Err(StorageError::DiskFull)));
     let config = crate::identity::cleanup::CleanupConfig::default();
     let clock: &dyn Clock = w.clock.as_ref();
-    crate::identity::cleanup::sweep_expired(&w.realm, w.storage.as_ref(), clock, &config);
+    crate::identity::cleanup::sweep_expired(&w.realm, w.storage.as_ref(), clock, &config, &[]);
 
     assert_eq!(held(&w), None);
+}
+
+#[test]
+fn an_old_signing_key_is_deleted_on_an_almost_full_disk() {
+    let w = World::new();
+    let old = w.engine.get_or_load_realm_signing_key(&w.realm);
+    let old = old.expect("key").key_id().to_string();
+    w.engine
+        .rotate_realm_signing_key(&w.realm, 60)
+        .expect("rotate");
+    let system = keys::system_realm_id();
+    let mark = keys::encode_realm_retired_signing_kid(&w.realm, &old);
+    w.storage.delete(&system, &mark).expect("delete");
+    w.clock.advance(120 * 1_000_000);
+    w.set_free_space(ALMOST_FULL);
+
+    let swept = w.engine.sweep_expired(&w.realm).expect("sweep");
+
+    assert_eq!((swept.retired_keys_deleted, swept.errors), (1, 0));
+    assert_ne!(w.storage.get(&system, &mark).expect("get"), None);
 }
 
 #[test]
@@ -858,7 +878,7 @@ fn the_jobs_that_free_space_run_on_an_almost_full_disk() {
 }
 
 #[test]
-fn pruning_leaves_half_of_the_disk_reserve_for_what_ends_access() {
+fn pruning_leaves_three_quarters_of_the_disk_reserve() {
     let w = World::new();
     for _ in 0..4 {
         w.user();
@@ -868,10 +888,10 @@ fn pruning_leaves_half_of_the_disk_reserve_for_what_ends_access() {
     let prune = |n| w.audit.prune_oldest(&w.realm, n);
 
     w.set_free_space(ALMOST_FULL);
-    assert_eq!(prune(1).expect("half of the reserve is there"), 1);
+    assert_eq!(prune(1).expect("three quarters are there"), 1);
 
-    w.set_free_space(HALF_THE_RESERVE_GONE);
-    let refused = prune(1).expect_err("half of the reserve is gone");
+    w.set_free_space(A_QUARTER_OF_THE_RESERVE_GONE);
+    let refused = prune(1).expect_err("a quarter is gone");
     assert!(
         matches!(refused.into_storage(), StorageError::DiskFull),
         "the job says why it stopped"
@@ -880,9 +900,62 @@ fn pruning_leaves_half_of_the_disk_reserve_for_what_ends_access() {
     let key = b"ends access";
     {
         let _ending = crate::storage::ending_access();
-        w.storage.put(&w.realm, key, b"").expect("the other half");
+        w.storage
+            .put(&w.realm, key, b"")
+            .expect("the rest of the reserve");
     }
 
     w.set_free_space(ALMOST_FULL);
     assert_eq!(prune(stored).expect("the next run goes on"), stored - 1);
+}
+
+#[test]
+fn a_bump_made_up_later_goes_through_on_an_almost_full_disk() {
+    let w = World::new();
+    let (sys, key) = (keys::system_realm_id(), keys::encode_control_epoch());
+    let epoch = || {
+        let row = w.storage.get(&sys, &key).expect("read the epoch");
+        crate::storage::decode_u64_counter(row.as_deref()).expect("epoch")
+    };
+    w.set_free_space(ALMOST_FULL);
+    let refused = w.storage.increment_u64(&sys, &key);
+    assert!(
+        matches!(refused, Err(StorageError::DiskFull)),
+        "{refused:?}"
+    );
+
+    let control = &w.engine.control;
+    let owe = || control.owe_bump();
+    let win_an_election = || control.on_leadership_acquired();
+    let causes: [(&str, &dyn Fn()); 2] = [("owed", &owe), ("election", &win_an_election)];
+    for (cause, happens) in causes {
+        let before = epoch();
+        happens();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while (epoch() == before || control.owed_bumps() > 0)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(epoch(), before + 1, "{cause}: other nodes are never told");
+        assert_eq!(control.owed_bumps(), 0, "{cause}");
+    }
+}
+
+#[test]
+fn blocking_a_dpop_key_goes_through_on_an_almost_full_disk() {
+    let w = World::new();
+    let row = keys::encode_blocked_dpop_jkt("jkt");
+    w.set_free_space(ALMOST_FULL);
+    let refused = w.storage.put(&w.realm, b"new data", b"");
+    assert!(
+        matches!(refused, Err(StorageError::DiskFull)),
+        "{refused:?}"
+    );
+
+    w.engine.block_dpop_jkt(&w.realm, "jkt").expect("block");
+
+    assert!(w.storage.get(&w.realm, &row).expect("read").is_some());
+    assert!(w.engine.blocked_dpop_jkt_cache.contains_key("jkt"));
+    assert_eq!(w.engine.control.owed_bumps(), 0, "the first bump passes");
 }

@@ -54,7 +54,9 @@ Work through this list for every upgrade, including patch releases.
   > `--sign-key` so the archive is restorable the moment it is written. If the
   > signing key lives only on a separate backup host, copy the archive there and
   > run `hearth backup sign` on it before you start the upgrade — do not leave
-  > that step for the middle of a recovery. See
+  > that step for the middle of a recovery. Do not sign this archive again with
+  > the new release: the old release refuses an archive that the new one signed,
+  > and you need the archive for a rollback. See
   > [Signed archives](./backup.md#signed-archives).
 
   ```bash
@@ -726,6 +728,20 @@ What the file no longer names is now switched off on each start and reload, also
 Only the leader now applies the file, and a node whose file differs from the applied one is not
 ready. Before the upgrade, make `realms`, `auth` and `email.branding` the same in the file of every
 node. See [Changing `hearth.yaml` in a cluster](./clustering.md#changing-hearthyaml-in-a-cluster).
+
+### The audit log of the operators
+
+The daily prune now also covers the audit log of the system realm, which holds what operators do in
+the admin console. **Events older than 90 days are deleted one minute after the first start.** To
+keep them longer, put `security.system_realm_audit_retention_days` into the file with which the new
+version starts for the first time; `0` keeps them for ever. An older version does not start with this
+key, so add it to the new file only, not to the old one. In a cluster, put the same value into the
+file of every node: the leader prunes, and any node can become the leader. If you are not sure,
+[export the log](./auditing.md#exporting-events) before the upgrade.
+
+The first cleanup also deletes everything else that expired and was kept until now: approval requests
+and invitations that ended more than 90 days ago, webhook deliveries older than 30 days, and used or
+expired links and codes. See [Data retention](./data-retention.md).
 
 ### The issuer and the pepper in a cluster
 

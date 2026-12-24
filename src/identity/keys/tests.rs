@@ -741,7 +741,7 @@ const ROWS_DELETED_ELSEWHERE: [(&str, &str); 15] = [
 
 #[test]
 fn every_row_of_a_user_is_deleted_with_the_user() {
-    let source = include_str!("../keys.rs");
+    let source = concat!(include_str!("../keys.rs"), include_str!("short_lived.rs"));
     let list = source
         .split_once("fn rows_of_user(")
         .and_then(|(_, rest)| rest.split_once("\n}\n"))

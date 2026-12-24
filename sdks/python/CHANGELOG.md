@@ -35,9 +35,11 @@ All notable changes to `hearth-python` are documented here.
 - **Breaking: `AdminClient.list_realms()` is paginated.** It takes `cursor` and `limit` and
   returns a `PageResponse[Realm]` (was a plain `list[Realm]`), so a long realm list is no longer
   silently truncated to the first page. Read `.items` and follow `.next_cursor`.
-- **Breaking: `introspect()` raises `IntrospectionError`** (was `HearthError`) when the
-  introspection request fails (non-200). The original `HearthError`, with its status code and
-  body, is available on the exception's `.cause`.
+- **Breaking: `introspect()` raises `IntrospectionError` for every failed introspection**: the
+  endpoint cannot be reached or times out (was an `httpx` error), it answers with a status other
+  than 200 (was `HearthError`), or its answer is not JSON or not a valid introspection response
+  (was `ValueError`, `TypeError` or a `pydantic` error). The original error is on the exception's
+  `.cause`; for a status other than 200 that is the `HearthError` with its status code and body.
 - **Breaking: the package needs Python 3.11 or later.** It never worked on 3.10: `import hearth`
   failed there. pip on 3.10 now refuses the package.
 - **Breaking: `HearthDjangoMiddleware` checks every Bearer token**, also without

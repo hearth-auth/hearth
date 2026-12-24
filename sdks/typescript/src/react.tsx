@@ -41,11 +41,11 @@ export function HearthProvider(props: HearthProviderProps): React.ReactElement {
 function useCheck(check: (client: HearthFacade) => Promise<boolean>, subject: string): boolean {
   const client = React.useContext(HearthContext);
   const [held, setHeld] = React.useState(false);
-  const [lastSubject, setLastSubject] = React.useState(subject);
-  // When the checked subject changes, drop the previous answer at once so a
-  // result for the old subject is never shown while the new check runs.
-  if (subject !== lastSubject) {
-    setLastSubject(subject);
+  const [last, setLast] = React.useState({ client, subject });
+  // When the client or the checked subject changes, drop the previous answer at
+  // once so an old result is never shown while the new check runs.
+  if (client !== last.client || subject !== last.subject) {
+    setLast({ client, subject });
     setHeld(false);
   }
   // No dependency list: the token can change between renders without any

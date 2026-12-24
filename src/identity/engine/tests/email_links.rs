@@ -564,7 +564,7 @@ fn the_cleanup_removes_expired_magic_links_and_keeps_live_ones() {
     engine
         .request_magic_link(&realm, old.email())
         .expect("a link that expires");
-    clock.advance(MAGIC_LINK_EXPIRY_MICROS + 1);
+    clock.advance(MAGIC_LINK_EXPIRY_MICROS + 3 * 1_000_000);
     let live = engine
         .request_magic_link(&realm, new.email())
         .expect("a live link");

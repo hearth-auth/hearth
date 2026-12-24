@@ -94,7 +94,10 @@ mod users;
 mod webhooks;
 mod write_if;
 
-pub(in crate::identity) use account_email::StoredEmailReservation;
+pub(in crate::identity) use account_email::{
+    StoredEmailChangeToken, StoredEmailReservation, StoredEmailVerification,
+    EMAIL_CHANGE_TOKEN_EXPIRY_MICROS, EMAIL_VERIFY_EXPIRY_MICROS,
+};
 use audit_record::AuditGap;
 use bulk_import::RESTORE_PIPELINE_DEPTH;
 pub use config::{IdentityConfig, RateLimitConfig, SessionConfig, TokenIssuanceContext};
@@ -107,7 +110,7 @@ use rate_limit::{
     remaining_lockout, AttemptTracker, PasswordResetWatermark, RateTrackerBlob,
     RateTrackerLastFailure, RecentFailures,
 };
-use realms::StoredSlugReservation;
+pub(in crate::identity) use realms::StoredSlugReservation;
 use retired_keys::KeyFamily;
 use sharded_cache::ShardedEpochMap;
 use signing_keys::RetiringSigningKey;

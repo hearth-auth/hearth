@@ -32,7 +32,8 @@ pub(crate) struct DiskReserve {
     bytes: u64,
     checked_at: AtomicI64,
     full: AtomicBool,
-    half_used: AtomicBool,
+    quarter_used: AtomicBool,
+    merge_had_no_room: AtomicBool,
 }
 
 impl DiskReserve {
@@ -41,8 +42,21 @@ impl DiskReserve {
             bytes,
             checked_at: AtomicI64::new(NEVER_CHECKED),
             full: AtomicBool::new(false),
-            half_used: AtomicBool::new(false),
+            quarter_used: AtomicBool::new(false),
+            merge_had_no_room: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn note_merge(&self, had_room: bool, input_bytes: u64) {
+        if self.merge_had_no_room.swap(!had_room, Ordering::AcqRel) || had_room {
+            return;
+        }
+        tracing::warn!(
+            input_bytes,
+            "SST files were not merged: the volume of the data directory has too little free space \
+             for the copy. Give the volume more space. This is said once; every compaction tries \
+             again, and hearth_storage_compactions_total counts it as an error"
+        );
     }
 
     pub(crate) fn refuse_if_full(
@@ -75,14 +89,31 @@ impl DiskReserve {
         self.full.load(Ordering::Acquire)
     }
 
-    pub(crate) fn is_half_used(&self, fs: &dyn Fs, dir: &Path, clock: &dyn Clock) -> bool {
-        self.is_full(fs, dir, clock) && self.half_used.load(Ordering::Acquire)
+    pub(crate) fn is_a_quarter_used(&self, fs: &dyn Fs, dir: &Path, clock: &dyn Clock) -> bool {
+        self.is_full(fs, dir, clock) && self.quarter_used.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn has_room_for_a_merge(
+        &self,
+        input_bytes: u64,
+        fs: &dyn Fs,
+        dir: &Path,
+    ) -> io::Result<bool> {
+        let space = fs.disk_space(dir)?;
+        let reserve = self.on(space);
+        let is_full = space.available < reserve;
+        let needed = if is_full { 0 } else { input_bytes };
+        Ok(space.available >= needed.saturating_add(reserve / 2))
+    }
+
+    fn on(&self, space: DiskSpace) -> u64 {
+        self.bytes.min(space.total / LARGEST_SHARE_OF_THE_VOLUME)
     }
 
     fn note(&self, space: DiskSpace) {
-        let reserve = self.bytes.min(space.total / LARGEST_SHARE_OF_THE_VOLUME);
-        self.half_used
-            .store(space.available < reserve / 2, Ordering::Release);
+        let reserve = self.on(space);
+        self.quarter_used
+            .store(space.available < reserve / 4 * 3, Ordering::Release);
         let full = space.available < reserve;
         if self.full.swap(full, Ordering::AcqRel) == full {
             return;

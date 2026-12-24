@@ -41,6 +41,15 @@ async fn put_while_ending_access(
     .await
 }
 
+async fn count(node: &Node, realm: &RealmId, ends_access: bool) -> Result<u64, StorageError> {
+    let (storage, realm) = (Arc::clone(&node.storage), realm.clone());
+    blocking(move || {
+        let _ending = ends_access.then(hearth::storage::ending_access);
+        storage.increment_u64(&realm, b"counter")
+    })
+    .await
+}
+
 async fn delete(node: &Node, realm: &RealmId, key: &str) -> Result<(), StorageError> {
     let (storage, realm, key) = (Arc::clone(&node.storage), realm.clone(), key.to_string());
     blocking(move || storage.delete(&realm, key.as_bytes())).await
@@ -68,6 +77,16 @@ async fn a_leader_with_an_almost_full_disk_takes_only_what_ends_access() {
         put_while_ending_access(node, &realm, &format!("ended:{}", node.id))
             .await
             .unwrap_or_else(|e| panic!("node {} refused to end access: {e}", node.id));
+        let refused = count(node, &realm, false).await.expect_err("a counter");
+        assert_eq!(
+            StorageError::retry_class_of(&refused),
+            Some(RetryClass::DiskFull),
+            "node {}: {refused}",
+            node.id
+        );
+        count(node, &realm, true)
+            .await
+            .unwrap_or_else(|e| panic!("node {} refused to count: {e}", node.id));
     }
     delete(leader, &realm, "a").await.expect("a delete");
     delete(follower, &realm, "b").await.expect("a delete");
@@ -171,14 +190,14 @@ async fn a_leader_with_an_almost_full_disk_records_removals_from_every_node() {
     let audit = Arc::clone(&audits[follower.expect("a follower")]);
     let (pruner, realm) = (Arc::clone(&audit), of_realm.clone());
     let refused = blocking(move || pruner.prune_oldest(&realm, 5)).await;
-    let refused = refused.expect_err("a prune leaves half of the reserve");
+    let refused = refused.expect_err("a prune leaves three quarters of the reserve");
     assert!(is_refused_for_space(&refused), "{refused}");
 
     let leader = cluster.leader();
     leader.free_space.store(51 << 20, Ordering::SeqCst);
     poll::eventually(Duration::from_secs(20), async || {
-        let half_used = leader.storage.is_half_of_the_disk_reserve_used();
-        let expected = leader.storage.is_disk_full() && !half_used;
+        let quarter_used = leader.storage.is_a_quarter_of_the_disk_reserve_used();
+        let expected = leader.storage.is_disk_full() && !quarter_used;
         expected.then_some(()).ok_or("three quarters are free")
     })
     .await;

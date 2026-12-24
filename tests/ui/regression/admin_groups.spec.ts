@@ -59,7 +59,7 @@ test.describe('Admin groups', () => {
 
     await Promise.all([
       // Successful create redirects to the detail page
-      page.waitForURL(/\/groups\/[^/]+$/, { timeout: 15_000 }),
+      page.waitForURL(/\/groups\/(?!new$)[^/]+$/, { timeout: 15_000 }),
       page.click('#main button[type="submit"]'),
     ]);
 

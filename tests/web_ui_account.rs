@@ -349,14 +349,13 @@ async fn change_password_success_updates_credential() {
         .await
         .expect("oneshot");
 
-    assert_eq!(response.status(), StatusCode::OK);
-    let body_bytes = to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .expect("body");
-    let body = std::str::from_utf8(&body_bytes).expect("utf-8");
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let sign_in = response.headers()[header::LOCATION]
+        .to_str()
+        .expect("location");
     assert!(
-        body.contains("Password changed"),
-        "expected success flash, got: {body}"
+        sign_in.ends_with("/login?notice=password_changed"),
+        "{sign_in}"
     );
 
     let new = CleartextPassword::from_string(NEW_PASSWORD.to_string());
@@ -983,7 +982,20 @@ async fn totp_regenerate_succeeds_with_correct_totp_code() {
         .expect("body");
     let body = std::str::from_utf8(&body).expect("utf-8");
     assert!(
-        body.contains("recovery") || body.contains("code"),
-        "expected recovery codes in body, got: {body}"
+        !body.contains("Register a new authenticator") && !body.contains("Activate MFA"),
+        "the app is already set up: {body}"
     );
+    let shown: Vec<&str> = body
+        .split("<code ")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('>')?.1.split_once('<'))
+        .map(|(code, _)| code)
+        .collect();
+    assert!(shown.len() >= 8, "the new codes are on the page: {body}");
+    let file = body
+        .split_once("href=\"data:text/plain;charset=utf-8,")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .expect("a download link that carries the codes")
+        .0;
+    assert_eq!(file, shown.join("%0A") + "%0A");
 }

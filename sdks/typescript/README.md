@@ -454,7 +454,7 @@ interface HearthClientConfig {
   clientId?: string;            // needed for login flows, introspection
   audience?: string;            // expected `aud` on verifyToken; default "hearth"; always checked
   clientSecret?: string;        // confidential clients only
-  realmId?: string;             // the realm's name or UUID (Hearth v5.0.0+); sent as X-Realm-ID; needed by authorize, mePermissions, magic link
+  realmId?: string;             // the realm's name (a UUID is refused), when issuerUrl is the server root; needed by authorize, mePermissions, magic link
   httpTimeout?: number;         // ms, default 10 000
   jwksTtl?: number;             // ms, default 5 minutes
   introspectionEndpoint?: string;
@@ -641,7 +641,7 @@ payload.
 import { HearthClient, requirePermission } from "@hearth-auth/sdk";
 
 const client = new HearthClient({
-  issuerUrl: "https://auth.example.com",
+  issuerUrl: "https://auth.example.com/realms/<realm-name>",
   audience: "https://api.example.com", // expected `aud`; default "hearth"
 });
 
@@ -664,8 +664,7 @@ Fail-closed: any network or server error returns `false`.
 import { HearthClient, requirePermission } from "@hearth-auth/sdk";
 
 const client = new HearthClient({
-  issuerUrl: "https://auth.example.com",
-  realmId: "<realm-name>",
+  issuerUrl: "https://auth.example.com/realms/<realm-name>",
 });
 
 // Low-level: call authorize() directly
@@ -686,7 +685,7 @@ differs from what the middleware expects.
 import { HearthClient, requirePermission } from "@hearth-auth/sdk";
 
 const client = new HearthClient({
-  issuerUrl: "https://auth.example.com",
+  issuerUrl: "https://auth.example.com/realms/<realm-name>",
   clientId: "<client-id>",
   clientSecret: "<client-secret>",
   // optional: validate the server echoes the expected mode
@@ -722,7 +721,7 @@ const allowed = await check(accessToken);
 import express from "express";
 import { HearthClient, hearthMiddleware } from "@hearth-auth/sdk";
 
-const client = new HearthClient({ issuerUrl: "https://hearth.example.com" });
+const client = new HearthClient({ issuerUrl: "https://hearth.example.com/realms/<realm-name>" });
 const app = express();
 
 app.get("/docs", hearthMiddleware({ client, requiredPermission: "docs.read" }), (req, res) => {
@@ -808,6 +807,7 @@ import { HearthClient } from "@hearth-auth/sdk";
 import { hearthEdgeMiddleware } from "@hearth-auth/sdk/nextjs/edge";
 
 const guard = hearthEdgeMiddleware({
+  // HEARTH_ISSUER_URL is the realm's address: https://<host>/realms/<realm>
   client: new HearthClient({ issuerUrl: process.env.HEARTH_ISSUER_URL! }),
   requiredScope: "api",
 });

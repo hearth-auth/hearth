@@ -209,14 +209,17 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session: &crate::identity::Session,
         now: crate::core::Timestamp,
-    ) -> (i64, i64) {
-        let (access, refresh) = self.effective_token_ttl_secs(realm_id);
+    ) -> Result<(i64, i64), IdentityError> {
+        let (access, refresh) = self.effective_token_ttl_secs(realm_id)?;
         let left = session.remaining_secs(now, self.session_limits(realm_id));
-        (access.min(left), refresh)
+        Ok((access.min(left), refresh))
     }
 
-    pub(super) fn effective_token_ttl_secs(&self, realm_id: &RealmId) -> (i64, i64) {
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
+    pub(super) fn effective_token_ttl_secs(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(i64, i64), IdentityError> {
+        if let Some(realm) = self.get_realm(realm_id)? {
             let cfg = realm.config();
             let access = cfg
                 .access_token_ttl_micros
@@ -224,11 +227,11 @@ impl EmbeddedIdentityEngine {
             let refresh = cfg
                 .refresh_token_ttl_micros
                 .map_or(self.config.token.refresh_token_ttl_secs, |m| m / 1_000_000);
-            return (access, refresh);
+            return Ok((access, refresh));
         }
-        (
+        Ok((
             self.config.token.access_token_ttl_secs,
             self.config.token.refresh_token_ttl_secs,
-        )
+        ))
     }
 }

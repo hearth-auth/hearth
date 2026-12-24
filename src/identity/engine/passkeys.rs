@@ -33,12 +33,14 @@ fn refused_challenge(ceremony: CeremonyType, refusal: ChallengeRedemptionError) 
 }
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn realm_requires_user_verification(&self, realm_id: &RealmId) -> bool {
-        self.get_realm(realm_id)
-            .ok()
-            .flatten()
+    pub(super) fn realm_requires_user_verification(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<bool, IdentityError> {
+        Ok(self
+            .get_realm(realm_id)?
             .and_then(|realm| realm.config().webauthn_user_verification.clone())
-            .is_some_and(|policy| policy.eq_ignore_ascii_case("required"))
+            .is_some_and(|policy| policy.eq_ignore_ascii_case("required")))
     }
 
     pub(super) fn register_webauthn_credential(
@@ -76,9 +78,7 @@ impl EmbeddedIdentityEngine {
         }
 
         let attestation_policy = self
-            .get_realm(realm_id)
-            .ok()
-            .flatten()
+            .get_realm(realm_id)?
             .and_then(|r| r.config().webauthn_attestation.clone());
 
         if require_uv && !webauthn::registration_user_verified(attestation_object)? {
@@ -230,7 +230,7 @@ impl EmbeddedIdentityEngine {
             .ok_or(IdentityError::WebAuthnCredentialNotFound)?;
         self.use_challenge(realm_id, &pending)?;
 
-        let require_uv = self.realm_requires_user_verification(realm_id);
+        let require_uv = self.realm_requires_user_verification(realm_id)?;
         self.modify_passkey(realm_id, &owner_user_id, &cred_id_b64, |stored| {
             let result = webauthn::complete_authentication(
                 &pending,

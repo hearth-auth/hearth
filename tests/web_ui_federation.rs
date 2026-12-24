@@ -824,6 +824,32 @@ fn callback_disabled_mode_creates_separate_user_on_email_collision() {
     );
 }
 
+#[test]
+fn a_realm_that_cannot_be_read_never_offers_to_link_an_account() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    set_link_mode(&rig, LinkMode::Disabled);
+    let email = "alice@example.com";
+    let local = rig.identity.create_user(&rig.realm_id, &new_person(email));
+    local.expect("local user");
+    let mut lost = 0;
+    loop {
+        let name = format!("lost-{lost}");
+        seed_state(&rig, &name, "nonce");
+        rig.storage.refuse_read(lost, "realm:id:");
+        let resp = answer(&rig, &stub, &name, &name, email);
+        if rig.storage.forget_refused_read() {
+            assert_eq!(location(&resp), "/ui/account");
+            break;
+        }
+        let offered = resp.headers().get("location");
+        let offered = offered.is_some_and(|to| to.to_str().unwrap().contains("confirm-link"));
+        assert!(!offered, "read {lost}");
+        lost += 1;
+    }
+    assert!(lost > 0);
+}
+
 fn add_second_realm(rig: &Rig) {
     rig.identity
         .create_realm(&CreateRealmRequest {

@@ -473,6 +473,9 @@ impl EmbeddedIdentityEngine {
             revoked: false,
             token_jti: jti.to_string(),
             parent_token_jti: subject_claims.jti.clone(),
+            parent_token_expires_at: Some(crate::core::Timestamp::from_micros(
+                subject_claims.exp.saturating_mul(1_000_000),
+            )),
         };
         self.store_delegation_grant_inner(realm_id, &grant)?;
         if let Some(parent_jti) = &grant.parent_token_jti {

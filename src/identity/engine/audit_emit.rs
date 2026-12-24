@@ -3,6 +3,7 @@ use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::types::Realm;
 
+use super::rate_limit::PasswordGuess;
 use super::{audit_metadata, AuditGap, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
@@ -10,9 +11,9 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        attempt_count: u32,
+        guess: &PasswordGuess,
     ) {
-        let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
+        let attempt_count = guess.attempt_count;
         let user_id_str = user_id.as_uuid().to_string();
 
         if let Some(not_recorded) = self.admit_failed_sign_in(realm_id) {
@@ -34,12 +35,12 @@ impl EmbeddedIdentityEngine {
             .unwrap_or_else(AuditGap::already_failing);
         }
 
-        if attempt_count >= max_attempts {
+        if attempt_count >= guess.max_attempts {
             let locked_ctx = AuditContext {
                 actor: Actor::Anonymous,
                 metadata: Some(AuditMetadata::of(&audit_metadata::LoginLockout {
                     attempt_count,
-                    lockout_duration_micros: lockout_micros,
+                    lockout_duration_micros: guess.lockout_micros,
                 })),
             };
             self.record_audit(

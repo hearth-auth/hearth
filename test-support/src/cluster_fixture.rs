@@ -19,6 +19,7 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 use crate::poll;
+use crate::ports::free_port;
 use crate::small_disk::SmallDisk;
 
 pub fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf, PathBuf)>) {
@@ -48,16 +49,6 @@ pub fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(Path
         leafs.push((cert_path, key_path));
     }
     (ca_path, leafs)
-}
-
-pub fn pick_free_loopback_ports(n: usize) -> Vec<u16> {
-    let listeners: Vec<std::net::TcpListener> = (0..n)
-        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").expect("bind a free port"))
-        .collect();
-    listeners
-        .iter()
-        .map(|l| l.local_addr().expect("local addr").port())
-        .collect()
 }
 
 pub struct Node {
@@ -211,16 +202,15 @@ impl ThreeNodes {
         let all = usize::try_from(*SPARES.end()).expect("spare count fits usize");
         let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), all);
         let mut leaf_certs: BTreeMap<u64, (PathBuf, PathBuf)> = (1..).zip(leaf_certs).collect();
-        let ports = pick_free_loopback_ports(VOTERS.count());
 
         let mut nodes = Vec::with_capacity(VOTERS.count());
         let mut members = BTreeMap::new();
-        for (id, port) in VOTERS.zip(ports) {
+        for id in VOTERS {
             let (cert, key) = leaf_certs.remove(&id).expect("leaf cert for node");
             let node = start_node(
                 tempdir.path(),
                 id,
-                port,
+                free_port(),
                 &ca_path,
                 (cert, key),
                 Some(CLUSTER_KEK),
@@ -275,11 +265,10 @@ impl ThreeNodes {
             .spare_certs
             .remove(&id)
             .expect("each spare starts once");
-        let port = pick_free_loopback_ports(1)[0];
         let node = start_node(
             self.tempdir.path(),
             id,
-            port,
+            free_port(),
             &self.ca_path,
             (cert, key),
             kek,

@@ -47,7 +47,7 @@ test.describe('Admin users list', () => {
     await page.fill('input[name="password"]', 'UITestPassword!42');
 
     await Promise.all([
-      page.waitForURL(/\/users\/[^/]+$/, { timeout: 15_000 }),
+      page.waitForURL(/\/users\/(?!new$)[^/]+$/, { timeout: 15_000 }),
       page.click('#main button[type="submit"]'),
     ]);
 

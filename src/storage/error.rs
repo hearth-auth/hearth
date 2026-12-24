@@ -33,13 +33,13 @@ pub enum StorageError {
         recovered_records: u64,
     },
     HostKeyMismatch {
-        affected_realms: Vec<String>,
+        keys: Vec<String>,
     },
     AlreadyLocked {
         data_dir: PathBuf,
     },
     CorruptedKeks {
-        affected_realms: Vec<String>,
+        keys: Vec<String>,
     },
     TornSnapshotRestore {
         marker_path: PathBuf,
@@ -283,12 +283,12 @@ impl fmt::Display for StorageError {
                      it at the corrupt offset to accept the loss explicitly"
                 )
             }
-            Self::HostKeyMismatch { affected_realms } => {
-                let realms = affected_realms.join(", ");
+            Self::HostKeyMismatch { keys } => {
+                let keys = keys.join(", ");
                 write!(
                     f,
-                    "realm KEKs could not be decrypted with the current HEARTH_MASTER_KEY; \
-                     affected realms: {realms}"
+                    "the storage keys in hearth.keys could not be decrypted with the current \
+                     HEARTH_MASTER_KEY; affected keys: {keys}"
                 )
             }
             Self::AlreadyLocked { data_dir } => {
@@ -299,12 +299,12 @@ impl fmt::Display for StorageError {
                     data_dir.display()
                 )
             }
-            Self::CorruptedKeks { affected_realms } => {
-                let realms = affected_realms.join(", ");
+            Self::CorruptedKeks { keys } => {
+                let keys = keys.join(", ");
                 write!(
                     f,
                     "CRC corruption detected in hearth.keys; startup blocked to prevent \
-                     silent realm unavailability; restore from backup; affected realms: {realms}"
+                     silent loss of data; restore from backup; affected keys: {keys}"
                 )
             }
             Self::TornSnapshotRestore {

@@ -138,7 +138,8 @@ fn sweep_reclaims_marker_once_the_assertion_can_no_longer_verify() {
         .expect("authenticate");
     assert!(marker(&engine, &realm, "jti-swept").is_some());
 
-    let target = (exp + CLOCK_SKEW_SECS) * ONE_SEC_MICROS;
+    let target =
+        (exp + CLOCK_SKEW_SECS) * ONE_SEC_MICROS + crate::identity::cleanup::EXPIRY_MARGIN_MICROS;
     clock.advance(target - clock.now().as_micros());
 
     let stats = engine.sweep_expired(&realm).expect("sweep");

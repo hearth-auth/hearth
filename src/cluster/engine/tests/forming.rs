@@ -1,6 +1,7 @@
 use super::*;
 
 use hearth_test_support::poll;
+use hearth_test_support::ports::free_port;
 
 use crate::cluster::peer_identity::test_pki::TestCa;
 use crate::cluster::{serve_with_shutdown, PeerConfig};
@@ -18,11 +19,6 @@ impl Running {
         self.server.await.unwrap();
         self.engine.shutdown().await;
     }
-}
-
-fn free_ports() -> [u16; 2] {
-    let held = [(); 2].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
-    held.map(|listener| listener.local_addr().unwrap().port())
 }
 
 type Rows<'a> = &'a [(&'a [u8], &'a [u8])];
@@ -112,7 +108,7 @@ const SEED: (&[u8], &[u8]) = (b"realm:id:a", b"the realm that was restored");
 #[tokio::test(flavor = "multi_thread")]
 async fn a_node_with_data_forms_a_cluster_only_when_its_peer_holds_the_same() {
     let ca = TestCa::new();
-    let ports = free_ports();
+    let ports = [free_port(), free_port()];
     let first = start(&ca, 1, ports, &[SEED]).await;
     assert!(refusal(&first).await.starts_with("no answer"));
 
@@ -151,7 +147,7 @@ async fn nodes_with_the_same_realms_and_another_user_form_no_cluster() {
     const USER: (&[u8], &[u8]) = (b"usr:id:x", b"a user");
     const CHANGED: (&[u8], &[u8]) = (b"usr:id:x", b"the user, changed later");
     let ca = TestCa::new();
-    let ports = free_ports();
+    let ports = [free_port(), free_port()];
     let first = start_with_users(&ca, 1, ports, &[SEED], &[USER]).await;
     let older = start_with_users(&ca, 2, ports, &[SEED], &[CHANGED]).await;
     poll::eventually(Duration::from_secs(10), async || {

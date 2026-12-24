@@ -65,9 +65,9 @@ key:
 
 | Env var | Required? | Purpose |
 |---------|-----------|---------|
-| `HEARTH_MASTER_KEY` | Required in production | 32-byte host key that wraps every realm KEK on disk. It is not the backup passphrase. It is the only host-key source in production: when unset, startup fails, and a `{data_dir}/hearth.host_key` file is never read (only `--dev` generates and reads one). `hearth config validate` warns when it is unset. |
+| `HEARTH_MASTER_KEY` | Required in production | 32-byte host key that wraps the storage key in `hearth.keys`. It is not the backup passphrase. It is the only host-key source in production: when unset, startup fails, and a `{data_dir}/hearth.host_key` file is never read (only `--dev` generates and reads one). `hearth config validate` warns when it is unset. |
 | `HEARTH_BACKUP_PASSPHRASE` | For backups | The passphrase that wraps the data key of every backup archive: `hearth backup create` / `restore` and `POST /admin/backup` / `POST /admin/backup/restore`. Without it the HTTP routes refuse to run and the CLI asks for it. Keep it away from `HEARTH_MASTER_KEY` and from the hosts (see the [Backup guide](./backup.md#backup-passphrase)). |
-| `HEARTH_PREVIOUS_MASTER_KEY` | Only during a host-key rotation | Previous host key value. Set it when startup fails with `HostKeyMismatch` after rotating `HEARTH_MASTER_KEY`; remove it once every realm KEK has been re-wrapped. |
+| `HEARTH_PREVIOUS_MASTER_KEY` | Only during a host-key rotation | The old `HEARTH_MASTER_KEY` value. Hearth then makes a new storage key and writes its files again under it; remove the variable after that start. See [Master key rotation](./config-migration.md#host-key-master-key-rotation). |
 | `HEARTH_KEK` | One of this or `security.key_encryption_key` | Key-encryption key for the signing keys and other secrets in the store ([list](./config-migration.md#key-encryption-key-hearth_kek-rotation)). 64 lowercase hex characters (`openssl rand -hex 32`). |
 | `HEARTH_PREVIOUS_KEK` | Only during a KEK rotation | The old `HEARTH_KEK` value. At startup Hearth wraps every stored key again under `HEARTH_KEK`; remove it after that start. Single node only. See [Key-encryption-key rotation](./config-migration.md#key-encryption-key-hearth_kek-rotation). |
 | `HEARTH_TURNSTILE_SECRET_KEY` | Only when `security.captcha.provider: turnstile` | Cloudflare Turnstile secret. Preferred over writing `security.captcha.turnstile.secret_key` into the file. |
@@ -363,7 +363,7 @@ Prometheus metrics endpoint configuration.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | `true` | Expose the `GET /metrics` Prometheus scrape endpoint. Set to `false` when metrics are collected via a sidecar agent instead of a direct scrape. |
+| `enabled` | bool | `false` | Expose the `GET /metrics` Prometheus scrape endpoint. While it is `false`, the endpoint answers `404`. |
 | `bearer_token` | string | — | Bearer token required to access the `/metrics` scrape endpoint (A-26). Requests without a matching `Authorization: Bearer <token>` header receive HTTP 401. Comparison is constant-time. When absent, the endpoint is unauthenticated — firewall it at the network layer instead. |
 
 ```yaml
@@ -389,6 +389,7 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_storage_hot_tier_promotions_by_realm_total` | counter | `realm` | Hot-tier promotions admitted, by realm. Present only while `storage.hot_tier_per_realm_metrics` is `true` |
 | `hearth_storage_memtable_entries` | gauge | `state` | Entries in the storage memtable, tombstones included. `state="active"` is the map taking writes; `state="flushing"` is the map being written to an SST file (`0` between flushes). Both series are present from the first scrape (#450) |
 | `hearth_storage_disk_full` | gauge | — | `1` while the volume of the data directory is almost full and writes that store new data are refused ([Data disk almost full](./disaster-recovery.md#data-disk-almost-full)) |
+| `hearth_storage_old_keys` | gauge | — | Old storage keys that some file still needs after a rotation of `HEARTH_MASTER_KEY`. `0` means that the rotation is complete ([Master key rotation](./config-migration.md#host-key-master-key-rotation)) |
 | `hearth_storage_memtable_bytes` | gauge | `state` | The memtable's own size estimate in bytes (key + value + 16 per entry, the figure compared with `storage.memtable_flush_bytes`), by the same `state` values. Allocator overhead is not included, so this is a lower bound on the memory the memtable holds (#450) |
 | `hearth_storage_hot_tier_entries` | gauge | — | Live hot-tier entry count. Updated when a promotion (a cold read admitted into the tier), an invalidation or an eviction changes the tier; a hot-tier hit never touches it (#450) |
 | `hearth_storage_hot_tier_bytes` | gauge | — | Heap held by the hot tier's current shard maps: each map's table, plus the cached keys' and values' `Arc` allocations. It grows while the tier fills toward its capacity, and its tables grow in steps (each doubles). Updated with `hearth_storage_hot_tier_entries`; a map that a write just replaced is not counted (#445) |
@@ -399,7 +400,7 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_storage_get_ssts_probed` | histogram | — | SST files probed by each read that the hot tier did not answer (`0` for a memtable hit) |
 | `hearth_storage_sst_files` | gauge | — | Live SST files. Set after each flush and compaction. A count that only grows means compaction does not keep up |
 | `hearth_storage_wal_fsync_duration_seconds` | histogram | — | Latency of each WAL `fdatasync`: one observation per group commit, which can hold many writes. A write is acknowledged only after its sync, so a slow disk shows here first (#648) |
-| `hearth_storage_compactions_total` | counter | `kind`, `outcome` | SST compactions that merged files. `kind` is `full` (all files into one) or `partial` (one run of files); `outcome` is `ok` or `error`. A pass with nothing to merge is not counted. All four series are present at 0 (#648) |
+| `hearth_storage_compactions_total` | counter | `kind`, `outcome` | SST compactions that merged files. `kind` is `full` (all files into one) or `partial` (one run of files); `outcome` is `ok` or `error`; a merge that was left out because the disk has too little space is an `error`. A pass with nothing to merge is not counted. All four series are present at 0 (#648) |
 | `hearth_storage_compaction_duration_seconds` | histogram | `kind` | Duration of the compactions counted `ok` (#648) |
 | `hearth_storage_compaction_last_success_timestamp_seconds` | gauge | — | Unix time of the last compaction that merged files and succeeded. `0` until the first one after startup (#648) |
 | `hearth_storage_data_dir_available_bytes` | gauge | — | Bytes free for Hearth on the file system that holds `storage.data_dir`, read at each scrape. Absent at a scrape where the read fails (#648) |
@@ -747,6 +748,7 @@ Global security hardening options.
 | `jwks_rps_limit` | integer | `60` | Maximum JWKS / discovery requests per source IP per second (A-10). Applies to all unauthenticated key-discovery endpoints. Requests beyond this limit receive `429 Too Many Requests`. |
 | `reserved_slugs` | list of strings | 26-item built-in list | Slug names that may never be used as a realm or organization slug (case-insensitive). `hearth config validate` and the start refuse a realm of `hearth.yaml` with such a name. Setting this key **replaces** the built-in list entirely — include all names you still want reserved. The built-in default includes: `admin`, `api`, `support`, `www`, `mail`, `help`, `status`, `blog`, `app`, `auth`, `login`, `logout`, `signup`, `register`, `account`, `profile`, `settings`, `dashboard`, `billing`, `security`, `webhook`, `callback`, `oauth`, `oidc`, `saml`, `scim`. |
 | `slug_cooldown_days` | integer | `30` | Days a slug is held in reserve after its realm or organization is deleted, before it may be reused. |
+| `system_realm_audit_retention_days` | integer | `90` | The daily prune deletes audit events of the system realm (what operators do in the admin console) that are older than this. `0` keeps them for ever. At most `36500`. Tenant realms have `realms.<name>.audit.retention_days`. In a cluster it must be the same on every node: the leader prunes, and any node can become the leader. |
 | `max_act_chain_depth` | integer | `3` | The deepest RFC 8693 `act` delegation chain a token may carry (A-38). Token validation refuses a token with a deeper chain (`invalid_token`), and token exchange refuses to build one (`invalid_grant`). An agent's `max_delegation_depth` must be from `1` to this value; if you lower it below a stored agent depth, the lower value applies. Range `1`–`32`; a value outside it fails config load. RFC 8693 sets no number. The upper bound of `32` is a token-size limit, not a policy: each link adds an `act` object to the token, and past about 32 links a delegated token can exceed common 8 KB request-header limits. Raise it only when your agents really delegate that deep. |
 | `key_encryption_key` | string | — | **Required in production** (see [Mandatory in Production](#mandatory-in-production)). 64-character lowercase hex string (32 bytes, `openssl rand -hex 32`) used to encrypt the signing keys and other secrets in the store ([list](./config-migration.md#key-encryption-key-hearth_kek-rotation)). Prefer the `HEARTH_KEK` environment variable — either one satisfies the gate; setting neither is a hard startup error outside `--dev`. Without it, Ed25519 realm signing keys are stored in plaintext. |
 | `load_test_unthrottled` | bool | `false` | Load-test escape hatch — disables **all** request-rate limiters when `true`. Requires `--dev` mode **and** every bind address must be loopback; refused otherwise. Never enable in production. See [`security.load_test_unthrottled`](#securityload_test_unthrottled). |
@@ -1589,7 +1591,8 @@ Reconciliation:
 - The admin API and the console refuse to change, delete or give a new secret to a declared application (`409`): change it in `hearth.yaml`
 - A suspended realm takes the settings of the file too
 - Removed slug, or the whole `applications:` block removed → client **archived**: it cannot sign anyone in, and its grants end. It is then an ordinary application that an admin can delete
-- Hearth goes through all realms, also after one of them failed. If a part of the file could not be applied, the log names every such realm and part; a single server then does not start. A reload logs an error, and the permission names that you declared stay as they were before it until a reload applies the whole file
+- Hearth goes through all realms, also after one of them failed. If a part of the file could not be applied, the server starts all the same, and the log names every such realm and part (see [When a part of the file cannot be applied](#when-a-part-of-the-file-cannot-be-applied))
+- A new user in `seed_users` of a suspended realm is skipped with a warning: the server starts as usual, and the file counts as applied. After the realm is unsuspended, the next reload or start of a single server creates the user; in a cluster, run `hearth config reload` on the leader, because a restart is not enough
 - A realm that is stuck in its deletion, and a realm that was deleted less than `security.slug_cooldown_days` ago, are skipped with a line in the log; they do not stop the start
 
 ```yaml
@@ -1911,6 +1914,8 @@ realms:
 Declarative user accounts created at startup if they do not already exist. Reconciliation is **additive-only** — existing accounts are never modified or deleted by the reconciler. Useful for local development, demo environments, and automated test setups.
 
 A user of the file whose address was changed is not created again under the old address: the start logs `a seed user has a new address; nothing is created`. A backup does not hold this link between the two addresses. Before a start on a restored, empty data directory, write the new address into the file or remove the user from it.
+
+A suspended realm gets no new users. Hearth logs a warning and applies the rest of the file. After the realm is unsuspended, the next reload or start of a single server creates the user. In a cluster, run `hearth config reload` on the leader: a restart is not enough.
 
 Each entry in the list is a `SeedUserYamlConfig`:
 

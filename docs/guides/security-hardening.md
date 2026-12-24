@@ -119,9 +119,8 @@ register exactly the ACS URL from the SP metadata, without wildcards.
 ### Host key
 
 The host key (`HEARTH_MASTER_KEY`) encrypts the Key Encryption Keys (KEKs) held in
-`hearth.keys` at rest. It is the most sensitive secret in a Hearth deployment. Note that the
-registry currently holds a **single** KEK — the system realm's — and that one KEK wraps the
-data key of every WAL segment and SST for every realm.
+`hearth.keys` at rest. It is the most sensitive secret in a Hearth deployment. One
+KEK wraps the data keys of all files of every realm.
 
 > **Production requirement:** In production mode (any startup without `--dev`), the host key
 > comes from `HEARTH_MASTER_KEY` **only**. Hearth **refuses to start** when the variable is
@@ -135,8 +134,8 @@ data key of every WAL segment and SST for every realm.
 - Inject it at runtime via the `HEARTH_MASTER_KEY` environment variable.
 - Do not leave a `hearth.host_key` file in a production data directory. Production ignores it,
   and it is a plaintext key on the same disk as the data.
-- Rotate it by re-wrapping the KEKs in `hearth.keys` (Hearth supports O(n files) rotation —
-  only DEK headers are re-wrapped, not bulk data).
+- [Rotate it](./config-migration.md#host-key-master-key-rotation) after a leak. Hearth then makes a new KEK and writes the
+  files of the store again under it.
 
 ### OAuth client secrets
 
@@ -176,8 +175,8 @@ public `client_id` presenting a secret costs one SHA-256.
 
 Treat client secrets like passwords:
 - If you must supply your own, generate at least 32 bytes of cryptographically random material.
-- Rotate them immediately if compromised (Hearth supports multiple active secrets per client
-  for zero-downtime rotation).
+- Rotate them immediately if compromised. A client has one secret: the old one stops working as
+  soon as the new one is made, so give the application its new secret in the same step.
 
 ### Device fingerprint HMAC secret (removed)
 

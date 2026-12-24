@@ -43,6 +43,7 @@ mod delegation_revoke_race;
 mod disk_reserve;
 
 mod epoch_sync_debounce;
+mod expired_rows;
 mod join_window;
 mod read_fence;
 
@@ -54,6 +55,7 @@ mod client_assertion_audience;
 mod client_assertion_jti;
 mod client_assertion_presence;
 mod client_credentials_oracle;
+mod clock_guard;
 mod control_epoch;
 mod control_reload;
 mod email_change;
