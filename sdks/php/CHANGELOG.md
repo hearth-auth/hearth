@@ -7,6 +7,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Security
+- **Dependency minimums raised to patched versions** — the `composer.json` floors for
+  `guzzlehttp/guzzle` (`^7.19.1`), `guzzlehttp/psr7` (`^2.13.4`), `lcobucci/jwt` (`^5.6.2`)
+  and the `jane-php` runtimes (`^7.14.5`) now exclude every release with a published
+  advisory in the previously allowed range, each set to the *lowest* patched version rather
+  than the newest. The lock already pinned patched versions; raising the floors stops a
+  downstream `composer update` from resolving a vulnerable release against these
+  constraints. `jane-php/open-api-runtime` stays on the 7.x line — its remaining `< 8.2.0`
+  advisory (generated clients sending every configured credential for operations with
+  alternative security schemes) does not reach the generated admin client, which defines a
+  single bearer scheme.
 - **Access-token audience is always checked** — `HearthClient::verifyToken()` and
   `TokenVerifier` require `aud` to contain the expected audience (RFC 9068 §4): the new
   `audience` named argument of `HearthClient` (and third argument of `TokenVerifier`),

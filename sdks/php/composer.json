@@ -9,11 +9,11 @@
     "php": ">=8.1",
     "ext-json": "*",
     "ext-sodium": "*",
-    "guzzlehttp/guzzle": "^7.5",
-    "guzzlehttp/psr7": "^2.0",
-    "jane-php/json-schema-runtime": "^7.14",
-    "jane-php/open-api-runtime": "^7.14",
-    "lcobucci/jwt": "^5.0",
+    "guzzlehttp/guzzle": "^7.19.1",
+    "guzzlehttp/psr7": "^2.13.4",
+    "jane-php/json-schema-runtime": "^7.14.5",
+    "jane-php/open-api-runtime": "^7.14.5",
+    "lcobucci/jwt": "^5.6.2",
     "psr/clock": "^1.0",
     "psr/http-client": "^1.0",
     "psr/http-factory": "^1.0",
@@ -23,7 +23,7 @@
     "symfony/serializer": "^6.4.53 || ^7.4.27"
   },
   "require-dev": {
-    "jane-php/open-api-3": "7.14.4",
+    "jane-php/open-api-3": "7.14.5",
     "orchestra/testbench": "^10.0",
     "phpstan/phpstan": "^2.1",
     "phpunit/phpunit": "^11.5"
