@@ -190,6 +190,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         resource_id: &crate::core::ResourceServerId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_realm_to_configure(realm_id)?;
         let key = keys::encode_resource_server_id(resource_id);
         let bytes = self

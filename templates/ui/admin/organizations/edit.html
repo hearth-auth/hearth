@@ -81,7 +81,7 @@
       <h3 class="text-sm font-semibold text-ht-content-secondary">Attributes</h3>
       {% for (def, current_val) in attr_fields %}
         <div>
-          <label class="block text-sm font-medium text-ht-content-secondary">
+          <label for="attr-{{ loop.index }}" class="block text-sm font-medium text-ht-content-secondary">
             {{ def.display_label() }}
             {% if def.required %}<span class="ml-0.5 text-danger-fg">*</span>{% endif %}
           </label>
@@ -90,22 +90,22 @@
           {% endif %}
           <input type="hidden" name="attr_key" value="{{ def.key }}">
           {% if def.is_boolean() %}
-              <select name="attr_val" class="mt-1 input" {% if def.required %}required{% endif %}>
+              <select id="attr-{{ loop.index }}" name="attr_val" class="mt-1 input" {% if def.required %}required{% endif %}>
                 <option value="" {% if current_val.is_empty() %}selected{% endif %}></option>
                 <option value="true" {% if current_val == "true" %}selected{% endif %}>true</option>
                 <option value="false" {% if current_val == "false" %}selected{% endif %}>false</option>
               </select>
             {% else if def.is_enum() %}
-              <select name="attr_val" class="mt-1 input" {% if def.required %}required{% endif %}>
+              <select id="attr-{{ loop.index }}" name="attr_val" class="mt-1 input" {% if def.required %}required{% endif %}>
                 <option value="" {% if current_val.is_empty() %}selected{% endif %}></option>
                 {% for ev in def.enum_values %}
                   <option value="{{ ev }}" {% if current_val == ev.as_str() %}selected{% endif %}>{{ ev }}</option>
                 {% endfor %}
               </select>
             {% else if def.is_number() %}
-              <input type="number" name="attr_val" value="{{ current_val }}" class="mt-1 input" {% if def.required %}required{% endif %}>
+              <input type="number" id="attr-{{ loop.index }}" name="attr_val" value="{{ current_val }}" class="mt-1 input" {% if def.required %}required{% endif %}>
             {% else %}
-              <input type="text" name="attr_val" value="{{ current_val }}" class="mt-1 input" {% if def.required %}required{% endif %}>
+              <input type="text" id="attr-{{ loop.index }}" name="attr_val" value="{{ current_val }}" class="mt-1 input" {% if def.required %}required{% endif %}>
           {% endif %}
         </div>
       {% endfor %}
@@ -116,8 +116,8 @@
       <div id="attr-rows" class="space-y-2">
         {% for (k, v) in form_attributes %}
         <div class="flex gap-2 items-center attr-row">
-          <input type="text" name="attr_key" value="{{ k }}" placeholder="key" class="input flex-1">
-          <input type="text" name="attr_val" value="{{ v }}" placeholder="value" class="input flex-1">
+          <input type="text" name="attr_key" value="{{ k }}" placeholder="key" aria-label="Attribute key" class="input flex-1">
+          <input type="text" name="attr_val" value="{{ v }}" placeholder="value" aria-label="Attribute value" class="input flex-1">
           <button type="button" data-remove-attr-row class="text-ht-content-muted hover:text-danger-fg text-sm px-2">&#x2715;</button>
         </div>
         {% endfor %}
@@ -137,4 +137,3 @@
   </form>
 </div>
 {% endblock %}
-{% block scripts %}<script src="/ui/static/admin/attr-rows.js"></script>{% endblock %}

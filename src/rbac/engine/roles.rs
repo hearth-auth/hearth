@@ -6,6 +6,7 @@ use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::prelude::*;
 use crate::rbac::types::{CreateRoleRequest, Page, Role, RoleId, RoleStatus, UpdateRoleRequest};
+use crate::storage::takes_away;
 
 use super::EmbeddedRbacEngine;
 
@@ -68,6 +69,7 @@ impl RoleEngine for EmbeddedRbacEngine {
         role_id: &RoleId,
         cascade: bool,
     ) -> Result<(), RbacError> {
+        let _ending = crate::storage::ending_access();
         self.remove_role(realm_id, role_id, cascade, None)
     }
 
@@ -104,6 +106,12 @@ impl EmbeddedRbacEngine {
         if let Some(permissions) = &req.permissions {
             Self::validate_permissions_for_operator(permissions)?;
         }
+        let ends_access = turn.is_some()
+            || req.status == Some(RoleStatus::Archived)
+            || self
+                .get_role(realm_id, role_id)?
+                .is_some_and(|held| takes_away(req.permissions.as_ref(), &held.permissions));
+        let _ending = ends_access.then(crate::storage::ending_access);
         let now = self.clock.now();
         self.modify_role(realm_id, role_id, turn, |role| {
             Self::refuse_yaml_managed_role(role)?;

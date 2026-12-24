@@ -29,7 +29,7 @@ fn default_request(email: &str) -> RegisterUserRequest {
         display_name: email.to_string(),
         first_name: String::new(),
         last_name: String::new(),
-        password: CleartextPassword::from_string("correct-horse-battery-staple".to_string()),
+        password: CleartextPassword::from_string("quartz-lantern-4717-meadow-orbit".to_string()),
         client_ip: Some("203.0.113.1".to_string()),
         invitation_token: None,
     }
@@ -90,7 +90,7 @@ async fn full_signup_verify_login_flow() {
         .verify_password(
             &realm,
             user.id(),
-            &CleartextPassword::from_string("correct-horse-battery-staple".to_string()),
+            &CleartextPassword::from_string("quartz-lantern-4717-meadow-orbit".to_string()),
         )
         .expect("verify_password");
     assert!(verified, "password must verify after registration");
@@ -316,7 +316,7 @@ async fn blank_display_name_synthesized_from_first_last() {
         display_name: String::new(),
         first_name: "Jane".to_string(),
         last_name: "Doe".to_string(),
-        password: CleartextPassword::from_string("correct-horse-battery-staple".to_string()),
+        password: CleartextPassword::from_string("quartz-lantern-4717-meadow-orbit".to_string()),
         client_ip: Some("203.0.113.2".to_string()),
         invitation_token: None,
     };
@@ -354,7 +354,7 @@ async fn blank_display_name_and_blank_first_last_rejected() {
         display_name: String::new(),
         first_name: String::new(),
         last_name: String::new(),
-        password: CleartextPassword::from_string("correct-horse-battery-staple".to_string()),
+        password: CleartextPassword::from_string("quartz-lantern-4717-meadow-orbit".to_string()),
         client_ip: Some("203.0.113.3".to_string()),
         invitation_token: None,
     };

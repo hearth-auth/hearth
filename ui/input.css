@@ -163,11 +163,11 @@
   /* Danger button — muted coral */
   .btn-danger {
     background-color: #e05d5d;
-    color: #f5f1e8;
+    color: #0e0e12;
     transition: background-color 180ms ease;
   }
   .btn-danger:hover {
-    background-color: #c94e4e;
+    background-color: #ec8080;
   }
   .btn-danger:focus-visible {
     outline: none;

@@ -2,6 +2,7 @@ use crate::core::{OrganizationId, RealmId, UserId};
 use crate::rbac::{
     AssignRoleRequest, AssignmentId, GroupId, Page, RbacError, RoleAssignment, RoleId, RoleSubject,
 };
+use crate::storage::Precondition;
 
 pub trait AssignmentEngine: Send + Sync {
     fn claim_first_administrator(
@@ -17,6 +18,13 @@ pub trait AssignmentEngine: Send + Sync {
         realm_id: &RealmId,
         req: &AssignRoleRequest,
     ) -> Result<RoleAssignment, RbacError>;
+
+    fn assign_role_while(
+        &self,
+        realm_id: &RealmId,
+        req: &AssignRoleRequest,
+        unchanged: &[Precondition],
+    ) -> Result<Option<RoleAssignment>, RbacError>;
 
     fn unassign_role(
         &self,

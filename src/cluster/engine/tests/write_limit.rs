@@ -303,7 +303,7 @@ async fn writes_in_flight_do_not_close_the_read_gate_of_the_leader() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_forwarded_write_that_waits_past_its_deadline_is_not_written() {
     use crate::cluster::test_fs::eventually;
-    use crate::cluster::types::{ForwardDeadline, ForwardedWriteOutcome};
+    use crate::cluster::types::{ForwardDeadline, ForwardedWrite, ForwardedWriteOutcome};
 
     let dir = tempdir().unwrap();
     let engine = Arc::new(super::bootstrap::clustered_node(dir.path(), 1, &[]).await);
@@ -320,11 +320,14 @@ async fn a_forwarded_write_that_waits_past_its_deadline_is_not_written() {
         Duration::from_millis(500),
     ));
     let realm = RealmId::generate();
-    let forwarded = wire::encode(&RaftCommand::Put {
-        leader_timestamp: 0,
-        realm: realm.clone(),
-        key: b"late".to_vec(),
-        value: b"v".to_vec(),
+    let forwarded = wire::encode(&ForwardedWrite {
+        command: RaftCommand::Put {
+            leader_timestamp: 0,
+            realm: realm.clone(),
+            key: b"late".to_vec(),
+            value: b"v".to_vec(),
+        },
+        ends_access: false,
     })
     .unwrap();
     let served = tokio::spawn({

@@ -43,6 +43,32 @@ pub(super) async fn send_invitation_email(
     delivery
 }
 
+struct InvitationsPage {
+    url: String,
+    secure: bool,
+}
+
+impl InvitationsPage {
+    fn new(
+        org_id: &OrganizationId,
+        realm_name: &str,
+        shown: &OrgDetailParams,
+        secure: bool,
+    ) -> Self {
+        let url = format!(
+            "/ui/admin/realms/{realm_name}/organizations/{}?tab=invitations&page={}&per_page={}",
+            org_id.as_uuid(),
+            shown.page.unwrap_or(1),
+            shown.per_page.unwrap_or(DEFAULT_PER_PAGE),
+        );
+        Self { url, secure }
+    }
+
+    fn with(&self, message: &str, kind: &str) -> Response {
+        super::templates::redirect_with_flash(&self.url, message, kind, self.secure)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct InviteForm {
     #[serde(default)]
@@ -58,6 +84,7 @@ pub async fn admin_org_invite(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, oid)): AxumPath<(String, String)>,
+    Query(shown): Query<OrgDetailParams>,
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<InviteForm>,
 ) -> Response {
@@ -70,6 +97,7 @@ pub async fn admin_org_invite(
         Ok(u) => OrganizationId::new(u),
         Err(_) => return super::handlers_common::not_found("Organization not found"),
     };
+    let back = InvitationsPage::new(&org_id, target.0.name(), &shown, secure);
 
     let role = parse_org_role(&form.role);
 
@@ -91,7 +119,7 @@ pub async fn admin_org_invite(
                 send_invitation_email(&state, &session, &target.0, &org_id, &form.email, &token)
                     .await;
             let (msg, kind) = invite_flash(&form.email, "sent", delivery);
-            org_redirect_flash(&org_id, target.0.name(), &msg, kind, secure)
+            back.with(&msg, kind)
         }
         Err(e) => {
             tracing::warn!(
@@ -99,13 +127,7 @@ pub async fn admin_org_invite(
                 email = %crate::identity::email::mask_email_address(&form.email),
                 "create_invitation failed"
             );
-            org_redirect_flash(
-                &org_id,
-                target.0.name(),
-                "Failed to create invitation",
-                "error",
-                secure,
-            )
+            back.with("Failed to create invitation", "error")
         }
     }
 }
@@ -115,46 +137,7 @@ pub async fn admin_org_revoke_invite(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, oid, iid)): AxumPath<(String, String, String)>,
-    FriendlyForm(form): FriendlyForm<DeleteForm>,
-) -> Response {
-    if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
-        return resp;
-    }
-
-    let org_id = match oid.parse::<uuid::Uuid>() {
-        Ok(u) => OrganizationId::new(u),
-        Err(_) => return super::handlers_common::not_found("Organization not found"),
-    };
-
-    let invitation_id = match iid.parse::<uuid::Uuid>() {
-        Ok(u) => InvitationId::new(u),
-        Err(_) => return super::handlers_common::not_found("Invitation not found"),
-    };
-
-    match state
-        .identity_as(&session)
-        .revoke_invitation(target.id(), &invitation_id)
-        .await
-    {
-        Ok(()) => {}
-        Err(e) => {
-            tracing::warn!(error = %e, "revoke_invitation failed");
-        }
-    }
-
-    Redirect::to(&format!(
-        "/ui/admin/realms/{}/organizations/{}",
-        target.0.name(),
-        org_id.as_uuid()
-    ))
-    .into_response()
-}
-
-pub async fn admin_org_resend_invite(
-    State(state): State<Arc<WebState>>,
-    RequireAdmin(session): RequireAdmin,
-    target: TargetRealm,
-    AxumPath((_realm_name, oid, iid)): AxumPath<(String, String, String)>,
+    Query(shown): Query<OrgDetailParams>,
     headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<DeleteForm>,
 ) -> Response {
@@ -167,6 +150,45 @@ pub async fn admin_org_resend_invite(
         Ok(u) => OrganizationId::new(u),
         Err(_) => return super::handlers_common::not_found("Organization not found"),
     };
+    let back = InvitationsPage::new(&org_id, target.0.name(), &shown, secure);
+
+    let invitation_id = match iid.parse::<uuid::Uuid>() {
+        Ok(u) => InvitationId::new(u),
+        Err(_) => return super::handlers_common::not_found("Invitation not found"),
+    };
+
+    match state
+        .identity_as(&session)
+        .revoke_invitation(target.id(), &invitation_id)
+        .await
+    {
+        Ok(()) => back.with("Invitation revoked", "success"),
+        Err(e) => {
+            tracing::warn!(error = %e, "revoke_invitation failed");
+            back.with("The invitation could not be revoked", "error")
+        }
+    }
+}
+
+pub async fn admin_org_resend_invite(
+    State(state): State<Arc<WebState>>,
+    RequireAdmin(session): RequireAdmin,
+    target: TargetRealm,
+    AxumPath((_realm_name, oid, iid)): AxumPath<(String, String, String)>,
+    Query(shown): Query<OrgDetailParams>,
+    headers: axum::http::HeaderMap,
+    FriendlyForm(form): FriendlyForm<DeleteForm>,
+) -> Response {
+    let secure = state.is_secure_request(&headers);
+    if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
+        return resp;
+    }
+
+    let org_id = match oid.parse::<uuid::Uuid>() {
+        Ok(u) => OrganizationId::new(u),
+        Err(_) => return super::handlers_common::not_found("Organization not found"),
+    };
+    let back = InvitationsPage::new(&org_id, target.0.name(), &shown, secure);
 
     let invitation_id = match iid.parse::<uuid::Uuid>() {
         Ok(u) => InvitationId::new(u),
@@ -184,13 +206,7 @@ pub async fn admin_org_resend_invite(
             .find(|i| i.id().as_uuid() == invitation_id.as_uuid()),
         Err(e) => {
             tracing::warn!(error = %e, "list_invitations failed during resend");
-            return org_redirect_flash(
-                &org_id,
-                target.0.name(),
-                "Failed to load invitation",
-                "error",
-                secure,
-            );
+            return back.with("Failed to load invitation", "error");
         }
     };
 
@@ -226,7 +242,7 @@ pub async fn admin_org_resend_invite(
             let delivery =
                 send_invitation_email(&state, &session, &target.0, &org_id, &email, &token).await;
             let (msg, kind) = invite_flash(&email, "resent", delivery);
-            org_redirect_flash(&org_id, target.0.name(), &msg, kind, secure)
+            back.with(&msg, kind)
         }
         Err(e) => {
             tracing::warn!(
@@ -234,13 +250,7 @@ pub async fn admin_org_resend_invite(
                 email = %crate::identity::email::mask_email_address(&email),
                 "resend create_invitation failed"
             );
-            org_redirect_flash(
-                &org_id,
-                target.0.name(),
-                "Failed to resend invitation",
-                "error",
-                secure,
-            )
+            back.with("Failed to resend invitation", "error")
         }
     }
 }

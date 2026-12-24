@@ -1024,6 +1024,7 @@ pub async fn admin_role_detail(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, rid)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let role_id = match rid.parse::<uuid::Uuid>() {
         Ok(u) => RoleId::new(u),
@@ -1036,7 +1037,7 @@ pub async fn admin_role_detail(
                 RoleScopeKind::Any => "any".to_string(),
                 RoleScopeKind::Realm => "realm".to_string(),
             };
-            render(&RoleDetailTemplate {
+            let page = render(&RoleDetailTemplate {
                 role,
                 scope,
                 realm_name: target.0.name().to_string(),
@@ -1044,14 +1045,15 @@ pub async fn admin_role_detail(
                 active: "rbac_roles",
                 user_email: Some(session.user_email.clone()),
                 is_admin: true,
-                flash: None,
+                flash: super::templates::take_flash_cookie(&headers),
                 csrf: session.csrf.clone(),
                 narrow: false,
                 product_name: state.product_name.clone(),
                 logo_url: state.logo_url.clone(),
                 realm_theme_url: state.realm_theme_url(),
                 inline_theme_css: state.inline_theme_css(),
-            })
+            });
+            super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
         }
         Ok(None) => super::handlers_common::not_found("Role not found"),
         Err(e) => {

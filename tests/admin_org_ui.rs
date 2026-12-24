@@ -1035,3 +1035,52 @@ async fn an_invitation_far_down_the_list_can_be_sent_again() {
     let answer = rig.app.clone().oneshot(request).await.expect("answer");
     assert_eq!(answer.status(), StatusCode::SEE_OTHER);
 }
+
+#[tokio::test]
+async fn an_action_on_an_invitation_returns_to_its_page_and_says_what_happened() {
+    let rig = build_rig();
+    fill_org(&rig, 61);
+    let cookie = admin_cookie(&rig, "csrf");
+    let org = format!(
+        "/ui/admin/realms/acme/organizations/{}",
+        rig.org_id.as_uuid()
+    );
+    let here = format!("{org}?tab=invitations&page=2&per_page=25");
+    let html = org_page(&rig, &cookie, &here).await;
+    let actions: Vec<String> = html
+        .split("action=\"")
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|action| action.starts_with(&format!("{org}/invit")))
+        .map(|action| action.replace("&#38;", "&").replace("&amp;", "&"))
+        .collect();
+    let ending = |name: &str| {
+        let found = actions
+            .iter()
+            .filter(|a| a.split('?').next().is_some_and(|path| path.ends_with(name)))
+            .collect::<Vec<_>>();
+        found.first().copied().expect(name).clone()
+    };
+    let revoke = ending("/revoke");
+    let resend = actions.iter().rfind(|a| a.contains("/resend"));
+    let resend = resend.expect("resend").clone();
+    for (action, said, kind) in [
+        (&resend, "no email transport", "error"),
+        (&revoke, "Invitation revoked", "success"),
+        (&revoke, "could not be revoked", "error"),
+        (&ending("/invite"), "no email transport", "error"),
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .uri(action)
+            .header(header::COOKIE, &cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from("email=late%40acme.test&role=Member&_csrf=csrf"))
+            .expect("request");
+        let answer = rig.app.clone().oneshot(request).await.expect("answer");
+        assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+        assert_eq!(answer.headers()[header::LOCATION], here.as_str());
+        let (message, shown) = flash_from(&answer);
+        assert!(message.contains(said), "{action}: {message}");
+        assert_eq!(shown, kind, "{action}: {message}");
+    }
+}

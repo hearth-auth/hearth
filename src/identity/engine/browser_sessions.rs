@@ -41,6 +41,7 @@ impl EmbeddedIdentityEngine {
         session_id: &SessionId,
         browser_to_end: impl Fn(&Session) -> Result<Option<SessionId>, IdentityError>,
     ) -> Result<LogoutTargets, IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         for round in 0..=ROUNDS_AGAINST_NEW_SESSIONS {
             let last = round == ROUNDS_AGAINST_NEW_SESSIONS;
@@ -124,6 +125,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         let session = self
             .load_session_raw(realm_id, session_id)?

@@ -183,6 +183,17 @@ impl RaftCommand {
         self
     }
 
+    pub(crate) fn stores_data(&self) -> bool {
+        match self {
+            Self::Put { .. }
+            | Self::Batch { .. }
+            | Self::PutIfAbsent { .. }
+            | Self::IncrementU64 { .. } => true,
+            Self::WriteBatch { puts, .. } | Self::WriteBatchIf { puts, .. } => !puts.is_empty(),
+            Self::Delete { .. } | Self::RetireNode { .. } => false,
+        }
+    }
+
     #[must_use]
     pub fn wire_size_estimate(&self) -> usize {
         const ENVELOPE: usize = 128;
@@ -236,6 +247,13 @@ pub enum ForwardedWriteOutcome {
     Unknown {
         reason: String,
     },
+    DiskFull,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ForwardedWrite<C> {
+    pub(crate) command: C,
+    pub(crate) ends_access: bool,
 }
 
 pub type HearthLogData = RaftCommand;

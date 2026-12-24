@@ -41,6 +41,16 @@ pub fn take_flash_cookie(headers: &HeaderMap) -> Option<Flash> {
 }
 
 #[must_use]
+pub fn drop_shown_flash(mut response: Response, headers: &HeaderMap, secure: bool) -> Response {
+    if super::auth::cookie_value_from_headers(headers, FLASH_COOKIE).is_some() {
+        if let Ok(value) = HeaderValue::from_str(&clear_flash_cookie(secure)) {
+            response.headers_mut().append(header::SET_COOKIE, value);
+        }
+    }
+    response
+}
+
+#[must_use]
 pub fn redirect_with_flash(url: &str, message: &str, kind: &str, secure: bool) -> Response {
     let mut response = Redirect::to(url).into_response();
     if let Ok(value) = HeaderValue::from_str(&set_flash_cookie(message, kind, secure)) {

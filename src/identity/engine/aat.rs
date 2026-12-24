@@ -212,6 +212,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         jti: &str,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let key = keys::encode_aat_revoked_jti(jti);
         self.storage
             .put(realm_id, &key, b"1")

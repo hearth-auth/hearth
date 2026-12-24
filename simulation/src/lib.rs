@@ -53,6 +53,8 @@ pub struct FaultConfig {
     pub kill_waits_for_marker: Arc<AtomicBool>,
     pub kill_at_marker: Arc<AtomicBool>,
     pub killed: Arc<AtomicBool>,
+    pub free_space: Arc<AtomicU64>,
+    pub room: Arc<AtomicU64>,
 }
 
 impl Default for FaultConfig {
@@ -79,6 +81,8 @@ impl Default for FaultConfig {
             kill_waits_for_marker: Arc::new(AtomicBool::new(false)),
             kill_at_marker: Arc::new(AtomicBool::new(false)),
             killed: Arc::new(AtomicBool::new(false)),
+            free_space: Arc::new(AtomicU64::new(u64::MAX)),
+            room: Arc::new(AtomicU64::new(u64::MAX)),
         }
     }
 }
@@ -386,6 +390,16 @@ impl FsFile for FaultFsFile {
             }
             return Err(io::Error::other("injected write fault (partial)"));
         }
+        let room = self.config.room.load(Ordering::SeqCst);
+        if room != u64::MAX {
+            let fits = usize::try_from(room).map_or(buf.len(), |room| room.min(buf.len()));
+            self.inner.write_all(&buf[..fits])?;
+            self.config.room.fetch_sub(fits as u64, Ordering::SeqCst);
+            if fits < buf.len() {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            return Ok(());
+        }
         self.inner.write_all(buf)
     }
 
@@ -455,6 +469,13 @@ impl FsFile for FaultFsFile {
 }
 
 impl Fs for FaultFs {
+    fn disk_space(&self, _dir: &Path) -> io::Result<hearth::storage::DiskSpace> {
+        Ok(hearth::storage::DiskSpace {
+            available: self.config.free_space.load(Ordering::SeqCst),
+            total: u64::MAX,
+        })
+    }
+
     fn open_append(&self, path: &Path) -> io::Result<Box<dyn FsFile>> {
         self.config.tick(path)?;
         let real = hearth::storage::RealFs.open_append(path)?;

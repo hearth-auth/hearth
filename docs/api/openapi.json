@@ -3746,7 +3746,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Server is ready to serve traffic"
+            "description": "Server is ready to serve traffic. `storage` is `disk_full` while the volume of the data directory is almost full: writes that store new data answer 503."
           },
           "503": {
             "description": "Server is not yet ready"
@@ -6177,6 +6177,10 @@
             "type": "string",
             "format": "byte",
             "description": "SHA-256 over the realm IDs in the node's store and the rows of its system\nrealm, without the node-local rate limits, taken when the node started.\nSet only while the node belongs to no cluster: the node that forms one\ncompares it with its own."
+          },
+          "settings": {
+            "$ref": "#/components/schemas/v1NodeSettings",
+            "description": "Digests of the settings of the node's hearth.yaml. Unset while the node\nbelongs to no cluster."
           }
         },
         "description": "GetNodeInfo RPC response: what the node says about itself."
@@ -6476,6 +6480,41 @@
             }
           }
         }
+      },
+      "v1NodeSettings": {
+        "type": "object",
+        "properties": {
+          "must_match": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "format": "byte"
+            },
+            "description": "The settings that must be the same on every node, by name."
+          },
+          "pepper_written": {
+            "type": "string",
+            "format": "byte",
+            "description": "The password pepper that this node hashes new passwords with."
+          },
+          "pepper_read": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "byte"
+            },
+            "description": "The password peppers whose hashes this node can verify, \"none\" included."
+          },
+          "others": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "format": "byte"
+            },
+            "description": "The other settings that every node should share, by name."
+          }
+        },
+        "description": "The settings of a node, for a comparison with the other nodes. Each value is\nan HMAC-SHA256 with the cluster ID as the key, over the name and the SHA-256\nof the setting. No value of a setting is sent."
       },
       "v1OAuthClient": {
         "type": "object",

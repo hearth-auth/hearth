@@ -712,6 +712,48 @@ fn wrong_pepper_does_not_verify() {
     );
 }
 
+#[test]
+fn every_argon2id_entry_point_takes_its_memory_from_the_pool() {
+    use crate::identity::argon2_pool::{configure_argon2_memory_pool, global, Argon2PoolStats};
+
+    let config = test_config();
+    configure_argon2_memory_pool(&config, 2).expect("valid parameters");
+    let checkouts = |s: Argon2PoolStats| s.allocated + s.reused;
+    let before = global().stats();
+
+    let pw = CleartextPassword::from_string("correct horse".to_string());
+    let cred = hash_password(&pw, &config, 0).expect("hash");
+    assert!(verify_hash(&pw, &cred.hash).expect("check"));
+    let (matches, _) = verify_password_with_pepper(&pw, &cred, &config).expect("check");
+    assert!(matches);
+    let secret = hash_raw_secret(b"caller-chosen", &config).expect("hash secret");
+    assert!(verify_raw_secret(b"caller-chosen", &secret).expect("check secret"));
+    let dummy = compute_dummy_hash(&config);
+    assert!(!verify_hash(&pw, &dummy).expect("check dummy"));
+
+    let after = global().stats();
+    assert_eq!(checkouts(after) - checkouts(before), 7, "{after:?}");
+    assert!(
+        after.reused - before.reused >= 6,
+        "at most the first one allocates: {after:?}"
+    );
+
+    let parsed = PasswordHash::new(&cred.hash).expect("PHC");
+    let params = argon2::Params::new(
+        config.memory_cost_kib,
+        config.time_cost,
+        config.parallelism,
+        None,
+    )
+    .expect("params");
+    let reference =
+        argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
+            .hash_password(pw.as_bytes(), parsed.salt.expect("salt"))
+            .expect("reference hash")
+            .to_string();
+    assert_eq!(cred.hash, reference);
+}
+
 mod proptests {
     use super::*;
     use proptest::prelude::*;
@@ -891,7 +933,7 @@ fn legacy_argon2_client_secret_hashes_still_verify() {
 
 fn argon2id_hash_with(secret: &[u8], m: u32, t: u32, p: u32) -> String {
     let params = argon2::Params::new(m, t, p, None).expect("params");
-    let argon2 = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+    let argon2 = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
     argon2
         .hash_password(secret, &SaltString::generate(&mut OsRng))
         .expect("hash")
