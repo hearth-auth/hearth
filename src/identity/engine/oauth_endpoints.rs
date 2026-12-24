@@ -104,6 +104,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &crate::identity::oidc::TokenRevocationRequest,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let Ok(claims) = self.verify_realm_issued_id_token(realm_id, &request.token) else {
             return Ok(());
         };

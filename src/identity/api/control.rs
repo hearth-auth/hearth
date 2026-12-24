@@ -17,6 +17,8 @@ pub trait EngineControl: Send + Sync {
 
     fn is_write_fenced(&self) -> bool;
 
+    fn is_disk_full(&self) -> bool;
+
     fn read_snapshot(
         &self,
     ) -> Result<Option<std::sync::Arc<dyn crate::storage::StorageEngine>>, IdentityError>;

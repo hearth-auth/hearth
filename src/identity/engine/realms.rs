@@ -175,6 +175,10 @@ impl EmbeddedIdentityEngine {
         audit_ctx: Option<&AuditContext>,
         precondition: impl Fn(&Realm) -> Result<(), IdentityError>,
     ) -> Result<(RealmStatus, Realm), IdentityError> {
+        let _ending = request
+            .status
+            .is_some_and(|status| status != RealmStatus::Active)
+            .then(crate::storage::ending_access);
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected { operation });
         }
@@ -443,6 +447,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
     }
 
     fn delete_realm(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "delete_realm",

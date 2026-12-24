@@ -8,5 +8,6 @@ pub mod hooked_storage;
 pub mod hostenv;
 pub mod poll;
 pub mod server_output;
+pub mod small_disk;
 pub mod store_format_fixture;
 pub mod webauthn_helper;

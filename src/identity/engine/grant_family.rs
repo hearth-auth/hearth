@@ -488,6 +488,7 @@ impl EmbeddedIdentityEngine {
         rotation_guard: std::sync::MutexGuard<'_, ()>,
         session_id: &SessionId,
     ) -> IdentityError {
+        let _ending = crate::storage::ending_access();
         if let Err(e) = self.mark_grant_family_revoked(realm_id, &family) {
             return e;
         }

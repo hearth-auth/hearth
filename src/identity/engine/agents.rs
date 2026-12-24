@@ -58,6 +58,7 @@ impl EmbeddedIdentityEngine {
         action: AuditAction,
         audit_ctx: Option<&crate::audit::AuditContext>,
     ) -> Result<Agent, IdentityError> {
+        let _ending = (status != AgentStatus::Active).then(crate::storage::ending_access);
         let (rows, changed) = self.modify_agent(realm_id, agent_id, |rows| {
             let already_revoked = rows.agent.status() == AgentStatus::Revoked;
             if already_revoked && status != AgentStatus::Revoked {
@@ -383,6 +384,7 @@ impl AgentEngine for EmbeddedIdentityEngine {
         agent_id: &AgentId,
         caller: Option<&crate::core::UserId>,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         self.remove_agent_rows(realm_id, agent_id, None)?;
         self.audit_agent_change(realm_id, agent_id, caller, AuditAction::AgentDeleted, &[])

@@ -39,6 +39,7 @@ mod approval_expiry;
 mod delegated_checks;
 mod delegation_audit_required;
 mod delegation_revoke_race;
+mod disk_reserve;
 
 mod epoch_sync_debounce;
 mod join_window;
