@@ -97,10 +97,10 @@ jobs:
           PROTOC: protoc
           # Disk. The restore tests refuse a volume with less than 1 GB free, and
           # this job builds and runs about 500 instrumented test binaries on 109 GB.
-          # - One profile file per binary, which all its processes add to. With
-          #   two files per binary about 1 GB was left (2026-12-24).
-          # - No debug info. Coverage maps its counters through the
-          #   `__llvm_covmap` sections, which do not depend on it.
+          # - No debug info: it took about 65 GB. Coverage maps its counters
+          #   through the `__llvm_covmap` sections, which do not depend on it.
+          # - One profile file per binary, which all its processes add to. A
+          #   file per process, 20 MB for each of 9,000 tests, does not fit.
           # The next step prints what is left.
           LLVM_PROFILE_FILE_NAME: hearth-%1m.profraw
           # The same retries and no stop at the first failure as the gating test
