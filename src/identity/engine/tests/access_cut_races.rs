@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::audit::{Actor, AuditContext};
 use crate::core::PageRequest;
+use crate::identity::{CreateInvitationRequest, InvitationAcceptor, NewMember};
 
 type Meanwhile = dyn Fn(&EmbeddedIdentityEngine, &RealmId) + Send + Sync;
 
@@ -804,4 +805,90 @@ fn of_two_renewals_of_one_sign_in_at_once_the_later_takes_the_browser() {
         .end_session(&f.realm, &late)
         .expect("end the later one");
     assert!(!live(&late) && !live(&app));
+}
+
+#[test]
+fn two_joins_at_once_for_one_invitation_make_one_member() {
+    let f = Fixture::new();
+    let inviter = f.create("inviter@example.com").expect("inviter");
+    let request = CreateOrganizationRequest {
+        name: "Team".to_string(),
+        slug: "team".to_string(),
+        ..Default::default()
+    };
+    let org = f.engine.create_organization(&f.realm, &request);
+    let org = org.expect("organization").id().clone();
+    let request = CreateInvitationRequest {
+        org_id: org.clone(),
+        email: "invitee@example.com".to_string(),
+        role: OrganizationRole::Member,
+        invited_by: inviter.id().clone(),
+    };
+    let sent = f.engine.create_invitation(&f.realm, &request);
+    let (invitation, token) = sent.expect("invitation");
+    let member = || {
+        InvitationAcceptor::NewMember(NewMember {
+            display_name: "Invitee".to_string(),
+            first_name: String::new(),
+            last_name: String::new(),
+            password: password(NEW),
+        })
+    };
+    let (first, link) = (member(), token.clone());
+    let read = keys::encode_consumed_invitation(invitation.id());
+    f.after_reading(read, move |engine, realm| {
+        engine
+            .redeem_invitation(realm, &link, &first)
+            .expect("the first one joins");
+    });
+
+    let second = f.engine.redeem_invitation(&f.realm, &token, &member());
+
+    f.assert_hook_ran();
+    assert!(
+        matches!(second, Err(IdentityError::DuplicateEmail)),
+        "{second:?}"
+    );
+    let joined = f
+        .engine
+        .get_user_by_email(&f.realm, "invitee@example.com")
+        .expect("lookup")
+        .expect("one account");
+    let member = f.engine.get_membership(&f.realm, &org, joined.id());
+    assert!(member.expect("membership").is_some());
+}
+
+#[test]
+fn an_invitation_sent_while_its_user_is_deleted_is_withdrawn() {
+    let f = Fixture::new();
+    let inviter = f.create("inviter@example.com").expect("inviter");
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let request = CreateOrganizationRequest {
+        name: "Team".to_string(),
+        slug: "team".to_string(),
+        ..Default::default()
+    };
+    let org = f.engine.create_organization(&f.realm, &request);
+    let request = CreateInvitationRequest {
+        org_id: org.expect("organization").id().clone(),
+        email: EMAIL.to_string(),
+        role: OrganizationRole::Member,
+        invited_by: inviter.id().clone(),
+    };
+    let sent = Arc::new(std::sync::Mutex::new(String::new()));
+    let link = Arc::clone(&sent);
+    f.after_reading(keys::encode_user_email(EMAIL), move |engine, realm| {
+        let created = engine.create_invitation(realm, &request);
+        *link.lock().expect("link") = created.expect("invitation").1;
+    });
+
+    f.engine.delete_user(&f.realm, &user).expect("delete");
+
+    f.assert_hook_ran();
+    let token = sent.lock().expect("link").clone();
+    let open = f.engine.invitation_details(&f.realm, &token);
+    assert!(
+        matches!(open, Err(IdentityError::InvitationInvalid)),
+        "{open:?}"
+    );
 }

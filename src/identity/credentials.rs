@@ -1,7 +1,6 @@
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use argon2::Argon2;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
@@ -13,6 +12,7 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use crate::identity::argon2_pool::{self, PooledArgon2};
 use crate::identity::error::IdentityError;
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
@@ -200,13 +200,14 @@ impl CredentialConfig {
         }
     }
 
-    fn to_argon2(&self) -> Result<Argon2<'static>, IdentityError> {
+    fn to_argon2(&self) -> Result<PooledArgon2<'static>, IdentityError> {
         let params =
             argon2::Params::new(self.memory_cost_kib, self.time_cost, self.parallelism, None)
                 .map_err(|e| IdentityError::InvalidInput {
                     reason: format!("invalid Argon2id parameters: {e}"),
                 })?;
-        Ok(Argon2::new(
+        Ok(PooledArgon2::new(
+            argon2_pool::global(),
             argon2::Algorithm::Argon2id,
             argon2::Version::V0x13,
             params,
@@ -420,7 +421,7 @@ pub(crate) fn verify_hash(
     let alg_id = parsed.algorithm;
     if alg_id == argon2::ARGON2ID_IDENT {
         argon2_params_within(&parsed)?;
-        Ok(Argon2::default()
+        Ok(PooledArgon2::verifier(argon2_pool::global())
             .verify_password(password.as_bytes(), &parsed)
             .is_ok())
     } else if alg_id == scrypt::ALG_ID {
@@ -603,7 +604,9 @@ pub(crate) fn verify_raw_secret(secret: &[u8], hash_str: &str) -> Result<bool, I
         }
         return Ok(false);
     }
-    Ok(Argon2::default().verify_password(secret, &parsed).is_ok())
+    Ok(PooledArgon2::verifier(argon2_pool::global())
+        .verify_password(secret, &parsed)
+        .is_ok())
 }
 
 pub(crate) const FAST_CLIENT_SECRET_PREFIX: &str = "$hearth-sha256$v=1$";
@@ -682,9 +685,9 @@ pub(crate) fn verify_dummy_client_secret(secret: &[u8]) {
 pub(crate) fn compute_dummy_hash(config: &CredentialConfig) -> String {
     let argon2 = config.to_argon2().expect("default config should be valid");
     let salt = SaltString::generate(&mut OsRng);
-    let dummy_password = b"dummy_password_for_timing_defense";
+    let nobodys_password = SaltString::generate(&mut OsRng);
     argon2
-        .hash_password(dummy_password, &salt)
+        .hash_password(nobodys_password.as_str().as_bytes(), &salt)
         .expect("dummy hash should succeed")
         .to_string()
 }

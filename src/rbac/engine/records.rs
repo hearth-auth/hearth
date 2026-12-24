@@ -12,6 +12,7 @@ use crate::rbac::types::{
     RoleId, RoleStatus, ScopeExport, UserPermissionGrant,
 };
 
+use super::conditional::Change;
 use super::EmbeddedRbacEngine;
 
 impl RbacRecordEngine for EmbeddedRbacEngine {
@@ -234,16 +235,7 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
         overwrite: bool,
     ) -> Result<ImportOutcome, RbacError> {
         let key = keys::encode_permission(realm_id, record.name.as_str());
-        let exists = self.store.get(realm_id, &key)?.is_some();
-        if exists && !overwrite {
-            return Ok(ImportOutcome::Skipped);
-        }
-        self.store.put(realm_id, &key, &Self::ser(record)?)?;
-        Ok(if exists {
-            ImportOutcome::Overwritten
-        } else {
-            ImportOutcome::Created
-        })
+        self.import_definition(realm_id, &key, &Self::ser(record)?, overwrite)
     }
 
     fn import_group(
@@ -283,20 +275,11 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
         overwrite: bool,
     ) -> Result<ImportOutcome, RbacError> {
         let key = keys::encode_scope(realm_id, &scope.name);
-        let exists = self.store.get(realm_id, &key)?.is_some();
-        if exists && !overwrite {
-            return Ok(ImportOutcome::Skipped);
-        }
         let stored = StoredScope {
             name: scope.name.clone(),
             permissions: scope.permissions.clone(),
         };
-        self.store.put(realm_id, &key, &Self::ser(&stored)?)?;
-        Ok(if exists {
-            ImportOutcome::Overwritten
-        } else {
-            ImportOutcome::Created
-        })
+        self.import_definition(realm_id, &key, &Self::ser(&stored)?, overwrite)
     }
 
     fn import_group_membership(
@@ -346,6 +329,32 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
                 self.store.import_staged(realm_id, grants, |grant| {
                     Self::stage_organization_role(&self.store, realm_id, grant, overwrite)
                 })
+            }
+        }
+    }
+}
+
+impl EmbeddedRbacEngine {
+    fn import_definition(
+        &self,
+        realm_id: &RealmId,
+        key: &[u8],
+        value: &[u8],
+        overwrite: bool,
+    ) -> Result<ImportOutcome, RbacError> {
+        loop {
+            let row = self.row_as_read(realm_id, key.to_vec())?;
+            let exists = row.expected.is_some();
+            if exists && !overwrite {
+                return Ok(ImportOutcome::Skipped);
+            }
+            let change = Change {
+                conditions: vec![row],
+                puts: vec![(key.to_vec(), value.to_vec())],
+                ..Change::default()
+            };
+            if self.commit(realm_id, &change)? {
+                return Ok(Self::outcome(exists));
             }
         }
     }

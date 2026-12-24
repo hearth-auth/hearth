@@ -38,7 +38,7 @@
       {% match user_email %}
         {% when Some with (email) %}
           <input type="email" name="username" autocomplete="username"
-                 value="{{ email }}" readonly aria-hidden="true"
+                 value="{{ email }}" readonly tabindex="-1" aria-hidden="true" aria-label="Email"
                  class="absolute -left-[10000px] h-px w-px overflow-hidden opacity-0">
         {% when None %}
       {% endmatch %}

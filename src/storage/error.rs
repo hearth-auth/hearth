@@ -77,6 +77,8 @@ pub enum StorageError {
 
     ReadOnlySnapshot,
 
+    DiskFull,
+
     ClusterUnavailable {
         cause: ClusterUnavailableCause,
         reason: String,
@@ -127,6 +129,7 @@ fn fmt_unavailable(
 pub enum RetryClass {
     Unavailable,
     OutcomeUnknown,
+    DiskFull,
 }
 
 impl StorageError {
@@ -135,6 +138,7 @@ impl StorageError {
         match self {
             Self::ClusterUnavailable { .. } => Some(RetryClass::Unavailable),
             Self::ClusterWriteOutcomeUnknown { .. } => Some(RetryClass::OutcomeUnknown),
+            Self::DiskFull => Some(RetryClass::DiskFull),
             _ => None,
         }
     }
@@ -247,6 +251,9 @@ impl fmt::Display for StorageError {
                 "invalid scan range: the start key is greater than the end key"
             ),
             Self::ReadOnlySnapshot => f.write_str("a write reached a read-only storage snapshot"),
+            Self::DiskFull => f.write_str(
+                "the volume of the data directory is almost full, so the write was refused",
+            ),
             Self::ClusterUnavailable { cause, reason } => fmt_unavailable(f, *cause, reason),
             Self::ClusterWriteOutcomeUnknown { reason } => {
                 write!(f, "cluster write outcome unknown: {reason}")
@@ -357,6 +364,7 @@ impl std::error::Error for StorageError {
             | Self::AlreadyLocked { .. }
             | Self::InvalidRange
             | Self::ReadOnlySnapshot
+            | Self::DiskFull
             | Self::ClusterUnavailable { .. }
             | Self::ClusterWriteOutcomeUnknown { .. }
             | Self::TornSnapshotRestore { .. }

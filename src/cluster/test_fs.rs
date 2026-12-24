@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 
-use crate::storage::{Fs, FsFile, RealFs};
+use crate::storage::{DiskSpace, Fs, FsFile, RealFs};
 
 pub(crate) struct TestFs {
     space: Arc<AtomicU64>,
@@ -110,6 +110,13 @@ impl TestFs {
 }
 
 impl Fs for TestFs {
+    fn disk_space(&self, _dir: &Path) -> io::Result<DiskSpace> {
+        Ok(DiskSpace {
+            available: self.space.load(Ordering::SeqCst),
+            total: u64::MAX,
+        })
+    }
+
     fn open_append(&self, path: &Path) -> io::Result<Box<dyn FsFile>> {
         Ok(self.wrap(RealFs.open_append(path)?))
     }

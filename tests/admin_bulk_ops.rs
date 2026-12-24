@@ -524,3 +524,58 @@ async fn a_bulk_action_says_which_users_failed() {
         }
     }
 }
+
+#[tokio::test]
+async fn each_page_shows_its_message_once() {
+    let rig = build_rig();
+    let cookie = admin_cookie(&rig, "csrf");
+    let message = data_encoding::BASE64URL_NOPAD.encode(b"Deactivated 1 of 2 users.");
+    let message = format!("hearth_ui_flash={message}.success");
+    let group = hearth::rbac::CreateGroupRequest {
+        name: "Night shift".to_owned(),
+        slug: "night-shift".to_owned(),
+        description: None,
+    };
+    let group = rig
+        .rbac
+        .create_group(&rig.tenant, &group)
+        .expect("group")
+        .id;
+    let app = hearth::identity::RegisterClientRequest {
+        client_name: "Shop".to_owned(),
+        redirect_uris: vec!["https://shop.example/cb".to_owned()],
+        ..Default::default()
+    };
+    let app = rig
+        .identity
+        .register_client(&rig.tenant, &app)
+        .expect("app");
+    let role = rig.rbac.get_role_by_name(&rig.tenant, "realm.member");
+    let role = role.expect("read").expect("role").id;
+    let realm = "/ui/admin/realms/testco";
+    for page in [
+        format!("{realm}/users"),
+        "/ui/admin/admin-users".to_owned(),
+        realm.to_owned(),
+        format!("{realm}/groups/{}?tab=members", group.as_uuid()),
+        format!("{realm}/applications/{}", app.client_id().as_uuid()),
+        format!("{realm}/rbac/roles/{}", role.as_uuid()),
+    ] {
+        for (cookies, clears) in [(format!("{cookie}; {message}"), 1), (cookie.clone(), 0)] {
+            let request = Request::builder()
+                .uri(&page)
+                .header(header::COOKIE, cookies)
+                .body(Body::empty())
+                .expect("request");
+            let answer = rig.app.clone().oneshot(request).await.expect("answer");
+            let cleared = answer.headers().get_all(header::SET_COOKIE).iter();
+            let cleared = cleared.filter(|line| {
+                let line = line.to_str().expect("text");
+                line.starts_with("hearth_ui_flash=;") && line.contains("Max-Age=0")
+            });
+            assert_eq!(cleared.count(), clears, "{page}");
+            let html = text_of(answer).await;
+            assert_eq!(html.matches("Deactivated 1 of 2 users.").count(), clears);
+        }
+    }
+}

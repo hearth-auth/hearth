@@ -8,7 +8,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
-use crate::audit::{Actor, AuditContext, CreateAuditEvent};
+use crate::audit::{AuditContext, CreateAuditEvent};
 use crate::core::{RealmId, UserId};
 use crate::protocol::convert::identity::{
     proto_user_status_to_domain, user_bulk_result_to_proto, void_bulk_result_to_proto,
@@ -316,15 +316,9 @@ pub(super) async fn admin_create_user(
 
     let identity = state.identity.clone();
     let realm_id = auth.realm_id.clone();
-    let admin_actor = auth.user_id.clone();
+    let audit_ctx = auth.as_admin();
     let result = match super::run_user_create_admitted(
         async move {
-            let audit_ctx = AuditContext {
-                actor: Actor::User(admin_actor),
-                metadata: Some(crate::audit::AuditMetadata::of(
-                    &serde_json::json!({"via": "admin_api"}),
-                )),
-            };
             identity
                 .create_user_attributed(&realm_id, &request, &audit_ctx)
                 .await
@@ -445,12 +439,7 @@ pub(super) async fn admin_update_user(
     {
         return own_account_refusal();
     }
-    let audit_ctx = AuditContext {
-        actor: Actor::User(auth.user_id.clone()),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({"via": "admin_api"}),
-        )),
-    };
+    let audit_ctx = auth.as_admin();
 
     let unproven = if request.status.is_some() {
         match state
@@ -579,12 +568,7 @@ pub(super) async fn admin_delete_user(
     if is_own_operator_account(&auth.realm_id, &auth.user_id, &uid) {
         return own_account_refusal();
     }
-    let audit_ctx = AuditContext {
-        actor: Actor::User(auth.user_id.clone()),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({"via": "admin_api"}),
-        )),
-    };
+    let audit_ctx = auth.as_admin();
 
     match operators(&state, &auth, Some(&audit_ctx))
         .delete_user(&uid)
@@ -655,9 +639,7 @@ async fn bulk_create_users_response(
                     action: crate::audit::AuditAction::BulkUsersCreated,
                     resource_type: "user".to_string(),
                     resource_id: format!("batch:{}", results.len()),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({"via": "admin_api"}),
-                    )),
+                    metadata: auth.as_admin().metadata,
                 },
             );
 
@@ -716,9 +698,7 @@ async fn bulk_disable_users_response(
                     action: crate::audit::AuditAction::BulkUsersDisabled,
                     resource_type: "user".to_string(),
                     resource_id: format!("batch:{}", results.len()),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({"via": "admin_api"}),
-                    )),
+                    metadata: auth.as_admin().metadata,
                 },
             );
 

@@ -4,9 +4,10 @@ use hearth::core::{Clock, FakeClock, OrganizationId, RealmId, Timestamp, UserId}
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    CleartextPassword, CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest,
-    CreateUserRequest, IdentityError, InvitationAcceptor, InvitationStatus, OrganizationRole,
-    RealmConfig, RegisterUserRequest, RegisterUserResponse, RegistrationPolicy, SessionContext,
+    AttributeDefinition, AttributeDefinitions, AttributeType, CleartextPassword,
+    CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest,
+    IdentityError, InvitationAcceptor, InvitationStatus, OrganizationRole, RealmConfig,
+    RegisterUserRequest, RegisterUserResponse, RegistrationPolicy, SessionContext,
     UpdateUserRequest, User, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -471,4 +472,60 @@ async fn deleting_a_user_withdraws_the_invitations_to_their_address() {
     identity
         .create_invitation(&rig.realm, &request(INVITEE))
         .expect("the address can be invited again");
+}
+
+#[tokio::test]
+async fn a_required_attribute_is_named_as_the_reason_and_tells_nothing_about_an_address() {
+    const REASON: &str = "needs information that this page cannot ask for";
+    let rig = Rig::new(RegistrationPolicy::Open).await;
+    rig.active_user("known@example.com");
+    let config = RealmConfig {
+        registration_policy: Some(RegistrationPolicy::Open),
+        attribute_definitions: Some(AttributeDefinitions {
+            users: vec![AttributeDefinition {
+                key: "employee_id".to_string(),
+                label: None,
+                type_: AttributeType::String,
+                required: true,
+                description: None,
+                enum_values: Vec::new(),
+            }],
+            ..Default::default()
+        }),
+        ..RealmConfig::default()
+    };
+    let request = hearth::identity::UpdateRealmRequest {
+        config: Some(config),
+        ..Default::default()
+    };
+    let updated = rig.h.identity().update_realm(&rig.realm, &request);
+    updated.expect("realm");
+
+    let mut browser = rig.browser(None);
+    let html = rig.open(&mut browser).await;
+    let refused = Rig::submit(&mut browser, &html, &account(PASSWORD)).await;
+    assert!(refused.contains(REASON), "{refused}");
+    assert!(!refused.contains("expired or is invalid"), "{refused}");
+    assert!(!refused.contains("employee_id"), "{refused}");
+    assert!(rig.invitee().is_none());
+
+    let register = "/ui/realms/acme/register";
+    let mut answers = Vec::new();
+    for email in ["known@example.com", "nobody@example.com"] {
+        let mut browser = rig.browser(None);
+        let form = body_text(browser.get(register).await).await;
+        let mut fields = hidden_fields(&form, register);
+        let typed = account(PASSWORD).into_iter().chain([("email", email)]);
+        fields.extend(typed.map(|(name, value)| (name.to_string(), value.to_string())));
+        let hidden = fields.clone();
+        let resp = browser.post_form(register, &fields).await;
+        assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
+        let mut page = body_text(resp).await.replace(email, "");
+        for (_, value) in hidden.iter().filter(|(name, _)| name == "_csrf") {
+            page = page.replace(value, "");
+        }
+        assert!(page.contains(REASON), "{page}");
+        answers.push(page);
+    }
+    assert_eq!(answers[0], answers[1], "a taken address looks the same");
 }

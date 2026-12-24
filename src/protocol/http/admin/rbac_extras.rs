@@ -12,7 +12,7 @@ use super::{
     audit_role_change, parse_group_id, parse_role_id, parse_user_id_path, require_group_in_realm,
     require_user_in_realm, resolve_org_scope, ChangedRole, PaginationParams,
 };
-use crate::audit::{AuditAction, CreateAuditEvent};
+use crate::audit::AuditAction;
 use crate::protocol::role_ceiling::{Grant, Recipient};
 use crate::rbac::{
     AssignRoleRequest, Permission, RoleSubject, Scope, Subject, UserPermissionGrant,
@@ -85,20 +85,8 @@ fn audit_permission_change(
         Scope::Org { org_id } => format!("org:{}", org_id.as_uuid()),
         Scope::Realm => "realm".to_string(),
     };
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: auth.realm_id.clone(),
-        actor: auth.user_id.as_uuid().to_string(),
-        action,
-        resource_type: "user".to_string(),
-        resource_id: target.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-            "via": "api",
-            "permission": permission,
-            "scope": scope,
-        }))),
-    }) {
-        tracing::warn!(error = %e, "permission change audit append failed");
-    }
+    let fields = serde_json::json!({ "permission": permission, "scope": scope });
+    auth.record_change(state, action, ("user", target.as_uuid()), &fields);
 }
 
 pub(super) async fn admin_assign_group_role(

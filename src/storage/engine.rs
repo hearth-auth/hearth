@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::core::{Clock, EpochCell, RealmId, SystemClock};
+use crate::storage::disk_reserve::DiskReserve;
 use crate::storage::error::StorageError;
 use crate::storage::fs::{Fs, RealFs};
 use crate::storage::key_count;
@@ -201,6 +202,7 @@ pub struct EmbeddedStorageEngine {
     compaction_notify: Arc<tokio::sync::Notify>,
     compaction_records_written: Arc<std::sync::atomic::AtomicU64>,
     clock: Arc<dyn Clock>,
+    disk_reserve: DiskReserve,
     #[cfg(feature = "test-hooks")]
     post_ack_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(feature = "test-hooks")]
@@ -296,6 +298,13 @@ impl EmbeddedStorageEngine {
             rotation.flush(&mut manifest, |memtable| wal.covered_by(|| memtable.park()))
         });
 
+        let disk_reserve = DiskReserve::new(
+            config
+                .wal_config
+                .max_size
+                .saturating_add(config.memtable_config.flush_threshold_bytes as u64),
+        );
+
         let engine = Self {
             wal,
             active_memtable: Arc::clone(&files.memtable),
@@ -303,6 +312,7 @@ impl EmbeddedStorageEngine {
             files,
             hot_tier: HotTier::new(config.tiered_config),
             data_dir: config.data_dir,
+            disk_reserve,
             compaction_lock: Mutex::new(()),
             put_if_absent_lock: Mutex::new(()),
             counter_lock: Mutex::new(()),
@@ -491,6 +501,11 @@ impl EmbeddedStorageEngine {
         )
     }
 
+    pub(crate) fn refuse_if_disk_full(&self) -> Result<(), StorageError> {
+        self.disk_reserve
+            .refuse_if_full(&*self.fs, &self.data_dir, &*self.clock)
+    }
+
     #[cfg(test)]
     pub(crate) fn compaction_records_written(&self) -> u64 {
         self.compaction_records_written
@@ -635,6 +650,11 @@ impl EmbeddedStorageEngine {
 impl StorageEngine for EmbeddedStorageEngine {
     fn is_write_fenced(&self) -> bool {
         self.wal_for_a_write().is_fenced()
+    }
+
+    fn is_disk_full(&self) -> bool {
+        self.disk_reserve
+            .is_full(&*self.fs, &self.data_dir, &*self.clock)
     }
 
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {

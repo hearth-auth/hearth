@@ -2,6 +2,8 @@ use std::io;
 use std::ops::Deref;
 use std::path::Path;
 
+use super::disk_reserve::DiskSpace;
+
 pub enum FileBacking {
     Heap(Vec<u8>),
     #[cfg(unix)]
@@ -74,6 +76,10 @@ pub trait Fs: Send + Sync {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
 
     fn sync_dir(&self, dir: &Path) -> io::Result<()>;
+
+    fn disk_space(&self, dir: &Path) -> io::Result<DiskSpace> {
+        DiskSpace::of(dir)
+    }
 }
 
 #[derive(Debug, Clone)]

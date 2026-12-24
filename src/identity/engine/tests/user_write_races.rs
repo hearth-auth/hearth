@@ -20,11 +20,29 @@ pub(super) struct HookedStorage {
     pub(super) fail_plain_batch: AtomicBool,
     lose_answer: AtomicBool,
     fail_deletes: AtomicBool,
+    refused_row: Mutex<Option<Vec<u8>>>,
 }
 
 impl HookedStorage {
     pub(super) fn on_reading(&self, key: Vec<u8>, act: impl FnOnce() + Send + 'static) {
         *self.after_read.lock().expect("after_read") = Some((key, Box::new(act)));
+    }
+
+    fn refuse_if_named<'a>(
+        &self,
+        mut written: impl Iterator<Item = &'a [u8]>,
+    ) -> Result<(), StorageError> {
+        let refused = self
+            .refused_row
+            .lock()
+            .expect("refused_row")
+            .take_if(|row| written.any(|key| key == row.as_slice()));
+        if refused.is_some() {
+            return Err(StorageError::Io(std::io::Error::other(
+                "test: the write of this row failed",
+            )));
+        }
+        Ok(())
     }
 
     fn fail_if_armed(&self) -> Result<(), StorageError> {
@@ -52,6 +70,7 @@ impl StorageEngine for HookedStorage {
     }
 
     fn put(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+        self.refuse_if_named(std::iter::once(key))?;
         self.inner.put(realm_id, key, value)
     }
 
@@ -116,6 +135,7 @@ impl StorageEngine for HookedStorage {
         deletes: &[Vec<u8>],
     ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
         self.fail_if_armed()?;
+        self.refuse_if_named(puts.iter().map(|(key, _)| key.as_slice()))?;
         let written = self
             .inner
             .enqueue_write_batch_if(realm_id, conditions, puts, deletes);
@@ -164,6 +184,7 @@ impl Fixture {
             fail_plain_batch: AtomicBool::new(false),
             lose_answer: AtomicBool::new(false),
             fail_deletes: AtomicBool::new(false),
+            refused_row: Mutex::new(None),
         });
         let shared = Arc::clone(&storage) as Arc<dyn StorageEngine>;
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
@@ -202,6 +223,15 @@ impl Fixture {
     ) {
         let (engine, realm) = (Arc::clone(&self.engine), self.realm.clone());
         self.storage.on_reading(key, move || act(&engine, &realm));
+    }
+
+    pub(super) fn refuse_next_write_of(&self, row: Vec<u8>) {
+        *self.storage.refused_row.lock().expect("refused_row") = Some(row);
+    }
+
+    pub(super) fn assert_write_was_refused(&self) {
+        let left = self.storage.refused_row.lock().expect("refused_row");
+        assert!(left.is_none(), "the row was never written");
     }
 
     pub(super) fn fail_single_deletes(&self) {

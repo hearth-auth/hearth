@@ -1,3 +1,6 @@
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
 use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
@@ -59,6 +62,32 @@ impl EmbeddedIdentityEngine {
             .get(realm_id, &key)
             .map_err(Self::storage_err)?;
         Ok(Precondition { key, expected })
+    }
+
+    pub(super) fn modify_row<T: Serialize + DeserializeOwned>(
+        &self,
+        realm_id: &RealmId,
+        key: &[u8],
+        change: impl Fn(&mut T) -> Result<(), IdentityError>,
+    ) -> Result<Option<(T, T)>, IdentityError> {
+        let unreadable = |e: serde_json::Error| IdentityError::Serialization {
+            reason: e.to_string(),
+        };
+        loop {
+            let unchanged = self.row_as_seen(realm_id, key.to_vec())?;
+            let Some(stored) = unchanged.expected.as_deref() else {
+                return Ok(None);
+            };
+            let before: T = serde_json::from_slice(stored).map_err(unreadable)?;
+            let mut after: T = serde_json::from_slice(stored).map_err(unreadable)?;
+            change(&mut after)?;
+            let bytes = serde_json::to_vec(&after).map_err(unreadable)?;
+            if bytes == stored
+                || self.write_if(realm_id, &[unchanged], &[(key.to_vec(), bytes)], &[])?
+            {
+                return Ok(Some((before, after)));
+            }
+        }
     }
 
     pub(super) fn user_still_exists(

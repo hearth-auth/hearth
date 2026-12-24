@@ -987,13 +987,13 @@ impl Wal {
 
         apply()?;
 
-        // INVARIANT: every mutation of `rotation.record_counter` — here, in
-        // `commit_batch`, and in `rotate_locked` — happens while this same file
-        // mutex is held, so no other writer can take this record number. The
-        // counter moves only after the record is in the file: `covered_by`
-        // reads it without the file mutex, and a flush must not list a record
-        // number as covered that a later record can still get.
         let (record_num, dek) = {
+            // INVARIANT: every mutation of `rotation.record_counter` — here, in
+            // `commit_batch`, and in `rotate_locked` — happens while this same file
+            // mutex is held, so no other writer can take this record number. The
+            // counter moves only after the record is in the file: `covered_by`
+            // reads it without the file mutex, and a flush must not list a record
+            // number as covered that a later record can still get.
             let rot = self.lock_rotation()?;
             (rot.record_counter, rot.dek.clone_key())
         };

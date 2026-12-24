@@ -83,6 +83,7 @@ pub async fn admin_app_detail(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, cid)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let client_id = match cid.parse::<uuid::Uuid>() {
         Ok(u) => ClientId::new(u),
@@ -90,25 +91,28 @@ pub async fn admin_app_detail(
     };
 
     match state.identity.get_client(target.id(), &client_id).await {
-        Ok(Some(app)) => render(&AppDetailTemplate {
-            app,
-            realm_name: target.0.name().to_string(),
-            client_secret: state
-                .secret_reveals
-                .take(&session.session_id, &client_id)
-                .map(|secret| secret.as_str().to_string()),
-            chrome: true,
-            active: "applications",
-            user_email: Some(session.user_email.clone()),
-            is_admin: true,
-            flash: None,
-            csrf: session.csrf.clone(),
-            narrow: false,
-            product_name: state.product_name.clone(),
-            logo_url: state.logo_url.clone(),
-            realm_theme_url: state.realm_theme_url(),
-            inline_theme_css: state.inline_theme_css(),
-        }),
+        Ok(Some(app)) => {
+            let page = render(&AppDetailTemplate {
+                app,
+                realm_name: target.0.name().to_string(),
+                client_secret: state
+                    .secret_reveals
+                    .take(&session.session_id, &client_id)
+                    .map(|secret| secret.as_str().to_string()),
+                chrome: true,
+                active: "applications",
+                user_email: Some(session.user_email.clone()),
+                is_admin: true,
+                flash: super::templates::take_flash_cookie(&headers),
+                csrf: session.csrf.clone(),
+                narrow: false,
+                product_name: state.product_name.clone(),
+                logo_url: state.logo_url.clone(),
+                realm_theme_url: state.realm_theme_url(),
+                inline_theme_css: state.inline_theme_css(),
+            });
+            super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
+        }
         Ok(None) => super::handlers_common::not_found("Application not found"),
         Err(e) => {
             tracing::warn!(error = %e, "get_client failed");

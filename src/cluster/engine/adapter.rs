@@ -55,18 +55,23 @@ impl ClusterStorageAdapter {
 
     fn single_node_write<T>(
         &self,
+        stores: bool,
         write: impl FnOnce(&EmbeddedStorageEngine) -> Result<T, crate::storage::StorageError>,
     ) -> Option<Result<T, crate::storage::StorageError>> {
-        self.single_node_write_below(self.max_writes_in_flight, write)
+        self.single_node_write_below(self.max_writes_in_flight, stores, write)
     }
 
     fn single_node_write_below<T>(
         &self,
         ceiling: usize,
+        stores: bool,
         write: impl FnOnce(&EmbeddedStorageEngine) -> Result<T, crate::storage::StorageError>,
     ) -> Option<Result<T, crate::storage::StorageError>> {
         if self.engine.raft.is_some() {
             return None;
+        }
+        if let Err(e) = self.refuse_if_disk_full(stores) {
+            return Some(Err(e));
         }
         let Some(_in_flight) = self.try_start_write(ceiling) else {
             crate::metrics::metrics().storage_writes_shed_total.inc();
@@ -82,6 +87,13 @@ impl ClusterStorageAdapter {
             WriteTrace::note_write();
         }
         Some(written)
+    }
+
+    fn refuse_if_disk_full(&self, stores: bool) -> Result<(), crate::storage::StorageError> {
+        if stores && !crate::storage::is_ending_access() {
+            return self.engine.inner.refuse_if_disk_full();
+        }
+        Ok(())
     }
 
     fn point_read<T>(
@@ -185,6 +197,7 @@ impl StorageEngine for ClusterStorageAdapter {
         key: &[u8],
         value: &[u8],
     ) -> Result<(), crate::storage::StorageError> {
+        self.refuse_if_disk_full(true)?;
         self.engine.inner.put(realm_id, key, value)
     }
 
@@ -218,7 +231,7 @@ impl StorageEngine for ClusterStorageAdapter {
         key: &[u8],
         value: &[u8],
     ) -> Result<(), crate::storage::StorageError> {
-        if let Some(done) = self.single_node_write(|inner| inner.put(realm_id, key, value)) {
+        if let Some(done) = self.single_node_write(true, |inner| inner.put(realm_id, key, value)) {
             return done;
         }
         let engine = Arc::clone(&self.engine);
@@ -233,7 +246,7 @@ impl StorageEngine for ClusterStorageAdapter {
     }
 
     fn delete(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), crate::storage::StorageError> {
-        if let Some(done) = self.single_node_write(|inner| inner.delete(realm_id, key)) {
+        if let Some(done) = self.single_node_write(false, |inner| inner.delete(realm_id, key)) {
             return done;
         }
         let engine = Arc::clone(&self.engine);
@@ -332,12 +345,17 @@ impl StorageEngine for ClusterStorageAdapter {
         self.engine.inner.is_write_fenced()
     }
 
+    fn is_disk_full(&self) -> bool {
+        self.engine.inner.is_disk_full()
+    }
+
     fn put_batch(
         &self,
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<(), crate::storage::StorageError> {
-        if let Some(done) = self.single_node_write(|inner| inner.put_batch(realm_id, entries)) {
+        if let Some(done) = self.single_node_write(true, |inner| inner.put_batch(realm_id, entries))
+        {
             return done;
         }
         let engine = Arc::clone(&self.engine);
@@ -355,7 +373,9 @@ impl StorageEngine for ClusterStorageAdapter {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<crate::storage::StorageDurabilityHandle, crate::storage::StorageError> {
-        if let Some(done) = self.single_node_write(|inner| inner.enqueue_batch(realm_id, entries)) {
+        if let Some(done) =
+            self.single_node_write(true, |inner| inner.enqueue_batch(realm_id, entries))
+        {
             return done;
         }
         self.put_batch(realm_id, entries)?;
@@ -370,9 +390,9 @@ impl StorageEngine for ClusterStorageAdapter {
         puts: &[(Vec<u8>, Vec<u8>)],
         deletes: &[Vec<u8>],
     ) -> Result<crate::storage::StorageDurabilityHandle, crate::storage::StorageError> {
-        if let Some(done) =
-            self.single_node_write(|inner| inner.enqueue_write_batch(realm_id, puts, deletes))
-        {
+        if let Some(done) = self.single_node_write(!puts.is_empty(), |inner| {
+            inner.enqueue_write_batch(realm_id, puts, deletes)
+        }) {
             return done;
         }
         self.write_batch(realm_id, puts, deletes)?;
@@ -414,9 +434,11 @@ impl StorageEngine for ClusterStorageAdapter {
         head: &Precondition,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<Option<crate::storage::StorageDurabilityHandle>, crate::storage::StorageError> {
-        if let Some(done) = self.single_node_write_below(self.audit_write_ceiling(), |inner| {
-            inner.enqueue_audit_batch(realm_id, head, entries)
-        }) {
+        if let Some(done) =
+            self.single_node_write_below(self.audit_write_ceiling(), true, |inner| {
+                inner.enqueue_audit_batch(realm_id, head, entries)
+            })
+        {
             return done;
         }
         self.enqueue_write_batch_if(realm_id, std::slice::from_ref(head), entries, &[])
@@ -439,9 +461,9 @@ impl StorageEngine for ClusterStorageAdapter {
         puts: &[(Vec<u8>, Vec<u8>)],
         deletes: &[Vec<u8>],
     ) -> Result<(), crate::storage::StorageError> {
-        if let Some(done) =
-            self.single_node_write(|inner| inner.write_batch(realm_id, puts, deletes))
-        {
+        if let Some(done) = self.single_node_write(!puts.is_empty(), |inner| {
+            inner.write_batch(realm_id, puts, deletes)
+        }) {
             return done;
         }
         let engine = Arc::clone(&self.engine);
@@ -468,7 +490,7 @@ impl StorageEngine for ClusterStorageAdapter {
         value: &[u8],
     ) -> Result<bool, crate::storage::StorageError> {
         if let Some(done) =
-            self.single_node_write(|inner| inner.put_if_absent(realm_id, key, value))
+            self.single_node_write(true, |inner| inner.put_if_absent(realm_id, key, value))
         {
             return done;
         }
@@ -490,7 +512,7 @@ impl StorageEngine for ClusterStorageAdapter {
         guard_value: &[u8],
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<Option<crate::storage::StorageDurabilityHandle>, crate::storage::StorageError> {
-        if let Some(done) = self.single_node_write(|inner| {
+        if let Some(done) = self.single_node_write(true, |inner| {
             inner.enqueue_batch_if_absent(realm_id, guard_key, guard_value, entries)
         }) {
             return done;
@@ -508,7 +530,7 @@ impl StorageEngine for ClusterStorageAdapter {
         puts: &[(Vec<u8>, Vec<u8>)],
         deletes: &[Vec<u8>],
     ) -> Result<Option<crate::storage::StorageDurabilityHandle>, crate::storage::StorageError> {
-        if let Some(done) = self.single_node_write(|inner| {
+        if let Some(done) = self.single_node_write(!puts.is_empty(), |inner| {
             inner.enqueue_write_batch_if(realm_id, conditions, puts, deletes)
         }) {
             return done;
@@ -541,7 +563,8 @@ impl StorageEngine for ClusterStorageAdapter {
         realm_id: &RealmId,
         key: &[u8],
     ) -> Result<u64, crate::storage::StorageError> {
-        if let Some(done) = self.single_node_write(|inner| inner.increment_u64(realm_id, key)) {
+        if let Some(done) = self.single_node_write(true, |inner| inner.increment_u64(realm_id, key))
+        {
             return done;
         }
         let engine = Arc::clone(&self.engine);

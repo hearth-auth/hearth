@@ -3624,7 +3624,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Server is ready to serve traffic"
+            "description": "Server is ready to serve traffic. `storage` is `disk_full` while the volume of the data directory is almost full: writes that store new data answer 503."
           },
           "503": {
             "description": "Server is not yet ready"
