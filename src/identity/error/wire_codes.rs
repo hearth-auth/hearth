@@ -195,6 +195,7 @@ impl IdentityError {
             | Self::Internal { .. }
             | Self::ConfigInvalid { .. }
             | Self::ConfigNotApplied { .. }
+            | Self::RealmMoveRefused { .. }
             | Self::AuditFailure { .. } => None,
         }
     }

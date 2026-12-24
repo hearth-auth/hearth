@@ -12,6 +12,7 @@ use crate::identity::{CreateRealmRequest, EmbeddedIdentityEngine, IdentityConfig
 use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const NOT_ON_FACADE: &[&str] = &[
+    "check_room_for_user",
     "create_agent",
     "create_declared_user",
     "create_session",

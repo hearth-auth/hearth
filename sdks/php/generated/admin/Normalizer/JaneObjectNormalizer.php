@@ -116,6 +116,10 @@ class JaneObjectNormalizer implements DenormalizerInterface, NormalizerInterface
         
         \Hearth\Generated\Admin\Model\AdminBootstrapPostResponse200::class => \Hearth\Generated\Admin\Normalizer\AdminBootstrapPostResponse200Normalizer::class,
         
+        \Hearth\Generated\Admin\Model\AdminRealmsIdMoveUsersPostBody::class => \Hearth\Generated\Admin\Normalizer\AdminRealmsIdMoveUsersPostBodyNormalizer::class,
+        
+        \Hearth\Generated\Admin\Model\AdminRealmsIdMoveUsersPostResponse200::class => \Hearth\Generated\Admin\Normalizer\AdminRealmsIdMoveUsersPostResponse200Normalizer::class,
+        
         \Hearth\Generated\Admin\Model\AdminRealmsIdReplaceSamlKeyPostResponse200::class => \Hearth\Generated\Admin\Normalizer\AdminRealmsIdReplaceSamlKeyPostResponse200Normalizer::class,
         
         \Jane\Component\JsonSchemaRuntime\Reference::class => \Hearth\Generated\Admin\Runtime\Normalizer\ReferenceNormalizer::class,

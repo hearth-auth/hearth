@@ -26,7 +26,6 @@ pub struct WebState {
     pub current_realm: Arc<RwLock<Option<RealmId>>>,
     pub config_warnings: Vec<EnvVarWarning>,
     pub orphaned_realms: Vec<crate::config::reconcile::OrphanRecord>,
-    pub migration_records: Vec<crate::config::reconcile::MigrationHistoryRecord>,
     pub email_is_log_transport: bool,
     pub product_name: String,
     pub logo_url: String,
@@ -132,7 +131,6 @@ impl WebState {
             current_realm: Arc::new(RwLock::new(None)),
             config_warnings: Vec::new(),
             orphaned_realms: Vec::new(),
-            migration_records: Vec::new(),
             email_is_log_transport: false,
             product_name: "Hearth".to_string(),
             logo_url: DEFAULT_LOGO_URL.to_string(),
@@ -211,15 +209,6 @@ impl WebState {
         records: Vec<crate::config::reconcile::OrphanRecord>,
     ) -> Self {
         self.orphaned_realms = records;
-        self
-    }
-
-    #[must_use]
-    pub fn with_migration_records(
-        mut self,
-        records: Vec<crate::config::reconcile::MigrationHistoryRecord>,
-    ) -> Self {
-        self.migration_records = records;
         self
     }
 

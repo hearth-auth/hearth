@@ -621,6 +621,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/realms/{id}/move-users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move or copy users of a realm to another realm
+         * @description One round of at most 100 users; send `next` of the answer as `after` until it is null. A move needs a source realm that is suspended or archived, and deletes each user there once the account and its access are in the destination realm. Caller must be a system-realm admin (`hearth.realm.admin` or `hearth.admin`, with `X-Realm-ID` set to the system realm). A cluster refuses it.
+         */
+        post: operations["adminMoveRealmUsers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/realms/{id}/replace-saml-key": {
         parameters: {
             query?: never;
@@ -3123,6 +3143,84 @@ export interface operations {
         responses: {
             /** @description Email template */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    adminMoveRealmUsers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The realm that has the users */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description The realm that gets the users */
+                    destination: string;
+                    /**
+                     * @description Leave the users in the source realm
+                     * @default false
+                     */
+                    copy?: boolean;
+                    /** @default false */
+                    without_organizations?: boolean;
+                    /**
+                     * @description Go on without users whose address or ID exists in the destination realm, instead of refusing
+                     * @default false
+                     */
+                    skip_existing?: boolean;
+                    /**
+                     * Format: uuid
+                     * @description `next` of the previous answer
+                     */
+                    after?: string;
+                    /** @default 100 */
+                    limit?: number;
+                };
+            };
+        };
+        responses: {
+            /** @description The round is done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        done: number;
+                        /** @description Users who stay in the source realm, each with the reason */
+                        left: string[];
+                        not_copied: string[];
+                        organizations: string[];
+                        /** Format: uuid */
+                        next: string | null;
+                    };
+                };
+            };
+            /** @description Not a system-realm admin with `hearth.realm.admin` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Realm not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nothing was moved: the source realm is in use, the destination realm is not active, users exist there already, a move to another realm is half way, or the server is or was a cluster node */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

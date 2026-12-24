@@ -887,6 +887,36 @@ curl -s -X POST \
 | `404` | Realm not found |
 | `409` | Realm is archived or being deleted |
 
+### Move or copy the users of a realm
+
+```
+POST /admin/realms/{realm_id}/move-users
+```
+
+Moves or copies the users of this realm to another realm, at most 100 in one request. Use
+[`hearth realm move-users` and `copy-users`](./config-migration.md#cross-realm-user-migration),
+which send the requests until everybody is done.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `destination` | UUID | The realm that gets the users |
+| `copy` | bool | `true` leaves the users in the source realm. Default `false`: a move |
+| `without_organizations` | bool | Copy nothing that belongs to an organization |
+| `skip_existing` | bool | Go on without users whose address or ID exists in the destination |
+| `after` | UUID | `next` of the previous answer. Omit it in the first request |
+| `limit` | integer | Users in this request, at most 100 |
+
+The answer has `done` (a number), `left` (users who stay in the source realm, each with the reason),
+`not_copied` (what a user did not get), `organizations` (the pairs matched by slug) and `next`
+(`null` when everybody was tried).
+
+| Status | Meaning |
+|--------|---------|
+| `200` | The round is done. Read `left` and `next` |
+| `403` | Not a system-realm `hearth.realm.admin`, or a realm's trust policy refuses the crossing |
+| `404` | Realm not found |
+| `409` | Nothing was moved: the source realm is in use (a move needs a suspended or archived realm), the destination is not active, users exist there already, a move to another realm is half way, or the server is or was a cluster node |
+
 ### Delete realm
 
 ```

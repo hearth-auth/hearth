@@ -66,6 +66,7 @@ pub struct EmbeddedIdentityEngine {
     pub(super) txn_locks: advisory_lock::AdvisoryLockMap,
     // INVARIANT: guard held across the sync realm lifecycle operation; delete_realm releases it before the cascade.
     pub(super) realm_ops_lock: Mutex<()>,
+    pub(super) realm_move_lock: Mutex<()>,
     // INVARIANT: guard held only while an id is added or removed; the id stays in the set until its cascade ends.
     pub(super) running_realm_deletes: Arc<Mutex<std::collections::HashSet<RealmId>>>,
     // INVARIANT: guard held only while a run is added, removed or looked up; a run is in the set from before its claim is written until it ends.

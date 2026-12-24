@@ -29,6 +29,7 @@ pub struct AppState {
     pub backup_marker_dir: Option<std::path::PathBuf>,
     pub trusted_proxies: crate::core::TrustedProxies,
     pub cluster: Option<Arc<ClusterEngine>>,
+    pub is_cluster_store: bool,
     pub config_status: Arc<crate::config::reconcile::ConfigStatus>,
     pub dpop: Arc<crate::identity::dpop::DPopProcessor>,
     pub jwks_rate_limiter: Arc<JwksRateLimiter>,
@@ -74,6 +75,7 @@ impl AppState {
             backup_marker_dir: None,
             trusted_proxies: crate::core::TrustedProxies::default(),
             cluster: None,
+            is_cluster_store: false,
             config_status: Arc::default(),
             dpop: Arc::new(crate::identity::dpop::DPopProcessor::new([0u8; 32])),
             jwks_rate_limiter: Arc::new(JwksRateLimiter::new()),
@@ -116,6 +118,7 @@ impl AppState {
             backup_marker_dir: None,
             trusted_proxies: crate::core::TrustedProxies::default(),
             cluster: None,
+            is_cluster_store: false,
             config_status: Arc::default(),
             dpop: Arc::new(crate::identity::dpop::DPopProcessor::new([0u8; 32])),
             jwks_rate_limiter: Arc::new(JwksRateLimiter::with_rps_limit(u32::MAX)),
@@ -188,6 +191,12 @@ impl AppState {
     #[must_use]
     pub fn with_metrics_bearer_token(mut self, token: Option<String>) -> Self {
         self.metrics_bearer_token = token;
+        self
+    }
+
+    #[must_use]
+    pub fn with_cluster_store(mut self, is_cluster_store: bool) -> Self {
+        self.is_cluster_store = is_cluster_store;
         self
     }
 

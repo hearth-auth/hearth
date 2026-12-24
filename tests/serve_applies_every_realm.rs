@@ -13,9 +13,8 @@ use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::config::reconcile::deterministic_client_id;
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
-    CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
-    IdentityError, ImportClientRequest, OAuthClient, Realm, RealmStatus, UpdateClientRequest,
-    UpdateRealmRequest,
+    CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityError,
+    ImportClientRequest, OAuthClient, Realm, RealmStatus, UpdateClientRequest, UpdateRealmRequest,
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::kek::StorageKek;
@@ -567,63 +566,4 @@ fn a_reload_names_the_changed_settings_that_need_a_restart() {
     drop(running);
     let web = app(site.open().as_ref(), "aa", "web").expect("web");
     assert_eq!(web.client_name(), "Web Two");
-}
-
-#[test]
-fn a_reload_with_a_realm_move_changes_nothing_and_the_next_start_moves() {
-    let site = Site::new();
-    let port = free_port();
-    let mut server = site.spawn(port, "  aa: {}\n  old: {}\n");
-    let user = CreateUserRequest {
-        email: "kim@example.com".into(),
-        display_name: "Kim".into(),
-        ..Default::default()
-    };
-    server.wait_for_port(&site, port);
-    drop(server);
-    let kim = {
-        let engine = site.open();
-        engine
-            .create_user(realm(engine.as_ref(), "old").id(), &user)
-            .expect("create user")
-    };
-
-    server = site.spawn(port, "  aa: {}\n  old: {}\n");
-    server.wait_for_port(&site, port);
-    let moved = "  aa: {}\n  newer:\n    migrate_from: old\n";
-    let (code, text) = site.output(&["config", "validate"], moved);
-    assert_eq!(code, Some(0), "{text}");
-    let pid = i32::try_from(server.0.id()).expect("pid");
-    assert!(Command::new("kill")
-        .args(["-HUP", &pid.to_string()])
-        .status()
-        .expect("kill -HUP")
-        .success());
-    poll::blocking::eventually(Duration::from_secs(20), || {
-        let text = site.log();
-        if text.contains("a reload does not move or copy the users of a realm") {
-            Ok(())
-        } else {
-            Err(text)
-        }
-    });
-    drop(server);
-    {
-        let engine = site.open();
-        assert_eq!(
-            realm(engine.as_ref(), "old").status(),
-            RealmStatus::Active,
-            "the source realm still signs its users in"
-        );
-        assert!(engine.get_realm_by_name("newer").expect("read").is_none());
-    }
-
-    site.starts_with(moved);
-
-    let engine = site.open();
-    let new = realm(engine.as_ref(), "newer");
-    assert!(engine
-        .get_user(new.id(), kim.id())
-        .expect("read user")
-        .is_some());
 }

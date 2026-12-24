@@ -683,6 +683,7 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         | IdentityError::ConfigNotApplied { .. } => {
             (StatusCode::INTERNAL_SERVER_ERROR, "internal error")
         }
+        IdentityError::RealmMoveRefused { .. } => (StatusCode::CONFLICT, "realm move refused"),
         IdentityError::TokenTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, "token too large"),
         IdentityError::InvalidAttribute { .. } => (StatusCode::BAD_REQUEST, "invalid attribute"),
         IdentityError::AuthMethodNotAllowed { .. } => {

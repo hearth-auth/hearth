@@ -272,3 +272,106 @@ fn a_signing_key_is_rotated_exactly_once_per_command() {
     });
     assert_eq!(rotations.count(), 1);
 }
+
+fn add_users(site: &Site, realm: &str, emails: impl Iterator<Item = String>) {
+    let (identity, ..) = open(&site.data());
+    let realm = identity.get_realm_by_name(realm).expect("read realm");
+    let realm = realm.expect("a realm");
+    for email in emails {
+        let request = CreateUserRequest {
+            email,
+            display_name: "User".to_string(),
+            ..CreateUserRequest::default()
+        };
+        identity.create_user(realm.id(), &request).expect("user");
+    }
+}
+
+fn users_of(site: &Site, realm: &str) -> (RealmStatus, u64) {
+    let (identity, ..) = open(&site.data());
+    let realm = identity.get_realm_by_name(realm).expect("read realm");
+    let realm = realm.expect("a realm");
+    let users = identity.list_users(realm.id(), &hearth::core::PageRequest::new(0, 1));
+    (realm.status(), users.expect("users").total)
+}
+
+#[test]
+fn the_users_of_a_realm_move_by_a_command_once_the_realm_stands_still() {
+    const MOVED: u64 = 130;
+    let site = Site::new();
+    drop(site.start("{ acme: {}, old: {} }"));
+    add_operator(&site.data());
+    add_users(
+        &site,
+        "old",
+        (0..MOVED).map(|n| format!("u{n}@example.com")),
+    );
+    add_users(&site, "old", ["kim@example.com".to_string()].into_iter());
+    add_users(&site, "acme", ["kim@example.com".to_string()].into_iter());
+    let token = site.token();
+    let command = ["move-users", "old", "--to", "acme"];
+
+    let server = site.start("{ acme: {}, old: {} }");
+    let (code, text) = site.realm_command(&token, &command);
+    assert_eq!(code, Some(1), "{text}");
+    for part in ["409", "in use", "/suspend"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    drop(server);
+    assert_eq!(users_of(&site, "old"), (RealmStatus::Active, MOVED + 1));
+
+    let server = site.start("{ acme: {} }");
+    let (code, text) = site.realm_command(&token, &command);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("kim@example.com"), "{text}");
+    let skip = [&command[..], &["--skip-existing"]].concat();
+    let (code, text) = site.realm_command(&token, &skip);
+    assert_eq!(code, Some(1), "one user is left: {text}");
+    for part in [
+        "130 users moved from 'old' to 'acme'",
+        "not moved: ",
+        "1 users were not moved",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let (code, text) = site.realm_command("not-a-token", &command);
+    assert_eq!(code, Some(1), "{text}");
+    drop(server);
+    assert_eq!(users_of(&site, "old"), (RealmStatus::Archived, 1));
+    assert_eq!(users_of(&site, "acme"), (RealmStatus::Active, MOVED + 1));
+}
+
+#[test]
+fn the_users_of_a_realm_are_copied_by_a_command_and_stay() {
+    let site = Site::new();
+    drop(site.start("{ acme: {}, old: {} }"));
+    add_operator(&site.data());
+    add_users(&site, "old", (0..3).map(|n| format!("u{n}@example.com")));
+    let token = site.token();
+    let server = site.start("{ acme: {}, old: {} }");
+
+    for _ in 0..2 {
+        let (code, text) = site.realm_command(
+            &token,
+            &[
+                "copy-users",
+                "old",
+                "--to",
+                "acme",
+                "--without-organizations",
+            ],
+        );
+        assert_eq!(code, Some(0), "{text}");
+        assert!(
+            text.contains("3 users copied from 'old' to 'acme'"),
+            "{text}"
+        );
+    }
+    let (code, text) = site.realm_command(&token, &["copy-users", "old", "--to", "nobody"]);
+    assert_eq!(code, Some(1), "{text}");
+    assert!(text.contains("there is no realm 'nobody'"), "{text}");
+
+    drop(server);
+    assert_eq!(users_of(&site, "old"), (RealmStatus::Active, 3));
+    assert_eq!(users_of(&site, "acme"), (RealmStatus::Active, 3));
+}
