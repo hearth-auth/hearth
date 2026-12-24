@@ -263,6 +263,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let now_secs = self.clock.now().as_micros() / 1_000_000;
         let kept_until = now_secs.saturating_add(CLIENT_CUTOFF_KEPT_SECS);
         let cutoff_id = Self::client_token_cutoff_id(client_id);
@@ -284,6 +285,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         matches: impl Fn(&StoredGrantFamily) -> bool,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let family_prefix = keys::grant_family_scan_prefix();
         let family_end = keys::prefix_end(&family_prefix);
         let family_entries = self
@@ -400,6 +402,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         resource_uri: &Uri,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let now_secs = self.clock.now().as_micros() / 1_000_000;
         let (realm_access_ttl, _) = self.effective_token_ttl_secs(realm_id);
         let ttl = realm_access_ttl.max(self.config.token.access_token_ttl_secs);
@@ -453,6 +456,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_ids: &[UserId],
     ) -> Result<Vec<BulkResult<()>>, IdentityError> {
+        let _ending = crate::storage::ending_access();
         let count = user_ids.len();
         let mut results = Vec::with_capacity(count);
         for (index, user_id) in user_ids.iter().enumerate() {
@@ -567,6 +571,7 @@ impl EmbeddedIdentityEngine {
         delegation_id: &str,
         user_sub: &str,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let Some(grant) = self.load_delegation_grant(realm_id, delegation_id)? else {
             return Err(IdentityError::DelegationGrantNotFound);
         };
@@ -621,6 +626,7 @@ impl EmbeddedIdentityEngine {
         root: StoredDelegationGrant,
         via: &str,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let root_id = root.delegation_id.clone();
         let mut pending = vec![(root, None::<String>)];
         while let Some((mut grant, parent_delegation)) = pending.pop() {

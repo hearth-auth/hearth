@@ -117,6 +117,10 @@ the remaining row at the end of a run so it cannot be missed.
 |---|---|
 | **Sessions** | Every session — and so every session-bound access and refresh token and every SSO cookie — issued before the backup is dead after the restore, even though the signing key survives. **This one is deliberate and stays that way.** A session is per-node live state carrying a session version and a device binding, and a revocation recorded *after* the backup is not in the archive — so restoring sessions would resurrect exactly the sessions an operator revoked. Treat a restore as a re-authentication event for users. **It is not one for sessionless tokens:** a `client_credentials` or agent access token carries no session, verifies against the restored signing key, and stays valid until its `exp` (at most the configured access-token TTL). Revocations recorded *before* the backup travel in `revocations.ndjson` and are re-applied; a revocation recorded *after* the backup is not in an older archive, so re-revoke those tokens (or rotate the realm signing key) after restoring one. |
 
+An account that an administrator set back to waiting for the verification of its address counts
+after a restore as one that was never verified. When its owner confirms the address, Hearth removes
+the password and the second factors that were set before, and the owner sets new ones.
+
 **Archives written by Hearth 4.18.6 or earlier** also lack two things:
 
 - **Direct user permissions and additional roles of organization members.** The

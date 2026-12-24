@@ -91,6 +91,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
     }
 
     fn purge_user_from_realm(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), RbacError> {
+        let _ending = crate::storage::ending_access();
         let assigned = keys::assign_user_scan_prefix(user_id);
         for row in self.subject_assignment_rows(realm_id, &assigned)? {
             self.store.write_batch(realm_id, &[], &row)?;

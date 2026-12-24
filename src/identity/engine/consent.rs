@@ -398,6 +398,7 @@ impl ConsentEngine for EmbeddedIdentityEngine {
         client_id: &ClientId,
         actor: &Actor,
     ) -> Result<usize, IdentityError> {
+        let _ending = crate::storage::ending_access();
         let prefix = keys::encode_consent_prefix_for_client(user_id, client_id);
         let deleted = self.delete_consent_rows(realm_id, &prefix, actor)?;
         if deleted == 0 {
@@ -412,6 +413,7 @@ impl ConsentEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<usize, IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         self.delete_user_consents(realm_id, user_id)
     }

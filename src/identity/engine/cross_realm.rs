@@ -115,6 +115,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         policy_id: &str,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let policy = self
             .load_cross_realm_policy(realm_id, policy_id)?
             .ok_or(IdentityError::CrossRealmPolicyNotFound)?;

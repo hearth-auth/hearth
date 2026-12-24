@@ -265,6 +265,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         org_id: &OrganizationId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         let org = self
             .get_organization(realm_id, org_id)?
@@ -441,6 +442,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         org_id: &OrganizationId,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.delete_membership(realm_id, org_id, user_id)
     }
 
@@ -527,6 +529,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         invitation_id: &InvitationId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.cancel_invitation(realm_id, invitation_id)
     }
 

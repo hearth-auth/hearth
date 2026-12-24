@@ -28,6 +28,7 @@ impl EmbeddedIdentityEngine {
         family_id: &str,
         row: Precondition,
     ) -> Result<Option<bool>, IdentityError> {
+        let _ending = crate::storage::ending_access();
         let Some(bytes) = &row.expected else {
             return Ok(Some(false));
         };

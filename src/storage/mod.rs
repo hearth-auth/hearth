@@ -3,6 +3,7 @@ pub(crate) mod block_cache;
 mod compaction_worker;
 mod conditional;
 mod counter;
+mod disk_reserve;
 mod durability;
 pub mod encryption;
 mod engine;
@@ -33,6 +34,8 @@ pub use compaction_worker::CompactionWorker;
 pub(crate) use conditional::existing_or_created;
 pub use conditional::Precondition;
 pub use counter::decode_u64_counter;
+pub use disk_reserve::{ending_access, DiskSpace, EndingAccess};
+pub(crate) use disk_reserve::{is_ending_access, takes_away};
 pub use durability::StorageDurabilityHandle;
 pub(crate) use durability::StorageDurabilityHandleKind;
 pub use engine::{CompactionConfig, EmbeddedStorageEngine, RestoreFinisher, StorageConfig};
@@ -282,6 +285,10 @@ pub trait StorageEngine: Send + Sync {
     }
 
     fn is_write_fenced(&self) -> bool {
+        false
+    }
+
+    fn is_disk_full(&self) -> bool {
         false
     }
 

@@ -1464,6 +1464,7 @@ identity_facade! {
         fn is_storage_healthy() -> bool;
         fn is_write_fenced() -> bool;
         fn password_pepper_versions() -> Vec<u32>;
+        fn is_disk_full() -> bool;
     }
     own_error {
         fn validate_ra_token(

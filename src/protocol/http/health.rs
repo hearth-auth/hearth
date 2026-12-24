@@ -60,7 +60,9 @@ async fn readyz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         );
     }
 
-    let mut answer = serde_json::json!({"status": "ready", "storage": "ok"});
+    let disk_full = state.identity.is_disk_full().await.unwrap_or(false);
+    let storage = if disk_full { "disk_full" } else { "ok" };
+    let mut answer = serde_json::json!({"status": "ready", "storage": storage});
     if !state.config_status.is_applied() {
         answer["config"] = "not_applied".into();
     }
