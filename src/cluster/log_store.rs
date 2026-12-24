@@ -375,7 +375,7 @@ impl ClusterIdentity {
         self.expected.store(true, Ordering::Release);
     }
 
-    fn forwardable(&self) -> bool {
+    pub(crate) fn forwardable(&self) -> bool {
         self.get().is_some() || !self.expected.load(Ordering::Acquire)
     }
 

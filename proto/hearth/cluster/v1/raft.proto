@@ -197,8 +197,8 @@ message GetNodeInfoResponse {
   // Whether the node could unwrap the system realm's global signing key
   // with its own key-encryption key.
   SigningKeyCheck signing_key_check = 4;
-  // SHA-256 over the realm IDs in the node's store and the rows of its system
-  // realm, without the node-local rate limits, taken when the node started.
+  // SHA-256 over the rows of every realm in the node's store, without the
+  // node-local rate limits, taken when the node started.
   // Set only while the node belongs to no cluster: the node that forms one
   // compares it with its own.
   optional bytes store_digest = 5;
@@ -212,8 +212,9 @@ message GetNodeInfoResponse {
 }
 
 // The settings of a node, for a comparison with the other nodes. Each value is
-// an HMAC-SHA256 with the cluster ID as the key, over the name and the SHA-256
-// of the setting. No value of a setting is sent.
+// an HMAC-SHA256 with the cluster ID as the key (all zeros in a cluster that has
+// none), over the name and the SHA-256 of the setting. No value of a setting is
+// sent.
 message NodeSettings {
   // The settings that must be the same on every node, by name.
   map<string, bytes> must_match = 1;

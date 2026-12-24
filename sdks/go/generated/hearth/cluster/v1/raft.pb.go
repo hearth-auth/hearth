@@ -878,8 +878,8 @@ type GetNodeInfoResponse struct {
 	// Whether the node could unwrap the system realm's global signing key
 	// with its own key-encryption key.
 	SigningKeyCheck SigningKeyCheck `protobuf:"varint,4,opt,name=signing_key_check,json=signingKeyCheck,proto3,enum=hearth.cluster.v1.SigningKeyCheck" json:"signing_key_check,omitempty"`
-	// SHA-256 over the realm IDs in the node's store and the rows of its system
-	// realm, without the node-local rate limits, taken when the node started.
+	// SHA-256 over the rows of every realm in the node's store, without the
+	// node-local rate limits, taken when the node started.
 	// Set only while the node belongs to no cluster: the node that forms one
 	// compares it with its own.
 	StoreDigest []byte `protobuf:"bytes,5,opt,name=store_digest,json=storeDigest,proto3,oneof" json:"store_digest,omitempty"`
@@ -974,8 +974,9 @@ func (x *GetNodeInfoResponse) GetSettings() *NodeSettings {
 }
 
 // The settings of a node, for a comparison with the other nodes. Each value is
-// an HMAC-SHA256 with the cluster ID as the key, over the name and the SHA-256
-// of the setting. No value of a setting is sent.
+// an HMAC-SHA256 with the cluster ID as the key (all zeros in a cluster that has
+// none), over the name and the SHA-256 of the setting. No value of a setting is
+// sent.
 type NodeSettings struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The settings that must be the same on every node, by name.

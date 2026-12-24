@@ -6064,7 +6064,7 @@
           "store_digest": {
             "type": "string",
             "format": "byte",
-            "description": "SHA-256 over the realm IDs in the node's store and the rows of its system\nrealm, without the node-local rate limits, taken when the node started.\nSet only while the node belongs to no cluster: the node that forms one\ncompares it with its own."
+            "description": "SHA-256 over the rows of every realm in the node's store, without the\nnode-local rate limits, taken when the node started.\nSet only while the node belongs to no cluster: the node that forms one\ncompares it with its own."
           },
           "holds_raft_log": {
             "type": "boolean",
@@ -6406,7 +6406,7 @@
             "description": "The other settings that every node should share, by name."
           }
         },
-        "description": "The settings of a node, for a comparison with the other nodes. Each value is\nan HMAC-SHA256 with the cluster ID as the key, over the name and the SHA-256\nof the setting. No value of a setting is sent."
+        "description": "The settings of a node, for a comparison with the other nodes. Each value is\nan HMAC-SHA256 with the cluster ID as the key (all zeros in a cluster that has\nnone), over the name and the SHA-256 of the setting. No value of a setting is\nsent."
       },
       "v1OAuthClient": {
         "type": "object",

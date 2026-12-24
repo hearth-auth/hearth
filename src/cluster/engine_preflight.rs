@@ -8,6 +8,7 @@ use crate::cluster::membership_plan::{Leadership, MembershipRequest, NotReady, R
 use crate::cluster::network::{NodeInfoClient, NodeInfoFailure};
 use crate::cluster::node_info::{NodeInfo, SigningKeyCheck, BUILD_VERSION};
 use crate::cluster::peer_identity::PeerRefusal;
+use crate::cluster::settings::CLUSTER_WITHOUT_AN_ID;
 use crate::cluster::types::ClusterId;
 use crate::cluster::SigningKeyProbe;
 
@@ -71,7 +72,18 @@ impl ClusterEngine {
                 Some(_) => None,
             },
             holds_raft_log,
-            settings: self.settings.keyed(self.cluster_id()),
+            settings: self.settings.keyed(self.settings_key(holds_raft_log)),
+        })
+    }
+
+    fn settings_key(&self, holds_raft_log: Option<bool>) -> Option<ClusterId> {
+        let waits_for_an_id = || {
+            self.cluster_identity
+                .as_ref()
+                .is_some_and(|identity| !identity.forwardable())
+        };
+        self.cluster_id().or_else(|| {
+            (holds_raft_log == Some(true) && !waits_for_an_id()).then_some(CLUSTER_WITHOUT_AN_ID)
         })
     }
 

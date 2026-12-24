@@ -431,8 +431,8 @@ export type GetNodeInfoResponse = Message<"hearth.cluster.v1.GetNodeInfoResponse
   signingKeyCheck: SigningKeyCheck;
 
   /**
-   * SHA-256 over the realm IDs in the node's store and the rows of its system
-   * realm, without the node-local rate limits, taken when the node started.
+   * SHA-256 over the rows of every realm in the node's store, without the
+   * node-local rate limits, taken when the node started.
    * Set only while the node belongs to no cluster: the node that forms one
    * compares it with its own.
    *
@@ -467,8 +467,9 @@ export const GetNodeInfoResponseSchema: GenMessage<GetNodeInfoResponse> = /*@__P
 
 /**
  * The settings of a node, for a comparison with the other nodes. Each value is
- * an HMAC-SHA256 with the cluster ID as the key, over the name and the SHA-256
- * of the setting. No value of a setting is sent.
+ * an HMAC-SHA256 with the cluster ID as the key (all zeros in a cluster that has
+ * none), over the name and the SHA-256 of the setting. No value of a setting is
+ * sent.
  *
  * @generated from message hearth.cluster.v1.NodeSettings
  */
