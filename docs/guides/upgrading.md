@@ -54,7 +54,9 @@ Work through this list for every upgrade, including patch releases.
   > `--sign-key` so the archive is restorable the moment it is written. If the
   > signing key lives only on a separate backup host, copy the archive there and
   > run `hearth backup sign` on it before you start the upgrade — do not leave
-  > that step for the middle of a recovery. See
+  > that step for the middle of a recovery. Do not sign this archive again with
+  > the new release: the old release refuses an archive that the new one signed,
+  > and you need the archive for a rollback. See
   > [Signed archives](./backup.md#signed-archives).
 
   ```bash
