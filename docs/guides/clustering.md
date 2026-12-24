@@ -354,7 +354,7 @@ so that no message a node builds exceeds what its peers accept (`src/cluster/wir
 |---|---|---|
 | Peer gRPC message (server and client, both directions) | 16 MiB | Hard ceiling on any peer message. |
 | One replicated write | 4 MiB (estimated before proposing) | A larger write is refused up front, on the leader or a follower, instead of stalling replication. |
-| One `AppendEntries` batch | 2 MiB | openraft batches up to 300 entries; a batch over 2 MiB is cut and the rest sent next (openraft's partial success). An entry over 2 MiB travels alone. |
+| One `AppendEntries` batch | 2 MiB, less on a slow link | openraft batches up to 300 entries; a batch over the limit is cut and the rest sent next (openraft's partial success). When a follower does not answer in time, the next batch to it is half as large (at least 64 KiB); each answer adds 64 KiB again. An entry over the limit travels alone. |
 | Snapshot chunk | 4 MiB | A snapshot of any size is sent in chunks. |
 | One write of the user-search index | 256 KiB | A merge after an import or a restore is sent in several writes. |
 

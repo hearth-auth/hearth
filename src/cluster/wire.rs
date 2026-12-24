@@ -9,6 +9,8 @@ pub const MAX_COMMAND_BYTES: usize = 4 * 1024 * 1024;
 
 pub const APPEND_BATCH_BYTES: usize = 2 * 1024 * 1024;
 
+pub(crate) const BATCH_STEP_BYTES: usize = 64 * 1024;
+
 pub const SNAPSHOT_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 
 pub(crate) fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {

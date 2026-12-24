@@ -97,6 +97,7 @@ mod stamping_peer {
         answers: AtomicU64,
         pub(super) echoes: Mutex<Vec<Option<FollowerStamp>>>,
         pub(super) entries: Mutex<Vec<Vec<u64>>>,
+        pub(super) bytes_per_ms: AtomicU64,
     }
 
     #[tonic::async_trait]
@@ -106,6 +107,9 @@ mod stamping_peer {
             request: Request<AppendEntriesRequest>,
         ) -> Result<Response<AppendEntriesResponse>, Status> {
             let request = request.into_inner();
+            let size = u64::try_from(request.payload.len()).expect("size");
+            let on_the_way = size.checked_div(self.bytes_per_ms.load(Ordering::SeqCst));
+            tokio::time::sleep(std::time::Duration::from_millis(on_the_way.unwrap_or(0))).await;
             let rpc: openraft::raft::AppendEntriesRequest<crate::cluster::HearthRaftConfig> =
                 wire::decode(&request.payload).expect("decode");
             let indexes = rpc.entries.iter().map(|e| e.log_id.index).collect();
@@ -666,27 +670,67 @@ fn request(
 fn an_oversized_append_batch_is_cut_to_the_budget() {
     let size = 700 * 1024;
     let mut rpc = request((1..=10).map(|i| entry(i, size)).collect());
-    let last = fit_append_batch(&mut rpc).unwrap();
+    let last = fit_append_batch(&mut rpc, APPEND_BATCH_BYTES).unwrap();
     let kept = rpc.entries.len();
     assert!((1..10).contains(&kept), "kept {kept} of 10");
     assert_eq!(last.map(|l| l.index), Some(kept as u64));
     assert!(wire::encode(&rpc).unwrap().len() <= APPEND_BATCH_BYTES);
     let mut one_more = request((1..=kept as u64 + 1).map(|i| entry(i, size)).collect());
     assert!(wire::encode(&one_more.entries).unwrap().len() > APPEND_BATCH_BYTES);
-    assert!(fit_append_batch(&mut one_more).unwrap().is_some());
+    assert!(fit_append_batch(&mut one_more, APPEND_BATCH_BYTES)
+        .unwrap()
+        .is_some());
 }
 
 #[test]
 fn a_fitting_batch_is_untouched_and_a_huge_entry_travels_alone() {
     let mut small = request((1..=3).map(|i| entry(i, 1024)).collect());
-    assert_eq!(fit_append_batch(&mut small).unwrap(), None);
+    assert_eq!(
+        fit_append_batch(&mut small, APPEND_BATCH_BYTES).unwrap(),
+        None
+    );
     assert_eq!(small.entries.len(), 3);
 
     let mut huge = request(vec![entry(1, 3 * 1024 * 1024), entry(2, 10)]);
-    let last = fit_append_batch(&mut huge).unwrap();
+    let last = fit_append_batch(&mut huge, APPEND_BATCH_BYTES).unwrap();
     assert_eq!(huge.entries.len(), 1);
     assert_eq!(last.map(|l| l.index), Some(1));
     assert!(encode_bounded(&huge).unwrap().len() <= MAX_PEER_MESSAGE_BYTES);
+}
+
+#[tokio::test]
+async fn a_follower_far_behind_a_slow_link_catches_up() {
+    use openraft::network::RaftNetworkFactory;
+    const LAST: u64 = 24;
+    let in_time = Duration::from_millis(crate::cluster::ClusterConfig::RAFT_HEARTBEAT_INTERVAL_MS);
+
+    let (peer, mut factory, node, server) = serve_stamping_peer();
+    peer.bytes_per_ms
+        .store(2_000, std::sync::atomic::Ordering::SeqCst);
+    let mut client = factory.new_client(2, &node).await;
+    let mut next = 1;
+    let mut dropped_after = Vec::new();
+    for attempt in 0..40 {
+        if next > LAST {
+            break;
+        }
+        let rpc = request((next..=LAST).map(|i| entry(i, 100 * 1024)).collect());
+        let sending = client.append_entries(rpc, RPCOption::new(in_time));
+        match tokio::time::timeout(in_time, sending).await {
+            Ok(Ok(AppendEntriesResponse::PartialSuccess(Some(last)))) => next = last.index + 1,
+            Ok(Ok(AppendEntriesResponse::Success)) => next = LAST + 1,
+            Ok(other) => panic!("the peer answers every request: {other:?}"),
+            Err(_) => dropped_after.push(attempt),
+        }
+    }
+    server.abort();
+
+    assert_eq!(next, LAST + 1, "sends dropped: {dropped_after:?}");
+    let sizes: Vec<usize> = peer.entries.lock().unwrap().iter().map(Vec::len).collect();
+    assert!(
+        sizes.iter().max() > sizes.first(),
+        "a send grows again after an answer: {sizes:?}"
+    );
 }
 
 #[tokio::test]
