@@ -55,7 +55,19 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
         entries
             .iter()
-            .map(|entry| self.open_idp(&entry.value))
+            .map(|entry| {
+                self.open_idp(&entry.value).map_err(|e| {
+                    let id = String::from_utf8_lossy(&entry.key[prefix.len()..]);
+                    IdentityError::Internal {
+                        reason: format!(
+                            "the identity provider {id} of the realm {} cannot be read: {e}. \
+                             Check that HEARTH_KEK is the key of this store. If it is, the record \
+                             is damaged: restore the realm from a backup",
+                            realm_id.as_uuid()
+                        ),
+                    }
+                })
+            })
             .collect()
     }
 }

@@ -611,3 +611,23 @@ fn the_secret_of_an_old_approval_webhook_leaves_the_realm_row() {
     let after = storage.get(&system_realm_id(), &row.key).expect("row");
     assert_eq!(after, Some(current.into_bytes()));
 }
+
+#[test]
+fn an_unreadable_provider_stops_the_export_by_its_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = dev_storage(&dir);
+    let engine = make_engine(&storage, Some(test_kek()));
+    let realm = new_realm(&engine, "damaged");
+    let id = IdpId::generate();
+    let row = format!("fed:idp:{}", id.as_uuid()).into_bytes();
+    storage
+        .put(&realm, &row, b"HEARTH, no longer a record")
+        .expect("put");
+
+    let refused = engine.export_all_identity_providers(&realm);
+
+    let refused = refused.expect_err("the record is damaged").to_string();
+    for part in [id.as_uuid().to_string().as_str(), "HEARTH_KEK", "restore"] {
+        assert!(refused.contains(part), "{part} is missing in: {refused}");
+    }
+}
