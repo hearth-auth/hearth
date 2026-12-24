@@ -93,7 +93,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
         }
 
         self.audit_token_issued(realm_id, user_id, session_id, &session)?;
-        let (access_ttl_secs, refresh_ttl_secs) = self.token_ttl_within(realm_id, &session, now);
+        let (access_ttl_secs, refresh_ttl_secs) = self.token_ttl_within(realm_id, &session, now)?;
         let effective_token_cfg = TokenConfig {
             access_token_ttl_secs: access_ttl_secs,
             refresh_token_ttl_secs: refresh_ttl_secs,

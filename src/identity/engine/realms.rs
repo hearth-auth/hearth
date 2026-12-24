@@ -32,7 +32,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         method: &'static str,
     ) -> Result<(), IdentityError> {
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
+        if let Some(realm) = self.get_realm(realm_id)? {
             if !realm.config().allows_auth_method(method) {
                 return Err(IdentityError::AuthMethodNotAllowed { method });
             }

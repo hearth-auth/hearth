@@ -7,6 +7,7 @@ use crate::identity::cleanup::{
 };
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::magic_link::PasswordLinkPurpose;
 use crate::identity::prelude::*;
 use crate::storage::StorageEngine;
 
@@ -143,7 +144,7 @@ impl EmbeddedIdentityEngine {
         stats.unfinished.append(&mut tally.unfinished);
     }
 
-    fn sweep_password_links_and_keys(
+    pub(super) fn sweep_password_links_and_keys(
         &self,
         realm_id: &RealmId,
         now: Timestamp,
@@ -157,13 +158,11 @@ impl EmbeddedIdentityEngine {
             &mut tally,
             "password link",
             |limit| {
-                sweep_password_links(
-                    realm_id,
-                    self.storage.as_ref(),
-                    now,
-                    |purpose| self.password_link_ttl_micros(realm_id, purpose),
-                    limit,
-                )
+                let reset = self.password_link_ttl_micros(realm_id, PasswordLinkPurpose::Reset)?;
+                let setup = self.password_link_ttl_micros(realm_id, PasswordLinkPurpose::Setup)?;
+                let storage = self.storage.as_ref();
+                sweep_password_links(realm_id, storage, now, reset, setup, limit)
+                    .map_err(Self::storage_err)
             },
         );
         record(
@@ -178,7 +177,10 @@ impl EmbeddedIdentityEngine {
     }
 
     fn forget_attempt_failures(&self, realm_id: &RealmId, now: i64, stats: &mut CleanupStats) {
-        let (max_attempts, _) = self.effective_rate_limit(realm_id);
+        let Ok((max_attempts, _)) = self.effective_rate_limit(realm_id) else {
+            stats.errors += 1;
+            return;
+        };
         stats.rate_trackers_pruned += forget_failure_counts(
             &mut self.attempt_trackers.lock_unpoisoned(),
             &format!("{}:", realm_id.as_uuid()),

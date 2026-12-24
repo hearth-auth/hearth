@@ -99,7 +99,7 @@ impl EmbeddedIdentityEngine {
 
         let family_id = uuid::Uuid::new_v4().to_string();
         let iat = now.as_micros() / 1_000_000;
-        let (access_ttl_secs, refresh_ttl_secs) = self.token_ttl_within(realm_id, &session, now);
+        let (access_ttl_secs, refresh_ttl_secs) = self.token_ttl_within(realm_id, &session, now)?;
 
         let scope_narrowed = grant.scope_narrowed;
         let (access_claims, refresh_claims, id_token_claims) = self.code_grant_token_claims(

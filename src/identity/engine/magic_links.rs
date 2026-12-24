@@ -63,12 +63,14 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn magic_link_expiry_micros(&self, realm_id: &RealmId) -> i64 {
-        self.get_realm(realm_id)
-            .ok()
-            .flatten()
+    pub(super) fn magic_link_expiry_micros(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<i64, IdentityError> {
+        Ok(self
+            .get_realm(realm_id)?
             .and_then(|r| r.config().magic_link_ttl_micros)
-            .unwrap_or(MAGIC_LINK_EXPIRY_MICROS)
+            .unwrap_or(MAGIC_LINK_EXPIRY_MICROS))
     }
 
     pub(super) fn magic_link_is_overtaken(

@@ -816,7 +816,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         discoverable: bool,
         client_extensions: &webauthn::ClientExtensionResults,
     ) -> Result<WebAuthnCredentialInfo, IdentityError> {
-        let require_uv = self.realm_requires_user_verification(realm_id);
+        let require_uv = self.realm_requires_user_verification(realm_id)?;
         self.register_webauthn_credential(
             realm_id,
             user_id,

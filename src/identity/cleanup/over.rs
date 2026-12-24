@@ -164,11 +164,10 @@ pub(in crate::identity) fn sweep_password_links(
     realm_id: &RealmId,
     storage: &dyn StorageEngine,
     now: Timestamp,
-    ttl_micros: impl Fn(PasswordLinkPurpose) -> i64,
+    reset: i64,
+    setup: i64,
     max_per_type: usize,
 ) -> Result<u64, StorageError> {
-    let reset = ttl_micros(PasswordLinkPurpose::Reset);
-    let setup = ttl_micros(PasswordLinkPurpose::Setup);
     sweep_rows_over(
         realm_id,
         storage,

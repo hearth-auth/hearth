@@ -699,3 +699,42 @@ fn a_revoked_delegation_stays_revoked_while_the_user_token_lives() {
     rig.sweep();
     assert_eq!(rig.count(&rig.realm, b"dgrant:"), 0);
 }
+
+#[test]
+fn a_password_link_stays_when_the_realm_cannot_be_read() {
+    let rig = Rig::new();
+    let three_days = RealmConfig {
+        password_reset_token_ttl_micros: Some(3 * DAY * SECOND),
+        ..RealmConfig::default()
+    };
+    let change = crate::identity::UpdateRealmRequest {
+        config: Some(three_days),
+        ..Default::default()
+    };
+    let changed = rig.engine.update_realm(&rig.realm, &change);
+    changed.expect("lifetime");
+    let user = create_test_user(&rig.engine, &rig.realm);
+    rig.engine
+        .request_password_reset(&rig.realm, user.email())
+        .expect("link");
+    let links = || rig.count(&rig.realm, &keys::password_reset_scan_prefix());
+    assert_eq!(links(), 1);
+
+    let system = keys::system_realm_id();
+    let key = keys::encode_realm_id(&rig.realm);
+    let row = rig.engine.storage.get(&system, &key).expect("read");
+    rig.put(&system, &[(key.clone(), b"damaged".to_vec())]);
+    rig.go_to(START + DAY);
+    let mut stats = crate::identity::cleanup::CleanupStats::default();
+    let now = rig.clock.now();
+    rig.engine
+        .sweep_password_links_and_keys(&rig.realm, now, &["password link"], &mut stats);
+    assert_eq!((links(), stats.errors), (1, 1));
+
+    rig.put(&system, &[(key, row.expect("realm"))]);
+    rig.sweep();
+    assert_eq!(links(), 1);
+    rig.go_to(START + 3 * DAY + 10);
+    rig.sweep();
+    assert_eq!(links(), 0);
+}

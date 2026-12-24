@@ -404,7 +404,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let _ending = crate::storage::ending_access();
         let now_secs = self.clock.now().as_micros() / 1_000_000;
-        let (realm_access_ttl, _) = self.effective_token_ttl_secs(realm_id);
+        let (realm_access_ttl, _) = self.effective_token_ttl_secs(realm_id)?;
         let ttl = realm_access_ttl.max(self.config.token.access_token_ttl_secs);
         let cutoff_exp = now_secs.saturating_add(ttl);
         let cutoff_id = Self::audience_token_cutoff_id(resource_uri.as_str());
