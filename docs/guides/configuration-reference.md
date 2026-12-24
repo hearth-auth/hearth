@@ -1589,7 +1589,8 @@ Reconciliation:
 - The admin API and the console refuse to change, delete or give a new secret to a declared application (`409`): change it in `hearth.yaml`
 - A suspended realm takes the settings of the file too
 - Removed slug, or the whole `applications:` block removed → client **archived**: it cannot sign anyone in, and its grants end. It is then an ordinary application that an admin can delete
-- Hearth goes through all realms, also after one of them failed. If a part of the file could not be applied, the log names every such realm and part; a single server then does not start. A reload logs an error, and the permission names that you declared stay as they were before it until a reload applies the whole file
+- Hearth goes through all realms, also after one of them failed. If a part of the file could not be applied, the server starts all the same, and the log names every such realm and part (see [When a part of the file cannot be applied](#when-a-part-of-the-file-cannot-be-applied))
+- A new user in `seed_users` of a suspended realm is skipped with a warning; the server starts as usual, the file counts as applied, and the first reload or start after the realm is unsuspended creates the user
 - A realm that is stuck in its deletion, and a realm that was deleted less than `security.slug_cooldown_days` ago, are skipped with a line in the log; they do not stop the start
 
 ```yaml
