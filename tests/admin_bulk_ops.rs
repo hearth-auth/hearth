@@ -555,6 +555,9 @@ async fn each_page_shows_its_message_once() {
     let realm = "/ui/admin/realms/testco";
     for page in [
         format!("{realm}/users"),
+        format!("{realm}/users/{}", rig.user_id.as_uuid()),
+        format!("{realm}/approvals"),
+        "/ui/admin/settings".to_owned(),
         "/ui/admin/admin-users".to_owned(),
         realm.to_owned(),
         format!("{realm}/groups/{}?tab=members", group.as_uuid()),

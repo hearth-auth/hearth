@@ -1084,3 +1084,15 @@ async fn an_action_on_an_invitation_returns_to_its_page_and_says_what_happened()
         assert_eq!(shown, kind, "{action}: {message}");
     }
 }
+
+#[tokio::test]
+async fn a_link_cannot_put_its_own_text_on_the_organization_page() {
+    let rig = build_rig();
+    let path = format!(
+        "/ui/admin/realms/acme/organizations/{}?flash=Call+555+now&flash_kind=error",
+        rig.org_id.as_uuid()
+    );
+    let html = org_page(&rig, &admin_cookie(&rig, "csrf"), &path).await;
+    assert!(html.contains("Danger"), "the page itself is shown");
+    assert!(!html.contains("Call 555 now"), "{html}");
+}
