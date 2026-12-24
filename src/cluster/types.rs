@@ -269,6 +269,7 @@ pub struct AuditedWrite {
     pub puts: Vec<(Vec<u8>, Vec<u8>)>,
     #[serde(with = "crate::cluster::wire::byte_list")]
     pub deletes: Vec<Vec<u8>>,
+    pub ends_access: bool,
 }
 
 impl AuditedWrite {
@@ -316,6 +317,7 @@ pub enum ForwardedAuditOutcome {
     Unknown {
         reason: String,
     },
+    DiskFull,
 }
 
 pub type HearthLogData = RaftCommand;

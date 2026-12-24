@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cluster_fixture::{blocking, realm, Node, ThreeNodes};
-use hearth::core::RealmId;
+use hearth::audit::{AuditAction, AuditEngine, AuditError, CreateAuditEvent, EmbeddedAuditEngine};
+use hearth::cluster::AuditChainWriter;
+use hearth::core::{RealmId, SystemClock};
 use hearth::storage::{RetryClass, StorageError};
 
 async fn set_free_space(node: &Node, bytes: u64, full: bool) {
@@ -89,4 +91,79 @@ async fn a_follower_with_an_almost_full_disk_does_not_stop_the_cluster() {
 
     put(leader, &realm, "a").await.expect("on the leader");
     put(follower, &realm, "b").await.expect("forwarded");
+}
+
+fn audit_on(node: &Node) -> Arc<EmbeddedAuditEngine> {
+    let storage = Arc::clone(&node.storage);
+    let audit = Arc::new(EmbeddedAuditEngine::new(storage, Arc::new(SystemClock)));
+    node.cluster
+        .set_audit_chain_writer(Arc::clone(&audit) as Arc<dyn AuditChainWriter>);
+    audit
+}
+
+fn event(realm: &RealmId, action: AuditAction) -> CreateAuditEvent {
+    CreateAuditEvent {
+        realm_id: realm.clone(),
+        actor: "system".to_string(),
+        action,
+        resource_type: "session".to_string(),
+        resource_id: "s-1".to_string(),
+        metadata: None,
+    }
+}
+
+fn is_refused_for_space(refused: &AuditError) -> bool {
+    matches!(refused, AuditError::Storage(e)
+        if StorageError::retry_class_of(&**e) == Some(RetryClass::DiskFull))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_leader_with_an_almost_full_disk_records_removals_from_every_node() {
+    const EACH: usize = 12;
+    let cluster = ThreeNodes::start().await;
+    let realm = realm();
+    let audits: Vec<_> = cluster.nodes.iter().map(audit_on).collect();
+    for audit in &audits {
+        let (audit, first) = (
+            Arc::clone(audit),
+            event(&realm, AuditAction::SessionCreated),
+        );
+        blocking(move || audit.append(&first))
+            .await
+            .expect("an event with space");
+    }
+
+    set_free_space(cluster.leader(), 0, true).await;
+
+    let mut calls = tokio::task::JoinSet::new();
+    for audit in &audits {
+        for n in 0..2 * EACH {
+            let removes = n % 2 == 0;
+            let action = if removes {
+                AuditAction::SessionRevoked
+            } else {
+                AuditAction::SessionCreated
+            };
+            let (audit, event) = (Arc::clone(audit), event(&realm, action));
+            calls.spawn_blocking(move || (removes, audit.append(&event).map(|_| ())));
+        }
+    }
+    for (removes, answer) in calls.join_all().await {
+        match answer {
+            Ok(()) => assert!(removes, "an event that ends no access was stored"),
+            Err(e) => assert!(!removes && is_refused_for_space(&e), "{removes}: {e}"),
+        }
+    }
+    let audit = Arc::clone(&audits[0]);
+    cluster.converge().await;
+    let (events, intact) = blocking(move || {
+        (
+            audit.count_events(&realm).expect("count"),
+            audit.verify_integrity(&realm, None, None).expect("verify"),
+        )
+    })
+    .await;
+    assert_eq!(events, 3 + 3 * EACH as u64);
+    assert!(intact);
+    cluster.shutdown();
 }

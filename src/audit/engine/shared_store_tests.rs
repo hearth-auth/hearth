@@ -171,6 +171,7 @@ async fn a_write_for_another_node_keeps_the_event_and_checks_the_condition() {
         conditions: vec![Precondition::absent(b"claimed".to_vec())],
         puts: vec![(b"claimed".to_vec(), b"1".to_vec())],
         deletes: Vec::new(),
+        ends_access: false,
     };
     let stored = Arc::clone(&nodes.first)
         .write(write.clone(), Arc::new(|| true))

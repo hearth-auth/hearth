@@ -35,7 +35,7 @@ pub(crate) use conditional::existing_or_created;
 pub use conditional::{InTimeWrite, LeaderChain, Precondition, RowWrite};
 pub use counter::decode_u64_counter;
 pub use disk_reserve::{ending_access, DiskSpace, EndingAccess};
-pub(crate) use disk_reserve::{is_ending_access, takes_away};
+pub(crate) use disk_reserve::{is_ending_access, takes_away, with_ending_access};
 pub use durability::StorageDurabilityHandle;
 pub(crate) use durability::StorageDurabilityHandleKind;
 pub use engine::{CompactionConfig, EmbeddedStorageEngine, RestoreFinisher, StorageConfig};

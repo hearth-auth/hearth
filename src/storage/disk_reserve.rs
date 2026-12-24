@@ -121,6 +121,17 @@ impl Drop for EndingAccess {
     }
 }
 
+pub(crate) fn with_ending_access<T>(ends_access: bool, work: impl FnOnce() -> T) -> T {
+    struct Restore(u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ENDING_ACCESS.with(|depth| depth.set(self.0));
+        }
+    }
+    let _restore = Restore(ENDING_ACCESS.with(|depth| depth.replace(u32::from(ends_access))));
+    work()
+}
+
 pub(crate) fn is_ending_access() -> bool {
     ENDING_ACCESS.with(Cell::get) > 0
 }

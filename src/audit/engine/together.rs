@@ -8,7 +8,9 @@ use crate::audit::keys;
 use crate::audit::types::{AuditEvent, CreateAuditEvent};
 use crate::cluster::{AuditedWrite, InTime};
 use crate::core::{LockUnpoisoned, RealmId};
-use crate::storage::{Precondition, RowWrite, StorageError, WriteTrace};
+use crate::storage::{
+    is_ending_access, with_ending_access, Precondition, RowWrite, StorageError, WriteTrace,
+};
 
 use super::append::{ForwardedEvent, Row, MAX_HEAD_CHANGES};
 use super::{lock_off_worker, ChainHead, EmbeddedAuditEngine};
@@ -44,6 +46,7 @@ struct Waiting {
     conditions: Vec<Precondition>,
     puts: Vec<Row>,
     deletes: Vec<Vec<u8>>,
+    ends_access: bool,
     in_time: Option<InTime>,
     reply: Option<oneshot::Sender<Message>>,
 }
@@ -167,7 +170,7 @@ impl EmbeddedAuditEngine {
         request: &CreateAuditEvent,
         rows: RowWrite<'_>,
     ) -> Result<AuditEvent, AuditError> {
-        let waiting = self.wait_for_turn(request, rows, None);
+        let waiting = self.wait_for_turn(request, rows, is_ending_access(), None);
         let answer = match tokio::task::block_in_place(|| waiting.blocking_recv()) {
             Ok(Message::Answered(answer)) => answer,
             Ok(Message::YourTurn(turn)) => {
@@ -184,7 +187,12 @@ impl EmbeddedAuditEngine {
         write: AuditedWrite,
         in_time: InTime,
     ) -> Result<AuditEvent, AuditError> {
-        let waiting = self.wait_for_turn(&request, write.rows(), Some(in_time.clone()));
+        let waiting = self.wait_for_turn(
+            &request,
+            write.rows(),
+            write.ends_access,
+            Some(in_time.clone()),
+        );
         let message = match waiting.await {
             Ok(Message::Answered(Answer::Written(event))) => return Ok(event),
             Ok(Message::Answered(Answer::Refused)) => return Err(AuditError::WriteRefused),
@@ -201,7 +209,9 @@ impl EmbeddedAuditEngine {
                 Message::Answered(answer) => answer,
                 Message::YourTurn(turn) => engine.write_waiting(turn, &request.realm_id),
             };
-            engine.finish(answer, &request, write.rows(), Some(&in_time))
+            with_ending_access(write.ends_access, || {
+                engine.finish(answer, &request, write.rows(), Some(&in_time))
+            })
         })
         .await
         .unwrap_or_else(|_| Err(AuditError::from(writer_stopped())))
@@ -211,6 +221,7 @@ impl EmbeddedAuditEngine {
         &self,
         request: &CreateAuditEvent,
         rows: RowWrite<'_>,
+        ends_access: bool,
         in_time: Option<InTime>,
     ) -> oneshot::Receiver<Message> {
         let queue = {
@@ -224,6 +235,7 @@ impl EmbeddedAuditEngine {
             conditions: rows.conditions.to_vec(),
             puts: rows.puts.to_vec(),
             deletes: rows.deletes.to_vec(),
+            ends_access,
             in_time,
             reply: None,
         })
@@ -248,7 +260,8 @@ impl EmbeddedAuditEngine {
 
     fn write_waiting(&self, turn: Turn, realm_id: &RealmId) -> Answer {
         let batch = turn.take_batch();
-        let answers = self.write_together(realm_id, &batch);
+        let ends_access = batch.iter().all(|write| write.ends_access);
+        let answers = with_ending_access(ends_access, || self.write_together(realm_id, &batch));
         drop(turn);
         let mut own = Answer::Alone;
         for (write, answer) in batch.into_iter().zip(answers) {
@@ -291,7 +304,9 @@ impl EmbeddedAuditEngine {
             Err(AuditError::Storage(e)) => {
                 let e = AuditError::Storage(e).into_storage();
                 let no_leader = crate::cluster::is_not_leader(&e);
+                let disk_full = matches!(e, StorageError::DiskFull);
                 let answer = |write: &Waiting| match write.in_time {
+                    _ if disk_full => Answer::Alone,
                     None if no_leader => Answer::Alone,
                     _ => Answer::Failed(copy_of(&e)),
                 };
@@ -414,6 +429,7 @@ fn copy_of(e: &StorageError) -> StorageError {
                 reason: reason.clone(),
             }
         }
+        StorageError::DiskFull => StorageError::DiskFull,
         e => StorageError::Io(std::io::Error::other(e.to_string())),
     }
 }

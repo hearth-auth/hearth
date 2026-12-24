@@ -416,6 +416,7 @@ impl StorageEngine for ClusterStorageAdapter {
             conditions: rows.conditions.to_vec(),
             puts: rows.puts.to_vec(),
             deletes: rows.deletes.to_vec(),
+            ends_access: crate::storage::is_ending_access(),
         };
         let chained = tokio::task::block_in_place(|| {
             self.engine

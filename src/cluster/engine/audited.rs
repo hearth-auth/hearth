@@ -132,6 +132,10 @@ impl ClusterEngine {
             }
             Outcome::TooLate => return Sent::TooLate,
             Outcome::Busy => (Label::Busy, Err(ClusterError::LeaderBusy { leader_addr })),
+            Outcome::DiskFull => (
+                Label::Rejected,
+                Err(ClusterError::Storage(StorageError::DiskFull)),
+            ),
             Outcome::Rejected { reason } => (
                 Label::Rejected,
                 Err(ClusterError::ForwardRejected {
@@ -207,6 +211,7 @@ impl ClusterEngine {
                     reason: e.to_string(),
                 }
             }
+            Err(StorageError::DiskFull) => return Outcome::DiskFull,
             Err(e) => {
                 return Outcome::Rejected {
                     reason: e.to_string(),
