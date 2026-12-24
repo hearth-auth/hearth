@@ -5,6 +5,7 @@ use tracing::{debug, error, info, warn};
 
 use hearth::audit::AuditEngine;
 use hearth::config::{CompactionSection, Config};
+use hearth::identity::clock_guard::ClockGuard;
 use hearth::identity::realm_rounds::{sweep_all_realms, visit_realms};
 use hearth::identity::IdentityEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageEngine};
@@ -28,8 +29,21 @@ pub(super) fn start_background_tasks(
     webhook_rx: AuditEventReceiver,
     shutdown: &ShutdownSignal,
 ) -> AuditChain {
+    let clock_guard = Arc::new(ClockGuard::new(
+        Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
+        Arc::clone(&engines.identity),
+        Arc::clone(&engines.audit),
+        Arc::clone(&node.clock),
+    ));
+    let first_look = Arc::clone(&clock_guard);
+    tokio::task::spawn_blocking(move || first_look.may_delete_by_age());
+
     if engines.cleanup_enabled && engines.cleanup_interval_secs > 0 {
-        spawn_expiry_sweep(&engines.identity, engines.cleanup_interval_secs);
+        spawn_expiry_sweep(
+            &engines.identity,
+            &clock_guard,
+            engines.cleanup_interval_secs,
+        );
         spawn_approval_sweep(&engines.identity, engines.cleanup_interval_secs);
     }
 
@@ -54,6 +68,7 @@ pub(super) fn start_background_tasks(
         Arc::clone(&engines.identity),
         Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
         Arc::clone(&node.clock),
+        clock_guard,
         hearth::identity::audit_prune::PruneSchedule::default(),
     ));
 
@@ -64,15 +79,23 @@ pub(super) fn start_background_tasks(
     }
 }
 
-fn spawn_expiry_sweep(identity: &Arc<dyn IdentityEngine>, interval_secs: u64) {
-    let engine = Arc::clone(identity);
+fn spawn_expiry_sweep(
+    identity: &Arc<dyn IdentityEngine>,
+    guard: &Arc<ClockGuard>,
+    interval_secs: u64,
+) {
+    let (engine, guard) = (Arc::clone(identity), Arc::clone(guard));
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         interval.tick().await;
         loop {
             interval.tick().await;
-            let engine = Arc::clone(&engine);
-            let sweep = tokio::task::spawn_blocking(move || sweep_all_realms(engine.as_ref()));
+            let (engine, guard) = (Arc::clone(&engine), Arc::clone(&guard));
+            let sweep = tokio::task::spawn_blocking(move || {
+                if guard.may_delete_by_age() {
+                    sweep_all_realms(engine.as_ref());
+                }
+            });
             if let Err(e) = sweep.await {
                 error!(error = %e, "cleanup: sweep task failed, retrying next tick");
             }

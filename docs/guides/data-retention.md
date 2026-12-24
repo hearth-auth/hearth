@@ -100,6 +100,8 @@ curl -X POST https://auth.example.com/ui/admin/api/realms/{realm}/audit/prune \
 
 **The system realm** holds the audit log of the operators. The daily prune covers it too. Its period is `security.system_realm_audit_retention_days`, `90` by default. In a cluster the leader prunes, and any node can become the leader, so the key must have the same value in the file of every node.
 
+**A clock that is far ahead.** Hearth stores the time of its cleanup. If the clock is more than a day ahead of that time, at a start or while the server runs, Hearth deletes nothing by age for about a day and logs one warning with both times. This covers the daily prune, its row limit too, and the cleanup of expired rows. If the clock is wrong, correct it (NTP): the cleanup goes on at its next run and the prune with its next daily run. If the server was only switched off for long, do nothing.
+
 ### Compliance benchmarks
 
 | Framework | Minimum audit log retention | With Hearth |

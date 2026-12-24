@@ -8,6 +8,7 @@ pub mod claims_config;
 pub(crate) mod cleanup;
 pub mod client_auth;
 pub mod client_metadata;
+pub mod clock_guard;
 pub(crate) mod credentials;
 pub mod dpop;
 pub mod email;

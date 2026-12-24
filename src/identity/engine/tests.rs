@@ -55,6 +55,7 @@ mod client_assertion_audience;
 mod client_assertion_jti;
 mod client_assertion_presence;
 mod client_credentials_oracle;
+mod clock_guard;
 mod control_epoch;
 mod control_reload;
 mod email_change;

@@ -998,6 +998,10 @@ pub(crate) fn config_snapshot_key() -> Vec<u8> {
     CONFIG_SNAPSHOT_KEY.as_bytes().to_vec()
 }
 
+pub(crate) fn cleanup_time_key() -> Vec<u8> {
+    b"cleanup:time".to_vec()
+}
+
 pub(crate) fn config_applied_files_key() -> Vec<u8> {
     b"config:applied_files".to_vec()
 }
