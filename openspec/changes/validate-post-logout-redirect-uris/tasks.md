@@ -1,0 +1,3 @@
+- [x] 1.1 Test first: the admin API refuses a disallowed post-logout value and accepts redirect-shaped ones; the `hearth.yaml` config check refuses a disallowed value; a stored value survives an edit that does not send the field.
+- [x] 1.2 Validate each `post_logout_redirect_uris` entry where the admin API and reconcile update a client, and in the `hearth.yaml` application config check, by the redirect-URI rules.
+- [x] 1.3 Leave the backup/restore and record-import path unvalidated so already-stored values still load.
