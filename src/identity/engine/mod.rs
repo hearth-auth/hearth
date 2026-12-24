@@ -94,7 +94,7 @@ mod users;
 mod webhooks;
 mod write_if;
 
-use account_email::{StoredEmailReservation, EMAIL_RESERVED_MICROS};
+pub(in crate::identity) use account_email::StoredEmailReservation;
 use audit_record::AuditGap;
 use bulk_import::RESTORE_PIPELINE_DEPTH;
 pub use config::{IdentityConfig, RateLimitConfig, SessionConfig, TokenIssuanceContext};

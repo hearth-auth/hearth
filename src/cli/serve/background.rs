@@ -97,6 +97,7 @@ fn spawn_expiry_sweep(identity: &Arc<dyn IdentityEngine>, interval_secs: u64) {
                                         magic_links = stats.magic_links_deleted,
                                         saml_states = stats.saml_states_deleted,
                                         federation_states = stats.federation_states_deleted,
+                                        email_reservations = stats.email_reservations_deleted,
                                         saml_assertions = stats.saml_assertions_deleted,
                                         revoked_jtis = stats.revoked_jtis_deleted,
                                         session_family_rows = stats.session_family_rows_deleted,

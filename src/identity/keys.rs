@@ -585,6 +585,10 @@ pub(crate) fn encode_email_reserved(email: &str) -> Vec<u8> {
     format!("{EMAIL_RESERVED_PREFIX}{email}").into_bytes()
 }
 
+pub(crate) fn email_reserved_scan_prefix() -> Vec<u8> {
+    EMAIL_RESERVED_PREFIX.as_bytes().to_vec()
+}
+
 pub(crate) fn encode_former_email(user_id: &UserId, email: &str) -> Vec<u8> {
     [former_email_prefix(user_id), email.as_bytes().to_vec()].concat()
 }

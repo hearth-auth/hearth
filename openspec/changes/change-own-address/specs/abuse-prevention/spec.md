@@ -54,7 +54,7 @@ The link SHALL go to the normalised address. The account page SHALL answer the s
 ### Requirement: A-20 Deleted-account email reservation
 Deleting a user SHALL reserve the user's normalised email address in that realm for 90 days. Changing the address of a user, by the user, an operator or SCIM, SHALL reserve the old address for 90 days with the ID of that user. Only that user SHALL be able to take it in this time. Deleting the user SHALL start the 90 days again for the former addresses that are still reserved for the user.
 
-Creating a user and changing an address SHALL refuse a reserved address with `EmailReserved`, whose wire code SHALL be `HEARTH_DUPLICATE_EMAIL`, the same as `DuplicateEmail`, so a caller cannot tell "address in use" from "address reserved". An expired reservation SHALL be removed when the address is taken and the operation SHALL proceed. Re-registration after the cooldown SHALL create a wholly new identity with a new `UserId`; no membership, invitation, session or credential SHALL be inherited from the deleted account.
+Creating a user and changing an address SHALL refuse a reserved address with `EmailReserved`, whose wire code SHALL be `HEARTH_DUPLICATE_EMAIL`, the same as `DuplicateEmail`, so a caller cannot tell "address in use" from "address reserved". An expired reservation SHALL be removed when the address is taken and the operation SHALL proceed. The background cleanup SHALL delete an expired reservation without the ID of a user; one with an ID SHALL stay while that user exists. Re-registration after the cooldown SHALL create a wholly new identity with a new `UserId`; no membership, invitation, session or credential SHALL be inherited from the deleted account.
 
 A start SHALL NOT create a user of `seed_users` while an existing user holds the reservation of that address, also when the 90 days are over. It SHALL log this once per start.
 
@@ -65,6 +65,10 @@ A start SHALL NOT create a user of `seed_users` while an existing user holds the
 #### Scenario: Re-registration after the cooldown
 - **WHEN** the same address registers 91 days later
 - **THEN** a new user with a new `UserId` and no inherited memberships is created
+
+#### Scenario: The cleanup runs after the cooldown
+- **WHEN** the cleanup runs 91 days after an account was deleted, also on an almost full disk
+- **THEN** no row holds the address of that account
 
 #### Scenario: Reserved and in-use emails answer the same body
 - **WHEN** one user create hits a reserved address and another hits an address in use

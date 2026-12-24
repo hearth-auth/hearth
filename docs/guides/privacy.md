@@ -239,9 +239,11 @@ register a new account with the same email address is rejected.
 
 The same record is written for the old address when a user's address changes,
 whoever changes it. It then holds the ID of the user, who is the only one that
-can take the address back within the 90 days. The record stays until another
-account takes the address after that time, or until the user is deleted:
-deleting the user removes the ID and starts the 90 days again.
+can take the address back within the 90 days. After that time another account
+can take the address. The record of a user who still exists is not removed by
+the cleanup: it stays until another account takes the address, or until the user
+is deleted. A start needs it to know a user from `seed_users` under the new
+address. Deleting the user removes the ID and starts the 90 days again.
 
 Deleting a user also withdraws the open invitations to that address (audited as
 `InvitationRevoked`). Invitations that the user sent to other people stay valid.
@@ -273,8 +275,8 @@ Operators SHOULD disclose the tombstone retention in their privacy notice:
 > purposes. This record cannot be used to contact you or to restore your
 > account."
 
-After `expires_at`, the tombstone record is eligible for compaction and will
-be physically removed from storage in the next compaction pass.
+After the 90 days, the background cleanup deletes the record of a deleted user.
+The next full compaction then drops the deleted data from the files.
 
 ### Behavior on Realm Deletion
 
@@ -401,7 +403,7 @@ redact metadata.
 | OAuth client secret | Yes | SHA-256 (Hearth-generated) or Argon2id (caller-chosen) hash | `oauth:client:…` |
 | OAuth bearer / refresh tokens | **No** | — | Only SHA-256 hash of refresh stored |
 | Auth codes, magic links, reset tokens | Yes (hash only) | SHA-256 | Key-addressed |
-| Deleted-user email tombstone | Yes | Plaintext (in key + value) | `email:reserved:…` — 90 days |
+| Deleted-user email tombstone | Yes | Plaintext (in key) | `email:reserved:…` — 90 days |
 | Audit events | Yes | JSON | `audit:evt:…` — configurable retention (default 90 days) |
 | Org membership | Yes | JSON | `orgm:…` (bidirectional indexes) |
 | Invitation email | Yes | Plaintext | `orgi:id:…`, `orgi:org:…` key |

@@ -9,7 +9,7 @@ use crate::rbac::OperatorTurn;
 use crate::storage::Precondition;
 
 use super::access_cut::{Ending, RowChange};
-use super::{EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
+use super::{EmbeddedIdentityEngine, StoredEmailReservation};
 
 pub(super) type Row = (Vec<u8>, Vec<u8>);
 
@@ -57,10 +57,8 @@ impl EmbeddedIdentityEngine {
         reuse: bool,
     ) -> Result<Precondition, IdentityError> {
         let row = self.row_as_seen(realm_id, keys::encode_email_reserved(email))?;
-        let reserved = reservation_in(&row).is_some_and(|r| {
-            r.user_id.as_ref() != Some(user_id)
-                && self.clock.now().as_micros() - r.reserved_at_micros < EMAIL_RESERVED_MICROS
-        });
+        let reserved = reservation_in(&row)
+            .is_some_and(|r| r.user_id.as_ref() != Some(user_id) && !r.is_over(self.clock.now()));
         if reserved && !reuse {
             return Err(IdentityError::EmailReserved);
         }

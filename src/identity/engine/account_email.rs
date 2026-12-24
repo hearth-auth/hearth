@@ -27,7 +27,7 @@ use super::EmbeddedIdentityEngine;
 
 pub(super) const EMAIL_VERIFY_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 
-pub(super) const EMAIL_RESERVED_MICROS: i64 = 90 * 24 * 60 * 60 * 1_000_000;
+const EMAIL_RESERVED_MICROS: i64 = 90 * 24 * 60 * 60 * 1_000_000;
 
 pub(super) const EMAIL_CHANGE_TOKEN_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 
@@ -58,10 +58,16 @@ impl StoredEmailVerification {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct StoredEmailReservation {
-    pub(super) reserved_at_micros: i64,
+pub(in crate::identity) struct StoredEmailReservation {
+    pub(in crate::identity) reserved_at_micros: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) user_id: Option<UserId>,
+    pub(in crate::identity) user_id: Option<UserId>,
+}
+
+impl StoredEmailReservation {
+    pub(in crate::identity) fn is_over(&self, now: Timestamp) -> bool {
+        now.as_micros() - self.reserved_at_micros >= EMAIL_RESERVED_MICROS
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

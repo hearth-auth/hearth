@@ -23,7 +23,7 @@
 | Hashed passwords | Lifetime of user account | No | Deleted with user |
 | Credential history | Lifetime of user account | No | Deleted with user |
 | MFA secrets (TOTP/WebAuthn) | Lifetime of enrollment | No | Deleted with user or on unenroll |
-| Email tombstone | 90 days after deletion | No | Yes (storage TTL) |
+| Email tombstone | 90 days after deletion | No | Yes (background cleanup) |
 | One-time tokens (reset/magic link) | 1 hour / 30 minutes | Yes (per-realm, capped) | Yes (TTL on write) |
 | Audit log on realm deletion | Destroyed immediately | N/A | N/A — export first |
 
@@ -225,7 +225,7 @@ When a user account is deleted, Hearth reserves the email address for **90 days*
 
 This prevents account-cycling attacks where a bad actor registers, abuses an account, deletes it, and immediately re-registers under the same email to obtain a fresh identity. The 90-day window is hardcoded and is not operator-configurable.
 
-After the 90-day TTL elapses, the tombstone record is physically removed during SST compaction. There is no PII in the tombstone value — only the normalized email in the key.
+After the 90 days, the background cleanup deletes the record of a deleted user, and the next full compaction drops the deleted data from the files. The old address of a user who still exists stays recorded until another account takes it or the user is deleted. The value holds the time and, after a change of the address, the ID of the user; the normalized email is in the key.
 
 ### Privacy notice guidance
 
