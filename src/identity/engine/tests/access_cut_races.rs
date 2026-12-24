@@ -748,6 +748,32 @@ fn a_renewal_on_a_node_that_has_not_seen_the_old_sign_in_yet_ends_it() {
 }
 
 #[test]
+fn a_sign_in_again_ends_an_old_one_that_arrives_after_every_read() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let request = UpdateRealmRequest {
+        config: Some(RealmConfig {
+            max_concurrent_sessions: Some(10),
+            ..RealmConfig::default()
+        }),
+        ..UpdateRealmRequest::default()
+    };
+    f.engine.update_realm(&f.realm, &request).expect("limit");
+    let old = sign_in_over(&f.engine, &f.realm, &user, None);
+    let key = keys::encode_session_id(&old);
+    let row = f.storage.get(&f.realm, &key).expect("read").expect("row");
+    f.storage.delete(&f.realm, &key).expect("not applied yet");
+    f.after_reading(keys::encode_latest_session(&user), move |engine, realm| {
+        engine.storage.put(realm, &key, &row).expect("applied now");
+    });
+
+    sign_in_over(&f.engine, &f.realm, &user, Some(&old));
+
+    f.assert_hook_ran();
+    assert_eq!(live_sessions(&f, &user), 1);
+}
+
+#[test]
 fn a_sign_out_during_a_renewal_leaves_no_app_without_its_sign_in() {
     let f = Fixture::new();
     let user = f.create(EMAIL).expect("user").id().clone();
