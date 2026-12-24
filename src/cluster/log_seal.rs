@@ -53,7 +53,18 @@ impl LogSeal {
                     wrapped.value().try_into().map_err(|_| {
                         damaged(format!("raft.db: data key {} is damaged", key.value()))
                     })?;
-                keys.insert(key.value(), files.data_key(&wrapped)?);
+                let data_key = files
+                    .data_key(&wrapped)
+                    .map_err(|error| StorageError::Crypto {
+                        reason: format!(
+                            "raft.db: hearth.keys does not hold the key of this log ({error}). If \
+                         hearth.keys was lost or replaced, put the one back that belongs to this \
+                         raft.db. If it is gone, this node cannot start again: give the machine a \
+                         new node ID and an empty data directory, and run `hearth cluster members \
+                         replace` on another node"
+                        ),
+                    })?;
+                keys.insert(key.value(), data_key);
             }
         }
         let last = keys.last_key_value().map_or(0, |(last, _)| *last);

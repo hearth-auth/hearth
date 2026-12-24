@@ -10,7 +10,7 @@ use crate::audit::error::AuditError;
 use crate::audit::keys::{self, EventAddress};
 use crate::audit::types::AuditEvent;
 use crate::core::{ExportVisitor, LockUnpoisoned, RealmId, Timestamp};
-use crate::storage::{ScanEntry, StorageEngine};
+use crate::storage::{ScanEntry, StorageEngine, StorageError};
 
 impl EmbeddedAuditEngine {
     fn visit_addresses(
@@ -278,6 +278,9 @@ impl EmbeddedAuditEngine {
         realm_id: &RealmId,
         batch: &[EventAddress],
     ) -> Result<u64, AuditError> {
+        if self.storage.is_half_of_the_disk_reserve_used() {
+            return Err(AuditError::from(StorageError::DiskFull));
+        }
         let _ending = crate::storage::ending_access();
         let chain_lock = self.realm_chain_lock(realm_id);
         let mut cached = lock_off_worker(&chain_lock);

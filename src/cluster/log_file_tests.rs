@@ -155,6 +155,28 @@ async fn a_log_of_the_last_release_is_written_again_encrypted_at_the_start() {
 }
 
 #[tokio::test]
+async fn a_start_killed_while_it_encrypts_an_old_log_loses_nothing() {
+    let finished = Node::new();
+    finished.write_like_the_last_release(&[put(2), put(3)]);
+    let clear = std::fs::read(finished.path()).unwrap();
+    drop(finished.open());
+    let copy = std::fs::read(finished.path()).unwrap();
+    for len in (0..=copy.len()).step_by(copy.len() / 64) {
+        let node = Node::new();
+        std::fs::write(node.path(), &clear).unwrap();
+        std::fs::write(node.copy(), &copy[..len]).unwrap();
+
+        let mut store = node.open();
+
+        assert_eq!(indexes(&mut store).await, [2, 3], "{len}");
+        let vote = store.read_vote().await.unwrap();
+        assert_eq!(vote, Some(Vote::new(5, 42)), "{len}");
+        drop(store);
+        assert!(!node.holds_clear_text() && !node.copy().exists(), "{len}");
+    }
+}
+
+#[tokio::test]
 async fn a_log_that_cannot_be_copied_is_used_and_copied_at_a_later_start() {
     let node = Node::new();
     node.write_like_the_last_release(&[put(2)]);
@@ -339,6 +361,8 @@ fn a_log_whose_key_file_is_lost_is_refused_and_left_as_it_is() {
     let refused = HearthLogStore::open(&node.path(), &new_keys);
 
     let message = refused.err().map(|e| e.to_string()).unwrap_or_default();
-    assert!(message.contains("DEK"), "{message}");
+    for part in ["raft.db", "hearth.keys", "new node ID", "members replace"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
     assert_eq!(node.rows(), before);
 }

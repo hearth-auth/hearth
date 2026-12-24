@@ -17,7 +17,8 @@ use crate::rbac::{
 };
 use crate::storage::{RetryClass, StorageError};
 
-const ALMOST_FULL: u64 = 32 << 20;
+const ALMOST_FULL: u64 = 40 << 20;
+const HALF_THE_RESERVE_GONE: u64 = 32 << 20;
 const PASSKEY: &[u8] = b"key";
 
 struct World {
@@ -832,4 +833,34 @@ fn the_jobs_that_free_space_run_on_an_almost_full_disk() {
         .audit
         .verify_integrity(&realm, None, None)
         .expect("verify"));
+}
+
+#[test]
+fn pruning_leaves_half_of_the_disk_reserve_for_what_ends_access() {
+    let w = World::new();
+    for _ in 0..4 {
+        w.user();
+    }
+    let stored = w.audit.count_events(&w.realm).expect("count");
+    assert!(stored > 3, "{stored} events to prune");
+    let prune = |n| w.audit.prune_oldest(&w.realm, n);
+
+    w.set_free_space(ALMOST_FULL);
+    assert_eq!(prune(1).expect("half of the reserve is there"), 1);
+
+    w.set_free_space(HALF_THE_RESERVE_GONE);
+    let refused = prune(1).expect_err("half of the reserve is gone");
+    assert!(
+        matches!(refused.into_storage(), StorageError::DiskFull),
+        "the job says why it stopped"
+    );
+    assert_eq!(w.audit.count_events(&w.realm).expect("count"), stored - 1);
+    let key = b"ends access";
+    {
+        let _ending = crate::storage::ending_access();
+        w.storage.put(&w.realm, key, b"").expect("the other half");
+    }
+
+    w.set_free_space(ALMOST_FULL);
+    assert_eq!(prune(stored).expect("the next run goes on"), stored - 1);
 }
