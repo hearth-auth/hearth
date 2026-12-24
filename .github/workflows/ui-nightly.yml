@@ -82,6 +82,11 @@ jobs:
       fail-fast: false
       matrix:
         browser: [chromium, firefox, webkit, https-tls-chromium]
+        include:
+          # WebKit drops a `Secure` cookie over plain HTTP, also from 127.0.0.1.
+          # An outside sign-in over SAML needs one, so it works only over HTTPS.
+          - { browser: webkit, tls: true }
+          - { browser: https-tls-chromium, tls: true }
 
     env:
       # playwright.config.ts reads it. Every other value means Chromium.
@@ -137,18 +142,18 @@ jobs:
       - name: Wipe dev data (clean slate)
         run: make dev-reset
 
-      # ── Plain HTTP path (chromium / firefox / webkit) ───────────────────────
+      # ── Plain HTTP path (chromium / firefox) ──────────────────────────────
 
       - name: Start Hearth dev server (HTTP)
-        if: matrix.browser != 'https-tls-chromium'
+        if: ${{ !matrix.tls }}
         run: HEARTH_DEV_DATA_DIR=./data/dev ./target/debug/hearth serve --dev --config tests/ui/hearth.yaml > hearth.log 2>&1 &
 
       - name: Wait for HTTP server to be ready
-        if: matrix.browser != 'https-tls-chromium'
+        if: ${{ !matrix.tls }}
         run: cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 60000
 
       - name: Run smoke + flows + regression (${{ matrix.browser }})
-        if: matrix.browser != 'https-tls-chromium'
+        if: ${{ !matrix.tls }}
         run: |
           bash tests/ui/pw-run.sh test \
             --project=smoke \
@@ -158,7 +163,7 @@ jobs:
       # ── HTTPS / TLS path ────────────────────────────────────────────────────
 
       - name: Generate self-signed TLS certificate
-        if: matrix.browser == 'https-tls-chromium'
+        if: matrix.tls
         run: |
           mkdir -p tls-certs
           openssl req -x509 -newkey rsa:2048 -keyout tls-certs/key.pem \
@@ -167,7 +172,7 @@ jobs:
             -addext "subjectAltName=IP:127.0.0.1,DNS:localhost"
 
       - name: Write TLS hearth config
-        if: matrix.browser == 'https-tls-chromium'
+        if: matrix.tls
         run: |
           { cat tests/ui/hearth.yaml; cat << 'EOF'
           server:
@@ -181,22 +186,24 @@ jobs:
           } > hearth.yaml
 
       - name: Start Hearth dev server (HTTPS)
-        if: matrix.browser == 'https-tls-chromium'
+        if: matrix.tls
         run: |
           HEARTH_DEV_DATA_DIR=./data/dev ./target/debug/hearth serve --dev \
             --config hearth.yaml > hearth.log 2>&1 &
 
       - name: Wait for HTTPS server to be ready
-        if: matrix.browser == 'https-tls-chromium'
+        if: matrix.tls
         run: |
           cd tests/ui && npx wait-on \
             --timeout 60000 \
             --insecure \
             https://127.0.0.1:8443/health
 
-      - name: Run smoke suite against HTTPS endpoint
-        if: matrix.browser == 'https-tls-chromium'
-        run: bash tests/ui/pw-run.sh test --project=smoke
+      - name: Run the suite against the HTTPS endpoint (${{ matrix.browser }})
+        if: matrix.tls
+        run: |
+          bash tests/ui/pw-run.sh test \
+            --project=smoke ${{ matrix.browser == 'webkit' && '--project=flows --project=regression' || '' }}
         env:
           HEARTH_URL: https://127.0.0.1:8443
           NODE_TLS_REJECT_UNAUTHORIZED: "0"
