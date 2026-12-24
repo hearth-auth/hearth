@@ -34,8 +34,26 @@ impl ClusterOutage {
 const FIRST_DEVICE_READ_WORKS: u8 = 5;
 const DEVICE_READS_FAIL: u8 = 6;
 const GRANT_LISTS_FAIL: u8 = 7;
+const RBAC_ROWS_UNAVAILABLE: u8 = 8;
+const RBAC_ROWS_UNREADABLE: u8 = 9;
 
 impl ClusterOutage {
+    fn fail_rbac_read(&self, key: &[u8]) -> Result<(), crate::storage::StorageError> {
+        if !key.starts_with(b"rba:") {
+            return Ok(());
+        }
+        match self.mode.load(std::sync::atomic::Ordering::SeqCst) {
+            RBAC_ROWS_UNAVAILABLE => Err(crate::storage::StorageError::ClusterUnavailable {
+                cause: crate::storage::ClusterUnavailableCause::NoLeader,
+                reason: "no leader reachable at 10.9.9.9:8421".to_string(),
+            }),
+            RBAC_ROWS_UNREADABLE => Err(crate::storage::StorageError::DeserializationFailed {
+                reason: "bad block at 10.9.9.9".to_string(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
     fn fail_device_read(&self) -> Result<(), crate::storage::StorageError> {
         use std::sync::atomic::Ordering::SeqCst;
         let next = DEVICE_READS_FAIL;
@@ -68,6 +86,7 @@ impl StorageEngine for ClusterOutage {
         k: &[u8],
     ) -> Result<Option<Vec<u8>>, crate::storage::StorageError> {
         self.fail_read()?;
+        self.fail_rbac_read(k)?;
         if k.starts_with(b"oauth:ucode:") {
             self.fail_device_read()?;
         }
@@ -97,6 +116,7 @@ impl StorageEngine for ClusterOutage {
         b: &[u8],
     ) -> Result<Vec<crate::storage::ScanEntry>, crate::storage::StorageError> {
         self.fail_read()?;
+        self.fail_rbac_read(a)?;
         let lists_fail = self.mode.load(std::sync::atomic::Ordering::SeqCst) == GRANT_LISTS_FAIL;
         if lists_fail && (a.starts_with(b"oauth:consent:") || a.starts_with(b"dgrant:")) {
             return Err(crate::storage::StorageError::ClusterUnavailable {
@@ -874,5 +894,100 @@ async fn answers_of_the_admin_api_are_not_cached() {
             Some(&b"no-store"[..]),
             "{uri}"
         );
+    }
+}
+
+#[tokio::test]
+async fn an_admin_call_whose_rights_cannot_be_read_answers_503() {
+    use crate::rbac::{AssignRoleRequest, CreateRoleRequest, Scope, Subject};
+    let fixture = OutageFixture::new();
+    let realm = fixture.realm("acme");
+    fixture
+        .identity
+        .update_realm(
+            &realm,
+            &crate::identity::UpdateRealmRequest {
+                config: Some(crate::identity::RealmConfig {
+                    dcr_policy: Some(crate::identity::DcrPolicy::Authenticated),
+                    ..crate::identity::RealmConfig::default()
+                }),
+                ..crate::identity::UpdateRealmRequest::default()
+            },
+        )
+        .expect("policy");
+    let user = fixture
+        .identity
+        .create_user(
+            &realm,
+            &crate::identity::CreateUserRequest {
+                email: "admin@acme.test".to_string(),
+                display_name: "Admin".to_string(),
+                ..crate::identity::CreateUserRequest::default()
+            },
+        )
+        .expect("user")
+        .id()
+        .clone();
+    fixture.rbac.seed_realm(&realm).expect("seed");
+    let role_id = fixture
+        .rbac
+        .get_role_by_name(&realm, "realm.admin")
+        .expect("lookup")
+        .expect("seeded role")
+        .id;
+    fixture
+        .rbac
+        .assign_role(
+            &realm,
+            &AssignRoleRequest {
+                subject: Subject::User(user.clone()),
+                role_id,
+                scope: Scope::Realm,
+                assigned_by: None,
+            },
+        )
+        .expect("assign");
+    let session = fixture
+        .identity
+        .create_session(&realm, &user, &crate::identity::SessionContext::default())
+        .expect("session");
+    let tokens = fixture
+        .identity
+        .issue_tokens(&realm, &user, session.id())
+        .expect("tokens");
+    let call = |method: &str, uri: &str, body: &'static str| {
+        axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("X-Realm-ID", realm.as_uuid().to_string())
+            .header("Authorization", format!("Bearer {}", tokens.access_token()))
+            .header("Content-Type", "application/json")
+            .body(axum::body::Body::from(body))
+            .expect("request")
+    };
+    let registration = r#"{"client_name":"app","redirect_uris":["https://app.example.com/cb"]}"#;
+    let resp = fixture
+        .api()
+        .oneshot(call("GET", "/admin/users", ""))
+        .await
+        .expect("response");
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    fixture
+        .rbac
+        .create_role(
+            &realm,
+            &CreateRoleRequest {
+                name: "changes-something".to_string(),
+                ..CreateRoleRequest::default()
+            },
+        )
+        .expect("role");
+    let code = Some(crate::protocol::error_codes::CLUSTER_UNAVAILABLE);
+    for mode in [RBAC_ROWS_UNAVAILABLE, RBAC_ROWS_UNREADABLE] {
+        fixture.outage(mode);
+        assert_unavailable(fixture.api(), call("GET", "/admin/users", ""), code).await;
+        assert_unavailable(fixture.api(), call("GET", "/scim/v2/Users", ""), None).await;
+        assert_unavailable(fixture.api(), call("POST", "/register", registration), code).await;
     }
 }

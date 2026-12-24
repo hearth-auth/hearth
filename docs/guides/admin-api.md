@@ -4,6 +4,8 @@ The Admin REST API is a bearer-token-authenticated HTTP API served at the root `
 
 **Authentication:** All admin endpoints require an `Authorization: Bearer <token>` header. The token must belong to a user with the `hearth.admin` permission in the target realm. Pass the realm in the `X-Realm-ID` header (UUID or slug).
 
+**When a role change takes effect:** Each call counts only the permissions that the token carries and that the user still holds in the whole realm. An administrator who loses an admin permission gets `403` from the next call on, also with a token issued before; the user stays signed in to other apps. In a cluster this holds on each node as soon as it has applied the change. A permission the user gets later counts from the next token on. When Hearth cannot read the user's permissions, it answers `503`. The same rules apply to SCIM and to `POST /register` with an admin token.
+
 ---
 
 ## Users

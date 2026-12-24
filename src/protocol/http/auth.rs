@@ -53,7 +53,7 @@ pub(crate) async fn extract_admin_auth(
         &realm_id,
         &claims,
     )
-    .map_err(|e| rbac_error_to_response(&e))?;
+    .map_err(|e| unread_rights_response(&e))?;
     let is_admin = permissions
         .iter()
         .any(|p| crate::protocol::admin_auth::is_admin_permission(p));
@@ -832,6 +832,11 @@ pub(crate) fn cluster_unavailable_response(
             "error_code": code,
         })),
     )
+}
+
+pub(crate) fn unread_rights_response(err: &RbacError) -> (StatusCode, Json<serde_json::Value>) {
+    tracing::warn!(error = %err, "request refused: the caller's rights could not be read (503)");
+    cluster_unavailable_response(crate::storage::RetryClass::Unavailable)
 }
 
 pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde_json::Value>) {

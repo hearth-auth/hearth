@@ -19,8 +19,8 @@ use crate::protocol::admin_auth::{
 use super::{
     auth::{
         check_admin_rate_limit, credential_unavailable_response, extract_access_token,
-        extract_realm_id, rbac_error_to_response, refuse_delegated_token,
-        third_party_token_forbidden,
+        extract_realm_id, refuse_delegated_token, third_party_token_forbidden,
+        unread_rights_response,
     },
     identity_error_to_response, AppState,
 };
@@ -180,7 +180,7 @@ async fn caller(headers: &HeaderMap, state: &AppState) -> Result<(RealmId, Calle
         return Err(third_party_token_forbidden().into_response());
     }
     let held = realm_wide_permissions(state.rbac.as_ref(), &realm_id, &claims)
-        .map_err(|e| rbac_error_to_response(&e).into_response())?;
+        .map_err(|e| unread_rights_response(&e).into_response())?;
     let decider = if grants_admin_permission(&held, "hearth.agents.admin") {
         check_admin_rate_limit(state, &user_id).map_err(IntoResponse::into_response)?;
         ApprovalDecider::AgentAdmin(user_id)
