@@ -1,5 +1,7 @@
+use std::ops::ControlFlow;
+
 use super::over::{sweep_orphans, sweep_rows_with};
-use super::{delete_row, sweep_prefix};
+use super::{delete_row, sweep_prefix, SWEEP_CHUNK};
 use crate::core::{RealmId, Timestamp};
 use crate::identity::keys;
 use crate::identity::types::{ApprovalRequest, OrganizationInvitation};
@@ -8,6 +10,8 @@ use crate::storage::{Precondition, StorageEngine, StorageError};
 const DAY_MICROS: i64 = 86_400 * 1_000_000;
 
 const ENDED_RECORD_KEPT_MICROS: i64 = 90 * DAY_MICROS;
+
+const TRANSACTION_ID_KEPT_SECS: i64 = 86_400;
 
 const WEBHOOK_DELIVERY_KEPT_MICROS: i64 = 30 * DAY_MICROS;
 
@@ -100,4 +104,68 @@ pub(super) fn sweep_webhook_deliveries(
         },
         |key, (), batch| Ok(delete_row(key, batch)),
     )
+}
+
+pub(in crate::identity) fn transaction_id_is_free(mark: &[u8], now_secs: i64) -> bool {
+    std::str::from_utf8(mark)
+        .ok()
+        .and_then(|token_end| token_end.parse::<i64>().ok())
+        .is_some_and(|token_end| token_end.saturating_add(TRANSACTION_ID_KEPT_SECS) <= now_secs)
+}
+
+pub(super) fn sweep_transaction_ids(
+    realm_id: &RealmId,
+    storage: &dyn StorageEngine,
+    now_secs: i64,
+    max_per_type: usize,
+) -> Result<u64, StorageError> {
+    let mut start = keys::txn_token_used_scan_prefix();
+    let end = keys::prefix_end(&start);
+    let mut left = max_per_type;
+    let mut deleted = 0;
+    loop {
+        let chunk = left.min(SWEEP_CHUNK);
+        if chunk == 0 {
+            return Ok(deleted);
+        }
+        let mut free: Vec<Precondition> = Vec::new();
+        storage.visit_entries(realm_id, &start, &end, &mut |key, mark| {
+            if transaction_id_is_free(mark, now_secs) {
+                free.push(Precondition::unchanged(key.to_vec(), mark.to_vec()));
+            }
+            if free.len() < chunk {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        })?;
+        let Some(last) = free.last() else {
+            return Ok(deleted);
+        };
+        start.clone_from(&last.key);
+        start.push(0);
+        deleted += delete_unchanged(realm_id, storage, &free)?;
+        left -= free.len();
+        if free.len() < chunk {
+            return Ok(deleted);
+        }
+    }
+}
+
+fn delete_unchanged(
+    realm_id: &RealmId,
+    storage: &dyn StorageEngine,
+    rows: &[Precondition],
+) -> Result<u64, StorageError> {
+    let keys: Vec<Vec<u8>> = rows.iter().map(|row| row.key.clone()).collect();
+    if storage.write_batch_if(realm_id, rows, &[], &keys)? {
+        return Ok(u64::try_from(rows.len()).unwrap_or(u64::MAX));
+    }
+    let mut deleted = 0;
+    for (row, key) in rows.iter().zip(keys) {
+        if storage.write_batch_if(realm_id, std::slice::from_ref(row), &[], &[key])? {
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
 }

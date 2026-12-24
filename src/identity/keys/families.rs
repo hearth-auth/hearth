@@ -184,10 +184,7 @@ const KEY_FAMILIES: &[(&str, Ends)] = &[
         Swept("purge_legacy_oidc_rsa_keys"),
     ),
     ("sys:web:cookie_secret", SETTING),
-    (
-        "txn:used:",
-        Never("the specification refuses a second token for a transaction without a time limit"),
-    ),
+    ("txn:used:", Swept("sweep_transaction_ids")),
     ("usr:email:", USER),
     ("usr:id:", USER),
     ("usr:link_mark:", USER),

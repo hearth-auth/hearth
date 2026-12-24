@@ -15,6 +15,7 @@ mod ended;
 mod over;
 mod sweep_groups;
 
+pub(in crate::identity) use ended::transaction_id_is_free;
 pub(in crate::identity) use over::{sweep_password_links, sweep_rate_trackers};
 
 #[derive(Debug, Clone)]
@@ -71,6 +72,7 @@ pub struct CleanupStats {
     pub approval_records_deleted: u64,
     pub invitations_deleted: u64,
     pub webhook_deliveries_deleted: u64,
+    pub transaction_ids_deleted: u64,
     pub retired_keys_deleted: u64,
     pub errors: u64,
     pub unfinished: Vec<&'static str>,
@@ -113,6 +115,7 @@ impl CleanupStats {
             + self.approval_records_deleted
             + self.invitations_deleted
             + self.webhook_deliveries_deleted
+            + self.transaction_ids_deleted
             + self.retired_keys_deleted
     }
 }
