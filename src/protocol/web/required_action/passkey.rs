@@ -153,7 +153,7 @@ async fn pending_passkey_user(
 }
 
 pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
-    let (realm, _claims, user_id) = match pending_passkey_user(&state, &headers).await {
+    let (realm, claims, user_id) = match pending_passkey_user(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -175,7 +175,7 @@ pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMa
     };
     let challenge = match state
         .identity
-        .start_webauthn_registration(&realm, &user_id, &options)
+        .start_webauthn_registration_under(&realm, &user_id, claims.access_generation, &options)
         .await
     {
         Ok(c) => c,

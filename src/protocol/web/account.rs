@@ -1155,6 +1155,10 @@ pub async fn passkey_register_begin(
         .unwrap_or("localhost")
         .to_string();
 
+    let access_generation = match step_up::generation_before_the_proof(&state, &session) {
+        Ok(generation) => generation,
+        Err(resp) => return resp,
+    };
     if let Err(e) = step_up::verify(&state, &session, body.into_proof(&origin)).await {
         return step_up_error_response(&e);
     }
@@ -1187,7 +1191,12 @@ pub async fn passkey_register_begin(
 
     match state
         .identity
-        .start_webauthn_registration(&session.realm_id, &session.user_id, &options)
+        .start_webauthn_registration_under(
+            &session.realm_id,
+            &session.user_id,
+            access_generation,
+            &options,
+        )
         .await
     {
         Ok(challenge) => {

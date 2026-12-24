@@ -298,6 +298,12 @@ pub struct RegisterUserResponse {
 }
 
 #[derive(Clone, Debug)]
+pub struct PendingEmailChange {
+    pub user: User,
+    pub new_email: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct ChangedEmail {
     pub user: User,
     pub old_email: String,

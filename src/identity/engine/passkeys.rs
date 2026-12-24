@@ -129,6 +129,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        access_generation: uuid::Uuid,
         options: &RegistrationOptions,
     ) -> Result<Vec<u8>, IdentityError> {
         self.require_mfa_method(realm_id, "webauthn")?;
@@ -143,7 +144,7 @@ impl EmbeddedIdentityEngine {
             user_id: Some(user_id.clone()),
             ceremony_type: CeremonyType::Registration,
             created_at: now,
-            started_under: self.access_generation(realm_id, user_id)?,
+            started_under: access_generation,
         };
         webauthn::seal_challenge(&self.web_cookie_secret()?, &pending)
     }

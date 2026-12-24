@@ -556,9 +556,10 @@ identity_facade! {
             user_id: &UserId,
             session: Option<&SessionId>,
         ) -> Result<Option<String>, IdentityError>;
-        fn start_webauthn_registration(
+        fn start_webauthn_registration_under(
             realm_id: &RealmId,
             user_id: &UserId,
+            access_generation: uuid::Uuid,
             options: &RegistrationOptions,
         ) -> Result<Vec<u8>, IdentityError>;
         fn complete_webauthn_registration(
@@ -689,7 +690,9 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
             new_email: &str,
+            access_generation: uuid::Uuid,
         ) -> Result<String, IdentityError>;
+        fn pending_email_change(realm_id: &RealmId, token: &str) -> Result<types::PendingEmailChange, IdentityError>;
         fn confirm_email_change(realm_id: &RealmId, token: &str) -> Result<types::ChangedEmail, IdentityError>;
         fn check_silent_auth_probe(
             realm_id: &RealmId,

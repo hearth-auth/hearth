@@ -725,7 +725,12 @@ fn an_email_change_is_confirmed_once_despite_a_stale_read() {
     let user = make_user(&f, "change-from@example.com");
     let token = f
         .engine
-        .initiate_email_change(&f.realm, &user, "change-to@example.com")
+        .initiate_email_change(
+            &f.realm,
+            &user,
+            "change-to@example.com",
+            f.engine.access_generation(&f.realm, &user).expect("read"),
+        )
         .expect("initiate");
     f.storage.arm("email:change:");
     f.storage.arm("usr:id:");

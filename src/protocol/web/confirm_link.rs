@@ -202,12 +202,7 @@ fn signed_in_since(
     headers: &HeaderMap,
     ticket: &ConfirmLinkTicket,
 ) -> Option<SignedIn> {
-    auth::cookie_value_from_headers(headers, auth::SESSION_COOKIE)
-        .and_then(|cookie| auth::parse_session_cookie(&state.cookie_secret, cookie))
-        .filter(|(_, realm_id)| *realm_id == ticket.realm_id)
-        .and_then(|(session_id, realm_id)| {
-            auth::resolve_session(&state.identity, &realm_id, &session_id)
-        })
+    auth::open_session_in_cookie(state, headers, &ticket.realm_id)
         .filter(|session| {
             *session.user_id() == ticket.user_id
                 && session.created_at().as_micros() >= ticket.issued_at().as_micros()

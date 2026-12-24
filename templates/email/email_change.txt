@@ -2,7 +2,7 @@ Confirm your new address for {{ product_name }}
 
 Somebody asked to use this address for their {{ product_name }} account.
 
-If this was you, open this link:
+If this was you, open this link. The page asks you to sign in to that account if you are not signed in yet:
 
 {{ link_url }}
 

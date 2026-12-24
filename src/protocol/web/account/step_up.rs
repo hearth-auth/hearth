@@ -9,6 +9,7 @@ use crate::identity::{step_up_need, StepUpError, StepUpNeed, StepUpProof};
 use crate::protocol::step_up::{set_retry_after, StepUpAssertionBody, StepUpProofBody};
 
 use super::super::auth::{login_url_for_realm, UiSession};
+use super::super::required_action::generation_of_open_session;
 use super::super::WebState;
 
 #[derive(Default)]
@@ -111,6 +112,18 @@ impl ProofFields {
 
 pub(super) fn parse_assertion(field: Option<&str>) -> Option<StepUpAssertionBody> {
     serde_json::from_str(field?).ok()
+}
+
+pub(super) fn generation_before_the_proof(
+    state: &WebState,
+    session: &UiSession,
+) -> Result<uuid::Uuid, Response> {
+    generation_of_open_session(
+        state,
+        &session.realm_id,
+        &session.user_id,
+        Some(&session.session_id),
+    )
 }
 
 pub(in crate::protocol::web) async fn verify(

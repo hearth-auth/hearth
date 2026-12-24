@@ -1,8 +1,8 @@
 use crate::core::{RealmId, UserId};
 use crate::identity::{
     ChangedEmail, CleartextPassword, IdentityError, MagicLinkResponse, MagicLinkSignIn,
-    PasswordEmail, PasswordEmailKind, RegisterUserRequest, RegisterUserResponse, User,
-    VerificationOrigin,
+    PasswordEmail, PasswordEmailKind, PendingEmailChange, RegisterUserRequest,
+    RegisterUserResponse, User, VerificationOrigin,
 };
 
 pub trait AccountFlowEngine: Send + Sync {
@@ -121,7 +121,14 @@ pub trait AccountFlowEngine: Send + Sync {
         realm_id: &RealmId,
         user_id: &UserId,
         new_email: &str,
+        access_generation: uuid::Uuid,
     ) -> Result<String, IdentityError>;
+
+    fn pending_email_change(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<PendingEmailChange, IdentityError>;
 
     fn confirm_email_change(
         &self,

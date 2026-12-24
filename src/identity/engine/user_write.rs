@@ -1,8 +1,10 @@
 use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::prelude::*;
 use crate::identity::types::{User, UserStatus};
 use crate::identity::user_index::index_writes;
+use crate::identity::validation;
 use crate::rbac::OperatorTurn;
 use crate::storage::Precondition;
 
@@ -10,6 +12,10 @@ use super::access_cut::{Ending, RowChange};
 use super::{EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
 
 pub(super) type Row = (Vec<u8>, Vec<u8>);
+
+fn reservation_in(row: &Precondition) -> Option<StoredEmailReservation> {
+    serde_json::from_slice(row.expected.as_deref()?).ok()
+}
 
 impl EmbeddedIdentityEngine {
     pub(super) fn load_user_row(
@@ -47,23 +53,65 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         email: &str,
+        user_id: &UserId,
         reuse: bool,
     ) -> Result<Precondition, IdentityError> {
-        let key = keys::encode_email_reserved(email);
-        let expected = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?;
-        let reserved = expected
-            .as_deref()
-            .and_then(|bytes| serde_json::from_slice::<StoredEmailReservation>(bytes).ok())
-            .is_some_and(|r| {
-                self.clock.now().as_micros() - r.reserved_at_micros < EMAIL_RESERVED_MICROS
-            });
+        let row = self.row_as_seen(realm_id, keys::encode_email_reserved(email))?;
+        let reserved = reservation_in(&row).is_some_and(|r| {
+            r.user_id.as_ref() != Some(user_id)
+                && self.clock.now().as_micros() - r.reserved_at_micros < EMAIL_RESERVED_MICROS
+        });
         if reserved && !reuse {
             return Err(IdentityError::EmailReserved);
         }
-        Ok(Precondition { key, expected })
+        Ok(row)
+    }
+
+    fn reserve_email(&self, email: &str, user_id: Option<&UserId>) -> Result<Row, IdentityError> {
+        let reservation = StoredEmailReservation {
+            reserved_at_micros: self.clock.now().as_micros(),
+            user_id: user_id.cloned(),
+        };
+        let bytes = serde_json::to_vec(&reservation).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        Ok((keys::encode_email_reserved(email), bytes))
+    }
+
+    pub(super) fn user_by_former_email(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+    ) -> Result<Option<User>, IdentityError> {
+        let email = validation::validate_email(email)?;
+        let row = self.row_as_seen(realm_id, keys::encode_email_reserved(&email))?;
+        match reservation_in(&row).and_then(|r| r.user_id) {
+            Some(user_id) => self.get_user(realm_id, &user_id),
+            None => Ok(None),
+        }
+    }
+
+    fn release_former_emails(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<RowChange, IdentityError> {
+        let mut change = RowChange::default();
+        let prefix = keys::former_email_prefix(user_id);
+        let former = self
+            .storage
+            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+            .map_err(Self::storage_err)?;
+        for entry in former {
+            let email = String::from_utf8_lossy(&entry.key[prefix.len()..]).into_owned();
+            let row = self.row_as_seen(realm_id, keys::encode_email_reserved(&email))?;
+            if reservation_in(&row).is_some_and(|r| r.user_id.as_ref() == Some(user_id)) {
+                change.puts.push(self.reserve_email(&email, None)?);
+                change.conditions.push(row);
+            }
+            change.deletes.push(entry.key);
+        }
+        Ok(change)
     }
 
     pub(super) fn new_user_rows(
@@ -76,7 +124,8 @@ impl EmbeddedIdentityEngine {
         if address.expected.is_some() {
             return Err(IdentityError::DuplicateEmail);
         }
-        let reservation = self.unreserved_email(realm_id, user.email(), reuse_reserved_email)?;
+        let reservation =
+            self.unreserved_email(realm_id, user.email(), user.id(), reuse_reserved_email)?;
         self.check_user_quota(realm_id)?;
         let mut puts = index_writes(None, Some(user)).0;
         puts.extend([
@@ -152,12 +201,22 @@ impl EmbeddedIdentityEngine {
                     .puts
                     .push((new_row.key.clone(), keys::encode_user_id_value(user_id)));
                 write.conditions.push(new_row);
-                let reservation = self.unreserved_email(realm_id, user.email(), false)?;
-                write.deletes.push(reservation.key.clone());
+                let reservation = self.unreserved_email(realm_id, user.email(), user_id, false)?;
+                write.deletes.extend([
+                    reservation.key.clone(),
+                    keys::encode_former_email(user_id, user.email()),
+                ]);
                 write.conditions.push(reservation);
                 let (old_row, owner) = self.email_index_row(realm_id, before.email())?;
                 if owner.as_ref() == Some(user_id) {
                     write.deletes.push(old_row.key);
+                    write.puts.extend([
+                        self.reserve_email(before.email(), Some(user_id))?,
+                        (
+                            keys::encode_former_email(user_id, before.email()),
+                            Vec::new(),
+                        ),
+                    ]);
                 }
             }
             let written = if ends_access {
@@ -214,16 +273,12 @@ impl EmbeddedIdentityEngine {
             let (email_row, owner) = self.email_index_row(realm_id, user.email())?;
             if owner.as_ref() == Some(user_id) {
                 deletes.push(email_row.key);
-                let reservation = StoredEmailReservation {
-                    reserved_at_micros: self.clock.now().as_micros(),
-                };
-                puts.push((
-                    keys::encode_email_reserved(user.email()),
-                    serde_json::to_vec(&reservation).map_err(|e| IdentityError::Serialization {
-                        reason: e.to_string(),
-                    })?,
-                ));
+                puts.push(self.reserve_email(user.email(), None)?);
             }
+            let former = self.release_former_emails(realm_id, user_id)?;
+            conditions.extend(former.conditions);
+            puts.extend(former.puts);
+            deletes.extend(former.deletes);
             if self.write_if(realm_id, &conditions, &puts, &deletes)? {
                 self.cascade_user_rows(realm_id, user_id)?;
                 self.withdraw_invitations_to(realm_id, user.email())?;

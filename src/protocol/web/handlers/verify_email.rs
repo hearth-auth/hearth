@@ -103,7 +103,7 @@ impl VerifyInvalidTemplate {
 #[template(path = "ui/link_confirm.html")]
 struct LinkConfirmTemplate {
     heading: &'static str,
-    message: &'static str,
+    message: String,
     button_label: &'static str,
     form_action: String,
     link_binding: String,
@@ -121,9 +121,9 @@ struct LinkConfirmTemplate {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(in crate::protocol::web) struct LinkConfirmCopy {
+pub(in crate::protocol::web) struct LinkConfirmCopy<'a> {
     pub heading: &'static str,
-    pub message: &'static str,
+    pub message: &'a str,
     pub button_label: &'static str,
 }
 
@@ -139,7 +139,7 @@ pub(in crate::protocol::web) fn render_link_confirm(
     state: &WebState,
     headers: &HeaderMap,
     token: &str,
-    copy: LinkConfirmCopy,
+    copy: LinkConfirmCopy<'_>,
     form_action: String,
     realm_theme_url: Option<String>,
     issue_csrf: bool,
@@ -156,7 +156,7 @@ pub(in crate::protocol::web) fn render_link_confirm(
     };
     let mut resp = render(&LinkConfirmTemplate {
         heading: copy.heading,
-        message: copy.message,
+        message: copy.message.to_string(),
         button_label: copy.button_label,
         form_action,
         link_binding: link_token::link_binding(&state.cookie_secret, token),
@@ -178,7 +178,7 @@ pub(in crate::protocol::web) fn render_link_confirm(
     resp
 }
 
-const VERIFY_EMAIL_COPY: LinkConfirmCopy = LinkConfirmCopy {
+const VERIFY_EMAIL_COPY: LinkConfirmCopy<'static> = LinkConfirmCopy {
     heading: "Confirm your email address",
     message: "Confirm that this address is yours to activate your account.",
     button_label: "Verify email",

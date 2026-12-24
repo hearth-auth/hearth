@@ -23,7 +23,7 @@ use super::realm_resolution::{
 use super::register::registration_enabled;
 use super::verify_email::{render_link_confirm, LinkConfirmCopy, LinkConfirmForm};
 
-const MAGIC_LINK_COPY: LinkConfirmCopy = LinkConfirmCopy {
+const MAGIC_LINK_COPY: LinkConfirmCopy<'static> = LinkConfirmCopy {
     heading: "Sign in",
     message: "Continue to sign in with the link from your email.",
     button_label: "Sign in",

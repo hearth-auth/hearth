@@ -231,11 +231,17 @@ equivalent), Hearth writes a **`StoredEmailReservation`** record:
 
 ```
 Key:   email:reserved:{normalized_email}
-Value: { "normalized_email": "...", "deleted_at": <timestamp>, "expires_at": <timestamp> }
+Value: { "reserved_at_micros": <timestamp>, "user_id": "..." }   (user_id only after a change of the address)
 ```
 
-`expires_at` is set to **90 days after `deleted_at`**.  During this window,
-any attempt to register a new account with the same email address is rejected.
+The reservation holds for **90 days**.  During this window, any attempt to
+register a new account with the same email address is rejected.
+
+The same record is written for the old address when a user's address changes,
+whoever changes it. It then holds the ID of the user, who is the only one that
+can take the address back within the 90 days. The record stays until another
+account takes the address after that time, or until the user is deleted:
+deleting the user removes the ID and starts the 90 days again.
 
 Deleting a user also withdraws the open invitations to that address (audited as
 `InvitationRevoked`). Invitations that the user sent to other people stay valid.

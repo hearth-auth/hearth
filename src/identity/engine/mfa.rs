@@ -792,7 +792,18 @@ impl MfaEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         options: &RegistrationOptions,
     ) -> Result<Vec<u8>, IdentityError> {
-        self.webauthn_registration_options(realm_id, user_id, options)
+        let access_generation = self.access_generation(realm_id, user_id)?;
+        self.start_webauthn_registration_under(realm_id, user_id, access_generation, options)
+    }
+
+    fn start_webauthn_registration_under(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        access_generation: uuid::Uuid,
+        options: &RegistrationOptions,
+    ) -> Result<Vec<u8>, IdentityError> {
+        self.webauthn_registration_options(realm_id, user_id, access_generation, options)
     }
 
     fn complete_webauthn_registration(

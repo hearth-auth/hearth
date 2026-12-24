@@ -246,6 +246,10 @@ async fn login_form_impl(
         Some("unlinked") => Some(Flash::success(
             "The account is unlinked. You are signed out on all devices. Sign in again.",
         )),
+        Some("email_link") => Some(Flash::success(
+            "Sign in to the account that asked for the new address. The link works only there. \
+             If you did not ask for it, close this page.",
+        )),
         Some("email_changed") => Some(Flash::success(
             "Your email address is changed. You are signed out on all devices. Sign in with the new address.",
         )),

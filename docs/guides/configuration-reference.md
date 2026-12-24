@@ -1513,7 +1513,7 @@ A registered account waits until the mailed link is opened. In the browser that 
 
 A password reset link or a magic link that is used also proves the address and activates a waiting account. If the address was never verified before, everything that was set up earlier is removed: the password, second factors, passkeys, provider links and sessions (audited with the reason `password_reset_link_used` or `magic_link_used`). After a magic link the account has no password until the user sets one; the account page says so and links to the page that mails a link to set one. The same holds for an account that was active and that an administrator set back to waiting, if its address was never verified. Permissions that the user gave to apps stay. An account that an administrator disabled stays disabled. An account that a magic link creates is active and its address is verified.
 
-A signed-in user can change the email address on the account page, `/ui/account/email`, after confirming the strongest sign-in method again. Hearth mails a link to the new address. The address changes when the user opens the link, within 24 hours; the user is then signed out on all devices. The old address gets a message when the change is asked for and when it is done. A user can ask 3 times per hour. The page offers no change when no email transport is configured, or for an account that SCIM provisioning manages (one with an `externalId`).
+A signed-in user can change the email address on the account page, `/ui/account/email`, after confirming the strongest sign-in method again. Hearth mails a link to the new address. The address changes when the user opens the link within 24 hours and confirms. A browser that is not signed in to this account asks for the sign-in first. The user is then signed out on all devices. The old address gets a message when the change is asked for and when it is done. A user can ask 3 times per hour. With `domain_restricted`, the new address must have one of the `allowed_domains`; an administrator and SCIM can still set any address. The old address stays reserved for the user for 90 days, also when an administrator or SCIM changes it: nobody else can take it, and the user can go back to it. The page offers no change when no email transport is configured, or for an account that SCIM provisioning manages (one with an `externalId`).
 
 > **Security note:** `open` registration is suitable for developer sandboxes or consumer apps. In B2B environments use `invite_only` (combined with SCIM provisioning) or `domain_restricted` to prevent account enumeration and unsanctioned sign-ups.
 
@@ -1900,6 +1900,8 @@ realms:
 ### `realms.<name>.seed_users`
 
 Declarative user accounts created at startup if they do not already exist. Reconciliation is **additive-only** — existing accounts are never modified or deleted by the reconciler. Useful for local development, demo environments, and automated test setups.
+
+A user of the file whose address was changed is not created again under the old address: the start logs `a seed user has a new address; nothing is created`. A backup does not hold this link between the two addresses. Before a start on a restored, empty data directory, write the new address into the file or remove the user from it.
 
 Each entry in the list is a `SeedUserYamlConfig`:
 

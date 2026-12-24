@@ -7,12 +7,14 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
 use serde::Deserialize;
 
+use crate::core::RealmId;
 use crate::identity::email::{LinkEmail, OutboundCheck, SignInChange};
-use crate::identity::IdentityError;
+use crate::identity::{IdentityError, PendingEmailChange};
 use crate::protocol::sign_in_change_mail::{notify_address, notify_sign_in_change};
 
 use super::super::auth::{
-    last_realm_value, login_url_for_realm, verify_csrf_form_field, UiSession,
+    last_realm_value, login_url_for_realm, open_session_in_cookie, verify_csrf_form_field,
+    UiSession,
 };
 use super::super::handlers::{
     self, internal_error_response, link_refused, render_link_confirm, resolve_for_source,
@@ -26,12 +28,6 @@ const PAGE: &str = "/ui/account/email";
 
 const SENT: &str = "If this address can be used, a link is on its way to it. Your address changes \
      when you open the link, within 24 hours.";
-
-const COPY: LinkConfirmCopy = LinkConfirmCopy {
-    heading: "Confirm your new address",
-    message: "From now on you sign in with this address. You are signed out on all devices.",
-    button_label: "Change address",
-};
 
 #[derive(Template)]
 #[template(path = "ui/account/email.html")]
@@ -114,6 +110,10 @@ pub async fn email_submit(
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
     }
+    let access_generation = match step_up::generation_before_the_proof(&state, &session) {
+        Ok(generation) => generation,
+        Err(resp) => return resp,
+    };
     let proof = form.proof.into_proof(&state.public_origin_str(&headers));
     if let Err(e) = step_up::verify(&state, &session, proof).await {
         return step_up::refused(page(&state, &session, Some(e.to_string()), None).await, &e);
@@ -124,15 +124,17 @@ pub async fn email_submit(
     }
     let asked = state
         .identity_as(&session)
-        .initiate_email_change(realm_id, user_id, &form.new_email)
+        .initiate_email_change(realm_id, user_id, &form.new_email, access_generation)
         .await;
     match asked {
-        Ok(token) => mail_link(&state, &session, form.new_email.trim(), &token).await,
+        Ok(token) => mail_link(&state, &session, &token).await,
         Err(IdentityError::DuplicateEmail | IdentityError::EmailReserved) => {}
         Err(IdentityError::InvalidInput { reason }) => {
-            let mut refusal = page(&state, &session, Some(reason), None).await;
-            *refusal.status_mut() = StatusCode::BAD_REQUEST;
-            return refusal;
+            return refusal(&state, &session, reason).await;
+        }
+        Err(IdentityError::RegistrationDomainNotAllowed { .. }) => {
+            let why = "An address of this domain cannot be used here.".to_string();
+            return refusal(&state, &session, why).await;
         }
         Err(IdentityError::RateLimited) => {
             let why = "Too many requests to change the address. Try again in an hour.";
@@ -157,11 +159,24 @@ pub async fn email_submit(
     page(&state, &session, None, Some(Flash::success(SENT))).await
 }
 
-async fn mail_link(state: &Arc<WebState>, session: &UiSession, to: &str, token: &str) {
+async fn refusal(state: &Arc<WebState>, session: &UiSession, why: String) -> Response {
+    let mut page = page(state, session, Some(why), None).await;
+    *page.status_mut() = StatusCode::BAD_REQUEST;
+    page
+}
+
+async fn mail_link(state: &Arc<WebState>, session: &UiSession, token: &str) {
     let Some(email) = &state.email else {
         return;
     };
     let realm_id = &session.realm_id;
+    let asked = match state.identity.pending_email_change(realm_id, token).await {
+        Ok(asked) => asked,
+        Err(e) => {
+            tracing::warn!(error = %e, "email change: no link mailed");
+            return;
+        }
+    };
     let realm = state.identity.get_realm(realm_id).await.ok().flatten();
     let login = login_url_for_realm(Some(&last_realm_value(&state.identity, realm_id).await));
     let prefix = login.trim_end_matches("/login");
@@ -173,7 +188,7 @@ async fn mail_link(state: &Arc<WebState>, session: &UiSession, to: &str, token: 
             realm_id: realm_id.clone(),
         },
         LinkEmail {
-            recipient: to.to_owned(),
+            recipient: asked.new_email,
             url: format!("{base}{prefix}/change-email?token={token}"),
             branding: realm.and_then(|realm| realm.config().email_branding.clone()),
             stored: None,
@@ -222,6 +237,42 @@ pub async fn admin_change_link_submit(
     change(&state, RealmSource::Admin, &headers, &form).await
 }
 
+async fn asked_here(
+    state: &Arc<WebState>,
+    realm_id: &RealmId,
+    action_prefix: &str,
+    headers: &HeaderMap,
+    token: &str,
+) -> Result<PendingEmailChange, Response> {
+    let asked = match state.identity.pending_email_change(realm_id, token).await {
+        Ok(asked) => asked,
+        Err(e) => return Err(not_changed(state, &e)),
+    };
+    let signed_in = open_session_in_cookie(state, headers, realm_id);
+    if signed_in.is_some_and(|session| session.user_id() == asked.user.id()) {
+        return Ok(asked);
+    }
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("notice", "email_link")
+        .append_pair("return_to", &format!("{action_prefix}/change-email"))
+        .finish();
+    Err(Redirect::to(&format!("{action_prefix}/login?{query}")).into_response())
+}
+
+fn not_changed(state: &WebState, why: &IdentityError) -> Response {
+    match why {
+        IdentityError::EmailChangeTokenInvalid
+        | IdentityError::DuplicateEmail
+        | IdentityError::EmailReserved
+        | IdentityError::RegistrationDomainNotAllowed { .. }
+        | IdentityError::InvalidInput { .. } => link_over(state),
+        e => {
+            tracing::error!(error = %e, "email change: the link could not be used");
+            internal_error_response()
+        }
+    }
+}
+
 async fn link_page(state: &Arc<WebState>, source: RealmSource, headers: &HeaderMap) -> Response {
     let PreAuthRealm {
         realm,
@@ -233,11 +284,24 @@ async fn link_page(state: &Arc<WebState>, source: RealmSource, headers: &HeaderM
     let Some(token) = link_token::read(headers) else {
         return link_over(state);
     };
+    let asked = match asked_here(state, realm.id(), &action_prefix, headers, &token).await {
+        Ok(asked) => asked,
+        Err(resp) => return resp,
+    };
+    let message = format!(
+        "The address of your account changes from {} to {}. You are signed out on all devices.",
+        asked.user.email(),
+        asked.new_email
+    );
     render_link_confirm(
         state,
         headers,
         &token,
-        COPY,
+        LinkConfirmCopy {
+            heading: "Confirm your new address",
+            message: &message,
+            button_label: "Change address",
+        },
         format!("{action_prefix}/change-email"),
         state.realm_theme_url_for(realm.id()),
         true,
@@ -261,22 +325,16 @@ async fn change(
     let Some(token) = token else {
         return link_over(state);
     };
+    if let Err(resp) = asked_here(state, realm.id(), &action_prefix, headers, &token).await {
+        return resp;
+    }
     let changed = state
         .identity
         .confirm_email_change(realm.id(), &token)
         .await;
     let changed = match changed {
         Ok(changed) => changed,
-        Err(
-            IdentityError::EmailChangeTokenInvalid
-            | IdentityError::DuplicateEmail
-            | IdentityError::EmailReserved
-            | IdentityError::InvalidInput { .. },
-        ) => return link_over(state),
-        Err(e) => {
-            tracing::error!(error = %e, "email change: the link could not be used");
-            return internal_error_response();
-        }
+        Err(e) => return not_changed(state, &e),
     };
     notify_address(
         &state.identity,

@@ -1003,13 +1003,24 @@ pub(crate) async fn extract_first_party_user_sign_in(
     realm_id: &RealmId,
     htm: &str,
     htu: &str,
-) -> Result<(UserId, crate::identity::SignedIn), (StatusCode, Json<serde_json::Value>)> {
+) -> Result<(UserId, crate::identity::SignedIn, uuid::Uuid), (StatusCode, Json<serde_json::Value>)>
+{
     let (user_id, claims) = first_party_claims(headers, state, realm_id, htm, htu).await?;
+    let refused = |e: crate::identity::IdentityError| identity_error_to_response(&e);
+    let access_generation = state
+        .identity
+        .access_generation(realm_id, &user_id)
+        .map_err(refused)?;
     let session = match claims.sid.parse::<crate::core::SessionId>() {
-        Ok(sid) => state
-            .identity
-            .get_session(realm_id, &sid)
-            .map_err(|e| identity_error_to_response(&e))?,
+        Ok(sid) => {
+            let open = state.identity.get_session(realm_id, &sid);
+            Some(open.map_err(refused)?.ok_or_else(|| {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({"error": "invalid_token"})),
+                )
+            })?)
+        }
         Err(_) => None,
     };
     let signed_in = session.as_ref().map_or(
@@ -1020,7 +1031,7 @@ pub(crate) async fn extract_first_party_user_sign_in(
         },
         crate::identity::SignedIn::from,
     );
-    Ok((user_id, signed_in))
+    Ok((user_id, signed_in, access_generation))
 }
 
 async fn first_party_claims(
