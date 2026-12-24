@@ -28,6 +28,10 @@ fn remove(dir: &Path) -> io::Result<()> {
     }
 }
 
+fn link_a_file_that_never_changes(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::hard_link(from, to).or_else(|_| std::fs::copy(from, to).map(|_| ()))
+}
+
 impl Copy {
     fn of(data_dir: &Path) -> io::Result<Self> {
         let copy = Self(data_dir.join(COPY_DIR));
@@ -36,10 +40,7 @@ impl Copy {
             let entry = entry?;
             let (from, to) = (entry.path(), copy.0.join(entry.file_name()));
             if from.extension().is_some_and(|ext| ext == "sst") {
-                // INVARIANT: an SST file is written once, under another name, and never changed
-                // after its rename. The engine that opens the copy only adds and unlinks names.
-                std::fs::hard_link(&from, &to)
-                    .or_else(|_| std::fs::copy(&from, &to).map(|_| ()))?;
+                link_a_file_that_never_changes(&from, &to)?;
             } else if entry.file_type()?.is_file() && !NOT_COPIED.iter().any(|n| from.ends_with(n))
             {
                 std::fs::copy(&from, &to)?;
@@ -94,7 +95,6 @@ impl EmbeddedStorageEngine {
         if !upgrades {
             return Ok(None);
         }
-        // INVARIANT: declared before the engine, so that the copy is removed after it closes.
         let copy = Copy::of(data_dir).map_err(|e| {
             StorageError::Io(io::Error::new(
                 e.kind(),
@@ -107,6 +107,9 @@ impl EmbeddedStorageEngine {
         let mut config = config.clone();
         config.data_dir.clone_from(&copy.0);
         let engine = Self::open(config).map_err(|e| name_the_original(e, &copy.0, data_dir))?;
-        Ok(Some(look(&engine)))
+        let looked = look(&engine);
+        drop(engine);
+        drop(copy);
+        Ok(Some(looked))
     }
 }

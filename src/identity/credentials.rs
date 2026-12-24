@@ -685,9 +685,9 @@ pub(crate) fn verify_dummy_client_secret(secret: &[u8]) {
 pub(crate) fn compute_dummy_hash(config: &CredentialConfig) -> String {
     let argon2 = config.to_argon2().expect("default config should be valid");
     let salt = SaltString::generate(&mut OsRng);
-    let dummy_password = b"dummy_password_for_timing_defense";
+    let nobodys_password = SaltString::generate(&mut OsRng);
     argon2
-        .hash_password(dummy_password, &salt)
+        .hash_password(nobodys_password.as_str().as_bytes(), &salt)
         .expect("dummy hash should succeed")
         .to_string()
 }

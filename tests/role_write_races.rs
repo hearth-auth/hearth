@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
-use hearth::core::{Clock, FakeClock, OrganizationId, RealmId, Timestamp, UserId};
+use hearth::core::{Clock, FakeClock, ImportOutcome, OrganizationId, RealmId, Timestamp, UserId};
 use hearth::rbac::prelude::*;
 use hearth::rbac::{
     AssignRoleRequest, AssignmentId, CreateGroupRequest, CreateRoleRequest, EmbeddedRbacEngine,
-    GroupId, GroupMember, GroupMembershipEdge, Permission, RbacError, Role, RoleAssignment, RoleId,
-    RoleSpec, RoleStatus, Scope, Subject, UpdateGroupRequest, UpdateRoleRequest,
+    GroupId, GroupMember, GroupMembershipEdge, Permission, PermissionRecord, PermissionStatus,
+    RbacError, Role, RoleAssignment, RoleId, RoleSpec, RoleStatus, Scope, Subject,
+    UpdateGroupRequest, UpdateRoleRequest,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use hearth_test_support::hooked_storage::HookedStorage;
@@ -979,4 +980,31 @@ fn a_restored_assignment_during_the_deletion_of_its_group_leaves_no_row() {
         .list_group_assignments(&nodes.realm, &team)
         .unwrap();
     assert_eq!(left, []);
+}
+
+#[test]
+fn a_restore_that_keeps_what_exists_keeps_a_permission_made_meanwhile() {
+    let nodes = TwoNodes::new();
+    let record = |status| PermissionRecord {
+        name: Permission::new("docs.read").unwrap(),
+        status,
+    };
+    let made = record(PermissionStatus::Active);
+    nodes.there_before_writing("rba:perm:", move |there, realm| {
+        there.import_permission(realm, &made, false).unwrap();
+    });
+
+    let archived = record(PermissionStatus::Archived);
+    let restored = nodes
+        .here
+        .import_permission(&nodes.realm, &archived, false)
+        .unwrap();
+
+    nodes.storage.assert_hook_ran();
+    assert_eq!(restored, ImportOutcome::Skipped);
+    let again = nodes
+        .here
+        .import_permission(&nodes.realm, &archived, true)
+        .unwrap();
+    assert_eq!(again, ImportOutcome::Overwritten);
 }

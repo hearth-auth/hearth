@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
-use crate::audit::{AuditAction, CreateAuditEvent};
+use crate::audit::AuditAction;
 use crate::core::UserId;
 use crate::rbac::{
     AssignRoleRequest, CreateRoleRequest, Permission, RbacError, Role, RoleId, Scope, Subject,
@@ -388,9 +388,9 @@ pub(super) fn audit_role_change(
     } else {
         AuditAction::RoleRevoked
     };
-    let (resource_type, resource_id) = match subject {
-        Subject::User(id) => ("user", id.as_uuid().to_string()),
-        Subject::Group(id) => ("group", id.as_uuid().to_string()),
+    let resource = match subject {
+        Subject::User(id) => ("user", id.as_uuid()),
+        Subject::Group(id) => ("group", id.as_uuid()),
     };
     let found = match role {
         ChangedRole::Id(id) => state.rbac.get_role(&auth.realm_id, id),
@@ -404,7 +404,6 @@ pub(super) fn audit_role_change(
         (ChangedRole::Name(name), None) => ((*name).to_string(), String::new()),
     };
     let mut metadata = serde_json::json!({
-        "via": "api",
         "role": role_name,
         "role_id": role_id,
         "scope": "realm",
@@ -413,16 +412,7 @@ pub(super) fn audit_role_change(
         metadata["scope"] = serde_json::json!(format!("org:{}", org_id.as_uuid()));
         metadata["org_id"] = serde_json::json!(org_id.as_uuid().to_string());
     }
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: auth.realm_id.clone(),
-        actor: auth.user_id.as_uuid().to_string(),
-        action,
-        resource_type: resource_type.to_string(),
-        resource_id,
-        metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
-    }) {
-        tracing::warn!(error = %e, "role change audit append failed");
-    }
+    auth.record_change(state, action, resource, &metadata);
 }
 
 pub(super) async fn resolve_org_scope(
