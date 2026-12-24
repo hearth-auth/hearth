@@ -6,8 +6,8 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use super::{
-    etag_for_bytes, is_not_modified, CustomLogo, WebState, ADMIN_API_TOKENS_JS, ADMIN_ATTR_ROWS_JS,
-    ADMIN_JS, ADMIN_RBAC_DEBUG_JS, ADMIN_SLUG_SYNC_JS, ADMIN_USERS_IMPORT_JS, ADMIN_USERS_LIST_JS,
+    etag_for_bytes, is_not_modified, CustomLogo, WebState, ADMIN_API_TOKENS_JS, ADMIN_JS,
+    ADMIN_RBAC_DEBUG_JS, ADMIN_SLUG_SYNC_JS, ADMIN_USERS_IMPORT_JS, ADMIN_USERS_LIST_JS,
     ADMIN_USERS_NEW_JS, ADMIN_WEBHOOKS_NEW_JS, COMPONENTS_JS, DEV_CONSOLE_JS, DEV_MAIL_DETAIL_JS,
     FAVICON_SVG, FONT_FRAUNCES, FONT_FRAUNCES_ITALIC, FONT_JETBRAINS_MONO, FONT_MANROPE,
     HEARTH_ICON_SVG, HEARTH_WIDE_SVG, HTMX_JS, PASSKEY_JS,
@@ -103,7 +103,6 @@ fn embedded_asset(file: &str) -> Option<(&'static [u8], &'static str)> {
         "admin/users-list.js" => Some((ADMIN_USERS_LIST_JS, JAVASCRIPT)),
         "admin/users-new.js" => Some((ADMIN_USERS_NEW_JS, JAVASCRIPT)),
         "admin/rbac-debug.js" => Some((ADMIN_RBAC_DEBUG_JS, JAVASCRIPT)),
-        "admin/attr-rows.js" => Some((ADMIN_ATTR_ROWS_JS, JAVASCRIPT)),
         "dev/mail-detail.js" => Some((DEV_MAIL_DETAIL_JS, JAVASCRIPT)),
         "dev/console.js" => Some((DEV_CONSOLE_JS, JAVASCRIPT)),
         "passkey.js" => Some((PASSKEY_JS, JAVASCRIPT)),
