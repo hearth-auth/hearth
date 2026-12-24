@@ -263,11 +263,7 @@ fn restore_archive(
     let reader = BackupArchive::from_file(job.archive)
         .map_err(|e| refused(RestoreRefusalKind::BadRequest, format!("open archive: {e}")))?;
 
-    match super::check_restore_signature(
-        &reader.manifest,
-        job.verify_key.as_ref(),
-        job.allow_unsigned,
-    ) {
+    match super::check_restore_signature(&reader, job.verify_key.as_ref(), job.allow_unsigned) {
         Ok(super::SignatureCheck::Verified) => {}
         Ok(_) => tracing::warn!(
             "dev mode: restoring a backup archive WITHOUT signature verification \

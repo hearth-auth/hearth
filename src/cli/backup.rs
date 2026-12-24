@@ -480,7 +480,7 @@ pub(crate) fn run_backup_restore(
 
     let reader = BackupArchive::open_private_copy(input)?;
 
-    if check_restore_signature(&reader.manifest, verify_key.as_ref(), allow_unsigned)?
+    if check_restore_signature(&reader, verify_key.as_ref(), allow_unsigned)?
         == SignatureCheck::Verified
     {
         tracing::info!("archive signature verified against the backup verify key");

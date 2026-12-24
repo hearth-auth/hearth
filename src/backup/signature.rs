@@ -6,7 +6,7 @@ use ring::rand::SecureRandom as _;
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use zeroize::Zeroizing;
 
-use crate::backup::{BackupArchive, BackupError, BackupManifest};
+use crate::backup::{ArchiveReader, BackupArchive, BackupError, BackupManifest};
 
 const PEM_BEGIN: &str = "-----BEGIN PRIVATE KEY-----";
 const PEM_END: &str = "-----END PRIVATE KEY-----";
@@ -23,13 +23,13 @@ pub enum SignatureCheck {
 }
 
 pub fn check_restore_signature(
-    manifest: &BackupManifest,
+    archive: &ArchiveReader,
     verify_key: Option<&[u8; 32]>,
     allow_unsigned: bool,
 ) -> Result<SignatureCheck, BackupError> {
     match verify_key {
         Some(key) => {
-            verify_manifest_signature(manifest, key)?;
+            verify_manifest_signature(archive, key)?;
             Ok(SignatureCheck::Verified)
         }
         None if allow_unsigned => Ok(SignatureCheck::UnverifiedAllowed),
@@ -38,22 +38,47 @@ pub fn check_restore_signature(
 }
 
 pub fn verify_manifest_signature(
-    manifest: &BackupManifest,
+    archive: &ArchiveReader,
     public_key: &[u8; 32],
 ) -> Result<(), BackupError> {
     use ring::signature::{UnparsedPublicKey, ED25519};
 
-    let sig_b64 = manifest
+    let sig_b64 = archive
+        .manifest
         .detached_signature_b64
         .as_deref()
         .ok_or(BackupError::SignatureMissing)?;
     let sig = URL_SAFE_NO_PAD
         .decode(sig_b64)
         .map_err(|_| BackupError::SignatureInvalid("signature is not base64url".into()))?;
-    let canonical = manifest.canonical_bytes()?;
+    let text = archive.manifest_text()?;
     UnparsedPublicKey::new(&ED25519, public_key.as_slice())
-        .verify(&canonical, &sig)
-        .map_err(|_| BackupError::SignatureInvalid("Ed25519 verification failed".into()))
+        .verify(signed_text(&text, sig_b64).as_bytes(), &sig)
+        .map_err(|_| BackupError::SignatureInvalid("Ed25519 verification failed".into()))?;
+    if serde_json::from_str::<BackupManifest>(&text)? != archive.manifest {
+        return Err(BackupError::SignatureInvalid(
+            "the manifest changed while it was checked".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn signed_text(manifest_json: &str, sig_b64: &str) -> String {
+    let mut in_string = false;
+    let mut escaped = false;
+    let compact: String = manifest_json
+        .chars()
+        .filter(|&c| {
+            if !in_string {
+                in_string = c == '"';
+                return !c.is_ascii_whitespace();
+            }
+            in_string = escaped || c != '"';
+            escaped = !escaped && c == '\\';
+            true
+        })
+        .collect();
+    compact.replacen(&format!(",\"detached_signature_b64\":\"{sig_b64}\""), "", 1)
 }
 
 pub struct BackupSigningKey {
@@ -171,6 +196,103 @@ mod tests {
         )
     }
 
+    fn archive_of(manifest: &BackupManifest) -> ArchiveReader {
+        archive_with(&serde_json::to_string_pretty(manifest).expect("json"))
+    }
+
+    fn archive_with(manifest_json: &str) -> ArchiveReader {
+        let mut file = tempfile::tempfile().expect("tempfile");
+        let mut builder = tar::Builder::new(zstd::Encoder::new(&mut file, 0).expect("zstd"));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(manifest_json.len() as u64);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "manifest.json", manifest_json.as_bytes())
+            .expect("append");
+        let encoder = builder.into_inner().expect("tar");
+        encoder.finish().expect("zstd finish");
+        BackupArchive::from_file(file).expect("open")
+    }
+
+    const KEY_OF_THE_4_18_7_ARCHIVE: &str = "Mf00UVMpd0ZpjI4NZcRKbwduXyUoCc6d_IoZw7l4A_k";
+
+    fn check_4_18_7(change: impl FnOnce(String) -> String) -> Result<SignatureCheck, BackupError> {
+        let path = "tests/fixtures/backup-4.18.7/signed.hearth-backup";
+        let json = BackupArchive::open(Path::new(path)).expect("open");
+        let changed = archive_with(&change(json.manifest_text().expect("text")));
+        let key = URL_SAFE_NO_PAD
+            .decode(KEY_OF_THE_4_18_7_ARCHIVE)
+            .expect("key");
+        check_restore_signature(&changed, Some(&key.try_into().expect("32 bytes")), false)
+    }
+
+    #[test]
+    fn a_manifest_that_4_18_7_signed_verifies() {
+        let unchanged = check_4_18_7(|json| json).expect("signed by the release");
+        assert_eq!(unchanged, SignatureCheck::Verified);
+        let compact = check_4_18_7(|json| json.replace('\n', "")).expect("only line breaks");
+        assert_eq!(compact, SignatureCheck::Verified);
+    }
+
+    #[test]
+    fn any_member_that_is_changed_added_or_removed_in_an_old_manifest_is_refused() {
+        let chain = "\"audit_chain_included\": true";
+        let signature = "\"detached_signature_b64\"";
+        for (from, to) in [
+            ("\"users\": 3", "\"users\": 4".to_string()),
+            ("\"4.18.7\"", "\"4.18. 7\"".to_string()),
+            (chain, format!("{chain}, \"direct_grants_included\": true")),
+            (chain, format!("{chain}, \"direct_grants_included\": false")),
+            (chain, format!("{chain}, \"a_later_field\": 1")),
+            (
+                "\"users\": 3",
+                "\"users\": 3, \"user_permissions\": 0".to_string(),
+            ),
+            ("\"mfa_factors\": 0,", String::new()),
+            (signature, format!("\"a_later_field\": 1, {signature}")),
+            (signature, "\"detached\\u005fsignature_b64\"".to_string()),
+        ] {
+            let refused = check_4_18_7(|json| {
+                assert!(json.contains(from), "{from} is not in {json}");
+                json.replacen(from, &to, 1)
+            });
+            assert!(
+                matches!(refused, Err(BackupError::SignatureInvalid(_))),
+                "{from} -> {to}: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_manifest_that_is_not_the_one_in_the_archive_is_refused() {
+        let k = key();
+        let mut m = manifest();
+        k.sign_manifest(&mut m).expect("sign");
+        let mut archive = archive_of(&m);
+        archive.manifest.realms[0].slug = "other".to_string();
+        let refused = verify_manifest_signature(&archive, &public_key(&k));
+        assert!(
+            matches!(refused, Err(BackupError::SignatureInvalid(_))),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn text_that_looks_like_the_signature_or_ends_in_a_backslash_stays_signed() {
+        let k = key();
+        for slug in [
+            "a \\",
+            "a\\\" b",
+            ",\"detached_signature_b64\":\"x\"",
+            "\u{a0}\u{2028}\n",
+        ] {
+            let mut m = manifest();
+            m.realms[0].slug = slug.to_string();
+            k.sign_manifest(&mut m).expect("sign");
+            verify_manifest_signature(&archive_of(&m), &public_key(&k)).expect("verifies");
+        }
+    }
+
     fn key() -> BackupSigningKey {
         BackupSigningKey::generate().expect("generate").0
     }
@@ -186,7 +308,7 @@ mod tests {
 
     #[test]
     fn unsigned_archive_without_a_verify_key_is_refused_by_default() {
-        let err = check_restore_signature(&manifest(), None, false)
+        let err = check_restore_signature(&archive_of(&manifest()), None, false)
             .expect_err("no key and no opt-in must refuse");
         assert!(
             matches!(err, BackupError::VerifyKeyNotConfigured),
@@ -204,14 +326,14 @@ mod tests {
         let k = key();
         let mut m = manifest();
         k.sign_manifest(&mut m).expect("sign");
-        let err = check_restore_signature(&m, None, false).expect_err("must refuse");
+        let err = check_restore_signature(&archive_of(&m), None, false).expect_err("must refuse");
         assert!(matches!(err, BackupError::VerifyKeyNotConfigured), "{err}");
     }
 
     #[test]
     fn explicit_opt_in_allows_an_unverified_restore_without_a_key() {
         assert_eq!(
-            check_restore_signature(&manifest(), None, true).expect("opt-in"),
+            check_restore_signature(&archive_of(&manifest()), None, true).expect("opt-in"),
             SignatureCheck::UnverifiedAllowed
         );
     }
@@ -226,7 +348,8 @@ mod tests {
             "signing must set the field"
         );
         assert_eq!(
-            check_restore_signature(&m, Some(&public_key(&k)), false).expect("verifies"),
+            check_restore_signature(&archive_of(&m), Some(&public_key(&k)), false)
+                .expect("verifies"),
             SignatureCheck::Verified
         );
     }
@@ -235,8 +358,9 @@ mod tests {
     fn unsigned_archive_is_refused_when_a_key_is_configured_even_with_the_opt_in() {
         let k = key();
         for allow in [false, true] {
-            let err = check_restore_signature(&manifest(), Some(&public_key(&k)), allow)
-                .expect_err("a configured key is authoritative");
+            let err =
+                check_restore_signature(&archive_of(&manifest()), Some(&public_key(&k)), allow)
+                    .expect_err("a configured key is authoritative");
             assert!(matches!(err, BackupError::SignatureMissing), "{err}");
         }
     }
@@ -247,7 +371,7 @@ mod tests {
         let other = key();
         let mut m = manifest();
         signer.sign_manifest(&mut m).expect("sign");
-        let err = check_restore_signature(&m, Some(&public_key(&other)), true)
+        let err = check_restore_signature(&archive_of(&m), Some(&public_key(&other)), true)
             .expect_err("wrong key must not verify");
         assert!(matches!(err, BackupError::SignatureInvalid(_)), "{err}");
     }
@@ -259,7 +383,7 @@ mod tests {
         k.sign_manifest(&mut m).expect("sign");
         m.checksums
             .insert("realms/acme/users.ndjson".into(), "00".repeat(32));
-        let err = check_restore_signature(&m, Some(&public_key(&k)), false)
+        let err = check_restore_signature(&archive_of(&m), Some(&public_key(&k)), false)
             .expect_err("tampered manifest must not verify");
         assert!(matches!(err, BackupError::SignatureInvalid(_)), "{err}");
     }
@@ -269,7 +393,7 @@ mod tests {
         let k = key();
         let mut m = manifest();
         m.detached_signature_b64 = Some("not base64 !!".into());
-        let err = verify_manifest_signature(&m, &public_key(&k)).expect_err("garbage");
+        let err = verify_manifest_signature(&archive_of(&m), &public_key(&k)).expect_err("garbage");
         assert!(matches!(err, BackupError::SignatureInvalid(_)), "{err}");
     }
 
@@ -352,7 +476,7 @@ mod tests {
 
         let reader = BackupArchive::open(&dst).expect("open signed");
         assert_eq!(
-            check_restore_signature(&reader.manifest, Some(&public_key(&k)), false)
+            check_restore_signature(&reader, Some(&public_key(&k)), false)
                 .expect("signed archive verifies"),
             SignatureCheck::Verified
         );
@@ -374,7 +498,7 @@ mod tests {
         let k = key();
         sign_archive(&path, &path, &k).expect("sign in place");
         let reader = BackupArchive::open(&path).expect("open");
-        verify_manifest_signature(&reader.manifest, &public_key(&k)).expect("verifies");
+        verify_manifest_signature(&reader, &public_key(&k)).expect("verifies");
     }
 
     #[test]

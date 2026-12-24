@@ -12,6 +12,7 @@ use hearth::identity::{
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const MASTER_KEY: &str = "5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e";
+const KEY_OF_THE_4_18_7_ARCHIVE: &str = "Mf00UVMpd0ZpjI4NZcRKbwduXyUoCc6d_IoZw7l4A_k";
 const OPEN: Option<&str> = Some("the backup passphrase of the command test");
 
 fn open(dir: &Path) -> Arc<dyn IdentityEngine> {
@@ -483,4 +484,28 @@ fn a_restore_to_a_volume_without_room_is_refused_before_it_writes() {
             && out.contains("0 MiB free"),
         "{out}"
     );
+}
+
+#[test]
+fn an_archive_that_4_18_7_signed_is_restored_with_its_audit_log() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path().join("restored");
+    let archive = Path::new("tests/fixtures/backup-4.18.7/signed.hearth-backup");
+    let (code, output) = hearth(
+        OPEN,
+        &[
+            "backup",
+            "restore",
+            "--verify-key",
+            KEY_OF_THE_4_18_7_ARCHIVE,
+        ],
+        &[("--data-dir", &data), ("--input", archive)],
+    );
+    assert_eq!(code, 0, "{output}");
+    assert!(realm_names(&data).contains(&"acme".to_string()));
+    assert!(output.contains("audit        — created: 7"), "{output}");
+
+    let (code, output) = hearth(OPEN, &["backup", "verify"], &[("--input", archive)]);
+    assert_eq!(code, 0, "{output}");
+    assert!(output.contains("the audit chains are intact"), "{output}");
 }

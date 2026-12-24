@@ -34,7 +34,7 @@ impl BackupArchive {
     }
 
     pub fn open(path: &Path) -> Result<ArchiveReader, BackupError> {
-        let manifest = read_manifest(path)?;
+        let manifest = manifest_from(std::fs::File::open(path)?)?;
         if manifest.format_version != MANIFEST_VERSION {
             return Err(BackupError::UnsupportedVersion(manifest.format_version));
         }
@@ -225,6 +225,14 @@ impl ArchiveReader {
         &self.manifest.realms
     }
 
+    pub(super) fn manifest_text(&self) -> Result<String, BackupError> {
+        read_manifest(self.source.reader()?, |entry| {
+            let mut text = String::new();
+            entry.read_to_string(&mut text)?;
+            Ok(text)
+        })
+    }
+
     pub fn read_file(&self, archive_path: &str) -> Result<Option<Vec<u8>>, BackupError> {
         let decoder = decoder(self.source.reader()?)?;
         let mut archive = tar::Archive::new(decoder);
@@ -370,11 +378,16 @@ pub(super) fn decoder<R: Read>(
     Ok(decoder)
 }
 
-fn read_manifest(path: &Path) -> Result<BackupManifest, BackupError> {
-    manifest_from(std::fs::File::open(path)?)
+fn manifest_from(source: impl Read) -> Result<BackupManifest, BackupError> {
+    read_manifest(source, |entry| {
+        Ok(serde_json::from_reader(std::io::BufReader::new(entry))?)
+    })
 }
 
-fn manifest_from(source: impl Read) -> Result<BackupManifest, BackupError> {
+fn read_manifest<T>(
+    source: impl Read,
+    read: impl Fn(&mut dyn Read) -> Result<T, BackupError>,
+) -> Result<T, BackupError> {
     let decoder = decoder(source)?;
     let mut archive = tar::Archive::new(decoder);
 
@@ -402,9 +415,7 @@ fn manifest_from(source: impl Read) -> Result<BackupManifest, BackupError> {
             });
         }
         if is_manifest && manifest.is_none() {
-            manifest = Some(serde_json::from_reader(std::io::BufReader::new(
-                &mut entry,
-            ))?);
+            manifest = Some(read(&mut entry)?);
         }
     }
     manifest.ok_or(BackupError::ManifestNotFound)
