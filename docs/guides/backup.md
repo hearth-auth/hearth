@@ -355,6 +355,10 @@ audit writes to the same realm made while a large archive is restoring wait at
 most for one chunk, and the chain keeps verifying with them interleaved: once a
 live event lands between two chunks, the rest of the import is stamped after it.
 A chunk that fails leaves the chunks before it written and verifiable.
+In a cluster, wait until a restore is on every node before you restore the same
+archive again: a node that is behind does not see the events of the first restore
+and adds them a second time. A chunk of more than 4 MiB, such as 512 events with
+16 KiB of metadata each, is refused in a cluster with an error that names the limit.
 
 ### Backup passphrase
 

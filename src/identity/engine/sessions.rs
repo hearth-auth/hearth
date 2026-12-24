@@ -1,9 +1,8 @@
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata, CreateAuditEvent};
+use crate::audit::{Actor, AuditAction, AuditContext, AuditError, AuditMetadata, CreateAuditEvent};
 use crate::core::{RealmId, SessionId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
@@ -12,7 +11,7 @@ use crate::identity::types::{
     Session, SessionContext, SessionLimitPolicy, SessionLimits, SessionOrigin, SignInMethod,
     UserStatus,
 };
-use crate::storage::{Precondition, StorageError};
+use crate::storage::{Precondition, RowWrite};
 
 use super::access_cut::{Ending, RowChange};
 use super::failed_sign_ins::{Account, Step};
@@ -1031,24 +1030,12 @@ impl EmbeddedIdentityEngine {
             metadata: session_audit_ctx.metadata.clone(),
         };
 
-        let enqueue = |rows: &[(Vec<u8>, Vec<u8>)]| {
-            self.storage
-                .enqueue_write_batch_if(realm_id, &change.conditions, rows, &change.deletes)
+        let rows = RowWrite {
+            conditions: &change.conditions,
+            puts: &session_kvs,
+            deletes: &change.deletes,
         };
-        let admitted = Cell::new(true);
-        let merged = self.audit.with_pending_append(
-            &audit_request,
-            Box::new(|audit_kvs| {
-                let mut combined = session_kvs.clone();
-                combined.extend_from_slice(audit_kvs);
-                enqueue(&combined)?.ok_or_else(|| {
-                    admitted.set(false);
-                    StorageError::Io(std::io::Error::other(
-                        "the user or its sessions changed during the sign-in",
-                    ))
-                })
-            }),
-        );
+        let merged = self.audit.with_pending_append(&audit_request, rows);
 
         match merged {
             Ok(pending) => {
@@ -1060,9 +1047,9 @@ impl EmbeddedIdentityEngine {
                 }
                 durable.map_err(Self::storage_err)?;
             }
-            Err(_) if !admitted.get() => return Ok(false),
+            Err(AuditError::WriteRefused) => return Ok(false),
             Err(e) => {
-                let supported = !matches!(e, crate::audit::AuditError::MergedAppendNotSupported);
+                let supported = !matches!(e, AuditError::MergedAppendNotSupported);
                 if supported {
                     tracing::warn!(
                         error = %e,
@@ -1070,7 +1057,11 @@ impl EmbeddedIdentityEngine {
                          falling back to session-only write"
                     );
                 }
-                let Some(handle) = enqueue(&session_kvs).map_err(Self::storage_err)? else {
+                let Some(handle) = self
+                    .storage
+                    .enqueue_write_batch_if(realm_id, rows.conditions, rows.puts, rows.deletes)
+                    .map_err(Self::storage_err)?
+                else {
                     let stored = self.row_as_seen(realm_id, keys::encode_session_id(session_id))?;
                     return Ok(stored.expected.is_some());
                 };

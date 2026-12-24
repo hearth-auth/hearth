@@ -195,9 +195,11 @@ fn an_audit_batch_is_admitted_above_the_write_limit_up_to_twice_the_limit() {
         "the write limit of 2 is full"
     );
 
+    let head = crate::storage::Precondition::absent(b"head".to_vec());
     let admitted = adapter
-        .enqueue_audit_batch(&realm, &[(b"audit".to_vec(), b"v".to_vec())])
-        .expect("an audit batch at a full write limit must be admitted");
+        .enqueue_audit_batch(&realm, &head, &[(b"audit".to_vec(), b"v".to_vec())])
+        .expect("an audit batch at a full write limit must be admitted")
+        .expect("the head is unchanged");
     adapter
         .await_batch_durable(admitted)
         .expect("the admitted audit batch is durable");
@@ -210,7 +212,8 @@ fn an_audit_batch_is_admitted_above_the_write_limit_up_to_twice_the_limit() {
                 .expect("an audit place below twice the limit")
         })
         .collect();
-    let refused = adapter.enqueue_audit_batch(&realm, &[(b"a-over".to_vec(), b"v".to_vec())]);
+    let refused =
+        adapter.enqueue_audit_batch(&realm, &head, &[(b"a-over".to_vec(), b"v".to_vec())]);
     assert!(
         matches!(
             refused,
@@ -348,6 +351,43 @@ async fn a_forwarded_write_that_waits_past_its_deadline_is_not_written() {
         "{outcome:?}"
     );
     assert_eq!(engine.get(&realm, b"late").await.unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_audited_write_that_waits_past_its_deadline_for_a_place_is_not_written() {
+    use crate::cluster::test_fs::eventually;
+    use crate::storage::InTimeWrite;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = tempdir().unwrap();
+    let engine = Arc::new(super::bootstrap::clustered_node(dir.path(), 1, &[]).await);
+    let members = engine.initial_members().cloned().unwrap();
+    engine.initialize_cluster(members).await.unwrap();
+    assert!(eventually(|| engine.reads_ok()).await, "a leader serves");
+
+    let forwarding = engine.forwarding.as_ref().unwrap();
+    let places = u32::try_from(forwarding.proposals.available_permits()).unwrap();
+    let all_places = forwarding.proposals.acquire_many(places).await.unwrap();
+    let (realm, in_time) = (RealmId::generate(), Arc::new(AtomicBool::new(true)));
+    let row = [(b"late".to_vec(), b"v".to_vec())];
+    let rows = crate::storage::RowWrite {
+        puts: &row,
+        ..Default::default()
+    };
+    let write = async |in_time: Arc<AtomicBool>| {
+        let in_time = || in_time.load(Ordering::SeqCst);
+        engine.write_batch_in_time(&realm, rows, &in_time).await
+    };
+    let mut waits = Box::pin(write(Arc::clone(&in_time)));
+    let early = tokio::time::timeout(Duration::from_millis(50), &mut waits).await;
+    assert!(early.is_err(), "the write waits for a place");
+    in_time.store(false, Ordering::SeqCst);
+    drop(all_places);
+    assert_eq!(waits.await.unwrap(), InTimeWrite::TooLate);
+    assert_eq!(engine.get(&realm, b"late").await.unwrap(), None);
+
+    in_time.store(true, Ordering::SeqCst);
+    assert_eq!(write(in_time).await.unwrap(), InTimeWrite::Written);
 }
 
 #[test]
