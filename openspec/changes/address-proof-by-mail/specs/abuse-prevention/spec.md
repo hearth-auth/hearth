@@ -3,7 +3,7 @@
 ### Requirement: A used link from a mail proves the address of a waiting account
 A password reset link, a link to set a first password, or a magic link that is used SHALL activate an account that waits for verification and SHALL mark its address as verified.
 
-- If the address was never verified, the same write SHALL remove the password, the password history, second factors, passkeys and provider links that were set before. A password that the link sets SHALL be stored in that write. The accounts of the system realm SHALL keep their sign-in methods.
+- If the address was never verified, the same write SHALL remove the password, the password history, second factors, passkeys and provider links that were set before. A password that the link sets SHALL be stored in that write. The accounts of the system realm SHALL keep their sign-in methods. An account that was active before and that an administrator set back to waiting SHALL be treated the same. Consents given to apps SHALL stay.
 - The write SHALL end all sessions and every link mailed before. The audit log SHALL name what was removed.
 - If the account, its sign-in methods or its access changes at the same moment, the server SHALL check the link again before it activates the account.
 - An account that is active or disabled SHALL keep its status, its sign-in methods and the state of its address.

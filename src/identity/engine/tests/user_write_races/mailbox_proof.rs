@@ -181,3 +181,20 @@ fn a_link_ended_while_it_is_used_activates_nothing() {
         assert!(w.password_works(STRANGERS), "{link:?}");
     }
 }
+
+#[test]
+fn a_magic_link_overtaken_while_it_is_used_activates_nothing() {
+    let w = Waiting::new();
+    let token = Link::Magic.mailed(&w);
+    let user = w.user.id().clone();
+    w.f.after_reading(keys::encode_user_id(&user), move |engine, realm| {
+        engine.end_earlier_links(realm, &user).expect("end links");
+    });
+
+    let opened = Link::Magic.open(&w, &token);
+
+    w.f.assert_hook_ran();
+    assert!(opened.is_err());
+    assert_eq!(stored(&w).status(), UserStatus::PendingVerification);
+    assert!(w.password_works(STRANGERS));
+}
