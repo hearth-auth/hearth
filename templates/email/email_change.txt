@@ -1,0 +1,13 @@
+Confirm your new address for {{ product_name }}
+
+Somebody asked to use this address for their {{ product_name }} account.
+
+If this was you, open this link:
+
+{{ link_url }}
+
+The link works once, for 24 hours. If this was not you, ignore this email: nothing changes.
+{% if support_email.is_some() %}
+Need help? Contact {{ support_email.as_deref().unwrap_or_default() }}
+{% endif %}
+{% if custom_footer_text.is_some() %}{{ custom_footer_text.as_deref().unwrap_or_default() }}{% endif %}

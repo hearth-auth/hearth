@@ -24,12 +24,17 @@ use super::handlers::{verify_code, CodeCheck};
 use super::templates::{render, Flash};
 use super::WebState;
 
+mod email;
 mod sessions;
 pub(super) mod step_up;
 pub(super) use step_up::sign_in_url;
 pub use step_up::ProofFields;
 
 use super::{format_ts, format_ts_iso, handlers};
+pub use email::{
+    admin_change_link, admin_change_link_submit, change_link, change_link_submit, email_page,
+    email_submit, ChangeEmailForm,
+};
 pub use sessions::{revoke_other_sessions, revoke_session, sessions_index, RevokeSessionForm};
 
 #[derive(Template)]

@@ -12,11 +12,12 @@ use crate::identity::magic_link::{
 };
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    RegisterUserRequest, RegisterUserResponse, User, UserStatus, VerificationOrigin,
+    ChangedEmail, RegisterUserRequest, RegisterUserResponse, User, UserStatus, VerificationOrigin,
 };
 use crate::identity::validation;
 use crate::storage::Precondition;
 
+use super::access_cut::RowChange;
 use super::address_proof::Proof;
 use super::failed_sign_ins::{Account, Step};
 use super::unproven_sign_in::ProviderSubject;
@@ -344,7 +345,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
 
         if normalized == old_email {
             return Err(IdentityError::InvalidInput {
-                reason: "new email is the same as the current email".to_string(),
+                reason: "this is already the address of your account".to_string(),
             });
         }
 
@@ -409,7 +410,11 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         Ok(token)
     }
 
-    fn confirm_email_change(&self, realm_id: &RealmId, token: &str) -> Result<User, IdentityError> {
+    fn confirm_email_change(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<ChangedEmail, IdentityError> {
         let token_hash = Self::sha256_hex(token.as_bytes());
         let key = keys::encode_email_change_token(&token_hash);
 
@@ -505,7 +510,10 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             &user_id.as_uuid().to_string(),
         )?;
 
-        Ok(user)
+        Ok(ChangedEmail {
+            user,
+            old_email: stored.old_email,
+        })
     }
 }
 

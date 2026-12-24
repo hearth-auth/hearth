@@ -116,7 +116,7 @@ pub use tokens::{
 pub use totp::{is_totp_code, RecoveryCodes, TotpEnrollment};
 pub use types::{
     canonicalize_scopes, AttributeDefinition, AttributeDefinitions, AttributeType,
-    AuthorizationScopes, BeforeUserWrite, BreachCheckConfig, BulkResult, CidrPolicy,
+    AuthorizationScopes, BeforeUserWrite, BreachCheckConfig, BulkResult, ChangedEmail, CidrPolicy,
     ConsentDecision, ConsentDisclosure, ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry,
     ConsentPreview, ConsentRecord, ConsentState, ConsentSurface, CreateInvitationRequest,
     CreateOrganizationRequest, CreateRealmRequest, CreateScimUserRequest, CreateUserRequest,

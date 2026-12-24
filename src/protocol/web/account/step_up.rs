@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
+use axum::http::StatusCode;
+use axum::response::Response;
 use serde::Deserialize;
 
 use crate::core::{FormSecret, RealmId};
 use crate::identity::{step_up_need, StepUpError, StepUpNeed, StepUpProof};
-use crate::protocol::step_up::{StepUpAssertionBody, StepUpProofBody};
+use crate::protocol::step_up::{set_retry_after, StepUpAssertionBody, StepUpProofBody};
 
 use super::super::auth::{login_url_for_realm, UiSession};
 use super::super::WebState;
@@ -125,6 +127,15 @@ pub(in crate::protocol::web) async fn verify(
         proof,
     )
     .await
+}
+
+pub(in crate::protocol::web) fn refused(mut page: Response, refusal: &StepUpError) -> Response {
+    *page.status_mut() = StatusCode::FORBIDDEN;
+    if let StepUpError::Locked { retry_after } | StepUpError::Overloaded { retry_after } = refusal {
+        *page.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+        set_retry_after(&mut page, *retry_after);
+    }
+    page
 }
 
 pub(super) async fn verify_beside_password(

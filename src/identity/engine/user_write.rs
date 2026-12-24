@@ -110,15 +110,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn modify_user(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        change: impl Fn(&mut User) -> Result<(), IdentityError>,
-    ) -> Result<Option<(User, User)>, IdentityError> {
-        self.modify_user_and(realm_id, user_id, change, |_, _| Ok(RowChange::default()))
-    }
-
     pub(super) fn modify_user_and(
         &self,
         realm_id: &RealmId,

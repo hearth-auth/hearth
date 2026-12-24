@@ -1,0 +1,11 @@
+{% extends "email/base.html" %}
+{% block title %}Confirm your new address for {{ product_name }}{% endblock %}
+{% block content %}
+<p>Somebody asked to use this address for their {{ product_name }} account.</p>
+<p>If this was you, confirm the address:</p>
+<div class="btn-wrapper">
+  <a href="{{ link_url }}" class="btn">Confirm address</a>
+</div>
+<p class="url-fallback">If the button doesn't work, copy and paste this URL into your browser:<br>{{ link_url }}</p>
+<p>The link works once, for 24 hours. If this was not you, ignore this email: nothing changes.</p>
+{% endblock %}

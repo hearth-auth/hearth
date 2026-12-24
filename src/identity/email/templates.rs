@@ -90,6 +90,27 @@ struct ProviderLinkText<'a> {
 }
 
 #[derive(Template)]
+#[template(path = "email/email_change.html")]
+struct EmailChangeHtml<'a> {
+    link_url: &'a str,
+    product_name: &'a str,
+    logo_url: &'a Option<String>,
+    logo_svg_inline: &'a Option<String>,
+    accent_color: &'a str,
+    support_email: &'a Option<String>,
+    custom_footer_text: &'a Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "email/email_change.txt")]
+struct EmailChangeText<'a> {
+    link_url: &'a str,
+    product_name: &'a str,
+    support_email: &'a Option<String>,
+    custom_footer_text: &'a Option<String>,
+}
+
+#[derive(Template)]
 #[template(path = "email/setup.html")]
 struct SetupHtml<'a> {
     setup_url: &'a str,
@@ -407,6 +428,37 @@ pub(crate) fn render_provider_link(
         })?,
         html_body: html.render().map_err(|e| EmailError::Template {
             reason: format!("askama render provider_link.html failed: {e}"),
+        })?,
+    })
+}
+
+pub(crate) fn render_email_change(
+    url: &str,
+    branding: &ResolvedBranding,
+) -> Result<EmailMessage, EmailError> {
+    let html = EmailChangeHtml {
+        link_url: url,
+        product_name: &branding.product_name,
+        logo_url: &branding.logo_url,
+        logo_svg_inline: &branding.logo_svg_inline,
+        accent_color: &branding.accent_color,
+        support_email: &branding.support_email,
+        custom_footer_text: &branding.custom_footer_text,
+    };
+    let text = EmailChangeText {
+        link_url: url,
+        product_name: &branding.product_name,
+        support_email: &branding.support_email,
+        custom_footer_text: &branding.custom_footer_text,
+    };
+    Ok(EmailMessage {
+        to: String::new(),
+        subject: format!("Confirm your new address for {}", branding.product_name),
+        text_body: text.render().map_err(|e| EmailError::Template {
+            reason: format!("askama render email_change.txt failed: {e}"),
+        })?,
+        html_body: html.render().map_err(|e| EmailError::Template {
+            reason: format!("askama render email_change.html failed: {e}"),
         })?,
     })
 }

@@ -242,11 +242,15 @@ async fn login_form_impl(
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
     tmpl.federation_buttons = federation_buttons;
-    if query.notice.as_deref() == Some("unlinked") {
-        tmpl.flash = Some(Flash::success(
+    tmpl.flash = match query.notice.as_deref() {
+        Some("unlinked") => Some(Flash::success(
             "The account is unlinked. You are signed out on all devices. Sign in again.",
-        ));
-    }
+        )),
+        Some("email_changed") => Some(Flash::success(
+            "Your email address is changed. You are signed out on all devices. Sign in with the new address.",
+        )),
+        _ => tmpl.flash,
+    };
 
     let secure = state.is_secure_request(&headers);
     let (csrf_value, fresh_cookie) =

@@ -45,6 +45,9 @@ const CALLBACK: &str = "https://app.example.com/cb";
 const NEW_PASSWORD: &str = "another-horse-staple-22";
 const RECOVERY_CODES: &str = "/ui/account/totp/recovery-codes.txt";
 const LINKED: &str = "/ui/account/linked-accounts";
+const EMAIL: &str = "/ui/account/email";
+const NEW_ADDRESS: &str = "new@example.com";
+const ASKED: &str = "Somebody asked to change the email address of";
 
 #[derive(Default)]
 struct Mailbox(Mutex<Vec<String>>, std::sync::atomic::AtomicBool);
@@ -920,6 +923,155 @@ async fn unlinking_from_an_old_session_without_a_credential_asks_for_a_sign_in()
     let page = unlink(&mut browser, &idp, &[]).await;
     assert!(page.contains(SIGN_IN_AGAIN), "{page}");
     assert_eq!(rig.links(), 1);
+}
+
+async fn ask_for(browser: &mut Browser, address: &str, proof: &str) -> (StatusCode, String) {
+    let fields = [("new_email", address), ("password", proof)];
+    let answer = submit(browser, EMAIL, "_csrf", &fields).await;
+    (answer.status(), body_text(answer).await)
+}
+
+impl Rig {
+    async fn mail_to(&self, address: &str) -> String {
+        let found = async {
+            loop {
+                let mails = self.mail.0.lock().expect("mailbox").clone();
+                if let Some(mail) = mails.into_iter().find(|m| m.starts_with(address)) {
+                    return mail;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), found)
+            .await
+            .unwrap_or_else(|_| panic!("no mail to {address}"))
+    }
+
+    fn address(&self) -> (String, bool) {
+        let user = self.h.identity().get_user(&self.realm, &self.user);
+        let user = user.expect("read").expect("user");
+        (user.email().to_owned(), user.email_verified())
+    }
+
+    async fn open_change_link(&self, browser: &mut Browser) -> axum::response::Response {
+        let mail = self.mail_to(NEW_ADDRESS).await;
+        let at = mail.find("/ui/realms/").expect("a link");
+        let link = mail[at..].split_whitespace().next().expect("the link");
+        let to = location(&browser.get(link).await).expect("the token leaves the address bar");
+        let page = body_text(browser.get(&to).await).await;
+        browser.post_form(&to, &hidden_fields(&page, &to)).await
+    }
+}
+
+#[tokio::test]
+async fn a_user_changes_the_address_after_a_fresh_proof_and_through_the_new_mailbox() {
+    let rig = rig().await;
+    rig.set_password();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    assert!(body_text(browser.get("/ui/account").await)
+        .await
+        .contains(EMAIL));
+    let page = body_text(browser.get(EMAIL).await).await;
+    assert!(page.contains("name=\"new_email\""), "{page}");
+    assert!(page.contains("name=\"password\""), "{page}");
+    for proof in ["", "wrong-wrong-wrong-1"] {
+        let (status, page) = ask_for(&mut browser, NEW_ADDRESS, proof).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{page}");
+    }
+    for (address, why) in [
+        ("no-address", "must contain"),
+        ("User@Example.com", "already the address"),
+    ] {
+        let (status, page) = ask_for(&mut browser, address, PASSWORD).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{address}");
+        assert!(page.contains(why), "{page}");
+    }
+    assert!(rig.mail.0.lock().expect("mailbox").is_empty());
+
+    let (status, page) = ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    rig.mail_says(ASKED).await;
+    assert_eq!(rig.address(), ("user@example.com".to_owned(), false));
+
+    let mut elsewhere = Browser::new(rig.app.clone());
+    let done = rig.open_change_link(&mut elsewhere).await;
+    let to = location(&done).expect("on to the sign-in");
+    assert!(to.ends_with("/login?notice=email_changed"), "{to}");
+    let page = body_text(elsewhere.get(&to).await).await;
+    assert!(page.contains("Your email address is changed."), "{page}");
+    assert_eq!(rig.address(), (NEW_ADDRESS.to_owned(), true));
+    rig.mail_says("The email address was changed for").await;
+    let account = browser.get("/ui/account").await;
+    assert_ne!(account.status(), StatusCode::OK, "signed out everywhere");
+
+    let again = rig.open_change_link(&mut elsewhere).await;
+    assert_eq!(again.status(), StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn a_taken_address_gets_the_same_answer_as_a_free_one() {
+    let mut answers = Vec::new();
+    for taken in [false, true] {
+        let rig = rig().await;
+        rig.set_password();
+        if taken {
+            let other = CreateUserRequest {
+                email: NEW_ADDRESS.to_string(),
+                display_name: "Other".to_string(),
+                ..Default::default()
+            };
+            let made = rig.h.identity().create_user(&rig.realm, &other);
+            made.expect("the other account");
+        }
+        let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+        let csrf = browser.cookie("hearth_ui_csrf").expect("csrf cookie");
+        let (status, page) = ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
+        answers.push((status, page.replace(&csrf, "")));
+        rig.mail_says(ASKED).await;
+        if !taken {
+            rig.mail_to(NEW_ADDRESS).await;
+            continue;
+        }
+        let mails = rig.mail.0.lock().expect("mailbox").clone();
+        assert_eq!(mails.len(), 1, "{mails:?}");
+    }
+    assert_eq!(answers[0].0, StatusCode::OK);
+    assert_eq!(answers[0], answers[1]);
+}
+
+#[tokio::test]
+async fn a_user_whose_address_a_directory_manages_cannot_change_it() {
+    let rig = rig().await;
+    rig.set_password();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
+    rig.mail_to(NEW_ADDRESS).await;
+    rig.h
+        .identity()
+        .set_scim_external_id(&rig.realm, &rig.user, "directory-1")
+        .expect("managed");
+
+    let page = body_text(browser.get(EMAIL).await).await;
+    assert!(page.contains("Your organization manages"), "{page}");
+    assert!(!page.contains("name=\"new_email\""), "{page}");
+    let (status, page) = ask_for(&mut browser, "third@example.com", PASSWORD).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(page.contains("Your organization manages"), "{page}");
+    let link = rig.open_change_link(&mut browser).await;
+    assert_eq!(link.status(), StatusCode::GONE);
+    assert_eq!(rig.address().0, "user@example.com");
+}
+
+#[tokio::test]
+async fn an_old_session_without_a_credential_signs_in_again_to_change_the_address() {
+    let rig = rig().await;
+    let mut browser = rig.sign_in(SignInMethod::Inbox, MfaProof::None);
+    rig.wait(TWO_HOURS);
+    let page = body_text(browser.get(EMAIL).await).await;
+    assert!(page.contains(SIGN_IN_AGAIN), "{page}");
+    assert!(page.contains("return_to=%2Fui%2Faccount%2Femail"), "{page}");
+    let (status, page) = ask_for(&mut browser, NEW_ADDRESS, "").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{page}");
 }
 
 #[tokio::test]

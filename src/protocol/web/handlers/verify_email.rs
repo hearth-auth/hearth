@@ -238,14 +238,24 @@ pub async fn admin_verify_email_submit(
     verify_email_impl(&state, &headers, peer, form, RealmSource::Admin).await
 }
 
+pub(in crate::protocol::web) fn link_refused(
+    state: &WebState,
+    heading: &'static str,
+    message: &'static str,
+    status: StatusCode,
+) -> Response {
+    let (product_name, logo_url) = (state.product_name.clone(), state.logo_url.clone());
+    let page = VerifyInvalidTemplate::new(heading, message, product_name, logo_url);
+    render_status(&page, status)
+}
+
 fn verify_link_invalid(state: &WebState) -> Response {
-    let tmpl = VerifyInvalidTemplate::new(
+    link_refused(
+        state,
         "Invalid link",
         "This verification link is missing or malformed.",
-        state.product_name.clone(),
-        state.logo_url.clone(),
-    );
-    render_status(&tmpl, StatusCode::BAD_REQUEST)
+        StatusCode::BAD_REQUEST,
+    )
 }
 
 async fn verify_email_page_impl(
@@ -343,14 +353,14 @@ async fn verify_email_impl(
         }
         Err(Refusal::Page(response)) => response,
         Err(Refusal::Link(IdentityError::VerificationTokenInvalid)) => {
-            let tmpl = VerifyInvalidTemplate::new(
+            let page = link_refused(
+                state,
                 "Link expired or already used",
                 "This verification link is no longer valid. Request a new verification email from \
                 the sign-in page once it becomes available.",
-                state.product_name.clone(),
-                state.logo_url.clone(),
+                StatusCode::GONE,
             );
-            link_token::mark_spent(render_status(&tmpl, StatusCode::GONE))
+            link_token::mark_spent(page)
         }
         Err(Refusal::Link(e)) => {
             tracing::error!(error = %e, "verify-email: unexpected failure");

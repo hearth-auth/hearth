@@ -689,7 +689,7 @@ identity_facade! {
             user_id: &UserId,
             new_email: &str,
         ) -> Result<String, IdentityError>;
-        fn confirm_email_change(realm_id: &RealmId, token: &str) -> Result<User, IdentityError>;
+        fn confirm_email_change(realm_id: &RealmId, token: &str) -> Result<types::ChangedEmail, IdentityError>;
         fn check_silent_auth_probe(
             realm_id: &RealmId,
             user_id: &UserId,

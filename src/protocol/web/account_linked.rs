@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::core::IdpId;
 use crate::identity::email::SignInChange;
-use crate::identity::{IdentityError, StepUpError};
+use crate::identity::IdentityError;
 
 use super::account::step_up::{self, ProofFields, StepUpView};
 use super::account::LAST_WAY_IN;
@@ -121,13 +121,8 @@ pub async fn unlink(
     let idp_id = IdpId::new(uuid);
     let proof = form.proof.into_proof(&state.public_origin_str(&headers));
     if let Err(e) = step_up::verify(&state, &session, proof).await {
-        let mut page = linked_accounts_page(&state, &session, Some(e.to_string())).await;
-        *page.status_mut() = StatusCode::FORBIDDEN;
-        if let StepUpError::Locked { retry_after } | StepUpError::Overloaded { retry_after } = e {
-            *page.status_mut() = StatusCode::TOO_MANY_REQUESTS;
-            crate::protocol::step_up::set_retry_after(&mut page, retry_after);
-        }
-        return page;
+        let page = linked_accounts_page(&state, &session, Some(e.to_string())).await;
+        return step_up::refused(page, &e);
     }
     match state
         .identity

@@ -297,6 +297,12 @@ pub struct RegisterUserResponse {
     pub mail: RegistrationMail,
 }
 
+#[derive(Clone, Debug)]
+pub struct ChangedEmail {
+    pub user: User,
+    pub old_email: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UpdateUserRequest {
     pub email: Option<String>,

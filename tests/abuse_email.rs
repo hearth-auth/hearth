@@ -132,8 +132,8 @@ fn a19_initiate_returns_token_and_confirm_swaps_email() {
     let updated = engine
         .confirm_email_change(&realm_id, &token)
         .expect("confirm_email_change");
-    assert_eq!(updated.email(), "new@example.com");
-    assert!(updated.email_verified(), "email_verified must be set");
+    assert_eq!(updated.user.email(), "new@example.com");
+    assert!(updated.user.email_verified(), "email_verified must be set");
 
     let by_new = engine
         .get_user_by_email(&realm_id, "new@example.com")
