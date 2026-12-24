@@ -31,13 +31,5 @@ breaking:
   except:
     # Replaced by the two *_UNLESS_*_RESERVED rules above.
     - ENUM_VALUE_NO_DELETE
-  # For the removal of the three API-key calls of agents. Delete this block after that merge.
-  ignore_only:
-    ENUM_NO_DELETE:
-      - hearth/identity/v1/identity.proto
-    MESSAGE_NO_DELETE:
-      - hearth/identity/v1/identity.proto
-    RPC_NO_DELETE:
-      - hearth/identity/v1/identity.proto
   ignore:
     - google

@@ -180,8 +180,9 @@ fn run_migrate_command(source: MigrateSource) {
         }
         MigrateSource::RotatePepper {
             data_dir,
+            config,
             summary_only,
-        } => match run_migrate_rotate_pepper(&data_dir, summary_only) {
+        } => match run_migrate_rotate_pepper(&data_dir, &config, summary_only) {
             Ok(true) => {}
             Ok(false) => {
                 std::process::exit(1);

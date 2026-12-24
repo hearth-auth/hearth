@@ -10,7 +10,6 @@ mod short_lived;
 pub(crate) use short_lived::*;
 
 const USER_ID_PREFIX: &str = "usr:id:";
-
 const USER_EMAIL_PREFIX: &str = "usr:email:";
 
 const CREDENTIAL_PREFIX: &str = "cred:user:";
@@ -214,6 +213,10 @@ pub(crate) fn encode_demo_seed_count() -> Vec<u8> {
 
 pub(crate) fn credential_scan_prefix() -> Vec<u8> {
     CREDENTIAL_PREFIX.as_bytes().to_vec()
+}
+
+pub(crate) fn credential_history_scan_prefix() -> Vec<u8> {
+    CREDENTIAL_HISTORY_PREFIX.as_bytes().to_vec()
 }
 
 pub(crate) fn encode_credential_history_key(user_id: &UserId) -> Vec<u8> {

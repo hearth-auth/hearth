@@ -103,11 +103,11 @@ each with its rationale.
 
 ## Encryption at Rest
 
-Encryption at rest is **active**. All data written to disk — WAL records and SST file sections — is encrypted using a three-tier key hierarchy:
+Encryption at rest is **active**. The records written to disk — WAL records, SST file sections, Raft snapshots and the log entries in a cluster node's `raft.db` — are encrypted using a three-tier key hierarchy:
 
 1. **Host Key (32 B)** — loaded from the `HEARTH_MASTER_KEY` env var (64 hex chars, e.g. `openssl rand -hex 32`). In production that variable is the **only** key source: if it is unset, Hearth **refuses to start**, and it never reads a `hearth.host_key` file from the data directory even when one exists (`src/storage/key_registry.rs`). Only `--dev` mode auto-generates a key, persists it to `hearth.host_key`, and reads that file back on a later `--dev` start. Protects the KEKs in `hearth.keys`.
 2. **KEK (32 B)** — stored encrypted in `hearth.keys`; wraps per-file DEKs. The key registry is realm-keyed, but only the system realm's KEK is provisioned, so **one KEK covers every realm**. Size your key-compromise blast radius accordingly: recovering that one KEK exposes every realm's data, not one tenant's.
-3. **File DEK (32 B per SST/WAL segment)** — randomly generated per file; stored in the 76-byte encryption header at the start of each file.
+3. **File DEK (32 B per SST/WAL segment)** — randomly generated per file; stored in the 76-byte encryption header at the start of each file. `raft.db` gets a new key after every start of the node and keeps the wrapped keys that its entries still need.
 
 Key rotation re-wraps only the DEK header in each file (O(file count), not O(data size)) — the ciphertext on disk is unchanged.
 

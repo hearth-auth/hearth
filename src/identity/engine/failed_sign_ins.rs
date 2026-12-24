@@ -2,7 +2,7 @@ use crate::core::LockUnpoisoned;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
+use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata, CreateAuditEvent};
 use crate::core::{ExpiringMap, RealmId, SessionId, UserId};
 use crate::identity::prelude::*;
 use crate::identity::types::Session;
@@ -21,13 +21,15 @@ struct Window {
     not_recorded: u64,
 }
 
-pub(super) struct FailedSignInBudget {
+pub(super) struct SignInBudget {
+    what: &'static str,
     realms: Mutex<ExpiringMap<RealmId, Window, i64>>,
 }
 
-impl FailedSignInBudget {
-    pub(super) fn new() -> Self {
+impl SignInBudget {
+    pub(super) fn new(what: &'static str) -> Self {
         Self {
+            what,
             realms: Mutex::new(ExpiringMap::new(REALM_CAPACITY, WINDOW)),
         }
     }
@@ -56,8 +58,8 @@ impl FailedSignInBudget {
                 realm = %realm_id,
                 limit = RECORDED_PER_WINDOW,
                 window_secs = WINDOW.as_secs(),
-                "too many failed sign-ins; further ones are counted, not recorded, until the \
-                 window ends"
+                "too many {}; further ones are counted, not recorded, until the window ends",
+                self.what
             );
         }
         admitted
@@ -105,14 +107,21 @@ struct Refusal<'a> {
     not_recorded: Option<u64>,
 }
 
-fn is_refusal(error: &IdentityError) -> bool {
-    !matches!(
-        error,
-        IdentityError::Storage(_)
-            | IdentityError::Serialization { .. }
-            | IdentityError::Internal { .. }
-            | IdentityError::AuditFailure { .. }
-    )
+#[derive(serde::Serialize)]
+struct NotRecorded {
+    not_recorded: u64,
+}
+
+impl IdentityError {
+    pub(crate) fn is_refusal(&self) -> bool {
+        !matches!(
+            self,
+            Self::Storage(_)
+                | Self::Serialization { .. }
+                | Self::Internal { .. }
+                | Self::AuditFailure { .. }
+        )
+    }
 }
 
 impl EmbeddedIdentityEngine {
@@ -123,7 +132,7 @@ impl EmbeddedIdentityEngine {
         step: Step<'_>,
         error: &IdentityError,
     ) {
-        if is_refusal(error) {
+        if error.is_refusal() {
             self.audit_failed_sign_in(realm_id, account, step, "rejected", None);
         }
     }
@@ -133,6 +142,28 @@ impl EmbeddedIdentityEngine {
         self.failed_sign_ins
             .admit(realm_id, self.clock.now().as_micros())
             .map(|left_out| (left_out > 0).then_some(left_out))
+    }
+
+    pub(super) fn audit_provider_sign_in(&self, event: &CreateAuditEvent) {
+        let admitted = match event.action {
+            AuditAction::SamlLoginInitiated | AuditAction::FederationLoginStarted => self
+                .begun_sign_ins
+                .admit(&event.realm_id, self.clock.now().as_micros())
+                .map(|left_out| (left_out > 0).then_some(left_out)),
+            _ => self.admit_failed_sign_in(&event.realm_id),
+        };
+        let Some(not_recorded) = admitted else {
+            return;
+        };
+        let mut event = event.clone();
+        if let Some(not_recorded) = not_recorded {
+            let left_out = NotRecorded { not_recorded };
+            event.metadata = Some(match event.metadata.take() {
+                Some(details) => details.with(&left_out),
+                None => AuditMetadata::of(&left_out),
+            });
+        }
+        crate::audit::record::record(self.audit.as_ref(), &event);
     }
 
     pub(super) fn audit_failed_sign_in(

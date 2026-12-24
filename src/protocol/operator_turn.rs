@@ -120,7 +120,7 @@ impl Operators<'_> {
         Ok(results)
     }
 
-    fn guarded(&self) -> bool {
+    pub(crate) fn guarded(&self) -> bool {
         crate::identity::keys::is_system_realm(self.realm_id)
     }
 

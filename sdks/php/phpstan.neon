@@ -2,5 +2,5 @@ parameters:
     level: 8
     paths:
         - src
-    phpVersion: 80100
+    phpVersion: 80200
     treatPhpDocTypesAsCertain: false

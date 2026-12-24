@@ -320,6 +320,10 @@ pub trait StorageEngine: Send + Sync {
         false
     }
 
+    fn is_half_of_the_disk_reserve_used(&self) -> bool {
+        false
+    }
+
     fn flush_memtable(&self) -> Result<(), StorageError> {
         Ok(())
     }

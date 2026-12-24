@@ -4,7 +4,10 @@ use hearth::core::RealmId;
 use hearth::identity::migration::{
     Auth0Bundle, Auth0Importer, KeycloakImporter, KeycloakRealmExport, MigrationError,
 };
-use hearth::identity::{IdentityEngine, MigrationReport};
+use hearth::identity::{
+    credential_history_prefix, credential_prefix, IdentityEngine, MigrationReport, PepperConfig,
+    StoredCredential,
+};
 use hearth::rbac::RbacEngine;
 use hearth::storage::{StorageConfig, StorageEngine};
 
@@ -98,93 +101,136 @@ fn run_import(
     Ok(())
 }
 
+type PepperTally = std::collections::BTreeMap<Option<u32>, u64>;
+
 pub(crate) fn run_migrate_rotate_pepper(
     data_dir: &std::path::Path,
+    config: &std::path::Path,
     summary_only: bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    use hearth::identity::StoredCredential;
+    let pepper = hearth::config::Config::from_file_unchecked(config)
+        .map_err(|e| format!("failed to read {}: {e}", config.display()))?
+        .security
+        .resolve_pepper()?
+        .ok_or_else(|| {
+            format!(
+                "{} has no security.password.pepper, so there is no active version to compare with",
+                config.display()
+            )
+        })?;
+    let active = pepper.active_version;
+    let storage = open_store(cli_storage_config(data_dir))?;
 
-    use hearth::storage::StorageEngine as _;
-
-    let storage_config = cli_storage_config(data_dir);
-    let storage = open_store(storage_config)?;
-
-    let sys_realm = hearth::core::RealmId::new(uuid::Uuid::nil());
-    let realm_prefix = b"realm:";
-    let realm_end = b"realm;";
-    let realm_entries = storage.scan(&sys_realm, realm_prefix, realm_end)?;
-
-    let mut total_credentials: u64 = 0;
-    let mut needs_rotation: u64 = 0;
-    let mut realms_with_pending: Vec<String> = Vec::new();
-
-    for entry in &realm_entries {
-        let realm_key = &entry.key;
-        let suffix = realm_key
-            .strip_prefix(realm_prefix)
-            .and_then(|b| std::str::from_utf8(b).ok())
-            .unwrap_or("<invalid>")
-            .to_string();
-
-        let Ok(realm_uuid) = uuid::Uuid::parse_str(&suffix) else {
-            continue;
-        };
-        let realm_id = hearth::core::RealmId::new(realm_uuid);
-
-        let cred_prefix = hearth::identity::credential_scan_prefix_for_migration();
-        let mut cred_end = cred_prefix.clone();
-        if let Some(last) = cred_end.last_mut() {
-            *last += 1;
+    let mut now = PepperTally::new();
+    let mut earlier = PepperTally::new();
+    for realm in storage.list_realms()? {
+        let here = pepper_tally(&storage, &realm, &credential_prefix(), |row| {
+            Ok(vec![hearth::codec::decode(row)?])
+        })?;
+        let earlier_here = pepper_tally(&storage, &realm, &credential_history_prefix(), |row| {
+            hearth::codec::decode(row)
+        })?;
+        if !(summary_only || here.is_empty() && earlier_here.is_empty()) {
+            tracing::info!("realm {}: {}", realm.as_uuid(), in_words(&here, active));
+            tracing::info!("  earlier passwords: {}", in_words(&earlier_here, active));
         }
-
-        let cred_entries = storage.scan(&realm_id, &cred_prefix, &cred_end)?;
-        let mut realm_total: u64 = 0;
-        let mut realm_pending: u64 = 0;
-
-        for cred_entry in &cred_entries {
-            let cred_bytes = &cred_entry.value;
-            let cred: StoredCredential = match hearth::codec::decode(cred_bytes) {
-                Ok(c) => c,
-                Err(_) => continue,
-            };
-            realm_total += 1;
-            total_credentials += 1;
-
-            if cred.pepper_version.is_none() {
-                realm_pending += 1;
-                needs_rotation += 1;
+        for (all, here) in [(&mut now, here), (&mut earlier, earlier_here)] {
+            for (version, count) in here {
+                *all.entry(version).or_default() += count;
             }
         }
+    }
+    tracing::info!("Total: {}", in_words(&now, active));
+    tracing::info!("Total of earlier passwords: {}", in_words(&earlier, active));
+    explain_pepper_tallies(&now, &earlier, &pepper);
+    let still_checked = pepper.previous_version.map(Some);
+    Ok(now.keys().all(|version| *version == Some(active))
+        && still_checked.is_none_or(|previous| !earlier.contains_key(&previous)))
+}
 
-        if realm_pending > 0 {
-            realms_with_pending.push(format!("{suffix}: {realm_pending}/{realm_total}"));
-        }
-
-        if !summary_only && realm_total > 0 {
-            tracing::info!(
-                "realm {suffix}: {realm_total} credential(s), {realm_pending} without pepper"
-            );
+fn explain_pepper_tallies(now: &PepperTally, earlier: &PepperTally, pepper: &PepperConfig) {
+    for (version, count) in now {
+        match version {
+            None => tracing::info!(
+                "{count} password(s) have no pepper. These users can sign in, and each password \
+                 gets the active pepper then"
+            ),
+            Some(v) if *v == pepper.active_version => {}
+            Some(v) if Some(*v) == pepper.previous_version => tracing::warn!(
+                "{count} password(s) use the previous pepper {v}. Keep previous_version and \
+                 previous_key_hex: without them these users cannot sign in. Each password \
+                 gets the active pepper at the user's next sign-in"
+            ),
+            Some(v) => tracing::warn!(
+                "{count} password(s) use pepper {v}, which is not in the configuration. These \
+                 users cannot sign in: put pepper {v} into previous_version and \
+                 previous_key_hex, or let them reset their passwords"
+            ),
         }
     }
-
-    tracing::info!(
-        "\nTotal: {total_credentials} credential(s), {needs_rotation} without pepper version"
-    );
-
-    if needs_rotation > 0 {
-        tracing::info!("\nPending rotation (credentials without pepper_version):");
-        for entry in &realms_with_pending {
-            tracing::info!("  {entry}");
-        }
-        tracing::info!(
-            "\nNext step: ensure `security.password.pepper` is set in hearth.yaml, then\n\
-             restart the server. Credentials are re-hashed lazily on the next login."
+    let Some(previous) = pepper.previous_version else {
+        return;
+    };
+    let kept = earlier.get(&Some(previous)).copied().unwrap_or(0);
+    if kept > 0 {
+        tracing::warn!(
+            "{kept} earlier password(s), kept to refuse their reuse, use the previous pepper \
+             {previous}. A sign-in does not change them; each one goes when its user has set \
+             enough new passwords. Without previous_version and previous_key_hex these users can \
+             still sign in, but each can take one of them again"
         );
-    } else {
-        tracing::info!("\nAll credentials carry a pepper_version. Rotation complete.");
     }
+    if kept == 0 && !now.contains_key(&Some(previous)) {
+        tracing::info!(
+            "No password uses the previous pepper: previous_version and previous_key_hex can be \
+             removed"
+        );
+    }
+}
 
-    Ok(needs_rotation == 0)
+fn pepper_tally(
+    storage: &dyn StorageEngine,
+    realm: &RealmId,
+    prefix: &[u8],
+    read: impl Fn(&[u8]) -> Result<Vec<StoredCredential>, String>,
+) -> Result<PepperTally, Box<dyn std::error::Error>> {
+    let mut end = prefix.to_vec();
+    if let Some(last) = end.last_mut() {
+        *last += 1;
+    }
+    let mut tally = PepperTally::new();
+    for row in storage.scan(realm, prefix, &end)? {
+        let stored = read(&row.value).map_err(|e| {
+            format!(
+                "the password record {} of realm {} cannot be read: {e}",
+                String::from_utf8_lossy(&row.key),
+                realm.as_uuid()
+            )
+        })?;
+        for credential in stored {
+            *tally.entry(credential.pepper_version).or_default() += 1;
+        }
+    }
+    Ok(tally)
+}
+
+fn in_words(tally: &PepperTally, active: u32) -> String {
+    let with = |version| tally.get(&version).copied().unwrap_or(0);
+    let mut parts = vec![format!(
+        "{} with the active pepper {active}",
+        with(Some(active))
+    )];
+    for (version, count) in tally {
+        if let Some(version) = version.filter(|v| *v != active) {
+            parts.push(format!("{count} with pepper {version}"));
+        }
+    }
+    parts.push(format!("{} without a pepper", with(None)));
+    format!(
+        "{} password(s): {}",
+        tally.values().sum::<u64>(),
+        parts.join(", ")
+    )
 }
 
 fn print_migration_report(report: &MigrationReport, dry_run: bool) {

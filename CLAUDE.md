@@ -15,7 +15,7 @@ Reflex MCP tools (`mcp__reflex__*`) index this repo. Prefer them over `grep`/`gl
 | `make check` | clippy + fmt + structure check + nextest — run before every PR |
 | `make test` | `cargo nextest run --workspace --features hearth/dev-endpoints` |
 | `make test-detached` | The full suite, detached — **agents MUST use this for full runs** (see "Long-running commands") |
-| `make clippy` | clippy `--all-targets -D warnings`, without and with `dev-endpoints` |
+| `make clippy` | clippy `--all-targets -D warnings`, on `hearth` without `dev-endpoints`, then on the whole workspace with it |
 | `make ci-local-fast` | Host-side mirror of PR-blocking CI — run before push |
 | `make dev` | `cargo run --features dev-endpoints -- serve --dev` on `127.0.0.1:8420`, data in `./data/dev`; open `/dev` to sign in with one click; mailcatcher at `/dev/mail` |
 

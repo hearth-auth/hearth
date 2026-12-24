@@ -1,7 +1,7 @@
 pub mod dispatcher;
 mod engine;
 mod error;
-mod keys;
+pub(crate) mod keys;
 mod notifying_audit;
 pub mod off_thread;
 pub mod outbound;

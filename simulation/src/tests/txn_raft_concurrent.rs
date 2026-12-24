@@ -154,9 +154,9 @@ async fn build_cluster(n: usize) -> (Vec<TestNode>, RealmId) {
         let log_db_path = dir.path().join("raft.db");
         let data_dir = dir.path().join("data");
 
-        let log_store = HearthLogStore::open(&log_db_path).unwrap();
         let storage_config = StorageConfig::dev(data_dir);
         let storage = Arc::new(EmbeddedStorageEngine::open(storage_config).unwrap());
+        let log_store = HearthLogStore::open(&log_db_path, &storage.sealed_files()).unwrap();
         let sm = HearthStateMachine::new(Arc::clone(&storage)).expect("state machine");
         let factory = InMemFactory {
             nodes: Arc::clone(&registry),

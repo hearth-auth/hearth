@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use hearth::audit::EmbeddedAuditEngine;
-use hearth::core::{Clock, RealmId};
+use hearth::core::{Clock, IdpId, RealmId, Timestamp};
+use hearth::identity::federation::{FederationSecret, IdpConfig, IdpKind};
 use hearth::identity::kek_rotation::rotate_key_encryption_key;
 use hearth::identity::key_encryption::StorageKek;
 use hearth::identity::{
@@ -57,6 +58,7 @@ struct KeyValues {
     saml_certificate: Vec<u8>,
     dpop_nonce_secret: [u8; 32],
     web_cookie_secret: [u8; 32],
+    providers: Vec<IdpConfig>,
 }
 
 fn key_values(engine: &Arc<dyn IdentityEngine>, realm: &RealmId) -> KeyValues {
@@ -71,6 +73,7 @@ fn key_values(engine: &Arc<dyn IdentityEngine>, realm: &RealmId) -> KeyValues {
             .get_realm_dpop_nonce_secret(realm)
             .expect("dpop nonce secret"),
         web_cookie_secret: engine.web_cookie_secret().expect("cookie secret"),
+        providers: engine.list_idps(realm).expect("providers"),
     }
 }
 
@@ -100,6 +103,34 @@ fn seed_store_under_old_kek(storage: &Arc<dyn StorageEngine>) -> (RealmId, KeyVa
         )
         .expect("user");
     engine.enroll_totp(&realm, user.id()).expect("totp");
+    engine
+        .register_idp(&IdpConfig {
+            id: IdpId::generate(),
+            realm_id: realm.clone(),
+            name: "upstream".into(),
+            kind: IdpKind::Oidc,
+            display_name: "Upstream".into(),
+            issuer: "https://idp.example".into(),
+            authorization_endpoint: "https://idp.example/authorize".into(),
+            token_endpoint: "https://idp.example/token".into(),
+            userinfo_endpoint: None,
+            jwks_uri: None,
+            scopes: Vec::new(),
+            client_id: "client".into(),
+            client_secret: FederationSecret::new("upstream-secret".into()),
+            claim_mappings: std::collections::BTreeMap::new(),
+            leeway_seconds: 60,
+            sign_authn_requests: false,
+            portal_sign_in: false,
+            want_assertions_signed: false,
+            trust_asserted_email: false,
+            allow_new_users: false,
+            apple: None,
+            disabled: false,
+            created_at: Timestamp::from_micros(1),
+            updated_at: Timestamp::from_micros(1),
+        })
+        .expect("provider");
     let values = key_values(&engine, &realm);
     (realm, values)
 }

@@ -22,6 +22,14 @@ pub enum WebhookError {
     BlockedDestination { reason: String },
 }
 
+impl From<crate::storage::kek::KeyEnvelopeError> for WebhookError {
+    fn from(e: crate::storage::kek::KeyEnvelopeError) -> Self {
+        Self::Storage {
+            reason: e.to_string(),
+        }
+    }
+}
+
 impl From<crate::storage::StorageError> for WebhookError {
     fn from(e: crate::storage::StorageError) -> Self {
         Self::Storage {

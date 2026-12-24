@@ -99,6 +99,18 @@ impl EmbeddedIdentityEngine {
         Ok(Some(Renewal { old, change }))
     }
 
+    pub(super) fn replaced_and_unseen(
+        &self,
+        realm_id: &RealmId,
+        replaces: Option<&(SessionId, RealmId)>,
+    ) -> Result<Option<Precondition>, IdentityError> {
+        let Some((replaces, _)) = replaces.filter(|(_, realm)| realm == realm_id) else {
+            return Ok(None);
+        };
+        let row = self.row_as_seen(realm_id, keys::encode_session_id(replaces))?;
+        Ok(Some(row).filter(|row| row.expected.is_none()))
+    }
+
     pub(super) fn end_sign_in_of_another_user(
         &self,
         realm_id: &RealmId,

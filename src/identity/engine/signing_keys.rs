@@ -76,10 +76,8 @@ impl EmbeddedIdentityEngine {
             if crate::identity::key_encryption::is_enveloped(&entry.value) {
                 continue;
             }
-            let wrapped = crate::identity::key_encryption::wrap_key(&entry.value, Some(kek))?;
-            storage
-                .put(&entry.realm, &entry.key, &wrapped)
-                .map_err(|e| IdentityError::Storage(Box::new(e)))?;
+            let wrapped = entry.wrapped(&entry.value, kek)?;
+            crate::identity::kek_rotation::replace_as_read(storage.as_ref(), entry, wrapped)?;
             rewrapped += 1;
         }
 

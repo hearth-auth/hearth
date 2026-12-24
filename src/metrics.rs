@@ -176,6 +176,7 @@ pub struct Metrics {
 
     pub control_epoch_bump_failures_total: Counter,
     pub control_epoch_bumps_owed: IntGauge,
+    pub raft_log_unencrypted: IntGauge,
 
     pub cluster_forwarded_writes_total: IntCounterVec,
 }
@@ -317,6 +318,7 @@ impl Metrics {
             storage_writes_shed_total: write_admission.storage_writes_shed_total,
             control_epoch_bump_failures_total: cluster.control_epoch_bump_failures_total,
             control_epoch_bumps_owed: cluster.control_epoch_bumps_owed,
+            raft_log_unencrypted: cluster.raft_log_unencrypted,
             cluster_forwarded_writes_total: cluster.cluster_forwarded_writes_total,
         }
     }

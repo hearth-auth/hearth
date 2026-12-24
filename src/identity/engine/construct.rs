@@ -45,6 +45,9 @@ impl EmbeddedIdentityEngine {
             .as_ref()
             .map(crate::storage::kek::StorageKek::as_bytes);
         Self::enroll_store_in_key_encryption(&storage, kek)?;
+        if let Some(kek) = kek {
+            crate::identity::kek_rotation::wrap_clear_records(storage.as_ref(), kek)?;
+        }
         let signing_key = Arc::new(Self::load_or_persist_global_signing_key(&storage, kek)?);
         let mut engine =
             Self::assemble(storage, clock, config, rbac, audit, dummy_hash, signing_key);
@@ -78,8 +81,9 @@ impl EmbeddedIdentityEngine {
             dummy_hash,
             dummy_hashes: Mutex::new(std::collections::HashMap::new()),
             orphan_audit: orphan_audit::OrphanAuditLimiter::new(),
-            failed_sign_ins: failed_sign_ins::FailedSignInBudget::new(),
-            network_refusals: failed_sign_ins::FailedSignInBudget::new(),
+            failed_sign_ins: failed_sign_ins::SignInBudget::new("failed sign-ins"),
+            begun_sign_ins: failed_sign_ins::SignInBudget::new("begun sign-ins"),
+            network_refusals: failed_sign_ins::SignInBudget::new("refusals by the network list"),
             scim_page_memo: scim_paging::PositionMemo::new(),
             signing_key,
             realm_signing_keys: Arc::new(ShardedEpochMap::new()),
@@ -163,8 +167,9 @@ impl EmbeddedIdentityEngine {
             dummy_hash,
             dummy_hashes: Mutex::new(std::collections::HashMap::new()),
             orphan_audit: orphan_audit::OrphanAuditLimiter::new(),
-            failed_sign_ins: failed_sign_ins::FailedSignInBudget::new(),
-            network_refusals: failed_sign_ins::FailedSignInBudget::new(),
+            failed_sign_ins: failed_sign_ins::SignInBudget::new("failed sign-ins"),
+            begun_sign_ins: failed_sign_ins::SignInBudget::new("begun sign-ins"),
+            network_refusals: failed_sign_ins::SignInBudget::new("refusals by the network list"),
             scim_page_memo: scim_paging::PositionMemo::new(),
             signing_key,
             realm_signing_keys: Arc::new(ShardedEpochMap::new()),
