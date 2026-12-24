@@ -689,7 +689,8 @@ node, one after the other, in each step:
 2. Swap them: the new pepper in `version` and `key_hex`, the old one in `previous_version` and
    `previous_key_hex`.
 3. When `hearth migrate rotate-pepper` says that no password uses the previous pepper, remove the two
-   `previous_*` keys. Run it on one stopped node, or on a copy of its data directory.
+   `previous_*` keys. (What it means when only earlier passwords still use it:
+   [configuration reference](./configuration-reference.md#securitypasswordpepper).) Run it on one stopped node, or on a copy of its data directory.
 
 The first pepper of a cluster has no such first step: a node without a pepper cannot check a
 password that was stored with one. Restart the nodes shortly after each other.

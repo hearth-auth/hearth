@@ -7,7 +7,7 @@ use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::prelude::*;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, PepperConfig, PepperKey,
+    EmbeddedIdentityEngine, IdentityConfig, PasswordPolicy, PepperConfig, PepperKey, RealmConfig,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
@@ -141,6 +141,54 @@ fn a_finished_rotation_says_that_the_previous_pepper_can_go() {
 
     assert_eq!(code, Some(0), "{said}");
     assert!(said.contains("can be removed"), "{said}");
+}
+
+#[test]
+fn an_earlier_password_with_the_previous_pepper_is_named_apart() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = dir.path().join("data");
+    let policy = PasswordPolicy {
+        history_depth: Some(3),
+        ..PasswordPolicy::default()
+    };
+    let request = CreateRealmRequest {
+        name: "history".to_string(),
+        config: Some(RealmConfig {
+            password_policy: Some(policy),
+            ..RealmConfig::default()
+        }),
+    };
+    let created = engine(&data_dir, Some(pepper(1)));
+    let realm = created.create_realm(&request).expect("realm").id().clone();
+    let request = CreateUserRequest {
+        email: "changed@example.com".to_string(),
+        display_name: "User".to_string(),
+        ..CreateUserRequest::default()
+    };
+    let user = created.create_user(&realm, &request).expect("user");
+    let set = |engine: EmbeddedIdentityEngine, password: &str| {
+        let password = CleartextPassword::from_string(password.to_string());
+        engine
+            .set_password(&realm, user.id(), &password)
+            .expect("password");
+    };
+    set(created, "Correct-horse-7-battery");
+    set(
+        engine(&data_dir, Some(pepper(2))),
+        "Another-horse-8-battery",
+    );
+
+    let (code, said) = report(dir.path(), &data_dir, &yaml(2, Some(1)));
+
+    assert_eq!(code, Some(1), "{said}");
+    for part in [
+        "1 password(s): 1 with the active pepper 2, 0 without a pepper",
+        "earlier passwords: 1 password(s): 0 with the active pepper 2, 1 with pepper 1",
+        "can take one of them again",
+    ] {
+        assert!(said.contains(part), "'{part}' is missing in: {said}");
+    }
+    assert!(!said.contains("can be removed"), "{said}");
 }
 
 #[test]

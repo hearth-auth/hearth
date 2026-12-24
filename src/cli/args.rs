@@ -400,7 +400,7 @@ pub(crate) enum MigrateSource {
     },
     #[command(
         about = "Report how many passwords do not have the active pepper yet",
-        long_about = "Report how many passwords do not have the active pepper yet.\n\nRun it after you add or rotate `security.password.pepper` in `hearth.yaml`. It counts the stored passwords by pepper version, compares them with the configuration, and says whether `previous_version` and `previous_key_hex` can be removed. It changes no password: each one gets the active pepper at the user's next sign-in.\n\nThe command opens the store itself, so stop the server first, or run it on a copy.\n\nExit codes: 0 = every password has the active pepper, 1 = some do not, 2 = error."
+        long_about = "Report how many passwords do not have the active pepper yet.\n\nRun it after you add or rotate `security.password.pepper` in `hearth.yaml`. It counts the stored passwords by pepper version, and apart from them the earlier passwords that a password history keeps. It compares them with the file given in `--config`, which must be the one the server uses, and says whether `previous_version` and `previous_key_hex` can be removed. It changes no password: each one gets the active pepper at the user's next sign-in.\n\nThe command opens the store itself, so stop the server first, or run it on a copy.\n\nExit codes: 0 = every password has the active pepper and no earlier password needs the previous one, 1 = some do not, 2 = error."
     )]
     RotatePepper {
         #[arg(long, help = "Data directory of the Hearth store to audit")]

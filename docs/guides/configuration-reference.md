@@ -800,7 +800,13 @@ stop the server (or take a copy of its data directory) and run
 `hearth migrate rotate-pepper --data-dir <dir> --config hearth.yaml`. It counts the passwords of
 each pepper version and says when the `previous_*` fields can be removed. If you remove them
 earlier, the users that the report counts for the previous pepper can no longer sign in and need a
-password reset. Versions before 5.0.0 always reported 0 passwords and "Rotation complete": do not
+password reset. The command trusts the file you give it: use the one that the server runs with.
+
+The report counts the earlier passwords of a password history (`history_depth`) apart. A sign-in does
+not change them, so a user who never sets a new password keeps them with the old pepper. If you
+remove the `previous_*` fields then, sign-in still works, but these users can take one of those
+earlier passwords again. Whether to wait is your decision; the command says that the fields can go,
+and exits 0, only when both numbers are zero. Versions before 5.0.0 always reported 0 passwords and "Rotation complete": do not
 rely on their answer. In a cluster, use the
 [three steps](./clustering.md#settings-that-every-node-must-share) instead.
 

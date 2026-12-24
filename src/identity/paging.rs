@@ -1,8 +1,13 @@
 use crate::identity::IdentityError;
 
 #[must_use]
-pub fn credential_scan_prefix_for_migration() -> Vec<u8> {
+pub fn credential_prefix() -> Vec<u8> {
     crate::identity::keys::credential_scan_prefix()
+}
+
+#[must_use]
+pub fn credential_history_prefix() -> Vec<u8> {
+    crate::identity::keys::credential_history_scan_prefix()
 }
 
 pub const MAX_PAGE_SIZE: usize = crate::abuse::MAX_PAGE_SIZE;
