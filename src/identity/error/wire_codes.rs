@@ -65,6 +65,7 @@ impl IdentityError {
             Self::RealmRestoreRunning | Self::RealmRestoreLost => {
                 Some("HEARTH_REALM_RESTORE_RUNNING")
             }
+            Self::RealmImportUnfinished => Some("HEARTH_REALM_IMPORT_UNFINISHED"),
 
             Self::InvalidInput { .. } | Self::InvalidAttribute { .. } | Self::MfaCannotBeMet => {
                 Some("HEARTH_INVALID_INPUT")

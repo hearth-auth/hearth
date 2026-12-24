@@ -113,7 +113,7 @@ hearth migrate auth0 \
 | `--config <path>` | Read `security.key_encryption_key` from this `hearth.yaml`. `HEARTH_KEK` takes precedence. |
 | `--dry-run` | Validate without writing. |
 
-An import that stops half way is not live: the realm stays suspended until the last record is written. Run the same command again. It deletes the unfinished realm and imports everything from the start. It never deletes another realm: when a finished import, a realm that you unsuspended, or any other realm has the name, the command stops, names the realm and writes nothing.
+An import that stops half way is not live: the realm stays suspended until the last record is written. Run the same command again. It deletes the unfinished realm and imports everything from the start. To give up the import instead, take the realm out of `hearth.yaml`, reload Hearth and delete the realm. The unfinished realm cannot be unsuspended (`409`, `HEARTH_REALM_IMPORT_UNFINISHED`). It never deletes another realm: when a finished import or any other realm has the name, the command stops, names the realm and writes nothing.
 
 The command ends with exit code 1 when a user, an application or a role assignment in the file failed. The rest is imported, and the warnings name each failure.
 
