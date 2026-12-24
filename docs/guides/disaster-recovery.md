@@ -396,6 +396,10 @@ live scrape means that node accepts no writes. Alert on presence, not on value:
 it. In a cluster, `/readyz` already removed the node from the load balancer, so
 a restart is not a further outage.
 
+Until that restart, a read on this node can still return the row of the write that failed, although
+its caller got an error. The restart reads the log again: a row that was written only in part is
+gone, and a row that reached the disk in full can stay.
+
 A fence that returns after the restart means the device is rejecting writes.
 Follow **Partial WAL header** above: move the data directory to known-good
 storage.
