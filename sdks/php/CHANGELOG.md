@@ -17,6 +17,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   advisory (generated clients sending every configured credential for operations with
   alternative security schemes) does not reach the generated admin client, which defines a
   single bearer scheme.
+- **Generated admin client written by `jane-php/open-api-3` 7.14.5** — it refuses a path
+  parameter of `.` or `..`, which the HTTP client would resolve to a path outside the
+  admin API, and always sends a string body as it is. Before, a short string body that
+  named an existing file was replaced by the content of that file.
 - **Access-token audience is always checked** — `HearthClient::verifyToken()` and
   `TokenVerifier` require `aud` to contain the expected audience (RFC 9068 §4): the new
   `audience` named argument of `HearthClient` (and third argument of `TokenVerifier`),
