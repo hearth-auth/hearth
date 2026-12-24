@@ -475,6 +475,9 @@ impl Progress {
 
 const COPYING_MARKER: &[u8] = b"copying";
 const COPIED_MARKER: &[u8] = b"copied";
+const WAS_IN_BOTH_REALMS: &str = "the user was in both realms since an earlier run stopped; the \
+     password and second factors of the destination realm count, and a later change of them in \
+     the source realm is lost";
 const DONE_MARKER: &[u8] = b"done";
 const TAKEN: &str = "a user with this address or ID was created in the destination realm just now";
 
@@ -551,6 +554,7 @@ impl UserMove<'_> {
         if progress == Progress::Copied {
             if self.opts.move_semantics {
                 follow_the_source(self.engine, self.access, self.dst, &user, report)?;
+                report.add_notes(&user, vec![WAS_IN_BOTH_REALMS.to_string()]);
             }
         } else {
             if taken_in_destination(self.storage, self.dst, &user)
@@ -668,7 +672,10 @@ impl UserMove<'_> {
         self.engine
             .remove_moved_user(self.src, user_id)
             .map_err(|e| {
-                format!("the user is in the destination but was not removed from the source: {e}")
+                format!(
+                    "the user is in both realms now, and the account in the destination realm \
+                     counts, because the one in the source was not removed: {e}"
+                )
             })
     }
 

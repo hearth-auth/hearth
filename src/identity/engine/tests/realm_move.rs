@@ -1097,8 +1097,14 @@ fn a_move_that_stopped_half_way_starts_again_from_the_source_as_it_is_now() {
             "{when}: {second:?}"
         );
         assert!(!portal.in_source(), "{when}");
+        let told = second
+            .not_copied
+            .iter()
+            .any(|note| note.contains("was in both realms") && note.contains("password"));
+        assert_eq!(told, copied, "{when}: {second:?}");
         if copied {
             whole += 1;
+            assert!(portal.password_works("first-Password-1!"), "{when}");
         } else {
             half += 1;
             assert!(!portal.password_works("first-Password-1!"), "{when}");
@@ -1151,10 +1157,11 @@ fn what_changed_in_the_source_after_the_copy_is_not_lost_without_a_word() {
         .expect("read")
         .expect("the user is in the destination");
     assert_eq!(moved.status(), UserStatus::Disabled);
-    let [note] = &report.not_copied[..] else {
+    let [note, in_both] = &report.not_copied[..] else {
         panic!("{report:?}");
     };
     assert!(note.contains("'added-later'"), "{note}");
+    assert!(in_both.contains("was in both realms"), "{in_both}");
     assert!(!note.contains("billing"), "{note}");
     assert!(!portal.in_source());
 }
