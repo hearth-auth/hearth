@@ -390,7 +390,7 @@ hearth realm create
 hearth app create --server <url> --realm-id <uuid> --name <name> --redirect-uri <url> --token <admin-bearer-token>
 hearth migrate keycloak --file <export.json> [--data-dir <path>] [--config <path>] [--realm <uuid>] [--dry-run]
 hearth migrate auth0 --file <bundle.json> [--data-dir <path>] [--config <path>] [--realm <uuid>] [--dry-run]
-hearth migrate rotate-pepper --data-dir <path> [--summary-only]
+hearth migrate rotate-pepper --data-dir <path> --config <path> [--summary-only]
 hearth config validate [<path>]            # defaults to ./hearth.yaml
 hearth config example [-o <path>]          # print an annotated hearth.yaml
 hearth config reload [--config <path>] [--pid-file <path>]   # hot reload: SIGHUP via the PID file

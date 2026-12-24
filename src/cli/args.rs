@@ -399,12 +399,19 @@ pub(crate) enum MigrateSource {
         dry_run: bool,
     },
     #[command(
-        about = "Audit and report on credentials that need Argon2 pepper rotation",
-        long_about = "Audit and report on credentials that need Argon2 pepper rotation.\n\nAfter adding or rotating `security.password.pepper` in `hearth.yaml`, run this command to see how many credentials still carry an older (or absent) pepper version.  Actual re-hashing is performed lazily on each user's next successful login — no passwords are modified here.\n\nExit codes: 0 = all credentials current, 1 = rotation pending, 2 = error opening the data store."
+        about = "Report how many passwords do not have the active pepper yet",
+        long_about = "Report how many passwords do not have the active pepper yet.\n\nRun it after you add or rotate `security.password.pepper` in `hearth.yaml`. It counts the stored passwords by pepper version, compares them with the configuration, and says whether `previous_version` and `previous_key_hex` can be removed. It changes no password: each one gets the active pepper at the user's next sign-in.\n\nThe command opens the store itself, so stop the server first, or run it on a copy.\n\nExit codes: 0 = every password has the active pepper, 1 = some do not, 2 = error."
     )]
     RotatePepper {
         #[arg(long, help = "Data directory of the Hearth store to audit")]
         data_dir: PathBuf,
+
+        #[arg(
+            short,
+            long,
+            help = "The server's `hearth.yaml`, read for `security.password.pepper`"
+        )]
+        config: PathBuf,
 
         #[arg(long, help = "Only report totals without listing per-realm details")]
         summary_only: bool,

@@ -777,10 +777,10 @@ When the `pepper` block is absent, no pepper is applied and behaviour is unchang
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `version` | integer | — (required) | Active pepper version. Embedded in each new credential's `pepper_version` so rotations can be tracked; run `hearth migrate rotate-pepper` to report how many credentials still carry an older version. |
+| `version` | integer | — (required) | Active pepper version. Embedded in each new credential's `pepper_version` so rotations can be tracked; run `hearth migrate rotate-pepper` to count the passwords of each version. |
 | `key_hex` | string | — (required) | Active pepper key: a 64-character lowercase hex string (32 bytes). The all-zero key (`0000…`) and keys shorter than 32 bytes are **rejected at startup**. Supply via env var (e.g. `${HEARTH_PASSWORD_PEPPER}`) to avoid storing the secret in the YAML file. |
 | `previous_version` | integer | — | Previous pepper version, set **only** during a rotation. Must be paired with `previous_key_hex`, and must differ from `version` (setting them equal is **rejected at startup**). Credentials carrying this version are still accepted on login and lazily re-hashed with the active key. |
-| `previous_key_hex` | string | — | Previous pepper key (64-char lowercase hex). Required iff `previous_version` is set. Remove both `previous_*` fields once the rotation grace window has elapsed. |
+| `previous_key_hex` | string | — | Previous pepper key (64-char lowercase hex). Required iff `previous_version` is set. Remove both `previous_*` fields when `hearth migrate rotate-pepper` says that they can go. |
 
 ```yaml
 security:
@@ -795,10 +795,13 @@ security:
 
 **Rotation procedure:** move the current `version`/`key_hex` to
 `previous_version`/`previous_key_hex`, install the new key as `version`/`key_hex`,
-restart, then run `hearth migrate rotate-pepper --data-dir <dir>` to monitor how
-many credentials remain on the old pepper. Re-hashing happens lazily on each user's
-next successful login. Once the report reaches zero (or the grace window ends),
-drop the `previous_*` fields. In a cluster, use the
+and restart. Each password gets the new pepper at the user's next sign-in. To see how far that is,
+stop the server (or take a copy of its data directory) and run
+`hearth migrate rotate-pepper --data-dir <dir> --config hearth.yaml`. It counts the passwords of
+each pepper version and says when the `previous_*` fields can be removed. If you remove them
+earlier, the users that the report counts for the previous pepper can no longer sign in and need a
+password reset. Versions before 5.0.0 always reported 0 passwords and "Rotation complete": do not
+rely on their answer. In a cluster, use the
 [three steps](./clustering.md#settings-that-every-node-must-share) instead.
 
 #### `security.password.kdf`
