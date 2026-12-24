@@ -4,15 +4,17 @@ use std::sync::Arc;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine};
-use hearth::core::{Clock, FakeClock, IdpId, PageRequest, RealmId, Timestamp, UserId};
+use hearth::core::{ClientId, Clock, FakeClock, IdpId, PageRequest, RealmId, Timestamp, UserId};
 use hearth::identity::federation::{FederationSecret, IdpConfig, IdpKind};
+use hearth::identity::oidc::GeneratedClientSecret;
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    AuthenticationOptions, CleartextPassword, ClientExtensionResults, CompleteAuthenticationParams,
-    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmailBranding, EmailError,
-    EmailMessage, EmailSender, EmailService, EmbeddedIdentityEngine, IdentityConfig, IdentityError,
-    ImportUserRequest, MfaProof, PasswordPolicy, ProviderSignIn, RawCredential, RealmConfig,
-    RegistrationOptions, SessionContext, SignInMethod, UpdateRealmRequest, UserStatus,
+    ApplicationStatus, AuthenticationOptions, CleartextPassword, ClientExtensionResults,
+    CompleteAuthenticationParams, CreateRealmRequest, CreateUserRequest, CredentialConfig,
+    EmailBranding, EmailError, EmailMessage, EmailSender, EmailService, EmbeddedIdentityEngine,
+    IdentityConfig, IdentityError, ImportUserRequest, MfaProof, OAuthClient, PasswordPolicy,
+    ProviderSignIn, RawCredential, RealmConfig, RegisterClientRequest, RegistrationOptions,
+    SessionContext, SignInMethod, UpdateClientRequest, UpdateRealmRequest, UserStatus,
     WebAuthnAuthResult,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
@@ -1199,4 +1201,100 @@ fn a_sign_in_that_loses_its_link_gets_no_session() {
         found.is_some()
     });
     assert_eq!(live.count(), 0, "the session that was written is ended");
+}
+
+#[test]
+fn a_connector_changed_while_it_is_disabled_keeps_the_change() {
+    let f = Fixture::new();
+    let config = connector(&f);
+    let mut moved = config.clone();
+    moved.display_name = "Corp two".to_string();
+    f.before_next_write("fed:idp:", move |engine, _, _| {
+        engine.register_idp(&moved).unwrap();
+    });
+
+    f.engine.disable_idp(&f.realm, &config.id).unwrap();
+
+    f.storage.assert_hook_ran();
+    let row = format!("fed:idp:{}", config.id.as_uuid());
+    let stored = f.storage.get(&f.realm, row.as_bytes()).unwrap().unwrap();
+    let stored: IdpConfig = serde_json::from_slice(&stored).unwrap();
+    assert!(stored.disabled);
+    assert_eq!(stored.display_name, "Corp two");
+}
+
+fn application(f: &Fixture) -> OAuthClient {
+    let secret = GeneratedClientSecret::generate();
+    let request = RegisterClientRequest {
+        client_name: "app".to_string(),
+        redirect_uris: vec!["https://app.example.com/cb".to_string()],
+        grant_types: vec!["authorization_code".to_string()],
+        generated_client_secret: Some(secret),
+        ..RegisterClientRequest::default()
+    };
+    f.engine.register_client(&f.realm, &request).unwrap()
+}
+
+fn archive_before_the_write(f: &Fixture, client: &ClientId) {
+    let client = client.clone();
+    f.before_next_write("oauth:client:", move |engine, realm, _| {
+        let archive = UpdateClientRequest {
+            status: Some(ApplicationStatus::Archived),
+            ..UpdateClientRequest::default()
+        };
+        engine.update_client(realm, &client, &archive).unwrap();
+    });
+}
+
+fn renamed() -> UpdateClientRequest {
+    UpdateClientRequest {
+        client_name: Some("renamed".to_string()),
+        ..UpdateClientRequest::default()
+    }
+}
+
+#[test]
+fn an_application_archived_during_another_change_stays_archived() {
+    let f = Fixture::new();
+    let id = application(&f).client_id().clone();
+    archive_before_the_write(&f, &id);
+
+    let changed = f.engine.update_client(&f.realm, &id, &renamed()).unwrap();
+
+    f.storage.assert_hook_ran();
+    assert_eq!(changed.client_name(), "renamed");
+    assert_eq!(changed.status(), ApplicationStatus::Archived);
+    let stored = f.engine.get_client(&f.realm, &id).unwrap();
+    assert_eq!(stored, Some(changed));
+}
+
+#[test]
+fn an_application_archived_while_its_secret_is_renewed_stays_archived() {
+    let f = Fixture::new();
+    let before = application(&f);
+    let id = before.client_id().clone();
+    archive_before_the_write(&f, &id);
+
+    f.engine.regenerate_client_secret(&f.realm, &id).unwrap();
+
+    f.storage.assert_hook_ran();
+    let after = f.engine.get_client(&f.realm, &id).unwrap().unwrap();
+    assert_eq!(after.status(), ApplicationStatus::Archived);
+    assert_ne!(after, before);
+}
+
+#[test]
+fn an_application_deleted_during_another_change_stays_deleted() {
+    let f = Fixture::new();
+    let id = application(&f).client_id().clone();
+    let target = id.clone();
+    f.before_next_write("oauth:client:", move |engine, realm, _| {
+        engine.delete_client(realm, &target).unwrap();
+    });
+
+    let changed = f.engine.update_client(&f.realm, &id, &renamed());
+
+    f.storage.assert_hook_ran();
+    assert!(matches!(changed, Err(IdentityError::ClientNotFound)));
+    assert_eq!(f.engine.get_client(&f.realm, &id).unwrap(), None);
 }

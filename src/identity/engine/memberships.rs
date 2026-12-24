@@ -16,6 +16,7 @@ use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
 use super::access_cut::RowChange;
+use super::single_use::single_use_marker;
 use super::{audit_metadata, hex_encode, EmbeddedIdentityEngine};
 
 const MEMBERS_PER_WRITE: usize = 1_000;
@@ -591,24 +592,19 @@ impl EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        let id_key = keys::encode_invitation_id(&invitation_id);
-        self.storage
-            .put(realm_id, &id_key, &inv_bytes)
-            .map_err(Self::storage_err)?;
-
-        let token_key = keys::encode_invitation_token(&token_hash);
-        self.storage
-            .put(realm_id, &token_key, invitation_id.as_uuid().as_bytes())
-            .map_err(Self::storage_err)?;
-
-        self.storage
-            .put(realm_id, &dedup_key, invitation_id.as_uuid().as_bytes())
-            .map_err(Self::storage_err)?;
-
-        let list_key = keys::encode_invitation_list(&request.org_id, &invitation_id);
-        self.storage
-            .put(realm_id, &list_key, &[])
-            .map_err(Self::storage_err)?;
+        let id = invitation_id.as_uuid().as_bytes().to_vec();
+        let puts = [
+            (keys::encode_invitation_id(&invitation_id), inv_bytes),
+            (keys::encode_invitation_token(&token_hash), id.clone()),
+            (dedup_key.clone(), id),
+            (
+                keys::encode_invitation_list(&request.org_id, &invitation_id),
+                Vec::new(),
+            ),
+        ];
+        if !self.write_if(realm_id, &[Precondition::absent(dedup_key)], &puts, &[])? {
+            return Err(IdentityError::DuplicateInvitation);
+        }
 
         let ctx = AuditContext {
             actor: Actor::User(request.invited_by.clone()),
@@ -685,27 +681,22 @@ impl EmbeddedIdentityEngine {
         if invitation.status() != InvitationStatus::Pending {
             return Err(IdentityError::InvitationInvalid);
         }
-        if !self.claim_single_use(
-            realm_id,
-            &keys::encode_consumed_invitation(invitation_id),
-            invitation.expires_at(),
-        )? {
-            return Err(IdentityError::InvitationInvalid);
-        }
-
         invitation.set_revoked();
         let updated_bytes =
             serde_json::to_vec(&invitation).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
-        self.storage
-            .put(realm_id, &inv_key, &updated_bytes)
-            .map_err(Self::storage_err)?;
-
+        let consumed = keys::encode_consumed_invitation(invitation_id);
+        let mark = single_use_marker(invitation.expires_at()).to_vec();
         let dedup_key = keys::encode_invitation_org_email(invitation.org_id(), invitation.email());
-        self.storage
-            .delete(realm_id, &dedup_key)
-            .map_err(Self::storage_err)?;
+        if !self.write_if(
+            realm_id,
+            &[Precondition::absent(consumed.clone())],
+            &[(consumed, mark), (inv_key, updated_bytes)],
+            &[dedup_key],
+        )? {
+            return Err(IdentityError::InvitationInvalid);
+        }
 
         let ctx = AuditContext {
             actor: Actor::System,

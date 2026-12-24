@@ -103,26 +103,22 @@ impl RealmWebhookEngine for EmbeddedIdentityEngine {
     ) -> Result<crate::identity::Webhook, IdentityError> {
         self.require_active_realm(realm_id)?;
         use crate::identity::types::Webhook;
-        let existing = self
-            .get_webhook(realm_id, webhook_id)?
+        let key = keys::encode_webhook_id(webhook_id);
+        let (_, updated) = self
+            .modify_row(realm_id, &key, |webhook: &mut Webhook| {
+                *webhook = Webhook::new(
+                    webhook.id().clone(),
+                    realm_id.clone(),
+                    req.url.clone(),
+                    req.secret.clone(),
+                    req.events.clone(),
+                    req.enabled,
+                    webhook.created_at,
+                    self.clock.now(),
+                );
+                Ok(())
+            })?
             .ok_or(IdentityError::WebhookNotFound)?;
-        let now = self.clock.now();
-        let updated = Webhook::new(
-            existing.id().clone(),
-            realm_id.clone(),
-            req.url.clone(),
-            req.secret.clone(),
-            req.events.clone(),
-            req.enabled,
-            existing.created_at,
-            now,
-        );
-        let value = serde_json::to_vec(&updated).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(realm_id, &keys::encode_webhook_id(webhook_id), &value)
-            .map_err(|e| IdentityError::Storage(Box::new(e)))?;
         Ok(updated)
     }
 

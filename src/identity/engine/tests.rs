@@ -49,6 +49,7 @@ mod read_fence;
 mod access_cut_races;
 mod authorize_resource_consent;
 mod bulk_import;
+mod changes_at_once;
 mod client_assertion_audience;
 mod client_assertion_jti;
 mod client_assertion_presence;
