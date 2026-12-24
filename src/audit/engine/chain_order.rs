@@ -278,7 +278,7 @@ impl EmbeddedAuditEngine {
         realm_id: &RealmId,
         batch: &[EventAddress],
     ) -> Result<u64, AuditError> {
-        if self.storage.is_half_of_the_disk_reserve_used() {
+        if self.storage.is_a_quarter_of_the_disk_reserve_used() {
             return Err(AuditError::from(StorageError::DiskFull));
         }
         let _ending = crate::storage::ending_access();

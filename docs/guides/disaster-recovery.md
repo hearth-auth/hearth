@@ -425,13 +425,14 @@ so that a full disk does not fence the WAL.
 | Removing a role, a member, a passkey, a provider or a webhook; an update that only takes permissions, scopes or exchange clients away | |
 | Audit retention, and the regular removal of expired sessions, codes and tokens | |
 
-Flushing is never refused. A compaction writes a copy of the files that it merges, so it is left out when
-the copy does not fit, and it always leaves half of the reserve for sign-outs and the other lines
-of the table. The log says once `SST files were not merged`. Audit retention needs some space itself until the next
-compaction, so it stops when half of the reserve is used and leaves the rest for the other lines of
-the table. The log then says `audit prune: prune failed` with the reason. The next run goes on where it
-stopped once there is space again. If the log keeps saying this, give the volume more space:
-compaction needs free space for its copy.
+Flushing is never refused. A compaction writes a copy of the files that it merges. It is left out when the
+copy does not fit, and it stops when half of the reserve is used. The log then says once
+`SST files were not merged`.
+
+Audit retention needs some space itself until the next compaction, so it stops earlier, when a quarter
+of the reserve is used. The log then says `audit prune: prune failed` with the reason. The next run
+goes on where it stopped once there is space again. If the log keeps saying this, give the volume
+more space: compaction needs free space for its copy.
 
 ### How to detect it
 

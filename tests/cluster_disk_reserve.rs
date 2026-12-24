@@ -171,14 +171,14 @@ async fn a_leader_with_an_almost_full_disk_records_removals_from_every_node() {
     let audit = Arc::clone(&audits[follower.expect("a follower")]);
     let (pruner, realm) = (Arc::clone(&audit), of_realm.clone());
     let refused = blocking(move || pruner.prune_oldest(&realm, 5)).await;
-    let refused = refused.expect_err("a prune leaves half of the reserve");
+    let refused = refused.expect_err("a prune leaves three quarters of the reserve");
     assert!(is_refused_for_space(&refused), "{refused}");
 
     let leader = cluster.leader();
     leader.free_space.store(51 << 20, Ordering::SeqCst);
     poll::eventually(Duration::from_secs(20), async || {
-        let half_used = leader.storage.is_half_of_the_disk_reserve_used();
-        let expected = leader.storage.is_disk_full() && !half_used;
+        let quarter_used = leader.storage.is_a_quarter_of_the_disk_reserve_used();
+        let expected = leader.storage.is_disk_full() && !quarter_used;
         expected.then_some(()).ok_or("three quarters are free")
     })
     .await;
