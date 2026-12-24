@@ -71,6 +71,14 @@ impl TestCluster {
     }
 
     async fn build_with_write_timeout(n: usize, write_timeout_ms: Option<u64>) -> Self {
+        Self::build_with_limits(n, write_timeout_ms, Some(10_000)).await
+    }
+
+    async fn build_with_limits(
+        n: usize,
+        write_timeout_ms: Option<u64>,
+        read_lag_threshold_ms: Option<u64>,
+    ) -> Self {
         let tempdir = tempfile::tempdir().expect("tempdir");
         let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), n);
         let ports: Vec<u16> = (0..n).map(|_| free_port()).collect();
@@ -97,7 +105,7 @@ impl TestCluster {
                 tls_cert_path: cert_path,
                 tls_key_path: key_path,
                 tls_ca_cert_path: ca_path.clone(),
-                read_lag_threshold_ms: Some(10_000),
+                read_lag_threshold_ms,
                 write_timeout_ms,
                 experimental_opt_in: true,
                 join_existing: false,
@@ -342,6 +350,10 @@ async fn cluster_with_committed_baseline(
     let _ = tracing_subscriber::fmt::try_init();
 
     let cluster = TestCluster::build_with_write_timeout(3, write_timeout_ms).await;
+    commit_baseline(cluster, n).await
+}
+
+async fn commit_baseline(cluster: TestCluster, n: u32) -> (TestCluster, u64, u64) {
     let leader_id = cluster.wait_for_leader(Duration::from_secs(15)).await;
     let realm = baseline_realm();
 
@@ -366,6 +378,10 @@ async fn cluster_with_committed_baseline(
                  applied {seen:?}"
             )
         })
+    })
+    .await;
+    poll::eventually(Duration::from_secs(15), async || {
+        cluster.engine_for(leader_id).get(&realm, b"base0").await
     })
     .await;
     (cluster, leader_id, applied)
@@ -845,34 +861,47 @@ async fn a_write_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
     cluster.shutdown();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn an_event_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
-    let (cluster, leader_id, _) = cluster_with_committed_baseline(None, 1).await;
-    let follower_id = cluster.peers_of(leader_id)[0];
+fn audit_on_leader_and_follower(
+    cluster: &TestCluster,
+    leader_id: u64,
+    follower_id: u64,
+) -> (Arc<EmbeddedAuditEngine>, Arc<EmbeddedAuditEngine>) {
     let audit_on = |node| {
         let engine = cluster.engine_for(node);
         let storage: Arc<dyn StorageEngine> =
             Arc::new(ClusterStorageAdapter::new(Arc::clone(engine)));
         Arc::new(EmbeddedAuditEngine::new(storage, Arc::new(SystemClock)))
     };
-    let on_leader: Arc<dyn AuditChainWriter> = audit_on(leader_id);
+    let on_leader = audit_on(leader_id);
+    let writer: Arc<dyn AuditChainWriter> = Arc::clone(&on_leader) as _;
     cluster
         .engine_for(leader_id)
-        .set_audit_chain_writer(&on_leader);
-    let audit = audit_on(follower_id);
-    let too_late =
-        || hearth::metrics::metrics().forwarded_writes(ForwardedWriteOutcomeLabel::TooLate);
-    let refused_before = too_late();
-    plant_a_stale_stamp(&cluster, leader_id, follower_id).await;
+        .set_audit_chain_writer(&writer);
+    (on_leader, audit_on(follower_id))
+}
 
-    let event = CreateAuditEvent {
+fn a_user_created_event() -> CreateAuditEvent {
+    CreateAuditEvent {
         realm_id: baseline_realm(),
         actor: "system".to_string(),
         action: AuditAction::UserCreated,
         resource_type: "user".to_string(),
         resource_id: "u-1".to_string(),
         metadata: None,
-    };
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_event_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
+    let (cluster, leader_id, _) = cluster_with_committed_baseline(None, 1).await;
+    let follower_id = cluster.peers_of(leader_id)[0];
+    let (_on_leader, audit) = audit_on_leader_and_follower(&cluster, leader_id, follower_id);
+    let too_late =
+        || hearth::metrics::metrics().forwarded_writes(ForwardedWriteOutcomeLabel::TooLate);
+    let refused_before = too_late();
+    plant_a_stale_stamp(&cluster, leader_id, follower_id).await;
+
+    let event = a_user_created_event();
     let append = tokio::spawn(async move { audit.append(&event) });
     poll::eventually(Duration::from_secs(10), async || {
         match too_late() - refused_before {
@@ -886,6 +915,46 @@ async fn an_event_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
         .await
         .expect("join")
         .expect("the event goes through with the next stamp");
+    assert_eq!(written.resource_id, "u-1");
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_event_that_reaches_a_leader_before_its_followers_answer_is_sent_to_it_again() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let cluster = TestCluster::build_with_limits(3, None, None).await;
+    let (cluster, leader_id, _) = commit_baseline(cluster, 1).await;
+    let peers = cluster.peers_of(leader_id);
+    let (_on_leader, audit) = audit_on_leader_and_follower(&cluster, leader_id, peers[0]);
+    let forwards = &cluster.faults[cluster.pos_of(peers[0])];
+    let sent_before = forwards.forwards_sent(leader_id);
+    let heartbeats = &cluster.faults[cluster.pos_of(leader_id)];
+    for peer in &peers {
+        heartbeats.isolate(*peer);
+    }
+    let leader = cluster.engine_for(leader_id);
+    poll::eventually(Duration::from_secs(5), async || {
+        match leader.get(&baseline_realm(), b"base0").await {
+            Err(ClusterError::ReadsFenced { .. }) => Ok(()),
+            other => Err(format!("the leader still reads: {other:?}")),
+        }
+    })
+    .await;
+
+    let append = tokio::spawn(async move { audit.append(&a_user_created_event()) });
+    poll::eventually(Duration::from_secs(5), async || {
+        match forwards.forwards_sent(leader_id) - sent_before {
+            0 => Err("the event is not sent yet"),
+            _ => Ok(()),
+        }
+    })
+    .await;
+    heartbeats.heal_all();
+
+    let written = append
+        .await
+        .expect("join")
+        .expect("the leader still leads, so the event goes to it again");
     assert_eq!(written.resource_id, "u-1");
     cluster.shutdown();
 }

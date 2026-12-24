@@ -99,11 +99,14 @@ Evidence:
   answer. A refusal is "not written": the follower waits for a newer stamp and sends the write
   again within its own deadline, or answers **unavailable**; a membership change is sent again
   once. Right after an election a follower
-  waits for the first `AppendEntries` of the new leader before it forwards. Tests
+  waits for the first `AppendEntries` of the new leader before it forwards. An audited write can
+  still arrive before the new leader may read, because no quorum has answered it yet. The leader
+  answers that one like a late write, so the follower sends it to the same leader again. Tests
   (`tests/cluster_grpc_loopback.rs`):
   `a_forwarded_write_delivered_after_its_caller_gave_up_is_not_written`,
   `a_forwarded_membership_change_delivered_after_its_caller_gave_up_changes_nothing`,
   `a_write_refused_as_too_late_is_sent_again_with_a_newer_stamp`,
+  `an_event_that_reaches_a_leader_before_its_followers_answer_is_sent_to_it_again`,
   `a_membership_change_refused_as_too_late_is_sent_again_with_a_newer_stamp`.
 - **W3, a request that has written.** Most requests write more than once: the change, then its
   audit event, sometimes a clean-up. When the node loses the cluster in between, the answer is
