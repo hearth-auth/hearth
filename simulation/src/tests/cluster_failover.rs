@@ -221,10 +221,11 @@ impl TestCluster {
             let log_db_path = dir.path().join("raft.db");
             let data_dir = dir.path().join("data");
 
-            let log_store = HearthLogStore::open(&log_db_path).expect("log store");
             let storage_config = StorageConfig::dev(data_dir.clone());
             let storage =
                 Arc::new(EmbeddedStorageEngine::open(storage_config).expect("storage engine"));
+            let log_store =
+                HearthLogStore::open(&log_db_path, &storage.sealed_files()).expect("log store");
             let sm = HearthStateMachine::new(Arc::clone(&storage)).expect("state machine");
             let factory =
                 InMemoryNetworkFactory::new(id, Arc::clone(&registry), Arc::clone(&partitioned));
@@ -697,11 +698,14 @@ async fn simulation_rolling_restart_zero_errors() {
         })
         .await;
 
-        let log_store =
-            HearthLogStore::open(&cluster.nodes[restart_pos].log_db_path).expect("reopen log");
         let storage_config = StorageConfig::dev(cluster.nodes[restart_pos].data_dir.clone());
         let storage =
             Arc::new(EmbeddedStorageEngine::open(storage_config).expect("reopen storage"));
+        let log_store = HearthLogStore::open(
+            &cluster.nodes[restart_pos].log_db_path,
+            &storage.sealed_files(),
+        )
+        .expect("reopen log");
         let sm = HearthStateMachine::new(Arc::clone(&storage)).expect("state machine");
         let factory = InMemoryNetworkFactory::new(
             restart_id,
@@ -860,11 +864,15 @@ async fn simulation_restart_after_log_purge() {
     .await;
 
     let restart_id = cluster.crash_node(follower).await;
-    let log_store = HearthLogStore::open(&cluster.nodes[follower].log_db_path).expect("reopen log");
     let storage = Arc::new(
         EmbeddedStorageEngine::open(StorageConfig::dev(cluster.nodes[follower].data_dir.clone()))
             .expect("reopen storage"),
     );
+    let log_store = HearthLogStore::open(
+        &cluster.nodes[follower].log_db_path,
+        &storage.sealed_files(),
+    )
+    .expect("reopen log");
     let sm = HearthStateMachine::new(Arc::clone(&storage)).expect("state machine");
     let factory = InMemoryNetworkFactory::new(
         restart_id,
@@ -1001,7 +1009,7 @@ async fn a_learner_killed_during_its_snapshot_install_restarts(kill: InstallKill
             Arc::clone(&cluster.registry),
             Arc::clone(&cluster.partitioned),
         ),
-        HearthLogStore::open(&log_db_path).expect("learner log"),
+        HearthLogStore::open(&log_db_path, &storage.sealed_files()).expect("learner log"),
         HearthStateMachine::new(Arc::clone(&storage)).expect("learner state machine"),
     )
     .await
@@ -1028,10 +1036,12 @@ async fn a_learner_killed_during_its_snapshot_install_restarts(kill: InstallKill
     cluster.unregister(id);
     let _ = learner.shutdown().await;
     drop(learner);
+    let sealed_files = storage.sealed_files();
     drop(storage);
 
     let marker = data_dir.join(crate::RESTORE_MARKER);
-    let mut log_store = HearthLogStore::open(&log_db_path).expect("reopen learner log");
+    let mut log_store =
+        HearthLogStore::open(&log_db_path, &sealed_files).expect("reopen learner log");
     let vote = log_store.read_vote().await.expect("vote");
     let log_state = log_store.get_log_state().await.expect("log state");
     match kill {

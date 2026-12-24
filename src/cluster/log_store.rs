@@ -7,15 +7,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use openraft::storage::{LogFlushed, LogState, RaftLogReader, RaftLogStorage};
 use openraft::{Entry, LogId, StorageError, StorageIOError, Vote};
-use redb::{Database, ReadableTable, TableDefinition};
+use redb::ReadableTable;
 use tokio::sync::Notify;
 use tracing::{debug, trace};
 
+use crate::cluster::log_file::{self, LogFile, DATA_KEY_TABLE, LOG_TABLE, META_TABLE};
 use crate::cluster::types::{ClusterId, HearthRaftConfig, StoreDigest};
-use crate::storage::{Fs, RealFs};
-
-const LOG_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("raft_log");
-const META_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("raft_meta");
+use crate::storage::SealedFiles;
 
 const KEY_VOTE: &str = "vote";
 const KEY_LAST_PURGED: &str = "last_purged";
@@ -37,53 +35,9 @@ fn read_err(e: impl std::error::Error + Send + Sync + 'static) -> StorageError<u
     }
 }
 
-struct Inner {
-    db: Database,
-}
+type Inner = LogFile;
 
 impl Inner {
-    fn open(path: &Path) -> Result<Self, redb::DatabaseError> {
-        if !path.try_exists()? {
-            let unfinished = path.with_extension("db.new");
-            match std::fs::remove_file(&unfinished) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => drop(Self::open_or_create(&unfinished)?),
-            }
-            RealFs.rename(&unfinished, path)?;
-            if let Some(dir) = path.parent() {
-                RealFs.sync_dir(dir)?;
-            }
-        }
-        Self::open_or_create(path)
-    }
-
-    fn open_or_create(path: &Path) -> Result<Self, redb::DatabaseError> {
-        let db = Database::create(path)?;
-        let txn = db.begin_write().map_err(|e| {
-            redb::DatabaseError::Storage(redb::StorageError::Io(std::io::Error::other(
-                e.to_string(),
-            )))
-        })?;
-        {
-            txn.open_table(LOG_TABLE).map_err(|e| {
-                redb::DatabaseError::Storage(redb::StorageError::Io(std::io::Error::other(
-                    e.to_string(),
-                )))
-            })?;
-            txn.open_table(META_TABLE).map_err(|e| {
-                redb::DatabaseError::Storage(redb::StorageError::Io(std::io::Error::other(
-                    e.to_string(),
-                )))
-            })?;
-        }
-        txn.commit().map_err(|e| {
-            redb::DatabaseError::Storage(redb::StorageError::Io(std::io::Error::other(
-                e.to_string(),
-            )))
-        })?;
-        Ok(Self { db })
-    }
-
     fn write_meta(&self, key: &str, value: &[u8]) -> Result<(), StorageError<u64>> {
         let txn = self
             .db
@@ -134,15 +88,63 @@ impl Inner {
             .range(range.clone())
             .map_err(|e| read_err(redb::StorageError::Io(std::io::Error::other(e.to_string()))))?
         {
-            let (_, v) = result.map_err(|e| {
+            let (index, v) = result.map_err(|e| {
                 read_err(redb::StorageError::Io(std::io::Error::other(e.to_string())))
             })?;
-            let entry: Entry<HearthRaftConfig> =
-                serde_json::from_slice(v.value()).map_err(read_err)?;
+            let entry = self.read_entry(index.value(), v.value())?;
             entries.push(entry);
         }
         trace!(count = entries.len(), range = ?range, "read log entries");
         Ok(entries)
+    }
+
+    fn read_entry(
+        &self,
+        index: u64,
+        row: &[u8],
+    ) -> Result<Entry<HearthRaftConfig>, StorageError<u64>> {
+        let plain = self.seal.open(index, row).map_err(read_err)?;
+        serde_json::from_slice(&plain).map_err(read_err)
+    }
+
+    fn append(
+        &mut self,
+        entries: impl IntoIterator<Item = Entry<HearthRaftConfig>>,
+    ) -> Result<(), StorageError<u64>> {
+        let written = self.write_entries(entries);
+        if written.is_err() {
+            self.seal.forget_current_key();
+        }
+        written
+    }
+
+    fn write_entries(
+        &mut self,
+        entries: impl IntoIterator<Item = Entry<HearthRaftConfig>>,
+    ) -> Result<(), StorageError<u64>> {
+        let txn = self
+            .db
+            .begin_write()
+            .map_err(|e| io_err(redb::Error::from(e)))?;
+        {
+            let mut table = txn
+                .open_table(LOG_TABLE)
+                .map_err(|e| io_err(redb::Error::from(e)))?;
+            let mut keys = txn
+                .open_table(DATA_KEY_TABLE)
+                .map_err(|e| io_err(redb::Error::from(e)))?;
+            self.seal.begin(&table, &mut keys).map_err(io_err)?;
+            for entry in entries {
+                let index = entry.log_id.index;
+                let plain = serde_json::to_vec(&entry).map_err(io_err)?;
+                let row = self.seal.seal(index, plain).map_err(io_err)?;
+                table.insert(index, row.as_slice()).map_err(|e| {
+                    io_err(redb::StorageError::Io(std::io::Error::other(e.to_string())))
+                })?;
+                trace!(index, "appended log entry");
+            }
+        }
+        txn.commit().map_err(|e| io_err(redb::Error::from(e)))
     }
 
     fn last_log_id(&self) -> Result<Option<LogId<u64>>, StorageError<u64>> {
@@ -157,9 +159,8 @@ impl Inner {
             .last()
             .map_err(|e| read_err(redb::StorageError::Io(std::io::Error::other(e.to_string()))))?
         {
-            let (_, v) = result;
-            let entry: Entry<HearthRaftConfig> =
-                serde_json::from_slice(v.value()).map_err(read_err)?;
+            let (index, v) = result;
+            let entry = self.read_entry(index.value(), v.value())?;
             return Ok(Some(entry.log_id));
         }
         Ok(None)
@@ -182,8 +183,8 @@ pub struct HearthLogStore {
 }
 
 impl HearthLogStore {
-    pub fn open(path: &Path) -> Result<Self, redb::DatabaseError> {
-        let inner = Inner::open(path)?;
+    pub fn open(path: &Path, files: &SealedFiles) -> Result<Self, crate::storage::StorageError> {
+        let inner = log_file::open(path, files)?;
         debug!(path = %path.display(), "HearthLogStore opened");
         Ok(Self {
             inner: Arc::new(Mutex::new(inner)),
@@ -197,16 +198,12 @@ impl HearthLogStore {
 
     #[cfg(test)]
     pub(crate) fn append_for_test(&self, entries: &[openraft::Entry<HearthRaftConfig>]) {
-        let inner = self.inner.lock().unwrap();
-        let txn = inner.db.begin_write().unwrap();
-        {
-            let mut table = txn.open_table(LOG_TABLE).unwrap();
-            for entry in entries {
-                let bytes = serde_json::to_vec(entry).unwrap();
-                table.insert(entry.log_id.index, bytes.as_slice()).unwrap();
-            }
-        }
-        txn.commit().unwrap();
+        self.inner.lock().unwrap().append(entries.to_vec()).unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_data_key_for_test(&self) {
+        self.inner.lock().unwrap().seal.forget_current_key();
     }
 
     pub fn cluster_identity(&self) -> Result<Arc<ClusterIdentity>, StorageError<u64>> {
@@ -533,25 +530,8 @@ impl RaftLogStorage<HearthRaftConfig> for HearthLogStore {
         I: IntoIterator<Item = Entry<HearthRaftConfig>> + Send,
         I::IntoIter: Send,
     {
-        let inner = self.inner.lock_or_refuse().map_err(io_err)?;
-        let txn = inner
-            .db
-            .begin_write()
-            .map_err(|e| io_err(redb::Error::from(e)))?;
-        {
-            let mut table = txn
-                .open_table(LOG_TABLE)
-                .map_err(|e| io_err(redb::Error::from(e)))?;
-            for entry in entries {
-                let index = entry.log_id.index;
-                let bytes = serde_json::to_vec(&entry).map_err(io_err)?;
-                table.insert(index, bytes.as_slice()).map_err(|e| {
-                    io_err(redb::StorageError::Io(std::io::Error::other(e.to_string())))
-                })?;
-                trace!(index, "appended log entry");
-            }
-        }
-        txn.commit().map_err(|e| io_err(redb::Error::from(e)))?;
+        let mut inner = self.inner.lock_or_refuse().map_err(io_err)?;
+        inner.append(entries)?;
         callback.log_io_completed(Ok(()));
         Ok(())
     }
@@ -648,7 +628,8 @@ mod tests {
     }
 
     fn open_store(path: &Path) -> HearthLogStore {
-        HearthLogStore::open(path).expect("open store")
+        HearthLogStore::open(path, &SealedFiles::for_tests(path.parent().unwrap()))
+            .expect("open store")
     }
 
     #[tokio::test]
@@ -780,16 +761,7 @@ mod tests {
     }
 
     fn append_entries_with_signal(store: &mut HearthLogStore, entries: &[Entry<HearthRaftConfig>]) {
-        let inner = store.inner.lock().unwrap();
-        let txn = inner.db.begin_write().unwrap();
-        {
-            let mut table = txn.open_table(LOG_TABLE).unwrap();
-            for entry in entries {
-                let bytes = serde_json::to_vec(entry).unwrap();
-                table.insert(entry.log_id.index, bytes.as_slice()).unwrap();
-            }
-        }
-        txn.commit().unwrap();
+        store.append_for_test(entries);
     }
 
     const A: ClusterId = ClusterId::new(uuid::Uuid::from_u128(0xA));

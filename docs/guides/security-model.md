@@ -199,7 +199,7 @@ client configurations, and read the audit log for that realm.
 
 **Compromised host (disk/memory access without root)**
 
-- All data written to disk (WAL and SST files) is encrypted using AES-256-GCM with a
+- The records written to disk (WAL and SST files, Raft snapshots and the Raft log) are encrypted using AES-256-GCM with a
   three-tier key hierarchy: host key → KEK → per-file DEK. A read of raw disk files
   yields ciphertext only.
 - The middle tier is **one KEK for the whole deployment**, not one per realm. The key
