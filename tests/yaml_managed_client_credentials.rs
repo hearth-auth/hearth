@@ -351,6 +351,15 @@ fn an_invalid_logout_uri_or_origin_fails_the_check() {
     for (key, value) in [
         ("backchannel_logout_uri", "\"javascript:alert(1)\""),
         ("frontchannel_logout_uri", "\"http://svc.example.com/fc\""),
+        ("post_logout_redirect_uris", "[\"javascript:alert(1)\"]"),
+        (
+            "post_logout_redirect_uris",
+            "[\"https://svc.example.com/lo#x\"]",
+        ),
+        (
+            "post_logout_redirect_uris",
+            "[\"http://svc.example.com/lo\"]",
+        ),
         ("cors_origins", "[\"svc.example.com\"]"),
         ("cors_origins", "[\"*\"]"),
         ("cors_origins", "[\"https://*.example.com\"]"),

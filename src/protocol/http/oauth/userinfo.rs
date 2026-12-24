@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
 
-use crate::core::{RealmId, UserId};
+use crate::core::UserId;
 
 use super::super::{
     extract_realm_id, identity_error_to_response, validate_user_token_with_dpop, AppState,
@@ -102,15 +102,7 @@ pub(super) async fn me_permissions(
             .into_response();
     };
 
-    let requested = match requested_permissions_org(
-        &state,
-        &realm_id,
-        &user_id,
-        claims.oid.as_deref(),
-        &params,
-    )
-    .await
-    {
+    let requested = match requested_permissions_org(claims.oid.as_deref(), &params) {
         Ok(org) => org,
         Err(resp) => return resp,
     };
@@ -152,15 +144,13 @@ fn parse_org_id(raw: &str) -> Option<crate::core::OrganizationId> {
         .map(crate::core::OrganizationId::new)
 }
 
-async fn requested_permissions_org(
-    state: &AppState,
-    realm_id: &RealmId,
-    user_id: &UserId,
+fn requested_permissions_org(
     token_org: Option<&str>,
     params: &std::collections::HashMap<String, String>,
 ) -> Result<Option<crate::core::OrganizationId>, Response> {
+    let token_oid = token_org.and_then(parse_org_id);
     match params.get("org_id") {
-        None => Ok(token_org.and_then(parse_org_id)),
+        None => Ok(token_oid),
         Some(raw) => {
             let Some(org) = parse_org_id(raw) else {
                 return Err((
@@ -172,17 +162,17 @@ async fn requested_permissions_org(
                 )
                     .into_response());
             };
-            match state.identity.get_membership(realm_id, &org, user_id).await {
-                Ok(Some(_)) => Ok(Some(org)),
-                Ok(None) | Err(crate::identity::IdentityError::OrganizationNotFound) => Err((
+            if token_oid.as_ref() == Some(&org) {
+                Ok(token_oid)
+            } else {
+                Err((
                     StatusCode::FORBIDDEN,
                     Json(serde_json::json!({
                         "error": "forbidden",
-                        "error_description": "not a member of this organization",
+                        "error_description": "permissions resolve only for the token's own organization context",
                     })),
                 )
-                    .into_response()),
-                Err(e) => Err(identity_error_to_response(&e).into_response()),
+                    .into_response())
             }
         }
     }
