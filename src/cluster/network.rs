@@ -35,7 +35,7 @@ use crate::cluster::rpc::{
     InstallSnapshotRequest as GrpcIsr, VoteRequest as GrpcVr,
 };
 use crate::cluster::types::{FollowerStamp, ForwardDeadline, HearthNode, HearthRaftConfig};
-use crate::cluster::wire::{self, APPEND_BATCH_BYTES, MAX_PEER_MESSAGE_BYTES};
+use crate::cluster::wire::{self, APPEND_BATCH_BYTES, BATCH_STEP_BYTES, MAX_PEER_MESSAGE_BYTES};
 
 const PEER_PING_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -472,6 +472,7 @@ impl RaftNetworkFactory<HearthRaftConfig> for HearthNetworkFactory {
             reported_older_build: std::sync::atomic::AtomicBool::new(false),
             refusals: RefusalReporter::new(self.removal.clone()),
             echo: None,
+            batch_bytes: APPEND_BATCH_BYTES,
         }
     }
 }
@@ -488,6 +489,7 @@ pub struct HearthPeerNetwork {
     reported_older_build: std::sync::atomic::AtomicBool,
     refusals: RefusalReporter,
     echo: Option<FollowerStamp>,
+    batch_bytes: usize,
 }
 
 impl HearthPeerNetwork {
@@ -550,11 +552,13 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             .faults
             .as_ref()
             .is_some_and(|faults| faults.withhold(self.target, &mut rpc.entries));
-        let sent_through = match fit_append_batch(&mut rpc).map_err(|e| net_err(&e))? {
-            None if withheld => rpc.entries.last().map(|e| e.log_id),
-            fitted => fitted,
-        };
+        let sent_through =
+            match fit_append_batch(&mut rpc, self.batch_bytes).map_err(|e| net_err(&e))? {
+                None if withheld => rpc.entries.last().map(|e| e.log_id),
+                fitted => fitted,
+            };
         let payload = encode_bounded(&rpc).map_err(|e| net_err(&e))?;
+        let (carries_entries, size) = (!rpc.entries.is_empty(), payload.len());
         let ch = self.get_or_connect().await.map_err(|e| net_err(&e))?;
         let mut client = RaftServiceClient::new(ch)
             .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
@@ -575,6 +579,10 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             },
         );
         let sent = Instant::now();
+        let batch_bytes = self.batch_bytes;
+        if carries_entries {
+            self.batch_bytes = batch_after_a_lost_send(batch_bytes, size);
+        }
         let resp = client
             .append_entries(request)
             .await
@@ -586,6 +594,9 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             })?
             .into_inner();
 
+        if carries_entries {
+            self.batch_bytes = (batch_bytes + BATCH_STEP_BYTES).min(APPEND_BATCH_BYTES);
+        }
         if let Some(stamp) = resp.follower_stamp {
             self.echo = Some(stamp.into());
         }
@@ -667,14 +678,19 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
     }
 }
 
+fn batch_after_a_lost_send(limit: usize, sent: usize) -> usize {
+    (limit.min(sent) / 2).max(BATCH_STEP_BYTES)
+}
+
 fn fit_append_batch(
     rpc: &mut AppendEntriesRequest<HearthRaftConfig>,
+    limit: usize,
 ) -> Result<Option<openraft::LogId<u64>>, TransportError> {
     let mut total = 0_usize;
     let mut keep = rpc.entries.len();
     for (i, entry) in rpc.entries.iter().enumerate() {
         total += wire::encoded_len(entry).map_err(TransportError::Serialize)?;
-        if total > APPEND_BATCH_BYTES && i > 0 {
+        if total > limit && i > 0 {
             keep = i;
             break;
         }
