@@ -62,24 +62,16 @@ pub(super) async fn admin_register_client(
         return e.into_response();
     }
 
-    match state
-        .identity
+    match auth
+        .identity(&state)
         .register_client(&auth.realm_id, &request)
         .await
     {
-        Ok(client) => {
-            auth.record_change(
-                &state,
-                crate::audit::AuditAction::ClientRegistered,
-                ("client", client.client_id().as_uuid()),
-                &(),
-            );
-            (
-                StatusCode::CREATED,
-                Json(super::oauth::admin_created_client_json(&client, &request)),
-            )
-                .into_response()
-        }
+        Ok(client) => (
+            StatusCode::CREATED,
+            Json(super::oauth::admin_created_client_json(&client, &request)),
+        )
+            .into_response(),
         Err(e) => super::oauth::admin_client_error(&e),
     }
 }
@@ -101,10 +93,8 @@ pub(super) async fn admin_regenerate_client_secret(
         return e;
     }
     match crate::protocol::client_admin::regenerate_client_secret(
-        &state.identity,
-        state.audit.as_ref(),
+        &auth.identity(&state),
         &auth.realm_id,
-        auth.as_admin(),
         &client_id,
     )
     .await
@@ -289,29 +279,16 @@ pub(super) async fn admin_update_client(
             return e.into_response();
         }
     }
-    match state
-        .identity
+    match auth
+        .identity(&state)
         .update_client(&auth.realm_id, &client_id, &request)
         .await
     {
-        Ok(client) if before.as_ref() == Some(&client) => (
+        Ok(client) => (
             StatusCode::OK,
             Json(proto_to_rest_json(&pb::OAuthClient::from(&client))),
         )
             .into_response(),
-        Ok(client) => {
-            auth.record_change(
-                &state,
-                crate::audit::AuditAction::ClientUpdated,
-                ("client", &client_uuid),
-                &(),
-            );
-            (
-                StatusCode::OK,
-                Json(proto_to_rest_json(&pb::OAuthClient::from(&client))),
-            )
-                .into_response()
-        }
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
@@ -337,20 +314,12 @@ pub(super) async fn admin_delete_client(
         return e;
     }
 
-    match state
-        .identity
+    match auth
+        .identity(&state)
         .delete_client(&auth.realm_id, &client_id)
         .await
     {
-        Ok(()) => {
-            auth.record_change(
-                &state,
-                crate::audit::AuditAction::ClientDeleted,
-                ("client", &client_uuid),
-                &(),
-            );
-            StatusCode::NO_CONTENT.into_response()
-        }
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }

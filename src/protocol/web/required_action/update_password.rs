@@ -152,16 +152,17 @@ pub(super) async fn record_password_updated(
         crate::identity::email::SignInChange::Password,
     )
     .await;
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: realm.clone(),
-        actor: user_id.as_uuid().to_string(),
-        action: AuditAction::RequiredActionCompleted,
-        resource_type: "user".to_string(),
-        resource_id: user_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({ "action_type": "UPDATE_PASSWORD" }),
-        )),
-    }) {
-        tracing::warn!(error = %e, "update_password_submit: audit append failed");
-    }
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: realm.clone(),
+            actor: user_id.as_uuid().to_string(),
+            action: AuditAction::RequiredActionCompleted,
+            resource_type: "user".to_string(),
+            resource_id: user_id.as_uuid().to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "action_type": "UPDATE_PASSWORD" }),
+            )),
+        },
+    );
 }

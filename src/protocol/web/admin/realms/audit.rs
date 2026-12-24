@@ -714,9 +714,7 @@ pub async fn admin_api_audit_prune(
             "retention_days": config.retention_days,
         }))),
     };
-    if let Err(e) = state.audit.append(&prune_event) {
-        tracing::warn!(error = %e, "audit prune: failed to record prune event");
-    }
+    crate::protocol::audit_log::record(state.audit.as_ref(), &prune_event);
 
     match crate::audit::off_thread::prune_before(&state.audit, target.id().clone(), cutoff).await {
         Ok(deleted) => {

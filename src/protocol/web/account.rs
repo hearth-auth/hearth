@@ -214,9 +214,7 @@ pub async fn account_change_password(
 
     match change_result {
         Ok(()) => {
-            if let Err(e) = audit_password_changed(&state, &session) {
-                tracing::warn!(error = %e, "account password change audit append failed");
-            }
+            audit_password_changed(&state, &session);
             crate::protocol::sign_in_change_mail::notify_sign_in_change(
                 &state.identity,
                 state.email.as_ref(),
@@ -323,22 +321,21 @@ async fn render_with_flash(state: &Arc<WebState>, session: &UiSession, flash: Fl
     render(&tmpl)
 }
 
-fn audit_password_changed(
-    state: &Arc<WebState>,
-    session: &UiSession,
-) -> Result<(), crate::audit::AuditError> {
+fn audit_password_changed(state: &Arc<WebState>, session: &UiSession) {
     use crate::audit::{AuditAction, CreateAuditEvent};
-    state.audit.append(&CreateAuditEvent {
-        realm_id: session.realm_id.clone(),
-        actor: session.user_id.as_uuid().to_string(),
-        action: AuditAction::CredentialChanged,
-        resource_type: "user".to_string(),
-        resource_id: session.user_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({ "via": "ui" }),
-        )),
-    })?;
-    Ok(())
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: session.realm_id.clone(),
+            actor: session.user_id.as_uuid().to_string(),
+            action: AuditAction::CredentialChanged,
+            resource_type: "user".to_string(),
+            resource_id: session.user_id.as_uuid().to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "via": "ui" }),
+            )),
+        },
+    );
 }
 
 pub fn generate_qr_svg(provisioning_uri: &str) -> String {
@@ -599,9 +596,7 @@ pub async fn totp_activate(
                 crate::identity::email::SignInChange::Totp,
             )
             .await;
-            if let Err(e) = audit_mfa_event(&state, &session, "mfa_enable", None) {
-                tracing::warn!(error = %e, "totp enable audit append failed");
-            }
+            audit_mfa_event(&state, &session, "mfa_enable", None);
             Redirect::to("/ui/account").into_response()
         }
         Err(IdentityError::InvalidMfaCode) => {
@@ -712,9 +707,7 @@ async fn replace_totp(
         let change = SignInChange::TotpReplacementWithRecoveryCode;
         mail_totp_change(state, session, change).await;
     }
-    if let Err(e) = audit_mfa_event(state, session, "mfa_replace_start", Some(proof)) {
-        tracing::warn!(error = %e, "totp replacement audit append failed");
-    }
+    audit_mfa_event(state, session, "mfa_replace_start", Some(proof));
     let access_generation = match super::required_action::generation_of_open_session(
         state,
         realm,
@@ -811,9 +804,7 @@ pub async fn totp_disable(
                 SignInChange::TotpRemoved
             };
             mail_totp_change(&state, &session, change).await;
-            if let Err(e) = audit_mfa_event(&state, &session, "mfa_disable", Some(proof)) {
-                tracing::warn!(error = %e, "totp disable audit append failed");
-            }
+            audit_mfa_event(&state, &session, "mfa_disable", Some(proof));
             Redirect::to("/ui/account").into_response()
         }
         Err(e) => {
@@ -898,9 +889,7 @@ pub async fn totp_regenerate_codes(
         )
         .await;
     }
-    if let Err(e) = audit_mfa_event(&state, &session, "recovery_codes_replace", Some(proof)) {
-        tracing::warn!(error = %e, "recovery-code replacement audit append failed");
-    }
+    audit_mfa_event(&state, &session, "recovery_codes_replace", Some(proof));
 
     let admin = super::handlers::is_admin(&state, &session);
     let mut tmpl = TotpEnrollTemplate::new(
@@ -1027,7 +1016,7 @@ fn audit_mfa_event(
     session: &UiSession,
     op: &'static str,
     proof: Option<&'static str>,
-) -> Result<(), crate::audit::AuditError> {
+) {
     use crate::audit::{AuditAction, CreateAuditEvent};
     #[derive(serde::Serialize)]
     struct Details {
@@ -1036,19 +1025,21 @@ fn audit_mfa_event(
         #[serde(skip_serializing_if = "Option::is_none")]
         proof: Option<&'static str>,
     }
-    state.audit.append(&CreateAuditEvent {
-        realm_id: session.realm_id.clone(),
-        actor: session.user_id.as_uuid().to_string(),
-        action: AuditAction::CredentialChanged,
-        resource_type: "user".to_string(),
-        resource_id: session.user_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&Details {
-            via: "ui",
-            op,
-            proof,
-        })),
-    })?;
-    Ok(())
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: session.realm_id.clone(),
+            actor: session.user_id.as_uuid().to_string(),
+            action: AuditAction::CredentialChanged,
+            resource_type: "user".to_string(),
+            resource_id: session.user_id.as_uuid().to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(&Details {
+                via: "ui",
+                op,
+                proof,
+            })),
+        },
+    );
 }
 
 async fn load_passkey_rows(state: &Arc<WebState>, session: &UiSession) -> Vec<PasskeyRow> {
@@ -1296,9 +1287,7 @@ pub async fn passkey_register_complete(
                 crate::identity::email::SignInChange::Passkey,
             )
             .await;
-            if let Err(e) = audit_mfa_event(&state, &session, "passkey_register", None) {
-                tracing::warn!(error = %e, "passkey register audit append failed");
-            }
+            audit_mfa_event(&state, &session, "passkey_register", None);
             (StatusCode::OK, "OK").into_response()
         }
         Err(e) => {
@@ -1388,9 +1377,7 @@ pub async fn passkey_delete(
                 crate::identity::email::SignInChange::PasskeyRemoved,
             )
             .await;
-            if let Err(e) = audit_mfa_event(&state, &session, "passkey_revoke", None) {
-                tracing::warn!(error = %e, "passkey revoke audit append failed");
-            }
+            audit_mfa_event(&state, &session, "passkey_revoke", None);
         }
         Err(IdentityError::LastSignInMethod) => return last_way_in_response(),
         Err(e) => {
