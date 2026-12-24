@@ -491,7 +491,7 @@ async fn an_import_names_the_admin_and_says_that_a_password_came_with_the_user()
             1,
             "one event by the admin for {id}: {events:?}"
         );
-        assert_eq!(meta(of_user[0], "via"), Some("api"));
+        assert_eq!(meta(of_user[0], "via"), Some("admin_api"));
         assert_eq!(meta(of_user[0], "password"), password);
     }
 }
