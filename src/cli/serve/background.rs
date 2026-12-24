@@ -44,6 +44,7 @@ pub(super) fn start_background_tasks(
             Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
             Arc::clone(&node.clock),
         )
+        .with_kek(engines.kek)
         .with_known_realms_only(),
     );
 

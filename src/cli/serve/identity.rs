@@ -24,6 +24,7 @@ pub(super) struct Engines<'a> {
     pub(super) identity: Arc<dyn IdentityEngine>,
     pub(super) rbac: Arc<dyn RbacEngine>,
     pub(super) audit: Arc<dyn AuditEngine>,
+    pub(super) kek: Option<[u8; 32]>,
     pub(super) cleanup_enabled: bool,
     pub(super) cleanup_interval_secs: u64,
     pub(super) window: StartUpWindow<'a>,
@@ -44,7 +45,7 @@ pub(super) async fn load_identity<'a>(
 
     let cleanup_enabled = identity_config.cleanup.enabled;
     let cleanup_interval_secs = identity_config.cleanup.interval_secs;
-    let audit_kek: Option<[u8; 32]> = identity_config
+    let kek: Option<[u8; 32]> = identity_config
         .key_encryption_key
         .as_ref()
         .map(|k| *k.as_bytes());
@@ -61,7 +62,7 @@ pub(super) async fn load_identity<'a>(
             Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
             Arc::clone(&node.clock),
         )
-        .with_kek(audit_kek)
+        .with_kek(kek)
         .with_known_realms_only(),
     );
     node.cluster
@@ -102,6 +103,7 @@ pub(super) async fn load_identity<'a>(
         identity: raw_identity_engine,
         rbac: rbac_engine,
         audit: audit_engine,
+        kek,
         cleanup_enabled,
         cleanup_interval_secs,
         window,

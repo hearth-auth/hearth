@@ -221,10 +221,11 @@ impl ChaosCluster {
             let log_db_path = dir.path().join("raft.db");
             let data_dir = dir.path().join("data");
 
-            let log_store = HearthLogStore::open(&log_db_path).expect("log store");
             let storage_config = StorageConfig::dev(data_dir.clone());
             let storage =
                 Arc::new(EmbeddedStorageEngine::open(storage_config).expect("storage engine"));
+            let log_store =
+                HearthLogStore::open(&log_db_path, &storage.sealed_files()).expect("log store");
             let sm = HearthStateMachine::new(Arc::clone(&storage)).expect("state machine");
             let factory =
                 InMemoryNetworkFactory::new(id, Arc::clone(&registry), Arc::clone(&partitioned));
@@ -538,11 +539,14 @@ async fn simulation_wal_replay_after_crash() {
         last_idx = last_idx.max(logged);
     }
 
-    let log_store =
-        HearthLogStore::open(&cluster.nodes[crash_pos].log_db_path).expect("reopen log store");
     let storage_config = StorageConfig::dev(cluster.nodes[crash_pos].data_dir.clone());
     let storage =
         Arc::new(EmbeddedStorageEngine::open(storage_config).expect("reopen storage engine"));
+    let log_store = HearthLogStore::open(
+        &cluster.nodes[crash_pos].log_db_path,
+        &storage.sealed_files(),
+    )
+    .expect("reopen log store");
     let sm = HearthStateMachine::new(Arc::clone(&storage)).expect("state machine");
     let factory = InMemoryNetworkFactory::new(
         crash_id,
