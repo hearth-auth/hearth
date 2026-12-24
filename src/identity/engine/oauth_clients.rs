@@ -515,6 +515,9 @@ impl EmbeddedIdentityEngine {
             client.set_frontchannel_logout_uri(uri.clone());
         }
         if let Some(uris) = &request.post_logout_redirect_uris {
+            for uri in uris {
+                validation::validate_redirect_uri(uri)?;
+            }
             client.set_post_logout_redirect_uris(uris.clone());
         }
         Ok(())
