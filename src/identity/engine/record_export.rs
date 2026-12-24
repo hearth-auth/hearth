@@ -694,6 +694,10 @@ impl RecordEngine for EmbeddedIdentityEngine {
         history::load(self.storage.as_ref()).map_err(Self::storage_err)
     }
 
+    fn check_room_for_user(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+        self.check_user_quota(realm_id)
+    }
+
     fn remove_moved_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
         self.delete_user_impl(realm_id, user_id, None)
     }

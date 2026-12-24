@@ -567,6 +567,9 @@ impl UserMove<'_> {
                 );
                 return Ok(UserOutcome::Skipped);
             }
+            self.engine
+                .check_room_for_user(self.dst)
+                .map_err(|e| format!("the destination realm takes no more users: {e}"))?;
             copied_now = Some(self.copy(&user, report)?);
         }
 

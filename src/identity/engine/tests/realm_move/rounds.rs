@@ -209,3 +209,76 @@ fn a_change_in_the_source_during_the_copy_keeps_the_user_there() {
     }
     assert!(kept > 5, "only {kept} changes were seen");
 }
+
+fn update(portal: &Portal, realm: &RealmId, request: crate::identity::UpdateRealmRequest) {
+    let updated = portal.engine.update_realm(realm, &request);
+    updated.expect("update the realm");
+}
+
+fn move_everybody(portal: &Portal, from: &RealmId, to: &RealmId) -> CrossRealmMigrationReport {
+    let suspend = crate::identity::UpdateRealmRequest {
+        status: Some(RealmStatus::Suspended),
+        ..Default::default()
+    };
+    update(portal, from, suspend);
+    let opts = CrossRealmMigrateOptions {
+        move_semantics: true,
+        ..CrossRealmMigrateOptions::default()
+    };
+    let report = portal.engine.move_realm_users(from, to, &opts);
+    let activate = crate::identity::UpdateRealmRequest {
+        status: Some(RealmStatus::Active),
+        ..Default::default()
+    };
+    update(portal, from, activate);
+    report.expect("move")
+}
+
+#[test]
+fn a_full_destination_takes_no_more_users_and_the_source_keeps_them() {
+    let portal = Portal::new();
+    second_user(&portal);
+    let mut config = portal
+        .engine
+        .get_realm(&portal.destination)
+        .expect("read")
+        .expect("realm")
+        .config()
+        .clone();
+    config.quotas = Some(crate::identity::RealmQuotaConfig {
+        max_users: Some(1),
+        ..Default::default()
+    });
+    let limit = crate::identity::UpdateRealmRequest {
+        config: Some(config),
+        ..Default::default()
+    };
+    update(&portal, &portal.destination, limit);
+
+    let report = move_everybody(&portal, &portal.source, &portal.destination);
+
+    assert_eq!((report.migrated, report.failed), (1, 1), "{report:?}");
+    let [left] = &report.failed_users[..] else {
+        panic!("{report:?}");
+    };
+    assert!(left.contains("quota"), "{left}");
+    for realm in [&portal.source, &portal.destination] {
+        let users = portal
+            .engine
+            .list_users(realm, &crate::core::PageRequest::new(0, 10))
+            .expect("list");
+        assert_eq!(users.items.len(), 1);
+    }
+}
+
+#[test]
+fn users_who_went_to_the_wrong_realm_can_move_back_at_once() {
+    let portal = Portal::new();
+    move_everybody(&portal, &portal.source, &portal.destination);
+    assert!(portal.arrived() && !portal.in_source());
+
+    let back = move_everybody(&portal, &portal.destination, &portal.source);
+
+    assert_eq!((back.migrated, back.failed), (1, 0), "{back:?}");
+    assert!(portal.in_source() && !portal.arrived());
+}

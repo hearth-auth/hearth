@@ -49,6 +49,8 @@ hearth realm copy-users production --to staging --without-organizations --url ht
 | `--without-organizations` | Copy nothing that belongs to an organization. |
 | `--skip-existing` | Go on without the users whose address or user ID exists in the destination realm. They stay in the source realm. Without this option such a user stops the command before anybody is moved, and the command names the addresses. |
 
+The user quota of the destination realm (`quotas.max_users`) counts for both commands: a user for whom there is no room stays in the source realm, and the command names the user. The 90 days in which the address of a deleted user is reserved do not count, because a moved user is not a new account. So users who went to the wrong realm can move back at once.
+
 ### Moving a realm step by step
 
 1. Make a backup.

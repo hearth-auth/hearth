@@ -87,6 +87,8 @@ pub trait RecordEngine: Send + Sync {
 
     fn realm_move_history(&self) -> Result<Vec<MigrationHistoryRecord>, IdentityError>;
 
+    fn check_room_for_user(&self, realm_id: &RealmId) -> Result<(), IdentityError>;
+
     fn remove_moved_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
 
     fn remove_unfinished_copy(
