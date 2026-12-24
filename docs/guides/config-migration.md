@@ -255,6 +255,8 @@ values, and Hearth wraps the keys that are still under the old KEK.
 If you change `HEARTH_KEK` without `HEARTH_PREVIOUS_KEK`, startup fails before Hearth reads a
 key, and the error names `HEARTH_PREVIOUS_KEK`.
 
+On a single node, `HEARTH_KEK` and `HEARTH_MASTER_KEY` can change in the same start, each with its previous key.
+
 A backup archive does not depend on the KEK: a restore wraps the keys under the `HEARTH_KEK` that is set
 where it runs.
 
