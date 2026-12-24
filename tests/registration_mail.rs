@@ -690,3 +690,39 @@ async fn a_registration_page_does_not_remember_an_address_outside_the_server() {
         form.cookies
     );
 }
+
+#[tokio::test]
+async fn a_later_registration_without_an_app_does_not_lead_to_the_earlier_app() {
+    let rig = rig();
+    let mut browser = Browser::default();
+    let old = "/ui/realms/acme/register?return_to=%2Fui%2Fconsents";
+    let form = browser.send(&rig, "GET", old, &[]).await;
+    assert!(form.cookies.iter().any(|line| line.contains("consents")));
+
+    browser.register(&rig, OWNER).await;
+    let token = rig.token_of_mail(1).await;
+    let page = browser.open(&rig, &token).await;
+    let done = browser.confirm(&rig, &page, &[]).await;
+    assert_eq!(done.status, StatusCode::OK);
+    assert!(!done.body.contains("consents"), "{}", done.body);
+}
+
+#[tokio::test]
+async fn the_link_that_reloads_an_expired_registration_form_keeps_the_way_back() {
+    let rig = rig();
+    let mut browser = Browser::default();
+    let page = "/ui/realms/acme/register?return_to=%2Fui%2Fconsents";
+    browser.send(&rig, "GET", page, &[]).await;
+    let form = [
+        ("email", OWNER),
+        ("password", REGISTERED),
+        ("password_confirm", REGISTERED),
+        ("_csrf", "expired"),
+    ];
+    let refused = browser
+        .send(&rig, "POST", "/ui/realms/acme/register", &form)
+        .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let link = format!("href=\"{page}\"");
+    assert!(refused.body.contains(&link), "{}", refused.body);
+}

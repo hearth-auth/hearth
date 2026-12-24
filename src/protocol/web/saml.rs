@@ -288,7 +288,10 @@ async fn accept_saml_assertion(
         .unwrap_or_else(|| "/ui/account".to_string());
 
     let service = super::federation::build_service(state, realm_name);
-    let link_mode = super::federation::link_mode(state, realm).await;
+    let link_mode = match super::federation::link_mode(state, realm).await {
+        Ok(mode) => mode,
+        Err(answer) => return answer,
+    };
     let external_sub = identity.external_sub.clone();
     let fed_outcome = match service.resolve_identity(realm, identity, link_mode, &return_to, now) {
         Ok(o) => o,

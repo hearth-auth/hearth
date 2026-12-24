@@ -252,9 +252,11 @@ async fn register_form_impl(
     if let Some(cookie) = fresh_cookie {
         append_cookie(&mut resp, &cookie);
     }
-    if let Some(return_to) = return_to {
-        append_cookie(&mut resp, &link_token::return_cookie(return_to, secure));
-    }
+    let kept = match return_to {
+        Some(return_to) => link_token::return_cookie(return_to, secure),
+        None => link_token::clear_return_cookie(secure),
+    };
+    append_cookie(&mut resp, &kept);
     resp
 }
 
@@ -357,7 +359,10 @@ async fn register_pre_gate(
             logo_url.clone(),
             captcha_widget_html.clone(),
         );
-        tmpl.reload_url = Some(form_action);
+        tmpl.reload_url = Some(match link_token::return_query(headers) {
+            Some(return_to) => format!("{form_action}?{return_to}"),
+            None => form_action,
+        });
         tmpl.csrf = Some(csrf_value);
         tmpl.realm_theme_url.clone_from(&realm_theme);
         tmpl.inline_theme_css.clone_from(&inline_css);

@@ -145,7 +145,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         let token_hash = Self::sha256_hex(token.as_str().as_bytes());
 
         let now = self.clock.now().as_micros();
-        let expires_at_micros = now.saturating_add(self.magic_link_expiry_micros(realm_id));
+        let expires_at_micros = now.saturating_add(self.magic_link_expiry_micros(realm_id)?);
         let stored = StoredMagicLink {
             email: normalized.clone(),
             user_id,
@@ -597,7 +597,7 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::MagicLinkTokenInvalid);
         }
 
-        let expiry_micros = self.magic_link_expiry_micros(realm_id);
+        let expiry_micros = self.magic_link_expiry_micros(realm_id)?;
         let now = self.clock.now().as_micros();
         if now - stored.created_at_micros > expiry_micros {
             self.storage

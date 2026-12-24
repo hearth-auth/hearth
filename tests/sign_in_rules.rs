@@ -20,12 +20,14 @@ const REALM_ROWS: &str = "realm:id:";
 struct Server {
     engine: EmbeddedIdentityEngine,
     storage: Arc<HookedStorage>,
+    clock: Arc<FakeClock>,
 }
 
 fn start(dir: &Path) -> Server {
     let disk = EmbeddedStorageEngine::open(StorageConfig::dev(dir.to_path_buf())).expect("storage");
     let storage = Arc::new(HookedStorage::new(Arc::new(disk)));
-    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000_000))) as Arc<dyn Clock>;
+    let fake = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000_000)));
+    let clock = Arc::clone(&fake) as Arc<dyn Clock>;
     let shared = Arc::clone(&storage) as Arc<dyn StorageEngine>;
     let audit = Arc::new(EmbeddedAuditEngine::new(
         Arc::clone(&shared),
@@ -36,7 +38,11 @@ fn start(dir: &Path) -> Server {
         ..IdentityConfig::default()
     };
     let engine = EmbeddedIdentityEngine::new(shared, clock, config, audit).expect("engine");
-    Server { engine, storage }
+    Server {
+        engine,
+        storage,
+        clock: fake,
+    }
 }
 
 fn password(text: &str) -> CleartextPassword {
@@ -215,17 +221,33 @@ fn a_long_bcrypt_password_survives_a_typo_in_its_end() {
 }
 
 #[test]
-fn a_bcrypt_password_of_72_bytes_is_hashed_again() {
+fn the_first_72_bytes_do_not_replace_a_longer_bcrypt_password() {
     let dir = tempfile::tempdir().expect("tempdir");
     let server = start(dir.path());
     let realm = server.realm(RealmConfig::default());
-    let real = "a".repeat(72);
+    let start_of_it = "a".repeat(72);
+    let real = format!("{start_of_it}-real");
     let user = imported(&server, &realm, &real);
 
-    let longer = format!("{real}b");
-    assert_eq!(server.tries(&realm, &user, &longer).ok(), Some(true));
+    assert_eq!(server.tries(&realm, &user, &start_of_it).ok(), Some(true));
     assert_eq!(server.tries(&realm, &user, &real).ok(), Some(true));
-    assert_eq!(server.tries(&realm, &user, &longer).ok(), Some(false));
+}
+
+#[test]
+fn a_bcrypt_password_is_hashed_again_only_below_72_bytes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = start(dir.path());
+    let realm = server.realm(RealmConfig::default());
+    for (length, hashed_again) in [(71, true), (72, false)] {
+        let real = "a".repeat(length);
+        let user = imported(&server, &realm, &real);
+        assert_eq!(server.tries(&realm, &user, &real).ok(), Some(true));
+        assert_eq!(server.tries(&realm, &user, &real).ok(), Some(true));
+        let key = format!("cred:user:{}", user.as_uuid());
+        let row = server.storage.get(&realm, key.as_bytes()).expect("read");
+        let row = String::from_utf8_lossy(&row.expect("credential")).into_owned();
+        assert_eq!(row.contains("argon2id"), hashed_again, "{length}: {row}");
+    }
 }
 
 fn each_lost_realm_read<T: std::fmt::Debug>(
@@ -294,5 +316,55 @@ fn an_app_never_gets_a_longer_lifetime_than_its_realm_allows() {
             let claims = claims.expect("a token of this realm");
             assert_eq!(claims.exp - claims.iat, 60, "read {nth}");
         }
+    }
+}
+
+#[test]
+fn a_mailed_link_does_not_outlive_its_time_when_the_realm_cannot_be_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = start(dir.path());
+    let minute = 60_000_000;
+    let realm = server.realm(RealmConfig {
+        magic_link_ttl_micros: Some(minute),
+        password_reset_token_ttl_micros: Some(minute),
+        ..RealmConfig::default()
+    });
+    server.user(&realm);
+    let email = person().email;
+    let magic = server.engine.request_magic_link(&realm, &email);
+    let magic = magic.expect("magic link").token().to_string();
+    let reset = server.engine.request_password_reset(&realm, &email);
+    let reset = reset.expect("password link").expect("token");
+    server.clock.advance(2 * minute);
+
+    let signed_in =
+        each_lost_realm_read(&server, || server.engine.redeem_magic_link(&realm, &magic));
+    assert!(!signed_in.is_empty());
+    for (nth, answer) in signed_in {
+        assert!(
+            matches!(answer, Err(IdentityError::Storage(_))),
+            "magic link, read {nth}: {answer:?}"
+        );
+    }
+    let kinds = each_lost_realm_read(&server, || server.engine.password_link_kind(&realm, &reset));
+    assert!(!kinds.is_empty());
+    for (nth, answer) in kinds {
+        assert!(
+            !matches!(answer, Ok(Some(_))),
+            "page, read {nth}: {answer:?}"
+        );
+    }
+    let new = password("Another-Horse-Battery-8!");
+    let changed = each_lost_realm_read(&server, || {
+        server
+            .engine
+            .reset_password_with_token(&realm, &reset, &new)
+    });
+    assert!(!changed.is_empty());
+    for (nth, answer) in changed {
+        assert!(
+            matches!(answer, Err(IdentityError::Storage(_))),
+            "password link, read {nth}: {answer:?}"
+        );
     }
 }

@@ -457,7 +457,7 @@ impl EmbeddedIdentityEngine {
                     && credentials::argon2_params_need_rehash(&cred.hash, &credential_cfg);
 
                 let verified_whole = cred.algorithm != credentials::PasswordAlgorithm::Bcrypt
-                    || password.as_bytes().len() <= credentials::BCRYPT_MAX_BYTES;
+                    || password.as_bytes().len() < credentials::BCRYPT_MAX_BYTES;
 
                 if verified_whole
                     && (needs_algo_upgrade || needs_param_rehash || needs_pepper_rehash)

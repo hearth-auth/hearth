@@ -104,6 +104,12 @@ pub fn return_cookie(return_to: &str, secure: bool) -> String {
 }
 
 #[must_use]
+pub fn clear_return_cookie(secure: bool) -> String {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    format!("{RETURN_COOKIE}=; HttpOnly; Path=/ui; SameSite=Lax; Max-Age=0{secure_attr}")
+}
+
+#[must_use]
 pub fn return_query(headers: &HeaderMap) -> Option<String> {
     let kept = cookie_value_from_headers(headers, RETURN_COOKIE)?;
     let query = format!("return_to={kept}");

@@ -301,7 +301,10 @@ async fn callback_impl(
         );
     };
     let service = build_service(&state, realm_name);
-    let link_mode = link_mode(&state, &realm_id).await;
+    let link_mode = match link_mode(&state, &realm_id).await {
+        Ok(mode) => mode,
+        Err(answer) => return answer,
+    };
     let now = state.clock.now();
     let (bag, outcome) = match service
         .callback(
@@ -403,11 +406,13 @@ pub(super) async fn inactive_realm(
     }
 }
 
-pub(super) async fn link_mode(state: &WebState, realm_id: &RealmId) -> LinkMode {
-    let realm = state.identity.get_realm(realm_id).await.ok().flatten();
-    realm
-        .and_then(|realm| realm.config().federation_link_mode)
-        .unwrap_or(LinkMode::Confirm)
+pub(super) async fn link_mode(state: &WebState, realm_id: &RealmId) -> Result<LinkMode, Response> {
+    let Ok(Some(realm)) = state.identity.get_realm(realm_id).await else {
+        tracing::warn!("federation: the realm's link mode could not be read");
+        return Err(handlers_common::server_error());
+    };
+    let mode = realm.config().federation_link_mode;
+    Ok(mode.unwrap_or(LinkMode::Confirm))
 }
 
 pub(super) fn login_error(realm_name: &str, code: &str, return_to: Option<&str>) -> Response {
@@ -534,7 +539,10 @@ async fn provision_jit_user_and_login(
     identity: &ExternalIdentity,
     return_to: &str,
 ) -> Response {
-    let link_mode = link_mode(state, realm_id).await;
+    let link_mode = match link_mode(state, realm_id).await {
+        Ok(mode) => mode,
+        Err(answer) => return answer,
+    };
     let email_taken = if link_mode == LinkMode::Disabled && identity.is_linkable_by_email() {
         match state.identity.get_user_by_email(realm_id, &identity.email) {
             Ok(existing) => existing.is_some(),
@@ -627,10 +635,14 @@ async fn decide_again(
     return_to: &str,
     refusal: &IdentityError,
 ) -> Response {
+    let link_mode = match link_mode(state, realm_id).await {
+        Ok(mode) => mode,
+        Err(answer) => return answer,
+    };
     let decided = build_service(state, realm_name).resolve_identity(
         realm_id,
         identity.clone(),
-        link_mode(state, realm_id).await,
+        link_mode,
         return_to,
         state.clock.now(),
     );

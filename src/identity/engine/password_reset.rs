@@ -165,17 +165,17 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         purpose: PasswordLinkPurpose,
-    ) -> i64 {
-        let realm = self.get_realm(realm_id).ok().flatten();
+    ) -> Result<i64, IdentityError> {
+        let realm = self.get_realm(realm_id)?;
         let config = realm.as_ref().map(crate::identity::Realm::config);
-        match purpose {
+        Ok(match purpose {
             PasswordLinkPurpose::Reset => config
                 .and_then(|c| c.password_reset_token_ttl_micros)
                 .unwrap_or(PASSWORD_RESET_EXPIRY_MICROS),
             PasswordLinkPurpose::Setup => config
                 .and_then(|c| c.set_password_token_ttl_micros)
                 .unwrap_or(SET_PASSWORD_EXPIRY_MICROS),
-        }
+        })
     }
 
     fn password_link_is_overtaken(
@@ -213,7 +213,7 @@ impl EmbeddedIdentityEngine {
             return Ok(false);
         }
         let age = self.clock.now().as_micros() - stored.created_at_micros;
-        Ok(age <= self.password_link_ttl_micros(realm_id, stored.purpose))
+        Ok(age <= self.password_link_ttl_micros(realm_id, stored.purpose)?)
     }
 }
 
@@ -350,7 +350,7 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::PasswordResetTokenInvalid);
         }
 
-        let expiry_micros = self.password_link_ttl_micros(realm_id, stored.purpose);
+        let expiry_micros = self.password_link_ttl_micros(realm_id, stored.purpose)?;
         if self.clock.now().as_micros() - stored.created_at_micros > expiry_micros {
             self.storage
                 .delete(realm_id, key)
