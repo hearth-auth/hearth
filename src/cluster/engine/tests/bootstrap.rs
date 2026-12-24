@@ -34,6 +34,22 @@ async fn clustered_node_with(
         .unwrap()
 }
 
+async fn open_once_released(config: &StorageConfig) -> EmbeddedStorageEngine {
+    let mut opened = None;
+    let released = eventually(|| {
+        let result = EmbeddedStorageEngine::open(config.clone());
+        let held = matches!(
+            result,
+            Err(crate::storage::StorageError::AlreadyLocked { .. })
+        );
+        opened = Some(result);
+        !held
+    })
+    .await;
+    assert!(released, "the last node on this directory never closed it");
+    opened.unwrap().unwrap()
+}
+
 async fn try_clustered_node(
     ca: &TestCa,
     dir: &std::path::Path,
@@ -53,7 +69,7 @@ async fn try_clustered_node(
     let data_dir = dir.join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
     let storage_cfg = StorageConfig::dev(data_dir);
-    let inner = Arc::new(EmbeddedStorageEngine::open(storage_cfg.clone()).unwrap());
+    let inner = Arc::new(open_once_released(&storage_cfg).await);
     let config = ClusterConfig {
         node_id,
         peer_address: format!("127.0.0.1:{}", 40_000 + node_id),

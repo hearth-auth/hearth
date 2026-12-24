@@ -23,7 +23,7 @@ permissions:
 concurrency:
   # Literal prefix, not ${{ github.workflow }}: when ci.yml calls this workflow,
   # github.workflow is "CI", and a shared group would cancel ci.yml's own run.
-  group: proto-governance-${{ github.ref }}
+  group: proto-governance-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
