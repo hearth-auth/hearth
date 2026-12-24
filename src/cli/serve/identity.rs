@@ -65,7 +65,7 @@ pub(super) async fn load_identity<'a>(
         .with_known_realms_only(),
     );
     node.cluster
-        .set_audit_chain_writer(Arc::clone(&audit_chain) as Arc<dyn AuditChainWriter>);
+        .set_audit_chain_writer(&(Arc::clone(&audit_chain) as Arc<dyn AuditChainWriter>));
     let audit_engine: Arc<dyn AuditEngine> =
         Arc::new(NotifyingAuditEngine::new(audit_chain, webhook_tx));
 

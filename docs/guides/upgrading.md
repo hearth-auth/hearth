@@ -691,7 +691,7 @@ moved.
 2. Declare the new realm. Write its applications, roles, groups, permissions and sign-in providers
    into `hearth.yaml`, also those that were made in the console or over the API. Take the old realm
    out of the file and run `hearth config validate`.
-3. Start the new version of Hearth and run `hearth realm move-users <old name> --to <new name>`.
+3. Start the new version of Hearth and run `hearth realm move-users <old-name> --to <new-name>`.
 4. The command names each user who could not move, with the reason, and everything of a user that
    stays behind. Add what is missing and run it again: the other users have moved already.
 

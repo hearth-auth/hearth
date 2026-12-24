@@ -482,6 +482,9 @@ const COPIED_MARKER: &[u8] = b"copied";
 const WAS_IN_BOTH_REALMS: &str = "the user was in both realms since an earlier run stopped; the \
      password and second factors of the destination realm count, and a later change of them in \
      the source realm is lost";
+const COPY_IS_GONE: &str =
+    "an earlier run copied the user, and the destination realm does not have \
+     the user any more; run the command again to copy the user again";
 const DONE_MARKER: &[u8] = b"done";
 const TAKEN: &str = "a user with this address or ID was created in the destination realm just now";
 
@@ -527,7 +530,7 @@ impl UserMove<'_> {
         user_id: &UserId,
         report: &mut CrossRealmMigrationReport,
     ) -> Result<UserOutcome, String> {
-        let progress = self
+        let mut progress = self
             .run
             .progress(self.storage, user_id)
             .map_err(|e| format!("the progress cannot be read: {e}"))?;
@@ -549,10 +552,17 @@ impl UserMove<'_> {
             .map_err(|e| format!("the source user cannot be read: {e}"))?
         else {
             if progress == Progress::Copied {
-                self.forget_progress(user_id)?;
+                self.forget_finished_move(user_id)?;
             }
             return Ok(UserOutcome::NotInSource);
         };
+        if progress == Progress::Copied && !self.is_copy_of_this_run(user_id)? {
+            self.forget_progress(user_id)?;
+            if !self.is_in_destination(user_id)? {
+                return Err(COPY_IS_GONE.to_string());
+            }
+            progress = Progress::NotCopied;
+        }
 
         let mut copied_now = None;
         if progress == Progress::Copied {
@@ -588,11 +598,11 @@ impl UserMove<'_> {
 
         let finished = if self.opts.move_semantics {
             self.remove_from_source(&user, copied_now.as_ref())?;
-            self.forget_progress(user_id)
+            self.forget_finished_move(user_id)
         } else {
             self.mark(user_id, DONE_MARKER)
-        }
-        .and_then(|()| self.forget_copy_row(user_id));
+                .and_then(|()| self.forget_copy_row(user_id))
+        };
         if let Err(e) = finished {
             warn!(reason = e, user_uuid = %user_id.as_uuid(), "migration: the user is migrated");
         }
@@ -716,6 +726,19 @@ impl UserMove<'_> {
             .map_err(|e| format!("the progress was not stored: {e}"))
     }
 
+    fn forget_finished_move(&self, user_id: &UserId) -> Result<(), String> {
+        self.forget_copy_row(user_id)?;
+        self.forget_progress(user_id)
+    }
+
+    fn is_copy_of_this_run(&self, user_id: &UserId) -> Result<bool, String> {
+        let copied_by = self
+            .storage
+            .get(self.dst, &keys::realm_move_copy_key(user_id))
+            .map_err(|e| format!("the destination cannot be read: {e}"))?;
+        Ok(copied_by.as_deref() == Some(self.run.name.as_bytes()))
+    }
+
     fn forget_copy_row(&self, user_id: &UserId) -> Result<(), String> {
         self.storage
             .delete(self.dst, &keys::realm_move_copy_key(user_id))
@@ -723,13 +746,7 @@ impl UserMove<'_> {
     }
 
     fn remove_copy(&self, user_id: &UserId) -> Result<(), String> {
-        let copied_by = self
-            .storage
-            .get(self.dst, &keys::realm_move_copy_key(user_id))
-            .map_err(|e| format!("the destination cannot be read: {e}"))?;
-        if copied_by.as_deref() != Some(self.run.name.as_bytes())
-            && self.is_in_destination(user_id)?
-        {
+        if !self.is_copy_of_this_run(user_id)? && self.is_in_destination(user_id)? {
             return self.forget_progress(user_id);
         }
         self.mark(user_id, COPYING_MARKER)?;

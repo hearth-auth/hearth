@@ -131,7 +131,7 @@ fn app_stack_over_storage(
         Arc::clone(&storage),
         Arc::clone(&clock_dyn),
     ));
-    cluster.set_audit_chain_writer(Arc::clone(&audit) as Arc<dyn AuditChainWriter>);
+    cluster.set_audit_chain_writer(&(Arc::clone(&audit) as Arc<dyn AuditChainWriter>));
     let audit = audit as Arc<dyn AuditEngine>;
     let identity = Arc::new(
         EmbeddedIdentityEngine::with_rbac(

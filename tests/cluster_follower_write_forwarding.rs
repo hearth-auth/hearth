@@ -12,8 +12,8 @@ use cluster_fixture::{
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, CreateAuditEvent, EmbeddedAuditEngine};
 use hearth::cluster::peer_identity::{FirstStart, PeerStanding};
 use hearth::cluster::{
-    ClusterEngine, ClusterId, FollowerStamp, ForwardDeadline, IncomingRpcDispatch, LeaderRpcAnswer,
-    NodeInfo, StoreDigest,
+    AuditChainWriter, ClusterEngine, ClusterId, FollowerStamp, ForwardDeadline,
+    IncomingRpcDispatch, LeaderRpcAnswer, NodeInfo, StoreDigest,
 };
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
 use hearth::identity::prelude::*;
@@ -473,12 +473,11 @@ async fn an_audit_event_appended_on_a_follower_replicates_and_verifies_everywher
     };
     let realm = realm();
     let follower = cluster.followers()[0];
-    let on_leader =
-        EmbeddedAuditEngine::new(Arc::clone(&cluster.leader().storage), Arc::clone(&clock));
-    cluster
-        .leader()
-        .cluster
-        .set_audit_chain_writer(Arc::new(on_leader));
+    let on_leader: Arc<dyn AuditChainWriter> = Arc::new(EmbeddedAuditEngine::new(
+        Arc::clone(&cluster.leader().storage),
+        Arc::clone(&clock),
+    ));
+    cluster.leader().cluster.set_audit_chain_writer(&on_leader);
 
     let audit = audit_on(follower);
     let request = CreateAuditEvent {

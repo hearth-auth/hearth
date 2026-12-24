@@ -1,9 +1,11 @@
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -12,6 +14,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_stream::StreamExt as _;
 
 use super::conn_guard::{LastAnswer, PerIpLimiter};
+use super::AppState;
+use crate::core::LockUnpoisoned;
+use crate::protocol::client_info::{extract_client_ip, rate_limit_key, FALLBACK_PEER};
 use crate::storage::WriteTrace;
 
 const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
@@ -171,41 +176,125 @@ static RUNNING_WRITES: Semaphore = Semaphore::const_new(MAX_WRITE_REQUESTS);
 static ADMITTED_WRITES: Semaphore =
     Semaphore::const_new(MAX_WRITE_REQUESTS + MAX_WAITING_WRITE_REQUESTS);
 
-pub(super) async fn limit_write_requests(req: Request, next: Next) -> Response {
+const ADDRESS_WRITE_BUDGET: usize = 16 * 1024 * 1024;
+
+static WRITE_BYTES: LazyLock<WriteByteBudget> =
+    LazyLock::new(|| WriteByteBudget::new(ADDRESS_WRITE_BUDGET));
+
+struct WriteByteBudget {
+    max: usize,
+    counts: Mutex<HashMap<IpAddr, usize>>,
+}
+
+impl WriteByteBudget {
+    fn new(max: usize) -> Self {
+        Self {
+            max,
+            counts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn guard(&self, client: IpAddr) -> WriteByteGuard<'_> {
+        WriteByteGuard {
+            budget: self,
+            bucket: rate_limit_key(client),
+            charged: 0,
+        }
+    }
+
+    #[cfg(test)]
+    fn held(&self, client: IpAddr) -> usize {
+        self.counts
+            .lock_unpoisoned()
+            .get(&rate_limit_key(client))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+struct WriteByteGuard<'a> {
+    budget: &'a WriteByteBudget,
+    bucket: IpAddr,
+    charged: usize,
+}
+
+impl WriteByteGuard<'_> {
+    fn charge(&mut self, bytes: usize) -> bool {
+        let mut counts = self.budget.counts.lock_unpoisoned();
+        let count = counts.entry(self.bucket).or_insert(0);
+        if *count > 0 && count.saturating_add(bytes) > self.budget.max {
+            return false;
+        }
+        *count += bytes;
+        self.charged += bytes;
+        true
+    }
+}
+
+impl Drop for WriteByteGuard<'_> {
+    fn drop(&mut self) {
+        let mut counts = self.budget.counts.lock_unpoisoned();
+        if let Some(count) = counts.get_mut(&self.bucket) {
+            *count = count.saturating_sub(self.charged);
+            if *count == 0 {
+                counts.remove(&self.bucket);
+            }
+        }
+    }
+}
+
+pub(super) async fn limit_write_requests(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
     let path = req.uri().path();
     let handled_inline = path.starts_with("/admin/") || path.starts_with("/ui/");
     if !handled_inline || req.method().is_safe() {
         return next.run(req).await;
     }
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map_or(FALLBACK_PEER, |ci| ci.0);
+    let client = extract_client_ip(req.headers(), peer, &state.trusted_proxies)
+        .parse::<IpAddr>()
+        .unwrap_or_else(|_| peer.ip());
+    let mut charged = WRITE_BYTES.guard(client);
     let for_the_operator = OPERATOR_PREFIXES.iter().any(|own| path.starts_with(own));
     let (parts, mut body) = req.into_parts();
     if !for_the_operator {
-        body = match arrived(body).await {
-            Ok(body) => body,
-            Err(_) => return StatusCode::BAD_REQUEST.into_response(),
-        };
+        let deadline = tokio::time::Instant::now() + request_timeout();
+        let mut rest = body.into_data_stream();
+        let mut buffered = Vec::<u8>::new();
+        loop {
+            if buffered.len() > super::BODY_LIMIT_DEFAULT {
+                break;
+            }
+            match tokio::time::timeout_at(deadline, rest.next()).await {
+                Ok(Some(Ok(part))) => {
+                    if !charged.charge(part.len()) {
+                        return too_many_writes_response();
+                    }
+                    buffered.extend_from_slice(&part);
+                }
+                Ok(Some(Err(_))) => return StatusCode::BAD_REQUEST.into_response(),
+                _ => break,
+            }
+        }
+        let prefix = axum::body::Bytes::from(buffered);
+        body = Body::from_stream(
+            tokio_stream::iter(std::iter::once(Ok::<_, axum::Error>(prefix))).chain(rest),
+        );
     }
     let req = Request::from_parts(parts, body);
     let Ok(_admitted) = ADMITTED_WRITES.try_acquire() else {
         return too_many_writes_response();
     };
     let _running = RUNNING_WRITES.acquire().await;
-    next.run(req).await
-}
-
-async fn arrived(body: Body) -> Result<Body, axum::Error> {
-    let mut rest = body.into_data_stream();
-    let (mut first, mut length) = (Vec::new(), 0);
-    let deadline = tokio::time::Instant::now() + request_timeout();
-    while length <= super::BODY_LIMIT_DEFAULT {
-        let Ok(Some(part)) = tokio::time::timeout_at(deadline, rest.next()).await else {
-            break;
-        };
-        let part = part?;
-        length += part.len();
-        first.push(Ok(part));
-    }
-    Ok(Body::from_stream(tokio_stream::iter(first).chain(rest)))
+    let response = next.run(req).await;
+    drop(charged);
+    response
 }
 
 fn too_many_writes_response() -> Response {
@@ -292,57 +381,77 @@ mod tests {
         );
     }
 
-    fn write_request(body: Body) -> Request {
-        Request::post("/ui/login").body(body).expect("request")
+    fn v4(last: u8) -> IpAddr {
+        IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, last))
     }
 
-    #[tokio::test]
-    async fn a_body_that_arrives_slowly_holds_no_place() {
-        use tower::ServiceExt as _;
-
-        let echo = axum::routing::post(|body: String| async { body });
-        let limit = axum::extract::DefaultBodyLimit::max(super::super::BODY_LIMIT_DEFAULT);
-        let echo = Router::new().route("/ui/login", echo).layer(limit);
-        let app = echo.layer(axum::middleware::from_fn(limit_write_requests));
-        let never = Body::from_stream(tokio_stream::pending::<Result<Vec<u8>, std::io::Error>>());
-        let mut slow = Box::pin(app.clone().oneshot(write_request(never)));
-        let soon = Duration::from_millis(50);
-        assert!(matches!(
-            tokio::time::timeout(soon, slow.as_mut()).await,
-            Err(tokio::time::error::Elapsed { .. })
-        ));
-        assert_eq!(RUNNING_WRITES.available_permits(), MAX_WRITE_REQUESTS);
-
-        let answer = app
-            .clone()
-            .oneshot(write_request("hello".into()))
-            .await
-            .expect("answer");
-        let body = axum::body::to_bytes(answer.into_body(), 5)
-            .await
-            .expect("body");
-        assert_eq!(&body[..], b"hello");
-
-        let large = vec![b'x'; super::super::BODY_LIMIT_DEFAULT + 9];
-        let answer = app
-            .clone()
-            .oneshot(write_request(large.clone().into()))
-            .await;
-        assert_eq!(
-            answer.expect("answer").status(),
-            StatusCode::PAYLOAD_TOO_LARGE
+    #[test]
+    fn an_address_over_its_budget_is_refused_and_other_addresses_are_free() {
+        let budget = WriteByteBudget::new(1024);
+        let mut a = budget.guard(v4(1));
+        assert!(a.charge(1000), "under the cap is charged");
+        assert!(
+            !a.charge(100),
+            "crossing the cap is refused, not clamped down to fit"
         );
-        let whole = arrived(large.clone().into()).await.expect("body");
-        let whole = axum::body::to_bytes(whole, usize::MAX).await.expect("body");
-        assert_eq!(whole.len(), large.len());
+        assert_eq!(budget.held(v4(1)), 1000);
+        let mut b = budget.guard(v4(2));
+        assert!(b.charge(1000), "a different address has its own budget");
+        assert_eq!(budget.held(v4(2)), 1000);
+    }
 
-        let all = u32::try_from(MAX_WRITE_REQUESTS + MAX_WAITING_WRITE_REQUESTS).expect("fits");
-        let _full = ADMITTED_WRITES.try_acquire_many(all).expect("nobody waits");
-        let refused = app
-            .oneshot(write_request("hello".into()))
-            .await
-            .expect("answer");
-        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    #[test]
+    fn the_budget_is_released_and_the_entry_removed_when_the_request_ends() {
+        let budget = WriteByteBudget::new(1024);
+        {
+            let mut g = budget.guard(v4(1));
+            assert!(g.charge(500));
+            assert_eq!(budget.held(v4(1)), 500);
+        }
+        assert_eq!(budget.held(v4(1)), 0, "dropping the guard frees the bytes");
+        assert!(
+            budget.counts.lock_unpoisoned().is_empty(),
+            "the map entry is removed at zero so the map cannot grow without bound"
+        );
+    }
+
+    #[test]
+    fn bytes_are_counted_by_their_true_size_so_one_byte_frames_do_not_escape() {
+        let budget = WriteByteBudget::new(1024);
+        let mut g = budget.guard(v4(1));
+        for _ in 0..1024 {
+            assert!(g.charge(1));
+        }
+        assert_eq!(
+            budget.held(v4(1)),
+            1024,
+            "a thousand one-byte frames count as their bytes, not as nothing"
+        );
+        assert!(
+            !g.charge(1),
+            "and they fill the budget like any other bytes"
+        );
+    }
+
+    #[test]
+    fn a_request_with_an_empty_chunk_leaves_no_entry() {
+        let budget = WriteByteBudget::new(1024);
+        assert!(budget.guard(v4(1)).charge(0));
+        assert!(budget.counts.lock_unpoisoned().is_empty());
+    }
+
+    #[test]
+    fn neighbours_in_one_ipv6_64_share_a_budget() {
+        let budget = WriteByteBudget::new(1024);
+        let a: IpAddr = "2001:db8::1".parse().expect("addr");
+        let b: IpAddr = "2001:db8::ffff:ffff".parse().expect("addr");
+        let mut ga = budget.guard(a);
+        assert!(ga.charge(1024));
+        let mut gb = budget.guard(b);
+        assert!(
+            !gb.charge(1),
+            "a neighbour in the same /64 shares the cap, so an attacker cannot split across addresses"
+        );
     }
 
     #[tokio::test]

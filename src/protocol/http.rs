@@ -560,7 +560,10 @@ pub fn router_with(state: Arc<AppState>, extra: Router) -> Router {
         .route_layer(CatchPanicLayer::custom(|_| panic_response()))
         .route_layer(axum::middleware::from_fn(track_metrics))
         .route_layer(axum::middleware::from_fn(json_depth_guard))
-        .route_layer(axum::middleware::from_fn(limits::limit_write_requests))
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            limits::limit_write_requests,
+        ))
         .route_layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
             http_rate_limit,
