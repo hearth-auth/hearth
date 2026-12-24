@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use tracing::warn;
 
@@ -185,7 +185,7 @@ impl ClusterEngine {
         if !leads {
             return Outcome::NotLeader;
         }
-        let Some(writer) = forwarding.chain_writer.get().cloned() else {
+        let Some(writer) = forwarding.chain_writer.get().and_then(Weak::upgrade) else {
             return Outcome::NotReady;
         };
         let written = match writer

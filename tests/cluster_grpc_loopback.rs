@@ -870,7 +870,7 @@ async fn an_event_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
     let on_leader: Arc<dyn AuditChainWriter> = audit_on(leader_id);
     cluster
         .engine_for(leader_id)
-        .set_audit_chain_writer(on_leader);
+        .set_audit_chain_writer(&on_leader);
     let audit = audit_on(follower_id);
     let too_late =
         || hearth::metrics::metrics().forwarded_writes(ForwardedWriteOutcomeLabel::TooLate);

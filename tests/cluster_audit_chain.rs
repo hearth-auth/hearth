@@ -25,7 +25,7 @@ fn audit_on(node: &Node) -> Arc<EmbeddedAuditEngine> {
 fn audit_that_serves_peers(node: &Node) -> Arc<EmbeddedAuditEngine> {
     let audit = audit_on(node);
     node.cluster
-        .set_audit_chain_writer(Arc::clone(&audit) as Arc<dyn AuditChainWriter>);
+        .set_audit_chain_writer(&(Arc::clone(&audit) as Arc<dyn AuditChainWriter>));
     audit
 }
 
@@ -104,7 +104,8 @@ async fn an_event_delivered_after_its_caller_gave_up_is_not_recorded() {
         .expect_err("the event is held on the wire");
     assert_eq!(retry_class(&refused), Some(RetryClass::OutcomeUnknown));
     let newer = event(&realm, "newer");
-    blocking(move || on_leader.append(&newer))
+    let first = Arc::clone(&on_leader);
+    blocking(move || first.append(&newer))
         .await
         .expect("an event of the leader");
     let delivered = follower
@@ -336,9 +337,10 @@ async fn an_event_that_is_too_large_fails_alone() {
 async fn an_event_and_the_rows_it_deletes_are_one_entry_from_every_node() {
     let cluster = ThreeNodes::start().await;
     let realm = realm();
-    for node in &cluster.nodes {
+    let audits: Vec<_> = cluster.nodes.iter().map(audit_that_serves_peers).collect();
+    for (node, audit) in cluster.nodes.iter().zip(&audits) {
         let old = format!("old-{}", node.id).into_bytes();
-        let (audit, storage) = (audit_that_serves_peers(node), Arc::clone(&node.storage));
+        let (audit, storage) = (Arc::clone(audit), Arc::clone(&node.storage));
         let (request, warm_up) = (event(&realm, "u-2"), event(&realm, "u-1"));
         let (of_realm, row) = (realm.clone(), old.clone());
         let first = Arc::clone(&audit);
@@ -375,4 +377,27 @@ async fn an_event_and_the_rows_it_deletes_are_one_entry_from_every_node() {
         assert_eq!(times, BTreeMap::from(expected));
     }
     cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_audit_log_does_not_keep_its_cluster_alive() {
+    let cluster = ThreeNodes::start().await;
+    let audits: Vec<_> = cluster.nodes.iter().map(audit_that_serves_peers).collect();
+    let engines: Vec<_> = cluster
+        .nodes
+        .iter()
+        .map(|node| Arc::downgrade(&node.cluster))
+        .collect();
+    for node in &cluster.nodes {
+        node.cluster.shutdown().await;
+    }
+    cluster.shutdown();
+    drop(audits);
+    poll::eventually(Duration::from_secs(10), async || {
+        match engines.iter().filter(|e| e.strong_count() > 0).count() {
+            0 => Ok(()),
+            held => Err(format!("{held} of 3 cluster engines are still held")),
+        }
+    })
+    .await;
 }
