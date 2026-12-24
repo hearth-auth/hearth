@@ -248,6 +248,7 @@ impl EmbeddedIdentityEngine {
         unchanged: Precondition,
         reason: &'static str,
     ) -> Result<bool, IdentityError> {
+        let _ending = crate::storage::ending_access();
         let mut evicted = session.clone();
         evicted.revoke();
         let row = (unchanged.key.clone(), Self::serialize_session(&evicted)?);

@@ -278,6 +278,7 @@ impl EmbeddedAuditEngine {
         realm_id: &RealmId,
         batch: &[EventAddress],
     ) -> Result<u64, AuditError> {
+        let _ending = crate::storage::ending_access();
         let chain_lock = self.realm_chain_lock(realm_id);
         let mut cached = lock_off_worker(&chain_lock);
         let hmac_key = self.get_realm_hmac_key(realm_id)?;
