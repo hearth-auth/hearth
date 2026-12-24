@@ -140,23 +140,41 @@ impl EmbeddedIdentityEngine {
             RegistrationPolicy::Open => Ok(()),
             RegistrationPolicy::Disabled => Err(IdentityError::RegistrationDisabled),
             RegistrationPolicy::InviteOnly => Err(IdentityError::RegistrationRequiresInvitation),
-            RegistrationPolicy::DomainRestricted(allowed) => {
-                let at = email
-                    .rfind('@')
-                    .ok_or_else(|| IdentityError::InvalidInput {
-                        reason: "email must contain '@'".to_string(),
-                    })?;
-                let domain = &email[at + 1..];
-                if allowed.iter().any(|d| d.eq_ignore_ascii_case(domain)) {
-                    Ok(())
-                } else {
-                    Err(IdentityError::RegistrationDomainNotAllowed {
-                        domain: domain.to_string(),
-                    })
-                }
-            }
+            RegistrationPolicy::DomainRestricted(_) => check_email_domain(&policy, email),
         }
     }
+
+    pub(super) fn require_allowed_email_domain(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+    ) -> Result<(), IdentityError> {
+        let realm = self
+            .get_realm(realm_id)?
+            .ok_or(IdentityError::RealmNotFound)?;
+        realm
+            .config()
+            .registration_policy
+            .as_ref()
+            .map_or(Ok(()), |policy| check_email_domain(policy, email))
+    }
+}
+
+fn check_email_domain(policy: &RegistrationPolicy, email: &str) -> Result<(), IdentityError> {
+    let RegistrationPolicy::DomainRestricted(allowed) = policy else {
+        return Ok(());
+    };
+    let (_, domain) = email
+        .rsplit_once('@')
+        .ok_or_else(|| IdentityError::InvalidInput {
+            reason: "email must contain '@'".to_string(),
+        })?;
+    if allowed.iter().any(|d| d.eq_ignore_ascii_case(domain)) {
+        return Ok(());
+    }
+    Err(IdentityError::RegistrationDomainNotAllowed {
+        domain: domain.to_string(),
+    })
 }
 
 impl EmbeddedIdentityEngine {
@@ -370,18 +388,7 @@ impl EmbeddedIdentityEngine {
                 return Err(IdentityError::RegistrationDisabled);
             }
             RegistrationPolicy::Open => {}
-            RegistrationPolicy::DomainRestricted(allowed) => {
-                let at = email.find('@').ok_or_else(|| IdentityError::InvalidInput {
-                    reason: "email must contain '@'".to_string(),
-                })?;
-                let domain = &email[at + 1..];
-                let ok = allowed.iter().any(|d| d.eq_ignore_ascii_case(domain));
-                if !ok {
-                    return Err(IdentityError::RegistrationDomainNotAllowed {
-                        domain: domain.to_string(),
-                    });
-                }
-            }
+            RegistrationPolicy::DomainRestricted(_) => check_email_domain(policy, email)?,
             RegistrationPolicy::InviteOnly => {
                 let invited = match request.invitation_token.as_deref() {
                     Some(token) => self.invitation_details(realm_id, token),

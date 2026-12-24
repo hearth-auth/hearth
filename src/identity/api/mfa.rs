@@ -141,6 +141,14 @@ pub trait MfaEngine: Send + Sync {
         options: &RegistrationOptions,
     ) -> Result<Vec<u8>, IdentityError>;
 
+    fn start_webauthn_registration_under(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        access_generation: uuid::Uuid,
+        options: &RegistrationOptions,
+    ) -> Result<Vec<u8>, IdentityError>;
+
     fn complete_webauthn_registration(
         &self,
         realm_id: &RealmId,

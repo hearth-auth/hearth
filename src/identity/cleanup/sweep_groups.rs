@@ -1,9 +1,9 @@
 use super::{
     record, sweep_aat_records, sweep_actor_jtis, sweep_auth_codes, sweep_client_assertion_jtis,
     sweep_consumed_markers, sweep_delegation_parent_index, sweep_device_codes, sweep_dpop_jtis,
-    sweep_federation_states, sweep_grant_families, sweep_jar_jtis, sweep_magic_links,
-    sweep_oidc_nonces, sweep_par_requests, sweep_pending_tickets, sweep_revoked_jtis,
-    sweep_saml_assertions, sweep_saml_states, sweep_session_family_index,
+    sweep_email_reservations, sweep_federation_states, sweep_grant_families, sweep_jar_jtis,
+    sweep_magic_links, sweep_oidc_nonces, sweep_par_requests, sweep_pending_tickets,
+    sweep_revoked_jtis, sweep_saml_assertions, sweep_saml_states, sweep_session_family_index,
     sweep_session_parent_links, sweep_sessions, CleanupConfig, CleanupStats,
 };
 use crate::core::{RealmId, Timestamp};
@@ -65,6 +65,13 @@ pub(super) fn sweep_short_lived_grants(
         errors,
         "federated sign-in state",
         sweep_federation_states(realm_id, storage, now),
+    );
+    record(
+        realm_id,
+        &mut stats.email_reservations_deleted,
+        errors,
+        "email reservation",
+        sweep_email_reservations(realm_id, storage, now, config.max_per_type),
     );
 }
 

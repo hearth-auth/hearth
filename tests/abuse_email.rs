@@ -119,7 +119,12 @@ fn a19_initiate_returns_token_and_confirm_swaps_email() {
     let user_id = make_user(&engine, &realm_id, "old@example.com");
 
     let token = engine
-        .initiate_email_change(&realm_id, &user_id, "new@example.com")
+        .initiate_email_change(
+            &realm_id,
+            &user_id,
+            "new@example.com",
+            engine.access_generation(&realm_id, &user_id).expect("read"),
+        )
         .expect("initiate_email_change");
     assert!(!token.is_empty(), "token must be non-empty");
 
@@ -132,8 +137,8 @@ fn a19_initiate_returns_token_and_confirm_swaps_email() {
     let updated = engine
         .confirm_email_change(&realm_id, &token)
         .expect("confirm_email_change");
-    assert_eq!(updated.email(), "new@example.com");
-    assert!(updated.email_verified(), "email_verified must be set");
+    assert_eq!(updated.user.email(), "new@example.com");
+    assert!(updated.user.email_verified(), "email_verified must be set");
 
     let by_new = engine
         .get_user_by_email(&realm_id, "new@example.com")
@@ -154,7 +159,12 @@ fn a19_confirm_is_single_use() {
     let user_id = make_user(&engine, &realm_id, "alice@example.com");
 
     let token = engine
-        .initiate_email_change(&realm_id, &user_id, "alice2@example.com")
+        .initiate_email_change(
+            &realm_id,
+            &user_id,
+            "alice2@example.com",
+            engine.access_generation(&realm_id, &user_id).expect("read"),
+        )
         .expect("initiate");
     engine
         .confirm_email_change(&realm_id, &token)
@@ -179,7 +189,12 @@ fn a19_confirm_fails_on_expired_token() {
     let user_id = make_user(&engine, &realm_id, "bob@example.com");
 
     let token = engine
-        .initiate_email_change(&realm_id, &user_id, "bob2@example.com")
+        .initiate_email_change(
+            &realm_id,
+            &user_id,
+            "bob2@example.com",
+            engine.access_generation(&realm_id, &user_id).expect("read"),
+        )
         .expect("initiate");
 
     clock.advance(25 * 3_600_000_000_i64);
@@ -204,7 +219,12 @@ fn a19_initiate_rejects_duplicate_email() {
     let _other_user_id = make_user(&engine, &realm_id, "taken@example.com");
 
     let err = engine
-        .initiate_email_change(&realm_id, &user_id, "taken@example.com")
+        .initiate_email_change(
+            &realm_id,
+            &user_id,
+            "taken@example.com",
+            engine.access_generation(&realm_id, &user_id).expect("read"),
+        )
         .expect_err("should fail on taken email");
     assert!(
         matches!(err, hearth::identity::IdentityError::DuplicateEmail),
@@ -219,7 +239,12 @@ fn a19_initiate_rejects_same_email() {
     let user_id = make_user(&engine, &realm_id, "dave@example.com");
 
     let err = engine
-        .initiate_email_change(&realm_id, &user_id, "dave@example.com")
+        .initiate_email_change(
+            &realm_id,
+            &user_id,
+            "dave@example.com",
+            engine.access_generation(&realm_id, &user_id).expect("read"),
+        )
         .expect_err("same email should fail");
     assert!(
         matches!(err, hearth::identity::IdentityError::InvalidInput { .. }),
@@ -296,7 +321,14 @@ fn a20_email_change_to_reserved_address_blocked() {
         .expect("delete_user");
 
     let err = engine
-        .initiate_email_change(&realm_id, &active_user, "ex-user@example.com")
+        .initiate_email_change(
+            &realm_id,
+            &active_user,
+            "ex-user@example.com",
+            engine
+                .access_generation(&realm_id, &active_user)
+                .expect("read"),
+        )
         .expect_err("email change to reserved address must fail");
 
     assert!(
@@ -363,7 +395,12 @@ fn a19_confirm_revokes_sessions() {
     );
 
     let token = engine
-        .initiate_email_change(&realm_id, &user_id, "eve2@example.com")
+        .initiate_email_change(
+            &realm_id,
+            &user_id,
+            "eve2@example.com",
+            engine.access_generation(&realm_id, &user_id).expect("read"),
+        )
         .expect("initiate");
     engine
         .confirm_email_change(&realm_id, &token)

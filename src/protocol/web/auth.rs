@@ -696,6 +696,17 @@ pub fn resolve_session(
     identity.get_session(realm_id, session_id).ok().flatten()
 }
 
+#[must_use]
+pub fn open_session_in_cookie(
+    state: &WebState,
+    headers: &axum::http::HeaderMap,
+    realm_id: &RealmId,
+) -> Option<Session> {
+    session_in_cookie(headers, &state.cookie_secret)
+        .filter(|(_, of_realm)| of_realm == realm_id)
+        .and_then(|(session_id, _)| resolve_session(&state.identity, realm_id, &session_id))
+}
+
 #[derive(Debug, Clone)]
 pub struct TargetRealm(pub crate::identity::Realm);
 

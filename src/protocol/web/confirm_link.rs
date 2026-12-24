@@ -202,12 +202,7 @@ fn signed_in_since(
     headers: &HeaderMap,
     ticket: &ConfirmLinkTicket,
 ) -> Option<SignedIn> {
-    auth::cookie_value_from_headers(headers, auth::SESSION_COOKIE)
-        .and_then(|cookie| auth::parse_session_cookie(&state.cookie_secret, cookie))
-        .filter(|(_, realm_id)| *realm_id == ticket.realm_id)
-        .and_then(|(session_id, realm_id)| {
-            auth::resolve_session(&state.identity, &realm_id, &session_id)
-        })
+    auth::open_session_in_cookie(state, headers, &ticket.realm_id)
         .filter(|session| {
             *session.user_id() == ticket.user_id
                 && session.created_at().as_micros() >= ticket.issued_at().as_micros()
@@ -513,17 +508,7 @@ async fn confirm_link_submit_impl(
             Ok(proven) => proven,
             Err(refusal) => return refusal,
         };
-    if let Err(e) = state
-        .identity
-        .link_external_identity(
-            &realm_id,
-            &ticket_rec.user_id,
-            &ticket_rec.identity.idp_id,
-            &ticket_rec.identity.issuer,
-            &ticket_rec.identity.external_sub,
-        )
-        .await
-    {
+    if let Err(e) = state.identity.link_confirmed_identity(&ticket_rec).await {
         tracing::warn!(error = %e, "link_external_identity failed");
         return login_error(&realm, link_error_code(&e), None);
     }

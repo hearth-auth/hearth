@@ -342,6 +342,7 @@ fn a_confirm_link_ticket_is_taken_once_despite_a_stale_read() {
             },
             return_to: "/ui/account".to_string(),
             expires_at: f.engine.clock.now().add_micros(600_000_000),
+            offered_under: uuid::Uuid::nil(),
         })
         .expect("put ticket");
     f.engine
@@ -724,7 +725,12 @@ fn an_email_change_is_confirmed_once_despite_a_stale_read() {
     let user = make_user(&f, "change-from@example.com");
     let token = f
         .engine
-        .initiate_email_change(&f.realm, &user, "change-to@example.com")
+        .initiate_email_change(
+            &f.realm,
+            &user,
+            "change-to@example.com",
+            f.engine.access_generation(&f.realm, &user).expect("read"),
+        )
         .expect("initiate");
     f.storage.arm("email:change:");
     f.storage.arm("usr:id:");

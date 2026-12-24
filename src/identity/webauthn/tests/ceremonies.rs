@@ -12,6 +12,7 @@ fn registration_rejects_a_mismatched_challenge_of_any_length() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let mut same_len = challenge.clone();
@@ -53,6 +54,7 @@ fn authentication_rejects_a_mismatched_challenge_of_any_length() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (reg_cdj, reg_att) = helper.build_registration_response(&reg_challenge, origin);
     let (_info, stored) = complete_registration(
@@ -74,6 +76,7 @@ fn authentication_rejects_a_mismatched_challenge_of_any_length() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Authentication,
         created_at: 2_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let mut same_len = auth_challenge.clone();
@@ -109,6 +112,7 @@ fn authentication_ceremony_roundtrip() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (reg_cdj, reg_att) = helper.build_registration_response(&challenge, origin);
     let (_info, stored) = complete_registration(
@@ -130,6 +134,7 @@ fn authentication_ceremony_roundtrip() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Authentication,
         created_at: 2_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let (cdj, auth_data, sig, _handle) =
@@ -158,6 +163,7 @@ fn authentication_counter_updates() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (cdj, att) = helper.build_registration_response(&challenge, origin);
     let (_info, mut stored) = complete_registration(
@@ -179,6 +185,7 @@ fn authentication_counter_updates() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Authentication,
         created_at: 2_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (cdj1, ad1, sig1, _) = helper.build_authentication_response(&c1, origin, 1, None);
     let r1 =
@@ -194,6 +201,7 @@ fn authentication_counter_updates() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Authentication,
         created_at: 3_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (cdj2, ad2, sig2, _) = helper.build_authentication_response(&c2, origin, 5, None);
     let r2 =
@@ -216,6 +224,7 @@ fn multi_credential_both_authenticate() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (cdj1, att1) = helper1.build_registration_response(&c1, origin);
     let (info1, stored1) = complete_registration(
@@ -237,6 +246,7 @@ fn multi_credential_both_authenticate() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (cdj2, att2) = helper2.build_registration_response(&c2, origin);
     let (info2, stored2) = complete_registration(
@@ -261,6 +271,7 @@ fn multi_credential_both_authenticate() {
             realm_id: test_realm(),
             ceremony_type: CeremonyType::Authentication,
             created_at: 2_000_000,
+            started_under: uuid::Uuid::nil(),
         };
         let (cdj, auth_data, sig, _) =
             helper1.build_authentication_response(&challenge, origin, 1, None);
@@ -279,6 +290,7 @@ fn multi_credential_both_authenticate() {
             realm_id: test_realm(),
             ceremony_type: CeremonyType::Authentication,
             created_at: 2_000_000,
+            started_under: uuid::Uuid::nil(),
         };
         let (cdj, auth_data, sig, _) =
             helper2.build_authentication_response(&challenge, origin, 1, None);
@@ -303,6 +315,7 @@ fn discoverable_credential_username_less_auth() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (reg_cdj, reg_att) = helper.build_registration_response(&reg_challenge, origin);
     let (_info, stored) = complete_registration(
@@ -324,6 +337,7 @@ fn discoverable_credential_username_less_auth() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Authentication,
         created_at: 2_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let user_handle_str = user_id.as_uuid().to_string();
@@ -359,6 +373,7 @@ fn discoverable_auth_without_user_handle_fails() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (cdj, att) = helper.build_registration_response(&reg_c, origin);
     let (_info, stored) = complete_registration(
@@ -380,6 +395,7 @@ fn discoverable_auth_without_user_handle_fails() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Authentication,
         created_at: 2_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (acdj, aad, asig, _) = helper.build_authentication_response(&auth_c, origin, 1, None);
 
@@ -402,6 +418,7 @@ fn unsupported_attestation_format_rejected() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let client_data_json =
@@ -452,6 +469,7 @@ fn packed_attestation_with_x5c_rejected() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let client_data_json =
@@ -517,6 +535,7 @@ fn sign_counter_replay_rejected() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (reg_cdj, reg_att) = helper.build_registration_response(&reg_challenge, origin);
     let (_info, mut stored) = complete_registration(
@@ -539,6 +558,7 @@ fn sign_counter_replay_rejected() {
             realm_id: test_realm(),
             ceremony_type: CeremonyType::Authentication,
             created_at: 2_000_000,
+            started_under: uuid::Uuid::nil(),
         };
         let (cdj, auth_data, sig, _) =
             helper.build_authentication_response(&challenge, origin, 1, None);
@@ -558,6 +578,7 @@ fn sign_counter_replay_rejected() {
             realm_id: test_realm(),
             ceremony_type: CeremonyType::Authentication,
             created_at: 3_000_000,
+            started_under: uuid::Uuid::nil(),
         };
         let (cdj, auth_data, sig, _) =
             helper.build_authentication_response(&challenge, origin, 1, None);
@@ -581,6 +602,7 @@ fn sign_counter_zero_to_zero_accepted() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (reg_cdj, reg_att) = helper.build_registration_response(&reg_challenge, origin);
     let (_info, stored) = complete_registration(
@@ -603,6 +625,7 @@ fn sign_counter_zero_to_zero_accepted() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Authentication,
         created_at: 2_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (cdj, auth_data, sig, _) =
         helper.build_authentication_response(&challenge, origin, 0, None);
@@ -624,6 +647,7 @@ fn rp_id_mismatch_rejected_on_authentication() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (reg_cdj, reg_att) = helper.build_registration_response(&reg_challenge, origin);
     let (_info, stored) = complete_registration(
@@ -645,6 +669,7 @@ fn rp_id_mismatch_rejected_on_authentication() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Authentication,
         created_at: 2_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let evil_auth_data = WebAuthnTestHelper::build_auth_data_custom_rp("evil.com", 1);
@@ -683,6 +708,7 @@ fn tampered_challenge_in_client_data_rejected() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (reg_cdj, reg_att) = helper.build_registration_response(&reg_challenge, origin);
     let (_info, stored) = complete_registration(
@@ -711,6 +737,7 @@ fn tampered_challenge_in_client_data_rejected() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Authentication,
         created_at: 2_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let _ = legit_cdj;
@@ -741,6 +768,7 @@ fn tampered_origin_in_client_data_rejected() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (reg_cdj, reg_att) = helper.build_registration_response(&reg_challenge, origin);
     let (_info, stored) = complete_registration(
@@ -765,6 +793,7 @@ fn tampered_origin_in_client_data_rejected() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Authentication,
         created_at: 2_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let auth_data = WebAuthnTestHelper::build_auth_data_custom_rp("example.com", 1);
@@ -794,6 +823,7 @@ fn conformance_registration_enforces_all_fields() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let (cdj, att) = helper.build_registration_response(&challenge, origin);
@@ -850,6 +880,7 @@ fn conformance_authentication_enforces_all_fields() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (reg_cdj, reg_att) = helper.build_registration_response(&reg_c, origin);
     let (_info, stored) = complete_registration(
@@ -873,6 +904,7 @@ fn conformance_authentication_enforces_all_fields() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Authentication,
         created_at: 2_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let (cdj, ad, sig, _) = helper.build_authentication_response(&auth_c, origin, 1, None);

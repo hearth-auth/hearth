@@ -89,6 +89,16 @@ impl EmbeddedIdentityEngine {
         Ok((combined(of_realm, of_user), rows))
     }
 
+    pub(super) fn access_unchanged_since(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        started_under: Uuid,
+    ) -> Result<Option<[Precondition; 2]>, IdentityError> {
+        let (now, rows) = self.access_generation_rows(realm_id, user_id)?;
+        Ok((now == started_under).then_some(rows))
+    }
+
     pub(super) fn user_access_generation(
         &self,
         realm_id: &RealmId,

@@ -258,7 +258,12 @@ fn every_user_write_path_keeps_the_sort_indexes() {
     assert_sort_indexes_match_records(storage, &realm);
 
     let token = engine
-        .initiate_email_change(&realm, bob.id(), "robert@example.com")
+        .initiate_email_change(
+            &realm,
+            bob.id(),
+            "robert@example.com",
+            engine.access_generation(&realm, bob.id()).expect("read"),
+        )
         .expect("initiate email change");
     engine
         .confirm_email_change(&realm, &token)

@@ -229,6 +229,12 @@ fn realm_scoped_sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> Web
                 .route_layer(link.clone()),
         )
         .route(
+            "/realms/{realm}/change-email",
+            axum::routing::get(account::change_link)
+                .post(account::change_link_submit)
+                .route_layer(link.clone()),
+        )
+        .route(
             "/realms/{realm}/verify-email",
             axum::routing::get(handlers::verify_email_scoped)
                 .post(handlers::verify_email_submit_scoped)
@@ -266,6 +272,12 @@ fn admin_sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter 
         .route(
             "/admin/login/passkey-complete",
             axum::routing::post(handlers::passkey_login_complete_admin),
+        )
+        .route(
+            "/admin/change-email",
+            axum::routing::get(account::admin_change_link)
+                .post(account::admin_change_link_submit)
+                .route_layer(link.clone()),
         )
         .route(
             "/admin/verify-email",
@@ -321,6 +333,10 @@ fn setup_and_home_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter
 fn account_security_routes(routes: WebRouter) -> WebRouter {
     routes
         .route("/account", axum::routing::get(account::account_index))
+        .route(
+            "/account/email",
+            axum::routing::get(account::email_page).post(account::email_submit),
+        )
         .route(
             "/account/password",
             axum::routing::post(account::account_change_password),

@@ -1,4 +1,5 @@
 use crate::core::{Clock, RealmId, Timestamp};
+use crate::identity::engine::StoredEmailReservation;
 use crate::identity::federation::saml::SAML_STATE_TTL_SECS;
 use crate::identity::keys;
 use crate::identity::magic_link::{NewestMagicLink, StoredMagicLink, UNDATED_LINK_KEPT_MICROS};
@@ -7,7 +8,7 @@ use crate::identity::oidc::{
 };
 use crate::identity::types::session::decode_session_record;
 use crate::identity::types::{PendingAuthorizationRequest, Session};
-use crate::storage::StorageEngine;
+use crate::storage::{Precondition, StorageEngine};
 
 mod sweep_groups;
 
@@ -42,6 +43,7 @@ pub struct CleanupStats {
     pub client_assertion_jtis_deleted: u64,
     pub saml_states_deleted: u64,
     pub federation_states_deleted: u64,
+    pub email_reservations_deleted: u64,
     pub saml_assertions_deleted: u64,
     pub oidc_nonces_deleted: u64,
     pub consumed_markers_deleted: u64,
@@ -70,6 +72,7 @@ impl CleanupStats {
             + self.client_assertion_jtis_deleted
             + self.saml_states_deleted
             + self.federation_states_deleted
+            + self.email_reservations_deleted
             + self.saml_assertions_deleted
             + self.oidc_nonces_deleted
             + self.consumed_markers_deleted
@@ -525,6 +528,34 @@ pub(crate) fn sweep_federation_states(
         )?;
     }
     Ok(deleted)
+}
+
+fn sweep_email_reservations(
+    realm_id: &RealmId,
+    storage: &dyn StorageEngine,
+    now: Timestamp,
+    max_per_type: usize,
+) -> Result<u64, crate::storage::StorageError> {
+    sweep_prefix(
+        realm_id,
+        storage,
+        &keys::email_reserved_scan_prefix(),
+        Some(max_per_type),
+        |_, value| {
+            Ok(serde_json::from_slice::<StoredEmailReservation>(value)
+                .ok()
+                .filter(|row| row.user_id.is_none() && row.is_over(now))
+                .map(|_| value.to_vec()))
+        },
+        |key, seen, _| {
+            let key = key.to_vec();
+            let unchanged = Precondition {
+                key: key.clone(),
+                expected: Some(seen),
+            };
+            storage.write_batch_if(realm_id, &[unchanged], &[], &[key])
+        },
+    )
 }
 
 pub(crate) fn sweep_saml_assertions(

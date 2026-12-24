@@ -808,6 +808,14 @@ impl UserEngine for EmbeddedIdentityEngine {
         self.update_user_impl(realm_id, user_id, request, None, None)
     }
 
+    fn get_user_by_former_email(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+    ) -> Result<Option<User>, IdentityError> {
+        self.user_by_former_email(realm_id, email)
+    }
+
     fn sign_in_methods(
         &self,
         realm_id: &RealmId,

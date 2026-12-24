@@ -65,6 +65,7 @@ fn registration_rejects_none_attestation_when_policy_forbids_it() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let (client_data_json, attestation_object) =
@@ -107,6 +108,7 @@ fn registration_rejects_aaguid_not_in_allowlist() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let (client_data_json, attestation_object) =
@@ -149,6 +151,7 @@ fn registration_passes_aaguid_in_allowlist() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let (client_data_json, attestation_object) =
@@ -186,6 +189,7 @@ fn registration_passes_with_no_policy() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let (client_data_json, attestation_object) =
@@ -219,6 +223,7 @@ fn register_under_extension_policy(
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
     let (client_data_json, attestation_object) = helper
         .build_registration_response_with_extensions(&challenge, origin, authenticator_extensions);

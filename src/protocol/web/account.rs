@@ -24,12 +24,17 @@ use super::handlers::{verify_code, CodeCheck};
 use super::templates::{render, Flash};
 use super::WebState;
 
+mod email;
 mod sessions;
 pub(super) mod step_up;
 pub(super) use step_up::sign_in_url;
 pub use step_up::ProofFields;
 
 use super::{format_ts, format_ts_iso, handlers};
+pub use email::{
+    admin_change_link, admin_change_link_submit, change_link, change_link_submit, email_page,
+    email_submit, ChangeEmailForm,
+};
 pub use sessions::{revoke_other_sessions, revoke_session, sessions_index, RevokeSessionForm};
 
 #[derive(Template)]
@@ -1150,6 +1155,10 @@ pub async fn passkey_register_begin(
         .unwrap_or("localhost")
         .to_string();
 
+    let access_generation = match step_up::generation_before_the_proof(&state, &session) {
+        Ok(generation) => generation,
+        Err(resp) => return resp,
+    };
     if let Err(e) = step_up::verify(&state, &session, body.into_proof(&origin)).await {
         return step_up_error_response(&e);
     }
@@ -1182,7 +1191,12 @@ pub async fn passkey_register_begin(
 
     match state
         .identity
-        .start_webauthn_registration(&session.realm_id, &session.user_id, &options)
+        .start_webauthn_registration_under(
+            &session.realm_id,
+            &session.user_id,
+            access_generation,
+            &options,
+        )
         .await
     {
         Ok(challenge) => {
