@@ -100,7 +100,7 @@ pub use operator_token::{
     OperatorToken, OperatorTokenIssuer, OPERATOR_TOKEN_DEFAULT_TTL, OPERATOR_TOKEN_MAX_TTL,
     OPERATOR_TOKEN_MIN_TTL,
 };
-pub use paging::{cap_page_size, credential_scan_prefix_for_migration, MAX_PAGE_SIZE};
+pub use paging::{cap_page_size, credential_history_prefix, credential_prefix, MAX_PAGE_SIZE};
 pub use second_factors::{
     FactorEnrolment, OfferedMethods, SecondFactor, SecondFactors, SignInStep,
 };
