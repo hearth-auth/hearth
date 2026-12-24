@@ -95,25 +95,27 @@ jobs:
             --no-report
         env:
           PROTOC: protoc
-          # This job died on "No space left on device". It builds the same 307
-          # test binaries the quality job does — one measures 429 MB, 90% of it
-          # debug sections — and instrumentation adds to that. Coverage maps
-          # counters to source through the `__llvm_covmap` sections, which are
-          # emitted by `-C instrument-coverage` and are independent of DWARF,
-          # so dropping to line tables costs the report nothing. Unverified
-          # locally: a full coverage run is not reproducible on this hardware,
-          # and this job is report-only and outside the required-summary gate.
-          # Without this, each test process writes a file of its own: 20 MB for
-          # each of over 8,000 tests, more than the 109 GB of the runner. With
-          # it, the processes of one binary add their counts to two files. Four
-          # files for each of about 500 binaries left 1 GB free after 5,100
-          # tests, and the restore tests refuse a volume with less than that.
-          LLVM_PROFILE_FILE_NAME: hearth-%2m.profraw
+          # Disk. The restore tests refuse a volume with less than 1 GB free, and
+          # this job builds and runs about 500 instrumented test binaries on 109 GB.
+          # - One profile file per binary, which all its processes add to. With
+          #   two files per binary about 1 GB was left (2026-12-24).
+          # - No debug info. Coverage maps its counters through the
+          #   `__llvm_covmap` sections, which do not depend on it.
+          # The next step prints what is left.
+          LLVM_PROFILE_FILE_NAME: hearth-%1m.profraw
           # The same retries and no stop at the first failure as the gating test
           # job in ci.yml, so that one failed test does not cost the whole report.
           NEXTEST_PROFILE: ci
-          CARGO_PROFILE_DEV_DEBUG: line-tables-only
-          CARGO_PROFILE_TEST_DEBUG: line-tables-only
+          CARGO_PROFILE_DEV_DEBUG: 0
+          CARGO_PROFILE_TEST_DEBUG: 0
+
+      - name: Show the disk space left after the tests
+        if: always()
+        run: |
+          df -h /
+          du -sh target/llvm-cov-target/* | sort -h | tail -5
+          find target/llvm-cov-target -name '*.profraw' -printf '%s\n' \
+            | awk '{n++; b+=$1} END {printf "%d profile files, %.1f GB\n", n, b/1e9}'
 
       - name: Generate HTML and LCOV reports
         if: always()
