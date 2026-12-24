@@ -422,8 +422,12 @@ so that a full disk does not fence the WAL.
 | Disabling or deleting a user; suspending or deleting a realm | Other changes to a user, a realm or a setting, and a new password. If a password is known to somebody else, disable the account or end its sessions |
 | Suspending, revoking or deleting an agent; archiving a client | Granting a role or a permission |
 | Removing a role, a member, a passkey, a provider or a webhook; an update that only takes permissions, scopes or exchange clients away | |
+| Audit retention, and the regular removal of expired sessions, codes and tokens | |
 
-Flushing and compaction are never refused.
+Flushing and compaction are never refused. Audit retention needs some space itself until the next
+compaction, so it stops when half of the reserve is used and leaves the rest for the other lines of
+the table. The log then says `audit prune: prune failed` with the reason; the next run goes on where
+it stopped.
 
 ### How to detect it
 

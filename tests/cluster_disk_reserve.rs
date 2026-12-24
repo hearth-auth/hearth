@@ -155,6 +155,7 @@ async fn a_leader_with_an_almost_full_disk_records_removals_from_every_node() {
         }
     }
     let audit = Arc::clone(&audits[0]);
+    let of_realm = realm.clone();
     cluster.converge().await;
     let (events, intact) = blocking(move || {
         (
@@ -164,6 +165,30 @@ async fn a_leader_with_an_almost_full_disk_records_removals_from_every_node() {
     })
     .await;
     assert_eq!(events, 3 + 3 * EACH as u64);
+    assert!(intact);
+
+    let follower = cluster.nodes.iter().position(|n| n.id != cluster.leader_id);
+    let audit = Arc::clone(&audits[follower.expect("a follower")]);
+    let (pruner, realm) = (Arc::clone(&audit), of_realm.clone());
+    let refused = blocking(move || pruner.prune_oldest(&realm, 5)).await;
+    let refused = refused.expect_err("a prune leaves half of the reserve");
+    assert!(is_refused_for_space(&refused), "{refused}");
+
+    let leader = cluster.leader();
+    leader.free_space.store(51 << 20, Ordering::SeqCst);
+    poll::eventually(Duration::from_secs(20), async || {
+        let half_used = leader.storage.is_half_of_the_disk_reserve_used();
+        let expected = leader.storage.is_disk_full() && !half_used;
+        expected.then_some(()).ok_or("three quarters are free")
+    })
+    .await;
+    let (deleted, intact) = blocking(move || {
+        let deleted = audit.prune_oldest(&of_realm, 5).expect("prune");
+        let intact = audit.verify_integrity(&of_realm, None, None);
+        (deleted, intact.expect("verify"))
+    })
+    .await;
+    assert_eq!(deleted, 5);
     assert!(intact);
     cluster.shutdown();
 }

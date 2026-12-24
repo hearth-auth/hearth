@@ -657,6 +657,11 @@ impl StorageEngine for EmbeddedStorageEngine {
             .is_full(&*self.fs, &self.data_dir, &*self.clock)
     }
 
+    fn is_half_of_the_disk_reserve_used(&self) -> bool {
+        self.disk_reserve
+            .is_half_used(&*self.fs, &self.data_dir, &*self.clock)
+    }
+
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         let metrics = crate::metrics::metrics();
 

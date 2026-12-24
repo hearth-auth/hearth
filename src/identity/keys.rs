@@ -212,6 +212,10 @@ pub(crate) fn credential_scan_prefix() -> Vec<u8> {
     CREDENTIAL_PREFIX.as_bytes().to_vec()
 }
 
+pub(crate) fn credential_history_scan_prefix() -> Vec<u8> {
+    CREDENTIAL_HISTORY_PREFIX.as_bytes().to_vec()
+}
+
 pub(crate) fn encode_credential_history_key(user_id: &UserId) -> Vec<u8> {
     format!("{CREDENTIAL_HISTORY_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }

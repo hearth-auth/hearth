@@ -32,6 +32,7 @@ pub(crate) struct DiskReserve {
     bytes: u64,
     checked_at: AtomicI64,
     full: AtomicBool,
+    half_used: AtomicBool,
 }
 
 impl DiskReserve {
@@ -40,6 +41,7 @@ impl DiskReserve {
             bytes,
             checked_at: AtomicI64::new(NEVER_CHECKED),
             full: AtomicBool::new(false),
+            half_used: AtomicBool::new(false),
         }
     }
 
@@ -73,8 +75,14 @@ impl DiskReserve {
         self.full.load(Ordering::Acquire)
     }
 
+    pub(crate) fn is_half_used(&self, fs: &dyn Fs, dir: &Path, clock: &dyn Clock) -> bool {
+        self.is_full(fs, dir, clock) && self.half_used.load(Ordering::Acquire)
+    }
+
     fn note(&self, space: DiskSpace) {
         let reserve = self.bytes.min(space.total / LARGEST_SHARE_OF_THE_VOLUME);
+        self.half_used
+            .store(space.available < reserve / 2, Ordering::Release);
         let full = space.available < reserve;
         if self.full.swap(full, Ordering::AcqRel) == full {
             return;

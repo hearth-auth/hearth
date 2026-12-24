@@ -435,8 +435,8 @@ oidc:
 #   1. Copy the current `version` / `key_hex` to `previous_version` / `previous_key_hex`.
 #   2. Increment `version` and supply a new 32-byte hex key in `key_hex`.
 #   3. Deploy — credentials are re-hashed lazily as users log in.
-#   4. Once all active users have logged in (check `hearth migrate rotate-pepper`),
-#      remove the `previous_*` keys to close the grace window.
+#   4. Remove the `previous_*` keys when `hearth migrate rotate-pepper` says that they can go.
+#      A user whose password still has the old pepper then needs a password reset.
 #
 # security:
 #   password:

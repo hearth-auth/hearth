@@ -1,10 +1,9 @@
 (ns jepsen.hearth.audit
-  "The audit-chain workload (W7, xfail G4; design decision 7): every client
+  "The audit-chain workload (W7; design decision 7): every client
   makes audited admin changes on its own node at the same time; after the
   run, every node verifies the realm's audit hash chain once.
 
-  Checker: the chain verifies on every node. With G4 open, two nodes can
-  chain an event from the same head, so the test is xfail."
+  Checker: the chain verifies on every node (G4, closed)."
   (:require [jepsen [checker :as checker]
                     [client :as client]
                     [generator :as gen]]
