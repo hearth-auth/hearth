@@ -5,6 +5,14 @@ pub trait EngineControl: Send + Sync {
     fn sweep_expired(
         &self,
         realm_id: &RealmId,
+    ) -> Result<crate::identity::cleanup::CleanupStats, IdentityError> {
+        self.sweep_expired_kinds(realm_id, &[])
+    }
+
+    fn sweep_expired_kinds(
+        &self,
+        realm_id: &RealmId,
+        only: &[&'static str],
     ) -> Result<crate::identity::cleanup::CleanupStats, IdentityError>;
 
     fn merge_search_index(

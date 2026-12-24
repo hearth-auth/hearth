@@ -34,7 +34,7 @@ The background cleanup runs every 5 minutes, in every realm and in the system re
 | Marks of a revoked token | Until the token expires | — | Cleanup |
 | Marks of a used code, link, proof, assertion or sign-in step | Until the used thing is refused as expired | — | Cleanup |
 | Marks of a used transaction token | **Without limit** | — | Deletion of the realm |
-| Delegation grants | Until the grant expires | — | Cleanup |
+| Delegation grants, revoked ones too | Until the delegated token and the token it was made from have expired | — | Cleanup |
 | **Requests and invitations** | | | |
 | Approval requests | 90 days after the decision, or after the expiry when nobody answered | — | Cleanup |
 | Invitations (with the invited address) | 90 days after the expiry (7 days after they were sent) | — | Cleanup |
@@ -98,7 +98,7 @@ curl -X POST https://auth.example.com/ui/admin/api/realms/{realm}/audit/prune \
 # → { "deleted": 1432 }
 ```
 
-**The system realm** holds the audit log of the operators. The daily prune covers it too. Its period is `security.system_realm_audit_retention_days`, `90` by default.
+**The system realm** holds the audit log of the operators. The daily prune covers it too. Its period is `security.system_realm_audit_retention_days`, `90` by default. In a cluster the leader prunes, and any node can become the leader, so the key must have the same value in the file of every node.
 
 ### Compliance benchmarks
 
@@ -107,6 +107,7 @@ curl -X POST https://auth.example.com/ui/admin/api/realms/{realm}/audit/prune \
 | SOC 2 Type II | 90 days | `retention_days: 90` *(default)* |
 | ISO 27001 | 1 year | `retention_days: 365` |
 | PCI DSS 4.0 | 1 year (12 months online) | `retention_days: 365` |
+| Audit log of the operators | As above | The same number of days in `security.system_realm_audit_retention_days` |
 | HIPAA | 6 years from date of creation | `retention_days: 0` + external archive |
 | GDPR | No fixed minimum — retain only as long as necessary | Document your lawful basis in the privacy notice |
 

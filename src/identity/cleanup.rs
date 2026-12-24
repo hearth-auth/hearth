@@ -73,7 +73,7 @@ pub struct CleanupStats {
     pub webhook_deliveries_deleted: u64,
     pub retired_keys_deleted: u64,
     pub errors: u64,
-    pub unfinished: bool,
+    pub unfinished: Vec<&'static str>,
 }
 
 impl CleanupStats {
@@ -119,21 +119,38 @@ impl CleanupStats {
 
 pub(in crate::identity) struct Tally {
     pub(in crate::identity) limit: usize,
+    pub(in crate::identity) only: Vec<&'static str>,
     pub(in crate::identity) errors: u64,
-    pub(in crate::identity) unfinished: bool,
+    pub(in crate::identity) unfinished: Vec<&'static str>,
+}
+
+impl Tally {
+    pub(in crate::identity) fn new(config: &CleanupConfig, only: &[&'static str]) -> Self {
+        Self {
+            limit: config.max_per_type,
+            only: only.to_vec(),
+            errors: 0,
+            unfinished: Vec::new(),
+        }
+    }
 }
 
 pub(in crate::identity) fn record<E: std::fmt::Display>(
     realm_id: &RealmId,
     slot: &mut u64,
     tally: &mut Tally,
-    what: &str,
-    result: Result<u64, E>,
+    what: &'static str,
+    sweep: impl FnOnce(usize) -> Result<u64, E>,
 ) {
-    match result {
+    if !tally.only.is_empty() && !tally.only.contains(&what) {
+        return;
+    }
+    match sweep(tally.limit) {
         Ok(n) => {
             *slot += n;
-            tally.unfinished |= usize::try_from(n).is_ok_and(|n| n >= tally.limit.max(1));
+            if usize::try_from(n).is_ok_and(|n| n >= tally.limit.max(1)) {
+                tally.unfinished.push(what);
+            }
         }
         Err(e) => {
             tally.errors += 1;
@@ -152,14 +169,11 @@ pub(crate) fn sweep_expired(
     storage: &dyn StorageEngine,
     clock: &dyn Clock,
     config: &CleanupConfig,
+    only: &[&'static str],
 ) -> CleanupStats {
     let mut stats = CleanupStats::default();
     let now = clock.now().add_micros(-EXPIRY_MARGIN_MICROS);
-    let mut tally = Tally {
-        limit: config.max_per_type,
-        errors: 0,
-        unfinished: false,
-    };
+    let mut tally = Tally::new(config, only);
 
     sweep_groups::sweep_short_lived_grants(realm_id, storage, now, &mut stats, &mut tally);
 

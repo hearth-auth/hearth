@@ -765,7 +765,7 @@ async fn the_cleanup_deletes_an_old_reservation_on_an_almost_full_disk() {
     assert!(matches!(refused, Err(StorageError::DiskFull)));
     let config = crate::identity::cleanup::CleanupConfig::default();
     let clock: &dyn Clock = w.clock.as_ref();
-    crate::identity::cleanup::sweep_expired(&w.realm, w.storage.as_ref(), clock, &config);
+    crate::identity::cleanup::sweep_expired(&w.realm, w.storage.as_ref(), clock, &config, &[]);
 
     assert_eq!(held(&w), None);
 }

@@ -67,6 +67,9 @@ pub fn prune_all_realms(
     now: Timestamp,
 ) -> u64 {
     let mut swept = 0u64;
+    if !storage.accepts_writes() {
+        return swept;
+    }
     if let Err(e) = visit_realms(identity, &mut |realm| {
         prune_realm_audit(audit, storage, realm, now);
         swept += 1;

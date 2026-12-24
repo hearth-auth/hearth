@@ -95,7 +95,13 @@ impl EmbeddedIdentityEngine {
         pruned
     }
 
-    fn sweep_rate_tracker_rows(&self, realm_id: &RealmId, now: i64, stats: &mut CleanupStats) {
+    fn sweep_rate_tracker_rows(
+        &self,
+        realm_id: &RealmId,
+        now: i64,
+        only: &[&'static str],
+        stats: &mut CleanupStats,
+    ) {
         let rl_sweep_specs: &[(&[u8], i64)] = &[
             (
                 &keys::ip_login_tracker_scan_prefix(),
@@ -118,66 +124,57 @@ impl EmbeddedIdentityEngine {
                 Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
             ),
         ];
-        let mut tally = Tally {
-            limit: self.config.cleanup.max_per_type,
-            errors: 0,
-            unfinished: false,
-        };
+        let mut tally = Tally::new(&self.config.cleanup, only);
         for (prefix, cutoff_age) in rl_sweep_specs {
             let over = |value: &[u8]| {
                 serde_json::from_slice(value).is_ok_and(|row: RateTrackerLastFailure| {
                     now - row.last_failure_micros >= *cutoff_age
                 })
             };
-            let swept =
-                sweep_rate_trackers(realm_id, self.storage.as_ref(), prefix, over, tally.limit);
             record(
                 realm_id,
                 &mut stats.rate_trackers_pruned,
                 &mut tally,
                 "rate tracker",
-                swept,
+                |limit| sweep_rate_trackers(realm_id, self.storage.as_ref(), prefix, over, limit),
             );
         }
         stats.errors += tally.errors;
-        stats.unfinished |= tally.unfinished;
+        stats.unfinished.append(&mut tally.unfinished);
     }
 
     fn sweep_password_links_and_keys(
         &self,
         realm_id: &RealmId,
         now: Timestamp,
+        only: &[&'static str],
         stats: &mut CleanupStats,
     ) {
-        let mut tally = Tally {
-            limit: self.config.cleanup.max_per_type,
-            errors: 0,
-            unfinished: false,
-        };
-        let links = sweep_password_links(
-            realm_id,
-            self.storage.as_ref(),
-            now,
-            |purpose| self.password_link_ttl_micros(realm_id, purpose),
-            tally.limit,
-        );
+        let mut tally = Tally::new(&self.config.cleanup, only);
         record(
             realm_id,
             &mut stats.password_links_deleted,
             &mut tally,
             "password link",
-            links,
+            |limit| {
+                sweep_password_links(
+                    realm_id,
+                    self.storage.as_ref(),
+                    now,
+                    |purpose| self.password_link_ttl_micros(realm_id, purpose),
+                    limit,
+                )
+            },
         );
-        let keys = self.sweep_retiring_keys(realm_id, now.as_unix_secs());
         record(
             realm_id,
             &mut stats.retired_keys_deleted,
             &mut tally,
             "retired signing key",
-            keys,
+            |_| self.sweep_retiring_keys(realm_id, now.as_unix_secs()),
         );
         stats.errors += tally.errors;
-        stats.unfinished |= tally.unfinished;
+        stats.unfinished.append(&mut tally.unfinished);
     }
 
     fn forget_attempt_failures(&self, realm_id: &RealmId, now: i64, stats: &mut CleanupStats) {
@@ -245,7 +242,11 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EngineControl for EmbeddedIdentityEngine {
-    fn sweep_expired(&self, realm_id: &RealmId) -> Result<CleanupStats, IdentityError> {
+    fn sweep_expired_kinds(
+        &self,
+        realm_id: &RealmId,
+        only: &[&'static str],
+    ) -> Result<CleanupStats, IdentityError> {
         let now = self.clock.now().as_micros();
         let shared_now = Timestamp::from_micros(now - EXPIRY_MARGIN_MICROS);
         let mut stats = CleanupStats::default();
@@ -255,8 +256,11 @@ impl EngineControl for EmbeddedIdentityEngine {
                 self.storage.as_ref(),
                 self.clock.as_ref(),
                 &self.config.cleanup,
+                only,
             );
-            self.sweep_password_links_and_keys(realm_id, shared_now, &mut stats);
+            self.sweep_password_links_and_keys(realm_id, shared_now, only, &mut stats);
+        }
+        if only.is_empty() && self.storage.accepts_writes() {
             self.forget_old_mfa_guesses(realm_id, now, &mut stats);
             match self.sweep_expired_sessions(realm_id) {
                 Ok(n) => stats.sessions_evicted += n,
@@ -270,12 +274,13 @@ impl EngineControl for EmbeddedIdentityEngine {
                 }
             }
         }
-        stats.rate_trackers_pruned += self.prune_in_memory_rate_trackers(now);
-        self.sweep_rate_tracker_rows(realm_id, now, &mut stats);
-        self.forget_attempt_failures(realm_id, now, &mut stats);
-
-        self.agent_rate_monitor
-            .prune_idle(std::time::Instant::now());
+        self.sweep_rate_tracker_rows(realm_id, now, only, &mut stats);
+        if only.is_empty() {
+            stats.rate_trackers_pruned += self.prune_in_memory_rate_trackers(now);
+            self.forget_attempt_failures(realm_id, now, &mut stats);
+            self.agent_rate_monitor
+                .prune_idle(std::time::Instant::now());
+        }
 
         if stats.total_deleted() > 0 {
             self.audit_cleanup(realm_id, &stats)?;

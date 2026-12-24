@@ -400,10 +400,23 @@ fn one_run_takes_turns_until_nothing_expired_is_left_in_any_realm() {
 
     let stats = rig.sweep();
     assert_eq!(
-        (stats.consumed_markers_deleted, stats.unfinished),
-        (1_000, true)
+        (stats.consumed_markers_deleted, stats.unfinished.clone()),
+        (1_000, vec!["single-use redemption marker"])
     );
     assert_eq!(left(&rig), [4_000, 10, 1_500]);
+
+    let nonce = keys::encode_mfa_nonce_key("n");
+    rig.put(&rig.realm, &[(nonce, START.to_le_bytes().to_vec())]);
+    let again = rig
+        .engine
+        .sweep_expired_kinds(&rig.realm, &stats.unfinished)
+        .expect("sweep");
+    assert_eq!(
+        (again.consumed_markers_deleted, again.total_deleted()),
+        (1_000, 1_000),
+        "a further turn covers only the kinds that were not finished"
+    );
+    assert_eq!(left(&rig), [3_000, 10, 1_500]);
 
     sweep_all_realms(&rig.engine);
     assert_eq!(left(&rig), [0, 0, 0]);

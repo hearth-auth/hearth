@@ -25,21 +25,29 @@ pub fn visit_realms(
 pub fn sweep_all_realms(identity: &dyn IdentityEngine) {
     let mut due = Vec::new();
     if let Err(e) = visit_realms(identity, &mut |realm| {
-        due.push((realm.id().clone(), realm.name().to_string()));
+        due.push((realm.id().clone(), realm.name().to_string(), Vec::new()));
     }) {
         error!(error = %e, "cleanup: realm enumeration failed, retrying next tick");
     }
     while !due.is_empty() {
-        due.retain(|(realm_id, name)| sweep_realm(identity, realm_id, name));
+        due.retain_mut(|(realm_id, name, kinds)| {
+            *kinds = sweep_realm(identity, realm_id, name, kinds);
+            !kinds.is_empty()
+        });
     }
 }
 
-fn sweep_realm(identity: &dyn IdentityEngine, realm_id: &RealmId, name: &str) -> bool {
-    let stats = match identity.sweep_expired(realm_id) {
+fn sweep_realm(
+    identity: &dyn IdentityEngine,
+    realm_id: &RealmId,
+    name: &str,
+    only: &[&'static str],
+) -> Vec<&'static str> {
+    let stats = match identity.sweep_expired_kinds(realm_id, only) {
         Ok(stats) => stats,
         Err(e) => {
             warn!(realm = %name, error = %e, "cleanup: sweep failed for realm");
-            return false;
+            return Vec::new();
         }
     };
     if stats.total_deleted() > 0 {
@@ -67,7 +75,7 @@ fn sweep_realm(identity: &dyn IdentityEngine, realm_id: &RealmId, name: &str) ->
             total = stats.total_deleted(),
             rate_trackers_pruned = stats.rate_trackers_pruned,
             errors = stats.errors,
-            unfinished = stats.unfinished,
+            unfinished = ?stats.unfinished,
             "cleanup: swept expired entities",
         );
     }
