@@ -1,5 +1,7 @@
 use hearth_test_support::poll;
-use hearth_test_support::ports::{free_port, free_port_pair};
+use hearth_test_support::ports::{
+    ephemeral_low, free_port, free_port_pair, Block, PORTS_PER_PROCESS,
+};
 use hearth_test_support::server_output::ServerOutput;
 
 use std::fmt::Write as _;
@@ -37,6 +39,28 @@ impl Drop for Server {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+#[test]
+fn two_processes_never_hold_the_same_ports() {
+    let blocks: Vec<Block> = (0..5).map(|_| Block::take()).collect();
+    let mut first: Vec<u16> = blocks.iter().map(|block| block.first).collect();
+    first.sort_unstable();
+    for pair in first.windows(2) {
+        assert!(pair[1] - pair[0] >= PORTS_PER_PROCESS, "{first:?}");
+    }
+}
+
+#[test]
+fn node_ports_are_distinct_and_below_the_ephemeral_range() {
+    let mut ports = Vec::new();
+    for _ in 0..3 {
+        let port = free_port_pair();
+        ports.extend([port - 1, port, free_port()]);
+    }
+    ports.sort_unstable();
+    assert!(ports.windows(2).all(|pair| pair[0] < pair[1]), "{ports:?}");
+    assert!(*ports.last().expect("ports") < ephemeral_low(), "{ports:?}");
 }
 
 fn write_certs(dir: &Path) -> String {

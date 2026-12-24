@@ -3,16 +3,16 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::LazyLock;
 
 const LOWEST_TEST_PORT: u16 = 20_000;
-const PORTS_PER_PROCESS: u16 = 100;
+pub const PORTS_PER_PROCESS: u16 = 100;
 
-struct Block {
-    first: u16,
+pub struct Block {
+    pub first: u16,
     used: AtomicU16,
     _held_by_this_process: TcpListener,
 }
 
 impl Block {
-    fn take() -> Self {
+    pub fn take() -> Self {
         let blocks = ephemeral_low().saturating_sub(LOWEST_TEST_PORT) / PORTS_PER_PROCESS;
         assert!(
             blocks >= 10,
@@ -47,7 +47,7 @@ fn listen(port: u16) -> Option<TcpListener> {
     TcpListener::bind(("127.0.0.1", port)).ok()
 }
 
-fn ephemeral_low() -> u16 {
+pub fn ephemeral_low() -> u16 {
     std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
         .ok()
         .and_then(|range| range.split_whitespace().next()?.parse().ok())
@@ -69,32 +69,5 @@ pub fn free_port_pair() -> u16 {
         if listen(redirect).is_some() && listen(redirect + 1).is_some() {
             return redirect + 1;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn two_processes_never_hold_the_same_block() {
-        let blocks: Vec<Block> = (0..5).map(|_| Block::take()).collect();
-        let mut first: Vec<u16> = blocks.iter().map(|block| block.first).collect();
-        first.sort_unstable();
-        for pair in first.windows(2) {
-            assert!(pair[1] - pair[0] >= PORTS_PER_PROCESS, "{first:?}");
-        }
-    }
-
-    #[test]
-    fn ports_are_distinct_and_below_the_ephemeral_range() {
-        let mut ports = Vec::new();
-        for _ in 0..3 {
-            let port = free_port_pair();
-            ports.extend([port - 1, port, free_port()]);
-        }
-        ports.sort_unstable();
-        assert!(ports.windows(2).all(|pair| pair[0] < pair[1]), "{ports:?}");
-        assert!(*ports.last().expect("ports") < ephemeral_low(), "{ports:?}");
     }
 }
