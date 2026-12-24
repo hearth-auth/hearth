@@ -223,7 +223,9 @@ impl AdminAuth {
     pub(crate) fn as_admin(&self) -> AuditContext {
         AuditContext {
             actor: Actor::User(self.user_id.clone()),
-            metadata: Some(AuditMetadata::of(&serde_json::json!({ "via": "api" }))),
+            metadata: Some(AuditMetadata::of(
+                &serde_json::json!({ "via": "admin_api" }),
+            )),
         }
     }
 

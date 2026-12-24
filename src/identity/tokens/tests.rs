@@ -433,8 +433,12 @@ fn adversarial_hmac_key_confusion_rejected() {
     let header_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&confused_header).expect("ser"));
     let claims_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("ser"));
 
-    let fake_sig = URL_SAFE_NO_PAD.encode(key.public_key_bytes());
-    let token = format!("{header_b64}.{claims_b64}.{fake_sig}");
+    let mac = |header: &str| {
+        let hmac_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key.public_key_bytes());
+        let signed = format!("{header}.{claims_b64}");
+        URL_SAFE_NO_PAD.encode(ring::hmac::sign(&hmac_key, signed.as_bytes()))
+    };
+    let token = format!("{header_b64}.{claims_b64}.{}", mac(&header_b64));
 
     let result = verify_token_signature(&token, key.public_key_bytes());
     assert!(
@@ -448,7 +452,7 @@ fn adversarial_hmac_key_confusion_rejected() {
         kid: key.key_id().to_string(),
     };
     let rs_header_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&rs_header).expect("ser"));
-    let rs_token = format!("{rs_header_b64}.{claims_b64}.{fake_sig}");
+    let rs_token = format!("{rs_header_b64}.{claims_b64}.{}", mac(&rs_header_b64));
 
     let rs_result = verify_token_signature(&rs_token, key.public_key_bytes());
     assert!(

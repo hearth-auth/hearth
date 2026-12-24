@@ -7,7 +7,10 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use hearth::audit::{AuditAction, CreateAuditEvent, EmbeddedAuditEngine};
 use hearth::core::{Clock, RealmId, SystemClock};
-use hearth::identity::{CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine};
+use hearth::identity::{
+    ClientTrustLevel, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
+    RegisterClientRequest,
+};
 use hearth::protocol::http::{router, AppState};
 use hearth::storage::{
     EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine, StorageError,
@@ -187,55 +190,66 @@ async fn readyz_returns_503_when_storage_unhealthy() {
     );
 }
 
+async fn tokens_issued(app: &axum::Router, realm: &RealmId, grant_type: &str) -> f64 {
+    let request = Request::builder()
+        .uri("/metrics")
+        .body(Body::empty())
+        .expect("build request");
+    let page = body_to_string(app.clone().oneshot(request).await.expect("response")).await;
+    page.lines()
+        .filter(|line| line.starts_with("hearth_tokens_issued_total{"))
+        .filter(|line| line.contains(&realm.as_uuid().to_string()) && line.contains(grant_type))
+        .filter_map(|line| line.rsplit(' ').next()?.parse::<f64>().ok())
+        .sum()
+}
+
 #[tokio::test]
-async fn metrics_tokens_issued_counter_increments() {
+async fn metrics_count_each_token_that_the_token_endpoint_issues() {
     let h = common::TestHarness::in_process().await.expect("harness");
-
-    let realm_label = format!("obs-tok-{}", RealmId::generate().as_uuid());
-
+    let realm = h.create_realm();
+    let client = h
+        .identity()
+        .register_client(
+            &realm,
+            &RegisterClientRequest {
+                client_name: "metrics".to_string(),
+                client_secret: Some("metrics-secret".to_string()),
+                grant_types: vec!["client_credentials".to_string()],
+                trust_level: ClientTrustLevel::FirstParty,
+                ..Default::default()
+            },
+        )
+        .expect("register client");
     let app = build_app(&h);
-
-    let before = body_to_string(
-        app.clone()
-            .oneshot(
-                Request::builder()
-                    .uri("/metrics")
-                    .body(Body::empty())
-                    .expect("build request"),
-            )
-            .await
-            .expect("response"),
-    )
-    .await;
-    assert!(
-        !before.contains(&realm_label),
-        "realm label must not appear before increment"
-    );
-
-    hearth::metrics::metrics()
-        .tokens_issued_total
-        .with_label_values(&[realm_label.as_str(), "authorization_code"])
-        .inc();
-
-    let after = body_to_string(
-        app.oneshot(
+    let ask = |secret: &str| {
+        let body = serde_json::json!({
+            "grant_type": "client_credentials",
+            "client_id": client.client_id().as_uuid().to_string(),
+            "client_secret": secret,
+        });
+        app.clone().oneshot(
             Request::builder()
-                .uri("/metrics")
-                .body(Body::empty())
+                .method("POST")
+                .uri("/token")
+                .header("X-Realm-ID", realm.as_uuid().to_string())
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
                 .expect("build request"),
         )
-        .await
-        .expect("response"),
-    )
-    .await;
-    assert!(
-        after.contains("hearth_tokens_issued_total"),
-        "/metrics should expose the tokens_issued_total family"
-    );
-    assert!(
-        after.contains(&realm_label),
-        "realm label should appear after increment"
-    );
+    };
+
+    let refused = ask("wrong-secret").await.expect("response");
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(tokens_issued(&app, &realm, "client_credentials").await, 0.0);
+
+    for issued in [1.0, 2.0] {
+        let response = ask("metrics-secret").await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            tokens_issued(&app, &realm, "client_credentials").await,
+            issued
+        );
+    }
 }
 
 #[tokio::test]

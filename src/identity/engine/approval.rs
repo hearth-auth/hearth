@@ -10,7 +10,9 @@ use crate::identity::types::{
 };
 use crate::identity::{keys, IdentityError};
 use crate::rbac::tool_permissions::ToolAccessDecision;
+use crate::storage::Precondition;
 
+use super::single_use::single_use_marker;
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
 const DEFAULT_CAPABILITY_TTL_SECS: i64 = 300;
@@ -159,30 +161,28 @@ impl EmbeddedIdentityEngine {
         if action == AuditAction::ApprovalGranted {
             self.require_active_agent(realm_id, &record.agent_id)?;
         }
-        if !self.claim_single_use(
+        let now = self.clock.now();
+        record.resolved_at = Some(now);
+        record.decided_by = Some(decider.user_id().clone());
+        let consumed = keys::encode_consumed_approval(request_id);
+        let mark = single_use_marker(record.expires_at).to_vec();
+        decide(&mut record, now);
+        if !self.write_if(
             realm_id,
-            &keys::encode_consumed_approval(request_id),
-            record.expires_at,
+            &[Precondition::absent(consumed.clone())],
+            &[
+                (consumed, mark),
+                (
+                    keys::encode_approval_request_id(request_id),
+                    encode(&record)?,
+                ),
+            ],
+            &[keys::encode_approval_request_pending(request_id)],
         )? {
             return Err(IdentityError::ApprovalRequestNotPending {
                 current_status: "resolved".to_string(),
             });
         }
-
-        let now = self.clock.now();
-        record.resolved_at = Some(now);
-        record.decided_by = Some(decider.user_id().clone());
-        decide(&mut record, now);
-        self.storage
-            .put(
-                realm_id,
-                &keys::encode_approval_request_id(request_id),
-                &encode(&record)?,
-            )
-            .map_err(Self::storage_err)?;
-        self.storage
-            .delete(realm_id, &keys::encode_approval_request_pending(request_id))
-            .map_err(Self::storage_err)?;
         self.audit_approval(
             realm_id,
             Actor::User(decider.user_id().clone()),

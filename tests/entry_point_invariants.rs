@@ -201,6 +201,14 @@ const CLI_NON_ISSUING: &[(&str, &str)] = &[
         "deletes an archived realm with a token it is given",
     ),
     (
+        "RealmAction::MoveUsers",
+        "moves the users of a realm with a token it is given; signs no token",
+    ),
+    (
+        "RealmAction::CopyUsers",
+        "copies the users of a realm with a token it is given; signs no token",
+    ),
+    (
         "RealmAction::RotateSigningKey",
         "rotates a realm's key with a token it is given; signs no token",
     ),
@@ -267,6 +275,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /realms/{id}/rotate-signing-key admin_rotate_realm_signing_key",
             "POST /realms/{id}/suspend admin_suspend_realm",
             "POST /realms/{id}/unsuspend admin_unsuspend_realm",
+            "POST /realms/{id}/move-users admin_move_realm_users",
             "GET /realms/{id}/branding admin_get_realm_branding",
             "PATCH /realms/{id}/branding admin_refuse_realm_setting",
             "GET /realms/{id}/email-templates admin_list_realm_email_templates",

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::Path;
 
 use super::editor::hidden_secret_issue;
@@ -259,7 +259,6 @@ impl Config {
                 });
             }
         }
-        validate_migration_sources(self.realms.as_ref(), &mut issues);
         validate_realm_web_configs_all(self.realms.as_ref(), &mut issues);
         if let Some(methods) = &self.auth.mfa_methods {
             if let Err(reason) = check_mfa_methods(methods) {
@@ -671,8 +670,8 @@ fn validate_cluster_all(
         issues.push(ValidationIssue {
             field: "cluster.experimental_opt_in".to_string(),
             reason: "cluster mode is experimental and not supported in production: a node \
-                     cut off from the leader can serve revoked sessions, lockout counts are \
-                     per node, and the audit chain can fork (docs/dev/CONSISTENCY.md G1-G9). \
+                     cut off from the leader can serve revoked sessions, and lockout counts \
+                     are per node (docs/dev/CONSISTENCY.md G1-G9). \
                      The supported deployment is one node: remove the `cluster:` section. To \
                      run a cluster anyway, read docs/guides/clustering.md and set \
                      `cluster.experimental_opt_in: true`"
@@ -1171,31 +1170,6 @@ fn validate_realm_web_configs_all(
                     reason: format!("{path}: {e}"),
                 });
             }
-        }
-    }
-}
-
-fn validate_migration_sources(
-    realms: Option<&HashMap<String, RealmYamlConfig>>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let mut destinations: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (name, realm) in realms.into_iter().flatten() {
-        if let Some(source) = realm.migrate_from.as_ref().or(realm.copy_from.as_ref()) {
-            destinations.entry(source).or_default().push(name);
-        }
-    }
-    for (source, mut names) in destinations {
-        names.sort_unstable();
-        if let [first, second, ..] = names[..] {
-            issues.push(ValidationIssue {
-                field: format!("realms.{second}"),
-                reason: format!(
-                    "the realms '{first}' and '{second}' both take their users from the realm \
-                     '{source}', and one start does that for one realm. Remove `migrate_from` or \
-                     `copy_from` from one of them; a copy can follow at a later start"
-                ),
-            });
         }
     }
 }

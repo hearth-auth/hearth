@@ -186,11 +186,11 @@ impl Memtable {
     }
 
     fn write_row(map: &MemtableMap, key: CompositeKey, value: MemtableValue) -> usize {
-        // INVARIANT: a key that is in the map is never inserted again. `SkipMap::insert` takes
-        // the old entry out before it links the new one, and a reader in between would go on
-        // to an older version of the row. The caller holds `write_lock`.
         if let Some(entry) = map.get(&key) {
             let old_size = Self::entry_size(key.key(), &entry.value().load());
+            // INVARIANT: a key that is in the map is never inserted again. `SkipMap::insert` takes
+            // the old entry out before it links the new one, and a reader in between would go on
+            // to an older version of the row. The caller holds `write_lock`.
             entry.value().store(Arc::new(value));
             return old_size;
         }

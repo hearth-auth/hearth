@@ -7,7 +7,8 @@ A member of a cluster can lose its log, its Raft core or its place in the cluste
 - A node takes the answer of its peers that it was removed as true only when a majority of the other voters it knows give that answer.
 - A node whose Raft core stopped ends its process with the reason.
 - A node whose store holds the state of a cluster does not start without its Raft log.
-- A node that holds data forms a cluster only when every peer holds the same data.
+- **BREAKING:** a cluster forms only when every peer has answered and holds the same data, or none. A node without a cluster ID takes no part in Raft until every peer has answered that it belongs to no cluster, and its process ends when one belongs to a cluster or counts it as a voter.
+- **BREAKING:** a node that holds data does not join a cluster that was not formed from the same data.
 
 ## Capabilities
 

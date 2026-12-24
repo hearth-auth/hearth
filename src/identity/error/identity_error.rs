@@ -18,6 +18,11 @@ pub enum IdentityError {
          deleted"
     )]
     RealmRestoreLost,
+    #[error(
+        "an import into this realm did not finish; run the same import again, or take the realm \
+         out of hearth.yaml, reload Hearth and delete the realm"
+    )]
+    RealmImportUnfinished,
     #[error("a realm with this name already exists")]
     DuplicateRealmName,
     #[error("user not found")]
@@ -203,6 +208,8 @@ pub enum IdentityError {
     },
     #[error("{}", .parts.join("; "))]
     ConfigNotApplied { parts: Vec<String> },
+    #[error("{reason}")]
+    RealmMoveRefused { reason: String },
     #[error("storage error: {0}")]
     Storage(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("serialization error: {reason}")]

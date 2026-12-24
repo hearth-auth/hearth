@@ -40,10 +40,18 @@ pub struct NodeInfo {
     pub build_version: String,
     pub signing_key: SigningKeyCheck,
     pub store_digest: Option<Vec<u8>>,
+    pub holds_raft_log: Option<bool>,
     pub settings: Option<KeyedSettings>,
 }
 
 impl NodeInfo {
+    pub(crate) fn belongs_to_a_cluster(&self) -> Option<bool> {
+        match (self.cluster_id, self.holds_raft_log) {
+            (Some(_), _) => Some(true),
+            (None, said) => said,
+        }
+    }
+
     pub(crate) fn to_response(&self) -> rpc::GetNodeInfoResponse {
         rpc::GetNodeInfoResponse {
             node_id: self.node_id,
@@ -51,6 +59,7 @@ impl NodeInfo {
             build_version: self.build_version.clone(),
             signing_key_check: self.signing_key.to_wire().into(),
             store_digest: self.store_digest.clone(),
+            holds_raft_log: self.holds_raft_log,
             settings: self.settings.as_ref().map(KeyedSettings::to_wire),
         }
     }
@@ -71,6 +80,7 @@ impl NodeInfo {
             build_version: response.build_version,
             signing_key,
             store_digest: response.store_digest,
+            holds_raft_log: response.holds_raft_log,
             settings: response.settings.map(KeyedSettings::from_wire),
         })
     }
@@ -96,6 +106,8 @@ mod tests {
                     build_version: "4.16.0-3-gabcdef0".to_string(),
                     signing_key,
                     store_digest: cluster_id.is_none().then(|| vec![7; 32]),
+                    holds_raft_log: [None, Some(false), Some(true)]
+                        [usize::try_from(n % 3).expect("small")],
                     settings: cluster_id.map(|_| KeyedSettings::default()),
                 };
                 assert_eq!(NodeInfo::from_response(info.to_response()), Ok(info));

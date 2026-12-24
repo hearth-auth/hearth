@@ -917,6 +917,8 @@ impl StorageEngine for PutOpCountingStorage {
         puts: &[(Vec<u8>, Vec<u8>)],
         deletes: &[Vec<u8>],
     ) -> Result<(), crate::storage::StorageError> {
+        self.batches
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.inner.write_batch(realm_id, puts, deletes)
     }
 
@@ -992,8 +994,8 @@ fn hea1896_create_user_batches_user_key_writes() {
          use put_batch instead"
     );
     assert!(
-        counting.batches() >= 1,
-        "create_user must persist its user keys through put_batch"
+        counting.batches() >= 2,
+        "create_user must persist its user keys in one batch, and its audit event in another"
     );
 }
 

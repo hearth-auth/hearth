@@ -1,5 +1,9 @@
 use crate::audit::AuditContext;
 use crate::core::{ImportOutcome, RealmId, UserId};
+use crate::identity::migration::cross_realm::{
+    CrossRealmMigrateOptions, CrossRealmMigrationReport,
+};
+use crate::identity::migration::MigrationHistoryRecord;
 use crate::identity::{
     AgentExport, ConsentExport, CredentialExport, FederationLinkExport, IdentityError,
     ImportClientRequest, ImportRecords, ImportUserRequest, MfaFactorExport, OAuthClient,
@@ -73,6 +77,17 @@ pub trait RecordEngine: Send + Sync {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<Option<MfaFactorExport>, IdentityError>;
+
+    fn move_realm_users(
+        &self,
+        source: &RealmId,
+        destination: &RealmId,
+        opts: &CrossRealmMigrateOptions,
+    ) -> Result<CrossRealmMigrationReport, IdentityError>;
+
+    fn realm_move_history(&self) -> Result<Vec<MigrationHistoryRecord>, IdentityError>;
+
+    fn check_room_for_user(&self, realm_id: &RealmId) -> Result<(), IdentityError>;
 
     fn remove_moved_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
 

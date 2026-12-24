@@ -1,12 +1,12 @@
 {% if destination.is_some() %}
 <div class="mt-3 rounded-md border border-ht-divider/[0.10] bg-ht-surface-base p-4">
   <p class="mb-2 text-xs font-medium text-ht-content-muted">
-    Add this to your <code class="font-mono">hearth.yaml</code>, then restart:
+    To move the users, run this:
   </p>
-  <pre class="overflow-x-auto whitespace-pre-wrap rounded-sm bg-ht-surface-elevated px-3 py-2 font-mono text-xs text-ht-content-primary ring-1 ring-ht-divider/[0.06]">{{ yaml_migrate }}</pre>
+  <pre class="overflow-x-auto whitespace-pre-wrap rounded-sm bg-ht-surface-elevated px-3 py-2 font-mono text-xs text-ht-content-primary ring-1 ring-ht-divider/[0.06]">{{ command }}</pre>
   <p class="mt-2 text-xs text-ht-content-muted">
-    On next restart, users from <code class="font-mono">{{ slug }}</code> will be moved to
-    <code class="font-mono">{{ destination.as_ref().unwrap() }}</code>.
+    It moves the users of <code class="font-mono">{{ slug }}</code> to
+    <code class="font-mono">{{ destination.as_ref().unwrap() }}</code> and names each user it could not move.
   </p>
 </div>
 {% else %}

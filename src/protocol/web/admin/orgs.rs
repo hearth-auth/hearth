@@ -235,10 +235,6 @@ struct OrgDetailTemplate {
 #[derive(Debug, Deserialize)]
 pub struct OrgDetailParams {
     #[serde(default)]
-    pub flash: Option<String>,
-    #[serde(default)]
-    pub flash_kind: Option<String>,
-    #[serde(default)]
     pub tab: Option<String>,
     pub page: Option<u32>,
     pub per_page: Option<u32>,
@@ -304,7 +300,7 @@ pub async fn admin_org_detail(
     let memberships = page_of(&memberships, &params);
     let invitations = page_of(&invitations, &params);
 
-    let flash = org_detail_flash(&headers, &params);
+    let flash = super::templates::take_flash_cookie(&headers);
 
     let max_members = org.config().max_members;
 
@@ -389,19 +385,6 @@ fn org_members_with_access(
             build_member_with_access(state, realm_id, org_id, view, is_last_owner)
         })
         .collect()
-}
-
-fn org_detail_flash(headers: &axum::http::HeaderMap, params: &OrgDetailParams) -> Option<Flash> {
-    super::templates::take_flash_cookie(headers).or_else(|| {
-        params.flash.clone().map(|msg| {
-            let kind = params.flash_kind.as_deref().unwrap_or("success");
-            if kind == "error" {
-                Flash::error(msg)
-            } else {
-                Flash::success(msg)
-            }
-        })
-    })
 }
 
 #[derive(Template)]

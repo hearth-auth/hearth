@@ -312,7 +312,7 @@ When present, Hearth starts a Raft engine and participates in peer-to-peer log r
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `node_id` | integer | — | **Required.** This node's numeric ID. Must be unique across the cluster. Typically `1`, `2`, `3`, … |
-| `experimental_opt_in` | bool | `false` | **Required as `true`.** Cluster mode is experimental, and startup refuses a `cluster:` section without `experimental_opt_in: true`. A node cut off from the leader can serve revoked sessions, lockout counts are per node, and the audit chain can fork ([CONSISTENCY.md](../dev/CONSISTENCY.md) G1–G9). The supported deployment is one node. |
+| `experimental_opt_in` | bool | `false` | **Required as `true`.** Cluster mode is experimental, and startup refuses a `cluster:` section without `experimental_opt_in: true`. A node cut off from the leader can serve revoked sessions, and lockout counts are per node ([CONSISTENCY.md](../dev/CONSISTENCY.md) G1–G9). The supported deployment is one node. |
 | `peer_address` | string | `"127.0.0.1:8421"` | IP address and port this node listens on for inbound Raft RPCs from peers, for example `10.0.0.1:8421` or `[fd00::1]:8421`. The node binds it, so a host name is refused. The node with the lowest ID also stores it as the address that the other nodes dial, so a wildcard (`0.0.0.0`, `[::]`) is refused there, and in `peers[].address` on every node. Use a routable address in production (not loopback). |
 | `peers` | list | `[]` | Known cluster peers. Each entry has `id` (integer) and `address` (string `host:port`). List all voters except this one. It seeds the cluster's first membership only: after that a node takes the membership from `raft.db`, and warns when this list names other voters (see the drift note below). |
 | `join_existing` | bool | `false` | Set `true` on a new node that joins a running cluster. It never initialises a cluster, also with the lowest node ID, does not read `peers`, answers `409` to `POST /admin/cluster/bootstrap`, and waits for a member to add it with no start-up deadline, logging the `hearth cluster members add` command every 30 s. `config validate` warns when `peers` is set too. No effect once the node has joined. See [Joining a running cluster](../guides/clustering.md#joining-a-running-cluster-clusterjoin_existing). |
@@ -1963,34 +1963,6 @@ realms:
 ```
 
 See `examples/large-scale-demo/` and `make seed-large` for a ready-to-run setup.
-
----
-
-### `realms.<name>` — Migration Controls
-
-Three fields trigger one-shot realm data migrations during startup reconciliation. A node with a `cluster:` section does not run `migrate_from` or `copy_from` ([a move in a cluster](config-migration.md#a-move-in-a-cluster)), and a reload of a file with an unfinished one is refused. **Remove them from YAML after the migration completes** — the reconciler marks the flag consumed, and leaving them in has no effect on subsequent restarts, but keeping them prevents accidental re-migration after future config reloads.
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `migrate_from` | string | Slug of the source realm to migrate from. After migration, the source is **archived** (orphan-detection treats the slug as resolved). Use when decommissioning the source realm. |
-| `copy_from` | string | Like `migrate_from` but with copy semantics — the source realm is **left intact** after users are copied to the destination. Use when duplicating a realm for staging or A/B purposes. Two realms cannot take their users from the same source at the same start. |
-| `migrate` | object | Fine-grained migration options. Only meaningful when `migrate_from` or `copy_from` is set. All fields have defaults and the block may be omitted entirely. |
-
-#### `realms.<name>.migrate`
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `orgs` | bool | `true` | Whether to copy organization memberships for migrated users. |
-| `on_conflict` | string | `"error"` | Action when a user with the same email or user ID already exists in the destination realm: `"error"` (collect all conflicts and abort startup with a full list) or `"skip"` (leave conflicting users in the source realm and continue). |
-
-```yaml
-realms:
-  production:
-    migrate_from: staging      # "staging" will be archived after migration
-    migrate:
-      orgs: true
-      on_conflict: skip        # skip conflicts rather than aborting
-```
 
 ---
 

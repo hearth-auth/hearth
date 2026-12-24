@@ -69,7 +69,36 @@ fn default_opts(move_semantics: bool) -> CrossRealmMigrateOptions {
         move_semantics,
         orgs: true,
         on_conflict: MigrateConflictPolicy::Error,
+        ..CrossRealmMigrateOptions::default()
     }
+}
+
+fn migrate(
+    identity: &dyn IdentityEngine,
+    rbac: &dyn hearth::rbac::RbacEngine,
+    storage: &dyn StorageEngine,
+    src: &RealmId,
+    dst: &RealmId,
+    slug: &str,
+    opts: &CrossRealmMigrateOptions,
+) -> Result<CrossRealmMigrationReport, CrossRealmMigrationError> {
+    let source = identity.get_realm(src).expect("read").expect("source");
+    let set_status = |status| {
+        let change = UpdateRealmRequest {
+            status: Some(status),
+            ..Default::default()
+        };
+        identity.update_realm(src, &change).expect("status");
+    };
+    let suspend = opts.move_semantics && source.status() == RealmStatus::Active;
+    if suspend {
+        set_status(RealmStatus::Suspended);
+    }
+    let report = execute_cross_realm_migration(identity, rbac, storage, src, dst, slug, opts);
+    if suspend {
+        set_status(RealmStatus::Active);
+    }
+    report
 }
 
 #[tokio::test]
@@ -86,7 +115,7 @@ async fn move_copies_users_and_deletes_source() {
     let password = seed_password(user.id());
     set_password(identity, &src, user.id(), &password);
 
-    let report = execute_cross_realm_migration(
+    let report = migrate(
         identity,
         rbac,
         storage,
@@ -158,7 +187,7 @@ async fn copy_leaves_source_intact() {
     let password = seed_password(user.id());
     set_password(identity, &src, user.id(), &password);
 
-    let report = execute_cross_realm_migration(
+    let report = migrate(
         identity,
         rbac,
         storage,
@@ -233,7 +262,7 @@ async fn rbac_assignments_translated_by_role_name() {
     )
     .expect("assign src role");
 
-    let report = execute_cross_realm_migration(
+    let report = migrate(
         identity,
         rbac,
         storage,
@@ -309,11 +338,11 @@ async fn org_scoped_assignments_stripped_when_orgs_false() {
         move_semantics: true,
         orgs: false,
         on_conflict: MigrateConflictPolicy::Error,
+        ..CrossRealmMigrateOptions::default()
     };
 
-    let report =
-        execute_cross_realm_migration(identity, rbac, storage, &src, &dst, "orgstrip-src", &opts)
-            .expect("migration should succeed");
+    let report = migrate(identity, rbac, storage, &src, &dst, "orgstrip-src", &opts)
+        .expect("migration should succeed");
 
     assert_eq!(
         report.role_assignments_skipped, 1,
@@ -336,7 +365,7 @@ async fn on_conflict_error_fails_with_conflict_list() {
     make_user(identity, &src, "frank@example.com");
     make_user(identity, &dst, "eve@example.com");
 
-    let result = execute_cross_realm_migration(
+    let result = migrate(
         identity,
         rbac,
         storage,
@@ -347,6 +376,7 @@ async fn on_conflict_error_fails_with_conflict_list() {
             move_semantics: true,
             orgs: true,
             on_conflict: MigrateConflictPolicy::Error,
+            ..CrossRealmMigrateOptions::default()
         },
     );
 
@@ -372,7 +402,7 @@ async fn on_conflict_skip_migrates_non_conflicting() {
 
     make_user(identity, &dst, "grace@example.com");
 
-    let report = execute_cross_realm_migration(
+    let report = migrate(
         identity,
         rbac,
         storage,
@@ -383,6 +413,7 @@ async fn on_conflict_skip_migrates_non_conflicting() {
             move_semantics: true,
             orgs: true,
             on_conflict: MigrateConflictPolicy::Skip,
+            ..CrossRealmMigrateOptions::default()
         },
     )
     .expect("skip policy should not return Err");
@@ -409,90 +440,22 @@ async fn on_conflict_skip_migrates_non_conflicting() {
 }
 
 #[tokio::test]
-async fn progress_and_completion_markers_written() {
-    let h = common::TestHarness::in_process().await.expect("harness");
-    let identity = h.identity();
-    let rbac = h.rbac();
-    let storage = h.storage();
+async fn a_finished_move_leaves_no_row_about_the_user_and_can_run_again() {
+    let m = Move::new(MigrateConflictPolicy::Error).await;
+    assert_eq!(m.run().migrated, 1);
+    let key = format!("config:migration:progress:old-portal:{}", m.user.as_uuid());
+    let row =
+        m.h.storage()
+            .get(&RealmId::new(uuid::Uuid::nil()), key.as_bytes())
+            .expect("read");
+    assert_eq!(row, None);
 
-    let src = make_realm(identity, "markers-src");
-    let dst = make_realm(identity, "markers-dst");
-    let user = make_user(identity, &src, "judy@example.com");
+    let late = make_user(m.h.identity(), &m.src, "late@example.com");
+    let second = m.run();
 
-    let report = execute_cross_realm_migration(
-        identity,
-        rbac,
-        storage,
-        &src,
-        &dst,
-        "markers-src",
-        &default_opts(true),
-    )
-    .expect("migration should succeed");
-    assert_eq!(report.migrated, 1);
-
-    let sys = RealmId::new(uuid::Uuid::nil());
-
-    let user_uuid = user.id().as_uuid();
-    let run = format!("{}:move", dst.as_uuid());
-    let progress_key =
-        format!("config:migration:progress:markers-src:{run}:{user_uuid}").into_bytes();
-    assert!(
-        storage
-            .get(&sys, &progress_key)
-            .expect("storage get progress key")
-            .is_some(),
-        "per-user progress marker must be written after successful migration"
-    );
-
-    let completed_key = format!("config:migration:completed:markers-src:{run}").into_bytes();
-    assert!(
-        storage
-            .get(&sys, &completed_key)
-            .expect("storage get completion key")
-            .is_some(),
-        "completion marker must be written after all users are migrated"
-    );
-}
-
-#[tokio::test]
-async fn completed_migration_is_idempotent() {
-    let h = common::TestHarness::in_process().await.expect("harness");
-    let identity = h.identity();
-    let rbac = h.rbac();
-    let storage = h.storage();
-
-    let src = make_realm(identity, "idempotent-src");
-    let dst = make_realm(identity, "idempotent-dst");
-
-    make_user(identity, &src, "ivan@example.com");
-
-    let r1 = execute_cross_realm_migration(
-        identity,
-        rbac,
-        storage,
-        &src,
-        &dst,
-        "idempotent-src",
-        &default_opts(true),
-    )
-    .expect("first run");
-    assert_eq!(r1.migrated, 1);
-
-    let r2 = execute_cross_realm_migration(
-        identity,
-        rbac,
-        storage,
-        &src,
-        &dst,
-        "idempotent-src",
-        &default_opts(true),
-    )
-    .expect("second run");
-    assert_eq!(
-        r2.migrated, 0,
-        "second run should be a no-op due to completed marker"
-    );
+    assert_eq!((second.migrated, second.next), (1, None));
+    let moved = m.h.identity().get_user(&m.dst, late.id()).expect("read");
+    assert_eq!(moved.expect("moved").email(), "late@example.com");
 }
 
 fn search_forward_keys(
@@ -519,7 +482,7 @@ async fn a_move_takes_the_user_out_of_the_source_search_index() {
     identity.merge_search_index(&src, 1_024).expect("merge src");
     assert_eq!(search_forward_keys(storage, &src), 1, "the user is indexed");
 
-    execute_cross_realm_migration(
+    migrate(
         identity,
         h.rbac(),
         storage,
@@ -583,7 +546,7 @@ async fn an_authenticator_app_keeps_working_in_the_destination_realm() {
             .verify_recovery_code(&src, user.id(), &codes[0])
             .expect("use one recovery code in the source realm");
 
-        let report = execute_cross_realm_migration(
+        let report = migrate(
             identity,
             h.rbac(),
             h.storage(),
@@ -647,7 +610,7 @@ async fn a_recovery_code_claimed_just_before_the_move_stays_used() {
         .put(&src, &row, &before_use)
         .expect("only the claim says that the code is used");
 
-    execute_cross_realm_migration(
+    migrate(
         identity,
         h.rbac(),
         h.storage(),
@@ -802,7 +765,7 @@ impl Move {
         &self,
         storage: &dyn StorageEngine,
     ) -> Result<CrossRealmMigrationReport, CrossRealmMigrationError> {
-        execute_cross_realm_migration(
+        migrate(
             self.h.identity(),
             self.h.rbac(),
             storage,
@@ -847,7 +810,7 @@ impl Move {
 }
 
 #[tokio::test]
-async fn a_move_that_was_interrupted_anywhere_is_finished_by_the_next_start() {
+async fn a_move_that_was_interrupted_anywhere_is_finished_by_the_next_run() {
     for policy in [MigrateConflictPolicy::Error, MigrateConflictPolicy::Skip] {
         let mut writes = 1;
         loop {

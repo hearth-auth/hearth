@@ -38,7 +38,11 @@ const ALSO_FOR_THE_USER_OF_AN_AGENT: [&str; 5] = [
     "POST /v1/approval-requests/{id}/deny",
 ];
 
-const ADMIN_BODIES: [(&str, &str); 31] = [
+const ADMIN_BODIES: [(&str, &str); 32] = [
+    (
+        "POST /admin/realms/{id}/move-users",
+        r#"{"destination":"00000000-0000-0000-0000-0000000000ff"}"#,
+    ),
     (
         "POST /clients",
         r#"{"client_name":"App","redirect_uris":["https://app.example.com/cb"],"grant_types":["authorization_code"]}"#,
@@ -580,6 +584,66 @@ async fn no_route_ends_the_callers_own_operator_account() {
                 break;
             }
         }
+    }
+    assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
+}
+
+#[tokio::test]
+async fn no_console_page_shows_a_message_from_its_link() {
+    let fx = super::fixture::fixture().await;
+    let ids = [
+        ("users", fx.user.id().as_uuid().to_string()),
+        ("organizations", fx.org.as_uuid().to_string()),
+        ("applications", fx.app_id().as_uuid().to_string()),
+    ];
+    let rig = Rig {
+        h: fx.h,
+        app: fx.rest,
+    };
+    let system = RealmId::new(uuid::Uuid::nil());
+    let operator = rig.user("an operator", &system, Some("realm.admin"));
+    let cookie = console_cookie(&rig, &fx.secret, &operator);
+    let query = ["flash", "error", "message", "notice", "status", "tab"]
+        .map(|name| format!("{name}=Call+555+now"))
+        .join("&");
+    let (mut opened, mut wrong) = (Vec::new(), Vec::new());
+    for route in super::walk_routes() {
+        if route.file != super::WEB || route.method != "GET" || !route.path.starts_with("/admin") {
+            continue;
+        }
+        let mut before = "";
+        let parts = route.path.split('/').map(|part| {
+            let id = ids.iter().find(|(kind, _)| *kind == before);
+            before = part;
+            match (part, id) {
+                ("{realm}" | "{name}", _) => fx.realm_name.as_str(),
+                (part, Some((_, id))) if part.starts_with('{') => id,
+                (part, None) if part.starts_with('{') => "00000000-0000-0000-0000-0000000000ff",
+                (part, _) => part,
+            }
+        });
+        let uri = format!("/ui{}", parts.collect::<Vec<_>>().join("/"));
+        let request = axum::http::Request::builder()
+            .uri(format!("{uri}?{query}&flash_kind=error"))
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .expect("request");
+        let answer = fx.web.clone().oneshot(request).await.expect("answer");
+        if answer.status() == StatusCode::OK {
+            opened.push(route.path.clone());
+        }
+        let page = axum::body::to_bytes(answer.into_body(), 1 << 22).await;
+        if String::from_utf8_lossy(&page.expect("body")).contains("Call 555 now") {
+            wrong.push(uri);
+        }
+    }
+    for page in [
+        "/admin/realms/{realm}/organizations/{id}",
+        "/admin/realms/{realm}/users/{id}",
+        "/admin/realms/{realm}/webhooks",
+        "/admin/realms/{realm}/approvals",
+    ] {
+        assert!(opened.iter().any(|p| p == page), "{page} did not open");
     }
     assert!(wrong.is_empty(), "wrong:\n{}", wrong.join("\n"));
 }

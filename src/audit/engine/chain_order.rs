@@ -1,9 +1,10 @@
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
+use super::append::MAX_HEAD_CHANGES;
 use super::{
-    decode_event, ChainHead, ChainVerifier, EmbeddedAuditEngine, GENESIS_HASH, PRUNE_BATCH,
-    PRUNE_PAUSE,
+    decode_event, lock_off_worker, ChainHead, ChainVerifier, EmbeddedAuditEngine, GENESIS_HASH,
+    PRUNE_BATCH, PRUNE_PAUSE,
 };
 use crate::audit::error::AuditError;
 use crate::audit::keys::{self, EventAddress};
@@ -272,41 +273,48 @@ impl EmbeddedAuditEngine {
         Ok(deleted)
     }
 
-    fn prune_batch(&self, realm_id: &RealmId, batch: &[EventAddress]) -> Result<u64, AuditError> {
+    pub(super) fn prune_batch_here(
+        &self,
+        realm_id: &RealmId,
+        batch: &[EventAddress],
+    ) -> Result<u64, AuditError> {
         let chain_lock = self.realm_chain_lock(realm_id);
-        let mut cached = chain_lock.lock_or_reset(|cached| *cached = None);
-
-        let mut entries = Vec::with_capacity(batch.len());
-        for event in batch {
-            let key = event.key();
-            if let Some(value) = self.storage.get(realm_id, &key)? {
-                entries.push(ScanEntry { key, value });
-            }
-        }
-        if entries.is_empty() {
-            return Ok(0);
-        }
-
+        let mut cached = lock_off_worker(&chain_lock);
         let hmac_key = self.get_realm_hmac_key(realm_id)?;
-        let head = match cached.as_ref() {
-            Some(h) => h.clone(),
-            None => self.load_or_init_head(realm_id, &hmac_key)?,
-        };
-        let (new_head, delete_keys, deleted) = Self::plan_prune(&hmac_key, &head, entries.iter())?;
-        let head_value = Self::head_bytes(&new_head)?;
-        let handle = self.storage.enqueue_write_batch(
-            realm_id,
-            &[(keys::chain_head_key(), head_value)],
-            &delete_keys,
-        )?;
-        *cached = Some(new_head);
-        drop(cached);
+        for _ in 0..MAX_HEAD_CHANGES {
+            let (head, unchanged) = self.head_to_extend(realm_id, &hmac_key, cached.take())?;
+            let mut entries = Vec::with_capacity(batch.len());
+            for event in batch {
+                let key = event.key();
+                if let Some(value) = self.storage.get(realm_id, &key)? {
+                    entries.push(ScanEntry { key, value });
+                }
+            }
+            if entries.is_empty() {
+                return Ok(0);
+            }
+            let (new_head, delete_keys, deleted) =
+                Self::plan_prune(&hmac_key, &head, entries.iter())?;
+            let head_row = (keys::chain_head_key(), Self::head_bytes(&new_head)?);
+            let Some(handle) = self.storage.enqueue_write_batch_if(
+                realm_id,
+                &[unchanged],
+                &[head_row],
+                &delete_keys,
+            )?
+            else {
+                continue;
+            };
+            *cached = Some(new_head);
+            drop(cached);
 
-        if let Err(e) = self.storage.await_batch_durable(handle) {
-            *chain_lock.lock_unpoisoned() = None;
-            return Err(AuditError::from(e));
+            if let Err(e) = self.storage.await_batch_durable(handle) {
+                *chain_lock.lock_unpoisoned() = None;
+                return Err(AuditError::from(e));
+            }
+            return Ok(deleted);
         }
-        Ok(deleted)
+        Err(AuditError::chain_busy())
     }
 
     pub(super) fn head_of_stored_events(

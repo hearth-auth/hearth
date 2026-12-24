@@ -63,6 +63,15 @@ impl EmbeddedIdentityEngine {
         change: impl Fn(&mut AgentRows) -> Result<T, IdentityError>,
     ) -> Result<(AgentRows, T), IdentityError> {
         self.require_active_realm(realm_id)?;
+        self.write_agent(realm_id, agent_id, change)
+    }
+
+    fn write_agent<T>(
+        &self,
+        realm_id: &RealmId,
+        agent_id: &AgentId,
+        change: impl Fn(&mut AgentRows) -> Result<T, IdentityError>,
+    ) -> Result<(AgentRows, T), IdentityError> {
         loop {
             let (agent, agent_unchanged) = self.agent_row(realm_id, agent_id)?;
             let (login, login_unchanged) = self.login_row(realm_id, agent_id)?;
@@ -116,7 +125,7 @@ impl EmbeddedIdentityEngine {
         agent_id: &AgentId,
         only_of: Option<&AgentOwner>,
     ) -> Result<(), IdentityError> {
-        self.modify_agent(realm_id, agent_id, |rows| {
+        self.write_agent(realm_id, agent_id, |rows| {
             if only_of.is_some_and(|owner| owner != rows.agent.owner()) {
                 return Err(IdentityError::AgentNotFound);
             }

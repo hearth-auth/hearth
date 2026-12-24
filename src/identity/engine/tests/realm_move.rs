@@ -18,11 +18,16 @@ use crate::rbac::{
 };
 use crate::storage::{ScanEntry, StorageError};
 
+mod rounds;
+
+type Planted = (usize, RealmId, Vec<u8>, Vec<u8>);
+
 pub(super) struct FailingWrites {
     inner: EmbeddedStorageEngine,
     pub(super) writes: AtomicUsize,
     fail_from: AtomicUsize,
     only_one: AtomicBool,
+    planted: std::sync::Mutex<Option<Planted>>,
 }
 
 impl FailingWrites {
@@ -34,6 +39,10 @@ impl FailingWrites {
 
     fn write(&self) -> Result<(), StorageError> {
         let number = self.writes.fetch_add(1, Ordering::SeqCst);
+        let planted = self.planted.lock().expect("planted").clone();
+        if let Some((_, realm, key, value)) = planted.filter(|(at, ..)| *at == number) {
+            self.inner.put(&realm, &key, &value)?;
+        }
         let first = self.fail_from.load(Ordering::SeqCst);
         if number == first || (number > first && !self.only_one.load(Ordering::SeqCst)) {
             return Err(StorageError::Io(std::io::Error::other("test: disk error")));
@@ -120,6 +129,7 @@ impl Portal {
             writes: AtomicUsize::new(0),
             fail_from: AtomicUsize::new(NEVER),
             only_one: AtomicBool::new(false),
+            planted: std::sync::Mutex::new(None),
         });
         let shared = Arc::clone(&storage) as Arc<dyn StorageEngine>;
         let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
@@ -215,6 +225,39 @@ impl Portal {
         destination: &RealmId,
         move_semantics: bool,
     ) -> Result<CrossRealmMigrationReport, CrossRealmMigrationError> {
+        if move_semantics {
+            self.set_source(RealmStatus::Suspended);
+        }
+        let report = self.round(destination, move_semantics, None);
+        if move_semantics {
+            self.set_source(RealmStatus::Active);
+        }
+        report
+    }
+
+    fn set_source(&self, status: RealmStatus) {
+        let storage = &self.storage;
+        let (writes, first) = (&storage.writes, &storage.fail_from);
+        let before = (
+            writes.load(Ordering::SeqCst),
+            first.swap(NEVER, Ordering::SeqCst),
+        );
+        let change = crate::identity::UpdateRealmRequest {
+            status: Some(status),
+            ..Default::default()
+        };
+        let changed = self.engine.update_realm(&self.source, &change);
+        changed.expect("change the status");
+        writes.store(before.0, Ordering::SeqCst);
+        first.store(before.1, Ordering::SeqCst);
+    }
+
+    fn round(
+        &self,
+        destination: &RealmId,
+        move_semantics: bool,
+        after: Option<UserId>,
+    ) -> Result<CrossRealmMigrationReport, CrossRealmMigrationError> {
         execute_cross_realm_migration(
             self.engine.as_ref(),
             self.rbac.as_ref(),
@@ -224,6 +267,8 @@ impl Portal {
             "old-portal",
             &CrossRealmMigrateOptions {
                 move_semantics,
+                after,
+                limit: 1,
                 ..CrossRealmMigrateOptions::default()
             },
         )
@@ -354,7 +399,8 @@ fn an_unfinished_move_refuses_another_destination_and_changes_nothing() {
         let source = portal.is_complete_in(&portal.source);
 
         match portal.move_to(&portal.other) {
-            Ok(report) if matches!(first, Err(CrossRealmMigrationError::NotStarted { .. })) => {
+            Ok(report) if source && report.migrated == 1 => {
+                assert!(!portal.arrived(), "{when}");
                 assert_eq!(report.migrated, 1, "{when}");
                 assert!(portal.is_complete_in(&portal.other), "{when}");
                 continue;
@@ -386,13 +432,13 @@ fn an_unfinished_move_refuses_another_destination_and_changes_nothing() {
 fn each_destination_gets_the_users_of_the_source() {
     let portal = Portal::new();
     let first = portal.migrate(&portal.destination, false).expect("copy");
-    assert_eq!((first.migrated, first.already_completed), (1, false));
+    assert_eq!(first.migrated, 1);
 
     let again = portal.migrate(&portal.destination, false).expect("again");
-    assert_eq!((again.migrated, again.already_completed), (0, true));
+    assert_eq!((again.migrated, again.skipped), (1, 0));
 
     let second = portal.migrate(&portal.other, false).expect("second copy");
-    assert_eq!((second.migrated, second.already_completed), (1, false));
+    assert_eq!(second.migrated, 1);
     assert!(portal.is_complete_in(&portal.other));
     assert!(portal.is_complete_in(&portal.source));
 }
@@ -436,10 +482,10 @@ fn a_migration_that_an_older_version_finished_is_not_run_again() {
     }
 
     let same = portal.migrate(&portal.destination, false).expect("same");
-    assert_eq!((same.migrated, same.already_completed), (0, true));
+    assert_eq!((same.migrated, same.skipped), (1, 0));
 
     let other = portal.migrate(&portal.other, false).expect("other");
-    assert_eq!((other.migrated, other.already_completed), (1, false));
+    assert_eq!((other.migrated, other.skipped), (1, 0));
     assert!(portal.is_complete_in(&portal.other));
 }
 
@@ -452,10 +498,10 @@ fn a_source_that_cannot_be_listed_is_a_failed_move_that_runs_again() {
         .put(&portal.source, &broken, b"not a user")
         .expect("put");
 
-    let report = portal.move_to(&portal.destination).expect("report");
+    let refused = portal.move_to(&portal.destination);
 
-    assert_eq!((report.migrated, report.failed), (0, 1), "{report:?}");
-    assert!(report.failed_users[0].contains("cannot be listed"));
+    let refused = refused.expect_err("the users cannot be read").to_string();
+    assert!(refused.contains("cannot be moved or copied"), "{refused}");
     portal
         .storage
         .delete(&portal.source, &broken)
@@ -489,14 +535,10 @@ fn a_move_waits_for_a_restore_that_is_not_finished() {
             portal.destination = half.clone();
         }
 
-        let report = portal.migrate(&portal.destination, false).expect("report");
+        let refused = portal.migrate(&portal.destination, false);
 
-        assert_eq!((report.migrated, report.failed), (0, 1), "{report:?}");
-        assert!(
-            report.failed_users[0].contains("'half'"),
-            "{:?}",
-            report.failed_users
-        );
+        let refused = refused.expect_err("the restore is not finished");
+        assert!(refused.to_string().contains("'half'"), "{refused}");
         portal
             .engine
             .finish_realm_restore(&half, restore.run)
@@ -561,7 +603,7 @@ fn a_move_names_the_agents_and_provider_links_that_it_does_not_copy() {
 
         let report = portal.move_to(&portal.destination).expect("move");
 
-        assert_eq!(report.migrated, 1);
+        assert_eq!(report.migrated, 1, "{report:?}");
         let notes = &report.not_copied;
         let id = user.as_uuid().to_string();
         assert!(notes.iter().all(|note| note.contains(&id)), "{notes:?}");
@@ -1055,8 +1097,14 @@ fn a_move_that_stopped_half_way_starts_again_from_the_source_as_it_is_now() {
             "{when}: {second:?}"
         );
         assert!(!portal.in_source(), "{when}");
+        let told = second
+            .not_copied
+            .iter()
+            .any(|note| note.contains("was in both realms") && note.contains("password"));
+        assert_eq!(told, copied, "{when}: {second:?}");
         if copied {
             whole += 1;
+            assert!(portal.password_works("first-Password-1!"), "{when}");
         } else {
             half += 1;
             assert!(!portal.password_works("first-Password-1!"), "{when}");
@@ -1109,10 +1157,11 @@ fn what_changed_in_the_source_after_the_copy_is_not_lost_without_a_word() {
         .expect("read")
         .expect("the user is in the destination");
     assert_eq!(moved.status(), UserStatus::Disabled);
-    let [note] = &report.not_copied[..] else {
+    let [note, in_both] = &report.not_copied[..] else {
         panic!("{report:?}");
     };
     assert!(note.contains("'added-later'"), "{note}");
+    assert!(in_both.contains("was in both realms"), "{in_both}");
     assert!(!note.contains("billing"), "{note}");
     assert!(!portal.in_source());
 }
@@ -1124,6 +1173,9 @@ fn the_source_keeps_a_user_whom_the_destination_no_longer_has() {
         .engine
         .delete_user(&portal.destination, &portal.user)
         .expect("delete the copy");
+    let row = keys::realm_move_copy_key(&portal.user);
+    let row = portal.storage.get(&portal.destination, &row).expect("read");
+    assert_eq!(row, None, "the row that names the run goes with the user");
 
     let report = portal.move_to(&portal.destination).expect("move");
 

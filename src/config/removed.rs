@@ -45,16 +45,26 @@ pub const REMOVED_KEYS: &[RemovedKey] = &[
         ),
     },
     RemovedKey {
-        path: "realms.*.migrate.users",
-        feature: "a realm move without users (the key had no effect)",
+        path: "realms.*.migrate_from",
+        feature: "moving the users of a realm through the file",
         removed_in: V5,
-        replacement: Some("to move nobody, remove `migrate_from` or `copy_from` from the realm"),
+        replacement: Some(
+            "start without it, then run `hearth realm move-users <source> --to <destination>`",
+        ),
     },
     RemovedKey {
-        path: "realms.*.migrate.applications",
-        feature: "moving the applications of a realm (the key had no effect)",
+        path: "realms.*.copy_from",
+        feature: "copying the users of a realm through the file",
         removed_in: V5,
-        replacement: Some("declare the applications under `applications` of the destination realm"),
+        replacement: Some(
+            "start without it, then run `hearth realm copy-users <source> --to <destination>`",
+        ),
+    },
+    RemovedKey {
+        path: "realms.*.migrate",
+        feature: "the options of a move or copy through the file",
+        removed_in: V5,
+        replacement: Some("give them to the command: `--without-organizations`, `--skip-existing`"),
     },
     RemovedKey {
         path: "realms.*.saml_service_providers",

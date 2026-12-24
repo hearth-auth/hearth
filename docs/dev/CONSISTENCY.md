@@ -4,12 +4,13 @@ Status: **Reference. Cluster mode is incomplete.** The normative promises — th
 meets today — are in `openspec/specs/cluster-consistency/spec.md`, including R2, R3, R4 and V2
 (`cluster-read-fencing`) and S1–S5 (`cluster-file-snapshots`), both archived 2026-11-27, and W6
 (`cluster-membership-changes`, archived 2026-12-04), all under `openspec/changes/archive/`. The
-membership rules are in `openspec/specs/cluster-membership/spec.md`. Two parked changes propose more
-promises, under `openspec/parked/{cluster-local-state-and-clock,cluster-audit-chain}/`. They are
-not part of the contract until they move back to `openspec/changes/`.
+membership rules are in `openspec/specs/cluster-membership/spec.md`. W7 is in the active change
+`openspec/changes/cluster-audit-chain/`. One parked change proposes more promises, under
+`openspec/parked/cluster-local-state-and-clock/`. It is not part of the contract until it moves
+back to `openspec/changes/`.
 The Jepsen harness that tests them is described in [`jepsen/README.md`](../../jepsen/README.md).
-This document keeps the target model, the evidence for each status and the open items (G3, G4,
-G6, G7 and G8; G1, G2, G5 and G9 are closed).
+This document keeps the target model, the evidence for each status and the open items (G3,
+G6, G7 and G8; G1, G2, G4, G5 and G9 are closed).
 Requirement levels follow RFC 2119 (MUST / SHOULD / MAY).
 Scope: what a client of a multi-node Hearth cluster may rely on — for writes, reads,
 revocations, clocks and membership. The implementation lives under `src/cluster/`, with the
@@ -61,7 +62,7 @@ defined in `src/identity/error/wire_codes.rs:190-197`.
 | **W4** | A single-use claim (`PutIfAbsent`) succeeds at most once across the cluster, for any number of racing nodes. | Implemented |
 | **W5** | A counter increment (`IncrementU64`) counts at most once per log entry, also when a snapshot install re-applies entries. | Implemented |
 | **W6** | A membership change loses no acknowledged write. After a node is added, promoted, removed or replaced, every voter shows every write acknowledged before and during the change, also when the leader changes, a partition happens or a node is killed with `kill -9` during it. | Implemented (cluster-membership-changes) |
-| **W7** | The audit hash chain stays one linear chain when two nodes append at the same time. | Not yet implemented (G4) |
+| **W7** | The audit hash chain stays one linear chain when two nodes append at the same time. | Implemented (cluster-audit-chain) |
 | **W8** | A client can retry an unknown-outcome write safely, because the server recognises the repeat. | Not yet implemented (G7) |
 | **W9** | A conditional write (`WriteBatchIf`) takes effect only if every row it names is unchanged at the write's own place in the log. A refused one changes nothing. | Implemented (cluster-conditional-writes) |
 
@@ -126,6 +127,14 @@ Evidence:
 - **W4.** Single-use artifacts are claimed with a `consumed:` marker through `put_if_absent`,
   evaluated inside the state machine's apply (`state_machine.rs:573`). The list of artifacts is in
   [ARCHITECTURE.md §16.3](./ARCHITECTURE.md#163-cluster-read-consistency).
+- **W7.** The leader writes the audit events of all nodes, those that wait together in one entry
+  (`src/audit/engine/together.rs`). Each entry holds only if the chain still ends where its writer
+  read it (`head_to_extend`, `src/audit/engine/append.rs`), so an old and a new leader cannot both
+  continue it. A change that a follower forwards with its event carries the same deadline as in W3,
+  and the leader checks it at the same point, directly before the proposal. It does not forward such
+  a change a second time (`write_batch_in_time`, `src/cluster/engine/forwarding.rs`).
+  Tests: `tests/cluster_audit_chain.rs` and
+  `sign_ins_on_every_node_at_once_write_one_audit_chain`.
 - **W5.** The counter keeps a sidecar row with the index of the last entry that moved it
   (`increment_once`, `state_machine.rs:807`).
   Until #818 was fixed, a snapshot could hold the effects of entries after the index its META
@@ -385,10 +394,15 @@ the 512 MiB budget.
 What this does not cover:
 
 - A node restarted by hand under its old, still-member ID on an empty data directory has
-  forgotten its Raft vote, and the checks above do not detect it: it has the right certificate
-  and adopts the cluster ID. Raft's safety proof assumes a node never forgets its vote. The
-  guides forbid it: a replacement always gets a new ID. Fencing it is left to a later change
-  (the change's design, Open Question 1).
+  forgotten its Raft vote. Raft's safety proof assumes a node never forgets its vote. So a node
+  without a cluster ID takes no part in Raft, votes included, until every peer in its
+  `cluster.peers` has answered that it belongs to no cluster, and its process ends when one
+  answers that it does. With `cluster.join_existing` it never votes before it has a cluster ID,
+  and its process ends when the sender of a Raft RPC counts it as a voter. Not detected: a node
+  that starts on an older copy of its own data directory with `raft.db` (a disk snapshot, a file
+  backup), which holds a cluster ID and an older vote; and a node with `cluster.join_existing`
+  whose leader runs a release that does not send the role. The guides forbid it: a
+  replacement always gets a new ID.
 - Since #988, a holder of a cluster-CA certificate for a node ID that is not retired, who also
   knows the cluster ID, can send `AppendEntries`, `InstallSnapshot` and `Vote`. openraft 0.9.25
   has no PreVote, so a forged `Vote` with a higher term can force a step-down. The owner
@@ -425,7 +439,6 @@ are build steps for finishing cluster mode, not regressions.
 | ID | Blocks | Today | To build |
 |---|---|---|---|
 | **G3** | Section 7 | The snapshot builder skips only the two applied-state rows (`state_machine.rs:204`). Tracker rows travel to the installing node and replace its own. | Exclude node-local key families from snapshot build and from the install's delete phase. |
-| **G4** | W7 | The audit chain head is read and written under a per-node mutex, then written with a plain `write_batch` (`src/audit/engine.rs:682`, `850`, `1166-1199`). Nothing stops two nodes from chaining from the same head. | Make the head advance a conditional Raft command, or append on the leader only. |
 | **G6** | [ARCHITECTURE.md §12.5](./ARCHITECTURE.md#125-graceful-shutdown) | Shutdown calls only `raft.shutdown()` (`src/cli/serve.rs:391` → `engine.rs:546-552`). | Step down before the drain when the node is leader. |
 | **G7** | W8 | `RaftCommand` has no request ID. No idempotency key exists. | A client request ID, deduplicated in the state machine. |
 | **G8** | C3 | `leader_timestamp` is discarded at apply (`state_machine.rs:499-531`). | Apply the leader's timestamp to replicated records, or drop the C3 promise. |
@@ -437,7 +450,7 @@ Closed:
 | **G1** | R2, V2 | OpenSpec change `cluster-read-fencing` (2026-11): the read gate's contact check, the leader's quorum-ack age on each `AppendEntries`, the apply wait, and the credential checks that ask the gate before any cache. Before it, the gate measured only the unapplied backlog, and a partitioned follower or a deposed leader served reads and accepted revoked sessions with no time limit. |
 | **G2** | R3, R4 | The same change: a snapshot install holds the gate closed from before its delete phase until a contact after the cache rebuild. Before it, reads during an install saw a partly installed store. |
 | **G5** | Section 6 | OpenSpec change `cluster-membership-changes` (#942; PRs #955 to #995, 2026-11 and 2026-12): the `/admin/cluster/members` routes and the `hearth cluster members` CLI add, promote, remove and replace members on a running cluster, through joint consensus, one change at a time (section 6, W6). Before it, no code called `add_learner` or `change_membership`: a dead voter stayed a voter, and a 3-node cluster with one dead node tolerated no further failure. |
-| **G9** | Section 6 | The same change: a replacement joins as a learner under a node ID never used before, a removed ID is retired for the life of the cluster, and peers check each other's node ID and cluster ID. A wiped node that initialises a cluster of its own gets a new cluster ID, and the real cluster refuses its RPCs. Before it, the documented replacement restarted a node under its old ID on an empty data directory, which discards its saved vote; in a Jepsen `replace` run (2026-10-07) a node replicating to the wiped node aborted on an integer underflow in openraft's progress tracking. Restarting a live member's ID on an empty data directory is still not detected (section 6), and stays forbidden. |
+| **G9** | Section 6 | The same change: a replacement joins as a learner under a node ID never used before, a removed ID is retired for the life of the cluster, and peers check each other's node ID and cluster ID. A wiped node that initialises a cluster of its own gets a new cluster ID, and the real cluster refuses its RPCs. Before it, the documented replacement restarted a node under its old ID on an empty data directory, which discards its saved vote; in a Jepsen `replace` run (2026-10-07) a node replicating to the wiped node aborted on an integer underflow in openraft's progress tracking. A live member's ID on a data directory without its `raft.db` takes no part in Raft, and its process ends as soon as a peer tells it that it was a member. Still not detected: an older copy of the data directory that contains `raft.db` (section 6). Both stay forbidden. |
 
 ---
 
@@ -454,7 +467,7 @@ G-item and flips to **pass** when the G-item lands (`jepsen/expectations.edn`).
 | W1 | `set` | Add unique users; every node reads the full set after the heal | Partitions, `kill -9` | Every acknowledged add is in every node's final read; no failed add is | pass |
 | W4 | `single-use` | Every node redeems the same refresh token | Partitions, `kill -9` | At most one success per token | pass |
 | W5 | none | — | — | Unit tests only (see below) | unit tests |
-| W7 | `audit` | Audited admin changes on every node at once; every node verifies the audit chain | none | The chain verifies on every node | xfail (G4) |
+| W7 | `audit` | Audited admin changes on every node at once; every node verifies the audit chain | none | The chain verifies on every node | pass |
 | R1 | `same-node` | Write, then read back on the same node | Partitions, leader isolation | The read shows the write | pass |
 | R2 | `staleness` | One writer writes increasing values; every node reads | Partitions, leader isolation | No read returns less than a write acknowledged more than `read_lag_threshold_ms` before it began | pass |
 | R3, R4 | `snapshot` | Cut one node off, write past the snapshot point, heal; read the node while it installs the snapshot | Timed partition; `read_lag_threshold_ms` raised for this test only | No read goes backwards or misses data; at least one install logged | pass |
@@ -469,6 +482,10 @@ partial install: only the install fence (R4) keeps reads away from it. Before G2
 realm admin's token was refused `401` or `403` mid-install, because the session, grant or client
 behind it was gone; the test counts that as missing data. A read answered `503` is a failed
 operation, which the checker does not count.
+
+`audit` passed first on 2026-12-23, on the `cluster-audit-chain` change: 600 s, 11,918 acknowledged
+changes on five nodes, and the chain verified on each. It was an expected failure (G4) before.
+The test injects no faults: `tests/cluster_audit_chain.rs` covers a leader that dies.
 
 Last full runs: three consecutive `make jepsen` runs with a 300 s fault phase per test, from
 2026-12-01 11:11 PM to 2026-12-02 2:09 AM EST, on the `test/jepsen-membership` branch with

@@ -70,21 +70,54 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
     serves HTTP, and `POST /admin/cluster/bootstrap` is out of reach, until a
     leader exists. If the lowest-ID node never starts, the other nodes wait out
     the 120 s window and exit.
+  * The lowest-ID node forms the cluster only after every peer in `cluster.peers`
+    has answered, so start all nodes within the 120 s window. Its log names each
+    node that has not answered. After 120 s without a cluster, an empty node ends
+    with an error; when its supervisor starts it again, it asks again. If a
+    machine stays away, remove it from `cluster.peers` on every node before the
+    first start.
   * On a seeded or restored store the window ends at once. The nodes serve HTTP
     with no leader (seen 2026-10-06 in the Jepsen harness, `jepsen/`). Every
     write fails until a leader exists, so `/readyz` answers `503` until then.
-* **A node with data forms a cluster only with peers that hold the same.** A
-  cluster copies only what is written after it formed. So when the lowest-ID
-  node starts with data (a seeded or restored store, or the store of a former
-  single node), it first asks every peer what it holds, and initialises when all
-  of them hold the same realms and the same system realm. Until then it logs the
-  first peer that differs or does not answer, about every 30 seconds, and keeps
-  asking; `POST /admin/cluster/bootstrap` answers `409` with the same reason.
-  Stop the nodes, copy the data directory without `raft.db` to every node and
-  start them again. All peers must be up for this first start. Two limits: users
-  and sessions of the other realms are not compared, so take every copy from the
-  same stopped store; and a lowest-ID node with an **empty** store asks nobody,
-  so never put data on another node only.
+* **A cluster forms only of nodes that hold the same data, or none.** A
+  cluster copies only what is written after it formed. So the lowest-ID node
+  first asks every peer what it holds, and initialises when all of them hold the
+  same rows in every realm as itself, or all are empty. Only the counters of the
+  rate limits may differ. Until then it logs every
+  peer that differs or does not answer, about every 30 seconds, and keeps
+  asking. A node with data does so without a deadline and answers `/readyz`
+  `503`; an empty one ends after the 120 s window. `POST /admin/cluster/bootstrap` answers `409` with the same reason.
+  Stop the nodes, copy the data directory that holds the data you want to keep,
+  without `raft.db`, to every node and start them again.
+  For this comparison a node with data reads its whole store at each start until
+  it belongs to a cluster. It logs `reading the whole store once` and
+  `the store is read` with the time it took, and answers no request in between.
+  The other nodes that hold data wait for it without a deadline. On a large
+  store, give a liveness probe enough time for it.
+* **A new node takes part in no cluster before it has asked its peers.** On its
+  first start, a node asks every peer in `cluster.peers` whether it belongs to a
+  cluster, also one without a cluster ID. Until all have answered no, it neither votes nor accepts a log entry,
+  and about every 30 seconds it logs the peers that did not answer. When one
+  answers yes, the process ends with an error that names the peer. If the node
+  was a member and lost its data directory, it has forgotten its votes and writes
+  that it had acknowledged: [replace it by a new node ID](#replace-a-dead-voter).
+  If it was never a member, set `cluster.join_existing`. When every peer has
+  answered no, the node records that in `raft.db` and does not ask again.
+* **A member that lost its data ends, also with `cluster.join_existing`.** When
+  its cluster still counts it as a voter, the process ends with the same advice.
+  Not detected: a member that starts on an older copy of its own data directory
+  that contains `raft.db`, such as a disk snapshot. So never start a member's ID
+  without its own, current data directory.
+* **An added node with other data does not join.** A node with
+  `cluster.join_existing` whose data is not the data the cluster was formed from
+  stores no log entry of the cluster, keeps its data, answers `/readyz` `503` and
+  logs `OTHER_DATA` with what to do, about every 30 seconds. To keep its data,
+  stop every node, replace the data directory of each other node by a copy of its
+  data directory (without `raft.db`) and start them again. To keep the data of
+  the cluster, start the refusing node on an empty data directory if it was never
+  a member; [replace it by a new node ID](#replace-a-dead-voter) if it was one.
+* **A single server grows into a cluster safely.** Whichever ID the new, empty
+  machines have, no cluster forms until they hold a copy of its data.
 * **`/readyz` in cluster mode** answers `503` with `"cluster": "no_leader"`
   while the node knows no leader, and with `"cluster": "no_quorum"` while it
   leads but no quorum has acknowledged it for over 3 s. A node restarted on
@@ -134,10 +167,10 @@ machine's replicated-write observer (`impl ReplicatedWriteObserver for EmbeddedI
 - the row to the **RBAC engine**, which bumps the realm's decision-cache generation for role,
   permission and assignment rows (task 23.16) — so a role unassignment or permission revocation on
   the leader stops resolving on followers;
-- the row to the **audit engine**, which drops its cached signed chain head (task 26.47). This
-  does not stop two nodes from chaining an event from the same head at the same time: in the
-  Jepsen `audit` test (2026-10-06), audited admin changes on all five nodes at once left a chain
-  that verifies on no node ([CONSISTENCY.md](../dev/CONSISTENCY.md) G4);
+- the row to the **audit engine**, which drops its cached signed chain head (task 26.47). The
+  leader alone continues a realm's audit chain; a follower sends it the event
+  (`ForwardAuditedWrite`), so events recorded on several nodes at once stay in one chain
+  ([CONSISTENCY.md](../dev/CONSISTENCY.md) W7);
 - **revoked-token (JTI) rows** into the node's revocation cache;
 - the replicated **control epoch**, which makes the node reload its control caches.
 
@@ -185,7 +218,7 @@ joint change that the next leader finishes) and
 **What did not change.** Editing `cluster.peers` and restarting still changes
 nothing. Never restart a member's node ID on an empty data directory: the node
 has forgotten its Raft vote, which Raft's safety proof does not allow for, and
-the peer checks do not catch it ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9).
+the peer checks do not catch every case ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9).
 Replace the node by a new node ID instead
 ([Replace a dead voter](#replace-a-dead-voter)). A node keeps its address for
 life: to move a node, replace it. Every change is an operator action; Hearth
@@ -313,7 +346,7 @@ after one round trip with the leader.
 
 ### Peer transport and message sizes
 
-Peer RPCs (`AppendEntries`, `Vote`, `InstallSnapshot`, `ForwardWrite`) are **CBOR**, with keys,
+Peer RPCs (`AppendEntries`, `Vote`, `InstallSnapshot`, `ForwardWrite`, `ForwardAuditedWrite`) are **CBOR**, with keys,
 values and snapshot chunks written as byte strings (one byte per byte). The limits fit together
 so that no message a node builds exceeds what its peers accept (`src/cluster/wire.rs`):
 
@@ -576,13 +609,15 @@ directory: its `raft.db` holds that member's Raft state. A new node catches up
 from a snapshot of the leader's store, then from its Raft log. Rows written
 before the log began are in no log entry, so before an add, a leader whose log
 was never purged takes a snapshot and purges its log up to it: a node started
-on an empty directory then gets those rows too (#942). On a large store the
+on an empty directory then gets those rows too (#942). A copy of any other store
+is refused (`OTHER_DATA`), and so is every copy when the cluster was formed by a
+release that did not record what it was formed from: use an empty directory. On a large store the
 first add can answer `503` `HEARTH_CLUSTER_UNAVAILABLE` until the leader's
 snapshot is built (about 44 s for 1M users) and adds nothing: retry the add
 (the `hearth cluster members add` CLI retries it).
 
-Without the key, a new node whose ID is the lowest in its `peers` would start a
-cluster of its own. Once the node has joined, the key has no effect: remove it,
+Without the key, a new node ends when one of its `peers` answers that it belongs
+to a cluster. Once the node has joined, the key has no effect: remove it,
 and set `cluster.peers` to the cluster's other voters (see below).
 
 #### `cluster.peers` after a membership change
@@ -764,7 +799,7 @@ curl -s -X POST http://10.0.0.1:8420/admin/cluster/bootstrap \
 ```
 
 **Error responses:**
-- `409 Conflict` — this node is initialised already (safe to ignore on retry), or it is not the lowest node ID in `cluster.peers` (the body names the node that is), or this node holds data and a peer is not confirmed to hold the same (the body names the peer)
+- `409 Conflict` — this node is initialised already (safe to ignore on retry), or it is not the lowest node ID in `cluster.peers` (the body names the node that is), or a peer is not confirmed to hold the same data as this node (the body names the peer)
 - `503 Service Unavailable` — server is running in single-node mode (no `cluster:` config)
 
 ---

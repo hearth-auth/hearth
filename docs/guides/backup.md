@@ -355,6 +355,10 @@ audit writes to the same realm made while a large archive is restoring wait at
 most for one chunk, and the chain keeps verifying with them interleaved: once a
 live event lands between two chunks, the rest of the import is stamped after it.
 A chunk that fails leaves the chunks before it written and verifiable.
+In a cluster, wait until a restore is on every node before you restore the same
+archive again: a node that is behind does not see the events of the first restore
+and adds them a second time. A chunk of more than 4 MiB, such as 512 events with
+16 KiB of metadata each, is refused in a cluster with an error that names the limit.
 
 ### Backup passphrase
 
@@ -607,7 +611,7 @@ hearth backup restore \
 > `hearth backup sign` works the same way, so it signs exactly the members it
 > verified.
 
-> **Signing-key continuity.** Restore preserves each realm's Ed25519 signing key by default (HEA-745). Every JWT issued before backup keeps validating after restore, and the realm's published JWKS `kid` is unchanged. If you need a fresh key after restore — for example because the original key is suspected compromised — rotate it explicitly with `POST /admin/realms/{id}/rotate-signing-key`. There is no `hearth realm rotate-signing-key` CLI command; `hearth realm` has one subcommand, `create`. See the [Disaster Recovery Guide](./disaster-recovery.md#post-incident-signing-key-rotation) for the rotation procedure.
+> **Signing-key continuity.** Restore preserves each realm's Ed25519 signing key by default (HEA-745). Every JWT issued before backup keeps validating after restore, and the realm's published JWKS `kid` is unchanged. If you need a fresh key after restore — for example because the original key is suspected compromised — rotate it explicitly with `POST /admin/realms/{id}/rotate-signing-key`. From the command line: `hearth realm rotate-signing-key <name> --grace-period 0s`. See the [Disaster Recovery Guide](./disaster-recovery.md#post-incident-signing-key-rotation) for the rotation procedure.
 >
 > **Fail-closed on a missing signing key (HEA-2168).** If the archive carries no restorable signing key (an unencrypted archive, one produced before signing-key export, or an encrypted archive opened without the passphrase), restore **refuses** with a clear error rather than silently minting a fresh key that would invalidate every pre-backup JWT and session. The remedy is to restore from an encrypted archive whose key round-trips (`hearth backup create --encrypt` / `HEARTH_MASTER_KEY`). If you genuinely intend to start the realm on a new key, pass `--allow-missing-signing-key` to acknowledge that every token issued before the backup will stop validating. The HTTP restore endpoint always fails closed and has no override.
 >

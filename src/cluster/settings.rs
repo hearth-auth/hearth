@@ -46,6 +46,8 @@ impl std::fmt::Debug for KeyedSettings {
     }
 }
 
+pub(crate) const CLUSTER_WITHOUT_AN_ID: ClusterId = ClusterId::new(uuid::Uuid::nil());
+
 impl NodeSettings {
     pub(crate) fn keyed(&self, cluster: ClusterId) -> KeyedSettings {
         let keyed = |name: &str, value: &Digest| {
@@ -190,8 +192,14 @@ struct Heard {
 }
 
 impl Heard {
-    fn take(&mut self, id: u64, answer: Result<NodeInfo, NodeInfoFailure>) -> bool {
+    fn take(
+        &mut self,
+        id: u64,
+        mine: Option<ClusterId>,
+        answer: Result<NodeInfo, NodeInfoFailure>,
+    ) -> bool {
         let settings = match answer {
+            Ok(info) if info.settings.is_some() && info.cluster_id != mine => return false,
             Ok(info) if info.settings.is_none() && info.build_version == BUILD_VERSION => {
                 return false;
             }
@@ -356,7 +364,7 @@ impl ClusterEngine {
             if *id == metrics.id || !voters.ids.contains(id) {
                 continue;
             }
-            if heard.take(*id, self.info_of(*id, &node.addr).await) {
+            if heard.take(*id, self.cluster_id(), self.info_of(*id, &node.addr).await) {
                 answered.insert(*id);
             }
         }
@@ -502,6 +510,7 @@ mod tests {
             build_version: build.to_string(),
             signing_key: crate::cluster::SigningKeyCheck::Unwrapped,
             store_digest: None,
+            holds_raft_log: None,
             settings: settings.map(|settings| settings.keyed(CLUSTER)),
         }
     }
@@ -509,10 +518,17 @@ mod tests {
     #[test]
     fn a_node_of_this_version_that_sends_no_settings_yet_has_not_answered() {
         let mut heard = Heard::default();
-        assert!(!heard.take(2, Ok(answer(BUILD_VERSION, None))));
-        assert!(heard.take(2, Ok(answer("4.18.7", None))));
-        assert!(heard.take(3, Err(NodeInfoFailure::Unsupported)));
+        assert!(!heard.take(2, Some(CLUSTER), Ok(answer(BUILD_VERSION, None))));
+        assert!(heard.take(2, Some(CLUSTER), Ok(answer("4.17.0", None))));
+        assert!(heard.take(3, Some(CLUSTER), Err(NodeInfoFailure::Unsupported)));
         assert!(heard.every_other(1, &BTreeSet::from([1, 2, 3])));
+
+        let sent = || Ok(answer(BUILD_VERSION, Some(NodeSettings::default())));
+        assert!(
+            !heard.take(5, None, sent()),
+            "keyed with another cluster ID"
+        );
+        assert!(heard.take(5, Some(CLUSTER), sent()));
         assert!(!heard.every_other(1, &BTreeSet::from([1, 2, 3, 4])));
     }
 
@@ -520,8 +536,8 @@ mod tests {
     fn a_voter_that_is_silent_keeps_its_vote_until_it_answers_again() {
         let ids = BTreeSet::from([1, 2, 3]);
         let mut heard = Heard::default();
-        assert!(heard.take(1, Ok(answer(BUILD_VERSION, Some(issuer(2))))));
-        assert!(heard.take(3, Ok(answer(BUILD_VERSION, Some(issuer(1))))));
+        assert!(heard.take(1, Some(CLUSTER), Ok(answer(BUILD_VERSION, Some(issuer(2))))));
+        assert!(heard.take(3, Some(CLUSTER), Ok(answer(BUILD_VERSION, Some(issuer(1))))));
         let differs = |heard: &mut Heard| {
             let mut known = heard.known(&ids);
             known.insert(2, issuer(1).keyed(CLUSTER));
@@ -533,11 +549,15 @@ mod tests {
         };
         assert_eq!(differs(&mut heard), [true, false]);
 
-        assert!(!heard.take(3, Err(NodeInfoFailure::NoAnswer("restart".to_string()))));
-        assert!(!heard.take(3, Ok(answer(BUILD_VERSION, None))));
+        assert!(!heard.take(
+            3,
+            Some(CLUSTER),
+            Err(NodeInfoFailure::NoAnswer("restart".to_string()))
+        ));
+        assert!(!heard.take(3, Some(CLUSTER), Ok(answer(BUILD_VERSION, None))));
         assert_eq!(differs(&mut heard), [true, false]);
 
-        assert!(heard.take(3, Ok(answer(BUILD_VERSION, Some(issuer(2))))));
+        assert!(heard.take(3, Some(CLUSTER), Ok(answer(BUILD_VERSION, Some(issuer(2))))));
         assert_eq!(differs(&mut heard), [false, true]);
         assert_eq!(heard.known(&BTreeSet::from([1, 2])).len(), 1);
     }

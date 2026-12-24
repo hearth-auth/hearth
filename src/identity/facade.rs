@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use super::migration::cross_realm::{CrossRealmMigrateOptions, CrossRealmMigrationReport};
+use super::migration::MigrationHistoryRecord;
 use super::prelude::*;
 use super::RealmConfig;
 use super::{
@@ -34,6 +36,7 @@ use crate::storage::Precondition;
 #[macro_use]
 mod calls;
 mod carried;
+mod construct;
 mod off_thread;
 use carried::Carried;
 use off_thread::off_thread;
@@ -43,36 +46,6 @@ pub use off_thread::MAX_IDENTITY_CALLS;
 pub struct IdentityFacade {
     pub(in crate::identity) engine: Arc<dyn IdentityEngine>,
     acting: Option<AuditContext>,
-}
-
-impl IdentityFacade {
-    #[must_use]
-    pub fn new(engine: Arc<dyn IdentityEngine>) -> Self {
-        Self {
-            engine,
-            acting: None,
-        }
-    }
-
-    #[must_use]
-    pub fn acting_as(&self, who: AuditContext) -> Self {
-        Self {
-            engine: Arc::clone(&self.engine),
-            acting: Some(who),
-        }
-    }
-}
-
-impl From<Arc<dyn IdentityEngine>> for IdentityFacade {
-    fn from(engine: Arc<dyn IdentityEngine>) -> Self {
-        Self::new(engine)
-    }
-}
-
-impl<E: IdentityEngine + 'static> From<Arc<E>> for IdentityFacade {
-    fn from(engine: Arc<E>) -> Self {
-        Self::new(engine)
-    }
 }
 
 identity_facade! {
@@ -1447,6 +1420,12 @@ identity_facade! {
             source_realm: &RealmId,
             capability: &str,
         ) -> Result<bool, IdentityError>;
+        fn move_realm_users(
+            source: &RealmId,
+            destination: &RealmId,
+            opts: &CrossRealmMigrateOptions,
+        ) -> Result<CrossRealmMigrationReport, IdentityError>;
+        fn realm_move_history() -> Result<Vec<MigrationHistoryRecord>, IdentityError>;
     }
     infallible {
         fn login_lockout_remaining(

@@ -19,10 +19,7 @@ const NAMED_ENTRY_MAPS: &[&str] = &[
 
 const APPLIED_OUTSIDE_THE_REALM_RECORD: &[&str] = &[
     "applications",
-    "copy_from",
     "federation.providers",
-    "migrate",
-    "migrate_from",
     "oauth_clients",
     "seed_users",
     "seeding",

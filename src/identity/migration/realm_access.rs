@@ -10,7 +10,7 @@ use crate::rbac::{
 
 pub(super) type AccessResult<T> = Result<T, Box<dyn std::error::Error>>;
 
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub(super) struct FoundAccess {
     writes: Vec<Write>,
     pub(super) roles_left: u64,
@@ -26,6 +26,7 @@ impl FoundAccess {
     }
 }
 
+#[derive(PartialEq, Eq)]
 enum Write {
     Member(OrganizationId, OrganizationRole),
     AdditionalRole(OrganizationId, String),
@@ -34,6 +35,7 @@ enum Write {
     Permission(UserPermissionGrant),
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Missing {
     pub(super) access: String,
     pub(super) reason: String,

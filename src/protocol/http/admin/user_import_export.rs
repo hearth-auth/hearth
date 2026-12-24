@@ -6,7 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
-use crate::audit::{Actor, AuditContext};
+use crate::audit::AuditContext;
 use crate::core::{FormSecret, RealmId, UserId};
 use crate::protocol::proto::identity::v1 as pb;
 
@@ -108,12 +108,10 @@ pub(super) async fn admin_import_users(
     let identity = auth.identity(&state);
     let realm_id = auth.realm_id.clone();
     let users = body.users;
-    let audit_ctx = AuditContext {
-        actor: Actor::User(auth.user_id.clone()),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({"via": "admin_api", "source": "import"}),
-        )),
-    };
+    let mut audit_ctx = auth.as_admin();
+    audit_ctx.metadata = audit_ctx
+        .metadata
+        .map(|m| m.with(&serde_json::json!({ "source": "import" })));
     match super::run_user_create_admitted(
         async move { import_users_blocking(&identity, &realm_id, &users, &audit_ctx).await },
         |e| {

@@ -684,16 +684,16 @@ you already have such a realm and the name is in `security.reserved_slugs`, set 
 name.
 
 For a word of the admin URLs, move the users to a realm with another name. Try the steps on a copy
-of the data directory first: a user who cannot move stays in the old realm, which is archived, and
-cannot sign in until the move is complete.
+of the data directory first. Nobody can sign in to the old realm from step 2 until their account has
+moved.
 
-1. Stop Hearth and make a backup. `migrate_from` deletes each moved user from the old realm.
+1. Make a backup with the version that you have. A move deletes each moved user from the old realm.
 2. Declare the new realm. Write its applications, roles, groups, permissions and sign-in providers
-   into `hearth.yaml`, also those that were made in the console or over the API.
-3. Set `migrate_from: <old name>` on the new realm, remove the old realm from the file and run
-   `hearth config validate`.
-4. Start Hearth. The log names each user who could not move, with the reason, and everything of a
-   user that stays behind. Add what is missing and start again: the other users have moved already.
+   into `hearth.yaml`, also those that were made in the console or over the API. Take the old realm
+   out of the file and run `hearth config validate`.
+3. Start the new version of Hearth and run `hearth realm move-users <old name> --to <new name>`.
+4. The command names each user who could not move, with the reason, and everything of a user that
+   stays behind. Add what is missing and run it again: the other users have moved already.
 
 | Comes along | Does not come along |
 |-------------|---------------------|
@@ -705,7 +705,7 @@ cannot sign in until the move is complete.
 | | Sessions and consents: everyone signs in again, at the new realm's addresses |
 
 [Moving users between realms](config-migration.md#cross-realm-user-migration) has the details. A
-cluster does not run a move by itself: follow [A move in a cluster](config-migration.md#a-move-in-a-cluster).
+cluster refuses the command: follow [A move in a cluster](config-migration.md#a-move-in-a-cluster).
 
 ### Roles, permissions and connectors in `hearth.yaml`
 
@@ -743,6 +743,20 @@ remove it from the file, reload, and run `hearth realm delete <name>`. To rotate
 `hearth realm rotate-signing-key <name> --grace-period 7d`. A rotation that the file asked for
 before the upgrade is not repeated. See
 [Config-Driven Data Migration](./config-migration.md#signing-key-rotation).
+
+`migrate_from`, `copy_from` and `migrate` of a realm left the file too, and a file with one of them
+is refused. What to do depends on the move:
+
+- **It is finished** (the console shows it as completed under **Migration History**): remove the keys.
+- **It is not finished, or has not started:** either start 4.18.7 with the file until the console
+  shows the move as completed, and upgrade then. Or remove the keys, upgrade, and run
+  `hearth realm move-users <source> --to <destination>` (for `copy_from`: `copy-users`). The command
+  goes on with a move that stopped half way, as long as it names the same destination.
+
+`orgs: false` is now `--without-organizations`, and `on_conflict: skip` is `--skip-existing`. A move
+needs a source realm that is suspended or no longer in `hearth.yaml`. A conflict no longer stops the
+start of Hearth: the command names it. See
+[Moving users between realms](./config-migration.md#cross-realm-user-migration).
 
 ### What the file check refuses
 

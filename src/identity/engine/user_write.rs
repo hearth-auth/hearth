@@ -266,6 +266,7 @@ impl EmbeddedIdentityEngine {
                 keys::encode_user_id(user_id),
                 keys::encode_ra_generation(user_id),
                 keys::encode_access_generation(user_id),
+                keys::realm_move_copy_key(user_id),
             ]);
             let (mut conditions, factors) = self.second_factor_rows(realm_id, user_id)?;
             conditions.push(unchanged);

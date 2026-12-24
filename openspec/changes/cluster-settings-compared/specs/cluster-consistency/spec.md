@@ -13,6 +13,10 @@ Every other setting, except the ones that belong to a node, SHALL be named in th
 - **WHEN** the second node restarts with it
 - **THEN** only the third node is not ready, until it restarts with it too
 
+#### Scenario: The cluster has no cluster ID
+- **WHEN** the nodes of a cluster that a release before 4.16.0 formed start with the same settings
+- **THEN** they compare digests that are keyed with the all-zero ID, and every node is ready
+
 #### Scenario: All nodes start together, one with another pepper
 - **WHEN** three nodes start at the same time and one of them has another pepper
 - **THEN** that node is never ready, whether it leads or not

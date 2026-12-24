@@ -11,8 +11,7 @@ use crate::config::{
 use crate::core::{ClientId, RealmId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys::{
-    config_migration_history_key, config_migration_history_scan_prefix, config_orphan_key,
-    config_orphan_scan_prefix, config_snapshot_key, prefix_end,
+    config_orphan_key, config_orphan_scan_prefix, config_snapshot_key, prefix_end,
 };
 use crate::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, DeclaredUser, DemoSeedSpec,
@@ -40,98 +39,6 @@ pub struct OrphanRecord {
     pub detected_at: String,
     pub user_count: u64,
     pub org_count: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MigrationHistoryStatus {
-    Completed,
-    CompletedWithSkips,
-    Failed,
-}
-
-impl MigrationHistoryStatus {
-    #[must_use]
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Completed => "Completed",
-            Self::CompletedWithSkips => "Completed (with skips)",
-            Self::Failed => "Failed",
-        }
-    }
-
-    #[must_use]
-    pub fn badge_class(&self) -> &'static str {
-        match self {
-            Self::Completed => "text-success-fg bg-success/20",
-            Self::CompletedWithSkips => "text-warning-fg bg-warning/20",
-            Self::Failed => "text-error-fg bg-error/20",
-        }
-    }
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct MigrationHistoryRecord {
-    pub source_slug: String,
-    pub destination_slug: String,
-    pub move_semantics: bool,
-    pub users_migrated: u64,
-    pub users_skipped: u64,
-    pub role_assignments_translated: u64,
-    pub completed_at: String,
-    pub status: MigrationHistoryStatus,
-    pub conflict_emails: Vec<String>,
-}
-
-#[must_use]
-pub fn format_unix_secs_rfc3339(secs: u64) -> String {
-    let days = secs / 86_400;
-    let time_of_day = secs % 86_400;
-    let hour = time_of_day / 3_600;
-    let min = (time_of_day % 3_600) / 60;
-    let sec = time_of_day % 60;
-    let z = i64::try_from(days + 719_468).unwrap_or(i64::MAX);
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if mo <= 2 { y + 1 } else { y };
-    format!("{y:04}-{mo:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
-}
-
-pub fn write_migration_history(storage: &dyn StorageEngine, record: &MigrationHistoryRecord) {
-    let Ok(json) = serde_json::to_vec(record) else {
-        return;
-    };
-    let sys = crate::identity::keys::system_realm_id();
-    let kind = if record.move_semantics {
-        "move"
-    } else {
-        "copy"
-    };
-    let (source, destination) = (&record.source_slug, &record.destination_slug);
-    let key = config_migration_history_key(&format!("{source}:{destination}:{kind}"));
-    let _ = storage.put(&sys, &key, &json);
-}
-
-#[must_use]
-pub fn load_migration_records(storage: &dyn StorageEngine) -> Vec<MigrationHistoryRecord> {
-    let sys = crate::identity::keys::system_realm_id();
-    let prefix = config_migration_history_scan_prefix();
-    let end = prefix_end(&prefix);
-    let Ok(entries) = storage.scan(&sys, &prefix, &end) else {
-        return Vec::new();
-    };
-    let mut records: Vec<MigrationHistoryRecord> = entries
-        .iter()
-        .filter_map(|e| serde_json::from_slice(&e.value).ok())
-        .collect();
-    records.sort_by(|a, b| b.completed_at.cmp(&a.completed_at));
-    records
 }
 
 #[derive(Debug, Default)]
@@ -618,11 +525,18 @@ pub fn warn_about_unfinished_realms(engine: &dyn IdentityEngine) -> Result<(), I
                      its data can be missing; run it again, or delete the realm with DELETE \
                      /admin/realms/{realm_id} as a system-realm admin"
                 );
+            } else if realm.is_unfinished_import() {
+                warn!(
+                    realm = realm.name(),
+                    %realm_id,
+                    reason = %IdentityError::RealmImportUnfinished,
+                    "this realm is closed and part of its data is missing"
+                );
             } else if realm.unfinished_restore().is_some() {
                 warn!(
                     realm = realm.name(),
                     %realm_id,
-                    "a restore or an import of this realm did not finish, so the realm is \
+                    "a restore of this realm did not finish, so the realm is \
                      closed and part of its data can be missing; run it again, or unsuspend \
                      the realm to open it as it is"
                 );
@@ -1072,18 +986,10 @@ fn apply_rbac_changes(
 
 pub fn detect_orphaned_realms(
     engine: &dyn IdentityEngine,
-    config: &Config,
     storage: &dyn StorageEngine,
     now: Timestamp,
 ) -> Vec<OrphanRecord> {
     use std::collections::HashMap;
-
-    let resolved_slugs: std::collections::HashSet<&str> = config
-        .realms
-        .iter()
-        .flat_map(HashMap::values)
-        .filter_map(|realm| realm.migrate_from.as_deref())
-        .collect();
 
     let sys = crate::identity::keys::system_realm_id();
 
@@ -1107,9 +1013,6 @@ pub fn detect_orphaned_realms(
                     continue;
                 }
                 let slug = realm.name().to_string();
-                if resolved_slugs.contains(slug.as_str()) {
-                    continue;
-                }
                 if let Some(record) = orphan_record(engine, realm, slug.clone(), &existing, now) {
                     current.insert(slug, record);
                 }
@@ -1193,9 +1096,8 @@ fn persist_orphan_records(
                 realm = slug,
                 user_count = record.user_count,
                 org_count = record.org_count,
-                "orphaned realm detected: archived realm still contains users \
-                 with no migration destination. \
-                 Add `migrate_from: {slug}` to a destination realm in hearth.yaml, \
+                "orphaned realm detected: archived realm still contains users. \
+                 Move them with `hearth realm move-users {slug} --to <realm>`, \
                  or delete the realm for good with `hearth realm delete {slug}`.",
             );
         }

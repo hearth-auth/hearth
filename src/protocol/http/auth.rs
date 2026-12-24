@@ -502,6 +502,11 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
             "a restore of this realm is running; wait until it ends, or two minutes after its \
              node stopped",
         ),
+        IdentityError::RealmImportUnfinished => (
+            StatusCode::CONFLICT,
+            "an import into this realm did not finish; run the same import again, or take the \
+             realm out of hearth.yaml, reload Hearth and delete the realm",
+        ),
         IdentityError::RealmNotArchived => (
             StatusCode::CONFLICT,
             "only archived realms can be permanently deleted",
@@ -678,6 +683,7 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         | IdentityError::ConfigNotApplied { .. } => {
             (StatusCode::INTERNAL_SERVER_ERROR, "internal error")
         }
+        IdentityError::RealmMoveRefused { .. } => (StatusCode::CONFLICT, "realm move refused"),
         IdentityError::TokenTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, "token too large"),
         IdentityError::InvalidAttribute { .. } => (StatusCode::BAD_REQUEST, "invalid attribute"),
         IdentityError::AuthMethodNotAllowed { .. } => {

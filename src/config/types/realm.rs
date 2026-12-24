@@ -4,7 +4,6 @@ use super::RealmWebYaml;
 use crate::core::ClaimValue;
 use crate::identity::claims_config::{CanonicalUserField, ClaimMapping, ClaimSource};
 use crate::identity::email::{branding_from_yaml, EmailBranding, EmailTemplateBody};
-use crate::identity::migration::MigrateConflictPolicy;
 use crate::identity::{AccessTokenAuthorization, ClientTrustLevel, RequiredAction};
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -498,28 +497,6 @@ impl GroupYamlConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RealmMigrateYaml {
-    #[serde(default = "default_true")]
-    pub orgs: bool,
-    #[serde(default)]
-    pub on_conflict: MigrateConflictPolicy,
-}
-
-impl Default for RealmMigrateYaml {
-    fn default() -> Self {
-        Self {
-            orgs: true,
-            on_conflict: MigrateConflictPolicy::default(),
-        }
-    }
-}
-
-fn default_true() -> bool {
-    true
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SeedUserYamlConfig {
     pub email: String,
     pub display_name: String,
@@ -650,12 +627,6 @@ pub struct RealmYamlConfig {
     pub oauth_clients: Option<std::collections::HashMap<String, ApplicationYamlConfig>>,
     #[serde(default)]
     pub groups: Option<Vec<GroupYamlConfig>>,
-    #[serde(default)]
-    pub migrate_from: Option<String>,
-    #[serde(default)]
-    pub copy_from: Option<String>,
-    #[serde(default)]
-    pub migrate: Option<RealmMigrateYaml>,
     #[serde(default)]
     pub attribute_definitions: Option<AttributeDefinitionsYaml>,
     #[serde(default)]
