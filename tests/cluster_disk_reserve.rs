@@ -97,7 +97,7 @@ fn audit_on(node: &Node) -> Arc<EmbeddedAuditEngine> {
     let storage = Arc::clone(&node.storage);
     let audit = Arc::new(EmbeddedAuditEngine::new(storage, Arc::new(SystemClock)));
     node.cluster
-        .set_audit_chain_writer(Arc::clone(&audit) as Arc<dyn AuditChainWriter>);
+        .set_audit_chain_writer(&(Arc::clone(&audit) as Arc<dyn AuditChainWriter>));
     audit
 }
 

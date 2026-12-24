@@ -94,6 +94,33 @@ fn test_state_dev(temp_dir: &std::path::Path) -> Arc<AppState> {
     ))
 }
 
+#[tokio::test]
+async fn a_large_body_passes_the_write_limit_to_a_route_that_allows_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = test_state(dir.path());
+    let big = super::BODY_LIMIT_DEFAULT * 2;
+    let app = axum::Router::new()
+        .route(
+            "/admin/large-import",
+            axum::routing::post(|body: axum::body::Bytes| async move { body.len().to_string() }),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(big + 1))
+        .route_layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            super::limits::limit_write_requests,
+        ));
+    let request = axum::http::Request::post("/admin/large-import")
+        .header(axum::http::header::CONTENT_LENGTH, big.to_string())
+        .body(axum::body::Body::from(vec![b'x'; big]))
+        .expect("request");
+    let answer = app.oneshot(request).await.expect("answer");
+    assert_eq!(answer.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    assert_eq!(body, big.to_string().as_bytes());
+}
+
 #[cfg(feature = "dev-endpoints")]
 async fn bootstrap_dev(state: &Arc<AppState>) -> (String, String) {
     let resp = router(Arc::clone(state))
