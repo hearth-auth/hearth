@@ -262,6 +262,7 @@ pub async fn admin_user_edit_submit(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, user_id)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
     form: EditUserForm,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -326,8 +327,8 @@ pub async fn admin_user_edit_submit(
                 &target.0,
                 &updated,
                 form,
-                sign_in,
-                still_waits,
+                sign_in.unproven && !still_waits,
+                state.is_secure_request(&headers),
             )
             .await
         }
@@ -349,8 +350,8 @@ async fn finish_user_edit(
     realm: &Realm,
     updated: &User,
     mut form: EditUserForm,
-    sign_in: SignInHint,
-    still_waits: bool,
+    removes_sign_in: bool,
+    secure: bool,
 ) -> Response {
     let uid = updated.id();
     let want_admin = form.admin.is_some();
@@ -389,17 +390,18 @@ async fn finish_user_edit(
             return render_edit_error(state, session, realm, uid, &msg, &form).await;
         }
     }
-    let flash = match (sign_in.unproven && !still_waits, form.password.is_empty()) {
-        (true, true) => "?flash=sign_in_removed",
-        (true, false) => "?flash=sign_in_replaced",
-        _ => "",
+    let url = format!("/ui/admin/realms/{}/users/{}", realm.name(), uid.as_uuid());
+    if !removes_sign_in {
+        return Redirect::to(&url).into_response();
+    }
+    let message = if form.password.is_empty() {
+        "Saved. The sign-in methods set before the address was verified are removed: send a \
+         password email, or set a password under Edit."
+    } else {
+        "Saved. The sign-in methods set before the address was verified are removed, and the new \
+         password is set."
     };
-    Redirect::to(&format!(
-        "/ui/admin/realms/{}/users/{}{flash}",
-        realm.name(),
-        uid.as_uuid()
-    ))
-    .into_response()
+    super::templates::redirect_with_flash(&url, message, "success", secure)
 }
 
 fn edit_error_message(error: IdentityError) -> String {

@@ -63,7 +63,6 @@ struct ApprovalDetailTemplate {
 pub struct ApprovalQueueParams {
     pub status: Option<String>,
     pub cursor: Option<String>,
-    pub flash: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -114,20 +113,16 @@ pub async fn admin_approvals_queue(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath(_realm_name): AxumPath<String>,
+    headers: axum::http::HeaderMap,
     Query(params): Query<ApprovalQueueParams>,
 ) -> Response {
     let realm_name = target.0.name().to_string();
     let realm_id = target.id().clone();
 
-    let flash = params.flash.as_deref().map(|f| match f {
-        "approved" => Flash::success("Request approved."),
-        "denied" => Flash::success("Request denied."),
-        other => Flash::success(other.to_string()),
-    });
-
     let status_filter_str = params
         .status
         .clone()
+        .filter(|status| parse_status_filter(status).is_some())
         .unwrap_or_else(|| "pending".to_string());
     let status_filter = parse_status_filter(&status_filter_str);
     let cursor = params.cursor.clone();
@@ -145,12 +140,12 @@ pub async fn admin_approvals_queue(
         _ => (vec![], None),
     };
 
-    render(&ApprovalsQueueTemplate {
+    let page = render(&ApprovalsQueueTemplate {
         realm_name,
         rows,
         status_filter: status_filter_str,
         next_cursor,
-        flash,
+        flash: super::templates::take_flash_cookie(&headers),
         chrome: true,
         active: "approvals",
         user_email: Some(session.user_email.clone()),
@@ -161,7 +156,8 @@ pub async fn admin_approvals_queue(
         logo_url: state.logo_url.clone(),
         realm_theme_url: state.realm_theme_url(),
         inline_theme_css: state.inline_theme_css(),
-    })
+    });
+    super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
 }
 
 pub async fn admin_approval_detail(
@@ -211,11 +207,23 @@ pub async fn admin_approval_detail(
     })
 }
 
+fn back_to_queue(
+    state: &WebState,
+    headers: &axum::http::HeaderMap,
+    realm_name: &str,
+    message: &str,
+) -> Response {
+    let url = format!("/ui/admin/realms/{realm_name}/approvals");
+    let secure = state.is_secure_request(headers);
+    super::templates::redirect_with_flash(&url, message, "success", secure)
+}
+
 pub async fn admin_approval_approve(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((realm_name, request_id)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<ApproveForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -235,10 +243,7 @@ pub async fn admin_approval_approve(
         .approve_approval_request(&realm_id, &request_id, &decider, ttl)
         .await
     {
-        Ok(_) => Redirect::to(&format!(
-            "/ui/admin/realms/{realm_name}/approvals?flash=approved"
-        ))
-        .into_response(),
+        Ok(_) => back_to_queue(&state, &headers, &realm_name, "Request approved."),
         Err(IdentityError::ApprovalRequestNotFound) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "admin_approval_approve: engine error");
@@ -252,6 +257,7 @@ pub async fn admin_approval_deny(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((realm_name, request_id)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<DenyForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -267,10 +273,7 @@ pub async fn admin_approval_deny(
         .deny_approval_request(&realm_id, &request_id, &decider, reason)
         .await
     {
-        Ok(_) => Redirect::to(&format!(
-            "/ui/admin/realms/{realm_name}/approvals?flash=denied"
-        ))
-        .into_response(),
+        Ok(_) => back_to_queue(&state, &headers, &realm_name, "Request denied."),
         Err(IdentityError::ApprovalRequestNotFound) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "admin_approval_deny: engine error");

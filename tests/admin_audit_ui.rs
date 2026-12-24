@@ -479,15 +479,9 @@ async fn webhook_create_and_delete_lifecycle() {
         .expect("test invariant");
 
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    let loc = resp
-        .headers()
-        .get(header::LOCATION)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    assert!(
-        loc.contains("flash=created"),
-        "should redirect with flash=created"
-    );
+    let message = resp.headers().get(header::SET_COOKIE).expect("message");
+    let message = message.to_str().expect("text").split(';').next();
+    let message = message.expect("cookie").to_string();
 
     let list_resp = rig
         .app
@@ -496,13 +490,24 @@ async fn webhook_create_and_delete_lifecycle() {
             Request::builder()
                 .method("GET")
                 .uri(format!("/ui/admin/realms/{realm}/webhooks"))
-                .header(header::COOKIE, &cookie)
+                .header(header::COOKIE, format!("{cookie}; {message}"))
                 .body(Body::empty())
                 .expect("test invariant"),
         )
         .await
         .expect("test invariant");
     assert_eq!(list_resp.status(), StatusCode::OK);
+    assert_eq!(
+        list_resp
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .count(),
+        1
+    );
+    let body = axum::body::to_bytes(list_resp.into_body(), 1 << 22).await;
+    let html = String::from_utf8(body.expect("body").to_vec()).expect("utf-8");
+    assert_eq!(html.matches("Webhook created.").count(), 1);
 }
 
 #[tokio::test]

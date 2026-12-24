@@ -31,7 +31,6 @@ struct WebhookListTemplate {
     sort_field: String,
     sort_dir: String,
     list_url: String,
-    flash_message: Option<String>,
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -47,7 +46,6 @@ struct WebhookListTemplate {
 
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct WebhookListParams {
-    pub flash: Option<String>,
     pub page: Option<u32>,
     pub per_page: Option<u32>,
     pub q: Option<String>,
@@ -55,22 +53,25 @@ pub struct WebhookListParams {
     pub dir: Option<String>,
 }
 
-impl WebhookListParams {}
+fn back_to_list(
+    state: &WebState,
+    headers: &axum::http::HeaderMap,
+    target: &TargetRealm,
+    message: &str,
+) -> Response {
+    let url = format!("/ui/admin/realms/{}/webhooks", target.0.name());
+    let secure = state.is_secure_request(headers);
+    super::templates::redirect_with_flash(&url, message, "success", secure)
+}
 
 pub async fn admin_webhooks_list(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath(_realm_name): AxumPath<String>,
+    headers: axum::http::HeaderMap,
     DedupQuery(params): DedupQuery<WebhookListParams>,
 ) -> Response {
-    let flash_message = params.flash.as_deref().map(|f| match f {
-        "created" => "Webhook created.".to_string(),
-        "updated" => "Webhook updated.".to_string(),
-        "deleted" => "Webhook deleted.".to_string(),
-        other => other.to_string(),
-    });
-
     let realm_name = target.0.name().to_string();
     let search_query = params.q.clone().unwrap_or_default();
     let sort_field_str = params.sort.clone().unwrap_or_default();
@@ -140,7 +141,7 @@ pub async fn admin_webhooks_list(
     let base_url_clone = base_url.clone();
     let pagination = PaginationView::new(&mock_page, base_url_clone, preserved);
 
-    render(&WebhookListTemplate {
+    let page = render(&WebhookListTemplate {
         webhooks: mock_page.items,
         pagination,
         realm_name,
@@ -148,19 +149,19 @@ pub async fn admin_webhooks_list(
         sort_field: sort_field_str,
         sort_dir: sort_dir_str,
         list_url: base_url.clone(),
-        flash_message,
         chrome: true,
         active: "webhooks",
         user_email: Some(session.user_email.clone()),
         is_admin: true,
-        flash: None,
+        flash: super::templates::take_flash_cookie(&headers),
         csrf: session.csrf.clone(),
         narrow: false,
         product_name: state.product_name_for(target.id()),
         logo_url: state.logo_url.clone(),
         realm_theme_url: state.realm_theme_url(),
         inline_theme_css: state.inline_theme_css(),
-    })
+    });
+    super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
 }
 
 pub struct WebhookEventType {
@@ -380,6 +381,7 @@ pub async fn admin_webhook_create_submit(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath(_realm_name): AxumPath<String>,
+    headers: axum::http::HeaderMap,
     form: WebhookForm,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -443,10 +445,7 @@ pub async fn admin_webhook_create_submit(
         crate::webhook::off_thread::create(&engine, change_log(&state, &session), req).await;
 
     match result {
-        Ok(_) => axum::response::Redirect::to(&format!(
-            "/ui/admin/realms/{realm_name}/webhooks?flash=created"
-        ))
-        .into_response(),
+        Ok(_) => back_to_list(&state, &headers, &target, "Webhook created."),
         Err(e) => {
             tracing::warn!(error = %e, "create webhook failed");
             render_form_error(save_error_message(&e))
@@ -459,6 +458,7 @@ pub async fn admin_webhook_delete(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, webhook_id)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<DeleteForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -483,11 +483,7 @@ pub async fn admin_webhook_delete(
             .await;
 
     match result {
-        Ok(()) => axum::response::Redirect::to(&format!(
-            "/ui/admin/realms/{}/webhooks?flash=deleted",
-            target.0.name()
-        ))
-        .into_response(),
+        Ok(()) => back_to_list(&state, &headers, &target, "Webhook deleted."),
         Err(WebhookError::NotFound { .. }) => {
             super::handlers_common::not_found("Webhook not found")
         }
@@ -503,6 +499,7 @@ pub async fn admin_webhook_test(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, webhook_id)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<DeleteForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -530,11 +527,7 @@ pub async fn admin_webhook_test(
     )
     .await;
 
-    axum::response::Redirect::to(&format!(
-        "/ui/admin/realms/{}/webhooks?flash=test_sent",
-        target.0.name()
-    ))
-    .into_response()
+    back_to_list(&state, &headers, &target, "Test event sent.")
 }
 
 #[derive(Debug, Deserialize)]
@@ -652,6 +645,7 @@ pub async fn admin_webhook_edit_submit(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, webhook_id)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
     form: WebhookForm,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -742,10 +736,7 @@ pub async fn admin_webhook_edit_submit(
     .await;
 
     match result {
-        Ok(_) => axum::response::Redirect::to(&format!(
-            "/ui/admin/realms/{realm_name}/webhooks?flash=updated"
-        ))
-        .into_response(),
+        Ok(_) => back_to_list(&state, &headers, &target, "Webhook updated."),
         Err(WebhookError::NotFound { .. }) => {
             super::handlers_common::not_found("Webhook not found")
         }
