@@ -79,7 +79,7 @@ test.describe('Admin audit log', () => {
     const groupName = `audit-test-group-${Date.now()}`;
     await page.fill('input[name="name"]', groupName);
     await page.click('#main button[type="submit"]');
-    await page.waitForURL(/\/groups\/[^/]+$/, { timeout: 15_000 });
+    await page.waitForURL(/\/groups\/(?!new$)[^/]+$/, { timeout: 15_000 });
 
     // Audit list should now include the creation event (eventually consistent)
     await page.goto(auditUrl(seed.realmName), { waitUntil: 'domcontentloaded' });
