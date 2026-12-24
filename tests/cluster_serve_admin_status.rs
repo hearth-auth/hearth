@@ -68,24 +68,26 @@ fn is_free(port: u16) -> bool {
 const LOWEST_TEST_PORT: u16 = 20_000;
 
 fn next_ports(count: u16) -> u16 {
-    static NEXT: OnceLock<AtomicU32> = OnceLock::new();
-    let span = u32::from(ephemeral_low().saturating_sub(LOWEST_TEST_PORT));
-    assert!(
-        span >= 1_000,
-        "fewer than 1,000 ports below the ephemeral range"
-    );
-    let next = NEXT.get_or_init(|| {
+    static FIRST: OnceLock<u32> = OnceLock::new();
+    static USED: AtomicU32 = AtomicU32::new(0);
+    let first = FIRST.get_or_init(|| {
+        let span = u32::from(ephemeral_low().saturating_sub(LOWEST_TEST_PORT));
+        assert!(
+            span >= 1_000,
+            "fewer than 1,000 ports below the ephemeral range"
+        );
         let run = std::env::var("NEXTEST_RUN_ID").unwrap_or_default();
         let slot = std::env::var("NEXTEST_TEST_GLOBAL_SLOT")
             .map_or(0, |slot| slot.parse().expect("a slot number"));
-        AtomicU32::new(first_port_offset(&run, slot, span))
+        first_port_offset(&run, slot, span)
     });
-    loop {
-        let offset = next.fetch_add(u32::from(count), Ordering::Relaxed) % span;
-        if offset + u32::from(count) <= span {
-            return LOWEST_TEST_PORT + u16::try_from(offset).expect("offset is below span");
-        }
-    }
+    let used = USED.fetch_add(u32::from(count), Ordering::Relaxed);
+    assert!(
+        used + u32::from(count) <= PORTS_PER_TEST,
+        "this test needs more than its {PORTS_PER_TEST} ports; the next ones belong to the test \
+         beside it: split it"
+    );
+    LOWEST_TEST_PORT + u16::try_from(first + used).expect("offset is below span")
 }
 
 const PORTS_PER_TEST: u32 = 100;
@@ -2897,19 +2899,12 @@ async fn a_member_that_lost_its_store_does_not_start_and_is_replaced_as_the_erro
     f.ready(&[1, 3, 4]).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn no_node_of_a_new_cluster_is_refused_when_one_restarts_while_it_forms() {
-    const JOINED: &str = "joined cluster";
-    let moments = [
-        "Hearth identity server starting",
-        "storage engine opened",
-        PEERS_CAN_ASK_IT,
-        FORMED,
-        JOINED,
-    ];
-    let round = async |n: usize| {
+const JOINED: &str = "joined cluster";
+
+async fn no_node_is_refused_when_one_restarts_at(moment: &str, first_round: usize) {
+    for n in (first_round..20).step_by(5) {
         let f = ThreeOfFour::new();
-        let (victim, moment) = (n % 3 + 1, moments[n % moments.len()]);
+        let victim = n % 3 + 1;
         let watched = match moment {
             FORMED => 1,
             JOINED if victim == 1 => 2,
@@ -2933,8 +2928,30 @@ async fn no_node_of_a_new_cluster_is_refused_when_one_restarts_while_it_forms() 
             "round {n}, node {victim} restarted at {moment:?}:\n{}",
             f.all.logs()
         );
-    };
-    for n in (0..20).step_by(4) {
-        tokio::join!(round(n), round(n + 1), round(n + 2), round(n + 3));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_node_of_a_new_cluster_is_refused_when_one_restarts_as_it_starts() {
+    no_node_is_refused_when_one_restarts_at("Hearth identity server starting", 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_node_of_a_new_cluster_is_refused_when_one_restarts_with_its_store_open() {
+    no_node_is_refused_when_one_restarts_at("storage engine opened", 1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_node_of_a_new_cluster_is_refused_when_one_restarts_once_peers_can_ask_it() {
+    no_node_is_refused_when_one_restarts_at(PEERS_CAN_ASK_IT, 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_node_of_a_new_cluster_is_refused_when_one_restarts_as_the_cluster_forms() {
+    no_node_is_refused_when_one_restarts_at(FORMED, 3).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_node_of_a_new_cluster_is_refused_when_one_restarts_as_it_joins() {
+    no_node_is_refused_when_one_restarts_at(JOINED, 4).await;
 }
