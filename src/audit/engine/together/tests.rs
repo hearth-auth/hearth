@@ -337,3 +337,22 @@ fn a_write_in_the_same_entry_never_meets_a_row_that_an_earlier_one_deletes() {
     assert_eq!(engine.storage.get(&realm, b"old").expect("read"), None);
     assert!(engine.verify_integrity(&realm, None, None).expect("verify"));
 }
+
+#[test]
+fn a_caller_whose_write_has_an_unknown_outcome_remembers_it() {
+    WriteTrace::default().during(|| {
+        let timed_out = StorageError::ClusterWriteOutcomeUnknown {
+            reason: "timed out".to_string(),
+        };
+        let no_leader = StorageError::ClusterUnavailable {
+            cause: ClusterUnavailableCause::NoLeader,
+            reason: "test".to_string(),
+        };
+        for failed in [timed_out, no_leader] {
+            assert!(matches!(
+                seen_by_its_caller(Answer::Failed(failed)),
+                Answer::Failed(StorageError::ClusterWriteOutcomeUnknown { .. })
+            ));
+        }
+    });
+}

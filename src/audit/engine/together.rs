@@ -386,6 +386,10 @@ fn seen_by_its_caller(answer: Answer) -> Answer {
             WriteTrace::note_write();
             Answer::Written(event)
         }
+        Answer::Failed(e @ StorageError::ClusterWriteOutcomeUnknown { .. }) => {
+            WriteTrace::note_write();
+            Answer::Failed(e)
+        }
         Answer::Failed(StorageError::ClusterUnavailable { cause, reason }) => {
             Answer::Failed(WriteTrace::unavailable(cause, reason))
         }
