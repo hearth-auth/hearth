@@ -5,7 +5,8 @@ use std::time::Duration;
 use tracing::{info, warn};
 
 use crate::audit::{AuditEngine, AuditError, AuditRetentionConfig};
-use crate::core::{Clock, PageRequest, Timestamp, MAX_PAGE_LIMIT};
+use crate::core::{Clock, Timestamp};
+use crate::identity::realm_rounds::visit_realms;
 use crate::identity::{IdentityEngine, Realm};
 use crate::storage::StorageEngine;
 
@@ -65,26 +66,14 @@ pub fn prune_all_realms(
     storage: &dyn StorageEngine,
     now: Timestamp,
 ) -> u64 {
-    let mut offset = 0u64;
     let mut swept = 0u64;
-    loop {
-        let page = match identity.list_realms(&PageRequest::new(offset, MAX_PAGE_LIMIT)) {
-            Ok(p) => p,
-            Err(e) => {
-                warn!(error = %e, "audit prune: realm enumeration failed");
-                return swept;
-            }
-        };
-        let n = page.items.len() as u64;
-        for realm in &page.items {
-            prune_realm_audit(audit, storage, realm, now);
-        }
-        swept += n;
-        if n == 0 || offset + n >= page.total {
-            return swept;
-        }
-        offset += n;
+    if let Err(e) = visit_realms(identity, &mut |realm| {
+        prune_realm_audit(audit, storage, realm, now);
+        swept += 1;
+    }) {
+        warn!(error = %e, "audit prune: realm enumeration failed");
     }
+    swept
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

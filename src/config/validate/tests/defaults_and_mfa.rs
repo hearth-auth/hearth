@@ -143,3 +143,17 @@ fn protected_resource_uri_must_be_https_outside_dev_mode() {
     cfg.dev_mode = true;
     assert_eq!(fields(&cfg), Vec::<String>::new());
 }
+
+#[test]
+fn the_audit_retention_of_the_system_realm_is_limited() {
+    let issues = |days: u32| {
+        let yaml = format!("security:\n  system_realm_audit_retention_days: {days}\n");
+        let config = Config::from_yaml_str_unchecked(&yaml).expect("parses");
+        let all = config.validate_all();
+        all.into_iter()
+            .filter(|i| i.field == "security.system_realm_audit_retention_days")
+            .count()
+    };
+    assert_eq!([0, 365, 36_500].map(issues), [0, 0, 0]);
+    assert_eq!(issues(36_501), 1);
+}

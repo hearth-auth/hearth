@@ -62,6 +62,7 @@ pub(super) async fn load_identity<'a>(
             Arc::clone(&node.clock),
         )
         .with_kek(audit_kek)
+        .with_system_retention_days(config.security.system_realm_audit_retention_days)
         .with_known_realms_only(),
     );
     node.cluster

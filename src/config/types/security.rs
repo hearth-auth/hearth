@@ -28,6 +28,8 @@ pub struct SecurityYaml {
     pub reserved_slugs: Vec<String>,
     #[serde(default = "SecurityYaml::default_slug_cooldown_days")]
     pub slug_cooldown_days: u32,
+    #[serde(default)]
+    pub system_realm_audit_retention_days: Option<u32>,
     #[serde(default = "SecurityYaml::default_max_act_chain_depth")]
     pub max_act_chain_depth: u8,
     #[serde(default = "SecurityYaml::default_jwks_rps_limit")]
@@ -207,6 +209,10 @@ impl std::fmt::Debug for SecurityYaml {
             .field("backup", &self.backup)
             .field("reserved_slugs", &self.reserved_slugs)
             .field("slug_cooldown_days", &self.slug_cooldown_days)
+            .field(
+                "system_realm_audit_retention_days",
+                &self.system_realm_audit_retention_days,
+            )
             .field("max_act_chain_depth", &self.max_act_chain_depth)
             .field("jwks_rps_limit", &self.jwks_rps_limit)
             .field(
@@ -304,6 +310,7 @@ impl Default for SecurityYaml {
             backup: BackupSecurityYaml::default(),
             reserved_slugs: Self::default_reserved_slugs(),
             slug_cooldown_days: Self::default_slug_cooldown_days(),
+            system_realm_audit_retention_days: None,
             max_act_chain_depth: Self::default_max_act_chain_depth(),
             jwks_rps_limit: Self::default_jwks_rps_limit(),
             key_encryption_key: None,
