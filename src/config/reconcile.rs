@@ -609,11 +609,18 @@ pub fn warn_about_unfinished_realms(engine: &dyn IdentityEngine) -> Result<(), I
                      its data can be missing; run it again, or delete the realm with DELETE \
                      /admin/realms/{realm_id} as a system-realm admin"
                 );
+            } else if realm.is_unfinished_import() {
+                warn!(
+                    realm = realm.name(),
+                    %realm_id,
+                    reason = %IdentityError::RealmImportUnfinished,
+                    "this realm is closed and part of its data is missing"
+                );
             } else if realm.unfinished_restore().is_some() {
                 warn!(
                     realm = realm.name(),
                     %realm_id,
-                    "a restore or an import of this realm did not finish, so the realm is \
+                    "a restore of this realm did not finish, so the realm is \
                      closed and part of its data can be missing; run it again, or unsuspend \
                      the realm to open it as it is"
                 );

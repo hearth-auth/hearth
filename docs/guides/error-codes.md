@@ -123,6 +123,7 @@ whose target state already holds is not refused: it answers success.
 |------|---------|
 | `HEARTH_REALM_SUSPENDED` | Realm is suspended; all operations are denied. |
 | `HEARTH_REALM_RESTORE_RUNNING` | Suspend, unsuspend or permanent deletion was requested while a backup restore works on the realm. Wait until the restore ends, or two minutes after its node stopped. Returned as `409`. |
+| `HEARTH_REALM_IMPORT_UNFINISHED` | Unsuspend was requested for a realm whose `hearth migrate` import did not finish. Run the same import again, or take the realm out of `hearth.yaml`, reload Hearth and delete the realm. Returned as `409`. |
 | `HEARTH_REALM_ARCHIVED` | Suspend or unsuspend was requested for a realm that is archived or being deleted; those realms follow `hearth.yaml` only. Returned as `409`. |
 | `HEARTH_REALM_NOT_ARCHIVED` | Permanent deletion was requested for a realm that is not archived. Remove it from `hearth.yaml` and restart to archive it first. Returned as `409`. |
 

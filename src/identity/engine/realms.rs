@@ -218,6 +218,9 @@ impl EmbeddedIdentityEngine {
                     if matches!(status, RealmStatus::Active | RealmStatus::Suspended) {
                         self.refuse_during_a_restore(realm)?;
                     }
+                    if status == RealmStatus::Active && realm.is_unfinished_import() {
+                        return Err(IdentityError::RealmImportUnfinished);
+                    }
                     realm.set_status(status);
                 }
                 realm.set_updated_at(now);
