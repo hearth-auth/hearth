@@ -155,6 +155,7 @@ async fn a_leader_with_an_almost_full_disk_records_removals_from_every_node() {
         }
     }
     let audit = Arc::clone(&audits[0]);
+    let of_realm = realm.clone();
     cluster.converge().await;
     let (events, intact) = blocking(move || {
         (
@@ -164,6 +165,17 @@ async fn a_leader_with_an_almost_full_disk_records_removals_from_every_node() {
     })
     .await;
     assert_eq!(events, 3 + 3 * EACH as u64);
+    assert!(intact);
+
+    let follower = cluster.nodes.iter().position(|n| n.id != cluster.leader_id);
+    let audit = Arc::clone(&audits[follower.expect("a follower")]);
+    let (deleted, intact) = blocking(move || {
+        let deleted = audit.prune_oldest(&of_realm, 5).expect("prune");
+        let intact = audit.verify_integrity(&of_realm, None, None);
+        (deleted, intact.expect("verify"))
+    })
+    .await;
+    assert_eq!(deleted, 5);
     assert!(intact);
     cluster.shutdown();
 }
