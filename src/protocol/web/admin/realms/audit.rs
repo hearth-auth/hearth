@@ -102,7 +102,7 @@ fn pill_display_value(key: &str, v: &serde_json::Value) -> String {
     if key == "via" {
         if let serde_json::Value::String(s) = v {
             return match s.as_str() {
-                "admin_api" | "admin" => "Admin API",
+                "admin_api" | "api" | "admin" => "Admin API",
                 "ui" => "UI",
                 "scim" => "SCIM",
                 "self" => "Self-service",
@@ -763,4 +763,17 @@ fn format_today_date(now: crate::core::Timestamp) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
     format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stored_event_with_the_old_word_reads_as_admin_api() {
+        for via in ["admin_api", "api"] {
+            let shown = pill_display_value("via", &serde_json::json!(via));
+            assert_eq!(shown, "Admin API", "{via}");
+        }
+    }
 }
