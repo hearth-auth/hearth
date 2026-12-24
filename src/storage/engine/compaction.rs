@@ -77,7 +77,18 @@ impl EmbeddedStorageEngine {
         let inputs = sst_readers[run].to_vec();
         drop(sst_readers);
 
-        let written = self.files.merge(&inputs, drop_tombstones)?;
+        let input_bytes = self.files.bytes_of(&inputs)?;
+        let room = |bytes| {
+            let free = self
+                .disk_reserve
+                .has_room_for_a_merge(bytes, &*self.fs, &self.data_dir)?;
+            free.then_some(()).ok_or(StorageError::DiskFull)
+        };
+        let merged = room(input_bytes)
+            .and_then(|()| self.files.merge(&inputs, drop_tombstones, &|| room(0)));
+        self.disk_reserve
+            .note_merge(!matches!(merged, Err(StorageError::DiskFull)), input_bytes);
+        let written = merged?;
         self.compaction_records_written
             .fetch_add(u64::from(written), std::sync::atomic::Ordering::Relaxed);
         let merged = inputs.len();

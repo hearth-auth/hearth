@@ -10,8 +10,8 @@ use crate::storage::error::StorageError;
 use crate::storage::fs::Fs;
 use crate::storage::key_registry::KeyRegistry;
 use crate::storage::manifest::{sst_path, FileId, ListedSst, Manifest};
-use crate::storage::memtable::{Memtable, MemtableMap};
-use crate::storage::sst::{self, SstReader, SstWriter};
+use crate::storage::memtable::{Memtable, MemtableMap, MemtableValue};
+use crate::storage::sst::{self, KMergeIter, SstReader, SstWriter};
 
 use super::{open, record_sst_readers, StorageConfig};
 
@@ -167,23 +167,48 @@ impl SstFiles {
         Ok(())
     }
 
+    pub(super) fn bytes_of(&self, run: &[Arc<SstReader>]) -> Result<u64, StorageError> {
+        let mut bytes = 0;
+        for reader in run {
+            let path = sst_path(&self.data_dir, reader.sst_number());
+            bytes += std::fs::metadata(path)?.len();
+        }
+        Ok(bytes)
+    }
+
     pub(super) fn merge(
         &self,
         run: &[Arc<SstReader>],
         drop_tombstones: bool,
+        room: &dyn Fn() -> Result<(), StorageError>,
     ) -> Result<u32, StorageError> {
+        const BYTES_BETWEEN_LOOKS: usize = 1024 * 1024;
+
         let number = self.next_number.fetch_add(1, Ordering::Relaxed);
         let tmp_path = sst_path(&self.data_dir, number).with_extension("sst.tmp");
         let (dek, header) = self.new_key()?;
         let oldest_first: Vec<&SstReader> = run.iter().rev().map(Arc::as_ref).collect();
-        sst::compact_with_fs_opts(
-            &oldest_first,
+        let mut bytes = 0;
+        let entries = KMergeIter::new(&oldest_first).map(|entry| {
+            let (key, value) = entry?;
+            bytes += key.key().len();
+            if let MemtableValue::Data(data) = &value {
+                bytes += data.len();
+            }
+            if bytes >= BYTES_BETWEEN_LOOKS {
+                bytes = 0;
+                room()?;
+            }
+            Ok((key, value))
+        });
+        SstWriter::write_sst_streaming_with_fs(
             &tmp_path,
+            entries,
+            drop_tombstones,
             &*self.fs,
             number,
             &dek,
             &header,
-            drop_tombstones,
         )?;
 
         let mut manifest = self.hold()?;

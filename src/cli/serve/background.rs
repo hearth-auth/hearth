@@ -8,7 +8,7 @@ use hearth::config::{CompactionSection, Config};
 use hearth::identity::clock_guard::{ClockGuard, LOOK_EVERY};
 use hearth::identity::realm_rounds::{sweep_all_realms, visit_realms};
 use hearth::identity::IdentityEngine;
-use hearth::storage::{EmbeddedStorageEngine, StorageEngine};
+use hearth::storage::{EmbeddedStorageEngine, StorageEngine, StorageError};
 use hearth::webhook::dispatcher::AuditEventReceiver;
 use hearth::webhook::WebhookEngine;
 
@@ -242,7 +242,7 @@ fn spawn_compaction(
                 (Wake::Partial, Ok(Ok(n))) if n > 0 => {
                     info!(merged = n, "partial SST compaction complete");
                 }
-                (_, Ok(Err(e))) => {
+                (_, Ok(Err(e))) if !matches!(e, StorageError::DiskFull) => {
                     warn!(error = %e, "background SST compaction failed");
                 }
                 (_, Err(join_err)) => {
