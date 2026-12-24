@@ -5,6 +5,7 @@ use crate::identity::{
     OrganizationRole, Page, ScimMembersStored, UpdateOrganizationRequest,
     UpdateScimOrganizationRequest,
 };
+use crate::storage::Precondition;
 
 pub trait OrganizationEngine: Send + Sync {
     fn create_scim_organization(
@@ -95,6 +96,13 @@ pub trait OrganizationEngine: Send + Sync {
         org_id: &OrganizationId,
         user_id: &UserId,
     ) -> Result<Option<OrganizationMembership>, IdentityError>;
+
+    fn membership_as_stored(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+    ) -> Result<Option<Precondition>, IdentityError>;
 
     fn list_members(
         &self,

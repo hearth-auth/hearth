@@ -616,7 +616,7 @@ Creates a new OAuth client. Body fields:
 |---|---|---|
 | `client_name` | ✅ | Human-readable name |
 | `redirect_uris` | — | Allowed redirect URIs (required for `authorization_code` clients) |
-| `grant_types` | — | Array: `authorization_code`, `client_credentials`, `refresh_token`, `device_code` |
+| `grant_types` | — | Array: `authorization_code`, `client_credentials`, `refresh_token`, `urn:ietf:params:oauth:grant-type:device_code` |
 | `token_endpoint_auth_method` | — | `client_secret_basic` or `client_secret_post` for a confidential client: Hearth generates the secret and returns it once, as `client_secret`. `private_key_jwt` needs `jwks`. Omitted: a public client. A caller-chosen `client_secret` is refused with `422`. |
 | `access_token_authorization` | — | Authorization mode: `"EMBEDDED"` (default), `"INTROSPECTION"`, `"DECISION"` |
 | `trust_level` | — | `"first_party"` or `"third_party"` (default); any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |

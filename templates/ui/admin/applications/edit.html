@@ -38,6 +38,7 @@
         <input type="hidden" name="_csrf" value="{{ token }}">
       {% when None %}
     {% endmatch %}
+    <input type="hidden" name="opened" value="{{ opened }}">
 
     <div>
       <label for="client_name" class="block text-sm font-medium text-ht-content-secondary">Application name <span class="text-danger-fg">*</span></label>

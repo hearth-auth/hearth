@@ -388,6 +388,7 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_storage_hot_tier_evictions_by_realm_total` | counter | `realm` | Hot-tier evictions by the realm that owned the evicted key. Present only while `storage.hot_tier_per_realm_metrics` is `true` |
 | `hearth_storage_hot_tier_promotions_by_realm_total` | counter | `realm` | Hot-tier promotions admitted, by realm. Present only while `storage.hot_tier_per_realm_metrics` is `true` |
 | `hearth_storage_memtable_entries` | gauge | `state` | Entries in the storage memtable, tombstones included. `state="active"` is the map taking writes; `state="flushing"` is the map being written to an SST file (`0` between flushes). Both series are present from the first scrape (#450) |
+| `hearth_storage_disk_full` | gauge | — | `1` while the volume of the data directory is almost full and writes that store new data are refused ([Data disk almost full](./disaster-recovery.md#data-disk-almost-full)) |
 | `hearth_storage_memtable_bytes` | gauge | `state` | The memtable's own size estimate in bytes (key + value + 16 per entry, the figure compared with `storage.memtable_flush_bytes`), by the same `state` values. Allocator overhead is not included, so this is a lower bound on the memory the memtable holds (#450) |
 | `hearth_storage_hot_tier_entries` | gauge | — | Live hot-tier entry count. Updated when a promotion (a cold read admitted into the tier), an invalidation or an eviction changes the tier; a hot-tier hit never touches it (#450) |
 | `hearth_storage_hot_tier_bytes` | gauge | — | Heap held by the hot tier's current shard maps: each map's table, plus the cached keys' and values' `Arc` allocations. It grows while the tier fills toward its capacity, and its tables grow in steps (each doubles). Updated with `hearth_storage_hot_tier_entries`; a map that a write just replaced is not counted (#445) |
@@ -844,6 +845,23 @@ The allocation-free abuse fast-rejects on the login form — CSRF double-submit,
 cross-origin POST, and the per-IP login rate limit — run **before** a KDF permit
 is acquired (HEA-1892 / F1), so a flood of soon-to-be-rejected requests cannot
 saturate the admission pool with real Argon2id verifies.
+
+The same two limits size the server's store of Argon2id working memory. A password
+hash or check takes a buffer of `auth.password_memory_cost` KiB from the store and
+gives it back cleared. The store keeps at most `max_in_flight + admin_max_in_flight`
+buffers, and they stay resident once that many runs were in flight at the same time:
+with the defaults on a 4-core host, 6 × 19 MiB (114 MiB). A hash with other parameters
+(a realm's own `password_memory_cost`, an imported or older hash) allocates its memory
+for each run, beside the buffers in the store. The same holds for a run that finds no
+free buffer; it never waits for one. The startup log line `argon2id memory pool sized
+from the kdf gates` gives the size.
+
+Resident memory of a small server (24 users, sign-ins from 12 clients at once):
+
+| | After the start | Under load | One minute later |
+|---|---|---|---|
+| 2 cores | 62 MiB | 102 MiB | 93 MiB |
+| 4 cores | 61 MiB | 146 MiB | 136 MiB |
 
 Observability: the gate exports `hearth_kdf_in_flight`, `hearth_kdf_permits`,
 `hearth_kdf_admin_permits`, `hearth_kdf_queue_wait_seconds`,
@@ -1493,7 +1511,7 @@ realms:
 
 A registered account waits until the mailed link is opened. In the browser that registered, one click activates it. In any other browser the page asks for the password from the registration, or lets the person choose a new one. A new password removes the earlier password, second factors, passkeys, provider links and sessions, and ends every link mailed before (audited with the reason `registration_password_replaced`). A wrong password counts like a failed sign-in and does not use up the link. The link is valid for 24 hours.
 
-A password reset link or a magic link that is used also proves the address and activates a waiting account. If the address was never verified before, everything that was set up earlier is removed: the password, second factors, passkeys, provider links and sessions (audited with the reason `password_reset_link_used` or `magic_link_used`). After a magic link the account has no password until the user sets one; the account page says so and links to the page that mails a link to set one. An account that an administrator disabled stays disabled. An account that a magic link creates is active and its address is verified.
+A password reset link or a magic link that is used also proves the address and activates a waiting account. If the address was never verified before, everything that was set up earlier is removed: the password, second factors, passkeys, provider links and sessions (audited with the reason `password_reset_link_used` or `magic_link_used`). After a magic link the account has no password until the user sets one; the account page says so and links to the page that mails a link to set one. The same holds for an account that was active and that an administrator set back to waiting, if its address was never verified. Permissions that the user gave to apps stay. An account that an administrator disabled stays disabled. An account that a magic link creates is active and its address is verified.
 
 A signed-in user can change the email address on the account page, `/ui/account/email`, after confirming the strongest sign-in method again. Hearth mails a link to the new address. The address changes when the user opens the link, within 24 hours; the user is then signed out on all devices. The old address gets a message when the change is asked for and when it is done. A user can ask 3 times per hour. The page offers no change when no email transport is configured, or for an account that SCIM provisioning manages (one with an `externalId`).
 
@@ -1534,7 +1552,7 @@ Declarative OAuth 2.0 client definitions. Keyed by a **slug** (used to derive a 
 | `name` | string | *required* | Human-readable application name. |
 | `redirect_uris` | list | `[]` | Allowed OAuth 2.0 redirect URIs. |
 | `post_logout_redirect_uris` | list | `[]` | Allowed OIDC RP-initiated logout targets. A `post_logout_redirect_uri` passed to the logout endpoint is only honored when it appears here; an empty list permits no post-logout redirect. |
-| `grant_types` | list | `["authorization_code", "refresh_token"]` | Allowed grant types: `authorization_code`, `client_credentials`, `refresh_token`, `device_code`. Hearth enforces the list that you write: without `refresh_token` in it, the client gets no refresh token. |
+| `grant_types` | list | `["authorization_code", "refresh_token"]` | Allowed grant types: `authorization_code`, `client_credentials`, `refresh_token`, `urn:ietf:params:oauth:grant-type:device_code`. Hearth enforces the list that you write: without `refresh_token` in it, the client gets no refresh token. |
 | `confidential` | bool | `false` | Whether this is a confidential client (has a client secret). |
 | `client_secret` | string | — | Client secret. Supports `${ENV_VAR}` substitution. **Required** when `confidential: true`. Use a long random secret, for example from `openssl rand -base64 32`. Stored as an Argon2id hash. After the first successful check Hearth remembers the secret in memory until the next start or change, so later requests do not pay for the hash. |
 | `trust_level` | string | `third_party` | `third_party`: the user approves the application on the consent screen, its tokens carry only what the granted scopes allow, and every token request must name a scope. `first_party`: no consent screen; only for applications that you control. |

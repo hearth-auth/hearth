@@ -75,6 +75,7 @@
         <input id="csv-file-input"
                type="file"
                name="csv_file"
+               aria-label="CSV file"
                accept=".csv,text/csv"
                class="sr-only">
       </div>
@@ -95,7 +96,7 @@
       <div class="grid gap-4 sm:grid-cols-3">
         {# Email column — required #}
         <div>
-          <label class="block text-sm font-medium text-ht-content-secondary">
+          <label for="col-email" class="block text-sm font-medium text-ht-content-secondary">
             Email column <span class="text-danger-fg">*</span>
           </label>
           <select id="col-email" name="col_email" required class="mt-1 input">
@@ -106,7 +107,7 @@
 
         {# Name column — optional #}
         <div>
-          <label class="block text-sm font-medium text-ht-content-secondary">
+          <label for="col-name" class="block text-sm font-medium text-ht-content-secondary">
             Name column <span class="text-ht-content-muted">(optional)</span>
           </label>
           <select id="col-name" name="col_name" class="mt-1 input">
@@ -116,7 +117,7 @@
 
         {# Role column — optional #}
         <div>
-          <label class="block text-sm font-medium text-ht-content-secondary">
+          <label for="col-role" class="block text-sm font-medium text-ht-content-secondary">
             Role column <span class="text-ht-content-muted">(optional)</span>
           </label>
           <select id="col-role" name="col_role" class="mt-1 input">

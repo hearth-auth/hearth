@@ -313,6 +313,11 @@ async fn accept_invitation_confirmed(
             let message = "This password appears in a known data leak. Choose a different one.";
             page.open(&token, invited, form, Some(message.to_string()))
         }
+        Err(e @ IdentityError::InvalidAttribute { .. }) => {
+            tracing::warn!(error = %e, "accept_invitation: this realm needs an attribute");
+            let message = super::register::ATTRIBUTE_NEEDED.to_string();
+            page.open(&token, invited, form, Some(message))
+        }
         Err(IdentityError::InvitationRequiresSignIn) => page.open(&token, invited, form, None),
         Err(e) => page.refused(&e),
     }

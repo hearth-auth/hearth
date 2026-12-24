@@ -296,6 +296,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let Some(mut config) = self.get_idp(realm_id, idp_id)? else {
             return Ok(());
         };
@@ -464,6 +465,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.end_access_with(realm_id, user_id, Ending::All, || {
             let forward = keys::encode_federation_ext_fwd_key(user_id, idp_id);
             let forward = self.row_as_seen(realm_id, forward)?;

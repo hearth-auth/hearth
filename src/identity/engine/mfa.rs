@@ -612,6 +612,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
     }
 
     fn disable_mfa(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let state = self.load_mfa_state(realm_id, user_id)?;
         match state {
             Some(s) if s.enabled => {
@@ -908,6 +909,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         credential_id: &[u8],
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.remove_webauthn_credential(realm_id, user_id, credential_id)
     }
 
@@ -917,6 +919,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         credential_id: &[u8],
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.remove_passkey_but_not_the_last_way_in(realm_id, user_id, credential_id)
     }
 

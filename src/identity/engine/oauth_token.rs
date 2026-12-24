@@ -655,6 +655,7 @@ impl EmbeddedIdentityEngine {
         code_hash: &str,
         code: &StoredAuthorizationCode,
     ) {
+        let _ending = crate::storage::ending_access();
         let issued = if let Some(session_id) = code.issued_session_id.clone() {
             Some(session_id)
         } else {

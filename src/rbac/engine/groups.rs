@@ -87,6 +87,7 @@ impl GroupEngine for EmbeddedRbacEngine {
     }
 
     fn delete_group(&self, realm_id: &RealmId, group_id: &GroupId) -> Result<(), RbacError> {
+        let _ending = crate::storage::ending_access();
         self.remove_group(realm_id, group_id, None)
     }
 
@@ -147,6 +148,7 @@ impl GroupEngine for EmbeddedRbacEngine {
         group_id: &GroupId,
         member: &GroupMember,
     ) -> Result<(), RbacError> {
+        let _ending = crate::storage::ending_access();
         let removal = AccessRemoval::Member(group_id.clone(), member.clone());
         self.remove_access(realm_id, &removal, None)
     }

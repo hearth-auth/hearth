@@ -327,8 +327,7 @@ pub async fn admin_org_detail(
     let members =
         org_members_with_access(&state, target.id(), &org_id, memberships.items, owner_count);
 
-    let had_flash = flash.is_some();
-    let mut response = render(&OrgDetailTemplate {
+    let response = render(&OrgDetailTemplate {
         org,
         realm_name: target.0.name().to_string(),
         org_id: org_id_str,
@@ -352,16 +351,7 @@ pub async fn admin_org_detail(
         realm_theme_url: state.realm_theme_url(),
         inline_theme_css: state.inline_theme_css(),
     });
-    if had_flash {
-        if let Ok(value) = axum::http::HeaderValue::from_str(&super::templates::clear_flash_cookie(
-            state.is_secure_request(&headers),
-        )) {
-            response
-                .headers_mut()
-                .append(axum::http::header::SET_COOKIE, value);
-        }
-    }
-    response
+    super::templates::drop_shown_flash(response, &headers, state.is_secure_request(&headers))
 }
 
 fn owners_among(memberships: &[OrganizationMembership]) -> usize {
@@ -419,6 +409,7 @@ fn org_detail_flash(headers: &axum::http::HeaderMap, params: &OrgDetailParams) -
 struct OrgEditTemplate {
     org: Organization,
     realm_name: String,
+    opened: String,
     error: Option<String>,
     form_name: String,
     form_description: String,
@@ -461,6 +452,7 @@ pub async fn admin_org_edit_form(
                 mfa_required: org.config().mfa_required == OrgMfaSetting::from(true),
                 attr_keys: org.attributes().keys().cloned().collect(),
                 attr_vals: org.attributes().values().cloned().collect(),
+                opened: org_version(&org),
                 csrf: String::new(),
             };
             render(&org_edit_page(&state, &session, &target, org, form, None))
@@ -471,6 +463,16 @@ pub async fn admin_org_edit_form(
             super::handlers_common::server_error()
         }
     }
+}
+
+fn org_version(org: &Organization) -> String {
+    super::handlers_common::version_of(&(
+        org.name(),
+        org.description(),
+        org.status(),
+        org.config(),
+        org.attributes(),
+    ))
 }
 
 fn org_edit_page(
@@ -502,6 +504,7 @@ fn org_edit_page(
         })
         .collect();
     OrgEditTemplate {
+        opened: form.opened,
         form_name: form.name,
         form_description: form.description,
         form_status: form.status,
@@ -553,6 +556,8 @@ pub struct EditOrgForm {
         deserialize_with = "super::handlers_common::string_or_vec"
     )]
     pub attr_vals: Vec<String>,
+    #[serde(default)]
+    pub opened: String,
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
@@ -573,6 +578,7 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for EditOrgForm {
             mfa_required: super::handlers_common::form_scalar(&p, "mfa_required") == "1",
             attr_keys: super::handlers_common::form_vec(&p, "attr_key"),
             attr_vals: super::handlers_common::form_vec(&p, "attr_val"),
+            opened: super::handlers_common::form_scalar(&p, "opened"),
             csrf: super::handlers_common::form_scalar(&p, "_csrf"),
         })
     }
@@ -593,6 +599,16 @@ pub async fn admin_org_edit_submit(
         Ok(u) => OrganizationId::new(u),
         Err(_) => return super::handlers_common::not_found("Organization not found"),
     };
+
+    let loaded = state.identity.get_organization(target.id(), &org_id).await;
+    if let Err(refusal) = super::handlers_common::opened_record(
+        loaded,
+        org_version,
+        &form.opened,
+        "Organization not found",
+    ) {
+        return refusal;
+    }
 
     let status = match form.status.as_str() {
         "Active" => Some(OrganizationStatus::Active),

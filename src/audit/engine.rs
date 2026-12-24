@@ -563,6 +563,10 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn append(&self, request: &CreateAuditEvent) -> Result<AuditEvent, AuditError> {
+        let _ending = request
+            .action
+            .is_a_removal()
+            .then(crate::storage::ending_access);
         let storage = Arc::clone(&self.storage);
         let realm_id = request.realm_id.clone();
         let pending = self.with_pending_append(

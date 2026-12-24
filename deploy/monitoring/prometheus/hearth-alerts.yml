@@ -48,6 +48,14 @@ groups:
           summary: "Hearth {{ $labels.instance }} refuses every write (WAL fence: {{ $labels.reason }})"
           description: "A WAL write failed, and the server fenced the WAL so that it does not acknowledge data that a restart would lose. Every write fails until the server restarts. Check the disk, then restart."
 
+      - alert: HearthDiskFull
+        expr: max by (instance) (hearth_storage_disk_full{job="hearth"}) == 1
+        labels:
+          severity: critical
+        annotations:
+          summary: "Hearth {{ $labels.instance }} stores no new data (data disk almost full)"
+          description: "Nobody can sign in or be created until the volume of storage.data_dir has free space. Reads, sign-outs and deletions still work. Enlarge the volume; no restart is needed."
+
       - alert: HearthDiskSpaceLow
         expr: |
           hearth_storage_data_dir_available_bytes{job="hearth"}

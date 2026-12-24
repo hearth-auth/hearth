@@ -265,6 +265,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         org_id: &OrganizationId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         let org = self
             .get_organization(realm_id, org_id)?
@@ -372,7 +373,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 Ok(rows)
             },
         )?;
-        self.record_member_changes(realm_id, &step)?;
+        self.record_member_changes(realm_id, org_id, &step)?;
         self.record_audit(
             realm_id,
             None,
@@ -412,14 +413,10 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         role_name: &str,
     ) -> Result<bool, IdentityError> {
-        let membership = keys::encode_membership_by_org(org_id, user_id);
         loop {
-            let member = self
-                .storage
-                .get(realm_id, &membership)
-                .map_err(Self::storage_err)?
-                .ok_or(IdentityError::NotAMember)?;
-            let still_member = [Precondition::unchanged(membership.clone(), member)];
+            let still_member = [self
+                .membership_as_stored(realm_id, org_id, user_id)?
+                .ok_or(IdentityError::NotAMember)?];
             match self.rbac.add_additional_role_while(
                 realm_id,
                 org_id,
@@ -445,6 +442,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         org_id: &OrganizationId,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.delete_membership(realm_id, org_id, user_id)
     }
 
@@ -465,6 +463,20 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
     ) -> Result<Option<OrganizationMembership>, IdentityError> {
         self.load_membership(realm_id, org_id, user_id)
+    }
+
+    fn membership_as_stored(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+    ) -> Result<Option<Precondition>, IdentityError> {
+        let key = keys::encode_membership_by_org(org_id, user_id);
+        let stored = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?;
+        Ok(stored.map(|row| Precondition::unchanged(key, row)))
     }
 
     fn list_members(
@@ -517,6 +529,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         invitation_id: &InvitationId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.cancel_invitation(realm_id, invitation_id)
     }
 
