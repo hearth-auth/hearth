@@ -60,8 +60,7 @@ confidence tool at the start of this change (2026-10-02):
 5. **`cargo-mutants` scope.** The scope is the core high-risk code: token issuance, sessions,
    the RBAC resolver, and the permission check of the admin API. `ci/mutants-budget.toml`
    names the files (and, in `src/identity/engine/mod.rs`, the functions) of each module, and
-   the integration test binaries that each mutant runs with the lib tests. Storage and Raft
-   are out: their correctness tools are the simulation crate and the Jepsen harness. The
+   the integration test binaries that each mutant runs with the lib tests. The
    first run records the number of surviving mutants per module in `ci/mutants-budget.toml`.
    CI fails when a module's count goes up. Each reviewed survivor gets a test, or an entry
    in an exclusion list with a reason. `ci/mutations.toml` stays: its entries prove specific
@@ -73,6 +72,12 @@ confidence tool at the start of this change (2026-10-02):
    400 binaries), one mutant takes more than 4 minutes to build. Neither fits in one night
    on the GitHub Free plan. The smaller scope with a fixed list of integration binaries per
    module does.
+   Extended on 2026-12-24: storage, the audit log, the settings and the cluster code are in
+   scope too, in modules that each run on one night of every second weekend, next to the nightly
+   ones, with at most 5 machines at a time (owner decision of 2026-12-24). The
+   crash simulation runs for each storage and cluster mutant. Inside the engine files the scope
+   is every function that is not a trait method, not a list of names: a list lost the helpers
+   that were split off a listed function, and nothing reported it.
 
 6. **Pentest gate.** The scope document is rewritten first, from the router and
    `docs/STATUS.md`. The firm tests a tagged build. Every Critical and High finding is

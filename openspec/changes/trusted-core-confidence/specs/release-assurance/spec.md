@@ -31,11 +31,15 @@ A registry SHALL list every entry point that creates a session or issues a token
 - **THEN** the registry row marks it not applicable, with a reason, and the test skips only that pair
 
 ### Requirement: Mutation testing with a budget that only goes down
-`cargo-mutants` SHALL run nightly on the core high-risk code: token issuance, sessions, the RBAC resolver, and the permission check of the admin API. A committed budget SHALL hold the number of surviving mutants per module. CI SHALL fail when a module's count is higher than its budget. Each security invariant in the registry SHALL also have an entry in `ci/mutations.toml`.
+`cargo-mutants` SHALL run nightly on the core high-risk code: token issuance, sessions, the RBAC resolver, and the permission check of the admin API. It SHALL run every second weekend on storage, the audit log, the settings and the cluster code. It SHALL use at most 5 machines at a time. A committed budget SHALL hold the number of surviving mutants per module. CI SHALL fail when a module's count is higher than its budget. Each security invariant in the registry SHALL also have an entry in `ci/mutations.toml`.
 
 #### Scenario: A change lets more mutants survive
-- **WHEN** the nightly run finds more surviving mutants in a module than its budget
+- **WHEN** a scheduled run finds more surviving mutants in a module than its budget
 - **THEN** the job fails and lists the new survivors
+
+#### Scenario: Code leaves the scope
+- **WHEN** a file, function or trait implementation that the budget file names no longer exists, or a source file next to the scoped ones is not accounted for in it
+- **THEN** the pull request check fails and names it
 
 #### Scenario: A survivor gets a test
 - **WHEN** a test is added that kills a surviving mutant
