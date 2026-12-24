@@ -71,6 +71,7 @@ mod retiring_key_import_kid;
 mod revocation_reload_races;
 mod rotation_atomicity;
 mod search_index_merge;
+mod search_index_split;
 mod secret_compare;
 mod session_created_index;
 mod session_fill_race;
