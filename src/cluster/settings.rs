@@ -525,10 +525,10 @@ mod tests {
 
         let sent = || Ok(answer(BUILD_VERSION, Some(NodeSettings::default())));
         assert!(
-            !heard.take(4, None, sent()),
+            !heard.take(5, None, sent()),
             "keyed with another cluster ID"
         );
-        assert!(heard.take(4, Some(CLUSTER), sent()));
+        assert!(heard.take(5, Some(CLUSTER), sent()));
         assert!(!heard.every_other(1, &BTreeSet::from([1, 2, 3, 4])));
     }
 
