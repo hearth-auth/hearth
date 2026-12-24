@@ -1173,6 +1173,9 @@ fn the_source_keeps_a_user_whom_the_destination_no_longer_has() {
         .engine
         .delete_user(&portal.destination, &portal.user)
         .expect("delete the copy");
+    let row = keys::realm_move_copy_key(&portal.user);
+    let row = portal.storage.get(&portal.destination, &row).expect("read");
+    assert_eq!(row, None, "the row that names the run goes with the user");
 
     let report = portal.move_to(&portal.destination).expect("move");
 

@@ -210,8 +210,8 @@ fn a_change_in_the_source_during_the_copy_keeps_the_user_there() {
     assert!(kept > 5, "only {kept} changes were seen");
 }
 
-fn update(portal: &Portal, realm: &RealmId, request: crate::identity::UpdateRealmRequest) {
-    let updated = portal.engine.update_realm(realm, &request);
+fn update(portal: &Portal, realm: &RealmId, request: &crate::identity::UpdateRealmRequest) {
+    let updated = portal.engine.update_realm(realm, request);
     updated.expect("update the realm");
 }
 
@@ -220,7 +220,7 @@ fn move_everybody(portal: &Portal, from: &RealmId, to: &RealmId) -> CrossRealmMi
         status: Some(RealmStatus::Suspended),
         ..Default::default()
     };
-    update(portal, from, suspend);
+    update(portal, from, &suspend);
     let opts = CrossRealmMigrateOptions {
         move_semantics: true,
         ..CrossRealmMigrateOptions::default()
@@ -230,7 +230,7 @@ fn move_everybody(portal: &Portal, from: &RealmId, to: &RealmId) -> CrossRealmMi
         status: Some(RealmStatus::Active),
         ..Default::default()
     };
-    update(portal, from, activate);
+    update(portal, from, &activate);
     report.expect("move")
 }
 
@@ -253,7 +253,7 @@ fn a_full_destination_takes_no_more_users_and_the_source_keeps_them() {
         config: Some(config),
         ..Default::default()
     };
-    update(&portal, &portal.destination, limit);
+    update(&portal, &portal.destination, &limit);
 
     let report = move_everybody(&portal, &portal.source, &portal.destination);
 
