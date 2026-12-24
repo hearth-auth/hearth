@@ -219,7 +219,8 @@ operational:
   max_connections: 1024
   queue_depth: 4096
   # Slow-client / slot-exhaustion limits (defaults shown):
-  # max_connections_per_ip: 64          # per IPv4 address or IPv6 /64; 0 = off;
+  # max_connections_per_ip: 64          # per IPv4 address or IPv6 /64; 0 = off; at the cap
+  #                                     # a new connection replaces the longest-idle one;
   #                                     # server.trusted_proxies are exempt
   # header_read_timeout_secs: 10        # first bytes + each HTTP/1 header block
   # tls_handshake_timeout_secs: 10

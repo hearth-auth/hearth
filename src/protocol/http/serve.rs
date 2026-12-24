@@ -24,6 +24,8 @@ use super::state::AppState;
 
 const HTTP2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
 
+const MAKE_ROOM_LIMIT: Duration = Duration::from_secs(5);
+
 pub async fn serve(
     addr: SocketAddr,
     state: Arc<AppState>,
@@ -177,10 +179,6 @@ async fn accept_until(
                 prepare_accepted(&stream);
 
                 let Some(ip_guard) = per_ip.try_acquire(peer_addr.ip()) else {
-                    debug!(
-                        peer = %peer_addr,
-                        "refusing connection: operational.max_connections_per_ip reached"
-                    );
                     drop(stream);
                     continue;
                 };
@@ -192,7 +190,7 @@ async fn accept_until(
                 let closing = connections.subscribe();
 
                 tokio::spawn(async move {
-                    let _ip_guard = ip_guard;
+                    let answer = ip_guard.answer();
                     let Some(_permit) = gate.admit().await else {
                         debug!(
                             peer = %peer_addr,
@@ -204,7 +202,7 @@ async fn accept_until(
                     };
 
                     let Some(acceptor) = tls else {
-                        serve_connection(stream, peer_addr, app, &limits, closing).await;
+                        serve_connection(stream, peer_addr, app, &limits, closing, answer).await;
                         return;
                     };
                     let tls_stream = match tokio::time::timeout(
@@ -226,7 +224,7 @@ async fn accept_until(
                             return;
                         }
                     };
-                    serve_connection(tls_stream, peer_addr, app, &limits, closing).await;
+                    serve_connection(tls_stream, peer_addr, app, &limits, closing, answer).await;
                 });
             }
             () = &mut shutdown => break,
@@ -246,10 +244,10 @@ async fn serve_connection<IO>(
     app: Router,
     limits: &ServerLimits,
     mut closing: watch::Receiver<()>,
+    answer: Arc<LastAnswer>,
 ) where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let answer = Arc::new(LastAnswer::default());
     let io = hyper_util::rt::TokioIo::new(ClientDeadlines::new(
         io,
         limits.header_read_timeout,
@@ -274,9 +272,12 @@ async fn serve_connection<IO>(
     let mut connection = std::pin::pin!(builder.serve_connection(io, service));
     let write_limit = limits.request_timeout;
     let mut last_wait = None;
+    answer.activity.set_ready();
     loop {
+        let mut wait = write_limit;
         let quiet = answer.quiet(last_wait.unwrap_or(limits.idle_timeout), write_limit);
         tokio::select! {
+            biased;
             result = connection.as_mut() => {
                 if let Err(e) = result {
                     debug!(peer = %peer_addr, error = %e, "connection error");
@@ -284,6 +285,10 @@ async fn serve_connection<IO>(
                 return;
             }
             _ = closing.changed(), if last_wait.is_none() => {}
+            () = answer.activity.asked_to_make_room() => {
+                debug!(peer = %peer_addr, "closing an idle connection for a new one of its address");
+                wait = MAKE_ROOM_LIMIT;
+            }
             quiet = quiet => {
                 if let Quiet::ClientStalled(limit) = quiet {
                     answer.log_cut(limit);
@@ -297,7 +302,7 @@ async fn serve_connection<IO>(
         }
         connection.as_mut().graceful_shutdown();
         answer.activity.touch();
-        last_wait = Some(write_limit);
+        last_wait = Some(wait);
     }
 }
 

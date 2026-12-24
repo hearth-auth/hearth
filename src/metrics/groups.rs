@@ -15,6 +15,7 @@ pub(super) struct RequestMetrics {
     pub(super) tokens_issued_total: CounterVec,
     pub(super) active_sessions: IntGauge,
     pub(super) storage_operation_duration_seconds: HistogramVec,
+    pub(super) connections_refused_per_ip_total: Counter,
     pub(super) audit_integrity_failures_total: Counter,
 }
 
@@ -160,12 +161,22 @@ pub(super) fn request_metrics(registry: &Registry) -> RequestMetrics {
         .register(Box::new(audit_integrity_failures_total.clone()))
         .expect("metric registration succeeds on a fresh registry");
 
+    let connections_refused_per_ip_total = Counter::new(
+        "hearth_connections_refused_per_ip_total",
+        "Total connections refused because their address held operational.max_connections_per_ip and none was idle",
+    )
+    .expect("metric descriptor is valid");
+    registry
+        .register(Box::new(connections_refused_per_ip_total.clone()))
+        .expect("metric registration succeeds on a fresh registry");
+
     RequestMetrics {
         http_request_duration_seconds,
         auth_attempts_total,
         tokens_issued_total,
         active_sessions,
         storage_operation_duration_seconds,
+        connections_refused_per_ip_total,
         audit_integrity_failures_total,
     }
 }
