@@ -257,7 +257,7 @@ Every `OAuthClient` carries an `access_token_authorization` field that controls 
 
 The issued JWT carries the full `roles`, `groups`, and `permissions` claim set resolved at issuance time. Resource servers check permissions by decoding the JWT locally — no network call.
 
-**Trade-offs:** Permissions are consistent with the state at token issuance. Role/group changes take effect only when the token expires and is refreshed (typically 15 minutes).
+**Trade-offs:** Permissions are consistent with the state at token issuance. Role/group changes take effect only when the token expires and is refreshed (typically 15 minutes). Hearth's own admin API does not wait for that: an administrator who loses an admin role is refused at the next call.
 
 ### Introspection mode
 
