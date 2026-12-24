@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::audit::Actor;
+use crate::audit::{Actor, CreateAuditEvent};
 use crate::cluster::test_fs::TestFs;
 use crate::cluster::{ClusterEngine, ClusterStorageAdapter};
 use crate::core::{AgentId, IdpId, InvitationId};
@@ -17,7 +17,8 @@ use crate::rbac::{
 };
 use crate::storage::{RetryClass, StorageError};
 
-const ALMOST_FULL: u64 = 32 << 20;
+const ALMOST_FULL: u64 = 40 << 20;
+const HALF_THE_RESERVE_GONE: u64 = 32 << 20;
 const PASSKEY: &[u8] = b"key";
 
 struct World {
@@ -25,6 +26,7 @@ struct World {
     fs: Arc<TestFs>,
     storage: Arc<dyn StorageEngine>,
     clock: Arc<FakeClock>,
+    audit: Arc<dyn AuditEngine>,
     engine: EmbeddedIdentityEngine,
     realm: RealmId,
 }
@@ -40,8 +42,10 @@ impl World {
         let single = ClusterEngine::single_node(Arc::new(store.expect("open")));
         let storage =
             Arc::new(ClusterStorageAdapter::new(Arc::new(single))) as Arc<dyn StorageEngine>;
-        let audit =
-            EmbeddedAuditEngine::new(Arc::clone(&storage), Arc::clone(&clock) as Arc<dyn Clock>);
+        let audit = Arc::new(EmbeddedAuditEngine::new(
+            Arc::clone(&storage),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        )) as Arc<dyn AuditEngine>;
         let engine = EmbeddedIdentityEngine::new(
             Arc::clone(&storage),
             Arc::clone(&clock) as Arc<dyn Clock>,
@@ -49,7 +53,7 @@ impl World {
                 credential: CredentialConfig::fast_for_testing(),
                 ..IdentityConfig::default()
             },
-            Arc::new(audit) as Arc<dyn AuditEngine>,
+            Arc::clone(&audit),
         )
         .expect("engine")
         .with_hibp_transport(Arc::new(NeverPwnedStub));
@@ -59,6 +63,7 @@ impl World {
             fs,
             storage,
             clock,
+            audit,
             engine,
             realm,
         }
@@ -744,6 +749,28 @@ fn a_used_refresh_token_ends_its_grant_on_an_almost_full_disk() {
     assert!(matches!(ended, IdentityError::TokenRevoked), "{ended:?}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cleanup_deletes_an_old_reservation_on_an_almost_full_disk() {
+    let w = World::new();
+    let user = w.user();
+    let found = w.engine.get_user(&w.realm, &user).expect("read");
+    let email = found.expect("user").email().to_string();
+    w.engine.delete_user(&w.realm, &user).expect("delete");
+    let reservation = keys::encode_email_reserved(&email);
+    let held = |w: &World| w.storage.get(&w.realm, &reservation).expect("read");
+    assert_ne!(held(&w), None);
+
+    w.clock.advance(91 * 24 * 60 * 60 * 1_000_000);
+    w.set_free_space(ALMOST_FULL);
+    let refused = w.storage.put(&w.realm, b"probe", b"1");
+    assert!(matches!(refused, Err(StorageError::DiskFull)));
+    let config = crate::identity::cleanup::CleanupConfig::default();
+    let clock: &dyn Clock = w.clock.as_ref();
+    crate::identity::cleanup::sweep_expired(&w.realm, w.storage.as_ref(), clock, &config);
+
+    assert_eq!(held(&w), None);
+}
+
 #[test]
 fn every_call_that_ends_access_is_tried_on_an_almost_full_disk() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -776,4 +803,86 @@ fn every_call_that_ends_access_is_tried_on_an_almost_full_disk() {
         .filter(|name| !tried.contains(&format!("removal(\"{name}\"")))
         .collect();
     assert!(missing.is_empty(), "not tried: {missing:?}");
+}
+
+#[test]
+fn the_jobs_that_free_space_run_on_an_almost_full_disk() {
+    let w = World::new();
+    let config = RealmConfig {
+        idle_timeout_secs: Some(60),
+        ..RealmConfig::default()
+    };
+    let request = CreateRealmRequest {
+        name: "idle".to_string(),
+        config: Some(config),
+    };
+    let realm = w.engine.create_realm(&request).expect("realm").id().clone();
+    let user = create_test_user(&w.engine, &realm).id().clone();
+    let context = SessionContext::default();
+    let session = w.engine.create_session(&realm, &user, &context);
+    let session = session.expect("session").id().clone();
+    let stored = w.audit.count_events(&realm).expect("count");
+    assert!(stored > 1, "{stored} events to prune");
+
+    w.clock.advance(120_000_000);
+    w.set_free_space(ALMOST_FULL);
+    let refused = w.engine.create_session(&realm, &user, &context);
+    assert!(is_refused_for_space(&refused.expect_err("a new session")));
+
+    let swept = w.engine.sweep_expired(&realm).expect("sweep");
+    assert_eq!((swept.sessions_evicted, swept.errors), (1, 0));
+    let live = w.engine.get_session(&realm, &session).expect("read");
+    assert!(
+        live.is_none_or(|s| s.is_revoked()),
+        "the idle session ended"
+    );
+
+    let before = w.audit.count_events(&realm).expect("count");
+    assert_eq!(before, stored + 2, "the end of the session and the sweep");
+    let pruned = CreateAuditEvent {
+        realm_id: realm.clone(),
+        actor: "admin".to_string(),
+        action: AuditAction::AuditLogPruned,
+        resource_type: "audit_log".to_string(),
+        resource_id: realm.as_uuid().to_string(),
+        metadata: None,
+    };
+    w.audit.append(&pruned).expect("who pruned is recorded");
+    let deleted = w.audit.prune_oldest(&realm, stored).expect("prune");
+    assert_eq!(deleted, stored);
+    assert_eq!(w.audit.count_events(&realm).expect("count"), 3);
+    assert!(w
+        .audit
+        .verify_integrity(&realm, None, None)
+        .expect("verify"));
+}
+
+#[test]
+fn pruning_leaves_half_of_the_disk_reserve_for_what_ends_access() {
+    let w = World::new();
+    for _ in 0..4 {
+        w.user();
+    }
+    let stored = w.audit.count_events(&w.realm).expect("count");
+    assert!(stored > 3, "{stored} events to prune");
+    let prune = |n| w.audit.prune_oldest(&w.realm, n);
+
+    w.set_free_space(ALMOST_FULL);
+    assert_eq!(prune(1).expect("half of the reserve is there"), 1);
+
+    w.set_free_space(HALF_THE_RESERVE_GONE);
+    let refused = prune(1).expect_err("half of the reserve is gone");
+    assert!(
+        matches!(refused.into_storage(), StorageError::DiskFull),
+        "the job says why it stopped"
+    );
+    assert_eq!(w.audit.count_events(&w.realm).expect("count"), stored - 1);
+    let key = b"ends access";
+    {
+        let _ending = crate::storage::ending_access();
+        w.storage.put(&w.realm, key, b"").expect("the other half");
+    }
+
+    w.set_free_space(ALMOST_FULL);
+    assert_eq!(prune(stored).expect("the next run goes on"), stored - 1);
 }

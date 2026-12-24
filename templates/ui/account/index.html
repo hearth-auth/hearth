@@ -7,6 +7,16 @@
 </div>
 
 <div class="space-y-6">
+  {# ── Email address card ── #}
+  <div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
+    <h2 class="mb-4 text-base font-semibold text-ht-content-primary">Email address</h2>
+    {% match user_email %}
+    {% when Some with (email) %}<p class="font-mono text-sm text-ht-content-secondary">{{ email }}</p>
+    {% when None %}
+    {% endmatch %}
+    <a href="/ui/account/email" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Change your email address</a>
+  </div>
+
   {# ── Change password card ── #}
   <div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
     <h2 class="mb-4 text-base font-semibold text-ht-content-primary">{% if set_password_url.is_some() %}Password{% else %}Change password{% endif %}</h2>

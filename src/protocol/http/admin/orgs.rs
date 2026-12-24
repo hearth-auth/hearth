@@ -165,8 +165,8 @@ pub(super) async fn admin_create_organization(
         }),
         attributes: body.attributes,
     };
-    match state
-        .identity
+    match auth
+        .identity(&state)
         .create_organization(&auth.realm_id, &request)
         .await
     {
@@ -240,8 +240,8 @@ pub(super) async fn admin_update_organization(
         }),
         attributes: body.attributes,
     };
-    match state
-        .identity
+    match auth
+        .identity(&state)
         .update_organization(&auth.realm_id, &org_id, &update)
         .await
     {
@@ -273,8 +273,8 @@ pub(super) async fn admin_delete_organization(
     {
         return ceiling_refusal(e).into_response();
     }
-    match state
-        .identity
+    match auth
+        .identity(&state)
         .delete_organization(&auth.realm_id, &org_id)
         .await
     {

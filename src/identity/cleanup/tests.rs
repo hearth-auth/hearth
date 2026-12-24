@@ -1312,3 +1312,55 @@ fn sweep_expired_removes_abandoned_provider_sign_ins_and_keeps_open_ones() {
         );
     }
 }
+
+fn reserve(s: &EmbeddedStorageEngine, realm: &RealmId, name: &str, at: i64, owner: bool) {
+    let row = StoredEmailReservation {
+        reserved_at_micros: at,
+        user_id: owner.then(crate::core::UserId::generate),
+    };
+    let row = serde_json::to_vec(&row).expect("reservation");
+    s.put(realm, &keys::encode_email_reserved(name), &row)
+        .expect("put reservation");
+}
+
+fn reserved(s: &EmbeddedStorageEngine, realm: &RealmId) -> Vec<String> {
+    let prefix = keys::email_reserved_scan_prefix();
+    let rows = s.scan(realm, &prefix, &keys::prefix_end(&prefix));
+    let name = |key: &[u8]| String::from_utf8_lossy(&key[prefix.len()..]).into_owned();
+    rows.expect("scan").iter().map(|r| name(&r.key)).collect()
+}
+
+#[test]
+fn a_reservation_of_a_deleted_user_goes_after_90_days() {
+    let (s, _dir) = storage();
+    let realm = RealmId::generate();
+    let ninety_days = 90 * 24 * ONE_HOUR;
+    reserve(&s, &realm, "over", T0, false);
+    reserve(&s, &realm, "holds", T0 + 1, false);
+    reserve(&s, &realm, "user-exists", T0, true);
+    let clock = fake_clock(T0 + ninety_days);
+
+    let stats = sweep_expired(&realm, &s, &clock, &CleanupConfig::default());
+
+    assert_eq!(stats.email_reservations_deleted, 1, "{stats:?}");
+    assert_eq!(reserved(&s, &realm), ["holds", "user-exists"]);
+}
+
+#[test]
+fn one_run_deletes_at_most_max_per_type_reservations() {
+    let (s, _dir) = storage();
+    let realm = RealmId::generate();
+    for name in ["a", "b", "c"] {
+        reserve(&s, &realm, name, T0, false);
+    }
+    let clock = fake_clock(T0 + 91 * 24 * ONE_HOUR);
+    let config = CleanupConfig {
+        max_per_type: 2,
+        ..CleanupConfig::default()
+    };
+
+    sweep_expired(&realm, &s, &clock, &config);
+    assert_eq!(reserved(&s, &realm), ["c"]);
+    sweep_expired(&realm, &s, &clock, &config);
+    assert_eq!(reserved(&s, &realm), Vec::<String>::new());
+}

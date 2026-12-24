@@ -42,6 +42,12 @@ pub trait UserEngine: Send + Sync {
         email: &str,
     ) -> Result<Option<User>, IdentityError>;
 
+    fn get_user_by_former_email(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+    ) -> Result<Option<User>, IdentityError>;
+
     fn update_user(
         &self,
         realm_id: &RealmId,

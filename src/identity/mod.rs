@@ -100,7 +100,7 @@ pub use operator_token::{
     OperatorToken, OperatorTokenIssuer, OPERATOR_TOKEN_DEFAULT_TTL, OPERATOR_TOKEN_MAX_TTL,
     OPERATOR_TOKEN_MIN_TTL,
 };
-pub use paging::{cap_page_size, credential_scan_prefix_for_migration, MAX_PAGE_SIZE};
+pub use paging::{cap_page_size, credential_history_prefix, credential_prefix, MAX_PAGE_SIZE};
 pub use second_factors::{
     FactorEnrolment, OfferedMethods, SecondFactor, SecondFactors, SignInStep,
 };
@@ -118,7 +118,7 @@ pub use tokens::{
 pub use totp::{is_totp_code, RecoveryCodes, TotpEnrollment};
 pub use types::{
     canonicalize_scopes, AttributeDefinition, AttributeDefinitions, AttributeType,
-    AuthorizationScopes, BeforeUserWrite, BreachCheckConfig, BulkResult, CidrPolicy,
+    AuthorizationScopes, BeforeUserWrite, BreachCheckConfig, BulkResult, ChangedEmail, CidrPolicy,
     ConsentDecision, ConsentDisclosure, ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry,
     ConsentPreview, ConsentRecord, ConsentState, ConsentSurface, CreateInvitationRequest,
     CreateOrganizationRequest, CreateRealmRequest, CreateScimUserRequest, CreateUserRequest,
@@ -127,13 +127,14 @@ pub use types::{
     ImportedApplication, InvitationAcceptor, InvitationDetails, InvitationStatus, MfaFactorExport,
     MfaProof, MigrationReport, NewMember, Organization, OrganizationConfig, OrganizationInvitation,
     OrganizationMembership, OrganizationRole, OrganizationStatus, Page, PasswordEmail,
-    PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest, ProviderSignIn, RawCredential,
-    Realm, RealmConfig, RealmQuotaConfig, RealmStatus, RegisterUserRequest, RegisterUserResponse,
-    RegistrationMail, RegistrationPolicy, RequiredAction, RestoredUserState, SamlKeyStep,
-    ScimMappingExport, ScimMappingKind, ScimMembersStored, ScopesByResource, Session,
-    SessionContext, SessionLimitPolicy, SignInMethod, UpdateOrganizationRequest,
-    UpdateRealmRequest, UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest,
-    UpdateWebhookRequest, User, UserStatus, VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
+    PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest, PendingEmailChange,
+    ProviderSignIn, RawCredential, Realm, RealmConfig, RealmQuotaConfig, RealmStatus,
+    RegisterUserRequest, RegisterUserResponse, RegistrationMail, RegistrationPolicy,
+    RequiredAction, RestoredUserState, SamlKeyStep, ScimMappingExport, ScimMappingKind,
+    ScimMembersStored, ScopesByResource, Session, SessionContext, SessionLimitPolicy, SignInMethod,
+    UpdateOrganizationRequest, UpdateRealmRequest, UpdateScimOrganizationRequest,
+    UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest, User, UserStatus,
+    VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
     AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentExport,

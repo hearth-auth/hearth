@@ -68,7 +68,7 @@ key:
 | `HEARTH_MASTER_KEY` | Required in production | 32-byte host key that wraps every realm KEK on disk. It is not the backup passphrase. It is the only host-key source in production: when unset, startup fails, and a `{data_dir}/hearth.host_key` file is never read (only `--dev` generates and reads one). `hearth config validate` warns when it is unset. |
 | `HEARTH_BACKUP_PASSPHRASE` | For backups | The passphrase that wraps the data key of every backup archive: `hearth backup create` / `restore` and `POST /admin/backup` / `POST /admin/backup/restore`. Without it the HTTP routes refuse to run and the CLI asks for it. Keep it away from `HEARTH_MASTER_KEY` and from the hosts (see the [Backup guide](./backup.md#backup-passphrase)). |
 | `HEARTH_PREVIOUS_MASTER_KEY` | Only during a host-key rotation | Previous host key value. Set it when startup fails with `HostKeyMismatch` after rotating `HEARTH_MASTER_KEY`; remove it once every realm KEK has been re-wrapped. |
-| `HEARTH_KEK` | One of this or `security.key_encryption_key` | Key-encryption key for realm signing keys at rest. 64 lowercase hex characters (`openssl rand -hex 32`). |
+| `HEARTH_KEK` | One of this or `security.key_encryption_key` | Key-encryption key for the signing keys and other secrets in the store ([list](./config-migration.md#key-encryption-key-hearth_kek-rotation)). 64 lowercase hex characters (`openssl rand -hex 32`). |
 | `HEARTH_PREVIOUS_KEK` | Only during a KEK rotation | The old `HEARTH_KEK` value. At startup Hearth wraps every stored key again under `HEARTH_KEK`; remove it after that start. Single node only. See [Key-encryption-key rotation](./config-migration.md#key-encryption-key-hearth_kek-rotation). |
 | `HEARTH_TURNSTILE_SECRET_KEY` | Only when `security.captcha.provider: turnstile` | Cloudflare Turnstile secret. Preferred over writing `security.captcha.turnstile.secret_key` into the file. |
 | `HEARTH_DEV_DATA_DIR` | Dev only | The data directory under `--dev` (this variable, else a non-default `storage.data_dir`, else a temp directory). Ignored outside `--dev`. |
@@ -748,7 +748,7 @@ Global security hardening options.
 | `reserved_slugs` | list of strings | 26-item built-in list | Slug names that may never be used as a realm or organization slug (case-insensitive). `hearth config validate` and the start refuse a realm of `hearth.yaml` with such a name. Setting this key **replaces** the built-in list entirely — include all names you still want reserved. The built-in default includes: `admin`, `api`, `support`, `www`, `mail`, `help`, `status`, `blog`, `app`, `auth`, `login`, `logout`, `signup`, `register`, `account`, `profile`, `settings`, `dashboard`, `billing`, `security`, `webhook`, `callback`, `oauth`, `oidc`, `saml`, `scim`. |
 | `slug_cooldown_days` | integer | `30` | Days a slug is held in reserve after its realm or organization is deleted, before it may be reused. |
 | `max_act_chain_depth` | integer | `3` | The deepest RFC 8693 `act` delegation chain a token may carry (A-38). Token validation refuses a token with a deeper chain (`invalid_token`), and token exchange refuses to build one (`invalid_grant`). An agent's `max_delegation_depth` must be from `1` to this value; if you lower it below a stored agent depth, the lower value applies. Range `1`–`32`; a value outside it fails config load. RFC 8693 sets no number. The upper bound of `32` is a token-size limit, not a policy: each link adds an `act` object to the token, and past about 32 links a delegated token can exceed common 8 KB request-header limits. Raise it only when your agents really delegate that deep. |
-| `key_encryption_key` | string | — | **Required in production** (see [Mandatory in Production](#mandatory-in-production)). 64-character lowercase hex string (32 bytes, `openssl rand -hex 32`) used to encrypt realm signing keys at rest. Prefer the `HEARTH_KEK` environment variable — either one satisfies the gate; setting neither is a hard startup error outside `--dev`. Without it, Ed25519 realm signing keys are stored in plaintext. |
+| `key_encryption_key` | string | — | **Required in production** (see [Mandatory in Production](#mandatory-in-production)). 64-character lowercase hex string (32 bytes, `openssl rand -hex 32`) used to encrypt the signing keys and other secrets in the store ([list](./config-migration.md#key-encryption-key-hearth_kek-rotation)). Prefer the `HEARTH_KEK` environment variable — either one satisfies the gate; setting neither is a hard startup error outside `--dev`. Without it, Ed25519 realm signing keys are stored in plaintext. |
 | `load_test_unthrottled` | bool | `false` | Load-test escape hatch — disables **all** request-rate limiters when `true`. Requires `--dev` mode **and** every bind address must be loopback; refused otherwise. Never enable in production. See [`security.load_test_unthrottled`](#securityload_test_unthrottled). |
 
 ```yaml
@@ -777,10 +777,10 @@ When the `pepper` block is absent, no pepper is applied and behaviour is unchang
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `version` | integer | — (required) | Active pepper version. Embedded in each new credential's `pepper_version` so rotations can be tracked; run `hearth migrate rotate-pepper` to report how many credentials still carry an older version. |
+| `version` | integer | — (required) | Active pepper version. Embedded in each new credential's `pepper_version` so rotations can be tracked; run `hearth migrate rotate-pepper` to count the passwords of each version. |
 | `key_hex` | string | — (required) | Active pepper key: a 64-character lowercase hex string (32 bytes). The all-zero key (`0000…`) and keys shorter than 32 bytes are **rejected at startup**. Supply via env var (e.g. `${HEARTH_PASSWORD_PEPPER}`) to avoid storing the secret in the YAML file. |
 | `previous_version` | integer | — | Previous pepper version, set **only** during a rotation. Must be paired with `previous_key_hex`, and must differ from `version` (setting them equal is **rejected at startup**). Credentials carrying this version are still accepted on login and lazily re-hashed with the active key. |
-| `previous_key_hex` | string | — | Previous pepper key (64-char lowercase hex). Required iff `previous_version` is set. Remove both `previous_*` fields once the rotation grace window has elapsed. |
+| `previous_key_hex` | string | — | Previous pepper key (64-char lowercase hex). Required iff `previous_version` is set. Remove both `previous_*` fields when `hearth migrate rotate-pepper` says that they can go. |
 
 ```yaml
 security:
@@ -795,10 +795,19 @@ security:
 
 **Rotation procedure:** move the current `version`/`key_hex` to
 `previous_version`/`previous_key_hex`, install the new key as `version`/`key_hex`,
-restart, then run `hearth migrate rotate-pepper --data-dir <dir>` to monitor how
-many credentials remain on the old pepper. Re-hashing happens lazily on each user's
-next successful login. Once the report reaches zero (or the grace window ends),
-drop the `previous_*` fields. In a cluster, use the
+and restart. Each password gets the new pepper at the user's next sign-in. To see how far that is,
+stop the server (or take a copy of its data directory) and run
+`hearth migrate rotate-pepper --data-dir <dir> --config hearth.yaml`. It counts the passwords of
+each pepper version and says when the `previous_*` fields can be removed. If you remove them
+earlier, the users that the report counts for the previous pepper can no longer sign in and need a
+password reset. The command trusts the file you give it: use the one that the server runs with.
+
+The report counts the earlier passwords of a password history (`history_depth`) apart. A sign-in does
+not change them, so a user who never sets a new password keeps them with the old pepper. If you
+remove the `previous_*` fields then, sign-in still works, but these users can take one of those
+earlier passwords again. Whether to wait is your decision; the command says that the fields can go,
+and exits 0, only when both numbers are zero. Versions before 5.0.0 always reported 0 passwords and "Rotation complete": do not
+rely on their answer. In a cluster, use the
 [three steps](./clustering.md#settings-that-every-node-must-share) instead.
 
 #### `security.password.kdf`
@@ -1513,6 +1522,8 @@ A registered account waits until the mailed link is opened. In the browser that 
 
 A password reset link or a magic link that is used also proves the address and activates a waiting account. If the address was never verified before, everything that was set up earlier is removed: the password, second factors, passkeys, provider links and sessions (audited with the reason `password_reset_link_used` or `magic_link_used`). After a magic link the account has no password until the user sets one; the account page says so and links to the page that mails a link to set one. The same holds for an account that was active and that an administrator set back to waiting, if its address was never verified. Permissions that the user gave to apps stay. An account that an administrator disabled stays disabled. An account that a magic link creates is active and its address is verified.
 
+A signed-in user can change the email address on the account page, `/ui/account/email`, after confirming the strongest sign-in method again. Hearth mails a link to the new address. The address changes when the user opens the link within 24 hours and confirms. A browser that is not signed in to this account asks for the sign-in first. The user is then signed out on all devices. The old address gets a message when the change is asked for and when it is done. A user can ask 3 times per hour. With `domain_restricted`, the new address must have one of the `allowed_domains`; an administrator and SCIM can still set any address. The old address stays reserved for the user for 90 days, also when an administrator or SCIM changes it: nobody else can take it, and the user can go back to it. The page offers no change when no email transport is configured, or for an account that SCIM provisioning manages (one with an `externalId`).
+
 > **Security note:** `open` registration is suitable for developer sandboxes or consumer apps. In B2B environments use `invite_only` (combined with SCIM provisioning) or `domain_restricted` to prevent account enumeration and unsanctioned sign-ups.
 
 #### `realms.<name>.auth.dcr`
@@ -1898,6 +1909,8 @@ realms:
 ### `realms.<name>.seed_users`
 
 Declarative user accounts created at startup if they do not already exist. Reconciliation is **additive-only** — existing accounts are never modified or deleted by the reconciler. Useful for local development, demo environments, and automated test setups.
+
+A user of the file whose address was changed is not created again under the old address: the start logs `a seed user has a new address; nothing is created`. A backup does not hold this link between the two addresses. Before a start on a restored, empty data directory, write the new address into the file or remove the user from it.
 
 Each entry in the list is a `SeedUserYamlConfig`:
 

@@ -903,13 +903,11 @@ jobs:
     # passing — allowing a PR to merge with zero quality checks run.
     if: (needs.filter.result == 'success' && needs.filter.outputs.rust == 'true') || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    # Its green runs among the last 25 CI runs (to 2026-09-23) took 12-20
-    # minutes, nearly all of it `make check`. `make heap-check` adds a minute
-    # or two — three passes of ~95 tests, about 30 s on a warm build with four
-    # test threads — and compiles nothing: it selects the test binaries
-    # `make check` has just built (see that step). 35 leaves half again the
-    # slowest green run plus those two minutes.
-    timeout-minutes: 35
+    # On main this job builds and runs the whole suite: 15 minutes to build
+    # and 16 minutes for 8,848 tests on 2026-12-24, then `make heap-check`.
+    # With 35 it was cancelled after every test had passed. 60 is the limit
+    # of `leak-check`, which also runs the whole suite.
+    timeout-minutes: 60
     env:
       # `nextest --workspace` links 307 test binaries. Measured on one of them:
       # 429 MB, of which 388 MB (90%) is debug sections. At that size the set
@@ -1275,7 +1273,7 @@ jobs:
       - name: Set up PHP
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
-          php-version: "8.3"
+          php-version: "8.2"
           tools: composer:v2
       - name: composer install
         working-directory: sdks/php

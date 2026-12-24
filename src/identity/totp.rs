@@ -7,6 +7,7 @@ use ring::hmac;
 use ring::rand::{generate, SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
+use uuid::Uuid;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::core::SessionId;
@@ -89,6 +90,8 @@ pub struct StoredMfaState {
     pub pending_recovery_codes: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Uuid::is_nil")]
+    pub started_under: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement: Option<TotpReplacement>,
 }
@@ -112,6 +115,7 @@ impl std::fmt::Debug for StoredMfaState {
                 &self.pending_recovery_codes.as_ref().map(|_| "<redacted>"),
             )
             .field("pending_session", &self.pending_session.is_some())
+            .field("started_under", &self.started_under)
             .field("replacement", &self.replacement.is_some())
             .finish()
     }
@@ -321,6 +325,8 @@ pub(crate) struct StoredMfaOnDisk {
     pub pending_codes_enc: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Uuid::is_nil")]
+    pub started_under: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement_enc: Option<String>,
 }
@@ -438,6 +444,7 @@ pub(crate) fn serialize_mfa_state(
         enabled_at: state.enabled_at,
         pending_codes_enc,
         pending_session: state.pending_session.clone(),
+        started_under: state.started_under,
         replacement_enc,
     };
 
@@ -487,6 +494,7 @@ pub(crate) fn deserialize_mfa_state(
             enabled_at: on_disk.enabled_at,
             pending_recovery_codes,
             pending_session: on_disk.pending_session,
+            started_under: on_disk.started_under,
             replacement,
         })
     } else {
@@ -699,6 +707,7 @@ mod tests {
             enabled_at: None,
             pending_recovery_codes: None,
             pending_session: None,
+            started_under: Uuid::nil(),
             replacement: None,
         };
         let dek = [42u8; 32];
@@ -728,6 +737,7 @@ mod tests {
             enabled_at: None,
             pending_recovery_codes: Some(codes.clone()),
             pending_session: None,
+            started_under: Uuid::nil(),
             replacement: None,
         };
         let dek = [7u8; 32];
@@ -756,6 +766,7 @@ mod tests {
             enabled_at: None,
             pending_recovery_codes: Some(codes),
             pending_session: None,
+            started_under: Uuid::nil(),
             replacement: None,
         };
         let dek = [99u8; 32];
@@ -779,6 +790,7 @@ mod tests {
             enabled_at: None,
             pending_recovery_codes: None,
             pending_session: None,
+            started_under: Uuid::nil(),
             replacement: None,
         };
         let dek_correct = [1u8; 32];

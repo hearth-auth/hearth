@@ -248,6 +248,7 @@ impl EmbeddedIdentityEngine {
         unchanged: Precondition,
         reason: &'static str,
     ) -> Result<bool, IdentityError> {
+        let _ending = crate::storage::ending_access();
         let mut evicted = session.clone();
         evicted.revoke();
         let row = (unchanged.key.clone(), Self::serialize_session(&evicted)?);
@@ -658,7 +659,11 @@ impl EmbeddedIdentityEngine {
             let session = match admission {
                 Admission::SignIn => {
                     self.check_held_second_factors(realm_id, user_id, context)?;
-                    let renewal = self.renewal_of(realm_id, user_id, context.replaces.as_ref())?;
+                    let named = context.replaces.as_ref();
+                    change
+                        .conditions
+                        .extend(self.replaced_and_unseen(realm_id, named)?);
+                    let renewal = self.renewal_of(realm_id, user_id, named)?;
                     let replaces = renewal.as_ref().map(|renewal| renewal.old.id());
                     change
                         .conditions
@@ -1069,7 +1074,7 @@ impl EmbeddedIdentityEngine {
                     .await_batch_durable(handle)
                     .map_err(Self::storage_err)?;
                 if supported {
-                    let _ = self.audit.append(&audit_request);
+                    crate::audit::record::record(self.audit.as_ref(), &audit_request);
                 } else {
                     self.record_audit(
                         realm_id,

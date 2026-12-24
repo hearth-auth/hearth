@@ -7,6 +7,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Security
+- **Dependency minimums raised to patched versions** — the `composer.json` floors for
+  `guzzlehttp/guzzle` (`^7.19.1`), `guzzlehttp/psr7` (`^2.13.4`), `lcobucci/jwt` (`^5.6.2`)
+  and the `jane-php` runtimes (`^7.14.5`) now exclude every release with a published
+  advisory in the previously allowed range, each set to the *lowest* patched version rather
+  than the newest. The lock already pinned patched versions; raising the floors stops a
+  downstream `composer update` from resolving a vulnerable release against these
+  constraints. `jane-php/open-api-runtime` stays on the 7.x line — its remaining `< 8.2.0`
+  advisory (generated clients sending every configured credential for operations with
+  alternative security schemes) does not reach the generated admin client, which defines a
+  single bearer scheme.
+- **Generated admin client written by `jane-php/open-api-3` 7.14.5** — it refuses a path
+  parameter of `.` or `..`, which the HTTP client would resolve to a path outside the
+  admin API, and always sends a string body as it is. Before, a short string body that
+  named an existing file was replaced by the content of that file.
 - **Access-token audience is always checked** — `HearthClient::verifyToken()` and
   `TokenVerifier` require `aud` to contain the expected audience (RFC 9068 §4): the new
   `audience` named argument of `HearthClient` (and third argument of `TokenVerifier`),
@@ -16,6 +30,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `ConfigurationException`. Laravel: config key `audience`, env `HEARTH_AUDIENCE`.
 
 ### Changed
+- **Breaking: the SDK requires PHP 8.2 or later** — the `lcobucci/jwt` 5.6.2 floor (above)
+  drops PHP 8.1, which no longer receives upstream security fixes, so `composer require`
+  refuses the package on 8.1. `composer.json`, the README and the compatibility table are
+  updated, and the resolver platform is set to 8.2 so the published minimum is the version
+  that is actually installable.
 - **A future `iat` throws `TokenNotYetValidException`** — a token whose `iat` is more than
   the 5 s clock skew ahead is not yet valid, the same error as a future `nbf` and the one
   the other SDKs raise (was `TokenInvalidException`). `getNotBefore()` returns the `iat`.

@@ -12,10 +12,13 @@ use crate::identity::magic_link::{
 };
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    RegisterUserRequest, RegisterUserResponse, User, UserStatus, VerificationOrigin,
+    ChangedEmail, PendingEmailChange, RegisterUserRequest, RegisterUserResponse, User, UserStatus,
+    VerificationOrigin,
 };
 use crate::identity::validation;
+use crate::storage::Precondition;
 
+use super::access_cut::RowChange;
 use super::address_proof::Proof;
 use super::failed_sign_ins::{Account, Step};
 use super::unproven_sign_in::ProviderSubject;
@@ -24,7 +27,7 @@ use super::EmbeddedIdentityEngine;
 
 pub(super) const EMAIL_VERIFY_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 
-pub(super) const EMAIL_RESERVED_MICROS: i64 = 90 * 24 * 60 * 60 * 1_000_000;
+const EMAIL_RESERVED_MICROS: i64 = 90 * 24 * 60 * 60 * 1_000_000;
 
 pub(super) const EMAIL_CHANGE_TOKEN_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 
@@ -55,8 +58,16 @@ impl StoredEmailVerification {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct StoredEmailReservation {
-    pub(super) reserved_at_micros: i64,
+pub(in crate::identity) struct StoredEmailReservation {
+    pub(in crate::identity) reserved_at_micros: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::identity) user_id: Option<UserId>,
+}
+
+impl StoredEmailReservation {
+    pub(in crate::identity) fn is_over(&self, now: Timestamp) -> bool {
+        now.as_micros() - self.reserved_at_micros >= EMAIL_RESERVED_MICROS
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -65,6 +76,8 @@ pub(super) struct StoredEmailChangeToken {
     pub(super) new_email: String,
     pub(super) old_email: String,
     pub(super) created_at_micros: i64,
+    #[serde(default)]
+    pub(super) access_generation: uuid::Uuid,
 }
 
 impl EmbeddedIdentityEngine {
@@ -329,44 +342,36 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         new_email: &str,
+        access_generation: uuid::Uuid,
     ) -> Result<String, IdentityError> {
-        let normalized = crate::identity::validation::validate_email(new_email)?;
+        let normalized = validation::validate_email(new_email)?;
 
         let user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
         let old_email = user.email().to_string();
+        self.not_managed_by_scim(realm_id, user_id)?;
 
         if normalized == old_email {
             return Err(IdentityError::InvalidInput {
-                reason: "new email is the same as the current email".to_string(),
+                reason: "this is already the address of your account".to_string(),
             });
         }
+        self.require_allowed_email_domain(realm_id, &normalized)?;
 
-        let new_email_key = keys::encode_user_email(&normalized);
-        if self
-            .storage
-            .get(realm_id, &new_email_key)
-            .map_err(Self::storage_err)?
-            .is_some()
-        {
-            return Err(IdentityError::DuplicateEmail);
+        let counted = [
+            format!("change|{}", user_id.as_uuid()),
+            format!("change|{normalized}"),
+        ];
+        for counted in &counted {
+            self.check_registration_rate_limit(realm_id, counted, None)?;
+        }
+        for counted in &counted {
+            self.record_registration_attempt(realm_id, counted, None);
         }
 
-        let reserved_key = keys::encode_email_reserved(&normalized);
-        if let Some(bytes) = self
-            .storage
-            .get(realm_id, &reserved_key)
-            .map_err(Self::storage_err)?
-        {
-            if let Ok(r) = serde_json::from_slice::<StoredEmailReservation>(&bytes) {
-                let now = self.clock.now().as_micros();
-                if now - r.reserved_at_micros < EMAIL_RESERVED_MICROS {
-                    return Err(IdentityError::EmailReserved);
-                }
-                let _ = self.storage.delete(realm_id, &reserved_key);
-            }
-        }
+        let in_use = self.row_as_seen(realm_id, keys::encode_user_email(&normalized))?;
+        let reserved = self.unreserved_email(realm_id, &normalized, user_id, false);
 
         let rng = ring::rand::SystemRandom::new();
         let mut buf = [0u8; 32];
@@ -382,6 +387,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             new_email: normalized.clone(),
             old_email,
             created_at_micros: self.clock.now().as_micros(),
+            access_generation,
         };
         let stored_bytes =
             serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -400,12 +406,98 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             &user_id.as_uuid().to_string(),
         )?;
 
-        Ok(token)
+        // INVARIANT: a refused address gets the same writes, and its token is dropped here.
+        if in_use.expected.is_some() {
+            return Err(IdentityError::DuplicateEmail);
+        }
+        reserved.map(|_| token)
     }
 
-    fn confirm_email_change(&self, realm_id: &RealmId, token: &str) -> Result<User, IdentityError> {
+    fn pending_email_change(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<PendingEmailChange, IdentityError> {
+        let (_, stored, user) = self.open_email_change(realm_id, token)?;
+        Ok(PendingEmailChange {
+            user,
+            new_email: stored.new_email,
+        })
+    }
+
+    fn confirm_email_change(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<ChangedEmail, IdentityError> {
         let token_hash = Self::sha256_hex(token.as_bytes());
-        let key = keys::encode_email_change_token(&token_hash);
+        let (key, stored, user) = self.open_email_change(realm_id, token)?;
+        let user_id = user.id().clone();
+
+        if !self.claim_single_use(
+            realm_id,
+            &keys::encode_consumed_email_change(&token_hash),
+            Timestamp::from_micros(
+                stored
+                    .created_at_micros
+                    .saturating_add(EMAIL_CHANGE_TOKEN_EXPIRY_MICROS),
+            ),
+        )? {
+            return Err(IdentityError::EmailChangeTokenInvalid);
+        }
+
+        let (_, user) = self
+            .modify_user_and(
+                realm_id,
+                &user_id,
+                |user| {
+                    if user.email() != stored.old_email {
+                        return Err(IdentityError::EmailChangeTokenInvalid);
+                    }
+                    user.set_email(stored.new_email.clone());
+                    user.set_email_verified(true);
+                    user.set_updated_at(self.clock.now());
+                    Ok(())
+                },
+                |_, _| {
+                    let (generation, rows) = self.access_generation_rows(realm_id, &user_id)?;
+                    if generation != stored.access_generation {
+                        return Err(IdentityError::EmailChangeTokenInvalid);
+                    }
+                    let mut conditions = vec![self.not_managed_by_scim(realm_id, &user_id)?];
+                    conditions.extend(rows);
+                    Ok(RowChange {
+                        conditions,
+                        ..RowChange::default()
+                    })
+                },
+            )?
+            .ok_or(IdentityError::EmailChangeTokenInvalid)?;
+
+        let _ = self.storage.delete(realm_id, &key);
+
+        self.record_audit(
+            realm_id,
+            None,
+            AuditAction::EmailChangeConfirmed,
+            "user",
+            &user_id.as_uuid().to_string(),
+        )?;
+
+        Ok(ChangedEmail {
+            user,
+            old_email: stored.old_email,
+        })
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    fn open_email_change(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<(Vec<u8>, StoredEmailChangeToken, User), IdentityError> {
+        let key = keys::encode_email_change_token(&Self::sha256_hex(token.as_bytes()));
 
         let bytes = self
             .storage
@@ -443,50 +535,32 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         let user = self
             .get_user(realm_id, &user_id)?
             .ok_or(IdentityError::EmailChangeTokenInvalid)?;
-        if user.email() != stored.old_email {
+        self.not_managed_by_scim(realm_id, &user_id)?;
+        self.require_allowed_email_domain(realm_id, &stored.new_email)?;
+        if user.email() != stored.old_email
+            || self.access_generation(realm_id, &user_id)? != stored.access_generation
+        {
             let _ = self.storage.delete(realm_id, &key);
             return Err(IdentityError::EmailChangeTokenInvalid);
         }
 
-        if !self.claim_single_use(
-            realm_id,
-            &keys::encode_consumed_email_change(&token_hash),
-            Timestamp::from_micros(
-                stored
-                    .created_at_micros
-                    .saturating_add(EMAIL_CHANGE_TOKEN_EXPIRY_MICROS),
-            ),
-        )? {
-            return Err(IdentityError::EmailChangeTokenInvalid);
-        }
-
-        let (_, user) = self
-            .modify_user(realm_id, &user_id, |user| {
-                if user.email() != stored.old_email {
-                    return Err(IdentityError::EmailChangeTokenInvalid);
-                }
-                user.set_email(stored.new_email.clone());
-                user.set_email_verified(true);
-                user.set_updated_at(self.clock.now());
-                Ok(())
-            })?
-            .ok_or(IdentityError::EmailChangeTokenInvalid)?;
-
-        let _ = self.storage.delete(realm_id, &key);
-
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::EmailChangeConfirmed,
-            "user",
-            &user_id.as_uuid().to_string(),
-        )?;
-
-        Ok(user)
+        Ok((key, stored, user))
     }
-}
 
-impl EmbeddedIdentityEngine {
+    fn not_managed_by_scim(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Precondition, IdentityError> {
+        let mapping = self.row_as_seen(realm_id, keys::encode_scim_ext_user_fwd_key(user_id))?;
+        if mapping.expected.is_some() {
+            return Err(IdentityError::InvalidInput {
+                reason: "Your organization manages the email address of this account.".to_string(),
+            });
+        }
+        Ok(mapping)
+    }
+
     fn redeem_link_of(
         &self,
         realm_id: &RealmId,

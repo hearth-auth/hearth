@@ -282,6 +282,15 @@ fn reconcile_seed_user(
     roles_left: &HashSet<String>,
 ) -> Result<(), IdentityError> {
     let email = crate::identity::email::mask_email_address(&user_cfg.email);
+    if let Some(user) = engine.get_user_by_former_email(realm_id, &user_cfg.email)? {
+        info!(
+            realm = realm_name,
+            %email,
+            user = %user.id(),
+            "a seed user has a new address; nothing is created"
+        );
+        return Ok(());
+    }
     if let Some(role) = user_cfg.roles.iter().find(|r| roles_left.contains(*r)) {
         if engine
             .get_user_by_email(realm_id, &user_cfg.email)?

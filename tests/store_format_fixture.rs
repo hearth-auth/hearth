@@ -363,13 +363,21 @@ fn no_command_upgrades_a_store_whose_user_lists_are_incomplete() {
     let input = input.to_str().expect("utf-8 path");
     let archive = tmp.path().join("out.hearth-backup");
     let archive = archive.to_str().expect("utf-8 path");
+    let pepper = tmp.path().join("pepper.yaml");
+    let key = "01".repeat(32);
+    std::fs::write(
+        &pepper,
+        format!("security:\n  password:\n    pepper: {{version: 1, key_hex: \"{key}\"}}\n"),
+    )
+    .expect("config");
+    let pepper = pepper.to_str().expect("utf-8 path");
     let before = files_of(&dir);
 
     for args in [
         vec!["backup", "create", "--output", archive],
         vec!["migrate", "keycloak", "--file", input],
         vec!["migrate", "auth0", "--file", input],
-        vec!["migrate", "rotate-pepper"],
+        vec!["migrate", "rotate-pepper", "--config", pepper],
         vec!["rbac", "orphans", "list"],
         vec!["rbac", "orphans", "purge"],
         vec!["admin", "token", "--user", "ops@example.com"],

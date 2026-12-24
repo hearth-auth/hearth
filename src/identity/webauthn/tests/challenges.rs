@@ -10,6 +10,7 @@ fn pending(ceremony_type: CeremonyType, user_id: Option<UserId>) -> PendingWebAu
         realm_id: test_realm(),
         ceremony_type,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     }
 }
 

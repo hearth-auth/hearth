@@ -3,10 +3,14 @@ use crate::core::IdpId;
 use crate::identity::federation::{FederationSecret, IdpConfig, IdpKind};
 use crate::identity::{ProviderSignIn, SignInMethod};
 
-const ISSUER: &str = "https://idp.example";
+pub(super) const ISSUER: &str = "https://idp.example";
 const SECOND: i64 = 1_000_000;
 
-fn linked_connector(engine: &EmbeddedIdentityEngine, realm: &RealmId, user: &UserId) -> IdpId {
+pub(super) fn linked_connector(
+    engine: &EmbeddedIdentityEngine,
+    realm: &RealmId,
+    user: &UserId,
+) -> IdpId {
     let id = IdpId::generate();
     engine
         .register_idp(&IdpConfig {

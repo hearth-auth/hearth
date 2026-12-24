@@ -399,3 +399,32 @@ async fn the_console_is_absent_without_dev_mode() {
     .await;
     assert_eq!(post.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn the_console_finds_a_dev_account_whose_address_was_changed() {
+    let rig = build_rig(true);
+    let console = || {
+        let request = request("GET", "/dev/credentials", LOOPBACK.into()).body(Body::empty());
+        send(&rig, request.expect("req"))
+    };
+    assert_eq!(console().await.status(), StatusCode::OK);
+
+    let dev_realm = rig.identity.get_realm_by_name("dev-realm").expect("read");
+    let dev_realm = dev_realm.expect("dev realm").id().clone();
+    let system = RealmId::new(uuid::Uuid::nil());
+    for (realm, address) in [
+        (dev_realm, "admin@dev.local"),
+        (system, "admin@hearth.test"),
+    ] {
+        let user = rig.identity.get_user_by_email(&realm, address);
+        let user = user.expect("read").expect(address);
+        let request = hearth::identity::UpdateUserRequest {
+            email: Some("moved@example.com".to_string()),
+            ..Default::default()
+        };
+        let moved = rig.identity.update_user(&realm, user.id(), &request);
+        moved.expect("change the address");
+
+        assert_eq!(console().await.status(), StatusCode::OK, "{address}");
+    }
+}

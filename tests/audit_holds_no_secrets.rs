@@ -172,7 +172,14 @@ impl Rig {
 
         let change = self
             .identity
-            .initiate_email_change(&self.realm, &user, "new@example.com")
+            .initiate_email_change(
+                &self.realm,
+                &user,
+                "new@example.com",
+                self.identity
+                    .access_generation(&self.realm, &user)
+                    .expect("read"),
+            )
             .expect("e-mail change");
         self.issued("e-mail change token", &change);
         self.identity

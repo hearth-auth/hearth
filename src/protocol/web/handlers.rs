@@ -43,6 +43,9 @@ pub use password_reset::{
     reset_password_form_scoped, reset_password_submit, reset_password_submit_scoped,
     ForgotPasswordForm, ResetPasswordFormData,
 };
+pub(super) use realm_resolution::{
+    internal_error_response, resolve_for_source, PreAuthRealm, RealmSource,
+};
 pub use register::{
     register_form, register_form_scoped, register_sent, register_sent_scoped, register_submit,
     register_submit_scoped, RegisterForm,
@@ -53,7 +56,7 @@ pub use verify_email::{
     admin_verify_email, admin_verify_email_submit, verify_email, verify_email_scoped,
     verify_email_submit, verify_email_submit_scoped, LinkConfirmForm,
 };
-pub(super) use verify_email::{render_link_confirm, LinkConfirmCopy};
+pub(super) use verify_email::{link_refused, render_link_confirm, LinkConfirmCopy};
 pub use verify_email_password::VerifyEmailForm;
 
 mod dashboard;

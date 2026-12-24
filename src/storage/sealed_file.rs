@@ -60,7 +60,9 @@ impl SealedFiles {
         &self.fs
     }
 
-    pub fn create(&self, path: &Path) -> Result<SealedWriter, StorageError> {
+    pub(crate) fn new_data_key(
+        &self,
+    ) -> Result<([u8; ENCRYPTION_HEADER_SIZE], LessSafeKey), StorageError> {
         let kek = self
             .key_registry
             .get_kek_for_realm(&self.system_realm)
@@ -70,6 +72,27 @@ impl SealedFiles {
         let kek_id = KeyRegistry::kek_id_for_realm(&self.system_realm);
         let dek = encryption::generate_dek()?;
         let wrapped = encryption::wrap_dek(&dek, &kek, kek_id)?;
+        Ok((wrapped.to_bytes(), aead_key(dek.as_bytes())?))
+    }
+
+    pub(crate) fn data_key(
+        &self,
+        wrapped: &[u8; ENCRYPTION_HEADER_SIZE],
+    ) -> Result<LessSafeKey, StorageError> {
+        let wrapped = EncryptionHeader::from_bytes(wrapped);
+        let kek_realm = RealmId::new(uuid::Uuid::from_bytes(wrapped.kek_id));
+        let kek = self
+            .key_registry
+            .get_kek_for_realm(&kek_realm)
+            .ok_or_else(|| StorageError::Crypto {
+                reason: "the KEK of a sealed file is not registered".to_string(),
+            })?;
+        let dek = encryption::unwrap_dek(&wrapped, &kek)?;
+        Ok(aead_key(dek.as_bytes())?)
+    }
+
+    pub fn create(&self, path: &Path) -> Result<SealedWriter, StorageError> {
+        let (wrapped, key) = self.new_data_key()?;
         let header = file_header(&wrapped);
         let mut file = self.fs.create(path)?;
         file.write_all(&header)?;
@@ -77,7 +100,7 @@ impl SealedFiles {
             fs: Arc::clone(&self.fs),
             path: path.to_path_buf(),
             file,
-            key: aead_key(dek.as_bytes())?,
+            key,
             header,
             index: 0,
             buf: Zeroizing::new(Vec::with_capacity(CHUNK_LEN + CHUNK_OVERHEAD)),
@@ -96,15 +119,7 @@ impl SealedFiles {
         }
         let mut key_header = [0u8; ENCRYPTION_HEADER_SIZE];
         key_header.copy_from_slice(&header[MAGIC.len()..]);
-        let wrapped = EncryptionHeader::from_bytes(&key_header);
-        let kek_realm = RealmId::new(uuid::Uuid::from_bytes(wrapped.kek_id));
-        let kek = self
-            .key_registry
-            .get_kek_for_realm(&kek_realm)
-            .ok_or_else(|| StorageError::Crypto {
-                reason: "the KEK of a sealed file is not registered".to_string(),
-            })?;
-        let dek = encryption::unwrap_dek(&wrapped, &kek)?;
+        let key = self.data_key(&key_header)?;
 
         let file_len = file.seek(SeekFrom::End(0))?;
         let body = file_len
@@ -121,7 +136,7 @@ impl SealedFiles {
         let len = (chunks - 1) * CHUNK_LEN as u64 + (last_chunk - CHUNK_OVERHEAD as u64);
         Ok(SealedReader {
             file,
-            key: aead_key(dek.as_bytes())?,
+            key,
             header,
             chunks,
             last_chunk,
@@ -321,10 +336,10 @@ fn corrupted(reason: &str) -> StorageError {
     }
 }
 
-fn file_header(wrapped: &EncryptionHeader) -> [u8; HEADER_LEN] {
+fn file_header(wrapped: &[u8; ENCRYPTION_HEADER_SIZE]) -> [u8; HEADER_LEN] {
     let mut header = [0u8; HEADER_LEN];
     header[..MAGIC.len()].copy_from_slice(MAGIC);
-    header[MAGIC.len()..].copy_from_slice(&wrapped.to_bytes());
+    header[MAGIC.len()..].copy_from_slice(wrapped);
     header
 }
 

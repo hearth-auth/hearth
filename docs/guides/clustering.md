@@ -367,7 +367,24 @@ follower needed one, which stopped that leader's Raft core. Both are fixed; the 
 means every node must run the same build (a full-cluster restart, as the
 [upgrading guide](./upgrading.md) already requires).
 
-Raft log entries in `raft.db` are still stored as JSON (unchanged on disk).
+### The Raft log on the disk
+
+`raft.db` holds the newest writes of the cluster until a snapshot covers them. Each log entry is
+encrypted with AES-256-GCM. A node makes a new data key after every start, wrapped by the system KEK
+like the data keys of the other files. The node's vote, its log positions and the cluster ID, in the
+same file, are not encrypted. Only the user that runs Hearth can read the file (mode `0600`).
+
+Earlier versions wrote these entries unencrypted. The first start of this version writes `raft.db`
+again, encrypted, and puts the new file in the place of the old one. This needs as much free disk
+space as `raft.db` has. Without it, the node starts all the same, encrypts new entries, logs a
+warning and tries again at its next start. `hearth_raft_log_unencrypted` is 1 until then.
+
+> **Old copies stay readable.** The blocks of the old file are given back to the file system, not
+> overwritten, and a copy of the data directory made before the upgrade holds the old `raft.db`.
+> Delete such copies when you no longer need them to roll back. If somebody else may have read the
+> disk, replace the node: remove it from the cluster and add a new node with a new disk
+> ([Remove a node](#remove-a-node)), then change the secrets that were written while the
+> old version ran.
 
 ### Exclusive `data_dir` lock
 
@@ -706,8 +723,9 @@ node, one after the other, in each step:
    Every node can now check passwords with the new pepper, and none stores one yet.
 2. Swap them: the new pepper in `version` and `key_hex`, the old one in `previous_version` and
    `previous_key_hex`.
-3. When `hearth migrate rotate-pepper` reports no password with the old pepper, remove the two
-   `previous_*` keys.
+3. When `hearth migrate rotate-pepper` says that no password uses the previous pepper, remove the two
+   `previous_*` keys. (What it means when only earlier passwords still use it:
+   [configuration reference](./configuration-reference.md#securitypasswordpepper).) Run it on one stopped node, or on a copy of its data directory.
 
 The first pepper of a cluster has no such first step: a node without a pepper cannot check a
 password that was stored with one. Restart the nodes shortly after each other.

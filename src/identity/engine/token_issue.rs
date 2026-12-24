@@ -302,10 +302,13 @@ impl TokenEngine for EmbeddedIdentityEngine {
 
     fn web_cookie_secret(&self) -> Result<[u8; 32], IdentityError> {
         let kek = self.config.key_encryption_key.as_ref();
-        crate::storage::kek::existing_or_new_secret(
+        let row = crate::storage::kek::RowName {
+            realm: &keys::system_realm_id(),
+            key: &keys::web_cookie_secret_key(),
+        };
+        crate::storage::kek::existing_or_new_bound_secret(
             self.storage.as_ref(),
-            &keys::system_realm_id(),
-            &keys::web_cookie_secret_key(),
+            row,
             kek.map(crate::storage::kek::StorageKek::as_bytes),
         )
     }

@@ -712,9 +712,10 @@ fn id_token_rsa_key_layout_is_disjoint_from_every_other_key_family() {
     assert!(is_key_material(&retiring));
 }
 
-const ROWS_DELETED_ELSEWHERE: [(&str, &str); 14] = [
+const ROWS_DELETED_ELSEWHERE: [(&str, &str); 15] = [
     ("encode_user_id", "remove_user"),
     ("encode_ra_generation", "remove_user"),
+    ("encode_former_email", "release_former_emails"),
     ("realm_move_copy_key", "remove_user"),
     ("encode_mfa_totp_key", "second_factor_rows"),
     ("encode_webauthn_credential", "second_factor_rows"),

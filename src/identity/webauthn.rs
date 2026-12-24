@@ -44,6 +44,8 @@ pub(crate) struct PendingWebAuthnChallenge {
     pub user_id: Option<UserId>,
     pub ceremony_type: CeremonyType,
     pub created_at: i64,
+    #[serde(default)]
+    pub started_under: uuid::Uuid,
 }
 
 impl PendingWebAuthnChallenge {

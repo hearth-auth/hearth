@@ -107,7 +107,7 @@ impl EmbeddedIdentityEngine {
         };
         stored.discoverable = discoverable;
 
-        self.insert_passkey(realm_id, user_id, &stored)?;
+        self.insert_passkey(realm_id, user_id, &stored, pending.started_under)?;
 
         self.record_audit(
             realm_id,
@@ -129,6 +129,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        access_generation: uuid::Uuid,
         options: &RegistrationOptions,
     ) -> Result<Vec<u8>, IdentityError> {
         self.require_mfa_method(realm_id, "webauthn")?;
@@ -143,6 +144,7 @@ impl EmbeddedIdentityEngine {
             user_id: Some(user_id.clone()),
             ceremony_type: CeremonyType::Registration,
             created_at: now,
+            started_under: access_generation,
         };
         webauthn::seal_challenge(&self.web_cookie_secret()?, &pending)
     }
@@ -166,6 +168,7 @@ impl EmbeddedIdentityEngine {
             user_id: user_id.cloned(),
             ceremony_type: CeremonyType::Authentication,
             created_at: now,
+            started_under: uuid::Uuid::nil(),
         };
         webauthn::seal_challenge(&self.web_cookie_secret()?, &pending)
     }
