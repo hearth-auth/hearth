@@ -914,6 +914,9 @@ the file write.
   is refused when it is made: back up the realms in several archives. An
   archive with PAX headers is refused, so pack one that you unpacked again with
   `tar --format=gnu`, and compress it without `zstd --long` or `--ultra`.
+  The unpacked size of an archive has no limit: a small archive can unpack to
+  many records and keep one core busy for a long time. Its memory stays bounded.
+  So restore only archives that you trust.
 - **One extra SST file** per backup, which normal compaction merges.
 
 The snapshot is **single-node**: it is the state of the node that runs the

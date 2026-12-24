@@ -9,7 +9,7 @@ use crate::rbac::registry::{classify_scope_string, ScopeKind};
 use crate::rbac::seed;
 use crate::rbac::types::{
     Group, GroupId, GroupMember, Permission, PermissionRecord, PermissionStatus, ProtectedResource,
-    Role, RoleId, RoleSpec, RoleStatus, Scope, ScopeSpec,
+    Role, RoleId, RoleSpec, RoleStatus, ScopeSpec,
 };
 use crate::storage::existing_or_created;
 
@@ -23,16 +23,15 @@ impl LifecycleEngine for EmbeddedRbacEngine {
         org_id: &OrganizationId,
         user_id: &UserId,
     ) -> Result<usize, RbacError> {
-        let of_org = |scope: &Scope| matches!(scope, Scope::Org { org_id: held } if held == org_id);
         let mut removed = 0usize;
         for assignment in self.list_user_assignments(realm_id, user_id)? {
-            if of_org(&assignment.scope) {
+            if assignment.scope.is_in(org_id) {
                 self.unassign_role(realm_id, &assignment.id)?;
                 removed += 1;
             }
         }
         for grant in self.load_user_permissions(realm_id, user_id)? {
-            if of_org(&grant.scope) {
+            if grant.scope.is_in(org_id) {
                 self.revoke_user_permission(realm_id, user_id, &grant.permission, &grant.scope)?;
                 removed += 1;
             }
@@ -50,6 +49,24 @@ impl LifecycleEngine for EmbeddedRbacEngine {
         if users.is_empty() {
             return Ok(Vec::new());
         }
+        let mut held = Vec::new();
+        for user_id in users {
+            for assignment in self.list_user_assignments(realm_id, user_id)? {
+                if assignment.scope.is_in(org_id) {
+                    held.extend(Self::assignment_keys(&assignment));
+                }
+            }
+            for grant in self.load_user_permissions(realm_id, user_id)? {
+                if grant.scope.is_in(org_id) {
+                    held.extend(Self::user_permission_keys(
+                        realm_id,
+                        user_id,
+                        &grant.permission,
+                        &grant.scope,
+                    ));
+                }
+            }
+        }
         let users: HashSet<String> = users.iter().map(|u| u.as_uuid().to_string()).collect();
         let prefix = keys::org_extra_role_org_scan_prefix(realm_id, org_id);
         let end = keys::prefix_end(&prefix);
@@ -60,6 +77,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                 .and_then(|rest| rest.split(':').next())
                 .is_some_and(|user| users.contains(user))
         });
+        rows.append(&mut held);
         Ok(rows)
     }
 
@@ -84,11 +102,8 @@ impl LifecycleEngine for EmbeddedRbacEngine {
         }
 
         for grant in self.load_user_permissions(realm_id, user_id)? {
-            let name = grant.permission.as_str();
-            let rows = [
-                keys::encode_user_permission(realm_id, user_id, &grant.scope, name),
-                keys::encode_user_permission_by_perm(realm_id, name, &grant.scope, user_id),
-            ];
+            let rows =
+                Self::user_permission_keys(realm_id, user_id, &grant.permission, &grant.scope);
             self.store.write_batch(realm_id, &[], &rows)?;
         }
 
