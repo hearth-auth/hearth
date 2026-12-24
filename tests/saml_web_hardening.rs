@@ -136,13 +136,19 @@ fn cert_der_to_pem(der: &[u8]) -> String {
 }
 
 fn send(app: &axum::Router, req: Request<Body>) -> axum::http::Response<Body> {
-    let fut = app.clone().oneshot(req);
+    let answer_and_mails = async {
+        let response = app.clone().oneshot(req).await.expect("router response");
+        tokio::task::spawn_blocking(|| ())
+            .await
+            .expect("earlier jobs, such as mails, are done");
+        response
+    };
     tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
         .enable_all()
         .build()
         .unwrap()
-        .block_on(fut)
-        .expect("router response")
+        .block_on(answer_and_mails)
 }
 
 fn urlencoding_lite(s: &str) -> String {
