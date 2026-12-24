@@ -524,7 +524,7 @@ impl ControlPlane {
             journal.recording = true;
             journal.ops.clear();
         }
-        let scanned = self.scan(storage, epoch);
+        let scanned = Self::scan(storage, epoch);
         #[cfg(test)]
         {
             let hook = lock(&self.scan_hook).clone();
@@ -540,7 +540,7 @@ impl ControlPlane {
         scanned
     }
 
-    fn scan(&self, storage: &dyn StorageEngine, epoch: u64) -> Result<Scan, IdentityError> {
+    fn scan(storage: &dyn StorageEngine, epoch: u64) -> Result<Scan, IdentityError> {
         let realms = Self::scan_realms(storage)?;
         let mut realm_status = HashMap::new();
         let mut session_limits = HashMap::new();
