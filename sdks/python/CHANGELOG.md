@@ -4,6 +4,14 @@ All notable changes to `hearth-python` are documented here.
 
 ## [Unreleased]
 
+### Security
+- **Dependency minimums raised to patched versions** — the floors for `cryptography`
+  (`>=50.0.0`), `pyjwt[crypto]` (`>=2.15.0`), `anyio` (`>=4.14.2`) and `pydantic` (`>=2.4`),
+  and for the optional extras `starlette` (`>=1.3.1`, pinned directly as FastAPI's transitive
+  HTTP core) and `django` (`>=5.2.20`), now exclude every release carrying a published
+  advisory in the previously allowed range. Each floor is the *lowest* patched version, not
+  the newest. The test suite passes on Python 3.11 resolved against these minimums.
+
 ### Changed
 - **The realm is given by its name, and every call goes under the issuer.** `base_url` may be the
   realm issuer Hearth advertises (e.g. `https://hearth.example.com/realms/acme`) or the server

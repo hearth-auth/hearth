@@ -4,7 +4,7 @@
 
 Official PHP SDK for [Hearth](https://github.com/hearth-auth/hearth) — a single-binary OIDC identity provider with claims-based RBAC.
 
-**PHP ≥ 8.1 · Laravel 10/11/12 · PSR-7/15/18**
+**PHP ≥ 8.2 · Laravel 10/11/12 · PSR-7/15/18**
 
 ---
 
@@ -23,7 +23,7 @@ Official PHP SDK for [Hearth](https://github.com/hearth-auth/hearth) — a singl
 
 | Requirement | Version |
 |-------------|---------|
-| PHP | ≥ 8.1 |
+| PHP | ≥ 8.2 |
 | `ext-sodium` | bundled with PHP 7.2+ |
 | `ext-json` | bundled with PHP 8.x |
 | Hearth server | any |
@@ -52,7 +52,7 @@ composer require hearth-auth/php-sdk:^1.0
 
 | SDK version | Minimum PHP | Minimum Hearth server |
 |-------------|-------------|----------------------|
-| 1.0.x       | 8.1         | 1.0.0                |
+| 1.0.x       | 8.2         | 1.0.0                |
 
 For Laravel, also install the framework adapter dependencies (if not already present):
 
