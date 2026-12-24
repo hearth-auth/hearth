@@ -22,14 +22,14 @@ fn entries_under(
     out
 }
 
-fn outbox_users(engine: &EmbeddedIdentityEngine, realm: &RealmId) -> Vec<UserId> {
+pub(super) fn outbox_users(engine: &EmbeddedIdentityEngine, realm: &RealmId) -> Vec<UserId> {
     entries_under(engine, realm, si::OUTBOX_PREFIX)
         .iter()
         .map(|(k, _)| si::outbox_user(k).expect("outbox key"))
         .collect()
 }
 
-fn merge_all(engine: &EmbeddedIdentityEngine, realm: &RealmId, step: usize) {
+pub(super) fn merge_all(engine: &EmbeddedIdentityEngine, realm: &RealmId, step: usize) {
     for _ in 0..10_000 {
         if engine.merge_search_outbox(realm, step).expect("merge") == 0 {
             return;
@@ -38,7 +38,7 @@ fn merge_all(engine: &EmbeddedIdentityEngine, realm: &RealmId, step: usize) {
     panic!("the merge does not end");
 }
 
-fn assert_index_matches_records(engine: &EmbeddedIdentityEngine, realm: &RealmId) {
+pub(super) fn assert_index_matches_records(engine: &EmbeddedIdentityEngine, realm: &RealmId) {
     let users: Vec<User> = entries_under(engine, realm, &keys::user_id_scan_prefix())
         .iter()
         .map(|(_, v)| EmbeddedIdentityEngine::deserialize_user(v).expect("user"))
@@ -104,7 +104,7 @@ fn create(engine: &EmbeddedIdentityEngine, realm: &RealmId, email: &str, name: &
         .expect("create user")
 }
 
-fn rename(engine: &EmbeddedIdentityEngine, realm: &RealmId, user: &User, name: &str) {
+pub(super) fn rename(engine: &EmbeddedIdentityEngine, realm: &RealmId, user: &User, name: &str) {
     engine
         .update_user(
             realm,

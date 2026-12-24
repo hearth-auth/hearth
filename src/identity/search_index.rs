@@ -9,7 +9,10 @@ pub(crate) const OUTBOX_PREFIX: &[u8] = b"usr:srch:ob:";
 pub(crate) const FORWARD_PREFIX: &[u8] = b"usr:srch:fwd:";
 pub(crate) const DOC_PREFIX: &[u8] = b"usr:srch:doc:";
 pub(crate) const SEQ_KEY: &[u8] = b"usr:srch:seq";
+pub(crate) const GENERATION_KEY: &[u8] = b"usr:srch:gen";
 pub(crate) const POSTING_PREFIX: &[u8] = b"usr:srch:p:";
+
+pub(crate) const MAX_WRITE_BYTES: usize = 256 * 1024;
 
 pub(crate) const TRIGRAM_LEN: usize = 12;
 const BUCKET_BITS: u32 = 16;
@@ -88,6 +91,12 @@ pub(crate) fn doc_key(docid: u64) -> Vec<u8> {
     let mut key = DOC_PREFIX.to_vec();
     key.extend_from_slice(&docid.to_be_bytes());
     key
+}
+
+pub(crate) fn next_generation(current: Option<&[u8]>) -> Vec<u8> {
+    let current = current.and_then(|bytes| <[u8; 8]>::try_from(bytes).ok());
+    let next = current.map_or(1, |bytes| u64::from_be_bytes(bytes).wrapping_add(1));
+    next.to_be_bytes().to_vec()
 }
 
 pub(crate) fn new_outbox_key(user_id: &UserId) -> Vec<u8> {
@@ -194,12 +203,12 @@ impl PostingBlock {
         }
     }
 
-    pub(crate) fn insert(&mut self, offset: u16) {
-        self.offsets.insert(offset);
+    pub(crate) fn insert(&mut self, offset: u16) -> bool {
+        self.offsets.insert(offset)
     }
 
-    pub(crate) fn remove(&mut self, offset: u16) {
-        self.offsets.remove(&offset);
+    pub(crate) fn remove(&mut self, offset: u16) -> bool {
+        self.offsets.remove(&offset)
     }
 
     pub(crate) fn is_empty(&self) -> bool {

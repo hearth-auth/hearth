@@ -356,6 +356,10 @@ so that no message a node builds exceeds what its peers accept (`src/cluster/wir
 | One replicated write | 4 MiB (estimated before proposing) | A larger write is refused up front, on the leader or a follower, instead of stalling replication. |
 | One `AppendEntries` batch | 2 MiB | openraft batches up to 300 entries; a batch over 2 MiB is cut and the rest sent next (openraft's partial success). An entry over 2 MiB travels alone. |
 | Snapshot chunk | 4 MiB | A snapshot of any size is sent in chunks. |
+| One write of the user-search index | 256 KiB | A merge after an import or a restore is sent in several writes. |
+
+Each send to a follower must be answered within 250 ms. An entry that needs longer is sent again and
+again, and nothing after it is copied. Plan the links between nodes for your largest single write.
 
 Earlier builds sent JSON, where a byte string costs ~3.6 bytes per byte, under tonic's default
 4 MiB limit: a follower more than ~1 MiB behind, a single write over ~1 MiB, or any snapshot over
