@@ -401,6 +401,10 @@ retries = 2
 fail-fast = false
 ```
 
+Tests reach no outside service: the setup script `scripts/tests-without-network.sh` gives every
+test, and every server that a test starts, a proxy address where nobody answers. Servers on
+`localhost` stay reachable. A test that needs the answer of a service brings its own stand-in.
+
 ### Bacon Configuration
 
 ```toml
