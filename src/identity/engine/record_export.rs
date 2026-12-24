@@ -164,7 +164,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
         if exists && !overwrite {
             return Ok(ImportOutcome::Skipped);
         }
-        let bytes = self.sealed_idp(idp)?;
+        let bytes = self.sealed_idp(realm_id, &key, idp)?;
         self.storage
             .put(realm_id, &key, &bytes)
             .map_err(Self::storage_err)?;

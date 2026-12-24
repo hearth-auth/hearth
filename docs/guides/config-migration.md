@@ -216,8 +216,14 @@ chain, provider sign-ins and webhook signatures do not change.
 
 Earlier versions did not wrap identity providers and webhooks. The first start of this version with a
 KEK wraps the ones it finds and logs how many. Backups and copies of the data directory that were made
-before still hold them without this wrap (the store's own encryption covers them). The rotation needs one restart. It is supported on a single node only:
-in cluster mode Hearth refuses to start with `HEARTH_PREVIOUS_KEK` set.
+before still hold them without this wrap (the store's own encryption covers them).
+
+The KEK protects against somebody who reads the disk, not against somebody who can write to it: a
+provider or webhook that lies in the store without the wrap is still accepted, and wrapped at the
+next start.
+
+The rotation needs one restart. It is supported on a single node only: in cluster mode Hearth
+refuses to start with `HEARTH_PREVIOUS_KEK` set.
 
 1. Make a backup (see the [Backup guide](./backup.md)).
 2. Generate a new KEK: `openssl rand -hex 32`.
