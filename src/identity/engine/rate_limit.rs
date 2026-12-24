@@ -11,7 +11,7 @@ use crate::identity::types::Realm;
 
 use super::{audit_metadata, AuditGap, EmbeddedIdentityEngine};
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct AttemptTracker {
     pub(super) failed_count: u32,
     pub(super) last_failure_micros: i64,
@@ -35,6 +35,12 @@ impl AttemptTracker {
         self.failed_count = self.failed_count.saturating_add(1);
         self.last_failure_micros = now;
     }
+}
+
+pub(super) struct PasswordGuess {
+    pub(super) attempt_count: u32,
+    pub(super) max_attempts: u32,
+    pub(super) lockout_micros: i64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -182,15 +188,16 @@ impl EmbeddedIdentityEngine {
                 Ok(r) => r,
                 Err(_) => continue,
             };
-            if keys::is_system_realm(realm.id()) {
-                continue;
-            }
-            self.restore_realm_attempt_trackers(realm.id(), now);
+            self.restore_realm_attempt_trackers(realm.id(), now)?;
         }
         Ok(())
     }
 
-    fn restore_realm_attempt_trackers(&self, realm_id: &RealmId, now: i64) {
+    fn restore_realm_attempt_trackers(
+        &self,
+        realm_id: &RealmId,
+        now: i64,
+    ) -> Result<(), IdentityError> {
         let user_key = |key: fn(&RealmId, &UserId) -> String| {
             move |suffix: &str| {
                 let uuid = uuid::Uuid::parse_str(suffix).ok()?;
@@ -198,7 +205,7 @@ impl EmbeddedIdentityEngine {
             }
         };
 
-        let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
+        let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id)?;
         self.restore_tracker_rows(
             realm_id,
             &keys::attempt_tracker_scan_prefix(),
@@ -268,6 +275,7 @@ impl EmbeddedIdentityEngine {
                 ))
             },
         );
+        Ok(())
     }
 
     fn restore_tracker_rows<T>(
@@ -303,82 +311,93 @@ impl EmbeddedIdentityEngine {
         format!("{}:{}", realm_id.as_uuid(), user_id.as_uuid())
     }
 
-    pub(super) fn check_rate_limit(
+    pub(super) fn claim_password_guess(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-    ) -> Result<(), IdentityError> {
-        let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
-        let key = Self::tracker_key(realm_id, user_id);
-        let trackers = self.attempt_trackers.lock_unpoisoned();
-        if let Some(tracker) = trackers.get(&key) {
-            if tracker.failed_count >= max_attempts {
-                let now = self.clock.now().as_micros();
-                let elapsed = now - tracker.last_failure_micros;
-                if elapsed < lockout_micros {
-                    return Err(IdentityError::RateLimited);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn record_failed_attempt(&self, realm_id: &RealmId, user_id: &UserId) -> u32 {
-        let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id);
-        let key = Self::tracker_key(realm_id, user_id);
+    ) -> Result<PasswordGuess, IdentityError> {
+        let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id)?;
         let now = self.clock.now().as_micros();
         let mut trackers = self.attempt_trackers.lock_unpoisoned();
-        let tracker = trackers.entry(key).or_insert(AttemptTracker {
-            failed_count: 0,
-            last_failure_micros: now,
-        });
+        let tracker = trackers
+            .entry(Self::tracker_key(realm_id, user_id))
+            .or_default();
+        if remaining_lockout(tracker, max_attempts, lockout_micros, now).is_some() {
+            return Err(IdentityError::RateLimited);
+        }
         tracker.count_failure(max_attempts, lockout_micros, now);
-        let count = tracker.failed_count;
-        drop(trackers);
+        Ok(PasswordGuess {
+            attempt_count: tracker.failed_count,
+            max_attempts,
+            lockout_micros,
+        })
+    }
 
-        let wal_key = keys::encode_attempt_tracker(user_id);
-        let blob = RateTrackerBlob {
-            failed_count: u64::from(count),
-            last_failure_micros: now,
-            recent_micros: Vec::new(),
-        };
-        if let Ok(bytes) = serde_json::to_vec(&blob) {
-            if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
-                tracing::warn!(error = %e, "failed to persist rate-limit tracker");
+    pub(super) fn give_back_password_guess(&self, realm_id: &RealmId, user_id: &UserId) {
+        let key = Self::tracker_key(realm_id, user_id);
+        let mut trackers = self.attempt_trackers.lock_unpoisoned();
+        if let Some(tracker) = trackers.get_mut(&key) {
+            tracker.failed_count = tracker.failed_count.saturating_sub(1);
+            if tracker.failed_count == 0 {
+                trackers.remove(&key);
             }
         }
-
-        count
+        drop(trackers);
+        self.store_password_guesses(realm_id, user_id);
     }
 
     pub(super) fn clear_attempts(&self, realm_id: &RealmId, user_id: &UserId) {
         let key = Self::tracker_key(realm_id, user_id);
-        let mut trackers = self.attempt_trackers.lock_unpoisoned();
-        trackers.remove(&key);
-        drop(trackers);
+        self.attempt_trackers.lock_unpoisoned().remove(&key);
+        self.store_password_guesses(realm_id, user_id);
+    }
 
-        let wal_key = keys::encode_attempt_tracker(user_id);
-        if let Err(e) = self.storage.delete_node_local(realm_id, &wal_key) {
-            tracing::warn!(error = %e, "failed to clear persisted rate-limit tracker");
+    pub(super) fn store_password_guesses(&self, realm_id: &RealmId, user_id: &UserId) {
+        let key = Self::tracker_key(realm_id, user_id);
+        let guesses = || self.attempt_trackers.lock_unpoisoned().get(&key).cloned();
+        let row = keys::encode_attempt_tracker(user_id);
+        let mut current = guesses();
+        loop {
+            let stored = match &current {
+                None => self.storage.delete_node_local(realm_id, &row),
+                Some(tracker) => {
+                    let blob = RateTrackerBlob {
+                        failed_count: u64::from(tracker.failed_count),
+                        last_failure_micros: tracker.last_failure_micros,
+                        recent_micros: Vec::new(),
+                    };
+                    let Ok(bytes) = serde_json::to_vec(&blob) else {
+                        return;
+                    };
+                    self.storage.put_node_local(realm_id, &row, &bytes)
+                }
+            };
+            if let Err(e) = stored {
+                tracing::warn!(error = %e, "failed to persist rate-limit tracker");
+                return;
+            }
+            let written = std::mem::replace(&mut current, guesses());
+            if written == current {
+                return;
+            }
         }
     }
 
-    pub(super) fn effective_rate_limit(&self, realm_id: &RealmId) -> (u32, i64) {
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
-            let max = realm
-                .config()
-                .max_failed_logins
-                .unwrap_or(self.config.rate_limit.max_failed_attempts);
-            let dur = realm
-                .config()
-                .lockout_duration_micros
-                .unwrap_or(self.config.rate_limit.lockout_duration_micros);
-            return (max, dur);
-        }
-        (
-            self.config.rate_limit.max_failed_attempts,
-            self.config.rate_limit.lockout_duration_micros,
-        )
+    pub(super) fn effective_rate_limit(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(u32, i64), IdentityError> {
+        let realm = self.get_realm(realm_id)?;
+        let config = realm.as_ref().map(Realm::config);
+        let limits = &self.config.rate_limit;
+        Ok((
+            config
+                .and_then(|config| config.max_failed_logins)
+                .unwrap_or(limits.max_failed_attempts),
+            config
+                .and_then(|config| config.lockout_duration_micros)
+                .unwrap_or(limits.lockout_duration_micros),
+        ))
     }
 
     pub(super) fn ip_login_tracker_key(realm_id: &RealmId, ip: &str) -> String {

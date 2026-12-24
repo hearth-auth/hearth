@@ -623,3 +623,106 @@ async fn a_full_server_refuses_an_invited_person_and_leaves_the_link_valid() {
     assert!(joined.body.contains("joined Harbour"), "{}", joined.body);
     assert!(rig.opens(NEW));
 }
+
+#[tokio::test]
+async fn a_registration_from_the_sign_in_page_of_an_app_leads_back_to_the_app() {
+    const APP: &str = "/ui/realms/acme/oauth/authorize?client_id=app1&state=a%26b";
+    let rig = rig();
+    let mut browser = Browser::default();
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("return_to", APP)
+        .finish();
+
+    let form = format!("/ui/realms/acme/register?{query}");
+    let form = browser.send(&rig, "GET", &form, &[]).await;
+    let back = format!("href=\"/ui/realms/acme/login?{query}\"");
+    assert!(form.body.contains(&back), "{}", form.body);
+    let csrf = hidden(&form.body, "_csrf");
+    let fields = [
+        ("email", OWNER),
+        ("first_name", "Ada"),
+        ("last_name", "Example"),
+        ("password", REGISTERED),
+        ("password_confirm", REGISTERED),
+        ("_csrf", csrf.as_str()),
+    ];
+    let sent = browser
+        .send(&rig, "POST", "/ui/realms/acme/register", &fields)
+        .await;
+    assert_eq!(sent.status, StatusCode::SEE_OTHER, "{}", sent.body);
+    let token = rig.token_of_mail(1).await;
+    let page = browser.open(&rig, &token).await;
+    let done = browser.confirm(&rig, &page, &[]).await;
+    assert_eq!(done.status, StatusCode::OK);
+    assert!(done.body.contains(&back), "{}", done.body);
+
+    let login = format!("/ui/realms/acme/login?{query}");
+    let login = browser.send(&rig, "GET", &login, &[]).await;
+    let (csrf, return_to) = (
+        hidden(&login.body, "_csrf"),
+        hidden(&login.body, "return_to"),
+    );
+    let return_to = return_to.replace("&#38;", "&").replace("&amp;", "&");
+    let fields = [
+        ("email", OWNER),
+        ("password", REGISTERED),
+        ("_csrf", csrf.as_str()),
+        ("return_to", return_to.as_str()),
+    ];
+    let signed_in = browser
+        .send(&rig, "POST", "/ui/realms/acme/login", &fields)
+        .await;
+    let target = format!("content=\"0;url={}\"", APP.replace('&', "&amp;"));
+    assert!(signed_in.body.contains(&target), "{}", signed_in.body);
+}
+
+#[tokio::test]
+async fn a_registration_page_does_not_remember_an_address_outside_the_server() {
+    let rig = rig();
+    let mut browser = Browser::default();
+    let page = "/ui/realms/acme/register?return_to=https%3A%2F%2Fevil.example%2F";
+    let form = browser.send(&rig, "GET", page, &[]).await;
+    assert_eq!(form.status, StatusCode::OK);
+    assert!(!form.body.contains("evil.example"), "{}", form.body);
+    assert!(
+        !form.cookies.iter().any(|line| line.contains("evil")),
+        "{:?}",
+        form.cookies
+    );
+}
+
+#[tokio::test]
+async fn a_later_registration_without_an_app_does_not_lead_to_the_earlier_app() {
+    let rig = rig();
+    let mut browser = Browser::default();
+    let old = "/ui/realms/acme/register?return_to=%2Fui%2Fconsents";
+    let form = browser.send(&rig, "GET", old, &[]).await;
+    assert!(form.cookies.iter().any(|line| line.contains("consents")));
+
+    browser.register(&rig, OWNER).await;
+    let token = rig.token_of_mail(1).await;
+    let page = browser.open(&rig, &token).await;
+    let done = browser.confirm(&rig, &page, &[]).await;
+    assert_eq!(done.status, StatusCode::OK);
+    assert!(!done.body.contains("consents"), "{}", done.body);
+}
+
+#[tokio::test]
+async fn the_link_that_reloads_an_expired_registration_form_keeps_the_way_back() {
+    let rig = rig();
+    let mut browser = Browser::default();
+    let page = "/ui/realms/acme/register?return_to=%2Fui%2Fconsents";
+    browser.send(&rig, "GET", page, &[]).await;
+    let form = [
+        ("email", OWNER),
+        ("password", REGISTERED),
+        ("password_confirm", REGISTERED),
+        ("_csrf", "expired"),
+    ];
+    let refused = browser
+        .send(&rig, "POST", "/ui/realms/acme/register", &form)
+        .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let link = format!("href=\"{page}\"");
+    assert!(refused.body.contains(&link), "{}", refused.body);
+}

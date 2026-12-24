@@ -99,6 +99,33 @@ impl EmbeddedIdentityEngine {
         Ok(purge)
     }
 
+    pub(super) fn sweep_retiring_keys(
+        &self,
+        realm_id: &RealmId,
+        now_secs: u64,
+    ) -> Result<u64, IdentityError> {
+        let _ending = crate::storage::ending_access();
+        let mut deleted = 0;
+        for family in [KeyFamily::Ed25519, KeyFamily::IdTokenRs256] {
+            let purge = self.retiring_rows_to_purge(realm_id, family, Some(now_secs))?;
+            if purge.rows.is_empty() {
+                continue;
+            }
+            let mut unmarked = Vec::new();
+            for kid in purge.kids {
+                if !self.key_is_recorded_retired(realm_id, family, &kid)? {
+                    unmarked.push(kid);
+                }
+            }
+            let marks = Self::retired_record_puts(realm_id, family, &unmarked, now_secs);
+            self.storage
+                .write_batch(&keys::system_realm_id(), &marks, &purge.rows)
+                .map_err(Self::storage_err)?;
+            deleted += purge.rows.len() as u64;
+        }
+        Ok(deleted)
+    }
+
     pub(super) fn retiring_key_is_live(
         &self,
         realm_id: &RealmId,

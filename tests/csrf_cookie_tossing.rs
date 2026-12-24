@@ -357,3 +357,56 @@ async fn single_csrf_cookie_still_passes_the_guard() {
         "a single matching hearth_ui_csrf cookie was rejected on the header path"
     );
 }
+
+async fn status_of_account_page(rig: &Rig, cookie: String) -> StatusCode {
+    let request = Request::builder()
+        .uri("/ui/account")
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .expect("test invariant");
+    let answer = rig.app.clone().oneshot(request).await;
+    answer.expect("test invariant").status()
+}
+
+#[tokio::test]
+async fn two_session_cookies_count_as_no_session() {
+    let rig = build_rig();
+    let genuine = cookie_header(&rig, &[]);
+    assert_eq!(
+        status_of_account_page(&rig, genuine.clone()).await,
+        StatusCode::OK
+    );
+    for cookies in [
+        format!("{genuine}; hearth_ui_session=planted"),
+        format!("hearth_ui_session=planted; {genuine}"),
+        format!("{genuine}; {genuine}"),
+    ] {
+        assert_eq!(
+            status_of_account_page(&rig, cookies.clone()).await,
+            StatusCode::SEE_OTHER,
+            "{cookies}"
+        );
+    }
+}
+
+#[test]
+fn a_cookie_that_is_sent_twice_has_no_value() {
+    use hearth::protocol::web::auth::{
+        cookie_value_from_headers, CSRF_COOKIE, MFA_OTP_COOKIE, MFA_PENDING_COOKIE, SESSION_COOKIE,
+    };
+    for name in [
+        SESSION_COOKIE,
+        CSRF_COOKIE,
+        MFA_PENDING_COOKIE,
+        MFA_OTP_COOKIE,
+    ] {
+        let mut headers = axum::http::HeaderMap::new();
+        let mut add = |line: String| {
+            headers.append(header::COOKIE, line.parse().expect("cookie line"));
+            cookie_value_from_headers(&headers, name).map(str::to_string)
+        };
+        assert_eq!(add(format!("{name}2=x; {name}=a")).as_deref(), Some("a"));
+        assert_eq!(add(format!("{name}=b")), None, "{name}");
+        assert_eq!(add(format!("{name}=c")), None, "{name}");
+    }
+}

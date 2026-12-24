@@ -1245,3 +1245,20 @@ fn a_stored_retention_above_todays_limit_deletes_nothing() {
     let cutoff = crate::audit::retention_cutoff(u32::MAX, clock.now());
     assert_eq!(engine.prune_before(&realm_id, cutoff).expect("prune"), 0);
 }
+
+#[test]
+fn the_configured_retention_of_the_system_realm_applies_only_there() {
+    let (_dir, storage, _) = kek_storage();
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(0)));
+    let days = |configured: Option<u32>| {
+        let engine = EmbeddedAuditEngine::new(Arc::clone(&storage) as _, Arc::clone(&clock) as _)
+            .with_system_retention_days(configured);
+        [RealmId::system(), RealmId::generate()].map(|realm| {
+            let config = engine.get_retention_config(&realm).expect("retention");
+            config.retention_days
+        })
+    };
+    assert_eq!(days(None), [90, 90]);
+    assert_eq!(days(Some(365)), [365, 90]);
+    assert_eq!(days(Some(0)), [0, 90]);
+}

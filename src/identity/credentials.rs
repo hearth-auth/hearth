@@ -376,6 +376,8 @@ fn scrypt_params_within(parsed: &PasswordHash<'_>) -> Result<(), IdentityError> 
 static OVER_CEILING_SECRET_HASH_LOGGED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+pub(crate) const BCRYPT_MAX_BYTES: usize = 72;
+
 fn bcrypt_cost_within_limit(hash_str: &str) -> Result<(), IdentityError> {
     let Some(rest) = hash_str.get(4..) else {
         return Ok(());

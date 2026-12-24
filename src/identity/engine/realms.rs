@@ -21,9 +21,9 @@ use super::retired_keys::KeyFamily;
 use super::{audit_metadata, control, EmbeddedIdentityEngine};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct StoredSlugReservation {
+pub(in crate::identity) struct StoredSlugReservation {
     pub(super) slug: String,
-    pub(super) expires_at_micros: i64,
+    pub(in crate::identity) expires_at_micros: i64,
 }
 
 impl EmbeddedIdentityEngine {
@@ -32,7 +32,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         method: &'static str,
     ) -> Result<(), IdentityError> {
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
+        if let Some(realm) = self.get_realm(realm_id)? {
             if !realm.config().allows_auth_method(method) {
                 return Err(IdentityError::AuthMethodNotAllowed { method });
             }

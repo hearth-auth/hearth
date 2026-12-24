@@ -82,7 +82,7 @@ impl EmbeddedIdentityEngine {
 
         let signing_key = self.issuing_key(realm_id)?;
         let (access_ttl_secs, refresh_ttl_secs) =
-            self.token_ttl_within(realm_id, &session, self.clock.now());
+            self.token_ttl_within(realm_id, &session, self.clock.now())?;
         let (new_access_claims, new_refresh_claims) = self.rotated_token_claims(
             realm_id,
             fid,

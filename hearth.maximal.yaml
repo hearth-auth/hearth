@@ -135,6 +135,7 @@ security:
      dashboard, billing, security, webhook, callback, oauth, oidc,
      saml, scim]
   slug_cooldown_days: 30                    # re-registration cooldown
+  system_realm_audit_retention_days: 365    # operators' audit log; default 90, 0 = for ever
   max_act_chain_depth: 3                    # RFC 8693 act-chain ceiling, 1-32
 
   # --- Key material (all 64-char lowercase hex; openssl rand -hex 32) --------

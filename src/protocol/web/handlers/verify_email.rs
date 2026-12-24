@@ -327,10 +327,10 @@ async fn verify_email_impl(
     match verified {
         Ok(_) => {
             let mut login_url = format!("{action_prefix}/login");
-            let provider_return = (origin == VerificationOrigin::SameBrowser)
-                .then(|| link_token::federated_return_query(headers))
+            let kept_return = (origin == VerificationOrigin::SameBrowser)
+                .then(|| link_token::return_query(headers))
                 .flatten();
-            if let Some(query) = provider_return {
+            if let Some(query) = kept_return {
                 login_url = format!("{login_url}?{query}");
             }
             let mut tmpl = VerifyOkTemplate::new(

@@ -524,7 +524,7 @@ impl ControlPlane {
             journal.recording = true;
             journal.ops.clear();
         }
-        let scanned = self.scan(storage, epoch);
+        let scanned = Self::scan(storage, epoch);
         #[cfg(test)]
         {
             let hook = lock(&self.scan_hook).clone();
@@ -540,7 +540,7 @@ impl ControlPlane {
         scanned
     }
 
-    fn scan(&self, storage: &dyn StorageEngine, epoch: u64) -> Result<Scan, IdentityError> {
+    fn scan(storage: &dyn StorageEngine, epoch: u64) -> Result<Scan, IdentityError> {
         let realms = Self::scan_realms(storage)?;
         let mut realm_status = HashMap::new();
         let mut session_limits = HashMap::new();
@@ -561,7 +561,7 @@ impl ControlPlane {
             epoch,
             realm_status,
             session_limits,
-            revoked_jti: self.scan_revoked_jtis(storage, &realm_ids)?,
+            revoked_jti: Self::scan_revoked_jtis(storage, &realm_ids)?,
             blocked_jkt: Self::scan_blocked_jkts(storage, &realm_ids)?,
         })
     }
@@ -599,11 +599,9 @@ impl ControlPlane {
     }
 
     fn scan_revoked_jtis(
-        &self,
         storage: &dyn StorageEngine,
         realms: &[RealmId],
     ) -> Result<HashMap<String, i64>, IdentityError> {
-        let now_secs = self.clock.now().as_micros() / 1_000_000;
         let prefix = keys::revoked_jti_scan_prefix();
         let end = keys::prefix_end(&prefix);
         let mut map = HashMap::new();
@@ -613,9 +611,6 @@ impl ControlPlane {
                 .map_err(|e| IdentityError::Storage(Box::new(e)))?;
             for entry in entries {
                 let exp = decode_revoked_jti_expiry(&entry.value);
-                if exp != i64::MAX && now_secs >= exp {
-                    continue;
-                }
                 let jti = String::from_utf8_lossy(entry.key.get(prefix.len()..).unwrap_or(&[]));
                 map.insert(revoked_jti_cache_key(realm, &jti), exp);
             }

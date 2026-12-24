@@ -52,6 +52,7 @@ pub(crate) use adapter::cluster_to_storage_err;
 pub use adapter::{is_not_leader, ClusterStorageAdapter};
 pub use membership::MembershipChange;
 
+pub(crate) use clock_offset::CLOCK_OFFSET_LIMIT_MICROS;
 use clock_offset::{min_in_flight_age, ClockOffset, ClockOffsetMonitor};
 use lag_monitor::{note_append_entries, run_lag_monitor, LogReach};
 

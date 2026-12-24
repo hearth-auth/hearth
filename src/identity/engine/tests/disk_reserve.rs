@@ -766,9 +766,29 @@ async fn the_cleanup_deletes_an_old_reservation_on_an_almost_full_disk() {
     assert!(matches!(refused, Err(StorageError::DiskFull)));
     let config = crate::identity::cleanup::CleanupConfig::default();
     let clock: &dyn Clock = w.clock.as_ref();
-    crate::identity::cleanup::sweep_expired(&w.realm, w.storage.as_ref(), clock, &config);
+    crate::identity::cleanup::sweep_expired(&w.realm, w.storage.as_ref(), clock, &config, &[]);
 
     assert_eq!(held(&w), None);
+}
+
+#[test]
+fn an_old_signing_key_is_deleted_on_an_almost_full_disk() {
+    let w = World::new();
+    let old = w.engine.get_or_load_realm_signing_key(&w.realm);
+    let old = old.expect("key").key_id().to_string();
+    w.engine
+        .rotate_realm_signing_key(&w.realm, 60)
+        .expect("rotate");
+    let system = keys::system_realm_id();
+    let mark = keys::encode_realm_retired_signing_kid(&w.realm, &old);
+    w.storage.delete(&system, &mark).expect("delete");
+    w.clock.advance(120 * 1_000_000);
+    w.set_free_space(ALMOST_FULL);
+
+    let swept = w.engine.sweep_expired(&w.realm).expect("sweep");
+
+    assert_eq!((swept.retired_keys_deleted, swept.errors), (1, 0));
+    assert_ne!(w.storage.get(&system, &mark).expect("get"), None);
 }
 
 #[test]

@@ -1,3 +1,4 @@
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use zeroize::Zeroizing;
@@ -13,6 +14,8 @@ use super::types::{
     WebhookDelivery, WebhookQuery, WebhookSubscription, MAX_DELIVERY_ATTEMPTS, MIN_SECRET_LEN,
 };
 use super::WebhookEngine;
+
+const ROWS_PER_DELETE: usize = 512;
 
 pub struct EmbeddedWebhookEngine {
     storage: Arc<dyn StorageEngine>,
@@ -81,6 +84,29 @@ impl EmbeddedWebhookEngine {
             return Ok(false);
         }
         Ok(self.storage.get(realm_id, &keys::sub_key(id))?.is_some())
+    }
+
+    fn delete_rows(&self, realm_id: &RealmId, prefix: &[u8]) -> Result<(), WebhookError> {
+        loop {
+            let mut rows: Vec<Vec<u8>> = Vec::new();
+            self.storage.visit_entries(
+                realm_id,
+                prefix,
+                &keys::prefix_end(prefix),
+                &mut |key, _| {
+                    rows.push(key.to_vec());
+                    if rows.len() < ROWS_PER_DELETE {
+                        ControlFlow::Continue(())
+                    } else {
+                        ControlFlow::Break(())
+                    }
+                },
+            )?;
+            if rows.is_empty() {
+                return Ok(());
+            }
+            self.storage.write_batch(realm_id, &[], &rows)?;
+        }
     }
 
     fn write_while_webhook_exists(
@@ -181,7 +207,8 @@ impl WebhookEngine for EmbeddedWebhookEngine {
         let key = keys::sub_key(id);
         self.get(realm_id, id)?;
         self.storage.delete(realm_id, &key)?;
-        Ok(())
+        self.delete_rows(realm_id, &keys::pending_scan_prefix_for_webhook(id))?;
+        self.delete_rows(realm_id, &keys::dlv_scan_prefix_for_webhook(id))
     }
 
     fn list(&self, query: &WebhookQuery) -> Result<Vec<WebhookSubscription>, WebhookError> {
@@ -477,6 +504,46 @@ mod tests {
         };
         let updated = engine.update(&realm, &sub.id, &update).expect("update");
         assert!(!updated.enabled);
+    }
+
+    #[test]
+    fn a_deleted_webhook_takes_its_deliveries_with_it() {
+        let engine = make_engine();
+        let realm = RealmId::generate();
+        let hook = || {
+            let request = CreateWebhookRequest {
+                realm_id: realm.clone(),
+                url: "https://example.com/hook".to_string(),
+                secret: "super-secret-key-16+".to_string(),
+                enabled: true,
+                event_filters: vec![],
+            };
+            engine.create(&request).expect("create").id
+        };
+        let (gone, kept) = (hook(), hook());
+        let at = Timestamp::from_micros(1_000_000);
+        for (id, n) in [(&gone, ROWS_PER_DELETE + 3), (&kept, 2)] {
+            for _ in 0..n {
+                let delivery = keys::dlv_key(id, at, &WebhookDeliveryId::generate());
+                engine.storage.put(&realm, &delivery, b"{}").expect("put");
+            }
+            let event = crate::core::AuditEventId::generate();
+            let pending = keys::pending_key(id, &event);
+            engine.storage.put(&realm, &pending, b"{}").expect("put");
+        }
+
+        engine.delete(&realm, &gone).expect("delete");
+
+        let count = |prefix: Vec<u8>| {
+            let rows = engine
+                .storage
+                .scan(&realm, &prefix, &keys::prefix_end(&prefix));
+            rows.expect("scan").len()
+        };
+        assert_eq!(count(keys::dlv_scan_prefix_for_webhook(&gone)), 0);
+        assert_eq!(count(keys::pending_scan_prefix_for_webhook(&gone)), 0);
+        assert_eq!(count(keys::dlv_scan_prefix_for_webhook(&kept)), 2);
+        assert_eq!(count(keys::pending_scan_prefix_for_webhook(&kept)), 1);
     }
 
     #[test]

@@ -404,7 +404,7 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let _ending = crate::storage::ending_access();
         let now_secs = self.clock.now().as_micros() / 1_000_000;
-        let (realm_access_ttl, _) = self.effective_token_ttl_secs(realm_id);
+        let (realm_access_ttl, _) = self.effective_token_ttl_secs(realm_id)?;
         let ttl = realm_access_ttl.max(self.config.token.access_token_ttl_secs);
         let cutoff_exp = now_secs.saturating_add(ttl);
         let cutoff_id = Self::audience_token_cutoff_id(resource_uri.as_str());
@@ -505,7 +505,7 @@ impl EmbeddedIdentityEngine {
             ),
         ];
         if let Some(parent_jti) = &grant.parent_token_jti {
-            let exp_secs = grant.expires_at.as_micros() / 1_000_000;
+            let exp_secs = grant.kept_until().as_micros() / 1_000_000;
             entries.push((
                 keys::encode_delegation_grant_parent_index(parent_jti, &grant.delegation_id),
                 exp_secs.to_le_bytes().to_vec(),

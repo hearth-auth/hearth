@@ -77,7 +77,8 @@ with the owning `RealmId`, except signing keys which live in the **system realm*
 | Magic link | `magic:link:{sha256_hex}` | SHA-256 of plaintext token. Removed by the cleanup after it expired |
 | Newest magic link of an address | `magic:newest:{sha256_of_email}` | Hash of the newest link; an older link of the address no longer signs in. Removed by the cleanup after that link expired |
 
-In every case, only the hash is persisted.  The plaintext token is returned to
+The cleanup removes each row after the link expired, and the deletion of the
+user removes the user's rows at once.  In every case, only the hash is persisted.  The plaintext token is returned to
 the user once via email, then discarded.
 
 ### 1.7 Organizations and Memberships
@@ -87,7 +88,7 @@ the user once via email, then discarded.
 | Organization record | `org:id:{org_uuid}` | JSON | Name, slug, description, status, config |
 | Membership (org→user) | `orgm:org:{org_uuid}:user:{user_uuid}` | JSON | Role, `invited_by`, `joined_at` |
 | Membership (user→org) | `orgm:user:{user_uuid}:org:{org_uuid}` | JSON | Bidirectional index for O(1) lookups |
-| Invitation | `orgi:id:{inv_uuid}` | JSON | **Invitee email address** (PII), `token_hash` (SHA-256), org_id, status, expires_at |
+| Invitation | `orgi:id:{inv_uuid}` | JSON | **Invitee email address** (PII), `token_hash` (SHA-256), org_id, status, expires_at. Removed by the cleanup 90 days after `expires_at` |
 | Invitation token index | `orgi:token:{sha256_hex}` | JSON (`InvitationId`) | Hash-only; plaintext token delivered by email |
 | Invitation email dedup | `orgi:org:{org_uuid}:email:{email}` | empty | Email appears in key for idempotency; no additional data |
 
@@ -96,9 +97,9 @@ the user once via email, then discarded.
 | Category | Storage Key | Scope | Notes |
 |----------|-------------|-------|-------|
 | Active signing key (Ed25519) | `realm:key:{realm_uuid}` | **System realm** | PKCS#8 DER; protected by `ZeroizingPkcs8` in memory |
-| Retiring signing keys | `realm:retiring:{realm_uuid}:{deadline}:{key_id}` | **System realm** | Grace-period keys kept for in-flight token validation |
+| Retiring signing keys | `realm:retiring:{realm_uuid}:{deadline}:{key_id}` | **System realm** | Grace-period keys kept for in-flight token validation. Removed by the cleanup after the deadline |
 | RS256 ID-token signing key (RSA-3072) | `realm:idtoken_rsa:{realm_uuid}` | **System realm** | Present only once a client in the realm selected `id_token_signed_response_alg: RS256`; PKCS#8 DER, KEK-sealed at rest, zeroized in memory; signs ID tokens only |
-| Retiring RS256 ID-token keys | `realm:idtoken_rsa_retiring:{realm_uuid}:{deadline}:{key_id}` | **System realm** | Grace-period keys kept so pre-rotation ID tokens keep verifying |
+| Retiring RS256 ID-token keys | `realm:idtoken_rsa_retiring:{realm_uuid}:{deadline}:{key_id}` | **System realm** | Grace-period keys kept so pre-rotation ID tokens keep verifying. Removed by the cleanup after the deadline |
 
 Signing keys are **never realm-scoped** — they live in the system realm
 (`RealmId::nil()`) and are inaccessible to tenant realm scans.
@@ -306,8 +307,8 @@ Two other post-delete reservation records exist and are handled symmetrically:
 
 | Key prefix | Written by | Content | Cleaned by |
 |------------|-----------|---------|-----------|
-| `slug:org:{realm}:{slug}` | `delete_organization` | Org slug string (A-5 cooldown) | `delete_realm` cascade |
-| `slug:realm:{slug}` | `delete_realm` | Realm name string (A-5 cooldown) | Stays in system realm |
+| `slug:org:{realm}:{slug}` | `delete_organization` | Org slug string (A-5 cooldown) | Cleanup after the cooldown, `delete_realm` cascade |
+| `slug:realm:{slug}` | `delete_realm` | Realm name string (A-5 cooldown) | Cleanup after the cooldown (system realm) |
 
 Slug reservations contain no plaintext
 PII and do not require a separate lawful basis.  They are documented here for

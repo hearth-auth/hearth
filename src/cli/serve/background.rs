@@ -5,6 +5,8 @@ use tracing::{debug, error, info, warn};
 
 use hearth::audit::AuditEngine;
 use hearth::config::{CompactionSection, Config};
+use hearth::identity::clock_guard::{ClockGuard, LOOK_EVERY};
+use hearth::identity::realm_rounds::{sweep_all_realms, visit_realms};
 use hearth::identity::IdentityEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageEngine};
 use hearth::webhook::dispatcher::AuditEventReceiver;
@@ -27,8 +29,20 @@ pub(super) fn start_background_tasks(
     webhook_rx: AuditEventReceiver,
     shutdown: &ShutdownSignal,
 ) -> AuditChain {
+    let clock_guard = Arc::new(ClockGuard::new(
+        Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
+        Arc::clone(&engines.identity),
+        Arc::clone(&engines.audit),
+        Arc::clone(&node.clock),
+    ));
+    spawn_clock_look(&clock_guard);
+
     if engines.cleanup_enabled && engines.cleanup_interval_secs > 0 {
-        spawn_expiry_sweep(&engines.identity, engines.cleanup_interval_secs);
+        spawn_expiry_sweep(
+            &engines.identity,
+            &clock_guard,
+            engines.cleanup_interval_secs,
+        );
         spawn_approval_sweep(&engines.identity, engines.cleanup_interval_secs);
     }
 
@@ -53,6 +67,7 @@ pub(super) fn start_background_tasks(
         Arc::clone(&engines.identity),
         Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
         Arc::clone(&node.clock),
+        clock_guard,
         hearth::identity::audit_prune::PruneSchedule::default(),
     ));
 
@@ -63,68 +78,35 @@ pub(super) fn start_background_tasks(
     }
 }
 
-fn spawn_expiry_sweep(identity: &Arc<dyn IdentityEngine>, interval_secs: u64) {
-    let engine = Arc::clone(identity);
+fn spawn_clock_look(guard: &Arc<ClockGuard>) {
+    let guard = Arc::clone(guard);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(LOOK_EVERY);
+        loop {
+            interval.tick().await;
+            let guard = Arc::clone(&guard);
+            if let Err(e) = tokio::task::spawn_blocking(move || guard.may_delete_by_age()).await {
+                error!(error = %e, "cleanup: the look at the clock failed, retrying next tick");
+            }
+        }
+    });
+}
+
+fn spawn_expiry_sweep(
+    identity: &Arc<dyn IdentityEngine>,
+    guard: &Arc<ClockGuard>,
+    interval_secs: u64,
+) {
+    let (engine, guard) = (Arc::clone(identity), Arc::clone(guard));
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         interval.tick().await;
         loop {
             interval.tick().await;
-            let engine = Arc::clone(&engine);
+            let (engine, guard) = (Arc::clone(&engine), Arc::clone(&guard));
             let sweep = tokio::task::spawn_blocking(move || {
-                let batch = hearth::core::MAX_PAGE_LIMIT;
-                let mut offset = 0u64;
-                loop {
-                    let page = match engine
-                        .list_realms(&hearth::core::PageRequest::new(offset, batch))
-                    {
-                        Ok(p) => p,
-                        Err(e) => {
-                            error!(error = %e, "cleanup: realm enumeration failed, retrying next tick");
-                            break;
-                        }
-                    };
-                    let n = page.items.len() as u64;
-                    for realm in &page.items {
-                        match engine.sweep_expired(realm.id()) {
-                            Ok(stats) => {
-                                if stats.total_deleted() > 0 {
-                                    info!(
-                                        realm = %realm.name(),
-                                        auth_codes = stats.auth_codes_deleted,
-                                        device_codes = stats.device_codes_deleted,
-                                        pending_tickets = stats.pending_tickets_deleted,
-                                        grant_families = stats.grant_families_deleted,
-                                        magic_links = stats.magic_links_deleted,
-                                        saml_states = stats.saml_states_deleted,
-                                        federation_states = stats.federation_states_deleted,
-                                        email_reservations = stats.email_reservations_deleted,
-                                        saml_assertions = stats.saml_assertions_deleted,
-                                        revoked_jtis = stats.revoked_jtis_deleted,
-                                        session_family_rows = stats.session_family_rows_deleted,
-                                        session_parent_rows = stats.session_parent_rows_deleted,
-                                        sessions = stats.sessions_deleted,
-                                        consumed_markers = stats.consumed_markers_deleted,
-                                        total = stats.total_deleted(),
-                                        rate_trackers_pruned = stats.rate_trackers_pruned,
-                                        errors = stats.errors,
-                                        "cleanup: swept expired entities",
-                                    );
-                                }
-                            }
-                            Err(e) => {
-                                warn!(
-                                    realm = %realm.name(),
-                                    error = %e,
-                                    "cleanup: sweep failed for realm",
-                                );
-                            }
-                        }
-                    }
-                    if n == 0 || offset + n >= page.total {
-                        break;
-                    }
-                    offset += n;
+                if guard.may_delete_by_age() {
+                    sweep_all_realms(engine.as_ref());
                 }
             });
             if let Err(e) = sweep.await {
@@ -142,28 +124,13 @@ fn spawn_approval_sweep(identity: &Arc<dyn IdentityEngine>, interval_secs: u64) 
             interval.tick().await;
             let engine = Arc::clone(&sweep_engine);
             let joined = tokio::task::spawn_blocking(move || {
-                let batch = hearth::core::MAX_PAGE_LIMIT;
-                let mut offset = 0u64;
-                loop {
-                    let page =
-                        match engine.list_realms(&hearth::core::PageRequest::new(offset, batch))
-                        {
-                            Ok(p) => p,
-                            Err(e) => {
-                                warn!(error = %e, "approval_sweep: realm enumeration failed, retrying next tick");
-                                break;
-                            }
-                        };
-                    let n = page.items.len() as u64;
-                    for realm in &page.items {
-                        if let Err(e) = engine.sweep_approval_requests(realm.id()) {
-                            warn!(error = %e, realm_id = %realm.id(), "approval_sweep: failed for realm");
-                        }
+                let swept = visit_realms(engine.as_ref(), &mut |realm| {
+                    if let Err(e) = engine.sweep_approval_requests(realm.id()) {
+                        warn!(error = %e, realm_id = %realm.id(), "approval_sweep: failed for realm");
                     }
-                    if n == 0 || offset + n >= page.total {
-                        break;
-                    }
-                    offset += n;
+                });
+                if let Err(e) = swept {
+                    warn!(error = %e, "approval_sweep: realm enumeration failed, retrying next tick");
                 }
             })
             .await;
@@ -185,25 +152,11 @@ fn spawn_search_merger(identity: &Arc<dyn IdentityEngine>, shutdown: &ShutdownSi
             let shutdown = merge_shutdown.clone();
             async move {
                 let joined = tokio::task::spawn_blocking(move || {
-                    let mut realms = vec![hearth::core::RealmId::new(uuid::Uuid::nil())];
-                    let batch = hearth::core::MAX_PAGE_LIMIT;
-                    let mut offset = 0u64;
-                    loop {
-                        let page =
-                            match engine.list_realms(&hearth::core::PageRequest::new(offset, batch))
-                            {
-                                Ok(p) => p,
-                                Err(e) => {
-                                    warn!(error = %e, "search_merge: realm enumeration failed, retrying next tick");
-                                    break;
-                                }
-                            };
-                        let n = page.items.len() as u64;
-                        realms.extend(page.items.iter().map(|r| r.id().clone()));
-                        if n == 0 || offset + n >= page.total {
-                            break;
-                        }
-                        offset += n;
+                    let mut realms = Vec::new();
+                    if let Err(e) = visit_realms(engine.as_ref(), &mut |realm| {
+                        realms.push(realm.id().clone());
+                    }) {
+                        warn!(error = %e, "search_merge: realm enumeration failed, retrying next tick");
                     }
                     merge_search_backlog(
                         &realms,

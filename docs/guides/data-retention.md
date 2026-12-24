@@ -11,21 +11,41 @@
 
 ## Summary table
 
-| Data category | Default retention | Configurable? | Automated cleanup? |
+The background cleanup runs every 5 minutes, in every realm and in the system realm, and goes on until nothing expired is left. In a cluster the leader does it. The next full compaction then drops the deleted data from the files. Times without a setting are fixed.
+
+| Data | Kept for | Setting | Deleted by |
 |---|---|---|---|
-| Audit log events | 90 days | Yes (`realms.<name>.audit.retention_days`) | Yes (background pruner) |
-| Sessions | 24 hours | Yes (`auth.session_ttl`) | Yes (TTL on write) |
-| Access tokens | 15 minutes | Yes (`token.access_token_ttl`) | Yes (TTL; verified on use) |
-| Refresh tokens | 7 days | Yes (`token.refresh_token_ttl`) | Yes (TTL; rotation replaces the stored hash, the family row is swept at `expires_at`) |
-| Authorization codes | 10 minutes | Yes (`oidc.authorization_code_ttl`) | Yes (TTL on write) |
-| Revoked JTI blocklist | Matches originating token TTL | No | Yes (storage TTL) |
-| User records | Indefinite | No | No — explicit deletion only |
-| Hashed passwords | Lifetime of user account | No | Deleted with user |
-| Credential history | Lifetime of user account | No | Deleted with user |
-| MFA secrets (TOTP/WebAuthn) | Lifetime of enrollment | No | Deleted with user or on unenroll |
-| Email tombstone | 90 days after deletion | No | Yes (background cleanup) |
-| One-time tokens (reset/magic link) | 1 hour / 30 minutes | Yes (per-realm, capped) | Yes (TTL on write) |
-| Audit log on realm deletion | Destroyed immediately | N/A | N/A — export first |
+| **Accounts** | | | |
+| User records | Until deleted | — | Deletion of the user |
+| Password hashes, password history, TOTP secrets, passkeys, consents, provider links | Lifetime of the user (TOTP and passkeys: or until removed) | — | Deletion of the user |
+| Address of a deleted user (tombstone) | 90 days after the deletion | — | Cleanup |
+| Former address of a user who still exists | Until another account takes it or the user is deleted | — | Deletion of the user |
+| Sessions | 24 hours | `auth.session_ttl` | Cleanup |
+| **Links and codes sent by mail** | | | |
+| Magic link | 15 minutes | `realms.<name>.auth.token.magic_link_ttl` | Cleanup, deletion of the user |
+| Password-reset link | 30 minutes | `realms.<name>.auth.token.password_reset_token_ttl` | Cleanup, deletion of the user |
+| Set-password link of a new account | 72 hours | `realms.<name>.auth.token.set_password_token_ttl` | Cleanup, deletion of the user |
+| Verification link, address-change link | 24 hours | — | Cleanup, deletion of the user |
+| Sign-in code sent by mail, count of repeated mails | Lifetime of the code; one hour | — | Cleanup |
+| **Tokens** | | | |
+| Access tokens | Not stored | `token.access_token_ttl` | — |
+| Refresh tokens (hash only) | 7 days | `token.refresh_token_ttl` | Cleanup |
+| Authorization codes (hash only) | 10 minutes | `oidc.authorization_code_ttl` | Cleanup |
+| Marks of a revoked token | Until the token expires | — | Cleanup |
+| Marks of a used code, link, proof, assertion or sign-in step | Until the used thing is refused as expired | — | Cleanup |
+| Marks of a used transaction token | **Without limit** | — | Deletion of the realm |
+| Delegation grants, revoked ones too | Until the delegated token and the token it was made from have expired | — | Cleanup |
+| **Requests and invitations** | | | |
+| Approval requests | 90 days after the decision, or after the expiry when nobody answered | — | Cleanup |
+| Invitations (with the invited address) | 90 days after the expiry (7 days after they were sent) | — | Cleanup |
+| **Other** | | | |
+| Webhook deliveries | 30 days | — | Cleanup, deletion of the webhook |
+| Reserved names of deleted organizations and realms | 30 days | `security.slug_cooldown_days` | Cleanup |
+| Retired signing keys | Until the grace period of the rotation ends. The ID of the key stays, so that a restore cannot bring the key back | `grace_period_secs` of the rotation | Cleanup |
+| Counters of failed attempts | While they count | — | Cleanup, on each node |
+| Audit log | 90 days | `realms.<name>.audit.retention_days` | Daily prune |
+| Audit log of the system realm | 90 days | `security.system_realm_audit_retention_days` | Daily prune |
+| Audit log of a deleted realm | Not kept — export first | — | Deletion of the realm |
 
 ---
 
@@ -78,6 +98,10 @@ curl -X POST https://auth.example.com/ui/admin/api/realms/{realm}/audit/prune \
 # → { "deleted": 1432 }
 ```
 
+**The system realm** holds the audit log of the operators. The daily prune covers it too. Its period is `security.system_realm_audit_retention_days`, `90` by default. In a cluster the leader prunes, and any node can become the leader, so the key must have the same value in the file of every node.
+
+**A clock that is far ahead.** Hearth stores the time of its cleanup. If the clock is more than a day ahead of that time, at a start or while the server runs, Hearth deletes nothing by age until it has run for about a day, restarts included, and logs a warning with both times. This covers the daily prune, its row limit too, and the cleanup of expired rows. If the clock is wrong, correct it (NTP): the cleanup goes on at its next run and the prune with its next daily run. If the server was only switched off for long, do nothing.
+
 ### Compliance benchmarks
 
 | Framework | Minimum audit log retention | With Hearth |
@@ -85,6 +109,7 @@ curl -X POST https://auth.example.com/ui/admin/api/realms/{realm}/audit/prune \
 | SOC 2 Type II | 90 days | `retention_days: 90` *(default)* |
 | ISO 27001 | 1 year | `retention_days: 365` |
 | PCI DSS 4.0 | 1 year (12 months online) | `retention_days: 365` |
+| Audit log of the operators | As above | The same number of days in `security.system_realm_audit_retention_days` |
 | HIPAA | 6 years from date of creation | `retention_days: 0` + external archive |
 | GDPR | No fixed minimum — retain only as long as necessary | Document your lawful basis in the privacy notice |
 
@@ -161,7 +186,7 @@ Authorization codes are stored as SHA-256 hashes and expire after a short window
 
 ### Revoked JTI blocklist
 
-When a client-credentials access token is explicitly revoked (via `POST /oauth/revoke`), its JTI claim is added to the revocation blocklist under `oauth:revjti:{jti}`. This record carries a TTL equal to the originating token's remaining lifetime. Once the token would have expired naturally, the blocklist entry is automatically removed by the storage engine's TTL sweep. No operator action is required.
+When a client-credentials access token is explicitly revoked (via `POST /oauth/revoke`), its JTI claim is added to the revocation blocklist under `oauth:revjti:{jti}`. This record carries a TTL equal to the originating token's remaining lifetime. Once the token would have expired naturally, the background cleanup removes the entry. No operator action is required.
 
 ### One-time tokens (password reset, magic link)
 
@@ -169,9 +194,11 @@ Only the SHA-256 hash of each token is stored; the plaintext is delivered to the
 
 | Token type | Default TTL | Hard cap |
 |---|---|---|
-| Password reset | `1h` | 1 hour (A-14, cannot exceed) |
-| Magic link | `30m` | 30 minutes (A-14, cannot exceed) |
-| Email verification | Follows magic link TTL | — |
+| Password reset | `30m` | 1 hour (A-14, cannot exceed) |
+| Magic link | `15m` | 30 minutes (A-14, cannot exceed) |
+| Email verification | `24h` | — |
+
+The background cleanup deletes a link after it expired. Deleting the user deletes the links of the user at once.
 
 The `allow_unsafe_ttl: true` per-realm flag removes the hard caps for development environments. Do not set this in production.
 
@@ -195,7 +222,8 @@ history, the password-reset watermark, MFA secrets, WebAuthn credentials and
 their discoverable index, sessions and the session index, organization
 memberships (both directions), OAuth consent records, federated identity links
 (both directions), the SCIM `externalId` mapping (both directions), RBAC role
-assignments and group memberships, and any agent the user owns.
+assignments and group memberships, and any agent the user owns. The links that
+were mailed to the user and the open invitations to the address go too.
 
 The cascade is not one atomic transaction. Only its last step is: the primary
 record, the email index and the 90-day email tombstone (§5) are written

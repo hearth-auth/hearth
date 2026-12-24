@@ -15,6 +15,7 @@ use crate::identity::{Realm, RegistrationMail};
 use crate::protocol::client_info::PeerAddr;
 
 use super::super::auth::sanitize_return_to;
+use super::super::link_token;
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
 use super::dashboard::append_cookie;
@@ -225,9 +226,13 @@ async fn register_form_impl(
     );
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
+    let return_to = query.return_to.as_deref().and_then(sanitize_return_to);
+    let return_to = return_to.as_deref();
+    if let Some(return_to) = return_to {
+        let kept: String = form_urlencoded::byte_serialize(return_to.as_bytes()).collect();
+        tmpl.login_url = format!("{}?return_to={kept}", tmpl.login_url);
+    }
     if !disabled && !invite_only {
-        let return_to = query.return_to.as_deref().and_then(sanitize_return_to);
-        let return_to = return_to.as_deref();
         tmpl.federation_buttons =
             super::login::federation_buttons_for(&state, realm.id(), &action_prefix, return_to)
                 .await;
@@ -247,6 +252,11 @@ async fn register_form_impl(
     if let Some(cookie) = fresh_cookie {
         append_cookie(&mut resp, &cookie);
     }
+    let kept = match return_to {
+        Some(return_to) => link_token::return_cookie(return_to, secure),
+        None => link_token::clear_return_cookie(secure),
+    };
+    append_cookie(&mut resp, &kept);
     resp
 }
 
@@ -349,7 +359,10 @@ async fn register_pre_gate(
             logo_url.clone(),
             captcha_widget_html.clone(),
         );
-        tmpl.reload_url = Some(form_action);
+        tmpl.reload_url = Some(match link_token::return_query(headers) {
+            Some(return_to) => format!("{form_action}?{return_to}"),
+            None => form_action,
+        });
         tmpl.csrf = Some(csrf_value);
         tmpl.realm_theme_url.clone_from(&realm_theme);
         tmpl.inline_theme_css.clone_from(&inline_css);
@@ -539,7 +552,7 @@ async fn register_submit_impl(
     let mut answer = Redirect::to(&sent_url).into_response();
     append_cookie(
         &mut answer,
-        &super::super::link_token::origin_cookie(
+        &link_token::origin_cookie(
             &state.cookie_secret,
             &verification_token,
             state.is_secure_request(&headers),

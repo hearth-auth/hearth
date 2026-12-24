@@ -63,10 +63,15 @@ pub async fn send_password_email(
         .request_password_email(realm_id, user_id)
         .await
         .map_err(PasswordEmailError::Identity)?;
+    let pages = if *realm_id == RealmId::system() {
+        "admin".to_string()
+    } else {
+        let name = form_urlencoded::byte_serialize(realm.name().as_bytes()).collect::<String>();
+        format!("realms/{name}")
+    };
     let url = format!(
-        "{}/ui/realms/{}/reset-password?token={}",
+        "{}/ui/{pages}/reset-password?token={}",
         base_url.trim_end_matches('/'),
-        form_urlencoded::byte_serialize(realm.name().as_bytes()).collect::<String>(),
         mail.token
     );
     let branding = realm.config().email_branding.as_ref();

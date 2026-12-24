@@ -39,6 +39,15 @@ pub(crate) fn dlv_scan_prefix() -> Vec<u8> {
     DLV_PREFIX.as_bytes().to_vec()
 }
 
+pub(crate) fn delivery_time_micros(key: &[u8]) -> Option<i64> {
+    let row = std::str::from_utf8(key).ok()?.strip_prefix(DLV_PREFIX)?;
+    row.split(':').nth(1)?.parse().ok()
+}
+
+pub(crate) fn pending_scan_prefix_for_webhook(webhook_id: &WebhookId) -> Vec<u8> {
+    format!("{PENDING_PREFIX}{}:", webhook_id.as_uuid()).into_bytes()
+}
+
 pub(crate) fn pending_key(webhook_id: &WebhookId, event_id: &AuditEventId) -> Vec<u8> {
     format!(
         "{PENDING_PREFIX}{}:{}",

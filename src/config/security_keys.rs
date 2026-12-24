@@ -244,6 +244,10 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
         "security.slug_cooldown_days",
         "src/identity/keys.rs (slug reservation key TTL), src/cli/serve/identity.rs",
     ),
+    key(
+        "security.system_realm_audit_retention_days",
+        "src/audit/engine.rs (retention of the system realm), src/cli/serve/identity.rs",
+    ),
     key("security.tls.crl_paths", "src/protocol/tls.rs"),
     key(
         "security.tls.min_version",

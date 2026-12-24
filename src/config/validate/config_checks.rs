@@ -245,6 +245,18 @@ impl Config {
             });
         }
 
+        if let Some(days) = self.security.system_realm_audit_retention_days {
+            if days > crate::identity::realm_limits::MAX_DAYS {
+                issues.push(ValidationIssue {
+                    field: "security.system_realm_audit_retention_days".to_string(),
+                    reason: format!(
+                        "must be at most {}, got {days}; 0 keeps audit events for ever",
+                        crate::identity::realm_limits::MAX_DAYS
+                    ),
+                });
+            }
+        }
+
         validate_auth_password_costs(&self.auth, issues);
         validate_argon2_ceilings(&self.auth, issues);
         validate_webauthn_preference(

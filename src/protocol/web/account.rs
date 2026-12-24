@@ -899,7 +899,7 @@ pub async fn totp_regenerate_codes(
     let admin = super::handlers::is_admin(&state, &session);
     let mut tmpl = TotpEnrollTemplate::new(
         &session,
-        false,
+        true,
         String::new(),
         String::new(),
         String::new(),

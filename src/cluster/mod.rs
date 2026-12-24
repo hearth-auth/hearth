@@ -49,6 +49,7 @@ pub trait AuditChainWriter: Send + Sync {
 }
 
 pub use config::{is_wildcard_address, ClusterConfig, PeerConfig};
+pub(crate) use engine::CLOCK_OFFSET_LIMIT_MICROS;
 pub use engine::{
     is_not_leader, ClusterBuildError, ClusterEngine, ClusterError, ClusterStorageAdapter,
     MembershipChange, StartUpReads, CONFIG_DIFFERS_WAY_OUT, DEFAULT_MAX_WRITES_IN_FLIGHT,
