@@ -55,6 +55,34 @@ test.describe('Admin users list', () => {
     await expect(page.locator('#main')).toContainText(uniqueEmail);
   });
 
+  test('one click adds one attribute row, and an empty row is not saved', async ({ page }) => {
+    const seed = loadSeed();
+    await page.goto(`${BASE_URL}/ui/admin/realms/${seed.realmName}/users/new`);
+    const add = page.getByRole('button', { name: 'Add attribute' });
+    const keys = page.getByLabel('Attribute key');
+    await add.click();
+    await expect(keys).toHaveCount(1);
+    await add.click();
+    await expect(keys).toHaveCount(2);
+    await page.locator('[data-remove-attr-row]').first().click();
+    await expect(keys).toHaveCount(1);
+    await add.click();
+    await keys.first().fill('team');
+    await page.getByLabel('Attribute value').first().fill('night');
+
+    await page.fill('input[name="email"]', `ui-attributes-${Date.now()}@example.com`);
+    await page.fill('input[name="first_name"]', 'UI');
+    await page.fill('input[name="last_name"]', 'Test');
+    await page.fill('input[name="password"]', 'UITestPassword!42');
+    await Promise.all([
+      page.waitForURL(/\/users\/[0-9a-f-]{36}$/, { timeout: 15_000 }),
+      page.click('#main button[type="submit"]'),
+    ]);
+    await page.goto(`${page.url()}/edit`);
+    await expect(keys).toHaveCount(1);
+    await expect(keys).toHaveValue('team');
+  });
+
   // Runs in the sequential destructive project — safe to mutate shared state.
   test(`delete user ${DESTRUCTIVE}`, async ({ page }) => {
     const seed = loadSeed();
