@@ -1,8 +1,3 @@
-## RENAMED Requirements
-
-- FROM: `### Requirement: A delegated token carries the intersection of subject and actor permissions`
-- TO: `### Requirement: A delegated token carries only the user's tool permissions`
-
 ## MODIFIED Requirements
 
 ### Requirement: The decision endpoint answers one permission per call
@@ -32,6 +27,8 @@ In `decision` mode, resource servers MUST call `POST /oauth/authorize` once per 
 - **WHEN** the user holds `tool.read_mail.invoke` and `tool.read_mail.deny`, and the token asks for `tool.read_mail.invoke`
 - **THEN** the response is `200` with `{ "allowed": false }`
 
+## ADDED Requirements
+
 ### Requirement: A delegated token carries only the user's tool permissions
 When Hearth issues a delegated token by RFC 8693 token exchange (`urn:ietf:params:oauth:grant-type:token-exchange`), the token's `permissions` SHALL be the `tool.*` and `toolgroup.*` permissions that all of these allow: the subject token, the user's permissions at that moment, and the scopes of the delegated token, resolved at its target. A scope that names no permission SHALL give none. Every other permission, `hearth.*` included, SHALL be left out. A tool deny of the user SHALL stay in the token, and SHALL remove the permission that it denies. The actor's own permissions SHALL add nothing. The delegated token's `roles` and `groups` SHALL be empty.
 
@@ -51,3 +48,14 @@ When Hearth issues a delegated token by RFC 8693 token exchange (`urn:ietf:param
 #### Scenario: The user has a deny
 - **WHEN** Alice holds `tool.mail.deny`
 - **THEN** the delegated token holds `tool.mail.deny` and not `tool.mail.invoke`
+
+#### Scenario: An exchange without an actor token
+- **WHEN** a client exchanges Alice's access token and sends no `actor_token`
+- **THEN** the delegated token carries `act` naming that client
+- **AND** its `permissions` follow the same rule as with an `actor_token`
+
+## REMOVED Requirements
+
+### Requirement: A delegated token carries the intersection of subject and actor permissions
+**Reason**: The permissions of the actor no longer limit a delegated token, so an agent can use a tool of the user that it does not hold itself. "A delegated token carries only the user's tool permissions" replaces the requirement. The scenario "Permissions outside the actor's set" is gone with it, and an exchange without an actor token is no longer limited by the permissions of the client.
+**Migration**: List the client in `token_exchange_clients` of the application, and name the tool scopes in the exchange. The actor needs no permission of its own.
