@@ -8,7 +8,7 @@ use hearth::core::{OrganizationId, RealmId, SessionId, UserId};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CreateUserRequest, EmailBranding, EmailService, LoggingEmailSender, OrganizationRole,
-    SessionContext, UpdateUserRequest, UserStatus,
+    RequiredAction, SessionContext, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
@@ -675,6 +675,20 @@ async fn an_edit_form_older_than_its_record_saves_nothing() {
 
     let edit = &records[0].0;
     let opened = console.opened(edit).await;
+    let elsewhere = UpdateUserRequest {
+        email_otp_enabled: Some(true),
+        add_required_actions: vec![RequiredAction::UpdatePassword],
+        ..Default::default()
+    };
+    let identity = console.harness.identity();
+    identity
+        .update_user(&console.realm, &user, &elsewhere)
+        .expect("a change of what the form does not write");
+    let request = console.form(edit, &format!("{}{opened}", records[0].1));
+    let answer = console.app.clone().oneshot(request).await.expect("answer");
+    assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+
+    let opened = console.opened(edit).await;
     let rbac = console.harness.rbac();
     rbac.seed_realm(&console.realm).expect("seed");
     let role = rbac.get_role_by_name(&console.realm, "realm.admin");
@@ -686,6 +700,6 @@ async fn an_edit_form_older_than_its_record_saves_nothing() {
     };
     rbac.assign_role(&console.realm, &request).expect("assign");
     console
-        .is_refused_as_stale(edit, &records[0].2, &opened)
+        .is_refused_as_stale(edit, &records[0].1, &opened)
         .await;
 }

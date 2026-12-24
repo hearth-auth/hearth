@@ -478,6 +478,22 @@ struct AppEditTemplate {
     inline_theme_css: Option<String>,
 }
 
+fn app_version(app: &OAuthClient) -> String {
+    super::handlers_common::version_of(&(
+        app.client_name(),
+        app.slug(),
+        app.redirect_uris(),
+        app.grant_types(),
+        app.trust_level(),
+        app.require_consent(),
+        app.declared_scopes(),
+        app.token_exchange_clients(),
+        app.client_logo_url(),
+        app.access_token_authorization(),
+        app.id_token_signed_response_alg().as_str(),
+    ))
+}
+
 impl AppEditTemplate {
     fn from_client(
         app: OAuthClient,
@@ -522,7 +538,7 @@ impl AppEditTemplate {
         let id_token_alg = app.id_token_signed_response_alg();
 
         Self {
-            opened: super::handlers_common::version_of(&app),
+            opened: app_version(&app),
             app,
             error: None,
             realm_name: realm.name().to_string(),
@@ -800,6 +816,7 @@ pub async fn admin_app_edit_submit(
     let loaded = state.identity.get_client(target.id(), &client_id).await;
     let existing = match super::handlers_common::opened_record(
         loaded,
+        app_version,
         &form.opened,
         "Application not found",
     ) {

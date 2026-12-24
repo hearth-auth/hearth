@@ -605,6 +605,10 @@ struct GroupEditTemplate {
     inline_theme_css: Option<String>,
 }
 
+fn group_version(group: &Group) -> String {
+    super::handlers_common::version_of(&(&group.name, &group.slug, &group.description))
+}
+
 pub async fn admin_group_edit_form(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -621,7 +625,7 @@ pub async fn admin_group_edit_form(
             let form_slug = group.slug.clone();
             let form_description = group.description.clone().unwrap_or_default();
             render(&GroupEditTemplate {
-                opened: super::handlers_common::version_of(&group),
+                opened: group_version(&group),
                 group,
                 realm_name: target.0.name().to_string(),
                 error: None,
@@ -679,9 +683,12 @@ pub async fn admin_group_edit_submit(
     };
     let realm_name = target.0.name().to_string();
     let loaded = state.rbac.get_group(target.id(), &group_id);
-    if let Err(refusal) =
-        super::handlers_common::opened_record(loaded, &form.opened, "Group not found")
-    {
+    if let Err(refusal) = super::handlers_common::opened_record(
+        loaded,
+        group_version,
+        &form.opened,
+        "Group not found",
+    ) {
         return refusal;
     }
 

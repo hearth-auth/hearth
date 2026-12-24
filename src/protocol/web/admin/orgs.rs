@@ -462,7 +462,7 @@ pub async fn admin_org_edit_form(
                 mfa_required: org.config().mfa_required == OrgMfaSetting::from(true),
                 attr_keys: org.attributes().keys().cloned().collect(),
                 attr_vals: org.attributes().values().cloned().collect(),
-                opened: super::handlers_common::version_of(&org),
+                opened: org_version(&org),
                 csrf: String::new(),
             };
             render(&org_edit_page(&state, &session, &target, org, form, None))
@@ -473,6 +473,16 @@ pub async fn admin_org_edit_form(
             super::handlers_common::server_error()
         }
     }
+}
+
+fn org_version(org: &Organization) -> String {
+    super::handlers_common::version_of(&(
+        org.name(),
+        org.description(),
+        org.status(),
+        org.config(),
+        org.attributes(),
+    ))
 }
 
 fn org_edit_page(
@@ -601,9 +611,12 @@ pub async fn admin_org_edit_submit(
     };
 
     let loaded = state.identity.get_organization(target.id(), &org_id).await;
-    if let Err(refusal) =
-        super::handlers_common::opened_record(loaded, &form.opened, "Organization not found")
-    {
+    if let Err(refusal) = super::handlers_common::opened_record(
+        loaded,
+        org_version,
+        &form.opened,
+        "Organization not found",
+    ) {
         return refusal;
     }
 

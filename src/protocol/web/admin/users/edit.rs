@@ -71,7 +71,15 @@ async fn sign_in_hint_or_none(
 }
 
 fn user_version(user: &User, is_user_admin: bool) -> String {
-    super::handlers_common::version_of(&(user, is_user_admin))
+    super::handlers_common::version_of(&(
+        user.email(),
+        user.display_name(),
+        user.first_name(),
+        user.last_name(),
+        user.status(),
+        user.attributes(),
+        is_user_admin,
+    ))
 }
 
 pub struct UserOrgView {
@@ -265,15 +273,14 @@ pub async fn admin_user_edit_submit(
         Err(_) => return super::handlers_common::not_found("User not found"),
     };
 
-    let loaded = state.identity.get_user(target.id(), &uid).map(|user| {
-        user.map(|user| {
-            let is_user_admin = check_user_admin(&state, target.id(), &uid);
-            (user, is_user_admin)
-        })
-    });
-    if let Err(refusal) =
-        super::handlers_common::opened_record(loaded, &form.opened, "User not found")
-    {
+    let loaded = state.identity.get_user(target.id(), &uid);
+    let has_admin = check_user_admin(&state, target.id(), &uid);
+    if let Err(refusal) = super::handlers_common::opened_record(
+        loaded,
+        |user| user_version(user, has_admin),
+        &form.opened,
+        "User not found",
+    ) {
         return refusal;
     }
 

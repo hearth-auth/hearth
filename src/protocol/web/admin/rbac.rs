@@ -1085,6 +1085,15 @@ struct RoleEditTemplate {
     inline_theme_css: Option<String>,
 }
 
+fn role_version(role: &Role) -> String {
+    super::handlers_common::version_of(&(
+        &role.name,
+        &role.description,
+        role.scope_kind,
+        &role.permissions,
+    ))
+}
+
 impl RoleEditTemplate {
     fn from_role(
         role: Role,
@@ -1106,7 +1115,7 @@ impl RoleEditTemplate {
         let form_name = role.name.clone();
         let form_description = role.description.clone().unwrap_or_default();
         Self {
-            opened: super::handlers_common::version_of(&role),
+            opened: role_version(&role),
             role,
             error: None,
             realm_name,
@@ -1190,7 +1199,12 @@ pub async fn admin_role_edit_submit(
     let realm_name = target.0.name().to_string();
 
     let loaded = state.rbac.get_role(target.id(), &role_id);
-    let role = match super::handlers_common::opened_record(loaded, &form.opened, "Role not found") {
+    let role = match super::handlers_common::opened_record(
+        loaded,
+        role_version,
+        &form.opened,
+        "Role not found",
+    ) {
         Ok(role) => role,
         Err(refusal) => return refusal,
     };

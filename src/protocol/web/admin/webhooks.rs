@@ -1,6 +1,6 @@
 use super::*;
 use crate::audit::AuditAction;
-use crate::core::{FormSecret, Timestamp, WebhookId};
+use crate::core::{FormSecret, WebhookId};
 use crate::identity::RealmStatus;
 use crate::webhook::{
     CreateWebhookRequest, UpdateWebhookRequest, WebhookEngine, WebhookError, WebhookQuery,
@@ -599,9 +599,8 @@ struct WebhookEditTemplate {
     inline_theme_css: Option<String>,
 }
 
-fn shown_settings(sub: &WebhookSubscription) -> (String, bool, Vec<AuditAction>, Timestamp) {
-    let filters = sub.event_filters.clone();
-    (sub.url.clone(), sub.enabled, filters, sub.updated_at)
+fn webhook_version(sub: &WebhookSubscription) -> String {
+    super::handlers_common::version_of(&(&sub.url, sub.enabled, &sub.event_filters))
 }
 
 pub async fn admin_webhook_edit_form(
@@ -626,7 +625,7 @@ pub async fn admin_webhook_edit_form(
     let subscribed = event_names(&sub.event_filters);
 
     render(&WebhookEditTemplate {
-        opened: super::handlers_common::version_of(&shown_settings(&sub)),
+        opened: webhook_version(&sub),
         webhook_id: sub.id.as_uuid().to_string(),
         realm_name: target.0.name().to_string(),
         form_url: sub.url.clone(),
@@ -672,11 +671,14 @@ pub async fn admin_webhook_edit_submit(
     let loaded = crate::webhook::off_thread::get(&engine, target.id().clone(), wid.clone()).await;
     let loaded = match loaded {
         Err(WebhookError::NotFound { .. }) => Ok(None),
-        other => other.map(|sub| Some(shown_settings(&sub))),
+        other => other.map(Some),
     };
-    if let Err(refusal) =
-        super::handlers_common::opened_record(loaded, &form.opened, "Webhook not found")
-    {
+    if let Err(refusal) = super::handlers_common::opened_record(
+        loaded,
+        webhook_version,
+        &form.opened,
+        "Webhook not found",
+    ) {
         return refusal;
     }
 

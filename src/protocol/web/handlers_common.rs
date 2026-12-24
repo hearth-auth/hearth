@@ -194,21 +194,22 @@ pub(crate) fn sign_in_refused(realm_name: &str, detail: &'static str) -> Respons
     )
 }
 
-pub(crate) fn version_of(record: &impl serde::Serialize) -> String {
+pub(crate) fn version_of(written_by_the_form: &impl serde::Serialize) -> String {
     use sha2::Digest as _;
-    serde_json::to_vec(record).map_or_else(
+    serde_json::to_vec(written_by_the_form).map_or_else(
         |_| String::new(),
         |bytes| data_encoding::BASE64URL_NOPAD.encode(&sha2::Sha256::digest(bytes)),
     )
 }
 
-pub(crate) fn opened_record<T: serde::Serialize, E: std::fmt::Display>(
+pub(crate) fn opened_record<T, E: std::fmt::Display>(
     loaded: Result<Option<T>, E>,
+    version: impl Fn(&T) -> String,
     opened: &str,
     missing: &str,
 ) -> Result<T, Response> {
     match loaded {
-        Ok(Some(record)) if !opened.is_empty() && opened == version_of(&record) => Ok(record),
+        Ok(Some(record)) if !opened.is_empty() && opened == version(&record) => Ok(record),
         Ok(Some(_)) => Err(render_status(
             &NotFoundTemplate::titled("Changed in the meantime", STALE_FORM.to_string()),
             StatusCode::CONFLICT,
