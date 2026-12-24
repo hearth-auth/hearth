@@ -46,6 +46,7 @@ pub(super) struct StorageFileMetrics {
     pub(super) sst_files: IntGauge,
     pub(super) sst_reader_bytes: IntGauge,
     pub(super) disk_full: IntGauge,
+    pub(super) old_keys: IntGauge,
     pub(super) wal_fsync_duration_seconds: Histogram,
     pub(super) compactions_total: CounterVec,
     pub(super) compaction_duration_seconds: HistogramVec,
@@ -411,6 +412,16 @@ pub(super) fn storage_file_metrics(registry: &Registry) -> StorageFileMetrics {
         .register(Box::new(storage_disk_full.clone()))
         .expect("metric registration succeeds on a fresh registry");
 
+    let storage_old_keys = IntGauge::new(
+        "hearth_storage_old_keys",
+        "Old storage keys in hearth.keys that some file still needs after a rotation of the \
+         master key",
+    )
+    .expect("metric descriptor is valid");
+    registry
+        .register(Box::new(storage_old_keys.clone()))
+        .expect("metric registration succeeds on a fresh registry");
+
     let storage_sst_reader_bytes = IntGauge::new(
         "hearth_storage_sst_reader_bytes",
         "Heap held by the live SST readers: v4 partition lists, v3 block indexes and Bloom \
@@ -481,6 +492,7 @@ pub(super) fn storage_file_metrics(registry: &Registry) -> StorageFileMetrics {
         sst_files: storage_sst_files,
         sst_reader_bytes: storage_sst_reader_bytes,
         disk_full: storage_disk_full,
+        old_keys: storage_old_keys,
         wal_fsync_duration_seconds: storage_wal_fsync_duration_seconds,
         compactions_total: storage_compactions_total,
         compaction_duration_seconds: storage_compaction_duration_seconds,

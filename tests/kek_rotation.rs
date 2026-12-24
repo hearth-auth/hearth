@@ -10,7 +10,7 @@ use hearth::identity::{
     IdentityConfig, IdentityEngine,
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
-use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine, StorageError};
 
 fn old_kek() -> StorageKek {
     StorageKek::new([0x42_u8; 32])
@@ -196,4 +196,62 @@ async fn a_wrong_previous_kek_is_refused_and_writes_nothing() {
     );
     let engine = try_engine(&storage, &old_kek()).expect("the store still opens under the old KEK");
     assert_eq!(key_values(&engine, &realm), before);
+}
+
+fn start_with(master_key: &str, previous: Option<&str>) {
+    std::env::set_var("HEARTH_MASTER_KEY", master_key.repeat(32));
+    match previous {
+        Some(key) => std::env::set_var("HEARTH_PREVIOUS_MASTER_KEY", key.repeat(32)),
+        None => std::env::remove_var("HEARTH_PREVIOUS_MASTER_KEY"),
+    }
+}
+
+#[tokio::test]
+async fn the_master_key_and_the_kek_can_change_in_the_same_start() {
+    for stops_between_the_two in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        start_with("aa", None);
+        let (realm, before) = seed_store_under_old_kek(&open_storage(dir.path()));
+
+        start_with("bb", Some("aa"));
+        if stops_between_the_two {
+            let wrong = StorageKek::new([0x77_u8; 32]);
+            let storage = open_storage(dir.path());
+            let refused = rotate_key_encryption_key(&storage, &new_kek(), Some(&wrong));
+            let refused = refused.expect_err("a wrong previous KEK");
+            assert!(refused.to_string().contains("HEARTH_PREVIOUS_KEK"));
+            drop(storage);
+            start_with("bb", None);
+        }
+        let engine = EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf()));
+        let engine = Arc::new(engine.expect("storage"));
+        let storage = Arc::clone(&engine) as Arc<dyn StorageEngine>;
+        assert!(engine.holds_old_storage_keys());
+        let rewrapped = rotate_key_encryption_key(&storage, &new_kek(), Some(&old_kek()));
+        assert!(rewrapped.expect("rotation") > 0);
+        engine.flush_memtable().expect("flush");
+        engine.compact_ssts(1).expect("merge");
+        assert!(!engine.holds_old_storage_keys());
+        drop((engine, storage));
+
+        start_with("bb", None);
+        let storage = open_storage(dir.path());
+        assert_eq!(
+            rotate_key_encryption_key(&storage, &new_kek(), None).expect("only the new keys"),
+            0
+        );
+        let engine = try_engine(&storage, &new_kek()).expect("engine");
+        assert_eq!(key_values(&engine, &realm), before);
+        let refused = rotate_key_encryption_key(&storage, &old_kek(), None);
+        let refused = refused.expect_err("the old KEK").to_string();
+        assert!(refused.contains("does not open under HEARTH_KEK"));
+        drop((engine, storage));
+
+        start_with("aa", None);
+        let old = EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf()));
+        assert!(
+            matches!(old, Err(StorageError::HostKeyMismatch { .. })),
+            "the old master key"
+        );
+    }
 }

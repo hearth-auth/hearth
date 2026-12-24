@@ -279,7 +279,6 @@ pub(crate) fn decrypt_section(
     Ok(plaintext.to_vec())
 }
 
-#[cfg(test)]
 pub(crate) fn rewrap_header(
     header: &EncryptionHeader,
     old_kek: &KeyEncryptionKey,

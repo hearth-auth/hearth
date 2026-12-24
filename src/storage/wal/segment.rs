@@ -7,6 +7,7 @@ use crate::storage::encryption::{
 };
 use crate::storage::error::{u32_len, StorageError};
 use crate::storage::fs::Fs;
+use crate::storage::key_registry::KeyRegistry;
 use crate::storage::manifest::{FileId, Manifest, Segment};
 use crate::storage::migrations::{WAL_MAGIC, WAL_VERSION_CURRENT, WAL_VERSION_HEADER_SIZE};
 
@@ -17,14 +18,46 @@ pub(super) struct NewSegment {
     header: EncryptionHeader,
 }
 
+pub(crate) trait SegmentKeys {
+    fn for_new(&self) -> Result<(KekId, KeyEncryptionKey), StorageError>;
+
+    fn of(&self, kek_id: &KekId) -> Option<KeyEncryptionKey>;
+}
+
+impl SegmentKeys for KeyRegistry {
+    fn for_new(&self) -> Result<(KekId, KeyEncryptionKey), StorageError> {
+        self.kek_for_new_files()
+    }
+
+    fn of(&self, kek_id: &KekId) -> Option<KeyEncryptionKey> {
+        self.kek_of(kek_id)
+    }
+}
+
+impl SegmentKeys for (KekId, KeyEncryptionKey) {
+    fn for_new(&self) -> Result<(KekId, KeyEncryptionKey), StorageError> {
+        Ok((self.0, self.1.clone_key()))
+    }
+
+    fn of(&self, _: &KekId) -> Option<KeyEncryptionKey> {
+        Some(self.1.clone_key())
+    }
+}
+
 impl NewSegment {
-    pub(super) fn generate(kek: &KeyEncryptionKey, kek_id: KekId) -> Result<Self, StorageError> {
+    pub(super) fn generate(
+        (kek_id, kek): &(KekId, KeyEncryptionKey),
+    ) -> Result<Self, StorageError> {
         let dek = encryption::generate_dek()?;
-        let header = encryption::wrap_dek(&dek, kek, kek_id)?;
+        let header = encryption::wrap_dek(&dek, kek, *kek_id)?;
         Ok(Self { dek, header })
     }
 
-    pub(super) fn read(data: &[u8], kek: &KeyEncryptionKey) -> Result<Self, StorageError> {
+    pub(super) fn kek_id(&self) -> KekId {
+        self.header.kek_id
+    }
+
+    pub(super) fn read(data: &[u8], keys: &dyn SegmentKeys) -> Result<Self, StorageError> {
         if data.len() < WAL_VERSION_HEADER_SIZE {
             return Err(StorageError::Crypto {
                 reason: "WAL version header is truncated".to_string(),
@@ -37,7 +70,15 @@ impl NewSegment {
         let header = encryption_header(data).ok_or_else(|| StorageError::Crypto {
             reason: format!("WAL file too small for headers: {} bytes", data.len()),
         })?;
-        let dek = encryption::unwrap_dek(&header, kek)?;
+        let kek = keys
+            .of(&header.kek_id)
+            .ok_or_else(|| StorageError::Crypto {
+                reason: format!(
+                    "hearth.keys does not hold the storage key {} of hearth.wal",
+                    uuid::Uuid::from_bytes(header.kek_id)
+                ),
+            })?;
+        let dek = encryption::unwrap_dek(&header, &kek)?;
         Ok(Self { dek, header })
     }
 
@@ -56,14 +97,19 @@ fn encryption_header(data: &[u8]) -> Option<EncryptionHeader> {
 }
 
 pub(crate) fn id_on_disk(path: &Path, fs: &dyn Fs) -> Result<Option<FileId>, StorageError> {
+    Ok(header_on_disk(path, fs)?.map(|header| FileId::of(&header)))
+}
+
+pub(crate) fn header_on_disk(
+    path: &Path,
+    fs: &dyn Fs,
+) -> Result<Option<EncryptionHeader>, StorageError> {
     let head = match fs.read_prefix(path, V1_RECORD_START) {
         Ok(head) => head,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(StorageError::Io(e)),
     };
-    Ok(encryption_header(&head)
-        .filter(|_| head.starts_with(&WAL_MAGIC))
-        .map(|header| FileId::of(&header)))
+    Ok(encryption_header(&head).filter(|_| head.starts_with(&WAL_MAGIC)))
 }
 
 fn lock(manifest: &Mutex<Manifest>) -> Result<MutexGuard<'_, Manifest>, StorageError> {
@@ -166,10 +212,44 @@ pub(super) fn rebuild(
     records: &[u8],
     old_dek: &DataEncryptionKey,
 ) -> Result<(), StorageError> {
+    let staging = path.with_extension("wal-recovering");
+    write_again(&staging, fs, segment, records, old_dek)?;
+    fs.rename(&staging, path)?;
+    sync_parent(path, fs)
+}
+
+pub(super) fn rebuild_if_possible(
+    path: &Path,
+    fs: &dyn Fs,
+    segment: &NewSegment,
+    records: &[u8],
+    old_dek: &DataEncryptionKey,
+) -> Result<bool, StorageError> {
+    let staging = path.with_extension("wal-recovering");
+    if let Err(error) = write_again(&staging, fs, segment, records, old_dek) {
+        tracing::warn!(
+            %error,
+            "hearth.wal could not be written again under the new storage key and stays under the \
+             old one until the log is rotated"
+        );
+        let _ = fs.remove_file(&staging);
+        return Ok(false);
+    }
+    fs.rename(&staging, path)?;
+    sync_parent(path, fs)?;
+    Ok(true)
+}
+
+fn write_again(
+    staging: &Path,
+    fs: &dyn Fs,
+    segment: &NewSegment,
+    records: &[u8],
+    old_dek: &DataEncryptionKey,
+) -> Result<(), StorageError> {
     const WRITE_BYTES: usize = 1024 * 1024;
 
-    let staging = path.with_extension("wal-recovering");
-    let mut staged = fs.create(&staging)?;
+    let mut staged = fs.create(staging)?;
     let mut buf = segment.header_bytes();
     scan_records(records, old_dek, 0, &mut |record_num, plaintext, _| {
         let nonce = counter_nonce(record_num);
@@ -186,7 +266,5 @@ pub(super) fn rebuild(
     })?;
     staged.write_all(&buf)?;
     staged.sync_all()?;
-    drop(staged);
-    fs.rename(&staging, path)?;
-    sync_parent(path, fs)
+    Ok(())
 }

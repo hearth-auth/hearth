@@ -4,9 +4,8 @@ use std::sync::Arc;
 
 use fs2::FileExt as _;
 
-use crate::core::RealmId;
 use crate::storage::block_cache::BlockCache;
-use crate::storage::encryption::{self, KekId, KeyEncryptionKey};
+use crate::storage::encryption;
 use crate::storage::error::StorageError;
 use crate::storage::format::{self, StoreFormat};
 use crate::storage::fs::Fs;
@@ -88,35 +87,21 @@ fn sealed_file(fs: &dyn Fs, data_dir: &Path) -> Result<Option<std::path::PathBuf
     Ok(None)
 }
 
-pub(super) fn system_kek(
+pub(super) fn refuse_a_lost_key(
     key_registry: &KeyRegistry,
     config: &StorageConfig,
     fs: &dyn Fs,
-) -> Result<(RealmId, KeyEncryptionKey, KekId), StorageError> {
-    let system_realm = RealmId::new(
-        uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000001").map_err(|_| {
-            StorageError::Crypto {
-                reason: "failed to parse system realm UUID".to_string(),
-            }
-        })?,
-    );
-
-    if key_registry.get_kek_for_realm(&system_realm).is_none() && !config.allow_missing_keks {
-        if let Some(sealed) = sealed_file(fs, &config.data_dir)? {
-            return Err(StorageError::MissingStoreKey {
-                key_file: config.data_dir.join("hearth.keys"),
-                sealed,
-            });
-        }
+) -> Result<(), StorageError> {
+    if key_registry.has_a_key_for_new_files() || config.allow_missing_keks {
+        return Ok(());
     }
-    key_registry.ensure_kek_for_realm(&system_realm)?;
-    let system_kek = key_registry
-        .get_kek_for_realm(&system_realm)
-        .ok_or_else(|| StorageError::Crypto {
-            reason: "failed to get system KEK".to_string(),
-        })?;
-    let system_kek_id = KeyRegistry::kek_id_for_realm(&system_realm);
-    Ok((system_realm, system_kek, system_kek_id))
+    match sealed_file(fs, &config.data_dir)? {
+        Some(sealed) => Err(StorageError::MissingStoreKey {
+            key_file: config.data_dir.join("hearth.keys"),
+            sealed,
+        }),
+        None => Ok(()),
+    }
 }
 
 pub(super) fn remove_orphaned_staging_files(
@@ -212,21 +197,20 @@ pub(super) fn open_sst_readers(
                 "{number:06}.sst is another file than the one in MANIFEST"
             )));
         }
-        let realm_for_kek = RealmId::new(uuid::Uuid::from_bytes(kek_id));
-        let Some(kek) = key_registry.get_kek_for_realm(&realm_for_kek) else {
+        let Some(kek) = key_registry.kek_of(&kek_id) else {
+            let key = uuid::Uuid::from_bytes(kek_id);
             if allow_missing_keks {
                 tracing::warn!(
                     path = %path.display(),
-                    realm = %realm_for_kek,
-                    "SST file skipped: KEK not found in registry"
+                    %key,
+                    "SST file skipped: hearth.keys does not hold its storage key"
                 );
                 continue;
             }
             return Err(StorageError::Crypto {
                 reason: format!(
-                    "SST {} references KEK for realm {} but no KEK is registered; refusing to start",
+                    "hearth.keys does not hold the storage key {key} of {}; refusing to start",
                     path.display(),
-                    realm_for_kek
                 ),
             });
         };

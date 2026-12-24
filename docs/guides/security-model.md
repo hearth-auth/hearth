@@ -51,7 +51,7 @@ performed validation.
 | Source | Why it is trusted |
 |--------|-------------------|
 | WAL records that pass CRC verification | Written by Hearth itself; CRC mismatch causes replay to discard the record |
-| Per-realm Ed25519 signing keys | Generated internally at realm creation; stored encrypted in `hearth.keys` under the host key; never operator-supplied in the default configuration |
+| Per-realm Ed25519 signing keys | Generated internally at realm creation; stored in the encrypted store, wrapped by `HEARTH_KEK`; never operator-supplied in the default configuration |
 | Sessions stored in the hot tier | Hearth issued them; hot-path token validation is a session lookup, not a signature re-verification |
 | Layer-to-layer calls flowing downward | The dependency graph is enforced at compile time — no layer imports from above |
 | Realm isolation enforced at the storage API | `RealmId` is a newtype parameter on every storage operation; the compiler prevents its omission |
@@ -137,7 +137,7 @@ to a tenant-specific `issuer` (see `federation.providers.<name>.issuer` in
 | Asset | Protection mechanism |
 |-------|---------------------|
 | Credential store (password hashes) | Argon2id (OWASP params: 19 MiB, 2 iterations, p=1); encrypted at rest via AES-256-GCM 3-tier envelope |
-| Per-realm signing keys (Ed25519) | Wrapped in `ZeroizingPkcs8`; stored in `hearth.keys` encrypted by the host key; never appear in logs, debug output, or error messages |
+| Per-realm signing keys (Ed25519) | Wrapped in `ZeroizingPkcs8`; stored in the encrypted store, wrapped by `HEARTH_KEK`; never appear in logs, debug output, or error messages |
 | Session store | WAL-persisted; encrypted at rest; hot-tier lookup with zero heap allocation on read path |
 | Audit log | SHA-256 hash chain over all events; append-only through all APIs; immutable once written |
 | In-memory sensitive values | `CleartextPassword`, `PepperKey`, `TotpSecret`, `IdpClientSecret`, and `ApiKey` implement `ZeroizeOnDrop`; none implement `Debug`, `Display`, or `Serialize` in ways that reveal contents |
@@ -207,8 +207,9 @@ client configurations, and read the audit log for that realm.
   wraps the data key of every WAL segment and every SST regardless of which realms' records
   they contain. Recovering that KEK exposes every realm's data — it is a durability and
   media-theft control, not a cross-tenant isolation boundary.
-- Signing key material is stored in `hearth.keys` encrypted by the host key (loaded from
-  `HEARTH_MASTER_KEY` in production; only `--dev` auto-generates it to `hearth.host_key`).
+- Signing keys are stored in the encrypted store, wrapped by `HEARTH_KEK`. The KEK of the store is in
+  `hearth.keys`, encrypted by the host key (loaded from `HEARTH_MASTER_KEY` in production; only
+  `--dev` auto-generates it to `hearth.host_key`).
   Losing the host key makes all on-disk data permanently unrecoverable.
 - In-memory signing key bytes are wrapped in `ZeroizingPkcs8`, which overwrites memory on drop.
 

@@ -24,12 +24,18 @@ impl EmbeddedStorageEngine {
 
         let _compaction_guard = self.compaction_lock.lock_unpoisoned();
 
+        let needs_an_old_key = self.an_sst_needs_an_old_key()?;
         let sst_readers = self.sst_readers.load_full();
-        if sst_readers.is_empty() || sst_readers.len() < min_sst_count {
-            return Ok(0);
-        }
-        let last = sst_readers.len() - 1;
-        self.merge_run(sst_readers, 0..=last)
+        let to_merge =
+            !sst_readers.is_empty() && (needs_an_old_key || sst_readers.len() >= min_sst_count);
+        let merged = if to_merge {
+            let last = sst_readers.len() - 1;
+            self.merge_run(sst_readers, 0..=last)?
+        } else {
+            0
+        };
+        self.drop_unused_keys()?;
+        Ok(merged)
     }
 
     pub fn compact_partial(&self) -> Result<usize, StorageError> {

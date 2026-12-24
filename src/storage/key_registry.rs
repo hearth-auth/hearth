@@ -1,12 +1,11 @@
-use crate::core::LockOrRefuse;
-use std::collections::HashMap;
+use crate::core::LockUnpoisoned;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
-use crate::core::{LockUnpoisoned, RealmId};
 use crate::storage::encryption::{
     decrypt_kek, encrypt_kek, generate_host_key, generate_kek, HostKey, KekId, KeyEncryptionKey,
     KEK_ID_SIZE,
@@ -16,21 +15,33 @@ use crate::storage::fs::Fs;
 #[cfg(test)]
 use crate::storage::fs::RealFs;
 
-const KEY_FILE_VERSION: u16 = 0x0001;
+const KEY_FILE_VERSION: u16 = 0x0002;
+const ONE_KEY_FILE_VERSION: u16 = 0x0001;
 const KEY_FILE_VERSION_SIZE: usize = 2;
+
+const KEY_OF_A_ONE_KEY_FILE: KekId = uuid::Uuid::from_u128(1).into_bytes();
 
 const HOST_KEY_MAGIC: &[u8; 8] = b"HRTHHKY1";
 const HOST_KEY_FILE_SIZE: usize = 8 + 32 + 32;
 const HOST_KEY_HMAC_CONTEXT: &[u8] = b"hearth:host-key-file:integrity:v1";
 
-type KekMap = HashMap<RealmId, KeyEncryptionKey>;
+type Keks = Vec<(KekId, KeyEncryptionKey)>;
 
 pub(crate) struct KeyRegistry {
     host_key: HostKey,
-    keks: Mutex<KekMap>,
+    keks: Mutex<Keks>,
+    needs: Needs,
     key_file_path: PathBuf,
-    key_file: Mutex<Option<Box<dyn crate::storage::fs::FsFile>>>,
     fs: Arc<dyn Fs>,
+    raft_log_may_need_old_keks: AtomicBool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Needs {
+    Nothing,
+    ItsFileWritten,
+    FirstKey,
+    NewKey,
 }
 
 impl KeyRegistry {
@@ -57,164 +68,113 @@ impl KeyRegistry {
         prev_host_key: Option<&HostKey>,
     ) -> Result<Self, StorageError> {
         let key_file_path = data_dir.join("hearth.keys");
-
-        let load_result = if key_file_path.exists() {
+        let (keks, needs) = if key_file_path.exists() {
             load_keks_from_file(&key_file_path, &host_key, prev_host_key, &*fs)?
         } else {
-            LoadKeksResult::empty()
+            (Keks::new(), Needs::FirstKey)
         };
-
-        if !load_result.corrupted.is_empty() {
-            let affected_realms = load_result
-                .corrupted
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>();
-            return Err(StorageError::CorruptedKeks { affected_realms });
-        }
-
-        if !load_result.failed.is_empty() {
-            let affected_realms = load_result
-                .failed
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>();
-            return Err(StorageError::HostKeyMismatch { affected_realms });
-        }
-
-        let keks = load_result.keks;
-
-        let key_file: Option<Box<dyn crate::storage::fs::FsFile>> =
-            if !load_result.needs_reencrypt.is_empty() {
-                tracing::info!(
-                    count = load_result.needs_reencrypt.len(),
-                    "HEARTH_PREVIOUS_MASTER_KEY: re-encrypting realm KEKs under new master key"
-                );
-                Some(rewrite_keys_file(&key_file_path, &keks, &host_key, &*fs)?)
-            } else if !load_result.complete_file && !keks.is_empty() {
-                Some(rewrite_keys_file(&key_file_path, &keks, &host_key, &*fs)?)
-            } else if load_result.complete_file {
-                Some(fs.open_append(&key_file_path)?)
-            } else {
-                None
-            };
-
         Ok(Self {
             host_key,
             keks: Mutex::new(keks),
+            needs,
             key_file_path,
-            key_file: Mutex::new(key_file),
             fs,
+            raft_log_may_need_old_keks: AtomicBool::new(data_dir.join("raft.db").exists()),
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn panic_under_its_file_lock(&self) {
-        crate::core::panic_under(&self.key_file);
+    pub(crate) fn has_a_key_for_new_files(&self) -> bool {
+        self.needs != Needs::FirstKey
+    }
+
+    pub(crate) fn write_what_the_load_found(&mut self) -> Result<(), StorageError> {
+        let mut keks = self.copy_of_keks();
+        match self.needs {
+            Needs::Nothing => {}
+            Needs::ItsFileWritten => self.write(&keks)?,
+            Needs::FirstKey | Needs::NewKey => {
+                keks.push((uuid::Uuid::new_v4().into_bytes(), generate_kek()?));
+                self.write(&keks)?;
+            }
+        }
+        if self.needs == Needs::NewKey {
+            tracing::info!(
+                "the master key changed: hearth.keys has a new storage key, and every new file \
+                 uses it. The old storage key goes when no file needs it any more"
+            );
+        }
+        self.needs = Needs::Nothing;
+        self.keep(keks);
+        Ok(())
+    }
+
+    fn write(&self, keks: &Keks) -> Result<(), StorageError> {
+        write_keys_file(&self.key_file_path, keks, &self.host_key, &*self.fs)
+    }
+
+    fn copy_of_keks(&self) -> Keks {
+        let keks = self.keks.lock_unpoisoned();
+        keks.iter()
+            .map(|(id, kek)| (*id, kek.clone_key()))
+            .collect()
+    }
+
+    fn keep(&self, keks: Keks) {
+        crate::metrics::metrics()
+            .storage_old_keys
+            .set(i64::try_from(keks.len().saturating_sub(1)).unwrap_or(i64::MAX));
+        *self.keks.lock_unpoisoned() = keks;
+    }
+
+    pub(crate) fn kek_of(&self, wanted: &KekId) -> Option<KeyEncryptionKey> {
+        let keks = self.keks.lock_unpoisoned();
+        let found = keks.iter().find(|(id, _)| id == wanted);
+        found.map(|(_, kek)| kek.clone_key())
+    }
+
+    pub(crate) fn kek_for_new_files(&self) -> Result<(KekId, KeyEncryptionKey), StorageError> {
+        let keks = self.keks.lock_unpoisoned();
+        let newest = keks.last().map(|(id, kek)| (*id, kek.clone_key()));
+        newest.ok_or_else(|| StorageError::Crypto {
+            reason: "hearth.keys holds no storage key".to_string(),
+        })
+    }
+
+    pub(crate) fn holds_old_keks(&self) -> bool {
+        self.keks.lock_unpoisoned().len() > 1
+    }
+
+    pub(crate) fn drop_old_keks_except(&self, in_use: &[KekId]) -> Result<bool, StorageError> {
+        let mut keks = self.copy_of_keks();
+        let (before, newest) = (keks.len(), keks.last().map(|(id, _)| *id));
+        keks.retain(|(id, _)| Some(*id) == newest || in_use.contains(id));
+        if keks.len() == before {
+            return Ok(false);
+        }
+        self.write(&keks)?;
+        self.keep(keks);
+        Ok(true)
+    }
+
+    pub(crate) fn raft_log_needs_no_old_kek(&self) {
+        self.raft_log_may_need_old_keks
+            .store(false, Ordering::Release);
+    }
+
+    pub(crate) fn old_keks_for_the_raft_log(&self) -> Vec<KekId> {
+        if !self.raft_log_may_need_old_keks.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        self.keks
+            .lock_unpoisoned()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     #[cfg(test)]
     pub(crate) fn panic_under_its_keys(&self) {
         crate::core::panic_under(&self.keks);
-    }
-
-    pub(crate) fn is_half_written(&self) -> bool {
-        self.key_file.is_poisoned()
-    }
-
-    pub(crate) fn kek_id_for_realm(realm_id: &RealmId) -> KekId {
-        let mut id = [0u8; KEK_ID_SIZE];
-        let uuid_bytes = realm_id.as_uuid().as_bytes();
-        id.copy_from_slice(uuid_bytes);
-        id
-    }
-
-    pub(crate) fn get_kek_for_realm(&self, realm_id: &RealmId) -> Option<KeyEncryptionKey> {
-        let keks = self.keks.lock_unpoisoned();
-        keks.get(realm_id)
-            .map(super::encryption::KeyEncryptionKey::clone_key)
-    }
-
-    pub(crate) fn ensure_kek_for_realm(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<KeyEncryptionKey, StorageError> {
-        {
-            let keks = self.keks.lock_unpoisoned();
-            if let Some(kek) = keks.get(realm_id) {
-                return Ok(kek.clone_key());
-            }
-        }
-
-        let new_kek = generate_kek()?;
-        let kek_id = Self::kek_id_for_realm(realm_id);
-        let encrypted = encrypt_kek(&new_kek, &self.host_key, kek_id)?;
-
-        self.append_kek_entry(realm_id, &encrypted)?;
-
-        {
-            let mut keks = self.keks.lock_unpoisoned();
-            keks.insert(realm_id.clone(), new_kek.clone_key());
-        }
-
-        Ok(new_kek)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn rotate_kek(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<(KeyEncryptionKey, KeyEncryptionKey), StorageError> {
-        let old_kek = {
-            let keks = self.keks.lock_unpoisoned();
-            keks.get(realm_id)
-                .map(super::encryption::KeyEncryptionKey::clone_key)
-                .ok_or_else(|| StorageError::Crypto {
-                    reason: format!("no KEK for realm {realm_id}"),
-                })?
-        };
-
-        let new_kek = generate_kek()?;
-        let kek_id = Self::kek_id_for_realm(realm_id);
-        let encrypted = encrypt_kek(&new_kek, &self.host_key, kek_id)?;
-
-        self.append_kek_entry(realm_id, &encrypted)?;
-
-        {
-            let mut keks = self.keks.lock_unpoisoned();
-            keks.insert(realm_id.clone(), new_kek.clone_key());
-        }
-
-        Ok((old_kek, new_kek))
-    }
-
-    fn append_kek_entry(
-        &self,
-        realm_id: &RealmId,
-        encrypted_kek: &[u8],
-    ) -> Result<(), StorageError> {
-        let entry_len = u32_len(encrypted_kek.len())?;
-
-        let mut entry = Vec::with_capacity(16 + 4 + encrypted_kek.len() + 4);
-        entry.extend_from_slice(realm_id.as_uuid().as_bytes());
-        entry.extend_from_slice(&entry_len.to_le_bytes());
-        entry.extend_from_slice(encrypted_kek);
-
-        let crc = crc32fast::hash(&entry);
-        entry.extend_from_slice(&crc.to_le_bytes());
-
-        let mut file_guard = self.key_file.lock_or_refuse()?;
-
-        if let Some(f) = file_guard.as_mut() {
-            f.write_all(&entry)?;
-            f.sync_all()?;
-        } else {
-            let mut content = KEY_FILE_VERSION.to_le_bytes().to_vec();
-            content.extend_from_slice(&entry);
-            *file_guard = Some(replace_keys_file(&self.key_file_path, &content, &*self.fs)?);
-        }
-
-        Ok(())
     }
 }
 
@@ -223,28 +183,8 @@ impl std::fmt::Debug for KeyRegistry {
         let count = self.keks.lock_unpoisoned().len();
         f.debug_struct("KeyRegistry")
             .field("key_file_path", &self.key_file_path)
-            .field("loaded_realms", &count)
+            .field("keys", &count)
             .finish_non_exhaustive()
-    }
-}
-
-struct LoadKeksResult {
-    keks: KekMap,
-    needs_reencrypt: Vec<RealmId>,
-    failed: Vec<RealmId>,
-    corrupted: Vec<RealmId>,
-    complete_file: bool,
-}
-
-impl LoadKeksResult {
-    fn empty() -> Self {
-        Self {
-            keks: KekMap::new(),
-            needs_reencrypt: Vec::new(),
-            failed: Vec::new(),
-            corrupted: Vec::new(),
-            complete_file: false,
-        }
     }
 }
 
@@ -411,53 +351,44 @@ fn load_previous_host_key() -> Result<Option<HostKey>, StorageError> {
     })
 }
 
-fn rewrite_keys_file(
+fn write_keys_file(
     path: &Path,
-    keks: &KekMap,
+    keks: &Keks,
     host_key: &HostKey,
     fs: &dyn Fs,
-) -> Result<Box<dyn crate::storage::fs::FsFile>, StorageError> {
-    let mut content = Vec::new();
-    content.extend_from_slice(&KEY_FILE_VERSION.to_le_bytes());
-
-    for (realm_id, kek) in keks {
-        let kek_id: KekId = {
-            let mut id = [0u8; KEK_ID_SIZE];
-            id.copy_from_slice(realm_id.as_uuid().as_bytes());
-            id
-        };
-        let encrypted = encrypt_kek(kek, host_key, kek_id)?;
-        let entry_len = u32_len(encrypted.len())?;
-
-        let mut entry = Vec::with_capacity(16 + 4 + encrypted.len() + 4);
-        entry.extend_from_slice(realm_id.as_uuid().as_bytes());
-        entry.extend_from_slice(&entry_len.to_le_bytes());
-        entry.extend_from_slice(&encrypted);
-        let crc = crc32fast::hash(&entry);
-        entry.extend_from_slice(&crc.to_le_bytes());
-        content.extend_from_slice(&entry);
+) -> Result<(), StorageError> {
+    let mut content = KEY_FILE_VERSION.to_le_bytes().to_vec();
+    for (id, kek) in keks {
+        let start = content.len();
+        let encrypted = encrypt_kek(kek, host_key, *id)?;
+        content.extend_from_slice(id);
+        content.extend_from_slice(&u32_len(encrypted.len())?.to_le_bytes());
+        content.extend_from_slice(&encrypted);
+        let crc = crc32fast::hash(&content[start..]);
+        content.extend_from_slice(&crc.to_le_bytes());
     }
 
-    replace_keys_file(path, &content, fs)
-}
-
-fn replace_keys_file(
-    path: &Path,
-    content: &[u8],
-    fs: &dyn Fs,
-) -> Result<Box<dyn crate::storage::fs::FsFile>, StorageError> {
     let parent = path.parent().unwrap_or(Path::new("."));
     let tmp_path = parent.join("hearth.keys.tmp");
-
-    {
-        let mut tmp_file = fs.create(&tmp_path)?;
-        tmp_file.write_all(content)?;
-        tmp_file.sync_all()?;
-    }
-
+    let mut tmp_file = fs.create(&tmp_path)?;
+    tmp_file.write_all(&content)?;
+    tmp_file.sync_all()?;
+    drop(tmp_file);
     fs.rename(&tmp_path, path)?;
     fs.sync_dir(parent)?;
-    Ok(fs.open_append(path)?)
+    Ok(())
+}
+
+fn next_entry<'a>(rest: &mut &'a [u8]) -> Option<(KekId, &'a [u8], bool)> {
+    let (id, tail) = rest.split_first_chunk::<KEK_ID_SIZE>()?;
+    let (len, tail) = tail.split_first_chunk::<4>()?;
+    let len = usize::try_from(u32::from_le_bytes(*len)).ok()?;
+    let (encrypted, tail) = tail.split_at_checked(len)?;
+    let (crc, tail) = tail.split_first_chunk::<4>()?;
+    let entry = &rest[..KEK_ID_SIZE + 4 + len];
+    let intact = u32::from_le_bytes(*crc) == crc32fast::hash(entry);
+    *rest = tail;
+    Some((*id, encrypted, intact))
 }
 
 fn load_keks_from_file(
@@ -465,130 +396,68 @@ fn load_keks_from_file(
     host_key: &HostKey,
     prev_host_key: Option<&HostKey>,
     fs: &dyn Fs,
-) -> Result<LoadKeksResult, StorageError> {
+) -> Result<(Keks, Needs), StorageError> {
     let data = fs.read(path)?;
-
-    if data.len() < KEY_FILE_VERSION_SIZE {
-        return Ok(LoadKeksResult::empty());
-    }
-
-    let version = u16::from_le_bytes(data[..KEY_FILE_VERSION_SIZE].try_into().map_err(|_| {
-        StorageError::Crypto {
-            reason: "truncated version in hearth.keys".to_string(),
-        }
-    })?);
-    if version != KEY_FILE_VERSION {
+    let Some((version, mut rest)) = data.split_first_chunk::<KEY_FILE_VERSION_SIZE>() else {
+        return Ok((Keks::new(), Needs::FirstKey));
+    };
+    let version = u16::from_le_bytes(*version);
+    if ![ONE_KEY_FILE_VERSION, KEY_FILE_VERSION].contains(&version) {
         return Err(StorageError::Crypto {
-            reason: format!("unsupported hearth.keys version: {version}"),
+            reason: format!(
+                "hearth.keys has version {version}, and this version of Hearth knows versions up \
+                 to {KEY_FILE_VERSION}: a newer version of Hearth wrote this data directory"
+            ),
         });
     }
 
-    let mut result = LoadKeksResult::empty();
-    let mut pos = KEY_FILE_VERSION_SIZE;
-
-    while pos + 20 + 4 <= data.len() {
-        let entry_start = pos;
-
-        let uuid_bytes: [u8; 16] =
-            data[pos..pos + 16]
-                .try_into()
-                .map_err(|_| StorageError::Crypto {
-                    reason: "truncated realm UUID in hearth.keys".to_string(),
-                })?;
-        let realm_id = RealmId::new(uuid::Uuid::from_bytes(uuid_bytes));
-        pos += 16;
-
-        let entry_len =
-            u32::from_le_bytes(
-                data[pos..pos + 4]
-                    .try_into()
-                    .map_err(|_| StorageError::Crypto {
-                        reason: "invalid entry length in hearth.keys".to_string(),
-                    })?,
-            ) as usize;
-        pos += 4;
-
-        if pos + entry_len + 4 > data.len() {
-            pos = entry_start;
-            break;
+    let (mut keks, mut corrupted, mut failed) = (Keks::new(), Vec::new(), Vec::new());
+    let mut under_the_previous_host_key = false;
+    while let Some((id, encrypted, intact)) = next_entry(&mut rest) {
+        let name = uuid::Uuid::from_bytes(id).to_string();
+        let previous = || prev_host_key.and_then(|key| decrypt_kek(encrypted, key, id).ok());
+        if !intact {
+            corrupted.push(name);
+        } else if let Ok(kek) = decrypt_kek(encrypted, host_key, id) {
+            keks.retain(|(held, _)| *held != id);
+            keks.push((id, kek));
+        } else if let Some(kek) = previous() {
+            under_the_previous_host_key = true;
+            keks.retain(|(held, _)| *held != id);
+            keks.push((id, kek));
+        } else {
+            failed.push(name);
         }
-        pos += entry_len;
-
-        let stored_crc = u32::from_le_bytes(data[pos..pos + 4].try_into().map_err(|_| {
-            StorageError::Crypto {
-                reason: "truncated CRC in hearth.keys".to_string(),
-            }
-        })?);
-        pos += 4;
-
-        let entry_bytes = &data[entry_start..pos - 4];
-        let computed_crc = crc32fast::hash(entry_bytes);
-        if stored_crc != computed_crc {
-            tracing::error!(
-                realm_id = %realm_id,
-                "hearth.keys: CRC mismatch for entry; data integrity compromised — \
-                 startup will be blocked; restore hearth.keys from backup"
-            );
-            result.corrupted.push(realm_id);
-            continue;
-        }
-
-        let encrypted_kek = &data[entry_start + 16 + 4..entry_start + 16 + 4 + entry_len];
-        decrypt_entry(
-            &mut result,
-            realm_id,
-            encrypted_kek,
-            host_key,
-            prev_host_key,
-        );
+    }
+    if version == KEY_FILE_VERSION && !rest.is_empty() && !keks.is_empty() {
+        corrupted.push("the last one, which is cut off".to_string());
+    }
+    if !corrupted.is_empty() {
+        return Err(StorageError::CorruptedKeks { keys: corrupted });
+    }
+    if !failed.is_empty() {
+        return Err(StorageError::HostKeyMismatch { keys: failed });
     }
 
-    result.complete_file = pos == data.len();
-    Ok(result)
-}
-
-fn decrypt_entry(
-    result: &mut LoadKeksResult,
-    realm_id: RealmId,
-    encrypted_kek: &[u8],
-    host_key: &HostKey,
-    prev_host_key: Option<&HostKey>,
-) {
-    let kek_id: KekId = {
-        let mut id = [0u8; KEK_ID_SIZE];
-        id.copy_from_slice(realm_id.as_uuid().as_bytes());
-        id
+    if version == ONE_KEY_FILE_VERSION {
+        keks.sort_by_key(|(id, _)| *id == KEY_OF_A_ONE_KEY_FILE);
+        if keks
+            .last()
+            .is_none_or(|(id, _)| *id != KEY_OF_A_ONE_KEY_FILE)
+        {
+            return Ok((keks, Needs::FirstKey));
+        }
+    }
+    let needs = if keks.is_empty() {
+        Needs::FirstKey
+    } else if under_the_previous_host_key {
+        Needs::NewKey
+    } else if !rest.is_empty() {
+        Needs::ItsFileWritten
+    } else {
+        Needs::Nothing
     };
-    match decrypt_kek(encrypted_kek, host_key, kek_id) {
-        Ok(kek) => {
-            result.keks.insert(realm_id, kek);
-        }
-        Err(_) => {
-            if let Some(prev_key) = prev_host_key {
-                if let Ok(kek) = decrypt_kek(encrypted_kek, prev_key, kek_id) {
-                    tracing::info!(
-                        realm_id = %realm_id,
-                        "decrypted KEK with previous host key; will re-encrypt"
-                    );
-                    result.needs_reencrypt.push(realm_id.clone());
-                    result.keks.insert(realm_id, kek);
-                } else {
-                    tracing::error!(
-                        realm_id = %realm_id,
-                        "hearth.keys: KEK cannot be decrypted with current or previous key"
-                    );
-                    result.failed.push(realm_id);
-                }
-            } else {
-                tracing::error!(
-                    realm_id = %realm_id,
-                    "hearth.keys: KEK cannot be decrypted with current key; \
-                     set HEARTH_PREVIOUS_MASTER_KEY if you rotated the master key"
-                );
-                result.failed.push(realm_id);
-            }
-        }
-    }
+    Ok((keks, needs))
 }
 
 fn decode_hex(s: &str) -> Result<[u8; 32], ()> {
@@ -614,734 +483,4 @@ fn hex_val(b: u8) -> Result<u8, ()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::core::RealmId;
-
-    #[test]
-    fn key_registry_ensure_kek_creates_and_retrieves() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let registry = KeyRegistry::load(dir.path(), true).expect("load");
-
-        let realm = RealmId::generate();
-        let kek = registry.ensure_kek_for_realm(&realm).expect("ensure kek");
-
-        let retrieved = registry.get_kek_for_realm(&realm).expect("get kek");
-        assert_eq!(kek.as_bytes(), retrieved.as_bytes());
-    }
-
-    #[test]
-    fn key_registry_persists_across_reload() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let realm = RealmId::generate();
-
-        {
-            let registry = KeyRegistry::load(dir.path(), true).expect("load");
-            let kek = registry.ensure_kek_for_realm(&realm).expect("ensure kek");
-            let retrieved = registry.get_kek_for_realm(&realm).expect("get kek");
-            assert_eq!(kek.as_bytes(), retrieved.as_bytes());
-        }
-
-        {
-            let registry = KeyRegistry::load(dir.path(), true).expect("reload");
-            let kek = registry
-                .get_kek_for_realm(&realm)
-                .expect("should have kek after reload");
-            assert_eq!(kek.as_bytes().len(), 32);
-        }
-    }
-
-    #[test]
-    fn key_registry_rotate_kek_produces_new_key() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let registry = KeyRegistry::load(dir.path(), true).expect("load");
-        let realm = RealmId::generate();
-
-        let kek1 = registry.ensure_kek_for_realm(&realm).expect("ensure");
-
-        let (old_kek, new_kek) = registry.rotate_kek(&realm).expect("rotate");
-
-        assert_eq!(old_kek.as_bytes(), kek1.as_bytes());
-        assert_ne!(new_kek.as_bytes(), kek1.as_bytes());
-
-        let retrieved = registry
-            .get_kek_for_realm(&realm)
-            .expect("get after rotate");
-        assert_eq!(retrieved.as_bytes(), new_kek.as_bytes());
-    }
-
-    #[test]
-    fn key_registry_different_realms_have_different_keks() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let registry = KeyRegistry::load(dir.path(), true).expect("load");
-
-        let realm1 = RealmId::generate();
-        let realm2 = RealmId::generate();
-
-        let kek1 = registry.ensure_kek_for_realm(&realm1).expect("ensure 1");
-        let kek2 = registry.ensure_kek_for_realm(&realm2).expect("ensure 2");
-
-        assert_ne!(kek1.as_bytes(), kek2.as_bytes());
-    }
-
-    #[test]
-    fn key_registry_kek_id_matches_realm_uuid() {
-        let realm = RealmId::generate();
-
-        let expected_kek_id: KekId = {
-            let mut id = [0u8; KEK_ID_SIZE];
-            id.copy_from_slice(realm.as_uuid().as_bytes());
-            id
-        };
-        let actual_kek_id = KeyRegistry::kek_id_for_realm(&realm);
-
-        assert_eq!(expected_kek_id, actual_kek_id);
-    }
-
-    #[test]
-    fn key_registry_crc_corruption_blocks_startup() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let realm = RealmId::generate();
-
-        {
-            let registry = KeyRegistry::load(dir.path(), true).expect("load");
-            registry.ensure_kek_for_realm(&realm).expect("ensure");
-        }
-
-        {
-            let key_file = dir.path().join("hearth.keys");
-            let mut data = std::fs::read(&key_file).expect("read keys");
-            let len = data.len();
-            data[len - 1] ^= 0xFF;
-            data[len - 2] ^= 0xFF;
-            std::fs::write(&key_file, &data).expect("write corrupt");
-        }
-
-        let err = KeyRegistry::load(dir.path(), true)
-            .expect_err("CRC-corrupt KEK entry must block startup");
-        match err {
-            StorageError::CorruptedKeks { affected_realms } => {
-                assert!(
-                    !affected_realms.is_empty(),
-                    "affected_realms must name at least one realm"
-                );
-            }
-            other => panic!("expected StorageError::CorruptedKeks, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn key_registry_partial_write_is_detected() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let realm = RealmId::generate();
-
-        {
-            let registry = KeyRegistry::load(dir.path(), true).expect("load");
-            registry.ensure_kek_for_realm(&realm).expect("ensure");
-        }
-
-        {
-            let key_file = dir.path().join("hearth.keys");
-            let data = std::fs::read(&key_file).expect("read keys");
-            let truncated = &data[..data.len() - 2];
-            std::fs::write(&key_file, truncated).expect("write truncated");
-        }
-
-        {
-            let registry = KeyRegistry::load(dir.path(), true).expect("reload");
-            assert!(
-                registry.get_kek_for_realm(&realm).is_none(),
-                "truncated entry should be skipped"
-            );
-        }
-    }
-
-    fn make_test_key_bytes() -> [u8; 32] {
-        use crate::storage::encryption::generate_host_key;
-        *generate_host_key().expect("generate host key").as_bytes()
-    }
-
-    fn mk(bytes: [u8; 32]) -> HostKey {
-        HostKey::from_bytes(bytes)
-    }
-
-    fn load_with_two_keys(
-        dir: &std::path::Path,
-        current: [u8; 32],
-        previous: Option<[u8; 32]>,
-    ) -> Result<KeyRegistry, StorageError> {
-        let previous = previous.map(mk);
-        KeyRegistry::load_with_keys(
-            dir,
-            Arc::new(crate::storage::fs::RealFs),
-            mk(current),
-            previous.as_ref(),
-        )
-    }
-
-    struct RecordingFs {
-        inner: crate::storage::fs::RealFs,
-        dir_syncs: Arc<Mutex<Vec<std::path::PathBuf>>>,
-    }
-
-    impl RecordingFs {
-        fn new() -> (Arc<Self>, Arc<Mutex<Vec<std::path::PathBuf>>>) {
-            let dir_syncs = Arc::new(Mutex::new(Vec::new()));
-            let fs = Arc::new(Self {
-                inner: crate::storage::fs::RealFs,
-                dir_syncs: Arc::clone(&dir_syncs),
-            });
-            (fs, dir_syncs)
-        }
-    }
-
-    impl Fs for RecordingFs {
-        fn open_append(&self, path: &Path) -> std::io::Result<Box<dyn crate::storage::fs::FsFile>> {
-            self.inner.open_append(path)
-        }
-        fn create(&self, path: &Path) -> std::io::Result<Box<dyn crate::storage::fs::FsFile>> {
-            self.inner.create(path)
-        }
-        fn open_read(&self, path: &Path) -> std::io::Result<Box<dyn crate::storage::fs::FsFile>> {
-            self.inner.open_read(path)
-        }
-        fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
-            self.inner.read(path)
-        }
-        fn write(&self, path: &Path, data: &[u8]) -> std::io::Result<()> {
-            self.inner.write(path, data)
-        }
-        fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
-            self.inner.create_dir_all(path)
-        }
-        fn read_dir(&self, path: &Path) -> std::io::Result<Vec<std::path::PathBuf>> {
-            self.inner.read_dir(path)
-        }
-        fn remove_file(&self, path: &Path) -> std::io::Result<()> {
-            self.inner.remove_file(path)
-        }
-        fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
-            self.inner.rename(from, to)
-        }
-        fn sync_dir(&self, dir: &Path) -> std::io::Result<()> {
-            if let Ok(mut g) = self.dir_syncs.lock() {
-                g.push(dir.to_path_buf());
-            }
-            self.inner.sync_dir(dir)
-        }
-    }
-
-    #[test]
-    fn host_key_write_fsyncs_parent_directory() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (fs, dir_syncs) = RecordingFs::new();
-
-        let registry = KeyRegistry::load_with_fs(dir.path(), fs, true).expect("load");
-
-        let synced = dir_syncs.lock().expect("lock").clone();
-        assert!(
-            synced.iter().any(|p| p == dir.path()),
-            "host-key write must fsync its parent directory (data_dir); recorded: {synced:?}"
-        );
-
-        let realm = RealmId::generate();
-        registry.ensure_kek_for_realm(&realm).expect("ensure kek");
-        drop(registry);
-
-        let reopened = KeyRegistry::load(dir.path(), true).expect("reopen");
-        assert!(
-            reopened.get_kek_for_realm(&realm).is_some(),
-            "KEK must decrypt after reopen against the durably-written host key"
-        );
-    }
-
-    #[test]
-    fn first_kek_append_fsyncs_parent_directory() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (fs, dir_syncs) = RecordingFs::new();
-
-        let registry = KeyRegistry::load_with_keys(dir.path(), fs, mk(make_test_key_bytes()), None)
-            .expect("load");
-
-        assert!(
-            dir_syncs.lock().expect("lock").is_empty(),
-            "load with no key file must not fsync the data dir yet"
-        );
-
-        let realm = RealmId::generate();
-        registry.ensure_kek_for_realm(&realm).expect("ensure kek");
-
-        let synced = dir_syncs.lock().expect("lock").clone();
-        assert!(
-            synced.iter().any(|p| p == dir.path()),
-            "first KEK append (creates hearth.keys) must fsync its parent directory; \
-             recorded: {synced:?}"
-        );
-    }
-
-    #[test]
-    fn rewrite_keys_file_fsyncs_parent_directory() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let realm = RealmId::generate();
-        let key1 = make_test_key_bytes();
-        let key2 = make_test_key_bytes();
-
-        {
-            let r = load_with_two_keys(dir.path(), key1, None).expect("load k1");
-            r.ensure_kek_for_realm(&realm).expect("ensure");
-        }
-
-        let (fs, dir_syncs) = RecordingFs::new();
-        let registry = KeyRegistry::load_with_keys(dir.path(), fs, mk(key2), Some(&mk(key1)))
-            .expect("rewrite under new key");
-
-        let synced = dir_syncs.lock().expect("lock").clone();
-        assert!(
-            synced.iter().any(|p| p == dir.path()),
-            "rewrite path must fsync its parent directory after rename; recorded: {synced:?}"
-        );
-
-        assert!(registry.get_kek_for_realm(&realm).is_some());
-        drop(registry);
-        let reopened = load_with_two_keys(dir.path(), key2, None).expect("reopen k2 only");
-        assert!(
-            reopened.get_kek_for_realm(&realm).is_some(),
-            "re-encrypted KEK must decrypt under the new key after reopen"
-        );
-    }
-
-    #[test]
-    fn host_key_rotation_re_encrypts_keks_and_new_key_works_standalone() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let realm = RealmId::generate();
-        let key1 = make_test_key_bytes();
-        let key2 = make_test_key_bytes();
-
-        let original_kek_bytes = {
-            let registry = load_with_two_keys(dir.path(), key1, None).expect("load1");
-            let kek = registry.ensure_kek_for_realm(&realm).expect("ensure");
-            kek.as_bytes().to_vec()
-        };
-
-        {
-            let registry =
-                load_with_two_keys(dir.path(), key2, Some(key1)).expect("load with rotation");
-            let kek = registry
-                .get_kek_for_realm(&realm)
-                .expect("kek accessible during rotation");
-            assert_eq!(
-                kek.as_bytes(),
-                original_kek_bytes.as_slice(),
-                "KEK value unchanged after re-encryption"
-            );
-        }
-
-        {
-            let registry = load_with_two_keys(dir.path(), key2, None).expect("load after rewrite");
-            let kek = registry
-                .get_kek_for_realm(&realm)
-                .expect("kek accessible after re-encryption");
-            assert_eq!(
-                kek.as_bytes(),
-                original_kek_bytes.as_slice(),
-                "KEK value unchanged after standalone reload"
-            );
-        }
-    }
-
-    #[test]
-    fn host_key_rotation_missing_previous_key_blocks_startup() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let realm = RealmId::generate();
-        let key1 = make_test_key_bytes();
-        let key2 = make_test_key_bytes();
-
-        {
-            let registry = load_with_two_keys(dir.path(), key1, None).expect("load1");
-            registry.ensure_kek_for_realm(&realm).expect("ensure");
-        }
-
-        let err = load_with_two_keys(dir.path(), key2, None)
-            .expect_err("should block startup when previous key is missing");
-        match err {
-            StorageError::HostKeyMismatch { affected_realms } => {
-                assert!(
-                    !affected_realms.is_empty(),
-                    "affected_realms must name at least one realm"
-                );
-            }
-            other => panic!("expected HostKeyMismatch, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn host_key_rotation_is_idempotent() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let realm = RealmId::generate();
-        let key1 = make_test_key_bytes();
-        let key2 = make_test_key_bytes();
-
-        {
-            let registry = load_with_two_keys(dir.path(), key1, None).expect("load1");
-            registry.ensure_kek_for_realm(&realm).expect("ensure");
-        }
-
-        let kek_after_first = {
-            let registry = load_with_two_keys(dir.path(), key2, Some(key1)).expect("rotation 1");
-            registry
-                .get_kek_for_realm(&realm)
-                .expect("kek after rotation 1")
-                .as_bytes()
-                .to_vec()
-        };
-
-        {
-            let registry = load_with_two_keys(dir.path(), key2, None).expect("idempotent reload");
-            let kek = registry
-                .get_kek_for_realm(&realm)
-                .expect("kek on second load");
-            assert_eq!(
-                kek.as_bytes(),
-                kek_after_first.as_slice(),
-                "KEK unchanged on second load"
-            );
-        }
-    }
-
-    #[test]
-    fn host_key_rotation_crc_corrupt_entries_block_startup_not_host_key_mismatch() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let realm = RealmId::generate();
-        let key1 = make_test_key_bytes();
-        let key2 = make_test_key_bytes();
-
-        {
-            let registry = load_with_two_keys(dir.path(), key1, None).expect("load");
-            registry.ensure_kek_for_realm(&realm).expect("ensure");
-        }
-
-        {
-            let key_file = dir.path().join("hearth.keys");
-            let mut data = std::fs::read(&key_file).expect("read");
-            let len = data.len();
-            data[len - 1] ^= 0xFF;
-            std::fs::write(&key_file, &data).expect("write corrupt");
-        }
-
-        let err = load_with_two_keys(dir.path(), key2, None)
-            .expect_err("CRC-corrupt entry must block startup");
-        match err {
-            StorageError::CorruptedKeks { affected_realms } => {
-                assert!(
-                    !affected_realms.is_empty(),
-                    "affected_realms must name at least one realm"
-                );
-            }
-            StorageError::HostKeyMismatch { .. } => {
-                panic!("CRC-corrupt entries must not be misreported as HostKeyMismatch")
-            }
-            other => panic!("expected StorageError::CorruptedKeks, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn host_key_rotation_multi_realm_partial_failure() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let realm_a = RealmId::generate();
-        let realm_b = RealmId::generate();
-        let key1 = make_test_key_bytes();
-        let key2 = make_test_key_bytes();
-        let key3 = make_test_key_bytes();
-
-        {
-            let registry = load_with_two_keys(dir.path(), key1, None).expect("a");
-            registry.ensure_kek_for_realm(&realm_a).expect("ensure a");
-        }
-        {
-            let registry = load_with_two_keys(dir.path(), key2, Some(key1)).expect("b");
-            registry.ensure_kek_for_realm(&realm_b).expect("ensure b");
-        }
-
-        let err = load_with_two_keys(dir.path(), key3, None).expect_err("both realms should fail");
-        match err {
-            StorageError::HostKeyMismatch { affected_realms } => {
-                assert_eq!(affected_realms.len(), 2, "both realms should be reported");
-            }
-            other => panic!("expected HostKeyMismatch, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn host_key_file_truncated_to_32_bytes_is_rejected() {
-        let dir = tempfile::tempdir().expect("tempdir");
-
-        {
-            let _r = KeyRegistry::load(dir.path(), true).expect("initial load");
-        }
-
-        {
-            let hk_path = dir.path().join("hearth.host_key");
-            let raw = [0xABu8; 32];
-            std::fs::remove_file(&hk_path).expect("remove");
-            std::fs::write(&hk_path, raw).expect("write truncated");
-        }
-
-        let err =
-            KeyRegistry::load(dir.path(), true).expect_err("32-byte raw host key must be rejected");
-        match err {
-            StorageError::Crypto { reason } => {
-                assert!(
-                    reason.contains("unexpected length") || reason.contains("magic"),
-                    "error should mention length or magic, got: {reason}"
-                );
-            }
-            other => panic!("expected StorageError::Crypto, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn host_key_file_corrupt_bytes_rejected_via_hmac() {
-        let dir = tempfile::tempdir().expect("tempdir");
-
-        {
-            let _r = KeyRegistry::load(dir.path(), true).expect("initial load");
-        }
-
-        {
-            let hk_path = dir.path().join("hearth.host_key");
-            let mut data = std::fs::read(&hk_path).expect("read");
-            data[10] ^= 0xFF;
-            std::fs::write(&hk_path, &data).expect("write corrupt");
-        }
-
-        let err =
-            KeyRegistry::load(dir.path(), true).expect_err("corrupted host key must be rejected");
-        match err {
-            StorageError::Crypto { reason } => {
-                assert!(
-                    reason.contains("HMAC"),
-                    "error must mention HMAC integrity, got: {reason}"
-                );
-            }
-            other => panic!("expected StorageError::Crypto, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn host_key_file_wrong_magic_rejected() {
-        let dir = tempfile::tempdir().expect("tempdir");
-
-        {
-            let _r = KeyRegistry::load(dir.path(), true).expect("initial load");
-        }
-
-        {
-            let hk_path = dir.path().join("hearth.host_key");
-            let mut data = std::fs::read(&hk_path).expect("read");
-            data[0] ^= 0xFF;
-            std::fs::write(&hk_path, &data).expect("write corrupt");
-        }
-
-        let err = KeyRegistry::load(dir.path(), true).expect_err("wrong magic must be rejected");
-        match err {
-            StorageError::Crypto { reason } => {
-                assert!(
-                    reason.contains("magic"),
-                    "error must mention magic header, got: {reason}"
-                );
-            }
-            other => panic!("expected StorageError::Crypto, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn crc_corrupt_kek_entry_blocks_startup_with_named_realm() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let realm = RealmId::generate();
-
-        {
-            let registry = KeyRegistry::load(dir.path(), true).expect("load");
-            registry.ensure_kek_for_realm(&realm).expect("ensure");
-        }
-
-        {
-            let key_file = dir.path().join("hearth.keys");
-            let mut data = std::fs::read(&key_file).expect("read keys");
-            let len = data.len();
-            data[len - 1] ^= 0xFF;
-            std::fs::write(&key_file, &data).expect("write corrupt");
-        }
-
-        let err =
-            KeyRegistry::load(dir.path(), true).expect_err("CRC-corrupt KEK must block startup");
-        match err {
-            StorageError::CorruptedKeks { affected_realms } => {
-                assert_eq!(affected_realms.len(), 1, "exactly one realm is corrupt");
-                assert!(
-                    !affected_realms[0].is_empty(),
-                    "affected realm must be identified"
-                );
-            }
-            other => panic!("expected StorageError::CorruptedKeks, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn host_key_file_written_with_0o600_mode() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let _registry = KeyRegistry::load(dir.path(), true).expect("load in dev mode");
-        let key_path = dir.path().join("hearth.host_key");
-        assert!(
-            key_path.exists(),
-            "hearth.host_key must be created on auto-gen"
-        );
-        let mode = std::fs::metadata(&key_path)
-            .expect("stat")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600, "hearth.host_key must be 0o600, got 0o{mode:o}");
-    }
-
-    #[test]
-    fn production_mode_refuses_autogenerated_host_key() {
-        std::env::remove_var("HEARTH_MASTER_KEY");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let err = KeyRegistry::load(dir.path(), false)
-            .expect_err("production mode must refuse without HEARTH_MASTER_KEY");
-        match err {
-            StorageError::Crypto { reason } => {
-                assert!(
-                    reason.contains("HEARTH_MASTER_KEY"),
-                    "error must mention HEARTH_MASTER_KEY, got: {reason}"
-                );
-            }
-            other => panic!("expected StorageError::Crypto, got: {other:?}"),
-        }
-        assert!(
-            !dir.path().join("hearth.host_key").exists(),
-            "host_key file must NOT be written on refused production start-up"
-        );
-    }
-
-    #[test]
-    fn production_mode_ignores_an_existing_host_key_file() {
-        std::env::remove_var("HEARTH_MASTER_KEY");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let hk_path = dir.path().join("hearth.host_key");
-        let file_key = generate_host_key().expect("generate");
-        write_host_key_private(&hk_path, &file_key, &RealFs).expect("write host key file");
-
-        let err = KeyRegistry::load(dir.path(), false)
-            .expect_err("production must refuse a store whose only key is hearth.host_key");
-        match err {
-            StorageError::Crypto { reason } => {
-                assert!(
-                    reason.contains("HEARTH_MASTER_KEY"),
-                    "error must name the variable that fixes it, got: {reason}"
-                );
-                assert!(
-                    reason.contains("hearth.host_key") && reason.contains("ignored"),
-                    "error must say the file present on disk was ignored, got: {reason}"
-                );
-            }
-            other => panic!("expected StorageError::Crypto, got: {other:?}"),
-        }
-        let after = std::fs::read(&hk_path).expect("host key file still present");
-        assert_eq!(
-            after.len(),
-            HOST_KEY_FILE_SIZE,
-            "the refusal must not touch the file"
-        );
-    }
-
-    #[test]
-    fn production_mode_uses_hearth_master_key_not_the_host_key_file() {
-        std::env::remove_var("HEARTH_MASTER_KEY");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let realm_under_file_key = RealmId::generate();
-        {
-            let registry = KeyRegistry::load(dir.path(), true).expect("dev load");
-            registry
-                .ensure_kek_for_realm(&realm_under_file_key)
-                .expect("ensure kek");
-        }
-        assert!(
-            dir.path().join("hearth.host_key").exists(),
-            "fixture: dev run wrote the file"
-        );
-
-        std::env::set_var("HEARTH_MASTER_KEY", "7e".repeat(32));
-        let err = KeyRegistry::load(dir.path(), false)
-            .expect_err("the file's KEK must not decrypt under HEARTH_MASTER_KEY");
-        match err {
-            StorageError::HostKeyMismatch { affected_realms } => {
-                assert_eq!(affected_realms, vec![realm_under_file_key.to_string()]);
-            }
-            other => panic!("expected HostKeyMismatch, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn production_mode_with_hearth_master_key_persists_across_reload() {
-        std::env::set_var("HEARTH_MASTER_KEY", "5d".repeat(32));
-        let dir = tempfile::tempdir().expect("tempdir");
-        let realm = RealmId::generate();
-        let kek = {
-            let registry = KeyRegistry::load(dir.path(), false).expect("production load");
-            registry.ensure_kek_for_realm(&realm).expect("ensure kek")
-        };
-        let reopened = KeyRegistry::load(dir.path(), false).expect("production reload");
-        let again = reopened
-            .get_kek_for_realm(&realm)
-            .expect("kek after reload");
-        assert_eq!(kek.as_bytes(), again.as_bytes());
-        assert!(
-            !dir.path().join("hearth.host_key").exists(),
-            "production must never write a host key file"
-        );
-    }
-
-    #[test]
-    fn dev_mode_still_reuses_its_host_key_file() {
-        std::env::remove_var("HEARTH_MASTER_KEY");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let realm = RealmId::generate();
-        let kek = {
-            let registry = KeyRegistry::load(dir.path(), true).expect("dev load");
-            registry.ensure_kek_for_realm(&realm).expect("ensure kek")
-        };
-        let reopened = KeyRegistry::load(dir.path(), true).expect("dev reload");
-        let again = reopened
-            .get_kek_for_realm(&realm)
-            .expect("kek after reload");
-        assert_eq!(kek.as_bytes(), again.as_bytes());
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn non_utf8_hearth_master_key_is_an_error_not_unset() {
-        use std::os::unix::ffi::OsStrExt;
-        std::env::set_var(
-            "HEARTH_MASTER_KEY",
-            std::ffi::OsStr::from_bytes(&[0xff, 0xfe, 0x41]),
-        );
-        let dir = tempfile::tempdir().expect("tempdir");
-        let err = KeyRegistry::load(dir.path(), true).expect_err("non-UTF-8 key must be refused");
-        match err {
-            StorageError::Crypto { reason } => {
-                assert!(
-                    reason.contains("HEARTH_MASTER_KEY") && reason.contains("UTF-8"),
-                    "got: {reason}"
-                );
-            }
-            other => panic!("expected StorageError::Crypto, got: {other:?}"),
-        }
-        assert!(
-            !dir.path().join("hearth.host_key").exists(),
-            "a malformed variable must not fall through to auto-generation"
-        );
-    }
-}
+mod tests;

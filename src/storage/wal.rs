@@ -419,8 +419,7 @@ pub struct Wal {
     path: PathBuf,
     config: WalConfig,
     rotation: Mutex<RotationState>,
-    kek: encryption::KeyEncryptionKey,
-    kek_id: KekId,
+    kek: (KekId, encryption::KeyEncryptionKey),
     record_start: u64,
     pre_rotate_fn: Option<PreRotateFn>,
     manifest: Option<Arc<Mutex<Manifest>>>,
@@ -607,17 +606,17 @@ impl Wal {
         kek: &encryption::KeyEncryptionKey,
         kek_id: KekId,
     ) -> Result<Self, StorageError> {
-        Self::open_listed(path, config, fs, kek, kek_id, None)
+        Self::open_listed(path, config, fs, &(kek_id, kek.clone_key()), None)
     }
 
     pub(crate) fn open_listed(
         path: &Path,
         config: WalConfig,
         fs: &dyn Fs,
-        kek: &encryption::KeyEncryptionKey,
-        kek_id: KekId,
+        keys: &dyn SegmentKeys,
         manifest: Option<Arc<Mutex<Manifest>>>,
     ) -> Result<Self, StorageError> {
+        let kek = keys.for_new()?;
         let listed = manifest.as_deref();
         let first = segment::first_record(path, fs, listed)?;
         let mut file = fs.open_append(path)?;
@@ -626,7 +625,7 @@ impl Wal {
         let file_size = repair_partial_header(path, &mut *file, file_size)?;
 
         let (segment, count) = if file_size == 0 {
-            let fresh = NewSegment::generate(kek, kek_id)?;
+            let fresh = NewSegment::generate(&kek)?;
             segment::announce(listed, &fresh, first)?;
             file.write_all(&fresh.header_bytes())?;
             file.sync_all()?;
@@ -639,7 +638,7 @@ impl Wal {
                 data =
                     FileBacking::Heap(migrations::apply_migrations(&data, 0, WAL_VERSION_CURRENT)?);
             }
-            let current = NewSegment::read(&data, kek)?;
+            let current = NewSegment::read(&data, keys)?;
 
             let record_data = &data[V1_RECORD_START..];
             let scan = scan_records(record_data, &current.dek, 0, &mut |_, _, _| Ok(()))?;
@@ -651,14 +650,26 @@ impl Wal {
                     file.write_all(&data)?;
                     file.sync_all()?;
                 }
-                (current, scan.count)
+                let segment = if current.kek_id() == kek.0 {
+                    current
+                } else {
+                    let fresh = NewSegment::generate(&kek)?;
+                    segment::announce(listed, &fresh, first)?;
+                    if segment::rebuild_if_possible(path, fs, &fresh, record_data, &current.dek)? {
+                        file = fs.open_append(path)?;
+                        fresh
+                    } else {
+                        current
+                    }
+                };
+                (segment, scan.count)
             } else {
                 tracing::warn!(
                     discarded_bytes = record_data.len() - scan.valid_len,
                     recovered_records = scan.count,
                     "WAL recovery: truncating corrupt tail and re-keying segment"
                 );
-                let fresh = NewSegment::generate(kek, kek_id)?;
+                let fresh = NewSegment::generate(&kek)?;
                 segment::announce(listed, &fresh, first)?;
                 segment::rebuild(
                     path,
@@ -687,8 +698,7 @@ impl Wal {
             pre_rotate_fn: None,
             manifest,
             opened_at: first + count,
-            kek: kek.clone_key(),
-            kek_id,
+            kek,
             record_start: V1_RECORD_OFFSET,
             commit_signal: Arc::new((Mutex::new(CommitSignal::default()), Condvar::new())),
             group: Arc::new(Mutex::new(GroupState {
@@ -1245,7 +1255,7 @@ impl Wal {
     }
 
     fn rotate_locked(&self, file: &mut dyn FsFile, next: u64) -> Result<(), StorageError> {
-        let fresh = NewSegment::generate(&self.kek, self.kek_id)?;
+        let fresh = NewSegment::generate(&self.kek)?;
 
         if let Some(ref flush) = self.pre_rotate_fn {
             flush(self)?;
@@ -1298,7 +1308,7 @@ impl std::fmt::Debug for Wal {
 
 pub(crate) mod segment;
 
-use segment::NewSegment;
+use segment::{NewSegment, SegmentKeys};
 
 #[cfg(test)]
 mod tests;

@@ -117,17 +117,14 @@ async fn async_main() {
 fn exit_on_serve_error(e: Box<dyn std::error::Error>) -> ! {
     match e.downcast::<hearth::storage::StorageError>() {
         Ok(storage_err) => {
-            if let hearth::storage::StorageError::HostKeyMismatch {
-                ref affected_realms,
-            } = *storage_err
-            {
-                let realms = affected_realms.join(", ");
+            if let hearth::storage::StorageError::HostKeyMismatch { ref keys } = *storage_err {
+                let keys = keys.join(", ");
                 report_startup_fatal(&format!(
-                    "FATAL: Realm KEKs could not be decrypted with the current \
+                    "FATAL: the storage keys in hearth.keys could not be decrypted with the current \
                      HEARTH_MASTER_KEY.\nIf you recently rotated the master key, \
                      set HEARTH_PREVIOUS_MASTER_KEY to the previous value. If the \
                      previous key is unavailable, restore from backup.\n\
-                     Affected realms: {realms}"
+                     Affected keys: {keys}"
                 ));
                 std::process::exit(2);
             }
