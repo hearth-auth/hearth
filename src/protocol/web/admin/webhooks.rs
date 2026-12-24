@@ -4,7 +4,7 @@ use crate::core::{FormSecret, WebhookId};
 use crate::identity::RealmStatus;
 use crate::webhook::{
     CreateWebhookRequest, UpdateWebhookRequest, WebhookEngine, WebhookError, WebhookQuery,
-    MIN_SECRET_LEN,
+    WebhookSubscription, MIN_SECRET_LEN,
 };
 
 pub struct WebhookRow {
@@ -332,6 +332,7 @@ pub struct WebhookForm {
     pub secret: FormSecret,
     pub events: Vec<String>,
     pub enabled: Option<String>,
+    pub opened: String,
     pub csrf: String,
 }
 
@@ -344,6 +345,7 @@ impl WebhookForm {
                 "secret" if form.secret.is_empty() => form.secret = FormSecret::new(value),
                 "events" => form.events.push(value),
                 "enabled" if form.enabled.is_none() => form.enabled = Some(value),
+                "opened" if form.opened.is_empty() => form.opened = value,
                 "_csrf" if form.csrf.is_empty() => form.csrf = value,
                 _ => {}
             }
@@ -582,6 +584,7 @@ struct WebhookEditTemplate {
     form_secret: String,
     form_enabled: bool,
     available_event_types: Vec<WebhookEventType>,
+    opened: String,
     error: Option<String>,
     chrome: bool,
     active: &'static str,
@@ -594,6 +597,10 @@ struct WebhookEditTemplate {
     logo_url: String,
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
+}
+
+fn webhook_version(sub: &WebhookSubscription) -> String {
+    super::handlers_common::version_of(&(&sub.url, sub.enabled, &sub.event_filters))
 }
 
 pub async fn admin_webhook_edit_form(
@@ -618,6 +625,7 @@ pub async fn admin_webhook_edit_form(
     let subscribed = event_names(&sub.event_filters);
 
     render(&WebhookEditTemplate {
+        opened: webhook_version(&sub),
         webhook_id: sub.id.as_uuid().to_string(),
         realm_name: target.0.name().to_string(),
         form_url: sub.url.clone(),
@@ -656,8 +664,27 @@ pub async fn admin_webhook_edit_submit(
     let wid = WebhookId::new(uuid);
     let realm_name = target.0.name().to_string();
 
+    let engine = match webhook_engine(&state) {
+        Ok(engine) => engine,
+        Err(resp) => return resp,
+    };
+    let loaded = crate::webhook::off_thread::get(&engine, target.id().clone(), wid.clone()).await;
+    let loaded = match loaded {
+        Err(WebhookError::NotFound { .. }) => Ok(None),
+        other => other.map(Some),
+    };
+    if let Err(refusal) = super::handlers_common::opened_record(
+        loaded,
+        webhook_version,
+        &form.opened,
+        "Webhook not found",
+    ) {
+        return refusal;
+    }
+
     let render_form_error = |error: String| {
         render(&WebhookEditTemplate {
+            opened: form.opened.clone(),
             webhook_id: wid.as_uuid().to_string(),
             realm_name: realm_name.clone(),
             form_url: form.url.clone(),
@@ -679,10 +706,6 @@ pub async fn admin_webhook_edit_submit(
         })
     };
 
-    let engine = match webhook_engine(&state) {
-        Ok(engine) => engine,
-        Err(resp) => return resp,
-    };
     if let Err(error) = require_active_realm(&target) {
         return render_form_error(error);
     }

@@ -1,3 +1,12 @@
+experimental = ["setup-scripts"]
+
+[scripts.setup.without-network]
+command = "scripts/tests-without-network.sh"
+
+[[profile.default.scripts]]
+filter = "all()"
+setup = "without-network"
+
 [profile.default]
 retries = 0
 slow-timeout = { period = "30s", terminate-after = 2 }

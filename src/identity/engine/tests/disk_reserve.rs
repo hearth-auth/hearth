@@ -726,6 +726,25 @@ fn a_store_on_an_almost_full_disk_takes_removals_and_refuses_the_rest() {
 }
 
 #[test]
+fn a_used_refresh_token_ends_its_grant_on_an_almost_full_disk() {
+    let w = World::new();
+    let first = w.tokens();
+    let refresh = |token: &str| w.engine.refresh_tokens(&w.realm, token, None, None);
+    let second = refresh(first.refresh_token()).expect("refresh");
+
+    w.set_free_space(ALMOST_FULL);
+    let replayed = refresh(first.refresh_token()).expect_err("a used token");
+
+    assert!(
+        matches!(replayed, IdentityError::TokenRevoked),
+        "{replayed:?}"
+    );
+    w.set_free_space(u64::MAX / 2);
+    let ended = refresh(second.refresh_token()).expect_err("the grant is over");
+    assert!(matches!(ended, IdentityError::TokenRevoked), "{ended:?}");
+}
+
+#[test]
 fn every_call_that_ends_access_is_tried_on_an_almost_full_disk() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut sources = vec![std::fs::read_to_string(src.join("identity/facade.rs")).unwrap()];

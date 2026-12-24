@@ -19,6 +19,7 @@ use hearth::rbac::{
     RoleStatus, Scope, Subject, UpdateRoleRequest, UserPermissionGrant,
 };
 use hearth::storage::StorageEngine;
+use hearth_test_support::browser::opened_field;
 use hearth_test_support::common;
 use hearth_test_support::hooked_storage::HookedStorage;
 use serde_json::json;
@@ -231,14 +232,22 @@ impl Fixture {
     }
 
     fn form(&self, actor: &UserId, path: &str, form: &str, htmx: bool) -> Request<Body> {
-        let mut request = Request::post(format!("/ui/admin/realms/{path}"))
-            .header(header::COOKIE, self.cookie(actor))
+        let uri = format!("/ui/admin/realms/{path}");
+        let cookie = self.cookie(actor);
+        let opened = if path.ends_with("/edit") {
+            let (app, cookie, uri) = (self.ui.clone(), cookie.clone(), uri.clone());
+            apart(async move { opened_field(&app, &cookie, &uri).await })
+        } else {
+            String::new()
+        };
+        let mut request = Request::post(uri)
+            .header(header::COOKIE, cookie)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
         if htmx {
             request = request.header("HX-Request", "true");
         }
         request
-            .body(Body::from(format!("_csrf={CSRF}&{form}")))
+            .body(Body::from(format!("_csrf={CSRF}&{form}{opened}")))
             .expect("request")
     }
 
@@ -827,10 +836,13 @@ fn in_the_console() -> Vec<Removal> {
 }
 
 fn run_apart(app: axum::Router, request: Request<Body>) -> StatusCode {
+    apart(async move { app.oneshot(request).await.expect("answer").status() })
+}
+
+fn apart<T: Send + 'static>(work: impl std::future::Future<Output = T> + Send + 'static) -> T {
     let run = std::thread::spawn(move || {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let answer = runtime.block_on(app.oneshot(request)).expect("answer");
-        answer.status()
+        runtime.block_on(work)
     });
     run.join().expect("the other request")
 }

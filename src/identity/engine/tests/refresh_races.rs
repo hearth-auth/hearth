@@ -882,8 +882,8 @@ fn a_rotation_commit_after_its_family_was_revoked_finds_the_token_spent() {
     let stale = load_family(&engine, &realm_id, &fid).expect("family");
 
     engine
-        .mark_grant_family_revoked(&realm_id, &stale)
-        .expect("tombstone");
+        .revoke_family(&realm_id, &fid)
+        .expect("revoke family");
     let commit = commit_stale_rotation(&engine, &realm_id, &session_id, &refresh, &stale);
 
     assert!(

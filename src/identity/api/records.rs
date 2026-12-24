@@ -1,3 +1,4 @@
+use crate::audit::AuditContext;
 use crate::core::{ImportOutcome, RealmId, UserId};
 use crate::identity::{
     AgentExport, ConsentExport, CredentialExport, FederationLinkExport, IdentityError,
@@ -26,6 +27,7 @@ pub trait RecordEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         requests: &[ImportUserRequest],
+        audit_ctx: &AuditContext,
     ) -> Vec<Result<User, IdentityError>>;
 
     fn restore_users(

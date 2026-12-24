@@ -1065,6 +1065,7 @@ pub async fn admin_role_detail(
 #[template(path = "ui/admin/rbac/role_edit.html")]
 struct RoleEditTemplate {
     role: Role,
+    opened: String,
     error: Option<String>,
     realm_name: String,
     form_name: String,
@@ -1082,6 +1083,15 @@ struct RoleEditTemplate {
     logo_url: String,
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
+}
+
+fn role_version(role: &Role) -> String {
+    super::handlers_common::version_of(&(
+        &role.name,
+        &role.description,
+        role.scope_kind,
+        &role.permissions,
+    ))
 }
 
 impl RoleEditTemplate {
@@ -1105,6 +1115,7 @@ impl RoleEditTemplate {
         let form_name = role.name.clone();
         let form_description = role.description.clone().unwrap_or_default();
         Self {
+            opened: role_version(&role),
             role,
             error: None,
             realm_name,
@@ -1162,6 +1173,8 @@ pub struct RoleEditForm {
     pub scope_kind: String,
     #[serde(default)]
     pub permissions: String,
+    #[serde(default)]
+    pub opened: String,
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
@@ -1185,22 +1198,30 @@ pub async fn admin_role_edit_submit(
 
     let realm_name = target.0.name().to_string();
 
+    let loaded = state.rbac.get_role(target.id(), &role_id);
+    let role = match super::handlers_common::opened_record(
+        loaded,
+        role_version,
+        &form.opened,
+        "Role not found",
+    ) {
+        Ok(role) => role,
+        Err(refusal) => return refusal,
+    };
+    let refused = |message: String| {
+        let mut tpl = RoleEditTemplate::from_role(role, realm_name.clone(), &session, &state);
+        tpl.error = Some(message);
+        tpl.opened.clone_from(&form.opened);
+        tpl.form_name.clone_from(&form.name);
+        tpl.form_description.clone_from(&form.description);
+        tpl.form_scope_kind.clone_from(&form.scope_kind);
+        tpl.form_permissions.clone_from(&form.permissions);
+        render(&tpl)
+    };
+
     let permissions = match parse_permissions_field(&form.permissions) {
         Ok(p) => p,
-        Err(msg) => {
-            return match state.rbac.get_role(target.id(), &role_id) {
-                Ok(Some(role)) => {
-                    let mut tpl = RoleEditTemplate::from_role(role, realm_name, &session, &state);
-                    tpl.error = Some(msg);
-                    tpl.form_name.clone_from(&form.name);
-                    tpl.form_description.clone_from(&form.description);
-                    tpl.form_scope_kind.clone_from(&form.scope_kind);
-                    tpl.form_permissions.clone_from(&form.permissions);
-                    render(&tpl)
-                }
-                _ => super::handlers_common::server_error(),
-            };
-        }
+        Err(msg) => return refused(msg),
     };
 
     let req = UpdateRoleRequest {
@@ -1248,26 +1269,12 @@ pub async fn admin_role_edit_submit(
         Err(
             e @ (crate::rbac::RbacError::DuplicateRoleName
             | crate::rbac::RbacError::YamlManaged { .. }),
-        ) => {
-            let message = match e {
-                crate::rbac::RbacError::DuplicateRoleName => {
-                    "A role with that name already exists in this realm.".to_string()
-                }
-                other => other.to_string(),
-            };
-            match state.rbac.get_role(target.id(), &role_id) {
-                Ok(Some(role)) => {
-                    let mut tpl = RoleEditTemplate::from_role(role, realm_name, &session, &state);
-                    tpl.error = Some(message);
-                    tpl.form_name.clone_from(&form.name);
-                    tpl.form_description.clone_from(&form.description);
-                    tpl.form_scope_kind.clone_from(&form.scope_kind);
-                    tpl.form_permissions.clone_from(&form.permissions);
-                    render(&tpl)
-                }
-                _ => super::handlers_common::server_error(),
+        ) => refused(match e {
+            crate::rbac::RbacError::DuplicateRoleName => {
+                "A role with that name already exists in this realm.".to_string()
             }
-        }
+            other => other.to_string(),
+        }),
         Err(e) => {
             tracing::warn!(error = %e, "update_role failed");
             super::handlers_common::server_error()
