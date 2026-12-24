@@ -326,3 +326,74 @@ fn a_copy_after_a_stopped_move_is_not_replaced_by_the_next_move() {
     }
     assert!(lost.is_empty(), "lost: {lost:#?}");
 }
+
+fn moves_that_stopped_after_the_removal() -> Vec<Portal> {
+    let mut stopped = Vec::new();
+    for write in 0.. {
+        let portal = Portal::with_every_access();
+        portal.set_source(RealmStatus::Suspended);
+        portal.storage.arm(write, false);
+        let _ = portal.round(&portal.destination, true, None);
+        let reached = portal.storage.writes.load(Ordering::SeqCst) > write;
+        portal.storage.arm(NEVER, true);
+        if !reached {
+            break;
+        }
+        if !portal.in_source() {
+            stopped.push(portal);
+        }
+    }
+    assert!(!stopped.is_empty(), "no write stops a move at its end");
+    stopped
+}
+
+#[test]
+fn the_next_run_forgets_a_move_that_stopped_at_its_end() {
+    for portal in moves_that_stopped_after_the_removal() {
+        portal
+            .round(&portal.destination, true, None)
+            .expect("next run");
+
+        let row = keys::realm_move_copy_key(&portal.user);
+        let row = portal.storage.get(&portal.destination, &row);
+        assert_eq!(row.expect("read"), None);
+        let progress = portal.progress_key();
+        let progress = portal.storage.get(&keys::system_realm_id(), &progress);
+        assert_eq!(progress.expect("read"), None);
+        assert!(portal.arrived());
+    }
+}
+
+#[test]
+fn a_user_who_moved_back_after_a_stopped_move_can_move_again() {
+    for portal in moves_that_stopped_after_the_removal() {
+        portal.set_source(RealmStatus::Active);
+        move_everybody(&portal, &portal.destination, &portal.source);
+        assert!(portal.in_source() && !portal.arrived());
+
+        let first = move_everybody(&portal, &portal.source, &portal.destination);
+        if first.failed > 0 {
+            assert!(first.failed_users[0].contains("run the command again"));
+            assert!(portal.in_source());
+            move_everybody(&portal, &portal.source, &portal.destination);
+        }
+
+        assert!(portal.arrived() && !portal.in_source(), "{first:?}");
+    }
+}
+
+#[test]
+fn a_new_password_is_not_lost_to_the_mark_of_a_stopped_move() {
+    for portal in moves_that_stopped_after_the_removal() {
+        portal.set_source(RealmStatus::Active);
+        move_everybody(&portal, &portal.destination, &portal.source);
+        let copy = portal.round(&portal.destination, false, None);
+        assert_eq!(copy.expect("copy").migrated, 1);
+        portal.set_password("second-Password-2!");
+
+        let report = portal.migrate(&portal.destination, true).expect("report");
+
+        assert!(portal.in_source(), "{report:?}");
+        assert_eq!((report.migrated, report.skipped), (0, 1), "{report:?}");
+    }
+}

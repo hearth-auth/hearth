@@ -170,7 +170,7 @@ pub enum ClusterError {
 struct Forwarding {
     client: LeaderForwarder,
     permits: tokio::sync::Semaphore,
-    chain_writer: std::sync::OnceLock<Arc<dyn AuditChainWriter>>,
+    chain_writer: OnceLock<Weak<dyn AuditChainWriter>>,
     proposals: tokio::sync::Semaphore,
     stamps: LeaderStamps,
     log_cuts: Arc<std::sync::atomic::AtomicU64>,
@@ -313,9 +313,9 @@ impl ClusterEngine {
         }
     }
 
-    pub fn set_audit_chain_writer(&self, writer: Arc<dyn AuditChainWriter>) {
+    pub fn set_audit_chain_writer(&self, writer: &Arc<dyn AuditChainWriter>) {
         if let Some(forwarding) = &self.forwarding {
-            if forwarding.chain_writer.set(writer).is_err() {
+            if forwarding.chain_writer.set(Arc::downgrade(writer)).is_err() {
                 warn!("audit-chain writer already set; ignoring second registration");
             }
         }
@@ -1253,7 +1253,7 @@ fn new_forwarding(
     Forwarding {
         client: network.leader_forwarder(),
         permits: tokio::sync::Semaphore::new(MAX_CONCURRENT_FORWARDED_WRITES),
-        chain_writer: std::sync::OnceLock::new(),
+        chain_writer: OnceLock::new(),
         proposals: tokio::sync::Semaphore::new(lag_monitor::writes_below_the_gate(threshold)),
         stamps: LeaderStamps::default(),
         log_cuts: log_store.cuts(),
