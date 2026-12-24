@@ -1858,6 +1858,27 @@ async fn console_forms_offer_rs256() {
     assert!(!body.contains(REFUSED_NOTICE));
 }
 
+#[tokio::test]
+async fn the_console_names_only_settings_that_work() {
+    let rig = build_rig();
+    let client = register_rp(&rig, "EdDSA");
+    let edit = format!(
+        "/ui/admin/realms/acme/applications/{}/edit",
+        client.client_id().as_uuid()
+    );
+    for uri in ["/ui/admin/realms/acme/applications/new", &edit] {
+        let (status, _, body) = console_request(&rig, uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("name=\"trust_level\""), "{body}");
+        assert!(!body.contains("require_consent"), "{body}");
+    }
+    let (status, _, body) = console_request(&rig, "/ui/admin/realms/acme/abuse", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("security.cidr_policy.deny"), "{body}");
+    assert!(!body.contains("ip_reputation"), "{body}");
+    assert!(!body.contains("/HEA/issues/"), "{body}");
+}
+
 const FRAGMENT_FORM: &str = "redirect_uris=https%3A%2F%2Frp.example.com%2Fcb%23frag\
                              &grant_authorization_code=1&trust_level=third_party";
 

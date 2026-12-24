@@ -91,16 +91,6 @@
         </table>
       </div>
     {% endif %}
-
-    {# ASN / geo heat-map placeholder — requires P-2 MaxMind integration #}
-    <div class="mt-4 rounded-md border border-dashed border-divider bg-ht-surface-base p-4">
-      <p class="text-xs font-medium text-ht-content-muted">
-        ASN view &amp; geo heat-map require the
-        <span class="font-mono">P-2 IpReputationProvider</span> integration (MaxMind / Spamhaus).
-        Configure <code class="rounded bg-ht-surface-elevated px-1 font-mono text-xs">security.providers.ip_reputation</code>
-        to enable.
-      </p>
-    </div>
   </div>
 
   {# ── Recent security events ───────────────────────────────────────────── #}
@@ -168,14 +158,11 @@
 
 </div>
 
-{# Block/unblock note — functional CIDR management lands in A-9 #}
 <div class="mt-6 rounded-md border border-dashed border-divider bg-ht-surface-base p-4">
   <p class="text-xs font-medium text-ht-content-muted">
-    <strong class="text-ht-content-secondary">Block / unblock IPs:</strong>
-    Tenant-managed CIDR allow/deny lists (A-9) are not yet enabled.
-    Once available, one-click block actions will appear here.
-    Track progress in
-    <a href="/HEA/issues/HEA-1114" class="underline hover:text-ht-content-secondary" target="_blank">HEA-1114</a>.
+    <strong class="text-ht-content-secondary">Block an address:</strong>
+    Add it to <code class="rounded bg-ht-surface-elevated px-1 font-mono text-xs">security.cidr_policy.deny</code>
+    of this realm in <code class="rounded bg-ht-surface-elevated px-1 font-mono text-xs">hearth.yaml</code>, then restart Hearth or send <code class="rounded bg-ht-surface-elevated px-1 font-mono text-xs">SIGHUP</code>.
   </p>
 </div>
 
