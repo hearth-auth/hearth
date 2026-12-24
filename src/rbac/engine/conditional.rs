@@ -77,6 +77,19 @@ impl EmbeddedRbacEngine {
         Ok(Precondition { key, expected })
     }
 
+    pub(super) fn rows_unchanged(
+        &self,
+        realm_id: &RealmId,
+        rows: &[Precondition],
+    ) -> Result<bool, RbacError> {
+        for row in rows {
+            if self.store.get(realm_id, &row.key)? != row.expected {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(super) fn load_role_row(
         &self,
         realm_id: &RealmId,
