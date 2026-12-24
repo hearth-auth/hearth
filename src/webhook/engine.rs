@@ -3,7 +3,7 @@ use std::sync::Arc;
 use zeroize::Zeroizing;
 
 use crate::core::{Clock, ImportOutcome, RealmId, WebhookDeliveryId, WebhookId};
-use crate::storage::kek::{unwrap_key, wrap_key};
+use crate::storage::kek::{unwrap, wrap, RowName};
 use crate::storage::StorageEngine;
 
 use super::error::WebhookError;
@@ -43,12 +43,27 @@ impl EmbeddedWebhookEngine {
         self
     }
 
-    fn sealed(&self, sub: &WebhookSubscription) -> Result<Vec<u8>, WebhookError> {
-        Ok(wrap_key(&Zeroizing::new(encode(sub)?), self.kek.as_ref())?)
+    fn sealed(
+        &self,
+        realm: &RealmId,
+        key: &[u8],
+        sub: &WebhookSubscription,
+    ) -> Result<Vec<u8>, WebhookError> {
+        let json = Zeroizing::new(encode(sub)?);
+        Ok(wrap(
+            &json,
+            self.kek.as_ref(),
+            Some(RowName { realm, key }),
+        )?)
     }
 
-    fn opened(&self, row: &[u8]) -> Result<WebhookSubscription, WebhookError> {
-        let json = unwrap_key(row, self.kek.as_ref())?;
+    fn opened(
+        &self,
+        realm: &RealmId,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<WebhookSubscription, WebhookError> {
+        let json = unwrap(value, self.kek.as_ref(), Some(RowName { realm, key }))?;
         serde_json::from_slice(&json).map_err(|e| WebhookError::Serialization {
             reason: e.to_string(),
         })
@@ -117,7 +132,7 @@ impl WebhookEngine for EmbeddedWebhookEngine {
         };
 
         let key = keys::sub_key(&sub.id);
-        let value = self.sealed(&sub)?;
+        let value = self.sealed(&req.realm_id, &key, &sub)?;
         self.storage.put(&req.realm_id, &key, &value)?;
         Ok(sub)
     }
@@ -125,7 +140,7 @@ impl WebhookEngine for EmbeddedWebhookEngine {
     fn get(&self, realm_id: &RealmId, id: &WebhookId) -> Result<WebhookSubscription, WebhookError> {
         let key = keys::sub_key(id);
         match self.storage.get(realm_id, &key)? {
-            Some(bytes) => self.opened(&bytes),
+            Some(bytes) => self.opened(realm_id, &key, &bytes),
             None => Err(WebhookError::NotFound { id: id.clone() }),
         }
     }
@@ -157,7 +172,7 @@ impl WebhookEngine for EmbeddedWebhookEngine {
         sub.updated_at = self.clock.now();
 
         let key = keys::sub_key(id);
-        let value = self.sealed(&sub)?;
+        let value = self.sealed(realm_id, &key, &sub)?;
         self.storage.put(realm_id, &key, &value)?;
         Ok(sub)
     }
@@ -176,18 +191,19 @@ impl WebhookEngine for EmbeddedWebhookEngine {
 
         let mut subs = Vec::with_capacity(entries.len());
         for entry in entries {
-            let sub: WebhookSubscription = match self.opened(&entry.value) {
-                Ok(sub) => sub,
-                Err(e) if query.enabled_only => {
-                    tracing::error!(
-                        realm_id = %query.realm_id,
-                        error = %e,
-                        "unreadable webhook; it gets no events"
-                    );
-                    continue;
-                }
-                Err(e) => return Err(e),
-            };
+            let sub: WebhookSubscription =
+                match self.opened(&query.realm_id, &entry.key, &entry.value) {
+                    Ok(sub) => sub,
+                    Err(e) if query.enabled_only => {
+                        tracing::error!(
+                            realm_id = %query.realm_id,
+                            error = %e,
+                            "unreadable webhook; it gets no events"
+                        );
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
             if !query.enabled_only || sub.enabled {
                 subs.push(sub);
             }
@@ -215,7 +231,7 @@ impl WebhookEngine for EmbeddedWebhookEngine {
             realm_id: realm_id.clone(),
             ..sub.clone()
         };
-        let value = self.sealed(&sub)?;
+        let value = self.sealed(realm_id, &key, &sub)?;
         self.storage.put(realm_id, &key, &value)?;
         Ok(if exists {
             ImportOutcome::Overwritten

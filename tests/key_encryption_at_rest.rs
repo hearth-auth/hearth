@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use hearth::audit::EmbeddedAuditEngine;
-use hearth::core::{Clock, IdpId, RealmId, Timestamp};
+use hearth::core::{Clock, IdpId, RealmId, Timestamp, WebhookId};
 use hearth::identity::federation::{AppleConfig, FederationSecret, IdpConfig, IdpKind};
 use hearth::identity::key_encryption::StorageKek;
 use hearth::identity::{
@@ -630,4 +630,88 @@ fn an_unreadable_provider_stops_the_export_by_its_name() {
     for part in [id.as_uuid().to_string().as_str(), "HEARTH_KEK", "restore"] {
         assert!(refused.contains(part), "{part} is missing in: {refused}");
     }
+}
+
+#[test]
+fn a_wrapped_record_opens_only_in_the_row_it_was_written_to() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = dev_storage(&dir);
+    let engine = make_engine(&storage, Some(test_kek()));
+    let webhooks = webhook_engine(&storage, Some(&test_kek()));
+    let (home, other) = (new_realm(&engine, "home"), new_realm(&engine, "other"));
+    let config = provider(&home);
+    engine.register_idp(&config).expect("register");
+    let hook = subscription(&webhooks, &home);
+    let provider_row = |id: &IdpId| format!("fed:idp:{}", id.as_uuid()).into_bytes();
+    let hook_row = |id: &WebhookId| format!("wh:sub:{}", id.as_uuid()).into_bytes();
+    let refused = |read: Result<(), String>, why: &str| {
+        let refused = read.expect_err(why);
+        assert!(refused.contains("decryption failed"), "{why}: {refused}");
+    };
+    let copy = |from: &[u8], realm: &RealmId, to: &[u8]| {
+        let row = storage.get(&home, from).expect("get").expect("the row");
+        storage.put(realm, to, &row).expect("copy");
+    };
+
+    let from = provider_row(&config.id);
+    copy(&from, &other, &from);
+    refused(
+        engine
+            .get_idp(&other, &config.id)
+            .map(drop)
+            .map_err(|e| e.to_string()),
+        "another realm",
+    );
+    let another = IdpId::generate();
+    copy(&from, &home, &provider_row(&another));
+    refused(
+        engine
+            .get_idp(&home, &another)
+            .map(drop)
+            .map_err(|e| e.to_string()),
+        "another provider",
+    );
+
+    let from = hook_row(&hook.id);
+    copy(&from, &other, &from);
+    refused(
+        webhooks
+            .get(&other, &hook.id)
+            .map(drop)
+            .map_err(|e| e.to_string()),
+        "another realm",
+    );
+    let another = WebhookId::generate();
+    copy(&from, &home, &hook_row(&another));
+    refused(
+        webhooks
+            .get(&home, &another)
+            .map(drop)
+            .map_err(|e| e.to_string()),
+        "another webhook",
+    );
+
+    let read = engine.get_idp(&home, &config.id).expect("its own row");
+    assert_eq!(read, Some(config));
+    webhooks.get(&home, &hook.id).expect("its own row");
+}
+
+#[test]
+fn another_wrapped_key_does_not_open_as_the_web_cookie_secret() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = dev_storage(&dir);
+    let engine = make_engine(&storage, Some(test_kek()));
+    let realm = new_realm(&engine, "copied");
+    engine
+        .get_realm_dpop_nonce_secret(&realm)
+        .expect("nonce secret");
+    engine.web_cookie_secret().expect("its own row");
+    let nonce = storage.get(&realm, b"agt:dpop:nonce-secret").expect("get");
+    let nonce = nonce.expect("the nonce secret");
+    storage
+        .put(&system_realm_id(), b"sys:web:cookie_secret", &nonce)
+        .expect("copy");
+
+    let refused = engine.web_cookie_secret().expect_err("not its own row");
+    assert!(refused.to_string().contains("version 1"), "{refused}");
 }

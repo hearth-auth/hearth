@@ -8,6 +8,7 @@ use super::{existing_or_created, StorageEngine, StorageError};
 
 const MAGIC: &[u8; 4] = b"HKEY";
 const VERSION_V1: u8 = 1;
+const VERSION_BOUND_TO_ROW: u8 = 2;
 const NONCE_LEN: usize = 12;
 const HEADER_LEN: usize = 4 + 1 + NONCE_LEN;
 
@@ -89,9 +90,30 @@ impl Clone for StorageKek {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct RowName<'a> {
+    pub(crate) realm: &'a RealmId,
+    pub(crate) key: &'a [u8],
+}
+
+fn version_and_aad(row: Option<RowName<'_>>) -> (u8, Vec<u8>) {
+    row.map_or((VERSION_V1, Vec::new()), |row| {
+        let aad = [row.realm.as_uuid().as_bytes(), row.key].concat();
+        (VERSION_BOUND_TO_ROW, aad)
+    })
+}
+
 pub(crate) fn wrap_key(
     plaintext: &[u8],
     kek: Option<&[u8; 32]>,
+) -> Result<Vec<u8>, KeyEnvelopeError> {
+    wrap(plaintext, kek, None)
+}
+
+pub(crate) fn wrap(
+    plaintext: &[u8],
+    kek: Option<&[u8; 32]>,
+    bound_to: Option<RowName<'_>>,
 ) -> Result<Vec<u8>, KeyEnvelopeError> {
     let Some(kek) = kek else {
         return Ok(plaintext.to_vec());
@@ -107,32 +129,36 @@ pub(crate) fn wrap_key(
     let aes_key = LessSafeKey::new(unbound);
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
 
+    let (version, aad) = version_and_aad(bound_to);
     let mut ciphertext = plaintext.to_vec();
     aes_key
-        .seal_in_place_append_tag(nonce, Aad::empty(), &mut ciphertext)
+        .seal_in_place_append_tag(nonce, Aad::from(aad), &mut ciphertext)
         .map_err(|_| KeyEnvelopeError::Encryption)?;
 
     let mut out = Vec::with_capacity(HEADER_LEN + ciphertext.len());
     out.extend_from_slice(MAGIC);
-    out.push(VERSION_V1);
+    out.push(version);
     out.extend_from_slice(&nonce_bytes);
     out.extend_from_slice(&ciphertext);
     Ok(out)
 }
 
-pub(crate) fn stored_secret<E>(
+fn stored_secret<E>(
     storage: &dyn StorageEngine,
-    realm: &RealmId,
-    key: &[u8],
+    row: RowName<'_>,
     kek: Option<&[u8; 32]>,
+    bound_to: Option<RowName<'_>>,
 ) -> Result<Option<[u8; 32]>, E>
 where
     E: From<StorageError> + From<KeyEnvelopeError>,
 {
-    let Some(row) = storage.get(realm, key)? else {
+    let Some(stored) = storage.get(row.realm, row.key)? else {
         return Ok(None);
     };
-    let plaintext = unwrap_key_strict(&row, kek)?;
+    if kek.is_some() && !is_enveloped(&stored) {
+        return Err(KeyEnvelopeError::NotEnveloped.into());
+    }
+    let plaintext = unwrap(&stored, kek, bound_to)?;
     let secret = <[u8; 32]>::try_from(plaintext.as_slice())
         .map_err(|_| KeyEnvelopeError::WrongSecretLength(plaintext.len()))?;
     Ok(Some(secret))
@@ -147,15 +173,39 @@ pub(crate) fn existing_or_new_secret<E>(
 where
     E: From<StorageError> + From<KeyEnvelopeError>,
 {
+    existing_or_new(storage, RowName { realm, key }, kek, None)
+}
+
+pub(crate) fn existing_or_new_bound_secret<E>(
+    storage: &dyn StorageEngine,
+    row: RowName<'_>,
+    kek: Option<&[u8; 32]>,
+) -> Result<[u8; 32], E>
+where
+    E: From<StorageError> + From<KeyEnvelopeError>,
+{
+    existing_or_new(storage, row, kek, Some(row))
+}
+
+fn existing_or_new<E>(
+    storage: &dyn StorageEngine,
+    row: RowName<'_>,
+    kek: Option<&[u8; 32]>,
+    bound_to: Option<RowName<'_>>,
+) -> Result<[u8; 32], E>
+where
+    E: From<StorageError> + From<KeyEnvelopeError>,
+{
     existing_or_created(
-        || stored_secret(storage, realm, key, kek),
+        || stored_secret(storage, row, kek, bound_to),
         || {
             let candidate = Zeroizing::new(
                 generate::<[u8; 32]>(&SystemRandom::new())
                     .map_err(|_| KeyEnvelopeError::SecretGeneration)?
                     .expose(),
             );
-            if storage.put_if_absent(realm, key, &wrap_key(candidate.as_slice(), kek)?)? {
+            let wrapped = wrap(candidate.as_slice(), kek, bound_to)?;
+            if storage.put_if_absent(row.realm, row.key, &wrapped)? {
                 Ok(*candidate)
             } else {
                 Err(KeyEnvelopeError::SecretGeneration.into())
@@ -183,6 +233,14 @@ pub(crate) fn unwrap_key(
     bytes: &[u8],
     kek: Option<&[u8; 32]>,
 ) -> Result<Zeroizing<Vec<u8>>, KeyEnvelopeError> {
+    unwrap(bytes, kek, None)
+}
+
+pub(crate) fn unwrap(
+    bytes: &[u8],
+    kek: Option<&[u8; 32]>,
+    bound_to: Option<RowName<'_>>,
+) -> Result<Zeroizing<Vec<u8>>, KeyEnvelopeError> {
     if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
         if kek.is_some() {
             tracing::warn!(
@@ -201,7 +259,8 @@ pub(crate) fn unwrap_key(
     }
 
     let version = bytes[MAGIC.len()];
-    if version != VERSION_V1 {
+    let (expected, aad) = version_and_aad(bound_to);
+    if version != expected {
         return Err(KeyEnvelopeError::UnsupportedVersion(version));
     }
 
@@ -218,7 +277,7 @@ pub(crate) fn unwrap_key(
 
     let mut buf = ciphertext.to_vec();
     let plaintext_len = aes_key
-        .open_in_place(nonce, Aad::empty(), &mut buf)
+        .open_in_place(nonce, Aad::from(aad), &mut buf)
         .map_err(|_| KeyEnvelopeError::Decryption)?
         .len();
     buf.truncate(plaintext_len);
@@ -351,6 +410,35 @@ mod tests {
         assert_eq!(&wrapped[..4], b"HKEY");
         assert_eq!(wrapped[4], 1);
         assert_eq!(wrapped.len(), 4 + 1 + 12 + plaintext.len() + 16);
+    }
+
+    #[test]
+    fn a_bound_envelope_has_version_2_and_authenticates_the_realm_and_the_row_key() {
+        let kek = Some(&[0xAB; 32]);
+        let realm = RealmId::new(uuid::Uuid::from_bytes([7; 16]));
+        let row = Some(RowName {
+            realm: &realm,
+            key: b"row",
+        });
+        let aad = [[7; 16].as_slice(), b"row"].concat();
+        assert_eq!(version_and_aad(row), (2, aad));
+
+        let bound = wrap(b"data", kek, row).expect("wrap");
+        assert_eq!((&bound[..4], bound[4]), (b"HKEY".as_slice(), 2));
+        assert_eq!(
+            unwrap(&bound, kek, row).expect("own row").as_slice(),
+            b"data"
+        );
+        let refused = unwrap_key(&bound, kek).expect_err("not a key");
+        assert_eq!(refused, KeyEnvelopeError::UnsupportedVersion(2));
+
+        let mut relabelled = bound;
+        relabelled[4] = 1;
+        let refused = unwrap_key(&relabelled, kek).expect_err("another version byte");
+        assert_eq!(refused, KeyEnvelopeError::Decryption);
+        let unbound = wrap_key(b"data", kek).expect("wrap");
+        let refused = unwrap(&unbound, kek, row).expect_err("not bound to a row");
+        assert_eq!(refused, KeyEnvelopeError::UnsupportedVersion(1));
     }
 
     #[test]
