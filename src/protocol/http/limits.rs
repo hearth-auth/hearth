@@ -222,7 +222,7 @@ impl WriteByteGuard<'_> {
     fn charge(&mut self, bytes: usize) -> bool {
         let mut counts = self.budget.counts.lock_unpoisoned();
         let count = counts.entry(self.bucket).or_insert(0);
-        if count.saturating_add(bytes) > self.budget.max {
+        if *count > 0 && count.saturating_add(bytes) > self.budget.max {
             return false;
         }
         *count += bytes;
