@@ -105,8 +105,13 @@ jobs:
           # and this job is report-only and outside the required-summary gate.
           # Without this, each test process writes a file of its own: 20 MB for
           # each of over 8,000 tests, more than the 109 GB of the runner. With
-          # it, the processes of one binary add their counts to four files.
-          LLVM_PROFILE_FILE_NAME: hearth-%4m.profraw
+          # it, the processes of one binary add their counts to two files. Four
+          # files for each of about 500 binaries left 1 GB free after 5,100
+          # tests, and the restore tests refuse a volume with less than that.
+          LLVM_PROFILE_FILE_NAME: hearth-%2m.profraw
+          # The same retries and no stop at the first failure as the gating test
+          # job in ci.yml, so that one failed test does not cost the whole report.
+          NEXTEST_PROFILE: ci
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
