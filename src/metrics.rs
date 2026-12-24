@@ -176,6 +176,8 @@ pub struct Metrics {
 
     pub storage_writes_shed_total: Counter,
 
+    pub connections_refused_per_ip_total: Counter,
+
     pub control_epoch_bump_failures_total: Counter,
     pub control_epoch_bumps_owed: IntGauge,
     pub raft_log_unencrypted: IntGauge,
@@ -319,6 +321,7 @@ impl Metrics {
             storage_writes_in_flight: write_admission.storage_writes_in_flight,
             storage_write_permits: write_admission.storage_write_permits,
             storage_writes_shed_total: write_admission.storage_writes_shed_total,
+            connections_refused_per_ip_total: request.connections_refused_per_ip_total,
             control_epoch_bump_failures_total: cluster.control_epoch_bump_failures_total,
             control_epoch_bumps_owed: cluster.control_epoch_bumps_owed,
             raft_log_unencrypted: cluster.raft_log_unencrypted,

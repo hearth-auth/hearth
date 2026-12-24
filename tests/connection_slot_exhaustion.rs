@@ -2,6 +2,7 @@ use hearth_test_support::poll;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,6 +10,7 @@ use hearth::protocol::http;
 use hearth::protocol::http::limits::{init_server_limits, ServerLimits};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::sync::Semaphore;
 
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -40,7 +42,33 @@ fn install_limits() {
 }
 
 fn health_app() -> axum::Router {
-    axum::Router::new().route("/health", axum::routing::get(|| async { "ok" }))
+    axum::Router::new()
+        .route("/health", axum::routing::get(|| async { "ok" }))
+        .route("/busy", axum::routing::get(until_released))
+        .route("/release", axum::routing::get(release))
+        .route("/counted", axum::routing::get(counted))
+}
+
+static BUSY: AtomicUsize = AtomicUsize::new(0);
+static RELEASED: Semaphore = Semaphore::const_new(0);
+
+async fn until_released() -> &'static str {
+    BUSY.fetch_add(1, Ordering::SeqCst);
+    let _released = RELEASED.acquire().await;
+    "done"
+}
+
+static COUNTED: AtomicUsize = AtomicUsize::new(0);
+
+async fn counted() -> &'static str {
+    COUNTED.fetch_add(1, Ordering::SeqCst);
+    tokio::task::yield_now().await;
+    "counted"
+}
+
+async fn release() -> &'static str {
+    RELEASED.add_permits(1);
+    "released"
 }
 
 async fn spawn_plaintext() -> (SocketAddr, tokio::sync::oneshot::Sender<()>) {
@@ -64,10 +92,19 @@ async fn connect_from(from: Ipv4Addr, addr: SocketAddr) -> TcpStream {
     socket.connect(addr).await.expect("connect")
 }
 
-async fn get_health(sock: &mut TcpStream) -> String {
-    sock.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+async fn ask(sock: &mut TcpStream, path: &str) {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    sock.write_all(request.as_bytes())
         .await
         .expect("write request");
+}
+
+async fn get_health(sock: &mut TcpStream) -> String {
+    ask(sock, "/health").await;
+    status_line(sock).await
+}
+
+async fn status_line(sock: &mut TcpStream) -> String {
     let mut buf = vec![0_u8; 1024];
     let n = match sock.read(&mut buf).await {
         Ok(n) => n,
@@ -205,15 +242,18 @@ async fn the_per_address_cap_refuses_extra_connections_but_exempts_trusted_proxi
     let (addr, _shutdown) = spawn_plaintext().await;
 
     let mut held = Vec::new();
-    for i in 0..PER_IP_CAP {
+    for _ in 0..PER_IP_CAP {
         let mut sock = connect_from(ATTACKER, addr).await;
-        let status = get_health(&mut sock).await;
-        assert!(
-            status.starts_with("HTTP/1.1 200"),
-            "connection {i} is within the allowance and must be served; got {status:?}"
-        );
+        ask(&mut sock, "/busy").await;
         held.push(sock);
     }
+    poll::eventually(HEADER_READ_TIMEOUT, async || {
+        match BUSY.load(Ordering::SeqCst) {
+            running if running == held.len() => Ok(()),
+            running => Err(running),
+        }
+    })
+    .await;
 
     let mut extra = connect_from(ATTACKER, addr).await;
     let closed_after = time_until_closed(&mut extra, HEADER_READ_TIMEOUT / 2).await;
@@ -223,6 +263,15 @@ async fn the_per_address_cap_refuses_extra_connections_but_exempts_trusted_proxi
          timeout",
         PER_IP_CAP + 1
     );
+    let mut other = connect_from(CLIENT, addr).await;
+    ask(&mut other, "/release").await;
+    for sock in &mut held {
+        let status = status_line(sock).await;
+        assert!(
+            status.starts_with("HTTP/1.1 200"),
+            "a connection with a running request must be kept; got {status:?}"
+        );
+    }
     drop(held);
 
     let mut proxied = Vec::new();
@@ -236,6 +285,198 @@ async fn the_per_address_cap_refuses_extra_connections_but_exempts_trusted_proxi
         proxied.push(sock);
     }
     drop(proxied);
+}
+
+async fn idle_connections(addr: SocketAddr, count: u32) -> Vec<TcpStream> {
+    let mut idle = Vec::new();
+    for i in 0..count {
+        let mut sock = connect_from(ATTACKER, addr).await;
+        let status = get_health(&mut sock).await;
+        assert!(
+            status.starts_with("HTTP/1.1 200"),
+            "connection {i} is within the allowance and must be served; got {status:?}"
+        );
+        idle.push(sock);
+    }
+    idle
+}
+
+#[tokio::test]
+async fn a_new_connection_replaces_the_longest_idle_one_of_its_address() {
+    install_limits();
+    let (addr, _shutdown) = spawn_plaintext().await;
+    let mut idle = idle_connections(addr, PER_IP_CAP).await;
+    let status = get_health(&mut idle[0]).await;
+    assert!(status.starts_with("HTTP/1.1 200"), "{status:?}");
+
+    let mut extra = connect_from(ATTACKER, addr).await;
+    let status = get_health(&mut extra).await;
+    assert!(
+        status.starts_with("HTTP/1.1 200"),
+        "a new connection must be served while the others are idle; got {status:?}"
+    );
+    let mut longest_idle = idle.remove(1);
+    let closed = time_until_closed(&mut longest_idle, HEADER_READ_TIMEOUT / 2).await;
+    assert!(closed.is_some(), "the longest-idle connection must close");
+    for sock in &mut idle {
+        let status = get_health(sock).await;
+        assert!(
+            status.starts_with("HTTP/1.1 200"),
+            "only the longest-idle connection may close; got {status:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_http2_connection_that_makes_room_is_asked_to_go_first() {
+    install_limits();
+    let (addr, _shutdown) = spawn_plaintext().await;
+    let sock = connect_from(ATTACKER, addr).await;
+    let (mut client, connection) = h2::client::handshake(sock).await.expect("handshake");
+    let connection = tokio::spawn(connection);
+    let request = axum::http::Request::get("http://localhost/health")
+        .body(())
+        .expect("request");
+    let (answer, _) = client.send_request(request, true).expect("send");
+    assert_eq!(answer.await.expect("answer").status(), 200);
+
+    let _idle = idle_connections(addr, PER_IP_CAP).await;
+    tokio::time::timeout(HEADER_READ_TIMEOUT / 2, connection)
+        .await
+        .expect("the HTTP/2 connection must make room")
+        .expect("join")
+        .expect("asked to go, not cut");
+}
+
+#[tokio::test]
+async fn an_http2_connection_that_makes_room_gets_a_goaway() {
+    const GOAWAY: [u8; 9] = [0, 0, 8, 7, 0, 0, 0, 0, 0];
+    install_limits();
+    let (addr, _shutdown) = spawn_plaintext().await;
+    let mut silent = silent_http2_connections(ATTACKER, addr, 1).await;
+    let _idle = idle_connections(addr, PER_IP_CAP).await;
+
+    let mut received = Vec::new();
+    let told = async {
+        while !received.windows(GOAWAY.len()).any(|frame| frame == GOAWAY) {
+            let read = silent[0].read_buf(&mut received).await.expect("read");
+            assert!(read > 0, "cut without a GOAWAY; got {received:?}");
+        }
+    };
+    tokio::time::timeout(HEADER_READ_TIMEOUT / 2, told)
+        .await
+        .expect("the HTTP/2 connection must be asked to go");
+}
+
+#[tokio::test]
+async fn new_connections_of_one_address_never_close_those_of_another() {
+    install_limits();
+    let (addr, _shutdown) = spawn_plaintext().await;
+    let mut kept = Vec::new();
+    for _ in 0..PER_IP_CAP / 2 {
+        let mut sock = connect_from(CLIENT, addr).await;
+        let status = get_health(&mut sock).await;
+        assert!(status.starts_with("HTTP/1.1 200"), "{status:?}");
+        kept.push(sock);
+    }
+    let _flood = idle_connections(addr, PER_IP_CAP * 20).await;
+    for sock in &mut kept {
+        let status = get_health(sock).await;
+        assert!(
+            status.starts_with("HTTP/1.1 200"),
+            "the flood of one address closed a connection of another; got {status:?}"
+        );
+    }
+}
+
+async fn silent_http2_connections(from: Ipv4Addr, addr: SocketAddr, count: u32) -> Vec<TcpStream> {
+    let mut silent = Vec::new();
+    for _ in 0..count {
+        let mut sock = connect_from(from, addr).await;
+        sock.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0")
+            .await
+            .expect("write preface");
+        let greeted = sock.read(&mut [0_u8; 256]).await.expect("settings");
+        assert!(greeted > 0, "the server must admit this connection");
+        silent.push(sock);
+    }
+    silent
+}
+
+#[tokio::test]
+async fn connections_that_make_room_still_count_against_the_total_limit() {
+    install_limits();
+    let (addr, _shutdown) = spawn_plaintext().await;
+    let on_their_way_out = PER_IP_CAP / 4;
+    let _lingering = silent_http2_connections(ATTACKER, addr, PER_IP_CAP + on_their_way_out).await;
+    let left = MAX_CONNECTIONS - PER_IP_CAP - on_their_way_out;
+    let _others = silent_http2_connections(CLIENT, addr, left).await;
+
+    let mut waiting = connect_from(Ipv4Addr::new(127, 0, 0, 3), addr).await;
+    let answer = get_health(&mut waiting);
+    tokio::pin!(answer);
+    let early = tokio::time::timeout(HEADER_READ_TIMEOUT / 4, &mut answer).await;
+    assert!(
+        early.is_err(),
+        "all {MAX_CONNECTIONS} places are taken, but one more was served: {early:?}"
+    );
+    let status = tokio::time::timeout(Duration::from_secs(10), answer)
+        .await
+        .expect("a connection that ignores the request to go must be cut");
+    assert!(status.starts_with("HTTP/1.1 200"), "{status:?}");
+}
+
+#[tokio::test]
+async fn a_request_that_arrives_with_the_new_connection_is_answered() {
+    install_limits();
+    let (addr, _shutdown) = spawn_plaintext().await;
+    for round in 0..50 {
+        let mut idle = idle_connections(addr, PER_IP_CAP).await;
+        let mut longest_idle = idle.remove(0);
+        let (_newcomer, sent) = tokio::join!(
+            connect_from(ATTACKER, addr),
+            longest_idle.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        );
+        sent.expect("send");
+        let status = status_line(&mut longest_idle).await;
+        assert!(
+            status.starts_with("HTTP/1.1 200"),
+            "round {round}: the request was there before the connection had to go; got {status:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_has_begun_is_answered_although_its_connection_must_go() {
+    const ROUNDS: usize = 300;
+    install_limits();
+    let (addr, _shutdown) = spawn_plaintext().await;
+    let mut answered = 0;
+    for _ in 0..ROUNDS {
+        let mut idle = idle_connections(addr, PER_IP_CAP).await;
+        let mut longest_idle = idle.remove(0);
+        let request = async {
+            longest_idle
+                .write_all(b"GET /counted HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .is_ok()
+                && status_line(&mut longest_idle)
+                    .await
+                    .starts_with("HTTP/1.1 200")
+        };
+        let newcomer = async {
+            let mut sock = connect_from(ATTACKER, addr).await;
+            get_health(&mut sock).await
+        };
+        let (served, _) = tokio::join!(request, newcomer);
+        answered += usize::from(served);
+    }
+    let begun = COUNTED.load(Ordering::SeqCst);
+    assert_eq!(
+        begun, answered,
+        "the server cut a connection whose request had begun"
+    );
+    assert!(answered > 0, "no request reached the server");
 }
 
 fn generate_server_cert(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {

@@ -11,19 +11,67 @@ use std::time::Duration;
 
 use axum::extract::MatchedPath;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::time::Sleep;
+use tokio::time::{Instant, Sleep};
 
 use super::activity::Activity;
 use crate::core::TrustedProxies;
 
 const LARGE_ANSWER_FACTOR: u32 = 10;
 
+const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
 pub(crate) struct PerIpLimiter {
     max: usize,
     exempt: TrustedProxies,
-    counts: Mutex<HashMap<IpAddr, usize>>,
+    addresses: Mutex<HashMap<IpAddr, Address>>,
+}
+
+#[derive(Default)]
+struct Address {
+    open: Vec<Arc<LastAnswer>>,
+    making_room: usize,
+    refused: u64,
+    refusal_logged: Option<Instant>,
+}
+
+impl Address {
+    fn is_unused(&self) -> bool {
+        self.open.is_empty() && self.making_room == 0 && !self.logged_lately()
+    }
+
+    fn logged_lately(&self) -> bool {
+        self.refusal_logged
+            .is_some_and(|at| at.elapsed() < REFUSAL_LOG_INTERVAL)
+    }
+
+    fn refusals_to_log(&mut self) -> Option<u64> {
+        self.refused += 1;
+        if self.logged_lately() {
+            return None;
+        }
+        self.refusal_logged = Some(Instant::now());
+        Some(std::mem::take(&mut self.refused))
+    }
+
+    fn make_room(&mut self, max: usize) -> bool {
+        if self.making_room >= max.div_ceil(4) {
+            return false;
+        }
+        let longest_idle = self
+            .open
+            .iter()
+            .enumerate()
+            .filter_map(|(at, answer)| Some((answer.activity.idle_since()?, at)))
+            .min();
+        let Some((_, at)) = longest_idle else {
+            return false;
+        };
+        self.open.remove(at).activity.ask_to_make_room();
+        self.making_room += 1;
+        true
+    }
 }
 
 impl PerIpLimiter {
@@ -31,38 +79,60 @@ impl PerIpLimiter {
         Arc::new(Self {
             max: usize::try_from(max).unwrap_or(usize::MAX),
             exempt,
-            counts: Mutex::new(HashMap::new()),
+            addresses: Mutex::new(HashMap::new()),
         })
     }
 
     pub(crate) fn try_acquire(self: &Arc<Self>, peer: IpAddr) -> Option<PerIpGuard> {
         let peer = peer.to_canonical();
+        let answer = Arc::<LastAnswer>::default();
         if self.max == 0 || self.exempt.contains(peer) {
             return Some(PerIpGuard {
                 owner: None,
                 bucket: peer,
+                answer,
             });
         }
         let bucket = bucket_of(peer);
-        let mut counts = self.counts.lock_unpoisoned();
-        let count = counts.entry(bucket).or_insert(0);
-        if *count >= self.max {
+        let mut addresses = self.addresses.lock_unpoisoned();
+        let address = addresses.entry(bucket).or_default();
+        if address.open.len() >= self.max && !address.make_room(self.max) {
+            self.refuse(&mut addresses, bucket);
             return None;
         }
-        *count += 1;
+        address.open.push(Arc::clone(&answer));
         Some(PerIpGuard {
             owner: Some(Arc::clone(self)),
             bucket,
+            answer,
         })
+    }
+
+    fn refuse(&self, addresses: &mut HashMap<IpAddr, Address>, bucket: IpAddr) {
+        crate::metrics::metrics()
+            .connections_refused_per_ip_total
+            .inc();
+        let Some(address) = addresses.get_mut(&bucket) else {
+            return;
+        };
+        let Some(refused) = address.refusals_to_log() else {
+            return;
+        };
+        tracing::warn!(
+            address = %bucket,
+            refused,
+            limit = self.max,
+            "refusing connections: operational.max_connections_per_ip reached and none is idle"
+        );
+        addresses.retain(|_, address| !address.is_unused());
     }
 
     #[cfg(test)]
     fn count(&self, peer: IpAddr) -> usize {
-        let counts = self.counts.lock_unpoisoned();
-        counts
+        let addresses = self.addresses.lock_unpoisoned();
+        addresses
             .get(&bucket_of(peer.to_canonical()))
-            .copied()
-            .unwrap_or(0)
+            .map_or(0, |address| address.open.len() + address.making_room)
     }
 }
 
@@ -73,6 +143,13 @@ fn bucket_of(peer: IpAddr) -> IpAddr {
 pub(crate) struct PerIpGuard {
     owner: Option<Arc<PerIpLimiter>>,
     bucket: IpAddr,
+    answer: Arc<LastAnswer>,
+}
+
+impl PerIpGuard {
+    pub(super) fn answer(&self) -> Arc<LastAnswer> {
+        Arc::clone(&self.answer)
+    }
 }
 
 impl Drop for PerIpGuard {
@@ -80,12 +157,21 @@ impl Drop for PerIpGuard {
         let Some(owner) = self.owner.take() else {
             return;
         };
-        let mut counts = owner.counts.lock_unpoisoned();
-        if let Some(count) = counts.get_mut(&self.bucket) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                counts.remove(&self.bucket);
-            }
+        let mut addresses = owner.addresses.lock_unpoisoned();
+        let Some(address) = addresses.get_mut(&self.bucket) else {
+            return;
+        };
+        let at = address
+            .open
+            .iter()
+            .position(|open| Arc::ptr_eq(open, &self.answer));
+        if let Some(at) = at {
+            address.open.remove(at);
+        } else {
+            address.making_room = address.making_room.saturating_sub(1);
+        }
+        if address.is_unused() {
+            addresses.remove(&self.bucket);
         }
     }
 }
@@ -191,6 +277,7 @@ impl<IO> ClientDeadlines<IO> {
     }
 
     fn expect_head(&mut self) {
+        self.answer.activity.set_receiving_head(true);
         self.deadline = Some(Box::pin(tokio::time::sleep(self.head_budget)));
     }
 
@@ -212,8 +299,10 @@ impl<IO> ClientDeadlines<IO> {
                 } else if compared == left.len() {
                     self.protocol = Protocol::Http2;
                     self.deadline = None;
+                    activity.set_receiving_head(false);
                 } else {
                     *matched += compared;
+                    activity.set_receiving_head(true);
                 }
             }
             Protocol::Http1 { .. } => {
@@ -337,6 +426,71 @@ mod tests {
         );
     }
 
+    fn idle(limiter: &Arc<PerIpLimiter>) -> PerIpGuard {
+        let guard = limiter.try_acquire(v4(1)).expect("admitted");
+        guard.answer.activity.set_ready();
+        guard
+    }
+
+    async fn is_asked_to_make_room(guard: &PerIpGuard) -> bool {
+        let asked = guard.answer.activity.asked_to_make_room();
+        tokio::time::timeout(Duration::ZERO, asked).await.is_ok()
+    }
+
+    #[tokio::test]
+    async fn a_busy_or_starting_connection_never_makes_room() {
+        let limiter = PerIpLimiter::new(3, TrustedProxies::default());
+        let handshake = limiter.try_acquire(v4(1)).expect("admitted");
+        let busy = idle(&limiter);
+        let request = Request::begin(&busy.answer);
+        let head = idle(&limiter);
+        head.answer.activity.set_receiving_head(true);
+        assert!(limiter.try_acquire(v4(1)).is_none(), "none of them is idle");
+
+        drop(request);
+        let _new = limiter.try_acquire(v4(1)).expect("one is idle now");
+        assert!(is_asked_to_make_room(&busy).await);
+        assert!(!is_asked_to_make_room(&handshake).await);
+        assert!(!is_asked_to_make_room(&head).await);
+    }
+
+    #[test]
+    fn connections_that_do_not_go_cannot_pile_up() {
+        let limiter = PerIpLimiter::new(4, TrustedProxies::default());
+        let first: Vec<_> = (0..5).map(|_| idle(&limiter)).collect();
+        assert_eq!(limiter.count(v4(1)), 5);
+        assert!(
+            limiter.try_acquire(v4(1)).is_none(),
+            "a quarter of the allowance may be on its way out, not more"
+        );
+        drop(first);
+        assert_eq!(limiter.count(v4(1)), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refusals_of_one_address_are_logged_once_a_minute() {
+        let limiter = PerIpLimiter::new(1, TrustedProxies::default());
+        let held = limiter.try_acquire(v4(1)).expect("admitted");
+        assert!(limiter.try_acquire(v4(1)).is_none());
+        drop(held);
+        let refuse_again = || {
+            let mut addresses = limiter.addresses.lock_unpoisoned();
+            let address = addresses.get_mut(&v4(1));
+            address
+                .expect("the time of the line outlives the connections")
+                .refusals_to_log()
+        };
+        assert_eq!(refuse_again(), None);
+        assert_eq!(refuse_again(), None);
+        tokio::time::advance(REFUSAL_LOG_INTERVAL).await;
+        assert_eq!(refuse_again(), Some(3));
+
+        tokio::time::advance(REFUSAL_LOG_INTERVAL).await;
+        let _held = limiter.try_acquire(v4(2)).expect("admitted");
+        assert!(limiter.try_acquire(v4(2)).is_none());
+        assert_eq!(limiter.addresses.lock_unpoisoned().len(), 1, "swept");
+    }
+
     #[test]
     fn released_buckets_are_removed_so_the_map_does_not_grow() {
         let limiter = PerIpLimiter::new(4, TrustedProxies::default());
@@ -344,8 +498,11 @@ mod tests {
         assert_eq!(limiter.count(v4(9)), 1);
         drop(guard);
         assert_eq!(limiter.count(v4(9)), 0);
-        let counts = limiter.counts.lock().expect("lock");
-        assert!(counts.is_empty(), "a zero count must not stay in the map");
+        let addresses = limiter.addresses.lock().expect("lock");
+        assert!(
+            addresses.is_empty(),
+            "a zero count must not stay in the map"
+        );
     }
 
     #[test]
