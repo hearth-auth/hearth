@@ -22,7 +22,7 @@ use super::account::step_up::{ProofFields, StepUpView};
 use super::auth;
 use super::federation::{
     audit_federation_completed, audit_federation_linked, complete_login, cookie_secret_32,
-    inactive_realm, link_error_code, login_error, may_mail, recorded, refused_by,
+    inactive_realm, link_error_code, login_error, mail_link_made, may_mail, recorded, refused_by,
 };
 use super::handlers_common;
 use super::realm_resolver;
@@ -534,6 +534,7 @@ async fn confirm_link_submit_impl(
         "confirm",
         &ticket_rec.identity.external_sub,
     );
+    mail_link_made(&state, &realm_id, &ticket_rec.user_id).await;
     if signed_in {
         audit_federation_completed(
             &state,

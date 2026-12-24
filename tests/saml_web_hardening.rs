@@ -48,6 +48,17 @@ fn build_app_audited() -> (
     hearth::core::RealmId,
     Arc<dyn AuditEngine>,
 ) {
+    build_app_with_mail(null_email_service())
+}
+
+fn build_app_with_mail(
+    mail: Arc<EmailService>,
+) -> (
+    axum::Router,
+    Arc<dyn IdentityEngine>,
+    hearth::core::RealmId,
+    Arc<dyn AuditEngine>,
+) {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
     let _ = temp.keep();
@@ -97,7 +108,7 @@ fn build_app_audited() -> (
         Arc::clone(&audit),
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET),
-        Some(null_email_service()),
+        Some(mail),
         Arc::clone(&clock),
     )
     .with_dev_mode(true)
@@ -1012,7 +1023,14 @@ struct Corp {
 }
 
 fn corp_with(change: impl FnOnce(&mut hearth::identity::federation::IdpConfig)) -> Corp {
-    let (app, identity, realm_id, audit) = build_app_audited();
+    corp_with_mail(null_email_service(), change)
+}
+
+fn corp_with_mail(
+    mail: Arc<EmailService>,
+    change: impl FnOnce(&mut hearth::identity::federation::IdpConfig),
+) -> Corp {
+    let (app, identity, realm_id, audit) = build_app_with_mail(mail);
     let key = hearth::identity::tokens::RsaSigningKey::generate("corp", 365, SystemClock.now())
         .expect("key");
     let pem = cert_der_to_pem(key.cert_der());
@@ -1570,5 +1588,112 @@ fn a_saml_session_is_limited_by_the_providers_session_end() {
         assert_eq!(provider.connector(), idp.id);
         let seconds = |at: hearth::core::Timestamp| at.as_micros() / 1_000_000;
         assert_eq!(provider.until().map(seconds), until.map(seconds));
+    }
+}
+
+#[derive(Default)]
+struct Outbox(std::sync::Mutex<Vec<hearth::identity::email::EmailMessage>>);
+
+impl hearth::identity::email::EmailSender for Outbox {
+    fn send(
+        &self,
+        message: &hearth::identity::email::EmailMessage,
+    ) -> Result<(), hearth::identity::email::EmailError> {
+        self.0.lock().expect("outbox").push(message.clone());
+        Ok(())
+    }
+}
+
+#[test]
+fn a_saml_account_linked_to_an_existing_account_is_mailed_and_a_new_one_is_not() {
+    use hearth::identity::federation::LinkMode;
+    use hearth::identity::{CreateUserRequest, SessionContext, UpdateRealmRequest};
+
+    for (case, mode, exists) in [
+        ("without asking", LinkMode::Auto, true),
+        ("confirmed", LinkMode::Confirm, true),
+        ("new account", LinkMode::Auto, false),
+    ] {
+        let outbox = Arc::new(Outbox::default());
+        let mail = EmailService::new(
+            Arc::clone(&outbox) as Arc<dyn hearth::identity::email::EmailSender>,
+            "Hearth".to_string(),
+            None,
+            EmailBranding::default(),
+            String::new(),
+            None,
+        );
+        let corp = corp_with_mail(Arc::new(mail.expect("email service")), |_| {});
+        let config = RealmConfig {
+            federation_link_mode: Some(mode),
+            ..RealmConfig::default()
+        };
+        let update = UpdateRealmRequest {
+            only_from_status: None,
+            name: None,
+            status: None,
+            config: Some(config),
+        };
+        corp.identity
+            .update_realm(&corp.realm_id, &update)
+            .expect("link mode");
+        let local = exists.then(|| {
+            let request = CreateUserRequest {
+                email: "alice@corp.example".to_string(),
+                display_name: "Alice".to_string(),
+                ..CreateUserRequest::default()
+            };
+            let user = corp.identity.create_user(&corp.realm_id, &request);
+            user.expect("local user").id().clone()
+        });
+        let id = corp.identity.list_idps(&corp.realm_id).expect("list")[0]
+            .id
+            .clone();
+
+        let answer = saml_answer(&corp, &id, "state", "alice@corp.example");
+
+        if let (LinkMode::Confirm, Some(user)) = (mode, &local) {
+            let session = corp
+                .identity
+                .create_session(&corp.realm_id, user, &SessionContext::default())
+                .expect("session");
+            let secret = CookieSecret::from_bytes(COOKIE_SECRET);
+            let signed_in =
+                web::auth::issue_auth_cookies(&secret, &corp.realm_id, session.id(), false);
+            let session = signed_in.session_cookie.split(';').next().expect("pair");
+            let offered = cookie_pairs(&answer);
+            let ticket = offered
+                .split_once("hearth_ui_fed_confirm=")
+                .and_then(|(_, rest)| rest.split('.').next())
+                .expect("a ticket");
+            let request = Request::builder()
+                .method("POST")
+                .uri(location_of(&answer))
+                .header(
+                    "cookie",
+                    format!("{offered}; hearth_ui_csrf=c-1; {session}"),
+                )
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Body::from(format!("ticket={ticket}&_csrf=c-1")));
+            send(&corp.app, request.expect("request"));
+        }
+
+        let holder = corp
+            .identity
+            .find_user_by_external_identity(&corp.realm_id, &id, "alice@corp.example")
+            .expect("lookup");
+        assert!(holder.is_some(), "{case}");
+        let mails = outbox.0.lock().expect("outbox").clone();
+        let about_link: Vec<_> = mails
+            .iter()
+            .filter(|mail| mail.text_body.contains("An outside sign-in was added to"))
+            .map(|mail| mail.to.as_str())
+            .collect();
+        if exists {
+            assert_eq!(holder, local, "{case}");
+            assert_eq!(about_link, ["alice@corp.example"], "{case}");
+        } else {
+            assert!(about_link.is_empty(), "{case}");
+        }
     }
 }

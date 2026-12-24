@@ -521,6 +521,9 @@ async fn sign_in_linked_user(
         .await;
     }
     let first_time = just_linked.is_some();
+    if first_time {
+        mail_link_made(state, realm_id, user_id).await;
+    }
     let provider = ProviderSignIn::new(&identity.idp_id, identity.session_until);
     let link = (provider, first_time);
     complete_login(
@@ -1063,6 +1066,18 @@ pub(super) fn audit_federation_completed(
             )),
         },
     );
+}
+
+pub(super) async fn mail_link_made(state: &WebState, realm_id: &RealmId, user_id: &UserId) {
+    crate::protocol::sign_in_change_mail::notify_sign_in_change(
+        &state.identity,
+        state.email.as_ref(),
+        &state.audit,
+        realm_id,
+        user_id,
+        crate::identity::email::SignInChange::Linked,
+    )
+    .await;
 }
 
 pub(super) fn audit_federation_linked(

@@ -3768,3 +3768,103 @@ fn whoever_disconnects_a_provider_is_signed_out_everywhere_and_told_so() {
         "{after}"
     );
 }
+
+const LINKED: &str = "An outside sign-in was added to your Hearth account.";
+
+fn link_mails(outbox: &Outbox) -> Vec<String> {
+    let mails = outbox.mails().into_iter();
+    mails
+        .filter(|mail| mail.text_body.contains(LINKED))
+        .map(|mail| mail.to)
+        .collect()
+}
+
+#[test]
+fn an_account_that_is_linked_without_asking_gets_one_mail_at_its_own_address() {
+    let (rig, stub, outbox) = rig_with_outbox();
+    set_link_mode(&rig, LinkMode::Auto);
+    let user = local_user(&rig, "person@corp.example");
+
+    for _ in 0..2 {
+        let resp = sign_in_upstream(&rig, &stub, "ext-1", "Person@Corp.Example", true);
+        assert!(has_session(&resp), "{:?}", resp.headers());
+        assert_eq!(linked(&rig, "ext-1"), Some(user.clone()));
+        assert_eq!(link_mails(&outbox), ["person@corp.example"]);
+    }
+}
+
+#[test]
+fn a_link_confirmed_with_the_password_is_mailed() {
+    let (rig, stub, outbox) = rig_with_outbox();
+    let request = confirm_with_password(&rig, &stub);
+    assert!(link_mails(&outbox).is_empty(), "nothing is linked yet");
+
+    let resp = send(&rig.app, request);
+
+    assert!(has_session(&resp), "{:?}", resp.headers());
+    assert!(linked(&rig, "ext-scoped-1").is_some());
+    assert_eq!(link_mails(&outbox), ["scoped@example.com"]);
+}
+
+#[test]
+fn a_link_confirmed_through_the_mailed_link_is_mailed() {
+    let person = person_without_a_password_signs_in_upstream();
+    let mailed = person.open_mailed_link();
+    assert!(link_mails(&person.outbox).is_empty(), "nothing is linked");
+
+    person.submit(&mailed);
+
+    assert_eq!(person.linked(), Some(person.user.clone()));
+    assert_eq!(link_mails(&person.outbox), ["invited@corp.example"]);
+}
+
+#[test]
+fn a_link_confirmed_by_a_signed_in_user_is_mailed() {
+    let person = person_without_a_password_signs_in_upstream();
+
+    person.submit(&session_cookie(&person.rig, &person.user));
+
+    assert_eq!(person.linked(), Some(person.user.clone()));
+    assert_eq!(link_mails(&person.outbox), ["invited@corp.example"]);
+}
+
+#[test]
+fn an_account_that_the_sign_in_created_gets_no_mail_about_a_link() {
+    for vouched in [true, false] {
+        let (rig, stub, outbox) = rig_with_outbox();
+        sign_in_upstream(&rig, &stub, "ext-new", "new@corp.example", vouched);
+        assert!(linked(&rig, "ext-new").is_some(), "{vouched}");
+        assert!(link_mails(&outbox).is_empty(), "{vouched}");
+    }
+}
+
+#[test]
+fn a_mail_that_fails_does_not_undo_the_link_and_is_audited() {
+    struct Down;
+    impl EmailSender for Down {
+        fn send(&self, _: &EmailMessage) -> Result<(), EmailError> {
+            Err(EmailError::Transport {
+                reason: "the mail server is down".to_string(),
+            })
+        }
+    }
+    let mail = EmailService::new(
+        Arc::new(Down),
+        "Hearth".to_string(),
+        None,
+        EmailBranding::default(),
+        String::new(),
+        None,
+    );
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig_with_mail(Arc::clone(&stub), Arc::new(mail.expect("email service")));
+    set_link_mode(&rig, LinkMode::Auto);
+    let user = local_user(&rig, "person@corp.example");
+
+    let resp = sign_in_upstream(&rig, &stub, "ext-1", "person@corp.example", true);
+
+    assert!(has_session(&resp), "{:?}", resp.headers());
+    assert_eq!(linked(&rig, "ext-1"), Some(user));
+    let failed = audited(&rig, hearth::audit::AuditAction::SignInNoticeFailed);
+    assert_eq!(failed.len(), 1);
+}
