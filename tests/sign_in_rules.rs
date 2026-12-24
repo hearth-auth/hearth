@@ -272,3 +272,27 @@ fn a_sign_in_whose_realm_cannot_be_read_is_refused() {
         );
     }
 }
+
+#[test]
+fn an_app_never_gets_a_longer_lifetime_than_its_realm_allows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let server = start(dir.path());
+    let realm = server.realm(RealmConfig {
+        access_token_ttl_micros: Some(60_000_000),
+        ..RealmConfig::default()
+    });
+    let user = server.user(&realm);
+    let session = server.session(&realm, &user).expect("session");
+
+    let tokens = each_lost_realm_read(&server, || {
+        server.engine.issue_tokens(&realm, &user, session.id())
+    });
+    assert!(tokens.len() >= 2, "{}", tokens.len());
+    for (nth, answer) in tokens {
+        if let Ok(tokens) = answer {
+            let claims = server.engine.validate_token(&realm, tokens.access_token());
+            let claims = claims.expect("a token of this realm");
+            assert_eq!(claims.exp - claims.iat, 60, "read {nth}");
+        }
+    }
+}

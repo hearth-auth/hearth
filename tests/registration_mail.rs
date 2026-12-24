@@ -672,7 +672,8 @@ async fn a_registration_from_the_sign_in_page_of_an_app_leads_back_to_the_app() 
     let signed_in = browser
         .send(&rig, "POST", "/ui/realms/acme/login", &fields)
         .await;
-    assert_eq!(signed_in.location, APP);
+    let target = format!("content=\"0;url={}\"", APP.replace('&', "&amp;"));
+    assert!(signed_in.body.contains(&target), "{}", signed_in.body);
 }
 
 #[tokio::test]
