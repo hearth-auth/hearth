@@ -10,7 +10,7 @@ use hearth::storage::StorageEngine;
 
 use crate::cli::args::OrphansAction;
 use crate::cli::args::RbacAction;
-use crate::cli::engines::build_all_engines;
+use crate::cli::engines::build_all_engines_with;
 use crate::cli::engines::cli_storage_config;
 use crate::cli::engines::refuse_cluster_node_store;
 use crate::cli::engines::AllEngines;
@@ -120,7 +120,17 @@ fn open_orphan_engines(
     } else {
         resolve_cli_kek(None)?
     };
-    Ok((scratch, build_all_engines(&storage, kek)?))
+    Ok((
+        scratch,
+        build_all_engines_with(
+            &storage,
+            hearth::identity::IdentityConfig {
+                key_encryption_key: kek,
+                leave_clear_records: read_only,
+                ..Default::default()
+            },
+        )?,
+    ))
 }
 
 fn orphan_realms(

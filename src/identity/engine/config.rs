@@ -62,6 +62,7 @@ pub struct IdentityConfig {
     pub cluster_node_id: Option<u64>,
     pub slug_cooldown_secs: u64,
     pub key_encryption_key: Option<crate::identity::key_encryption::StorageKek>,
+    pub leave_clear_records: bool,
     pub max_act_chain_depth: u8,
     pub agents_enabled: bool,
     pub backchannel_logout: crate::identity::backchannel_logout::BackchannelLogoutDispatcher,
@@ -83,6 +84,7 @@ impl Default for IdentityConfig {
             cluster_node_id: None,
             slug_cooldown_secs: 30 * 86_400,
             key_encryption_key: None,
+            leave_clear_records: false,
             max_act_chain_depth: 3,
             agents_enabled: true,
             backchannel_logout:

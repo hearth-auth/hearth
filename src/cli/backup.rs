@@ -386,11 +386,13 @@ fn restore_engines(
     storage: &Arc<EmbeddedStorageEngine>,
     config_path: Option<&std::path::Path>,
     key_encryption_key: Option<hearth::identity::key_encryption::StorageKek>,
+    dry_run: bool,
 ) -> Result<crate::cli::engines::AllEngines, Box<dyn std::error::Error>> {
     build_all_engines_with(
         &(Arc::clone(storage) as Arc<dyn StorageEngine>),
         IdentityConfig {
             key_encryption_key,
+            leave_clear_records: dry_run,
             credential: CredentialConfig {
                 pepper: restore_pepper(config_path)?,
                 ..CredentialConfig::default()
@@ -538,7 +540,7 @@ pub(crate) fn run_backup_restore(
     let compaction = hearth::storage::CompactionWorker::start(Arc::clone(&storage))?;
     let kek = restore_kek(&storage, config_path, dry_run)?;
     let webhooks = cli_webhook_engine(&storage, kek.as_ref());
-    let (identity, audit, rbac) = restore_engines(&storage, config_path, kek)?;
+    let (identity, audit, rbac) = restore_engines(&storage, config_path, kek, dry_run)?;
 
     let page = hearth::core::PageRequest::new(0, 1);
     let holds_no_realm = identity.list_realms(&page)?.total == 0;

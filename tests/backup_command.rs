@@ -581,3 +581,69 @@ fn an_archive_that_4_18_7_signed_is_restored_with_its_audit_log() {
     assert_eq!(code, 0, "{output}");
     assert!(output.contains("the audit chains are intact"), "{output}");
 }
+
+fn webhook_rows(data: &Path) -> Vec<Vec<u8>> {
+    std::env::set_var("HEARTH_MASTER_KEY", MASTER_KEY);
+    let storage =
+        EmbeddedStorageEngine::open(StorageConfig::dev(data.to_path_buf())).expect("storage");
+    let mut found = Vec::new();
+    for realm in storage.list_realms().expect("realms") {
+        for row in storage.scan(&realm, b"wh:sub:", b"wh:sub;").expect("scan") {
+            found.push(row.value);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_dry_run_does_not_wrap_the_webhooks_of_a_store_with_wrapped_keys() {
+    use hearth::webhook::{CreateWebhookRequest, EmbeddedWebhookEngine, WebhookEngine};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = store_with(dir.path(), &["acme"]);
+    let archive = dir.path().join("a.bak");
+    let (code, text) = create(OPEN, &data, &archive);
+    assert_eq!(code, 0, "{text}");
+    let realm = open(&data)
+        .get_realm_by_name("acme")
+        .expect("read")
+        .expect("realm")
+        .id()
+        .clone();
+    let (code, text) = with_kek(&["rbac", "orphans", "purge"], &[("--data-dir", &data)]);
+    assert_eq!(code, 0, "wrap the keys, as 4.18.7 does: {text}");
+    {
+        let storage = Arc::new(
+            EmbeddedStorageEngine::open(StorageConfig::dev(data.clone())).expect("storage"),
+        );
+        EmbeddedWebhookEngine::new(storage, Arc::new(SystemClock))
+            .create(&CreateWebhookRequest {
+                realm_id: realm,
+                url: "https://hooks.example.com/in".to_string(),
+                secret: "a-webhook-secret-of-32-characters".to_string(),
+                enabled: true,
+                event_filters: Vec::new(),
+            })
+            .expect("a webhook in clear, as 4.18.7 stores it");
+    }
+    let before = webhook_rows(&data);
+    assert_eq!(before.len(), 1, "setup");
+    assert!(!before[0].starts_with(b"HKEY"), "setup: stored in clear");
+
+    let inputs: [(&str, &Path); 2] = [("--data-dir", &data), ("--input", &archive)];
+    let restore = ["backup", "restore", "--allow-unsigned", "--dry-run"];
+    let purge = ["rbac", "orphans", "purge", "--dry-run"];
+    let list = ["rbac", "orphans", "list"];
+    for (args, paths) in [
+        (&restore[..], &inputs[..]),
+        (&purge[..], &inputs[..1]),
+        (&list[..], &inputs[..1]),
+    ] {
+        let (code, text) = with_kek(args, paths);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            webhook_rows(&data) == before,
+            "{args:?} changed the webhook"
+        );
+    }
+}

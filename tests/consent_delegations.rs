@@ -672,7 +672,11 @@ async fn t_reexchange_after_revoke_is_refused() {
 
     let after = identity.listed_exchange(&realm_id, &mk(subject_token, actor_token));
     assert!(
-        after.is_err(),
+        matches!(
+            &after,
+            Err(IdentityError::TokenExchangeRejected { reason, .. })
+                if reason == "the user revoked this delegation"
+        ),
         "re-exchange with the still-live subject token after the user revoked consent must be refused, got: {after:?}"
     );
 }
