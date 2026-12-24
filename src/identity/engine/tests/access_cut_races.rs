@@ -726,6 +726,28 @@ fn an_app_opened_while_its_sign_in_ends_ends_with_it() {
 }
 
 #[test]
+fn a_renewal_on_a_node_that_has_not_seen_the_old_sign_in_yet_ends_it() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let old = sign_in_over(&f.engine, &f.realm, &user, None);
+    let key = keys::encode_session_id(&old);
+    let row = f.storage.get(&f.realm, &key).expect("read").expect("row");
+    f.storage.delete(&f.realm, &key).expect("not applied yet");
+    let applied = key.clone();
+    f.after_reading(key, move |engine, realm| {
+        engine
+            .storage
+            .put(realm, &applied, &row)
+            .expect("applied now");
+    });
+
+    sign_in_over(&f.engine, &f.realm, &user, Some(&old));
+
+    f.assert_hook_ran();
+    assert_eq!(live_sessions(&f, &user), 1);
+}
+
+#[test]
 fn a_sign_out_during_a_renewal_leaves_no_app_without_its_sign_in() {
     let f = Fixture::new();
     let user = f.create(EMAIL).expect("user").id().clone();
