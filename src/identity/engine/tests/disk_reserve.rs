@@ -919,3 +919,21 @@ fn a_bump_made_up_later_goes_through_on_an_almost_full_disk() {
         assert_eq!(control.owed_bumps(), 0, "{cause}");
     }
 }
+
+#[test]
+fn blocking_a_dpop_key_goes_through_on_an_almost_full_disk() {
+    let w = World::new();
+    let row = keys::encode_blocked_dpop_jkt("jkt");
+    w.set_free_space(ALMOST_FULL);
+    let refused = w.storage.put(&w.realm, b"new data", b"");
+    assert!(
+        matches!(refused, Err(StorageError::DiskFull)),
+        "{refused:?}"
+    );
+
+    w.engine.block_dpop_jkt(&w.realm, "jkt").expect("block");
+
+    assert!(w.storage.get(&w.realm, &row).expect("read").is_some());
+    assert!(w.engine.blocked_dpop_jkt_cache.contains_key("jkt"));
+    assert_eq!(w.engine.control.owed_bumps(), 0, "the first bump passes");
+}
