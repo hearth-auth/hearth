@@ -465,7 +465,7 @@ fn rounds_until_finished(
     let mut rounds = Vec::new();
     loop {
         rounds.push(sweep_expired(realm, s, clock, config, &[]));
-        if !rounds.last().is_some_and(|r| !r.unfinished.is_empty()) {
+        if rounds.last().is_none_or(|r| r.unfinished.is_empty()) {
             return rounds;
         }
     }
