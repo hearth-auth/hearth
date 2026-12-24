@@ -73,19 +73,17 @@ impl ClockGuard {
             now.as_micros().saturating_sub(known.as_micros()) > LARGEST_STEP_MICROS
         });
         if let Some(known) = jumped {
-            let paused = match seen.pause {
-                Some((lasted, at)) => lasted.saturating_add(tick.duration_since(at)),
-                None => {
-                    warn!(
-                        clock = %rfc3339(now),
-                        newest_known_time = %rfc3339(known),
-                        "the clock is more than a day ahead of the newest time in the store: \
-                         nothing is deleted by age until the server has run for a day. If it was \
-                         switched off since then, all is well. If not, correct the clock of this \
-                         host (NTP) now"
-                    );
-                    paused_before
-                }
+            let paused = if let Some((lasted, at)) = seen.pause {
+                lasted.saturating_add(tick.duration_since(at))
+            } else {
+                warn!(
+                    clock = %rfc3339(now),
+                    newest_known_time = %rfc3339(known),
+                    "the clock is more than a day ahead of the newest time in the store: nothing \
+                     is deleted by age until the server has run for a day. If it was switched off \
+                     since then, all is well. If not, correct the clock of this host (NTP) now"
+                );
+                paused_before
             };
             if paused < PAUSE {
                 seen.pause = Some((paused, tick));
