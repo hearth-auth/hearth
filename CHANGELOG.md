@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - A backup of an archived realm whose restore had not finished keeps that the realm was suspended. Before, the realm could come back active.
 - Cluster: a large import or restore no longer makes all nodes refuse requests when the link between the nodes is slow (seen at about 60 Mbit/s). The user-search index is now sent between nodes in writes of at most 256 KiB.
 - Cluster: a change that a node forwards to a leader directly after an election no longer waits for up to 12 seconds and fails with 503. It is sent to the same leader again.
+- Cluster: a node that has fallen behind catches up over a slow link (seen at about 60 Mbit/s). Before, the changes it missed were sent again and again in one large message that never arrived in time. After the loss of a leader, the two remaining nodes of a three-node cluster could refuse requests until the third came back.
 
 ## [4.18.7] — 2026-12-23
 
