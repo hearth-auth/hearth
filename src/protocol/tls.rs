@@ -106,7 +106,7 @@ pub fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>, TlsError>
     };
 
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(path)
-        .map_err(&map_pem_err)?
+        .map_err(map_pem_err)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(map_pem_err)?;
 

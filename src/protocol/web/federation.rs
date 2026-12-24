@@ -543,17 +543,14 @@ async fn provision_jit_user_and_login(
         Ok(mode) => mode,
         Err(answer) => return answer,
     };
-    let email_taken = if link_mode == LinkMode::Disabled && identity.is_linkable_by_email() {
-        match state.identity.get_user_by_email(realm_id, &identity.email) {
+    let email_taken = (link_mode == LinkMode::Disabled && identity.is_linkable_by_email())
+        && match state.identity.get_user_by_email(realm_id, &identity.email) {
             Ok(existing) => existing.is_some(),
             Err(e) => {
                 tracing::warn!(error = %e, "federation email collision lookup failed");
                 return handlers_common::server_error();
             }
-        }
-    } else {
-        false
-    };
+        };
     let synthetic = identity.email.is_empty() || email_taken;
     let email = if synthetic {
         synthetic_federation_email(bag_idp_id)
