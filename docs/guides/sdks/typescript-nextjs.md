@@ -309,7 +309,7 @@ defence, all three helpers refuse a token with `token_type: "required_action"`:
 
 | Variable | Used in | Description |
 |----------|---------|-------------|
-| `HEARTH_ISSUER_URL` | All | Hearth base URL, for example `https://hearth.example.com` |
+| `HEARTH_ISSUER_URL` | All | The realm's address, for example `https://hearth.example.com/realms/<realm-name>` |
 | `HEARTH_AUDIENCE` | Token verification | Optional. The `aud` access tokens must carry. Default `hearth`; set your resource URI if the API is a registered protected resource |
 | `HEARTH_CLIENT_ID` | Login | OAuth client ID registered in Hearth |
 | `HEARTH_CLIENT_SECRET` | Login and callback | Client secret. **Never** prefix it with `NEXT_PUBLIC_` |

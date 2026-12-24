@@ -221,16 +221,18 @@ describe("HearthClient.verifyToken() — JWKS carrying an RS256 ID-token key", (
 
   it("refuses an RS256 token signed by the published RSA key", async () => {
     const rsa = await generateKeyPair("RS256", { modulusLength: 2048 });
-    const idToken = await new SignJWT({ sub: "user123", aud: "hearth", token_type: "id_token" })
-      .setProtectedHeader({ alg: "RS256", kid: RSA_KID, typ: "JWT" })
+    // Everything but the algorithm is that of a good access token, so only the
+    // algorithm can be the reason to refuse it.
+    const token = await new SignJWT({ sub: "user123", aud: "hearth" })
+      .setProtectedHeader({ alg: "RS256", kid: RSA_KID, typ: "at+jwt" })
       .setIssuedAt()
       .setIssuer(ISSUER)
       .setExpirationTime("1h")
       .sign(rsa.privateKey as KeyLike);
     mockFetch([{ body: DISCOVERY }, { body: await mixedJwksDoc(rsa.publicKey as KeyLike) }]);
 
-    await expect(
-      new HearthClient({ issuerUrl: ISSUER }).verifyToken(idToken),
-    ).rejects.toBeInstanceOf(TokenInvalidError);
+    await expect(new HearthClient({ issuerUrl: ISSUER }).verifyToken(token)).rejects.toBeInstanceOf(
+      TokenInvalidError,
+    );
   });
 });

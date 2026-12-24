@@ -169,6 +169,7 @@ For server-side TypeScript, see the Node.js tab.
 ```typescript
 import { HearthClient } from '@hearth-auth/sdk';
 
+// HEARTH_ISSUER_URL is the realm's address: https://<host>/realms/<realm>
 const client = new HearthClient({ issuerUrl: process.env.HEARTH_ISSUER_URL! });
 
 // verifyToken() checks the signature, then the claims are read locally

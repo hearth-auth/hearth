@@ -35,7 +35,7 @@ import (
 
 client := hearth.NewClient(
     "https://hearth.example.com",
-    "<realm-id>",
+    "<realm-name>",
     // Optional: the `aud` this API accepts. Default "hearth".
     hearth.WithAudience("https://api.example.com"),
 )
@@ -91,7 +91,7 @@ import (
 )
 
 func main() {
-    client := hearth.NewClient("https://hearth.example.com", "<realm-id>")
+    client := hearth.NewClient("https://hearth.example.com", "<realm-name>")
 
     r := gin.Default()
     r.Use(hearthgin.HearthMiddleware(client)) // authenticate all routes
@@ -176,7 +176,7 @@ import (
 func main() {
     client := hearth.NewClient(
         "https://hearth.example.com",
-        "<realm-id>",
+        "<realm-name>",
     )
 
     r := gin.Default()
