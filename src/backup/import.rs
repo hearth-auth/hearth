@@ -738,6 +738,7 @@ impl BackupImporter {
                     RealmStatus::DeletingInProgress => RealmStatus::Archived,
                     status => status,
                 },
+                suspended_before_archive: realm.suspended_before_archive(),
             },
             taken: TakenNames::default(),
             refused_factors: HashSet::new(),

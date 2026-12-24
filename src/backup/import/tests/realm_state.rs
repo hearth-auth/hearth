@@ -39,6 +39,7 @@ fn start(archive: String) -> RealmRestoreStart {
         run: RestoreRunId::generate(),
         archive,
         status: RealmStatus::Active,
+        suspended_before_archive: false,
     }
 }
 
@@ -78,6 +79,84 @@ fn a_restore_keeps_the_status_of_the_realm() {
         .expect("restore");
         assert_eq!(status_of(&rig), expected, "archived as {archived}");
     }
+}
+
+fn after_a_return_to_the_file(rig: &TestRig) -> RealmStatus {
+    let back = UpdateRealmRequest {
+        status: Some(RealmStatus::Active),
+        only_from_status: Some(RealmStatus::Archived),
+        ..Default::default()
+    };
+    rig.identity.update_realm(&realm_id(), &back).expect("back");
+    status_of(rig)
+}
+
+fn set_status(rig: &TestRig, status: RealmStatus) {
+    let request = UpdateRealmRequest {
+        status: Some(status),
+        ..Default::default()
+    };
+    rig.identity
+        .update_realm(&realm_id(), &request)
+        .expect("set the status");
+}
+
+#[test]
+fn a_backup_of_an_archived_realm_keeps_that_it_was_suspended() {
+    for (before, expected) in [
+        (RealmStatus::Suspended, RealmStatus::Suspended),
+        (RealmStatus::Active, RealmStatus::Active),
+    ] {
+        let tmp = TempDir::new().expect("tmpdir");
+        let source = make_rig();
+        restore(
+            &source,
+            &archive_with_status(&tmp, "Active"),
+            RestoreMode::Skip,
+            false,
+        )
+        .expect("the realm");
+        set_status(&source, before);
+        set_status(&source, RealmStatus::Archived);
+        let realm = source.identity.get_realm(&realm_id());
+        let record = realm.expect("get").expect("realm").without_restore_state();
+
+        let copied = TempDir::new().expect("tmpdir");
+        let backup = make_archive_of(
+            &copied,
+            SLUG,
+            &serde_json::to_value(&record).expect("record"),
+            &format!("{}\n", numbered_user_line(1)),
+            &[],
+            &[],
+        );
+        let target = make_rig();
+        restore(&target, &backup, RestoreMode::Skip, false).expect("restore");
+        assert_eq!(status_of(&target), RealmStatus::Archived);
+        assert_eq!(after_a_return_to_the_file(&target), expected, "{before:?}");
+    }
+}
+
+#[test]
+fn a_realm_that_leaves_the_file_during_its_restore_keeps_the_suspension_of_the_backup() {
+    let rig = make_rig();
+    let start = RealmRestoreStart {
+        status: RealmStatus::Suspended,
+        ..start(String::new())
+    };
+    let request = CreateRealmRequest {
+        name: SLUG.to_string(),
+        config: None,
+    };
+    rig.identity
+        .import_realm(&request, Some(realm_id()), None, Some(&start))
+        .expect("begin");
+    set_status(&rig, RealmStatus::Archived);
+    rig.identity
+        .finish_realm_restore(&realm_id(), start.run)
+        .expect("finish");
+    assert_eq!(status_of(&rig), RealmStatus::Archived);
+    assert_eq!(after_a_return_to_the_file(&rig), RealmStatus::Suspended);
 }
 
 #[test]

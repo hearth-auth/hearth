@@ -142,6 +142,23 @@ fn realm_serde_round_trip() {
 }
 
 #[test]
+fn an_archived_realm_from_an_older_version_comes_back_active() {
+    let old = serde_json::json!({
+        "id": RealmId::generate(),
+        "name": "old",
+        "status": "Archived",
+        "config": {},
+        "created_at": 0,
+        "updated_at": 0
+    });
+    let mut realm: Realm = serde_json::from_value(old).expect("an old record");
+    let written = serde_json::to_value(&realm).expect("record");
+    assert_eq!(written.get("suspended_before_archive"), None);
+    realm.set_status(RealmStatus::Active);
+    assert_eq!(realm.status(), RealmStatus::Active);
+}
+
+#[test]
 fn realm_status_serde_round_trip() {
     for status in [RealmStatus::Active, RealmStatus::Suspended] {
         let json = serde_json::to_string(&status).expect("serialize");

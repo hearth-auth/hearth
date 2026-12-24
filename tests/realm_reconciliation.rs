@@ -1132,3 +1132,122 @@ async fn a_reload_logs_how_many_holders_it_takes_over_a_token_limit() {
         "an unchanged file says nothing"
     );
 }
+
+const FROZEN: &str = "frozen";
+
+fn file_with(names: &[&str]) -> Config {
+    config_with_realms(Some(
+        names
+            .iter()
+            .map(|name| ((*name).to_string(), RealmYamlConfig::default()))
+            .collect(),
+    ))
+}
+
+struct Frozen {
+    harness: common::TestHarness,
+    realm: hearth::core::RealmId,
+}
+
+impl Frozen {
+    async fn new() -> Self {
+        let harness = common::TestHarness::in_process().await.expect("harness");
+        let created = harness.identity().create_realm(&CreateRealmRequest {
+            name: FROZEN.to_string(),
+            config: None,
+        });
+        let realm = created.expect("create").id().clone();
+        let frozen = Self { harness, realm };
+        frozen.set(RealmStatus::Suspended);
+        frozen
+    }
+
+    fn set(&self, status: RealmStatus) {
+        let request = hearth::identity::UpdateRealmRequest {
+            status: Some(status),
+            ..Default::default()
+        };
+        let identity = self.harness.identity();
+        identity.update_realm(&self.realm, &request).expect("set");
+    }
+
+    fn apply(&self, names: &[&str]) -> hearth::config::reconcile::ReconcileReport {
+        let config = file_with(names);
+        reconcile_realms(self.harness.identity(), self.harness.authz(), &config).expect("reconcile")
+    }
+
+    fn status(&self) -> RealmStatus {
+        let realm = self.harness.identity().get_realm(&self.realm);
+        realm.expect("get").expect("realm").status()
+    }
+}
+
+#[tokio::test]
+async fn a_suspended_realm_that_comes_back_into_the_file_is_still_suspended() {
+    let frozen = Frozen::new().await;
+    for round in 0..2 {
+        assert_eq!(frozen.apply(&["other"]).archived, [FROZEN], "round {round}");
+        assert_eq!(frozen.apply(&["other"]).archived, [] as [String; 0]);
+        assert_eq!(frozen.status(), RealmStatus::Archived);
+
+        let back = frozen.apply(&["other", FROZEN]);
+        assert_eq!(back.still_suspended, [FROZEN], "round {round}");
+        assert_eq!(back.unarchived, [] as [String; 0]);
+        assert_eq!(frozen.status(), RealmStatus::Suspended, "round {round}");
+
+        let again = frozen.apply(&["other", FROZEN]);
+        assert_eq!(again.still_suspended, [] as [String; 0]);
+        assert_eq!(frozen.status(), RealmStatus::Suspended);
+    }
+}
+
+#[tokio::test]
+async fn unsuspend_ends_the_suspension_of_a_realm_that_came_back() {
+    let frozen = Frozen::new().await;
+    frozen.apply(&["other"]);
+    frozen.apply(&["other", FROZEN]);
+    let identity = frozen.harness.identity();
+    let actor = hearth::audit::AuditContext {
+        actor: hearth::audit::Actor::System,
+        metadata: None,
+    };
+    identity
+        .set_realm_suspended(&frozen.realm, false, &actor)
+        .expect("unsuspend");
+    assert_eq!(frozen.status(), RealmStatus::Active);
+
+    frozen.apply(&["other"]);
+    let back = frozen.apply(&["other", FROZEN]);
+    assert_eq!(back.unarchived, [FROZEN]);
+    assert_eq!(frozen.status(), RealmStatus::Active);
+}
+
+#[tokio::test]
+async fn suspend_and_unsuspend_change_nothing_while_the_realm_is_out_of_the_file() {
+    for suspended in [true, false] {
+        let frozen = Frozen::new().await;
+        frozen.apply(&["other"]);
+        let identity = frozen.harness.identity();
+        let actor = hearth::audit::AuditContext {
+            actor: hearth::audit::Actor::System,
+            metadata: None,
+        };
+        let refused = identity.set_realm_suspended(&frozen.realm, suspended, &actor);
+        assert!(
+            matches!(refused, Err(hearth::identity::IdentityError::RealmArchived)),
+            "{refused:?}"
+        );
+        assert_eq!(frozen.status(), RealmStatus::Archived);
+        frozen.apply(&["other", FROZEN]);
+        assert_eq!(frozen.status(), RealmStatus::Suspended);
+    }
+}
+
+#[tokio::test]
+async fn a_suspended_realm_that_left_the_file_can_be_deleted() {
+    let frozen = Frozen::new().await;
+    frozen.apply(&["other"]);
+    let identity = frozen.harness.identity();
+    identity.delete_realm(&frozen.realm).expect("delete");
+    assert!(identity.get_realm(&frozen.realm).expect("get").is_none());
+}

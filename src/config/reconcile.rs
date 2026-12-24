@@ -47,6 +47,7 @@ pub struct ReconcileReport {
     pub updated: Vec<String>,
     pub archived: Vec<String>,
     pub unarchived: Vec<String>,
+    pub still_suspended: Vec<String>,
     pub wedged: Vec<String>,
     pub left_out: Vec<String>,
     pub applications: Vec<AppReconcileEntry>,
@@ -574,6 +575,14 @@ fn update_existing_realm(
     let updated = engine.update_realm(existing.id(), &update)?;
     if needs_unarchive && updated.status() == RealmStatus::Active {
         report.unarchived.push(updated.name().to_string());
+    } else if needs_unarchive && updated.status() == RealmStatus::Suspended {
+        warn!(
+            realm = updated.name(),
+            realm_id = %updated.id(),
+            "the realm is back in hearth.yaml and still suspended, as it was before it left the \
+             file; unsuspend it to open it"
+        );
+        report.still_suspended.push(updated.name().to_string());
     } else if needs_config_update {
         report.updated.push(updated.name().to_string());
     }

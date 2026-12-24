@@ -164,12 +164,14 @@ fn apply_config_diff(
                 || !report.archived.is_empty()
                 || !report.updated.is_empty()
                 || !report.unarchived.is_empty()
+                || !report.still_suspended.is_empty()
             {
                 info!(
                     created = report.created.len(),
                     updated = report.updated.len(),
                     archived = report.archived.len(),
                     unarchived = report.unarchived.len(),
+                    still_suspended = report.still_suspended.len(),
                     "realm reconciliation complete"
                 );
             }
