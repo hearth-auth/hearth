@@ -11,16 +11,14 @@
   },
   "dependencies": {
     "express": "^4.21.0",
-    "oidc-provider": "^8.5.1"
+    "oidc-provider": "^9.16.3"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",
     "@types/node": "^20.11.0",
     "typescript": "^5.3.0"
   },
-  "_overridesExplainer": "is-generator-function <1.1 crashes on Node.js 24+ (TypeError: getGeneratorFunction is not a function). koa pulls it in transitively via oidc-provider; we pin the patched version until oidc-provider ships an update that does so directly.",
   "overrides": {
-    "is-generator-function": "^1.1.0",
     "qs": ">=6.15.3"
   }
 }
