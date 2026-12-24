@@ -312,6 +312,38 @@ fn a_suspended_realm_takes_everything_from_the_file() {
 }
 
 #[test]
+fn a_seed_user_of_a_suspended_realm_waits_until_the_realm_is_open() {
+    const EMAIL: &str = "new@example.com";
+    let with_user = "  aa:
+    seed_users:
+      - { email: new@example.com, display_name: New, password: S33dP@ssword!, roles: [realm.admin] }
+";
+    let has_user = |engine: &dyn IdentityEngine| {
+        let user = engine.get_user_by_email(realm(engine, "aa").id(), EMAIL);
+        user.expect("lookup").is_some()
+    };
+    let site = Site::new();
+    site.starts_with("  aa: {}\n");
+    set_status(&*site.open(), "aa", RealmStatus::Suspended);
+
+    site.starts_with(with_user);
+    let log = site.log();
+    let warned = log
+        .lines()
+        .any(|line| line.contains("WARN") && line.contains("n***@example.com"));
+    assert!(warned, "{log}");
+    assert!(!log.contains("could not be applied"), "{log}");
+    {
+        let engine = site.open();
+        assert!(!has_user(&*engine));
+        set_status(&*engine, "aa", RealmStatus::Active);
+    }
+
+    site.starts_with(with_user);
+    assert!(has_user(&*site.open()));
+}
+
+#[test]
 fn a_realm_stuck_in_its_deletion_is_skipped() {
     let site = Site::new();
     site.starts_with(FIRST);

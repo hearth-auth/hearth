@@ -47,6 +47,7 @@ pub struct ReconcileReport {
     pub updated: Vec<String>,
     pub archived: Vec<String>,
     pub unarchived: Vec<String>,
+    pub still_suspended: Vec<String>,
     pub wedged: Vec<String>,
     pub left_out: Vec<String>,
     pub applications: Vec<AppReconcileEntry>,
@@ -335,6 +336,16 @@ fn reconcile_seed_user(
             if !may_be_written {
                 take_seed_roles_back(rbac, realm_id, started);
             }
+            if matches!(e, IdentityError::RealmSuspended) {
+                warn!(
+                    realm = realm_name,
+                    %email,
+                    "a seed user is not created, because the realm is suspended; unsuspend the \
+                     realm, then the next reload or start of a single server creates the user; in a \
+                     cluster, run `hearth config reload` on the leader, a restart is not enough"
+                );
+                return Ok(());
+            }
             let why = match e {
                 IdentityError::EmailReserved => {
                     "a user with this address was deleted, and the address stays reserved for a \
@@ -574,6 +585,14 @@ fn update_existing_realm(
     let updated = engine.update_realm(existing.id(), &update)?;
     if needs_unarchive && updated.status() == RealmStatus::Active {
         report.unarchived.push(updated.name().to_string());
+    } else if needs_unarchive && updated.status() == RealmStatus::Suspended {
+        warn!(
+            realm = updated.name(),
+            realm_id = %updated.id(),
+            "the realm is back in hearth.yaml and still suspended, as it was before it left the \
+             file; unsuspend it to open it"
+        );
+        report.still_suspended.push(updated.name().to_string());
     } else if needs_config_update {
         report.updated.push(updated.name().to_string());
     }

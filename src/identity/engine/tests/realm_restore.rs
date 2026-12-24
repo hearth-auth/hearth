@@ -41,6 +41,7 @@ fn restore_of(archive: &str) -> RealmRestoreStart {
         run: RestoreRunId::generate(),
         archive: archive.to_string(),
         status: RealmStatus::Active,
+        suspended_before_archive: false,
     }
 }
 

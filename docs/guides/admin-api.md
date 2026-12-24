@@ -743,7 +743,8 @@ To provision a realm:
 3. To freeze a realm during an incident, suspend it with `POST /admin/realms/{id}/suspend`
    and reinstate it with `POST /admin/realms/{id}/unsuspend` (see [Suspend and unsuspend a
    realm](#suspend-and-unsuspend-a-realm)). Suspension is runtime state: `hearth.yaml` has no
-   realm `status:` key, and reconciliation never clears a suspension.
+   realm `status:` key, and reconciliation never clears a suspension, also not when the realm
+   leaves the file and comes back.
 4. To permanently delete a realm, remove it from `hearth.yaml` and restart. Hearth archives it automatically. Then call `DELETE /admin/realms/{id}` to purge the archived realm's data.
 
 → See [Configuration reference](configuration-reference.md#realmsname) for the full `realms.<name>` YAML schema.
@@ -864,14 +865,17 @@ new logins until it is reinstated. Unsuspend restores service; users sign in aga
   `/admin/realms/{id}/*` crossing.
 - **The system realm cannot be suspended** (`403`).
 - **Archived or deleting realms do not move** (`409`, `HEARTH_REALM_ARCHIVED`): only
-  reappearing in `hearth.yaml` reactivates an archived realm.
+  reappearing in `hearth.yaml` brings an archived realm back. A realm that was suspended when it
+  was archived comes back suspended: then unsuspend it.
 - **A realm that a backup restore works on does not move** (`409`,
   `HEARTH_REALM_RESTORE_RUNNING`), and cannot be deleted, until the restore ends.
 - **A realm whose `hearth migrate` import did not finish is not unsuspended** (`409`,
   `HEARTH_REALM_IMPORT_UNFINISHED`). Run the import again, or delete the realm.
 - **Audited** in the target realm as `realm_updated`, attributed to the caller, with
   `previous_status` and `status` in the metadata.
-- **Survives reloads:** YAML reconciliation (startup or `SIGHUP`) never clears a suspension.
+- **Survives reloads:** YAML reconciliation (startup or `SIGHUP`) never clears a suspension. A
+  realm that leaves `hearth.yaml` is archived, and Hearth remembers that it was suspended. A
+  backup keeps this too. When the realm is in the file again, the log names it as still suspended.
 
 ```bash
 curl -s -X POST \

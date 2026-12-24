@@ -24,6 +24,7 @@ impl EmbeddedIdentityEngine {
         self.local_restores().insert(start.run);
         UnfinishedRestore {
             status: start.status,
+            suspended_before_archive: start.suspended_before_archive,
             archive: Some(start.archive.clone()),
             running: Some(RunningRestore {
                 run: start.run,

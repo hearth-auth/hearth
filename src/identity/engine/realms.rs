@@ -252,10 +252,10 @@ impl EmbeddedIdentityEngine {
                 .metadata
                 .clone()
                 .unwrap_or_else(|| AuditMetadata::of(&audit_metadata::NoFields {}));
-            if let Some(status) = request.status {
+            if request.status.is_some() {
                 metadata = metadata.with(&audit_metadata::RealmStatusChange {
                     previous_status: realm_status_label(previous_status),
-                    status: realm_status_label(status),
+                    status: realm_status_label(realm.status()),
                 });
             }
             AuditContext {

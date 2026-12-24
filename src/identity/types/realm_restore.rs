@@ -38,6 +38,8 @@ pub struct UnfinishedRestore {
     pub status: RealmStatus,
     pub archive: Option<String>,
     pub running: Option<RunningRestore>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suspended_before_archive: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -45,4 +47,5 @@ pub struct RealmRestoreStart {
     pub run: RestoreRunId,
     pub archive: String,
     pub status: RealmStatus,
+    pub suspended_before_archive: bool,
 }

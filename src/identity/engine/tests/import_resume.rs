@@ -104,6 +104,7 @@ fn an_import_refuses_a_realm_that_it_did_not_leave_unfinished() {
         run: RestoreRunId::generate(),
         archive: "a backup".to_string(),
         status: RealmStatus::Active,
+        suspended_before_archive: false,
     };
     for restore in [None, Some(&restore)] {
         let portal = Portal::new();
@@ -129,6 +130,7 @@ fn a_realm_of_an_unfinished_restore_takes_no_changes_that_an_import_makes() {
         run: RestoreRunId::generate(),
         archive: "a backup".to_string(),
         status: RealmStatus::Active,
+        suspended_before_archive: false,
     };
     for (name, archive, accepted) in [
         ("restored", "a backup", false),

@@ -75,7 +75,8 @@ curl -s -X POST \
 Sessions revoked by the suspension stay revoked: users sign in again. Restarting Hearth or
 reloading `hearth.yaml` does **not** clear a suspension, and `hearth.yaml` has no realm
 `status:` key. An **Archived** realm is different: it was removed from `hearth.yaml`, and
-reappearing there (not unsuspend, which answers `409`) reactivates it.
+reappearing there (not unsuspend, which answers `409`) brings it back: suspended if it was
+suspended when it was archived, otherwise active.
 
 ---
 

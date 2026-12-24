@@ -128,8 +128,18 @@ impl Fixture {
         caller_realm: &RealmId,
         token: &str,
     ) -> (StatusCode, serde_json::Value) {
+        self.send("POST", uri, caller_realm, token).await
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        uri: &str,
+        caller_realm: &RealmId,
+        token: &str,
+    ) -> (StatusCode, serde_json::Value) {
         let req = Request::builder()
-            .method("POST")
+            .method(method)
             .uri(uri)
             .header("x-realm-id", caller_realm.as_uuid().to_string())
             .header("authorization", format!("Bearer {token}"))
@@ -140,6 +150,18 @@ impl Fixture {
         let bytes = to_bytes(resp.into_body(), 1 << 20).await.expect("body");
         let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
         (status, json)
+    }
+
+    async fn listed_status(&self, realm: &RealmId, token: &str) -> String {
+        let (status, body) = self
+            .send("GET", "/admin/realms", &system_realm(), token)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let id = realm.as_uuid().to_string();
+        let items = body["items"].as_array().expect("items");
+        let listed = items.iter().find(|item| item["id"] == id.as_str());
+        let status = listed.expect("the realm is listed")["status"].as_str();
+        status.expect("status").to_string()
     }
 
     async fn suspend(&self, target: &RealmId, caller: &RealmId, token: &str) -> StatusCode {
@@ -361,6 +383,44 @@ async fn reconcile_does_not_undo_a_runtime_suspension() {
         stored.config().session_ttl_micros,
         Some(6 * 3600 * 1_000_000),
         "the reload did apply the YAML change"
+    );
+}
+
+#[tokio::test]
+async fn a_suspended_realm_is_listed_as_suspended_until_somebody_unsuspends_it() {
+    let f = Fixture::new().await;
+    let (_, operator) = f.operator();
+    let apply = |names: &[&str]| {
+        let realms = names
+            .iter()
+            .map(|name| ((*name).to_string(), RealmYamlConfig::default()));
+        let config = Config {
+            realms: Some(realms.collect()),
+            ..Config::default()
+        };
+        reconcile_realms(f.h.identity(), f.h.rbac(), &config).expect("reconcile")
+    };
+    apply(&["other", "frozen"]);
+    let realm = f.h.identity().get_realm_by_name("frozen");
+    let realm = realm.expect("lookup").expect("realm").id().clone();
+    assert_eq!(
+        f.listed_status(&realm, &operator).await,
+        "REALM_STATUS_ACTIVE"
+    );
+    let suspended = f.suspend(&realm, &system_realm(), &operator).await;
+    assert_eq!(suspended, StatusCode::OK);
+
+    for names in [&["other", "frozen"][..], &["other"], &["other", "frozen"]] {
+        apply(names);
+        let listed = f.listed_status(&realm, &operator).await;
+        assert_eq!(listed, "REALM_STATUS_SUSPENDED", "with {names:?}");
+    }
+
+    let unsuspended = f.unsuspend(&realm, &system_realm(), &operator).await;
+    assert_eq!(unsuspended, StatusCode::OK);
+    assert_eq!(
+        f.listed_status(&realm, &operator).await,
+        "REALM_STATUS_ACTIVE"
     );
 }
 

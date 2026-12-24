@@ -68,6 +68,7 @@ fn import_run() -> RealmRestoreStart {
         run: RestoreRunId::generate(),
         archive: IMPORT_MARK.to_string(),
         status: RealmStatus::Active,
+        suspended_before_archive: false,
     }
 }
 
