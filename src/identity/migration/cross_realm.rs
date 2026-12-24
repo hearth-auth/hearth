@@ -580,7 +580,8 @@ impl UserMove<'_> {
             self.forget_progress(user_id)
         } else {
             self.mark(user_id, DONE_MARKER)
-        };
+        }
+        .and_then(|()| self.forget_copy_row(user_id));
         if let Err(e) = finished {
             warn!(reason = e, user_uuid = %user_id.as_uuid(), "migration: the user is migrated");
         }
@@ -606,14 +607,7 @@ impl UserMove<'_> {
             .write_copy(user, &batch, &found)
             .and_then(|()| self.mark(user_id, COPIED_MARKER));
         if let Err(reason) = copied {
-            let is_of_another =
-                reason == TAKEN && !matches!(self.is_in_destination(user_id), Ok(false));
-            let undone = if is_of_another {
-                self.forget_progress(user_id)
-            } else {
-                self.remove_copy(user_id)
-            };
-            return Err(match undone {
+            return Err(match self.remove_copy(user_id) {
                 Ok(()) => reason,
                 Err(left) => format!("{reason}; {left}"),
             });
@@ -639,9 +633,14 @@ impl UserMove<'_> {
             Precondition::absent(keys::encode_user_email(user.email())),
             Precondition::absent(keys::encode_user_id(user_id)),
         ];
+        let mut batch = batch.to_vec();
+        batch.push((
+            keys::realm_move_copy_key(user_id),
+            self.run.name.clone().into_bytes(),
+        ));
         let written = self
             .storage
-            .write_batch_if(self.dst, &free, batch, &[])
+            .write_batch_if(self.dst, &free, &batch, &[])
             .map_err(|e| format!("the user was not written to the destination: {e}"))?;
         if !written {
             return Err(TAKEN.to_string());
@@ -703,11 +702,27 @@ impl UserMove<'_> {
             .map_err(|e| format!("the progress was not stored: {e}"))
     }
 
+    fn forget_copy_row(&self, user_id: &UserId) -> Result<(), String> {
+        self.storage
+            .delete(self.dst, &keys::realm_move_copy_key(user_id))
+            .map_err(|e| format!("the progress was not stored: {e}"))
+    }
+
     fn remove_copy(&self, user_id: &UserId) -> Result<(), String> {
+        let copied_by = self
+            .storage
+            .get(self.dst, &keys::realm_move_copy_key(user_id))
+            .map_err(|e| format!("the destination cannot be read: {e}"))?;
+        if copied_by.as_deref() != Some(self.run.name.as_bytes())
+            && self.is_in_destination(user_id)?
+        {
+            return self.forget_progress(user_id);
+        }
         self.mark(user_id, COPYING_MARKER)?;
         self.engine
             .remove_unfinished_copy(self.dst, user_id)
             .map_err(|e| format!("the unfinished copy was not removed: {e}"))?;
+        self.forget_copy_row(user_id)?;
         self.forget_progress(user_id)
     }
 }
