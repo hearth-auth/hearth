@@ -205,7 +205,7 @@ pub(crate) fn unwrap_key(
         return Err(KeyEnvelopeError::UnsupportedVersion(version));
     }
 
-    // SAFETY: slice bounds guaranteed by HEADER_LEN check above.
+    // INVARIANT: slice bounds guaranteed by HEADER_LEN check above.
     let nonce_bytes: [u8; NONCE_LEN] = bytes[5..HEADER_LEN]
         .try_into()
         .expect("12-byte slice guaranteed by HEADER_LEN constant");

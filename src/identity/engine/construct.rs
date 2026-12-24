@@ -122,7 +122,6 @@ impl EmbeddedIdentityEngine {
             grant_family_locks: Mutex::new(HashMap::new()),
             // INVARIANT: outer guard released inside otp_redemption_lock() before returning the inner Arc.
             otp_redemption_locks: Mutex::new(HashMap::new()),
-            // INVARIANT: guard held for entire sync realm lifecycle op; released when method returns.
             realm_ops_lock: Mutex::new(()),
             running_realm_deletes: Arc::default(),
             running_realm_restores: std::sync::Mutex::default(),
@@ -136,7 +135,6 @@ impl EmbeddedIdentityEngine {
             dpop_nonce_cache: Mutex::new(HashMap::new()),
             blocked_dpop_jkt_cache: Arc::clone(&caches.blocked_jkt),
             revoked_jti_cache: Arc::clone(&caches.revoked_jti),
-            // INVARIANT: guard released before method returns; no .await in scope.
             agent_rate_monitor: crate::abuse::agent_monitor::AgentRateMonitor::new(
                 crate::abuse::agent_monitor::AgentRateConfig::default(),
             ),
@@ -208,7 +206,6 @@ impl EmbeddedIdentityEngine {
             grant_family_locks: Mutex::new(HashMap::new()),
             // INVARIANT: outer guard released inside otp_redemption_lock() before returning the inner Arc.
             otp_redemption_locks: Mutex::new(HashMap::new()),
-            // INVARIANT: guard held for entire sync realm lifecycle op; released when method returns.
             realm_ops_lock: Mutex::new(()),
             running_realm_deletes: Arc::default(),
             running_realm_restores: std::sync::Mutex::default(),
@@ -222,7 +219,6 @@ impl EmbeddedIdentityEngine {
             dpop_nonce_cache: Mutex::new(HashMap::new()),
             blocked_dpop_jkt_cache: Arc::clone(&caches.blocked_jkt),
             revoked_jti_cache: Arc::clone(&caches.revoked_jti),
-            // INVARIANT: guard released before method returns; no .await in scope.
             agent_rate_monitor: crate::abuse::agent_monitor::AgentRateMonitor::new(
                 crate::abuse::agent_monitor::AgentRateConfig::default(),
             ),

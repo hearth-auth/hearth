@@ -395,12 +395,13 @@ async fn a_marker_issued_before_the_last_sign_in_does_not_skip_it() {
 #[tokio::test]
 async fn a_forged_marker_does_not_skip_the_sign_in() {
     let rig = build_rig();
+    let issued_before_the_sign_in = SystemClock.now().as_micros();
     let mut browser = signed_in_browser(&rig).await;
 
     let forged = format!(
         "&prompt=login&hearth_reauth={}.{}.AAAA",
         "00".repeat(16),
-        unix_secs() - 5
+        issued_before_the_sign_in
     );
     let resp = browser.get(&authorize_uri(&rig, &forged)).await;
     let next = location(&resp).expect("authorize redirects");
