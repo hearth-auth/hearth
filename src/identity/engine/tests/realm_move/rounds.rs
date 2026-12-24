@@ -282,3 +282,47 @@ fn users_who_went_to_the_wrong_realm_can_move_back_at_once() {
     assert_eq!((back.migrated, back.failed), (1, 0), "{back:?}");
     assert!(portal.in_source() && !portal.arrived());
 }
+
+#[test]
+fn a_move_after_a_stopped_copy_is_not_undone_by_the_next_copy() {
+    let mut lost = Vec::new();
+    for stop in 0..40 {
+        let portal = Portal::with_every_access();
+        portal.storage.arm(stop, false);
+        let _ = portal.round(&portal.destination, false, None);
+        portal.storage.arm(NEVER, true);
+        let moved = portal.migrate(&portal.destination, true);
+        let after_move = (portal.in_source(), portal.arrived());
+        let again = portal.round(&portal.destination, false, None);
+        if !portal.in_source() && !portal.arrived() {
+            lost.push((stop, after_move, format!("{moved:?} {again:?}")));
+        }
+    }
+    assert!(lost.is_empty(), "lost: {lost:#?}");
+}
+
+#[test]
+fn a_copy_after_a_stopped_move_is_not_replaced_by_the_next_move() {
+    let mut lost = Vec::new();
+    for stop in 0..40 {
+        let portal = Portal::with_every_access();
+        portal.set_source(RealmStatus::Suspended);
+        portal.storage.arm(stop, false);
+        let _ = portal.round(&portal.destination, true, None);
+        portal.storage.arm(NEVER, true);
+        let copied = portal.round(&portal.destination, false, None);
+        if !portal.arrived() || !portal.in_source() {
+            continue;
+        }
+        let new = CleartextPassword::from_string("second-Password-2!".to_string());
+        portal
+            .engine
+            .set_password(&portal.destination, &portal.user, &new)
+            .expect("new password in the destination");
+        let moved = portal.round(&portal.destination, true, None);
+        if copied.is_ok() && !portal.password_works("second-Password-2!") {
+            lost.push((stop, format!("{copied:?} {moved:?}")));
+        }
+    }
+    assert!(lost.is_empty(), "lost: {lost:#?}");
+}
