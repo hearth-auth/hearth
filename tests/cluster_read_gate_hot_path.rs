@@ -1,5 +1,6 @@
 use hearth_test_support::cluster_fixture;
 use hearth_test_support::poll;
+use hearth_test_support::ports::free_port;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -19,7 +20,7 @@ use hearth::identity::{
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
-use cluster_fixture::{generate_cluster_certs, pick_free_loopback_ports};
+use cluster_fixture::generate_cluster_certs;
 
 struct CountingAllocator;
 
@@ -71,7 +72,7 @@ async fn one_node_cluster(dir: &std::path::Path) -> (Arc<ClusterEngine>, Arc<dyn
     let _ = rustls::crypto::ring::default_provider().install_default();
     let (ca_path, mut leafs) = generate_cluster_certs(dir, 1);
     let (cert_path, key_path) = leafs.remove(0);
-    let port = pick_free_loopback_ports(1)[0];
+    let port = free_port();
     let data_dir = dir.join("node-1-data");
     std::fs::create_dir_all(&data_dir).unwrap();
     let storage_cfg = StorageConfig::dev(data_dir);
