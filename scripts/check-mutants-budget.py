@@ -39,13 +39,36 @@ A module in the budget file has these keys:
   Use plain regex syntax that Rust and Python read the same way.
 - `tests` (optional): integration test binaries (`tests/<name>.rs`). Each
   mutant runs the lib tests and these binaries.
+- `lib_tests` (optional): the top-level modules of `src/` whose lib tests can
+  catch a mutant of this module. Without it, all lib tests run, apart from the
+  storage and cluster ones.
+- `test_packages` (optional): other packages whose lib tests also run, for
+  example the crash simulation.
+- `night` (optional): one of `saturday-a`, `sunday-a`, `saturday-b` and
+  `sunday-b`. The module then runs on that day only; weekends A and B alternate.
+  Without it, the module runs every night.
 - `shards`: the number of parallel jobs for the module.
 - `survivors`: the budget. Absent until the first run.
 
-`--check-config` reads only the budget file: it must parse, the `files` globs
-of each module must match a file in this repository, each `re` must compile,
-and each `tests` binary must exist. This is the cheap half that runs on every
-PR; it needs no mutation run.
+The file can also have a top-level list `outside`: globs of source files that
+are next to the scoped ones and are out of the scope on purpose.
+
+`--check-config` is the cheap half that runs on every PR; it needs no mutation
+run. It fails when:
+
+- a `files` or `outside` glob matches no file, or a `tests` binary is missing;
+- a `re` does not compile, or names a function (in a `(a|b|c)( |$)` group) or
+  a trait implementation (`<impl T for S>`) that is not in the module's files;
+- a source file in or below a directory that holds a scoped file is neither in
+  a module nor `outside`. So a function that moves to a new file is reported.
+
+It does not report a function that moves to a file that is already `outside`,
+or to a directory that holds no scoped file.
+
+`--set SET` limits `--matrix` and the budget check to the modules of one run: the
+nightly ones and the ones whose `night` is SET. The set `weekday` has the nightly
+ones only. Without it, all modules count. `--set-of DATE` prints the set of a day
+(YYYY-MM-DD).
 
 `--matrix` prints the GitHub Actions matrix (`{"include": [...]}`, one entry
 for each shard). `--mutants-args MODULE` prints the cargo-mutants arguments
@@ -63,6 +86,7 @@ applies to them.
 """
 
 import argparse
+import datetime
 import fnmatch
 import json
 import os
@@ -70,6 +94,8 @@ import re
 import sys
 import tomllib
 
+NIGHTS = ("saturday-a", "sunday-a", "saturday-b", "sunday-b")
+SETS = ("weekday", *NIGHTS)
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_BUDGET = os.path.join(REPO_ROOT, "ci", "mutants-budget.toml")
 # A nextest filterset: the tests that each mutant runs.
@@ -87,7 +113,7 @@ LIB_TEST_FILTER = (
 
 
 def load_budget(path):
-    """Read the budget file and return {module: config}; exit 1 when it is bad."""
+    """Read the budget file; return ({module: config}, outside globs) or exit 1."""
     try:
         with open(path, "rb") as fh:
             data = tomllib.load(fh)
@@ -96,10 +122,19 @@ def load_budget(path):
     modules = data.get("modules")
     if not isinstance(modules, dict) or not modules:
         sys.exit(f"FAIL: {path} has no [modules.<name>] tables")
+    outside = data.get("outside", [])
+    if not isinstance(outside, list) or not all(isinstance(v, str) for v in outside):
+        sys.exit("FAIL: `outside` must be a list of strings")
     for name, cfg in modules.items():
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
             sys.exit(f"FAIL: module {name}: the name must be lower-case letters, digits and -")
-        for key, required in (("files", True), ("re", False), ("tests", False)):
+        for key, required in (
+            ("files", True),
+            ("re", False),
+            ("tests", False),
+            ("lib_tests", False),
+            ("test_packages", False),
+        ):
             value = cfg.get(key)
             if value is None and not required:
                 continue
@@ -109,6 +144,8 @@ def load_budget(path):
             cfg["_re"] = [re.compile(r) for r in cfg.get("re", [])]
         except re.error as exc:
             sys.exit(f"FAIL: module {name}: a `re` does not compile: {exc}")
+        if cfg.get("night", NIGHTS[0]) not in NIGHTS:
+            sys.exit(f"FAIL: module {name}: `night` must be a weekend night: {', '.join(NIGHTS)}")
         shards = cfg.get("shards")
         if not isinstance(shards, int) or isinstance(shards, bool) or shards < 1:
             sys.exit(f"FAIL: module {name}: `shards` must be a positive integer")
@@ -116,7 +153,7 @@ def load_budget(path):
             s = cfg["survivors"]
             if not isinstance(s, int) or isinstance(s, bool) or s < 0:
                 sys.exit(f"FAIL: module {name}: `survivors` must be a non-negative integer")
-    return modules
+    return modules, outside
 
 
 def file_in(path, cfg):
@@ -137,26 +174,85 @@ def modules_of(path, mutant_name, modules):
     ]
 
 
-def check_config(modules):
-    """Fail when a module names a source file or a test binary that does not exist."""
+def is_test_file(path):
+    """True for a file that only tests use."""
+    return "/tests/" in path or path.endswith(("/tests.rs", "_tests.rs", "_test_helpers.rs"))
+
+
+def check_config(modules, outside):
+    """Fail when the budget file and the source tree do not agree."""
     sources = []
     for root, dirs, files in os.walk(os.path.join(REPO_ROOT, "src")):
-        dirs.sort()
         rel = os.path.relpath(root, REPO_ROOT)
-        sources.extend(os.path.join(rel, f).replace(os.sep, "/") for f in files)
+        # build.rs writes `generated` there; it is not in git.
+        dirs[:] = sorted(d for d in dirs if f"{rel}/{d}" != "src/protocol/generated")
+        sources.extend(
+            os.path.join(rel, f).replace(os.sep, "/") for f in files if f.endswith(".rs")
+        )
     bad = 0
-    for name, cfg in modules.items():
-        if not any(file_in(p, cfg) for p in sources):
-            print(f"FAIL: module {name}: `files` matches no file under src/")
+    for pattern in outside:
+        if not any(file_in(p, {"files": [pattern]}) for p in sources):
+            print(f"FAIL: `outside` entry {pattern} matches no file under src/")
             bad += 1
+    scoped = {p for p in sources if any(file_in(p, cfg) for cfg in modules.values())}
+    watched = tuple({os.path.dirname(p) + "/" for p in scoped})
+    for path in sources:
+        if (
+            path.startswith(watched)
+            and path not in scoped
+            and not is_test_file(path)
+            and not file_in(path, {"files": outside})
+        ):
+            print(
+                f"FAIL: {path} is in no module and not in `outside`. Add it to the module "
+                "that its code belongs to, or to `outside` in ci/mutants-budget.toml"
+            )
+            bad += 1
+    for name, cfg in modules.items():
+        for pattern in cfg["files"]:
+            if not any(file_in(p, {"files": [pattern]}) for p in sources):
+                print(f"FAIL: module {name}: `files` entry {pattern} matches no file under src/")
+                bad += 1
+        code = ""
+        for path in sources:
+            if file_in(path, cfg):
+                with open(os.path.join(REPO_ROOT, path), encoding="utf-8") as fh:
+                    code += fh.read()
+        for regex in cfg.get("re", []):
+            for group in re.findall(r"\(([a-z0-9_|]+)\)\( \|\$\)", regex):
+                for function in group.split("|"):
+                    if not re.search(rf"\bfn {function}\b", code):
+                        print(
+                            f"FAIL: module {name}: `re` names {function}, "
+                            "which is not a function in its files"
+                        )
+                        bad += 1
+            for impl in re.findall(r"<(impl [\w:]+ for \w+)>", regex):
+                if not re.search(rf"\b{impl}\b", code):
+                    print(
+                        f"FAIL: module {name}: `re` names `{impl}`, which is not in its files"
+                    )
+                    bad += 1
         for test in cfg.get("tests", []):
             if not os.path.isfile(os.path.join(REPO_ROOT, "tests", f"{test}.rs")):
                 print(f"FAIL: module {name}: test binary tests/{test}.rs does not exist")
                 bad += 1
     if bad:
         return 1
-    print(f"PASS: {len(modules)} modules; every `files` glob and `tests` binary exists")
+    print(
+        f"PASS: {len(modules)} modules; every name in the budget file exists, "
+        "and every source file next to the scope is accounted for"
+    )
     return 0
+
+
+def set_of(day):
+    """The set of modules that runs on `day`. Weekends A and B alternate."""
+    if day.weekday() < 5:
+        return "weekday"
+    name = "saturday" if day.weekday() == 5 else "sunday"
+    saturday = day.toordinal() - (day.weekday() - 5)
+    return f"{name}-{'ab'[saturday // 7 % 2]}"
 
 
 def matrix(modules):
@@ -181,9 +277,17 @@ def mutants_args(modules, name):
         args += ["--file", pattern]
     for regex in cfg.get("re", []):
         args += ["--re", regex]
+    for package in ["hearth", *cfg["test_packages"]] if "test_packages" in cfg else []:
+        args += ["--test-package", package]
     args += ["--cargo-arg=--lib"]
     for test in cfg.get("tests", []):
         args += ["--cargo-arg=--test", f"--cargo-arg={test}"]
+    if "lib_tests" in cfg:
+        lib_tests = "|".join(cfg["lib_tests"])
+        packages = "".join(f"package({p}) or " for p in cfg.get("test_packages", []))
+        args += ["--", "-E", f"{packages}not kind(lib) or test(/^({lib_tests})::/)"]
+        print("\n".join(args))
+        return 0
     # The storage and cluster layers sit below identity and rbac and must not
     # import them (docs/dev/ARCHITECTURE.md), so their lib tests cannot catch
     # a mutant in these modules. Skipping them saves about a third of the
@@ -214,12 +318,21 @@ def main():
     parser.add_argument("--check-config", action="store_true", help="check the budget file only")
     parser.add_argument("--matrix", action="store_true", help="print the shard matrix")
     parser.add_argument("--mutants-args", metavar="MODULE", help="print cargo-mutants arguments")
+    parser.add_argument("--set", choices=SETS, help="use only the modules of this run")
+    parser.add_argument("--set-of", metavar="DATE", help="print the set that runs on this day")
     parser.add_argument("results_dir", nargs="?")
     args = parser.parse_args()
 
-    modules = load_budget(args.budget)
+    if args.set_of:
+        print(set_of(datetime.date.fromisoformat(args.set_of)))
+        return 0
+    modules, outside = load_budget(args.budget)
+    if args.set:
+        modules = {n: cfg for n, cfg in modules.items() if cfg.get("night", args.set) == args.set}
+        if not modules:
+            sys.exit(f"FAIL: no module runs on {args.set}")
     if args.check_config:
-        return check_config(modules)
+        return check_config(modules, outside)
     if args.matrix:
         return matrix(modules)
     if args.mutants_args:

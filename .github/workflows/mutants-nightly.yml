@@ -6,17 +6,17 @@ name: Mutants Nightly
 # function body to `Ok(())`) and runs the tests. A mutant that no test catches
 # is a survivor: the tests pass while the behaviour they name is broken.
 #
-# Scope (owner decision, 2026-11-09): the core high-risk code only. That is
-# token issuance, sessions, the RBAC resolver and the permission check. The
-# modules, their files, the integration test binaries that each mutant runs,
-# the shard counts and the survivor budgets are all in ci/mutants-budget.toml.
-# The full scope of src/identity/, src/rbac/ and src/protocol/http/ has about
-# 8,800 mutants, about 150 to 200 runner-hours for each run, which does not
-# fit in one night (measurement in #641).
+# Scope: every night the core high-risk code (token issuance, sessions, the RBAC
+# resolver and the permission check), and each module of storage, the audit log,
+# the settings and the cluster code on one night of every second weekend, its
+# `night`. The modules, their files, the tests that each mutant runs, the shard
+# counts and the survivor budgets are all in ci/mutants-budget.toml. The full
+# scope of src/identity/, src/rbac/ and src/protocol/http/ has about 8,800
+# mutants, about 150 to 200 runner-hours for each run, which does not fit in one
+# night (measurement in #641).
 #
-# Each mutant runs the lib tests (not the storage and cluster tests, which
-# cannot reach these modules) and the integration binaries of its module. Not
-# the full suite: tests/ has more than 400 binaries.
+# Each mutant runs the lib tests that can reach its module and the integration
+# binaries of its module. Not the full suite: tests/ has more than 400 binaries.
 #
 # The `plan` job reads the shard matrix from the budget file. Each `shard` job
 # runs one shard of one module. The `budget` job adds the survivors of each
@@ -35,9 +35,18 @@ on:
   schedule:
     # 05:30 UTC daily = 00:30 EST (01:30 EDT): in the US Eastern night, after
     # ui-nightly (02:00 UTC), sdk-smoke (03:00), jepsen and the mutation
-    # spot-check (03:30) have started, and well before the release PR (11:17).
+    # spot-check (03:30) have started. `max-parallel` below leaves 15 of the 20
+    # runners to pull requests and releases. Expected on 5 machines, not measured
+    # yet: about 17 hours on a weekday and 26 on a weekend day. A run that is
+    # still busy lets the next one wait, and Monday's run makes up for it.
     - cron: "30 5 * * *"
   workflow_dispatch:
+    inputs:
+      set:
+        description: The modules to run (default, the ones of today in UTC)
+        type: choice
+        options: [today, weekday, saturday-a, sunday-a, saturday-b, sunday-b]
+        default: today
 
 permissions:
   contents: read
@@ -58,6 +67,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
+      set: ${{ steps.matrix.outputs.set }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -69,19 +79,25 @@ jobs:
 
       - name: Shard matrix
         id: matrix
-        run: echo "matrix=$(python3 -I scripts/check-mutants-budget.py --matrix)" >> "$GITHUB_OUTPUT"
+        env:
+          SET: ${{ inputs.set || 'today' }}
+        run: |
+          if [ "$SET" = today ]; then SET="$(python3 -I scripts/check-mutants-budget.py --set-of "$(date -u +%F)")"; fi
+          matrix="$(python3 -I scripts/check-mutants-budget.py --matrix --set "$SET")"
+          { echo "set=$SET"; echo "matrix=$matrix"; } >> "$GITHUB_OUTPUT"
 
   shard:
     name: mutants ${{ matrix.module }} ${{ matrix.shard }}/${{ matrix.shards }}
     needs: plan
     runs-on: ubuntu-latest
-    # A shard takes at most about 4 hours (ci/mutants-budget.toml). The limit
+    # A shard should take about 3 hours (ci/mutants-budget.toml). The limit
     # gives room for a slow runner and stays under the 6-hour job limit of
     # GitHub-hosted runners. A shard that times out has no result, and the
     # budget job then fails.
     timeout-minutes: 330
     strategy:
       fail-fast: false
+      max-parallel: 5
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       # Force HTTP/1.1 to eliminate crates.io HTTP/2 framing-layer resets (HEA-1530).
@@ -130,6 +146,10 @@ jobs:
           MODULE: ${{ matrix.module }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
+          # The cache action switches incremental compilation off. With it, the
+          # build for one mutant takes less than half the time (measured: 338 s
+          # and 150 s), because only the changed part of the library is rebuilt.
+          CARGO_INCREMENTAL: "1"
         run: |
           args=()
           while IFS= read -r line; do args+=("$line"); done \
@@ -196,10 +216,12 @@ jobs:
         run: bash scripts/tests/check-mutants-budget.test.sh
 
       - name: Survivors against the budget
+        env:
+          SET: ${{ needs.plan.outputs.set }}
         run: |
           {
-            echo "## Mutants nightly (#641)"
+            echo "## Mutants, ${SET} (#641)"
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
-          python3 -I scripts/check-mutants-budget.py \
+          python3 -I scripts/check-mutants-budget.py --set "$SET" \
             --summary "$GITHUB_STEP_SUMMARY" "${RUNNER_TEMP}/results"
