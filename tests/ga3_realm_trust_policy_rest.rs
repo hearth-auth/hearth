@@ -120,6 +120,17 @@ async fn rest_realm(
     token: &str,
     target: &RealmId,
 ) -> (StatusCode, Value) {
+    let path = format!("/admin/realms/{}", target.as_uuid());
+    rest(h, method, token, &path, None).await
+}
+
+async fn rest(
+    h: &common::TestHarness,
+    method: &str,
+    token: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let app = router(Arc::new(AppState::new(
         h.identity_arc(),
         h.rbac_arc(),
@@ -128,10 +139,11 @@ async fn rest_realm(
     )));
     let req = Request::builder()
         .method(method)
-        .uri(format!("/admin/realms/{}", target.as_uuid()))
+        .uri(path)
         .header("x-realm-id", system_realm().as_uuid().to_string())
         .header("authorization", format!("Bearer {token}"))
-        .body(Body::empty())
+        .header("content-type", "application/json")
+        .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
         .expect("build request");
     let resp = app.oneshot(req).await.expect("oneshot");
     let status = resp.status();
@@ -232,7 +244,7 @@ async fn delete_realm_is_audited_in_the_system_realm() {
             realm_id: system_realm(),
             start_time: None,
             end_time: None,
-            actor: Some(operator_id.as_uuid().to_string()),
+            actor: None,
             action: Some(hearth::audit::AuditAction::RealmDeleted),
             limit: None,
             agent_id: None,
@@ -244,6 +256,41 @@ async fn delete_realm_is_audited_in_the_system_realm() {
         .filter(|e| e.action == hearth::audit::AuditAction::RealmDeleted)
         .collect();
     assert_eq!(deleted.len(), 1, "one realm_deleted event: {events:?}");
+    assert_eq!(deleted[0].actor, operator_id.as_uuid().to_string());
     assert_eq!(deleted[0].resource_id, target.as_uuid().to_string());
     assert_eq!(deleted[0].resource_type, "realm");
+}
+
+#[tokio::test]
+async fn a_cross_realm_policy_is_audited_by_the_admin_who_changes_it() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let (operator_id, token) = system_admin(&h);
+    let target = tenant_realm(&h);
+    let policies = format!("/admin/realms/{}/cross-realm-policies", target.as_uuid());
+
+    let policy = serde_json::json!({
+        "source_realm_id": system_realm(),
+        "allowed_capabilities": ["hearth.admin"],
+    });
+    let (status, body) = rest(&h, "POST", &token, &policies, Some(policy)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["policy_id"].as_str().expect("policy id");
+    let (status, body) = rest(&h, "DELETE", &token, &format!("{policies}/{id}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let events = h
+        .audit()
+        .query(&hearth::audit::AuditQuery::for_realm(target))
+        .expect("query audit");
+    for action in [
+        hearth::audit::AuditAction::CrossRealmTrustCreated,
+        hearth::audit::AuditAction::CrossRealmTrustRevoked,
+    ] {
+        let actors: Vec<_> = events
+            .iter()
+            .filter(|e| e.action == action)
+            .map(|e| e.actor.clone())
+            .collect();
+        assert_eq!(actors, [operator_id.as_uuid().to_string()], "{action:?}");
+    }
 }
