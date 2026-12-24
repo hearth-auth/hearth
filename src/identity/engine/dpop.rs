@@ -10,6 +10,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         jkt: &str,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let key = keys::encode_blocked_dpop_jkt(jkt);
         self.storage
             .put(realm_id, &key, b"")
