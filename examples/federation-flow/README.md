@@ -56,7 +56,7 @@ You'll run three processes:
 ## Prerequisites
 
 - Rust toolchain (to build Hearth from source).
-- Node.js 18 or later (for both Node sub-projects).
+- Node.js 20.20 or later (for both Node sub-projects).
 - Three free local ports: **8420** (Hearth), **9090** (upstream IdP),
   **3000** (client).
 - An https tunnel for port 9090 — [`cloudflared`](https://developers.cloudflare.com/cloudflare-tunnel/)
@@ -405,14 +405,6 @@ public https issuer and needs no tunnel.
   in `examples/federation-flow/` itself. There's no root `package.json`
   here — each sub-project owns its own. `cd` into either
   `upstream-idp/` or `client-ts/` first, then rerun.
-- **`TypeError: getGeneratorFunction is not a function`** when starting
-  the upstream IdP: a transitive dep (`is-generator-function` ≤1.0) is
-  incompatible with Node.js 24+. The upstream-idp `package.json`
-  already pins `^1.1.0` via `overrides`, and the `start` script uses
-  `tsc && node dist/server.js` (not `tsx`) because `tsx`'s ESM loader
-  mangles the CJS require-chain in a way that re-triggers the same
-  symptom. If you hit this: `rm -rf node_modules package-lock.json
-  && npm install` to pick up the override, then `npm start` again.
 - **Upstream `/auth` redirects back with `error=invalid_request`** and
   `code_challenge` in the description: Hearth sent a short or malformed
   PKCE challenge. Normally Hearth generates a 43-char base64url
