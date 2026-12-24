@@ -722,7 +722,7 @@ First-run setup flow configuration.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | `true` | When `true`, the `/ui/setup` flow is available until the first admin is created. Set to `false` to permanently disable. |
+| `enabled` | bool | `true` | When `true`, the `/ui/setup` page is available until the first administrator exists. Until that person opens the link in the mail, only the same address can ask for a new link. Then the page closes for good, on every node of a cluster, even if the administrator is deleted later. `hearth admin create` on the host makes a new administrator in that case ([No administrator can sign in](disaster-recovery.md#no-administrator-can-sign-in)). Set to `false` so that the server makes no setup token. |
 | `base_url` | string | — | Public base URL for the links that Hearth mails and for federation callback URLs (e.g. `https://auth.example.com`). When unset, Hearth uses `oidc.issuer`, and without an issuer the listener address. The `Host` header of a request is never used. |
 | `notification_email` | string | — | Email address that receives the setup URL on first boot (requires a working email transport). |
 
@@ -1951,7 +1951,7 @@ Three fields trigger one-shot realm data migrations during startup reconciliatio
 | Field | Type | Description |
 |-------|------|-------------|
 | `migrate_from` | string | Slug of the source realm to migrate from. After migration, the source is **archived** (orphan-detection treats the slug as resolved). Use when decommissioning the source realm. |
-| `copy_from` | string | Like `migrate_from` but with copy semantics — the source realm is **left intact** after users are copied to the destination. Use when duplicating a realm for staging or A/B purposes. Two realms cannot take their users from the same source. |
+| `copy_from` | string | Like `migrate_from` but with copy semantics — the source realm is **left intact** after users are copied to the destination. Use when duplicating a realm for staging or A/B purposes. Two realms cannot take their users from the same source at the same start. |
 | `migrate` | object | Fine-grained migration options. Only meaningful when `migrate_from` or `copy_from` is set. All fields have defaults and the block may be omitted entirely. |
 
 #### `realms.<name>.migrate`

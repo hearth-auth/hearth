@@ -30,6 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 mod filtered_lists;
+mod import_resume;
 mod refresh_races;
 
 mod aat_chain_links;

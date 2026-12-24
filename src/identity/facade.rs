@@ -1444,6 +1444,7 @@ identity_facade! {
         fn import_users(
             realm_id: &RealmId,
             requests: &[ImportUserRequest],
+            audit_ctx: &AuditContext,
         ) -> Vec<Result<User, IdentityError>>;
         fn restore_users(
             realm_id: &RealmId,

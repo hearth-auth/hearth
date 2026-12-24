@@ -69,6 +69,23 @@ impl EmbeddedIdentityEngine {
         }
     }
 
+    pub(super) fn display_name_or_full_name(
+        display_name: &str,
+        first_name: &str,
+        last_name: &str,
+    ) -> Result<String, IdentityError> {
+        if !display_name.trim().is_empty() {
+            return validation::validate_display_name(display_name);
+        }
+        let full_name = format!("{first_name} {last_name}").trim().to_string();
+        if full_name.is_empty() {
+            return Err(IdentityError::InvalidInput {
+                reason: "Display name or first/last name is required".to_string(),
+            });
+        }
+        validation::validate_display_name(&full_name)
+    }
+
     pub(super) fn create_user_with_status(
         &self,
         realm_id: &RealmId,
@@ -126,17 +143,8 @@ impl EmbeddedIdentityEngine {
         let email = validation::validate_email(&request.email)?;
         let first_name = validation::validate_name_part(&request.first_name, "First name")?;
         let last_name = validation::validate_name_part(&request.last_name, "Last name")?;
-        let display_name = if request.display_name.trim().is_empty() {
-            let synthesized = format!("{first_name} {last_name}").trim().to_string();
-            if synthesized.is_empty() {
-                return Err(IdentityError::InvalidInput {
-                    reason: "Display name or first/last name is required".to_string(),
-                });
-            }
-            validation::validate_display_name(&synthesized)?
-        } else {
-            validation::validate_display_name(&request.display_name)?
-        };
+        let display_name =
+            Self::display_name_or_full_name(&request.display_name, &first_name, &last_name)?;
 
         let now = self.clock.now();
 
@@ -313,7 +321,7 @@ impl EmbeddedIdentityEngine {
         linked: impl Fn() -> Result<RowChange, IdentityError>,
         audit_ctx: Option<&AuditContext>,
     ) -> Result<User, IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_active_or_importing_realm(realm_id)?;
 
         let actor = audit_ctx.map_or(Actor::System, |ctx| ctx.actor.clone());
         let (_, user) = self
@@ -447,45 +455,36 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<bool, IdentityError> {
-        let mut found_any = false;
+        self.clear_attempts(realm_id, user_id);
 
-        let cred_key = keys::encode_credential_key(user_id);
-        if self
-            .storage
-            .get(realm_id, &cred_key)
-            .map_err(Self::storage_err)?
-            .is_some()
-        {
-            found_any = true;
-        }
-        self.storage
-            .delete(realm_id, &cred_key)
-            .map_err(Self::storage_err)?;
-
-        for key in [
-            keys::encode_credential_history_key(user_id),
-            keys::encode_password_reset_watermark(user_id),
-            keys::encode_left_waiting(user_id),
-            keys::encode_access_generation(user_id),
-            keys::encode_link_mark(user_id),
-            keys::encode_sign_in_removal(user_id),
-            keys::encode_latest_session(user_id),
-            keys::encode_mfa_guesses(user_id),
-        ] {
+        let mut doomed = Vec::new();
+        for key in keys::rows_of_user(user_id) {
             if self
                 .storage
                 .get(realm_id, &key)
                 .map_err(Self::storage_err)?
                 .is_some()
             {
-                found_any = true;
+                doomed.push(key);
             }
-            self.storage
-                .delete(realm_id, &key)
-                .map_err(Self::storage_err)?;
         }
-
-        Ok(found_any)
+        let delegations = keys::delegation_grant_user_prefix(&user_id.to_string());
+        for index in self
+            .storage
+            .scan(realm_id, &delegations, &keys::prefix_end(&delegations))
+            .map_err(Self::storage_err)?
+        {
+            let id = String::from_utf8_lossy(&index.key[delegations.len()..]);
+            doomed.push(keys::encode_delegation_grant(&id));
+            doomed.push(index.key);
+        }
+        if doomed.is_empty() {
+            return Ok(false);
+        }
+        self.storage
+            .write_batch(realm_id, &[], &doomed)
+            .map_err(Self::storage_err)?;
+        Ok(true)
     }
 
     pub(super) fn cascade_user_sessions_and_memberships(
@@ -519,10 +518,18 @@ impl EmbeddedIdentityEngine {
                         if session.is_valid(self.clock.now()) {
                             self.tell_clients_of_logout(realm_id, &session_id, user_id);
                         }
+                        doomed.push(keys::encode_session_child(session.browser(), &session_id));
                         doomed.extend(keys::session_created_keys(
                             &session_id,
                             session.created_at(),
                         ));
+                    }
+                    for family_id in self.families_of_session(realm_id, &session_id)? {
+                        doomed.extend([
+                            keys::encode_grant_family(&family_id),
+                            keys::encode_grant_family_revoked(&family_id),
+                            keys::encode_session_grant_family(&session_id, &family_id),
+                        ]);
                     }
                     self.storage
                         .write_batch(realm_id, &[], &doomed)
@@ -789,7 +796,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         request: &UpdateUserRequest,
     ) -> Result<User, IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_active_or_importing_realm(realm_id)?;
         self.update_user_impl(realm_id, user_id, request, None, None)
     }
 

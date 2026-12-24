@@ -971,7 +971,14 @@ async fn a_group_change_larger_than_one_step_is_carried_out() {
         .collect();
     let users: Vec<String> =
         d.h.identity()
-            .import_users(&d.realm, &requests)
+            .import_users(
+                &d.realm,
+                &requests,
+                &hearth::audit::AuditContext {
+                    actor: hearth::audit::Actor::System,
+                    metadata: None,
+                },
+            )
             .into_iter()
             .map(|user| user.expect("import").id().as_uuid().to_string())
             .collect();

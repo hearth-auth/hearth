@@ -4,6 +4,7 @@ mod account_takeover;
 mod mailbox_proof;
 mod registration_mail;
 
+use super::bulk_import::import_context;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -494,7 +495,7 @@ fn an_import_does_not_take_an_address_that_was_registered_meanwhile() {
     let single = |f: &Fixture| f.engine.import_user(&f.realm, &import_request(NEW));
     let bulk = |f: &Fixture| {
         f.engine
-            .import_users(&f.realm, &[import_request(NEW)])
+            .import_users(&f.realm, &[import_request(NEW)], &import_context())
             .remove(0)
     };
     for import in [

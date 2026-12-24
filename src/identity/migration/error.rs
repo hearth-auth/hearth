@@ -8,6 +8,8 @@ use crate::rbac::RbacError;
 pub enum MigrationError {
     ParseError { reason: String },
     UnsupportedAlgorithm { algorithm: String },
+    Roles { problems: Vec<String> },
+    RealmExists { name: String },
     Identity(IdentityError),
     Rbac(RbacError),
     Io(std::io::Error),
@@ -20,7 +22,18 @@ impl fmt::Display for MigrationError {
             Self::UnsupportedAlgorithm { algorithm } => write!(
                 f,
                 "unsupported password hashing algorithm: {algorithm} \
-                 (use `--reset-credentials` to import without credentials)"
+                 (the user is imported without a password and sets a new one)"
+            ),
+            Self::Roles { problems } => write!(
+                f,
+                "these roles cannot be imported, and nothing was written: {}. Rename them in the \
+                 export and start again",
+                problems.join("; ")
+            ),
+            Self::RealmExists { name } => write!(
+                f,
+                "the realm '{name}' already exists and is not an import that stopped half way; \
+                 nothing was written"
             ),
             Self::Identity(e) => write!(f, "identity engine error: {e}"),
             Self::Rbac(e) => write!(f, "RBAC engine error: {e}"),
@@ -35,7 +48,10 @@ impl std::error::Error for MigrationError {
             Self::Identity(e) => Some(e),
             Self::Rbac(e) => Some(e),
             Self::Io(e) => Some(e),
-            Self::ParseError { .. } | Self::UnsupportedAlgorithm { .. } => None,
+            Self::ParseError { .. }
+            | Self::UnsupportedAlgorithm { .. }
+            | Self::Roles { .. }
+            | Self::RealmExists { .. } => None,
         }
     }
 }

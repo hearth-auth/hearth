@@ -11,6 +11,7 @@ use crate::identity::prelude::*;
 use crate::identity::tokens::{Audience, TokenClaims, TokenPair};
 use crate::identity::types::{ConsentKey, Session, UserStatus};
 
+use super::oauth::stored_row;
 use super::{refresh_commit, scope_grant, validate_claim_payload, EmbeddedIdentityEngine};
 
 #[derive(Clone)]
@@ -40,31 +41,29 @@ impl EmbeddedIdentityEngine {
     ) -> Result<TokenPair, IdentityError> {
         let rotation_lock = self.grant_family_lock(realm_id, fid);
         // INVARIANT: guard held only across the sync rotation window; no .await in scope.
-        let rotation_guard = rotation_lock.hold();
+        let _rotation = rotation_lock.hold();
 
         let family_key = keys::encode_grant_family(fid);
-        let mut family = self.load_grant_family(realm_id, &family_key)?;
-
-        if self.grant_family_is_revoked(realm_id, &family)? {
-            return Err(IdentityError::TokenRevoked);
-        }
-
-        let client_proves_itself = match family.client_id {
-            Some(ref client_id) => {
-                self.check_refresh_client(realm_id, client_id, dpop_jkt, bind_ctx)?
+        let (mut family, client_proves_itself) = loop {
+            let row = self.row_as_seen(realm_id, family_key.clone())?;
+            let bytes = row.expected.as_ref().ok_or(IdentityError::TokenRevoked)?;
+            let family: StoredGrantFamily = stored_row(bytes)?;
+            if self.grant_family_is_revoked(realm_id, &family)? {
+                return Err(IdentityError::TokenRevoked);
             }
-            None => false,
+            let client_proves_itself = match family.client_id {
+                Some(ref client_id) => {
+                    self.check_refresh_client(realm_id, client_id, dpop_jkt, bind_ctx)?
+                }
+                None => false,
+            };
+            if Self::refresh_token_matches_hash(refresh_token, &family.current_refresh_hash) {
+                break (family, client_proves_itself);
+            }
+            if self.revoke_family_as_seen(realm_id, fid, row)?.is_some() {
+                return Err(self.end_replayed_session(realm_id, session_id));
+            }
         };
-
-        if !Self::refresh_token_matches_hash(refresh_token, &family.current_refresh_hash) {
-            return Err(self.revoke_replayed_family(
-                realm_id,
-                &family_key,
-                family,
-                rotation_guard,
-                session_id,
-            ));
-        }
 
         let session = self
             .check_refresh_binding(realm_id, &family, session_id, now_secs, dpop_jkt, bind_ctx)?;
@@ -115,13 +114,8 @@ impl EmbeddedIdentityEngine {
             if self.grant_family_is_revoked(realm_id, &family)? {
                 return Err(IdentityError::TokenRevoked);
             }
-            return Err(self.revoke_replayed_family(
-                realm_id,
-                &family_key,
-                family,
-                rotation_guard,
-                session_id,
-            ));
+            self.revoke_family(realm_id, fid)?;
+            return Err(self.end_replayed_session(realm_id, session_id));
         }
 
         Ok(TokenPair::new(new_access, new_refresh))
@@ -147,21 +141,6 @@ impl EmbeddedIdentityEngine {
             scope: Some(requested.join(" ")),
             ..claims.clone()
         }))
-    }
-
-    fn load_grant_family(
-        &self,
-        realm_id: &RealmId,
-        family_key: &[u8],
-    ) -> Result<StoredGrantFamily, IdentityError> {
-        let family_bytes = self
-            .storage
-            .get(realm_id, family_key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::TokenRevoked)?;
-        serde_json::from_slice(&family_bytes).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })
     }
 
     fn check_refresh_client(
@@ -480,31 +459,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    pub(super) fn revoke_replayed_family(
-        &self,
-        realm_id: &RealmId,
-        family_key: &[u8],
-        mut family: StoredGrantFamily,
-        rotation_guard: std::sync::MutexGuard<'_, ()>,
-        session_id: &SessionId,
-    ) -> IdentityError {
-        if let Err(e) = self.mark_grant_family_revoked(realm_id, &family) {
-            return e;
-        }
-        family.revoked = true;
-        let written = serde_json::to_vec(&family)
-            .map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })
-            .and_then(|updated| {
-                self.storage
-                    .put(realm_id, family_key, &updated)
-                    .map_err(Self::storage_err)
-            });
-        if let Err(e) = written {
-            return e;
-        }
-        drop(rotation_guard);
+    fn end_replayed_session(&self, realm_id: &RealmId, session_id: &SessionId) -> IdentityError {
         if let Err(e) = self.revoke_session(realm_id, session_id) {
             tracing::error!(
                 error = %e,

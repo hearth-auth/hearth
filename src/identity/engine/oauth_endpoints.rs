@@ -136,32 +136,7 @@ impl EmbeddedIdentityEngine {
             }
             "refresh" => {
                 if let Some(ref fid) = claims.fid {
-                    let family_key = keys::encode_grant_family(fid);
-                    let lock = self.grant_family_lock(realm_id, fid);
-                    // INVARIANT: guard held only across the sync re-read + revoke-write; no .await in scope.
-                    let _guard = lock.hold();
-                    if let Some(family_bytes) = self
-                        .storage
-                        .get(realm_id, &family_key)
-                        .map_err(Self::storage_err)?
-                    {
-                        let mut family: StoredGrantFamily = serde_json::from_slice(&family_bytes)
-                            .map_err(|e| {
-                            IdentityError::Serialization {
-                                reason: e.to_string(),
-                            }
-                        })?;
-                        self.mark_grant_family_revoked(realm_id, &family)?;
-                        family.revoked = true;
-                        let updated = serde_json::to_vec(&family).map_err(|e| {
-                            IdentityError::Serialization {
-                                reason: e.to_string(),
-                            }
-                        })?;
-                        self.storage
-                            .put(realm_id, &family_key, &updated)
-                            .map_err(Self::storage_err)?;
-                    }
+                    self.revoke_family(realm_id, fid)?;
                 }
                 if claims.sid != "none" {
                     self.end_session_of(realm_id, &claims)?;

@@ -36,7 +36,7 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         role: OrganizationRole,
     ) -> Result<OrganizationMembership, IdentityError> {
-        self.require_active_realm(realm_id)?;
+        self.require_active_or_importing_realm(realm_id)?;
         let membership = OrganizationMembership::new(
             org_id.clone(),
             user_id.clone(),

@@ -303,12 +303,13 @@ impl EmbeddedIdentityEngine {
         sessions: &[Session],
     ) -> Result<LogoutTargets, IdentityError> {
         let mut told = LogoutTargets::default();
+        let mut ended = Ok(());
         for session in sessions {
-            self.after_session_revoked(realm_id, session)?;
+            ended = ended.and(self.after_session_revoked(realm_id, session));
             if !session.is_revoked() {
                 told.add(self.tell_clients_of_logout(realm_id, session.id(), session.user_id()));
             }
         }
-        Ok(told)
+        ended.map(|()| told)
     }
 }
