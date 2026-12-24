@@ -405,6 +405,7 @@ pub async fn admin_group_detail(
     target: TargetRealm,
     AxumPath((_realm_name, gid)): AxumPath<(String, String)>,
     Query(params): Query<GroupDetailParams>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let group_id = match gid.parse::<uuid::Uuid>() {
         Ok(u) => GroupId::new(u),
@@ -481,7 +482,7 @@ pub async fn admin_group_detail(
     };
 
     let group_id_str = group.id.as_uuid().to_string();
-    render(&GroupDetailTemplate {
+    let page = render(&GroupDetailTemplate {
         group,
         realm_name: target.0.name().to_string(),
         group_id: group_id_str,
@@ -496,14 +497,15 @@ pub async fn admin_group_detail(
         active: "groups",
         user_email: Some(session.user_email.clone()),
         is_admin: true,
-        flash: None,
+        flash: super::templates::take_flash_cookie(&headers),
         csrf: session.csrf.clone(),
         narrow: false,
         product_name: state.product_name.clone(),
         logo_url: state.logo_url.clone(),
         realm_theme_url: state.realm_theme_url(),
         inline_theme_css: state.inline_theme_css(),
-    })
+    });
+    super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
 }
 
 fn group_member_user_ids(
