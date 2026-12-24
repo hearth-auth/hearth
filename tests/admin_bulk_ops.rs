@@ -524,3 +524,33 @@ async fn a_bulk_action_says_which_users_failed() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_message_is_shown_on_one_page_only() {
+    let rig = build_rig();
+    let cookie = admin_cookie(&rig, "csrf");
+    let message = data_encoding::BASE64URL_NOPAD.encode(b"Deactivated 1 of 2 users.");
+    let message = format!("hearth_ui_flash={message}.success");
+    for list in [
+        "/ui/admin/realms/testco/users",
+        "/ui/admin/admin-users",
+        "/ui/admin/realms/testco",
+    ] {
+        for (cookies, clears) in [(format!("{cookie}; {message}"), 1), (cookie.clone(), 0)] {
+            let request = Request::builder()
+                .uri(list)
+                .header(header::COOKIE, cookies)
+                .body(Body::empty())
+                .expect("request");
+            let answer = rig.app.clone().oneshot(request).await.expect("answer");
+            let cleared = answer.headers().get_all(header::SET_COOKIE).iter();
+            let cleared = cleared.filter(|line| {
+                let line = line.to_str().expect("text");
+                line.starts_with("hearth_ui_flash=;") && line.contains("Max-Age=0")
+            });
+            assert_eq!(cleared.count(), clears, "{list}");
+            let page = text_of(answer).await;
+            assert_eq!(page.matches("Deactivated 1 of 2 users.").count(), clears);
+        }
+    }
+}

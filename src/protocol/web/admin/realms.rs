@@ -188,7 +188,7 @@ pub async fn admin_realm_detail(
             let admins = resolve_realm_admins(&state, realm.id());
             let product_name = state.product_name_for(realm.id());
             let mfa_off = !crate::identity::realm_requires_mfa(realm.config());
-            render(&RealmDetailTemplate {
+            let page = render(&RealmDetailTemplate {
                 realm,
                 mfa_off,
                 access_token_ttl_display,
@@ -208,7 +208,8 @@ pub async fn admin_realm_detail(
                 logo_url: state.logo_url.clone(),
                 realm_theme_url: state.realm_theme_url(),
                 inline_theme_css: state.inline_theme_css(),
-            })
+            });
+            super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
         }
         Ok(None) => super::handlers_common::not_found_authed(&state, &session, "Realm not found"),
         Err(e) => {

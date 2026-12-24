@@ -77,7 +77,7 @@
               hx-swap="outerHTML"
               class="flex flex-wrap items-center gap-2">
           {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
-          <select name="role_id"
+          <select name="role_id" aria-label="New role for {{ m.view.user_name }}"
                   class="rounded-sm border border-divider bg-ht-surface-elevated px-2 py-1 text-xs text-ht-content-primary focus:border-ht-content-brand focus:outline-none focus:shadow-focus">
             {% for role in available_roles %}
             <option value="{{ role.id }}">{{ role.name }}{% if !role.description.is_empty() %} — {{ role.description }}{% endif %} ({{ role.scope_kind }})</option>
@@ -138,7 +138,7 @@
           {% if m.available_permissions.is_empty() %}
           <span class="text-xs italic text-ht-content-muted">All org permissions are already granted to this member (directly or via roles).</span>
           {% else %}
-          <select name="permission"
+          <select name="permission" aria-label="New permission for {{ m.view.user_name }}"
                   required
                   class="rounded-sm border border-divider bg-ht-surface-elevated px-2 py-1 font-mono text-xs text-ht-content-primary focus:border-ht-content-brand focus:outline-none focus:shadow-focus">
             {% for p in m.available_permissions %}
@@ -165,7 +165,7 @@
               hx-trigger="change"
               class="inline-block">
           {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
-          <select name="role"
+          <select name="role" aria-label="Role of {{ m.view.user_name }}"
                   {% if m.is_last_owner %}disabled title="Promote another member to Owner before changing this role."{% endif %}
                   class="rounded-sm border border-divider bg-ht-surface-base px-1.5 py-0.5 font-mono text-xs text-ht-content-secondary focus:border-ht-content-brand focus:outline-none disabled:cursor-not-allowed disabled:opacity-50">
             <option value="Member" {% if m.view.membership.role()|fmt("{:?}") == "Member" %}selected{% endif %}>Member</option>

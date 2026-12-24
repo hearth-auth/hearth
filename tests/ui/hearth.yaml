@@ -7,6 +7,18 @@ realms:
   ui-federation:
     auth:
       mfa_required: false
+    # One field of each kind, for the accessibility audit of the forms.
+    attribute_definitions:
+      users: &fields
+        - { key: employee_id, label: "Employee ID", description: "From the HR system" }
+        - { key: team, type: enum, enum_values: [sales, support] }
+        - { key: contractor, type: boolean }
+        - { key: seats, type: number }
+      organizations: *fields
+    applications:
+      from-file:
+        name: From the file
+        redirect_uris: ["http://127.0.0.1:9555/callback"]
     seed_users:
       - email: linked@ui-federation.example
         display_name: Linked Person

@@ -168,7 +168,7 @@ pub async fn admin_users_list(
         Ok((users, pagination, flash)) => {
             let sort_field_str = params.sort.clone().unwrap_or_default();
             let sort_dir_str = params.dir.clone().unwrap_or_default();
-            render(&UserListTemplate {
+            let page = render(&UserListTemplate {
                 users,
                 pagination,
                 search_query,
@@ -188,7 +188,8 @@ pub async fn admin_users_list(
                 logo_url: state.logo_url.clone(),
                 realm_theme_url: state.realm_theme_url(),
                 inline_theme_css: state.inline_theme_css(),
-            })
+            });
+            super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
         }
         Err(e) => {
             tracing::warn!(error = %e, "list_users failed");
@@ -213,7 +214,7 @@ pub async fn admin_admin_users_list(
         Ok((users, pagination, flash)) => {
             let sort_field_str = params.sort.clone().unwrap_or_default();
             let sort_dir_str = params.dir.clone().unwrap_or_default();
-            render(&UserListTemplate {
+            let page = render(&UserListTemplate {
                 users,
                 pagination,
                 search_query,
@@ -233,7 +234,8 @@ pub async fn admin_admin_users_list(
                 logo_url: state.logo_url.clone(),
                 realm_theme_url: state.realm_theme_url(),
                 inline_theme_css: state.inline_theme_css(),
-            })
+            });
+            super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
         }
         Err(e) => {
             tracing::warn!(error = %e, "admin_admin_users_list failed");

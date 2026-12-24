@@ -237,6 +237,50 @@ test.describe('Accessibility audit — admin sections', () => {
     });
   }
 
+  // This realm has attribute definitions, so its forms show one field of each kind.
+  test('admin forms, organization tabs and account — no blocking a11y violations', async ({
+    browser,
+  }) => {
+    test.setTimeout(120_000);
+    const context = await browser.newContext({ storageState: path.join(AUTH_DIR, 'admin.json') });
+    const page = await context.newPage();
+    const realm = `${BASE_URL}/ui/admin/realms/ui-federation`;
+    try {
+      await auditPage(page, 'account', `${BASE_URL}/ui/account`);
+      await auditPage(page, 'admin-users-new', `${realm}/users/new`);
+      await auditPage(page, 'admin-users-import', `${realm}/users/import`);
+      await page.goto(`${realm}/users`);
+      const user = page.getByRole('link', { name: 'linked@ui-federation.example' });
+      const userUrl = `${BASE_URL}${await user.getAttribute('href')}`;
+      await auditPage(page, 'admin-users-edit', `${userUrl}/edit`);
+
+      await page.goto(`${realm}/applications`);
+      const app = page.getByRole('link', { name: 'From the file' });
+      const appUrl = `${BASE_URL}${await app.first().getAttribute('href')}`;
+      await auditPage(page, 'admin-applications-from-file', appUrl);
+
+      await auditPage(page, 'admin-organizations-new', `${realm}/organizations/new`);
+      const slug = `audit-${Date.now()}`;
+      await page.locator('input[name=name]').fill('Audit');
+      await page.locator('input[name=slug]').fill(slug);
+      await page.locator('main form button[type=submit]').click();
+      await page.waitForURL(/organizations\/[0-9a-f-]{36}/);
+      const org = page.url().split('?')[0];
+      const csrf = await page.locator('input[name=_csrf]').first().inputValue();
+      const added = await context.request.post(`${org}/members`, {
+        form: { _csrf: csrf, user_id: userUrl.split('/').pop() ?? '', role: 'member' },
+      });
+      expect(added.ok()).toBe(true);
+      await auditPage(page, 'admin-organizations-edit', `${org}/edit`);
+      await auditPage(page, 'admin-organizations-members', `${org}?tab=members`);
+      await expect(page.getByLabel('Role of Linked Person')).toBeVisible();
+      await auditPage(page, 'admin-organizations-invitations', `${org}?tab=invitations`);
+      await auditPage(page, 'admin-organizations-danger', `${org}?tab=danger`);
+    } finally {
+      await context.close();
+    }
+  });
+
   test('admin-dashboard — skip-link target is focusable (chromed branch)', async ({ browser }) => {
     const context = await browser.newContext({
       storageState: path.join(AUTH_DIR, 'admin.json'),

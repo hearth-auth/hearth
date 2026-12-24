@@ -327,8 +327,7 @@ pub async fn admin_org_detail(
     let members =
         org_members_with_access(&state, target.id(), &org_id, memberships.items, owner_count);
 
-    let had_flash = flash.is_some();
-    let mut response = render(&OrgDetailTemplate {
+    let response = render(&OrgDetailTemplate {
         org,
         realm_name: target.0.name().to_string(),
         org_id: org_id_str,
@@ -352,16 +351,7 @@ pub async fn admin_org_detail(
         realm_theme_url: state.realm_theme_url(),
         inline_theme_css: state.inline_theme_css(),
     });
-    if had_flash {
-        if let Ok(value) = axum::http::HeaderValue::from_str(&super::templates::clear_flash_cookie(
-            state.is_secure_request(&headers),
-        )) {
-            response
-                .headers_mut()
-                .append(axum::http::header::SET_COOKIE, value);
-        }
-    }
-    response
+    super::templates::drop_shown_flash(response, &headers, state.is_secure_request(&headers))
 }
 
 fn owners_among(memberships: &[OrganizationMembership]) -> usize {

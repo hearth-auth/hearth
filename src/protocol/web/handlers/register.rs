@@ -250,6 +250,10 @@ async fn register_form_impl(
     resp
 }
 
+pub(super) const ATTRIBUTE_NEEDED: &str =
+    "An account here needs information that this page cannot ask for. Ask your administrator to \
+     create the account.";
+
 fn register_error_message(err: &IdentityError) -> String {
     match err {
         IdentityError::InvalidInput { reason } => reason.clone(),
@@ -269,6 +273,7 @@ fn register_error_message(err: &IdentityError) -> String {
         IdentityError::RateLimited => {
             "Too many registration attempts. Please try again later.".to_string()
         }
+        IdentityError::InvalidAttribute { .. } => ATTRIBUTE_NEEDED.to_string(),
         _ => "Registration failed. Please try again.".to_string(),
     }
 }
