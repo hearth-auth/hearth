@@ -15,6 +15,7 @@ use crate::identity::{Realm, RegistrationMail};
 use crate::protocol::client_info::PeerAddr;
 
 use super::super::auth::sanitize_return_to;
+use super::super::link_token;
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
 use super::dashboard::append_cookie;
@@ -225,9 +226,13 @@ async fn register_form_impl(
     );
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
+    let return_to = query.return_to.as_deref().and_then(sanitize_return_to);
+    let return_to = return_to.as_deref();
+    if let Some(return_to) = return_to {
+        let kept: String = form_urlencoded::byte_serialize(return_to.as_bytes()).collect();
+        tmpl.login_url = format!("{}?return_to={kept}", tmpl.login_url);
+    }
     if !disabled && !invite_only {
-        let return_to = query.return_to.as_deref().and_then(sanitize_return_to);
-        let return_to = return_to.as_deref();
         tmpl.federation_buttons =
             super::login::federation_buttons_for(&state, realm.id(), &action_prefix, return_to)
                 .await;
@@ -246,6 +251,9 @@ async fn register_form_impl(
     super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
     if let Some(cookie) = fresh_cookie {
         append_cookie(&mut resp, &cookie);
+    }
+    if let Some(return_to) = return_to {
+        append_cookie(&mut resp, &link_token::return_cookie(return_to, secure));
     }
     resp
 }
@@ -539,7 +547,7 @@ async fn register_submit_impl(
     let mut answer = Redirect::to(&sent_url).into_response();
     append_cookie(
         &mut answer,
-        &super::super::link_token::origin_cookie(
+        &link_token::origin_cookie(
             &state.cookie_secret,
             &verification_token,
             state.is_secure_request(&headers),

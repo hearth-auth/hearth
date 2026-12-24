@@ -24,6 +24,23 @@
     {% when None %}
   {% endmatch %}
 
+  {% if recovery_codes.len() > 0 %}
+  <div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle" role="status">
+    <h2 class="mb-2 text-base font-semibold text-ht-content-primary">Save your new recovery codes</h2>
+    <p class="text-sm text-ht-content-muted">Each code can be used once if you lose your authenticator. Store them safely — they will not be shown again. Your old codes no longer work.</p>
+    <div class="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+      {% for code in recovery_codes %}
+      <code class="rounded-md bg-elevated-half px-3 py-1.5 text-center font-mono text-sm text-ht-content-secondary">{{ code }}</code>
+      {% endfor %}
+    </div>
+    <p class="mt-2">
+      <a href="data:text/plain;charset=utf-8,{% for code in recovery_codes %}{{ code }}%0A{% endfor %}"
+         class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep"
+         download="hearth-recovery-codes.txt">Download recovery codes</a>
+    </p>
+  </div>
+  {% endif %}
+
   <div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
     <div class="flex items-center gap-3 mb-4">
       <div class="flex h-8 w-8 items-center justify-center rounded-full bg-success/[0.12]">

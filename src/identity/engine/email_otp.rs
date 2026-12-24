@@ -75,15 +75,15 @@ impl EmbeddedIdentityEngine {
             IdentityError::RateLimited,
         )?;
 
-        let (expiry_secs, max_attempts) = match self.get_realm(realm_id) {
-            Ok(Some(realm)) => {
+        let (expiry_secs, max_attempts) = match self.get_realm(realm_id)? {
+            Some(realm) => {
                 let cfg = realm.config();
                 (
                     cfg.email_code_ttl_secs(),
                     cfg.email_otp_max_attempts.unwrap_or(OTP_MAX_ATTEMPTS),
                 )
             }
-            _ => (OTP_EXPIRY_SECS, OTP_MAX_ATTEMPTS),
+            None => (OTP_EXPIRY_SECS, OTP_MAX_ATTEMPTS),
         };
 
         let rng = ring::rand::SystemRandom::new();

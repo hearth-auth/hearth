@@ -24,6 +24,7 @@ pub struct HookedStorage {
     lose_answer: Mutex<Option<Vec<u8>>>,
     outage: Mutex<std::ops::Range<usize>>,
     refuse_writes: Mutex<Vec<Vec<u8>>>,
+    refuse_read: Mutex<Option<(usize, Vec<u8>)>>,
 }
 
 impl HookedStorage {
@@ -35,6 +36,7 @@ impl HookedStorage {
             lose_answer: Mutex::new(None),
             outage: Mutex::new(0..0),
             refuse_writes: Mutex::new(Vec::new()),
+            refuse_read: Mutex::new(None),
         }
     }
 
@@ -82,6 +84,38 @@ impl HookedStorage {
             .lock()
             .expect("refuse_writes")
             .push(prefix.as_bytes().to_vec());
+    }
+
+    pub fn refuse_read(&self, after: usize, prefix: &str) {
+        let refusal = (after, prefix.as_bytes().to_vec());
+        *self.refuse_read.lock().expect("refuse_read") = Some(refusal);
+    }
+
+    pub fn forget_refused_read(&self) -> bool {
+        self.refuse_read
+            .lock()
+            .expect("refuse_read")
+            .take()
+            .is_some()
+    }
+
+    fn read_or_refuse(&self, key: &[u8]) -> Result<(), StorageError> {
+        let mut refusal = self.refuse_read.lock().expect("refuse_read");
+        match refusal
+            .as_mut()
+            .filter(|(_, prefix)| key.starts_with(prefix))
+        {
+            None => return Ok(()),
+            Some((after, _)) if *after > 0 => {
+                *after -= 1;
+                return Ok(());
+            }
+            Some(_) => {}
+        }
+        *refusal = None;
+        Err(StorageError::Io(std::io::Error::other(
+            "test: the read was refused",
+        )))
     }
 
     fn before_write<'k>(
@@ -134,6 +168,7 @@ impl HookedStorage {
 
 impl StorageEngine for HookedStorage {
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        self.read_or_refuse(key)?;
         let value = self.inner.get(realm_id, key);
         self.run_hook(Moment::AfterRead, key);
         value

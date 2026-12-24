@@ -176,8 +176,8 @@ public `client_id` presenting a secret costs one SHA-256.
 
 Treat client secrets like passwords:
 - If you must supply your own, generate at least 32 bytes of cryptographically random material.
-- Rotate them immediately if compromised (Hearth supports multiple active secrets per client
-  for zero-downtime rotation).
+- Rotate them immediately if compromised. A client has one secret: the old one stops working as
+  soon as the new one is made, so give the application its new secret in the same step.
 
 ### Device fingerprint HMAC secret (removed)
 

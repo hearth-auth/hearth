@@ -1011,7 +1011,7 @@ async fn await_email_verification(
     }
     super::handlers::append_cookie(
         &mut response,
-        &super::link_token::federated_return_cookie(return_to, state.is_secure_request(headers)),
+        &super::link_token::return_cookie(return_to, state.is_secure_request(headers)),
     );
     response
 }

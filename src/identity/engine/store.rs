@@ -150,7 +150,10 @@ impl EmbeddedIdentityEngine {
         now: i64,
         stats: &mut crate::identity::cleanup::CleanupStats,
     ) {
-        let (max_attempts, _) = self.effective_rate_limit(realm_id);
+        let Ok((max_attempts, _)) = self.effective_rate_limit(realm_id) else {
+            stats.errors += 1;
+            return;
+        };
         stats.rate_trackers_pruned += forget_failure_counts(
             &mut self.attempt_trackers.lock_unpoisoned(),
             &format!("{}:", realm_id.as_uuid()),

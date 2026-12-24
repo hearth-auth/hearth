@@ -288,3 +288,46 @@ async fn refusals() {
     let (status, body) = rig.send(&rig.app(false), &token, &rig.user("unsent")).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
 }
+
+#[tokio::test]
+async fn the_link_for_an_operator_opens_the_page_of_the_console() {
+    let mut rig = Rig::new().await;
+    rig.realm = RealmId::system();
+    rig.h.rbac().seed_realm(&rig.realm).expect("seed realm");
+    let request = |label: &str| CreateUserRequest {
+        email: format!("{label}@pwmail.example"),
+        display_name: label.to_string(),
+        ..CreateUserRequest::default()
+    };
+    let identity = rig.h.identity();
+    let sender = identity
+        .create_admin_user(&request("sender"))
+        .expect("sender");
+    let target = identity
+        .create_admin_user(&request("target"))
+        .expect("target");
+    let role = rig
+        .h
+        .rbac()
+        .get_role_by_name(&rig.realm, "realm.admin")
+        .expect("lookup role")
+        .expect("seeded role");
+    let assignment = AssignRoleRequest {
+        subject: Subject::User(sender.id().clone()),
+        role_id: role.id,
+        scope: Scope::Realm,
+        assigned_by: None,
+    };
+    rig.h
+        .rbac()
+        .assign_role(&rig.realm, &assignment)
+        .expect("assign role");
+    let token = rig.token_for(sender.id());
+
+    let (status, body) = rig.send(&rig.app(true), &token, target.id()).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mail = &rig.sent()[0].text_body;
+    let link = format!("{BASE_URL}/ui/admin/reset-password?token=");
+    assert!(mail.contains(&link), "{mail}");
+}

@@ -983,7 +983,20 @@ async fn totp_regenerate_succeeds_with_correct_totp_code() {
         .expect("body");
     let body = std::str::from_utf8(&body).expect("utf-8");
     assert!(
-        body.contains("recovery") || body.contains("code"),
-        "expected recovery codes in body, got: {body}"
+        !body.contains("Register a new authenticator") && !body.contains("Activate MFA"),
+        "the app is already set up: {body}"
     );
+    let shown: Vec<&str> = body
+        .split("<code ")
+        .skip(1)
+        .filter_map(|rest| rest.split_once('>')?.1.split_once('<'))
+        .map(|(code, _)| code)
+        .collect();
+    assert!(shown.len() >= 8, "the new codes are on the page: {body}");
+    let file = body
+        .split_once("href=\"data:text/plain;charset=utf-8,")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .expect("a download link that carries the codes")
+        .0;
+    assert_eq!(file, shown.join("%0A") + "%0A");
 }

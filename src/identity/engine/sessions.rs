@@ -612,7 +612,7 @@ impl EmbeddedIdentityEngine {
                 self.access_generation_rows(realm_id, user_id)?;
             self.require_active_realm(realm_id)?;
 
-            if let Ok(Some(realm)) = self.get_realm(realm_id) {
+            if let Some(realm) = self.get_realm(realm_id)? {
                 if let Some(quotas) = &realm.config().quotas {
                     if let Some(max) = quotas.max_sessions {
                         let prefix = keys::session_id_scan_prefix();
@@ -675,7 +675,7 @@ impl EmbeddedIdentityEngine {
                     } else {
                         SessionOrigin::SignIn
                     };
-                    self.new_session(realm_id, user_id, context, origin)
+                    self.new_session(realm_id, user_id, context, origin)?
                 }
                 Admission::App {
                     signed_in_at,
@@ -683,7 +683,7 @@ impl EmbeddedIdentityEngine {
                 } => {
                     let (origin, browser_row) = self.app_session_origin(realm_id, *approved_in)?;
                     change.conditions.extend(browser_row);
-                    self.new_session(realm_id, user_id, context, origin)
+                    self.new_session(realm_id, user_id, context, origin)?
                         .with_sign_in_time(*signed_in_at)
                 }
             };
@@ -839,7 +839,7 @@ impl EmbeddedIdentityEngine {
         }
 
         if !context.mfa_proof.satisfies_webauthn_required() {
-            if let Ok(Some(realm)) = self.get_realm(realm_id) {
+            if let Some(realm) = self.get_realm(realm_id)? {
                 if realm.config().webauthn_required.unwrap_or(false) {
                     return Err(IdentityError::MfaRequired);
                 }
@@ -869,7 +869,7 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         old_sign_in: Option<&SessionId>,
     ) -> Result<Option<Precondition>, IdentityError> {
-        if let Ok(Some(realm)) = self.get_realm(realm_id) {
+        if let Some(realm) = self.get_realm(realm_id)? {
             if let Some(limit) = realm.config().max_concurrent_sessions {
                 let policy = realm.config().session_over_limit_policy.clone();
                 let lock_key = format!("{}:{}", realm_id.as_uuid(), user_id.as_uuid());
@@ -971,15 +971,13 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         context: &SessionContext,
         origin: SessionOrigin,
-    ) -> Session {
+    ) -> Result<Session, IdentityError> {
         let limits = self
-            .get_realm(realm_id)
-            .ok()
-            .flatten()
+            .get_realm(realm_id)?
             .map(|realm| SessionLimits::of(realm.config()))
             .unwrap_or_default();
         let now = self.clock.now();
-        Session::new(
+        Ok(Session::new(
             SessionId::new(crate::core::random_secret_uuid()),
             user_id.clone(),
             now,
@@ -987,7 +985,7 @@ impl EmbeddedIdentityEngine {
             context,
             limits,
             origin,
-        )
+        ))
     }
 
     fn persist_new_session(

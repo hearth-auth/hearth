@@ -1,5 +1,10 @@
 use super::*;
 
+fn count_a_wrong_password(engine: &EmbeddedIdentityEngine, realm: &RealmId, user: &UserId) {
+    engine.claim_password_guess(realm, user).expect("a guess");
+    engine.store_password_guesses(realm, user);
+}
+
 #[test]
 fn locked_absent_and_wrong_password_logins_all_do_one_hash() {
     let (_dir, engine, _clock) = setup_engine_with_rate_limit(3, 10_000_000);
@@ -468,7 +473,7 @@ fn sweep_expired_forgets_a_below_threshold_failure_count_after_a_day() {
     let (_dir, engine, clock) = setup_engine();
     let realm = create_test_realm(&engine);
     let user = create_test_user(&engine, &realm);
-    engine.record_failed_attempt(&realm, user.id());
+    count_a_wrong_password(&engine, &realm, user.id());
 
     clock.advance(FAILURE_MEMORY_MICROS);
     engine.sweep_expired(&realm).expect("sweep");
@@ -492,7 +497,7 @@ fn sweep_expired_keeps_a_failure_count_younger_than_a_day() {
     let (_dir, engine, clock) = setup_engine();
     let realm = create_test_realm(&engine);
     let user = create_test_user(&engine, &realm);
-    engine.record_failed_attempt(&realm, user.id());
+    count_a_wrong_password(&engine, &realm, user.id());
 
     clock.advance(FAILURE_MEMORY_MICROS - 1_000_000);
     engine.sweep_expired(&realm).expect("sweep");
@@ -513,9 +518,9 @@ fn sweep_expired_keeps_a_failure_count_at_the_lockout_threshold() {
     let (_dir, engine, clock) = setup_engine();
     let realm = create_test_realm(&engine);
     let user = create_test_user(&engine, &realm);
-    let (max_attempts, _) = engine.effective_rate_limit(&realm);
+    let (max_attempts, _) = engine.effective_rate_limit(&realm).expect("limits");
     for _ in 0..max_attempts {
-        engine.record_failed_attempt(&realm, user.id());
+        count_a_wrong_password(&engine, &realm, user.id());
     }
 
     clock.advance(2 * FAILURE_MEMORY_MICROS);
