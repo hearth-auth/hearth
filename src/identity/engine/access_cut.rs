@@ -258,7 +258,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Vec<Session>, IdentityError> {
         let now = self.clock.now();
         let mut sessions = self.sessions_of_user(realm_id, user_id)?;
-        sessions.retain(|s| s.is_valid(now));
         let ended_sign_ins: Vec<SessionId> = sessions
             .iter()
             .filter(|s| !s.is_app() && ending.covers(s))
@@ -268,7 +267,7 @@ impl EmbeddedIdentityEngine {
             let with_its_sign_in = matches!(ending, Ending::Through(_))
                 && s.is_app()
                 && ended_sign_ins.contains(s.browser());
-            ending.covers(s) || with_its_sign_in
+            s.is_valid(now) && (ending.covers(s) || with_its_sign_in)
         });
         Ok(sessions)
     }
