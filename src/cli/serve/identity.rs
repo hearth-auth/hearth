@@ -3,9 +3,11 @@ use std::sync::Arc;
 use tracing::{info, warn};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
+use hearth::cluster::AuditChainWriter;
 use hearth::config::{Config, GlobalRateLimitYaml};
 use hearth::identity::{
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RateLimitConfig, StartUpWindow,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityError, RateLimitConfig,
+    StartUpWindow,
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::StorageEngine;
@@ -13,12 +15,10 @@ use hearth::webhook::dispatcher::AuditEventReceiver;
 use hearth::webhook::NotifyingAuditEngine;
 
 use super::storage::NodeStorage;
-use crate::cli::config_cmd::build_permission_registry;
 use crate::cli::engines::oidc_config_from;
 use crate::cli::engines::token_config_from;
 use crate::cli::keys::resolve_previous_kek;
 use crate::cli::keys::resolve_storage_kek;
-use crate::cli::tls::RegistrySwap;
 
 pub(super) struct Engines<'a> {
     pub(super) identity: Arc<dyn IdentityEngine>,
@@ -27,7 +27,6 @@ pub(super) struct Engines<'a> {
     pub(super) cleanup_enabled: bool,
     pub(super) cleanup_interval_secs: u64,
     pub(super) window: StartUpWindow<'a>,
-    pub(super) permission_registry: RegistrySwap,
 }
 
 pub(super) async fn load_identity<'a>(
@@ -57,17 +56,18 @@ pub(super) async fn load_identity<'a>(
     let rbac_engine: Arc<dyn RbacEngine> = Arc::clone(&raw_rbac_engine) as Arc<dyn RbacEngine>;
 
     let (webhook_tx, webhook_rx) = hearth::webhook::dispatcher::audit_event_channel();
-    let audit_engine: Arc<dyn AuditEngine> = Arc::new(NotifyingAuditEngine::new(
-        Arc::new(
-            EmbeddedAuditEngine::new(
-                Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
-                Arc::clone(&node.clock),
-            )
-            .with_kek(audit_kek)
-            .with_known_realms_only(),
-        ),
-        webhook_tx,
-    ));
+    let audit_chain = Arc::new(
+        EmbeddedAuditEngine::new(
+            Arc::clone(&node.storage) as Arc<dyn StorageEngine>,
+            Arc::clone(&node.clock),
+        )
+        .with_kek(audit_kek)
+        .with_known_realms_only(),
+    );
+    node.cluster
+        .set_audit_chain_writer(Arc::clone(&audit_chain) as Arc<dyn AuditChainWriter>);
+    let audit_engine: Arc<dyn AuditEngine> =
+        Arc::new(NotifyingAuditEngine::new(audit_chain, webhook_tx));
 
     let mut identity_started = std::time::Instant::now();
     let raw_identity_engine = Arc::new(
@@ -84,6 +84,7 @@ pub(super) async fn load_identity<'a>(
             })
             .await?,
     );
+    let agents_enabled = identity_config.agents_enabled;
     drop(identity_config);
     info!(
         elapsed_ms = identity_started.elapsed().as_millis(),
@@ -93,9 +94,9 @@ pub(super) async fn load_identity<'a>(
         &(Arc::clone(&raw_identity_engine) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>),
     );
 
-    let permission_registry: RegistrySwap = Arc::new(hearth::core::SwapCell::from_pointee(
-        build_permission_registry(config),
-    ));
+    if !agents_enabled {
+        warn_about_switched_off_agents(raw_identity_engine.as_ref());
+    }
 
     let engines = Engines {
         identity: raw_identity_engine,
@@ -104,9 +105,49 @@ pub(super) async fn load_identity<'a>(
         cleanup_enabled,
         cleanup_interval_secs,
         window,
-        permission_registry,
     };
     Ok((engines, webhook_rx))
+}
+
+fn warn_about_switched_off_agents(identity: &dyn IdentityEngine) {
+    match count_agents(identity) {
+        Ok(0) => {}
+        Ok(agents) => warn!(
+            agents,
+            "agent_auth.capabilities.identity is off: no agent can sign in; \
+             tokens already issued to agents run until they expire"
+        ),
+        Err(e) => warn!(error = %e, "could not count the agents that cannot sign in"),
+    }
+}
+
+fn count_agents(identity: &dyn IdentityEngine) -> Result<usize, IdentityError> {
+    let batch = hearth::core::MAX_PAGE_LIMIT;
+    let mut offset = 0;
+    let mut agents = 0;
+    loop {
+        let realms = identity.list_realms(&hearth::core::PageRequest::new(offset, batch))?;
+        for realm in &realms.items {
+            let mut cursor = None;
+            loop {
+                let page = identity.list_agents(
+                    realm.id(),
+                    &hearth::identity::ListAgentsQuery::default(),
+                    cursor.as_deref(),
+                    200,
+                )?;
+                agents += page.items.len();
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+        }
+        offset += realms.items.len() as u64;
+        if realms.items.is_empty() || offset >= realms.total {
+            return Ok(agents);
+        }
+    }
 }
 
 async fn identity_config(
@@ -183,6 +224,11 @@ async fn identity_config(
         reserved_slugs,
         slug_cooldown_secs,
         max_act_chain_depth: config.security.max_act_chain_depth,
+        agents_enabled: config
+            .agent_auth
+            .capabilities
+            .switches(config.dev_mode)
+            .identity,
         key_encryption_key: storage_kek,
         cluster_node_id: config.cluster.as_ref().map(|cluster| cluster.node_id),
         ..IdentityConfig::default()
@@ -207,6 +253,7 @@ async fn identity_config(
         );
     }
 
+    size_password_memory(&identity_config.credential);
     Ok(identity_config)
 }
 
@@ -234,6 +281,22 @@ fn install_admission_gates(config: &Config) {
         admin_max_in_flight = kdf_admin_gate_cfg.max_in_flight,
         "kdf admin-reserved admission gate installed from security.password.kdf"
     );
+}
+
+fn size_password_memory(credential: &hearth::identity::CredentialConfig) {
+    let places = hearth::identity::gate().permits() + hearth::identity::admin_gate().permits();
+    match hearth::identity::configure_argon2_memory_pool(credential, places) {
+        Ok(size) => info!(
+            buffers = size.buffers,
+            buffer_kib = size.buffer_bytes / 1024,
+            max_mib = size.buffers * size.buffer_bytes / (1024 * 1024),
+            "argon2id memory pool sized from the kdf gates"
+        ),
+        Err(e) => warn!(
+            error = %e,
+            "argon2id memory pool keeps its default size"
+        ),
+    }
 }
 
 fn rate_limit_config(rate_limiting: Option<&GlobalRateLimitYaml>) -> RateLimitConfig {

@@ -31,6 +31,7 @@ pub struct Assertion {
     pub repeated_attributes: BTreeSet<String>,
     pub in_response_to: Option<String>,
     pub session_index: Option<String>,
+    pub session_until: Option<Timestamp>,
     pub destination: Option<String>,
     pub bearer_confirmations: Vec<BearerConfirmation>,
 }
@@ -43,6 +44,7 @@ pub struct SamlResponse {
     pub destination: Option<String>,
     pub issuer: String,
     pub status_code: String,
+    pub status_detail: Option<String>,
     pub assertions: Vec<Assertion>,
 }
 
@@ -148,6 +150,7 @@ enum Node {
     Response,
     Status,
     StatusCode,
+    StatusDetail,
     ResponseIssuer,
     Assertion,
     AssertionIssuer,
@@ -175,6 +178,7 @@ impl Node {
             Some(Node::Response) if is(ns::SAML, "Assertion") => Node::Assertion,
             Some(Node::Response) if is(ns::SAML, "EncryptedAssertion") => Node::Encrypted,
             Some(Node::Status) if is(ns::SAMLP, "StatusCode") => Node::StatusCode,
+            Some(Node::StatusCode) if is(ns::SAMLP, "StatusCode") => Node::StatusDetail,
             Some(Node::Assertion) if is(ns::SAML, "Issuer") => Node::AssertionIssuer,
             Some(Node::Assertion) if is(ns::SAML, "Subject") => Node::Subject,
             Some(Node::Assertion) if is(ns::SAML, "Conditions") => Node::Conditions,
@@ -234,6 +238,7 @@ struct ResponseParser {
     destination: Option<String>,
     response_issuer: Option<String>,
     status_code: Option<String>,
+    status_detail: Option<String>,
     seen_response_issuer: bool,
     seen_status: bool,
     seen_status_code: bool,
@@ -276,6 +281,7 @@ impl ResponseParser {
                 once(&mut self.seen_status_code, "<samlp:StatusCode> in Status")?;
                 self.status_code = e.attr("Value");
             }
+            Node::StatusDetail => self.status_detail = e.attr("Value"),
             Node::ResponseIssuer => {
                 once(&mut self.seen_response_issuer, "<saml:Issuer> in Response")?;
             }
@@ -296,6 +302,7 @@ impl ResponseParser {
                         repeated_attributes: BTreeSet::new(),
                         in_response_to: self.in_response_to.clone(),
                         session_index: None,
+                        session_until: None,
                         destination: self.destination.clone(),
                         bearer_confirmations: Vec::new(),
                     },
@@ -306,17 +313,17 @@ impl ResponseParser {
                     attribute_names: BTreeSet::new(),
                 });
             }
-            Node::Other => self.open_other(e),
+            Node::Other => self.open_other(e)?,
             _ => self.open_in_assertion(node, e)?,
         }
         self.stack.push(node);
         Ok(())
     }
 
-    fn open_other(&mut self, e: ElementRef<'_>) {
+    fn open_other(&mut self, e: ElementRef<'_>) -> Result<(), IdentityError> {
         let parent = self.stack.last().copied();
         let Some(ref mut cur) = self.current else {
-            return;
+            return Ok(());
         };
         let a = &mut cur.assertion;
         match parent {
@@ -331,9 +338,15 @@ impl ResponseParser {
             }
             Some(Node::Assertion) if e.is(ns::SAML, "AuthnStatement") => {
                 a.session_index = e.attr("SessionIndex");
+                if let Some(end) = e.attr("SessionNotOnOrAfter") {
+                    let end = parse_xsd_datetime(&end)
+                        .ok_or_else(|| parse_err("SessionNotOnOrAfter is not a date and time"))?;
+                    a.session_until = Some(a.session_until.map_or(end, |other| other.min(end)));
+                }
             }
             _ => {}
         }
+        Ok(())
     }
 
     fn open_in_assertion(&mut self, node: Node, e: ElementRef<'_>) -> Result<(), IdentityError> {
@@ -429,6 +442,7 @@ impl ResponseParser {
             status_code: self
                 .status_code
                 .ok_or_else(|| parse_err("missing StatusCode"))?,
+            status_detail: self.status_detail,
             assertions: self.assertions,
         })
     }
@@ -448,25 +462,42 @@ impl SamlResponse {
     pub fn is_success(&self) -> bool {
         self.status_code.ends_with("status:Success")
     }
+
+    pub(super) fn assertions_of_success(&self) -> Result<&[Assertion], IdentityError> {
+        if !self.is_success() {
+            let codes = [Some(&self.status_code), self.status_detail.as_ref()];
+            let names: Vec<&str> = codes
+                .into_iter()
+                .flatten()
+                .map(|c| status_name(c))
+                .collect();
+            return Err(IdentityError::Saml(SamlError::ProviderRefused {
+                status: names.join(", "),
+            }));
+        }
+        if self.assertions.is_empty() {
+            return Err(parse_err("no assertion in Response"));
+        }
+        Ok(&self.assertions)
+    }
+}
+
+fn status_name(code: &str) -> &str {
+    code.strip_prefix("urn:oasis:names:tc:SAML:2.0:status:")
+        .filter(|name| {
+            (1..=40).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+        .unwrap_or("unknown status")
 }
 
 pub fn extract_and_validate_assertion(
     resp: &SamlResponse,
     p: &ValidateParams<'_>,
 ) -> Result<Assertion, IdentityError> {
-    if !resp.is_success() {
-        return Err(IdentityError::Saml(SamlError::InvalidAuthnRequest {
-            reason: format!("non-success status: {}", resp.status_code),
-        }));
-    }
-
-    if resp.assertions.is_empty() {
-        return Err(parse_err("no assertions in Response"));
-    }
-    if resp.assertions.len() > 1 {
+    let [a] = resp.assertions_of_success()? else {
         return Err(parse_err("multiple assertions not supported"));
-    }
-    let a = resp.assertions[0].clone();
+    };
+    let a = a.clone();
 
     if let Some(ref d) = resp.destination {
         if d != p.acs_url {
@@ -586,6 +617,28 @@ mod tests {
         assert_eq!(a.id, "_a1");
         assert_eq!(a.subject_name_id.as_deref(), Some("alice@example.com"));
         assert_eq!(a.audience_restrictions, [["https://sp.example"]]);
+    }
+
+    #[test]
+    fn the_earliest_session_end_counts() {
+        let xml = build_response_xml(&sample_builder());
+        let ends = [
+            "2023-11-14T03:00:00Z",
+            "2023-11-14T01:00:00Z",
+            "2023-11-14T02:00:00Z",
+        ];
+        let statements = ends.map(|end| {
+            format!(r#"<saml:AuthnStatement SessionNotOnOrAfter="{end}"></saml:AuthnStatement>"#)
+        });
+        let xml = xml.replace(
+            "</saml:Assertion>",
+            &format!("{}</saml:Assertion>", statements.concat()),
+        );
+        let parsed = parse_response(xml.as_bytes()).expect("parse");
+        assert_eq!(
+            parsed.assertions[0].session_until,
+            parse_xsd_datetime(ends[1])
+        );
     }
 
     #[test]

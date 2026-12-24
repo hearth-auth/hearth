@@ -12,6 +12,9 @@ from ..models.v1_user_status import V1UserStatus
 from ..types import UNSET, Unset
 from typing import cast
 
+if TYPE_CHECKING:
+    from ..models.v1_user_attributes import V1UserAttributes
+
 
 T = TypeVar("T", bound="V1User")
 
@@ -31,6 +34,7 @@ class V1User:
         last_name (str | Unset):
         required_actions (list[str] | Unset): Actions the user must complete before full access is granted.
             Values: "VERIFY_EMAIL", "UPDATE_PASSWORD".
+        attributes (V1UserAttributes | Unset): Custom attributes. Left out of the JSON when the user has none.
     """
 
     id: str | Unset = UNSET
@@ -42,9 +46,12 @@ class V1User:
     first_name: str | Unset = UNSET
     last_name: str | Unset = UNSET
     required_actions: list[str] | Unset = UNSET
+    attributes: V1UserAttributes | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.v1_user_attributes import V1UserAttributes  # noqa: PLC0415
+
         id = self.id
 
         email = self.email
@@ -67,6 +74,10 @@ class V1User:
         if not isinstance(self.required_actions, Unset):
             required_actions = self.required_actions
 
+        attributes: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.attributes, Unset):
+            attributes = self.attributes.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -88,11 +99,15 @@ class V1User:
             field_dict["last_name"] = last_name
         if required_actions is not UNSET:
             field_dict["required_actions"] = required_actions
+        if attributes is not UNSET:
+            field_dict["attributes"] = attributes
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.v1_user_attributes import V1UserAttributes  # noqa: PLC0415
+
         d = dict(src_dict)
         id = d.pop("id", UNSET)
 
@@ -117,6 +132,13 @@ class V1User:
 
         required_actions = cast(list[str], d.pop("required_actions", UNSET))
 
+        _attributes = d.pop("attributes", UNSET)
+        attributes: V1UserAttributes | Unset
+        if isinstance(_attributes, Unset):
+            attributes = UNSET
+        else:
+            attributes = V1UserAttributes.from_dict(_attributes)
+
         v1_user = cls(
             id=id,
             email=email,
@@ -127,6 +149,7 @@ class V1User:
             first_name=first_name,
             last_name=last_name,
             required_actions=required_actions,
+            attributes=attributes,
         )
 
         v1_user.additional_properties = d

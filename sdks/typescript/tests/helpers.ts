@@ -51,6 +51,7 @@ async function findFreePort(): Promise<number> {
 export interface TestServer {
   port: number;
   baseUrl: string;
+  realmName: string;
   process: ChildProcess;
   bootstrap: BootstrapResponse;
   client: HearthApiClient;
@@ -88,12 +89,26 @@ export async function startServer(): Promise<TestServer> {
 
   // Bootstrap admin credentials
   const bootstrap = await HearthApiClient.bootstrap(baseUrl);
-  const client = new HearthApiClient({
-    baseUrl,
-    realmId: bootstrap.realm_id,
+  // The main client addresses the realm by its name under the issuer, so look
+  // the name up from the realm UUID the bootstrap returns.
+  const realmResp = await fetch(`${baseUrl}/admin/realms/${bootstrap.realm_id}`, {
+    headers: {
+      Authorization: `Bearer ${bootstrap.access_token}`,
+      "X-Realm-ID": bootstrap.realm_id,
+    },
   });
+  if (!realmResp.ok) {
+    proc.kill();
+    throw new Error(`realm lookup failed: HTTP ${realmResp.status}`);
+  }
+  const realmName = ((await realmResp.json()) as { name?: string }).name;
+  if (!realmName) {
+    proc.kill();
+    throw new Error(`realm ${bootstrap.realm_id} has no name`);
+  }
+  const client = new HearthApiClient({ baseUrl: `${baseUrl}/realms/${realmName}` });
 
-  return { port, baseUrl, process: proc, bootstrap, client };
+  return { port, baseUrl, realmName, process: proc, bootstrap, client };
 }
 
 /** Stop a running test server. */

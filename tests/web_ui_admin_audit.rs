@@ -2,16 +2,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{header, Request};
+use axum::http::{header, Request, StatusCode};
 use hearth::audit::{AuditEvent, AuditQuery};
 use hearth::core::{OrganizationId, RealmId, SessionId, UserId};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CreateUserRequest, EmailBranding, EmailService, LoggingEmailSender, OrganizationRole,
-    SessionContext, UpdateUserRequest, UserStatus,
+    RequiredAction, SessionContext, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
+use hearth_test_support::browser::{body_text, opened_field};
 use hearth_test_support::common::TestHarness;
 use tower::ServiceExt as _;
 
@@ -130,11 +131,45 @@ impl Console {
     }
 
     async fn submit(&self, path: &str, fields: &str) -> (String, Vec<AuditEvent>) {
-        let request = Request::post(format!("/ui/admin/realms/{}/{path}", self.realm_name))
+        let opened = if path.ends_with("/edit") {
+            self.opened(path).await
+        } else {
+            String::new()
+        };
+        self.send(self.form(path, &format!("{fields}{opened}")))
+            .await
+    }
+
+    fn form(&self, path: &str, fields: &str) -> Request<Body> {
+        Request::post(format!("/ui/admin/realms/{}/{path}", self.realm_name))
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, &self.cookie)
             .body(Body::from(format!("{fields}&_csrf={CSRF}")))
-            .expect("request");
-        self.send(request).await
+            .expect("request")
+    }
+
+    async fn opened(&self, path: &str) -> String {
+        let path = format!("/ui/admin/realms/{}/{path}", self.realm_name);
+        opened_field(&self.app, &self.cookie, &path).await
+    }
+
+    async fn keeps_the_version_on_an_error_page(&self, path: &str, fields: &str) {
+        let opened = self.opened(path).await;
+        assert!(!opened.is_empty(), "{path}");
+        let request = self.form(path, &format!("{fields}{opened}"));
+        let answer = self.app.clone().oneshot(request).await.expect("response");
+        assert!(!answer.status().is_redirection(), "{path}");
+        let version = opened.trim_start_matches("&opened=");
+        assert!(body_text(answer).await.contains(version), "{path}");
+    }
+
+    async fn is_refused_as_stale(&self, path: &str, fields: &str, opened: &str) {
+        let before = self.events_of(&self.realm).len();
+        let request = self.form(path, &format!("{fields}{opened}"));
+        let answer = self.app.clone().oneshot(request).await.expect("response");
+        assert_eq!(answer.status(), StatusCode::CONFLICT, "{path}");
+        assert!(body_text(answer).await.contains("nothing is saved"));
+        assert_eq!(self.events_of(&self.realm).len(), before, "{path}");
     }
 
     async fn send(&self, mut request: Request<Body>) -> (String, Vec<AuditEvent>) {
@@ -243,7 +278,7 @@ async fn a_user_change_in_the_console_names_the_admin() {
         .changes(
             "users/new",
             "email=new%40console.test&display_name=New&password=super-secret-password-12",
-            &["credential_set", "user_created", "user_updated"],
+            &["credential_set", "user_created"],
         )
         .await;
     let created = last_segment(&created);
@@ -565,4 +600,106 @@ async fn a_password_mail_or_a_reload_from_the_console_is_recorded() {
     console.name_the_admin("reload", &events, &["config_updated"]);
     let details = events[0].metadata.as_ref().expect("details");
     assert_eq!(details["outcome"], "reload_requested");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_form_older_than_its_record_saves_nothing() {
+    let console = Console::open().await;
+    let user = console.user("edited@console.test");
+    let id = user.as_uuid();
+    let app = "client_type=public&grant_authorization_code=1&trust_level=third_party\
+               &redirect_uris=https%3A%2F%2Fapp.example%2Fcb&slug=app";
+    let hook = "url=https%3A%2F%2F93.184.215.14%2Fhook&events=user_created\
+                &secret=a-signing-secret-of-32-characters-x";
+    let mut records = vec![(
+        format!("users/{id}/edit"),
+        "email=edited%40console.test&display_name=A&status=Disabled".to_string(),
+        "email=edited%40console.test&display_name=B&status=Active".to_string(),
+    )];
+    for (kind, first, second) in [
+        (
+            "organizations",
+            "name=Org&slug=org&status=Suspended".to_string(),
+            "name=Org&slug=org&status=Active".to_string(),
+        ),
+        (
+            "groups",
+            "name=A&slug=team".to_string(),
+            "name=B&slug=team".to_string(),
+        ),
+        (
+            "rbac/roles",
+            "name=support&scope_kind=any&permissions=".to_string(),
+            "name=support&scope_kind=any&permissions=user.read".to_string(),
+        ),
+        (
+            "applications",
+            format!("client_name=A&{app}"),
+            format!("client_name=B&{app}"),
+        ),
+        ("webhooks", hook.to_string(), format!("{hook}&enabled=1")),
+    ] {
+        let (location, events) = console.submit(&format!("{kind}/new"), &second).await;
+        let id = match kind {
+            "webhooks" => events[0].resource_id.as_str(),
+            _ => last_segment(&location),
+        };
+        records.push((format!("{kind}/{id}/edit"), first, second));
+    }
+
+    for (path, first, second) in &records {
+        let opened = console.opened(path).await;
+        let (location, _) = console.submit(path, first).await;
+        assert!(!location.is_empty(), "{path}: the first edit is saved");
+        console.is_refused_as_stale(path, second, &opened).await;
+        console.is_refused_as_stale(path, second, "").await;
+        let (location, _) = console.submit(path, second).await;
+        assert!(!location.is_empty(), "{path}: a fresh form is saved");
+    }
+
+    for (record, wrong) in [
+        (0, "email=&display_name=B&status=Active"),
+        (2, "name=&slug="),
+        (3, "name=support&scope_kind=any&permissions=no+permission"),
+        (
+            4,
+            "client_name=B&grant_authorization_code=1&redirect_uris=https%3A%2F%2Fa.example%2F%23f",
+        ),
+        (5, "url="),
+    ] {
+        let path = &records[record].0;
+        console
+            .keeps_the_version_on_an_error_page(path, wrong)
+            .await;
+    }
+
+    let edit = &records[0].0;
+    let opened = console.opened(edit).await;
+    let elsewhere = UpdateUserRequest {
+        email_otp_enabled: Some(true),
+        add_required_actions: vec![RequiredAction::UpdatePassword],
+        ..Default::default()
+    };
+    let identity = console.harness.identity();
+    identity
+        .update_user(&console.realm, &user, &elsewhere)
+        .expect("a change of what the form does not write");
+    let request = console.form(edit, &format!("{}{opened}", records[0].1));
+    let answer = console.app.clone().oneshot(request).await.expect("answer");
+    assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+
+    let opened = console.opened(edit).await;
+    let rbac = console.harness.rbac();
+    rbac.seed_realm(&console.realm).expect("seed");
+    let role = rbac.get_role_by_name(&console.realm, "realm.admin");
+    let request = AssignRoleRequest {
+        subject: Subject::User(user),
+        role_id: role.expect("role read").expect("role").id,
+        scope: Scope::Realm,
+        assigned_by: None,
+    };
+    rbac.assign_role(&console.realm, &request).expect("assign");
+    console
+        .is_refused_as_stale(edit, &records[0].1, &opened)
+        .await;
 }

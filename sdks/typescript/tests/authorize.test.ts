@@ -55,23 +55,40 @@ describe("HearthClient.authorize()", () => {
     await expect(client.authorize("tok", "docs.read")).rejects.toThrow(ConfigurationError);
   });
 
-  it("calls POST /oauth/authorize with correct headers and body", async () => {
+  it("POSTs to {issuer}/oauth/authorize with the realm in the path and no X-Realm-ID when the name is known", async () => {
     mockFetch({ allowed: true });
     const client = new HearthClient({
       issuerUrl: "https://auth.example.com",
       realmId: "realm_1",
     });
     await client.authorize("my-token", "docs.read");
-    expect(vi.mocked(fetch)).toHaveBeenCalledWith(
-      "https://auth.example.com/oauth/authorize",
-      expect.objectContaining({
-        method: "POST",
-        headers: expect.objectContaining({
-          "Content-Type": "application/json",
-          "X-Realm-ID": "realm_1",
-          Authorization: "Bearer my-token",
+    const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://auth.example.com/realms/realm_1/oauth/authorize");
+    expect(init.method).toBe("POST");
+    const headers = new Headers(init.headers);
+    expect(headers.get("Content-Type")).toBe("application/json");
+    expect(headers.get("Authorization")).toBe("Bearer my-token");
+    expect(headers.get("X-Realm-ID")).toBeNull();
+  });
+
+  it("refuses a realm UUID at construction (the server knows no UUID in the path)", () => {
+    expect(
+      () =>
+        new HearthClient({
+          issuerUrl: "https://auth.example.com",
+          realmId: "11111111-1111-1111-1111-111111111111",
         }),
-      }),
+    ).toThrow(ConfigurationError);
+  });
+
+  it("throws ConfigurationError, not a silent denial, when the decision endpoint answers 400", async () => {
+    mockFetch({ error: "X-Realm-ID must be a valid UUID" }, 400);
+    const client = new HearthClient({
+      issuerUrl: "https://auth.example.com",
+      realmId: "realm_1",
+    });
+    await expect(client.authorize("my-token", "docs.read")).rejects.toBeInstanceOf(
+      ConfigurationError,
     );
   });
 
@@ -342,7 +359,7 @@ describe("requirePermission() — decision mode", () => {
     const check = requirePermission("docs.write", { mode: "decision", client });
     expect(await check(liveToken())).toBe(true);
     expect(vi.mocked(fetch)).toHaveBeenCalledWith(
-      "https://auth.example.com/oauth/authorize",
+      "https://auth.example.com/realms/realm_1/oauth/authorize",
       expect.anything(),
     );
   });

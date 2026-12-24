@@ -5,6 +5,7 @@ use super::*;
 struct UserEditTemplate {
     user: User,
     realm_name: String,
+    opened: String,
     error: Option<String>,
     form_email: String,
     form_display_name: String,
@@ -69,6 +70,18 @@ async fn sign_in_hint_or_none(
         })
 }
 
+fn user_version(user: &User, is_user_admin: bool) -> String {
+    super::handlers_common::version_of(&(
+        user.email(),
+        user.display_name(),
+        user.first_name(),
+        user.last_name(),
+        user.status(),
+        user.attributes(),
+        is_user_admin,
+    ))
+}
+
 pub struct UserOrgView {
     pub org_name: String,
     pub org_id: String,
@@ -117,6 +130,7 @@ pub async fn admin_user_edit_form(
                 .collect();
             let sign_in = sign_in_hint_or_none(&state, target.id(), &uid).await;
             render(&UserEditTemplate {
+                opened: user_version(&user, is_user_admin),
                 sign_in,
                 form_email: user.email().to_string(),
                 form_display_name: user.display_name().to_string(),
@@ -179,8 +193,21 @@ pub struct EditUserForm {
         deserialize_with = "super::handlers_common::string_or_vec"
     )]
     pub attr_vals: Vec<String>,
+    #[serde(default)]
+    pub opened: String,
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
+}
+
+impl EditUserForm {
+    fn attributes(&self) -> std::collections::BTreeMap<String, String> {
+        self.attr_keys
+            .iter()
+            .zip(self.attr_vals.iter())
+            .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect()
+    }
 }
 
 impl<S: Send + Sync> axum::extract::FromRequest<S> for EditUserForm {
@@ -206,6 +233,7 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for EditUserForm {
             },
             attr_keys: super::handlers_common::form_vec(&p, "attr_key"),
             attr_vals: super::handlers_common::form_vec(&p, "attr_val"),
+            opened: super::handlers_common::form_scalar(&p, "opened"),
             csrf: super::handlers_common::form_scalar(&p, "_csrf"),
         })
     }
@@ -234,6 +262,7 @@ pub async fn admin_user_edit_submit(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, user_id)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
     form: EditUserForm,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -245,24 +274,28 @@ pub async fn admin_user_edit_submit(
         Err(_) => return super::handlers_common::not_found("User not found"),
     };
 
+    let loaded = state.identity.get_user(target.id(), &uid);
+    let has_admin = check_user_admin(&state, target.id(), &uid);
+    if let Err(refusal) = super::handlers_common::opened_record(
+        loaded,
+        |user| user_version(user, has_admin),
+        &form.opened,
+        "User not found",
+    ) {
+        return refusal;
+    }
+
     let status = parse_user_status(&form.status);
     if let Err(reason) = check_admin_rights_kept(&state, &session, target.id(), &uid, &form) {
         return render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await;
     }
-    let attributes: std::collections::BTreeMap<String, String> = form
-        .attr_keys
-        .iter()
-        .zip(form.attr_vals.iter())
-        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
     let req = UpdateUserRequest {
         email: Some(form.email.clone()),
         display_name: Some(form.display_name.clone()),
         first_name: Some(form.first_name.clone()),
         last_name: Some(form.last_name.clone()),
         status,
-        attributes: Some(attributes),
+        attributes: Some(form.attributes()),
         add_required_actions: Vec::new(),
         remove_required_actions: Vec::new(),
         email_otp_enabled: None,
@@ -284,24 +317,26 @@ pub async fn admin_user_edit_submit(
     {
         return render_edit_error(&state, &session, &target.0, &uid, &refusal, &form).await;
     }
-    match state
-        .identity_as(&session)
-        .update_user(target.id(), &uid, &req)
-        .await
-    {
-        Ok(_updated) => {
+    let identity = state.identity_as(&session);
+    let operators = state.operators(&identity, target.id(), &session);
+    match operators.update_user(&uid, &req).await {
+        Ok(updated) => {
             finish_user_edit(
                 &state,
                 &session,
                 &target.0,
-                &uid,
-                &form,
-                sign_in,
-                still_waits,
+                &updated,
+                form,
+                sign_in.unproven && !still_waits,
+                state.is_secure_request(&headers),
             )
             .await
         }
         Err(IdentityError::UserNotFound) => super::handlers_common::not_found("User not found"),
+        Err(e @ (IdentityError::OperatorTurnTaken | IdentityError::NoLongerOperator)) => {
+            let reason = e.to_string();
+            render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await
+        }
         Err(e) => {
             let msg = edit_error_message(e);
             render_edit_error(&state, &session, &target.0, &uid, &msg, &form).await
@@ -313,15 +348,17 @@ async fn finish_user_edit(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
     realm: &Realm,
-    uid: &crate::core::UserId,
-    form: &EditUserForm,
-    sign_in: SignInHint,
-    still_waits: bool,
+    updated: &User,
+    mut form: EditUserForm,
+    removes_sign_in: bool,
+    secure: bool,
 ) -> Response {
+    let uid = updated.id();
     let want_admin = form.admin.is_some();
     let has_admin = check_user_admin(state, realm.id(), uid);
+    form.opened = user_version(updated, has_admin);
     if want_admin != has_admin {
-        match set_user_admin(state, realm.id(), uid, want_admin) {
+        match set_user_admin(state, session, realm.id(), uid, want_admin) {
             Ok(()) => {
                 audit_role_event(
                     state,
@@ -336,6 +373,8 @@ async fn finish_user_edit(
             }
             Err(e) => {
                 tracing::warn!(error = %e, user_id = %uid, want_admin, "admin role toggle failed");
+                let reason = format!("The admin rights were not changed: {e}");
+                return render_edit_error(state, session, realm, uid, &reason, &form).await;
             }
         }
     }
@@ -347,20 +386,22 @@ async fn finish_user_edit(
             .await;
         if let Err(e) = set {
             let msg = format!("The changes are saved, but the password is not set: {e}");
-            return render_edit_error(state, session, realm, uid, &msg, form).await;
+            form.opened = user_version(updated, want_admin);
+            return render_edit_error(state, session, realm, uid, &msg, &form).await;
         }
     }
-    let flash = match (sign_in.unproven && !still_waits, form.password.is_empty()) {
-        (true, true) => "?flash=sign_in_removed",
-        (true, false) => "?flash=sign_in_replaced",
-        _ => "",
+    let url = format!("/ui/admin/realms/{}/users/{}", realm.name(), uid.as_uuid());
+    if !removes_sign_in {
+        return Redirect::to(&url).into_response();
+    }
+    let message = if form.password.is_empty() {
+        "Saved. The sign-in methods set before the address was verified are removed: send a \
+         password email, or set a password under Edit."
+    } else {
+        "Saved. The sign-in methods set before the address was verified are removed, and the new \
+         password is set."
     };
-    Redirect::to(&format!(
-        "/ui/admin/realms/{}/users/{}{flash}",
-        realm.name(),
-        uid.as_uuid()
-    ))
-    .into_response()
+    super::templates::redirect_with_flash(&url, message, "success", secure)
 }
 
 fn edit_error_message(error: IdentityError) -> String {
@@ -433,15 +474,16 @@ pub async fn admin_user_delete(
         return super::handlers_common::bad_request(crate::protocol::admin_auth::OWN_ADMIN);
     }
 
-    match state
-        .identity_as(&session)
-        .delete_user(target.id(), &uid)
-        .await
-    {
+    let identity = state.identity_as(&session);
+    let operators = state.operators(&identity, target.id(), &session);
+    match operators.delete_user(&uid).await {
         Ok(()) => {
             Redirect::to(&format!("/ui/admin/realms/{}/users", target.0.name())).into_response()
         }
         Err(IdentityError::UserNotFound) => super::handlers_common::not_found("User not found"),
+        Err(e @ (IdentityError::OperatorTurnTaken | IdentityError::NoLongerOperator)) => {
+            super::handlers_common::bad_request(&e.to_string())
+        }
         Err(e) => {
             tracing::warn!(error = %e, "delete_user failed");
             super::handlers_common::server_error()
@@ -498,6 +540,7 @@ async fn render_edit_error(
                 .collect();
             let sign_in = sign_in_hint_or_none(state, target.id(), uid).await;
             render(&UserEditTemplate {
+                opened: form.opened.clone(),
                 sign_in,
                 user: user.clone(),
                 realm_name: target.name().to_string(),

@@ -20,10 +20,9 @@
             {% if r.org_count > 0 %}<span>{{ r.org_count }} org{% if r.org_count != 1 %}s{% endif %}</span>{% endif %}
           </div>
           <p class="mt-2 text-xs text-error-fg">
-            To resolve: add
-            <code class="rounded-sm bg-error/20 px-1 py-0.5">migrate_from: {{ r.realm_slug }}</code>
-            to a destination realm in <code class="rounded-sm bg-error/20 px-1 py-0.5">hearth.yaml</code>,
-            or add <code class="rounded-sm bg-error/20 px-1 py-0.5">archive_drop: true</code> to permanently discard.
+            To resolve: move the users with
+            <code class="rounded-sm bg-error/20 px-1 py-0.5">hearth realm move-users {{ r.realm_slug }} --to &lt;realm&gt;</code>,
+            or run <code class="rounded-sm bg-error/20 px-1 py-0.5">hearth realm delete {{ r.realm_slug }}</code> to discard them for good.
           </p>
         </li>
         {% endfor %}

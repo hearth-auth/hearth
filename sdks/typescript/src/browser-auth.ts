@@ -55,6 +55,21 @@ function isInvalidGrant(err: unknown): boolean {
   );
 }
 
+// Remove the OAuth callback parameters from the address bar so the code and
+// state do not linger in history, bookmarks or the Referer of later requests.
+function clearCallbackParamsFromUrl(): void {
+  if (typeof window === "undefined" || !window.history?.replaceState) return;
+  const url = new URL(window.location.href);
+  let changed = false;
+  for (const p of ["code", "state", "error", "error_description", "iss", "session_state"]) {
+    if (url.searchParams.has(p)) {
+      url.searchParams.delete(p);
+      changed = true;
+    }
+  }
+  if (changed) window.history.replaceState(window.history.state, "", url.toString());
+}
+
 function memoryStorage(): TokenStorage {
   const data = new Map<string, string>();
   return {
@@ -345,16 +360,28 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
       const codeVerifier = store.getItem(key.verifier) ?? undefined;
       store.removeItem(key.state);
       store.removeItem(key.verifier);
-      if (!storedState || storedState !== state) throw new Error("State mismatch — possible CSRF");
-      const tokens = await client.handleCallback({
-        callbackUrl: window.location.href,
-        clientId: config.clientId,
-        redirectUri: config.redirectUri,
-        codeVerifier,
-      });
-      // A copied tab that signs in again starts a session of its own.
-      if (newestStore) store.setItem(key.session, randomId());
-      storeTokens(tokens);
+      try {
+        const params = new URL(window.location.href).searchParams;
+        const oauthError = params.get("error");
+        if (oauthError) {
+          const desc = params.get("error_description");
+          throw new Error(`Authorization failed: ${oauthError}${desc ? ` — ${desc}` : ""}`);
+        }
+        if (!storedState || storedState !== state) {
+          throw new Error("State mismatch — possible CSRF");
+        }
+        const tokens = await client.handleCallback({
+          callbackUrl: window.location.href,
+          clientId: config.clientId,
+          redirectUri: config.redirectUri,
+          codeVerifier,
+        });
+        // A copied tab that signs in again starts a session of its own.
+        if (newestStore) store.setItem(key.session, randomId());
+        storeTokens(tokens);
+      } finally {
+        clearCallbackParamsFromUrl();
+      }
     },
 
     refreshAccessToken,

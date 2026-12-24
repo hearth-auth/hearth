@@ -33,6 +33,7 @@ fn oidc_config(realm_id: &hearth::core::RealmId, idp_id: &IdpId, name: &str) -> 
         portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
+        disabled: false,
         allow_new_users: false,
         apple: None,
         created_at: Timestamp::from_micros(0),
@@ -316,7 +317,7 @@ async fn delete_user_cascades_both_federation_indexes() {
 }
 
 #[tokio::test]
-async fn delete_idp_severs_all_links_but_leaves_users_intact() {
+async fn a_disabled_idp_answers_as_absent_and_keeps_its_links() {
     let h = TestHarness::in_process().await.expect("harness");
     let realm = setup_realm(&h);
     let idp = IdpId::generate();
@@ -355,20 +356,32 @@ async fn delete_idp_severs_all_links_but_leaves_users_intact() {
     h.identity()
         .link_external_identity(&realm, u2.id(), &idp, ISSUER, "sub-2")
         .unwrap();
-    h.identity().delete_idp(&realm, &idp).unwrap();
+    h.identity().disable_idp(&realm, &idp).unwrap();
+    assert!(h.identity().get_idp(&realm, &idp).unwrap().is_none());
+    assert!(h
+        .identity()
+        .get_idp_by_name(&realm, "google")
+        .unwrap()
+        .is_none());
+    assert_eq!(h.identity().list_idps(&realm).unwrap(), []);
     assert!(h.identity().get_user(&realm, u1.id()).unwrap().is_some());
     assert!(h.identity().get_user(&realm, u2.id()).unwrap().is_some());
     assert_eq!(
         h.identity()
             .list_external_identities_for_user(&realm, u1.id())
             .unwrap(),
-        [] as [(hearth::core::IdpId, std::string::String); 0]
+        [(idp.clone(), "sub-1".to_string())]
     );
-    assert!(h
-        .identity()
-        .find_user_by_external_identity(&realm, &idp, "sub-1")
-        .unwrap()
-        .is_none());
+    h.identity()
+        .register_idp(&oidc_config(&realm, &idp, "google"))
+        .unwrap();
+    assert_eq!(
+        h.identity()
+            .find_user_by_external_identity(&realm, &idp, "sub-1")
+            .unwrap()
+            .as_ref(),
+        Some(u1.id())
+    );
 }
 
 #[tokio::test]
@@ -399,6 +412,7 @@ async fn confirm_link_ticket_is_single_use() {
         identity: ExternalIdentity {
             idp_id: idp.clone(),
             issuer: ISSUER.to_string(),
+            session_until: None,
             external_sub: "s".to_string(),
             email: "a@x.c".to_string(),
             email_verified: true,
@@ -534,6 +548,7 @@ fn unverified_or_missing_email_identity_is_not_linkable_by_email() {
     let base = ExternalIdentity {
         idp_id: IdpId::generate(),
         issuer: ISSUER.to_string(),
+        session_until: None,
         external_sub: "sub-1".to_string(),
         email: "alice@example.com".to_string(),
         email_verified: true,
@@ -703,6 +718,7 @@ async fn an_answer_of_the_former_issuer_does_not_sign_in_the_same_number_at_the_
             first_name: String::new(),
             last_name: String::new(),
             picture_url: None,
+            session_until: None,
         };
         let mode = hearth::identity::federation::LinkMode::Confirm;
         let now = hearth::core::Timestamp::from_micros(1);

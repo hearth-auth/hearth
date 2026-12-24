@@ -72,32 +72,4 @@ impl EmbeddedIdentityEngine {
             .map(|other| Some(Precondition::unchanged(other.key, other.value)))
             .ok_or(IdentityError::LastSignInMethod)
     }
-
-    pub(super) fn remove_sign_in_way(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        row: &[u8],
-        also: impl Fn(&[u8]) -> Result<Vec<Vec<u8>>, IdentityError>,
-        missing: impl Fn() -> IdentityError,
-    ) -> Result<(), IdentityError> {
-        loop {
-            let seen = self
-                .storage
-                .get(realm_id, row)
-                .map_err(Self::storage_err)?
-                .ok_or_else(&missing)?;
-            let mut deletes = also(&seen)?;
-            deletes.push(row.to_vec());
-            let mut conditions = vec![Precondition::unchanged(row.to_vec(), seen)];
-            conditions.extend(self.another_way_in(realm_id, user_id, row)?);
-            if self
-                .storage
-                .write_batch_if(realm_id, &conditions, &[], &deletes)
-                .map_err(Self::storage_err)?
-            {
-                return Ok(());
-            }
-        }
-    }
 }

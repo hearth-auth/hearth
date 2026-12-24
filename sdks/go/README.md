@@ -21,8 +21,10 @@ still stops at `v1.6.11`; the versions are listed at
 ```go
 import "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 
-client := hearth.NewClient("https://hearth.example.com", "<your-realm-id>")
+client := hearth.NewClient("https://hearth.example.com/realms/<your-realm>", "<your-realm>")
 ```
+
+The realm is given by its name — in the address as `/realms/<name>`, or in the second argument. Every call goes under that issuer and sends no `X-Realm-ID` header. A realm UUID is refused with `*ConfigurationError`; the main client speaks realm names, not UUIDs.
 
 `Client` wraps the Hearth HTTP API for auth code flows, token management, JWKS retrieval, and live RBAC claim resolution. All methods are safe to call concurrently.
 
@@ -41,7 +43,7 @@ claims of the ID token itself, verify it with an OpenID Connect library: signatu
 `VerifyToken` and every RBAC helper always check the access token's `aud` (RFC 9068 §4); the check cannot be turned off. The expected audience defaults to `hearth.DefaultAudience` (`"hearth"`), the audience Hearth mints when a client names no resource. When `token.audience` is set in `hearth.yaml`, use that value. An API registered as a protected resource sets its resource URI:
 
 ```go
-client := hearth.NewClient("https://hearth.example.com", "<your-realm-id>",
+client := hearth.NewClient("https://hearth.example.com/realms/<your-realm>", "<your-realm>",
     hearth.WithAudience("https://api.example.com"),
 )
 
@@ -58,7 +60,7 @@ An empty `WithAudience` value is ignored and keeps the default. The client ID is
 PKCE is the secure default for every OAuth authorization code flow — required for public clients, recommended for confidential clients.
 
 ```go
-client := hearth.NewClient("https://hearth.example.com", "<your-realm-id>",
+client := hearth.NewClient("https://hearth.example.com/realms/<your-realm>", "<your-realm>",
     hearth.WithClientCredentials("<client-id>", "<client-secret>"), // "" for a public client
 )
 
@@ -191,8 +193,11 @@ if err != nil {
 `AdminClient` wraps the `/admin/*` endpoints. Obtain one from any `Client` instance using a bearer token that carries the `hearth.admin` permission.
 
 ```go
-admin := client.Admin(accessToken)
+admin := client.Admin(accessToken, realmUUID)
 ```
+
+The admin API addresses a realm by its UUID (`GET /admin/realms`, or the realm page of the
+console), not by the name the main client uses; a name is a `*ConfigurationError`.
 
 `AdminClient` is a thin layer over a client generated from Hearth's OpenAPI document
 (`generated/admin`, regenerated with `make sdk-admin-gen` from the repository root; never
@@ -314,8 +319,11 @@ if err != nil {
 // resp.AccessToken  — short-lived JWT with hearth.admin permission
 // resp.RefreshToken — opaque refresh token
 
-client := hearth.NewClient("http://localhost:8420", resp.RealmID)
-admin  := client.Admin(resp.AccessToken)
+// The main client speaks the realm's NAME (use its /realms/<name> address, or
+// look the name up with admin.GetRealm(resp.RealmID)). The admin API uses the
+// realm's UUID, which the bootstrap returns.
+client := hearth.NewClient("http://localhost:8420/realms/<realm-name>", "")
+admin  := client.Admin(resp.AccessToken, resp.RealmID)
 ```
 
 ---
@@ -495,9 +503,10 @@ http.Handle("/docs", mw(docsHandler))
 You can also call the decision endpoint directly:
 
 ```go
+org := "6f1d0c1e-3b9a-4c2e-9d7f-1a2b3c4d5e6f"
 resp, err := client.CheckPermission(ctx, accessToken, hearth.CheckPermissionRequest{
     Permission:     "docs.edit",
-    OrganizationID: "6f1d0c1e-3b9a-4c2e-9d7f-1a2b3c4d5e6f", // optional: scope to an org (its id)
+    OrganizationID: &org, // optional: scope to an org (its id); nil leaves the check unscoped
 })
 if err == nil && resp.Allowed {
     // authorized
@@ -605,27 +614,39 @@ func post(ctx context.Context, path string, body any) (map[string]any, error) {
 }
 ```
 
-### Agent CRUD + API keys
+### Agent CRUD + sign-in
+
+The answer carries the agent's login once; the agent then signs in at the token endpoint as any
+confidential client does.
 
 ```go
-// Create an agent
 agentBody := map[string]interface{}{
     "display_name": "my-agent",
     "owner_type":   "user",
     "owner_id":     ownerUserID,
-    "capabilities": []string{"urn:hearth:capability:docs:read"},
+    "scopes":       []string{"docs:read"},
 }
-// POST /v1/agents with admin bearer token
 agent, err := post(ctx, "/v1/agents", agentBody)
 if err != nil {
     return err
 }
+login := agent["login"].(map[string]any)
 
-// Issue an API key
-key, err := post(ctx, fmt.Sprintf("/v1/agents/%s/credentials/keys", agent["id"]),
-    map[string]string{"label": "prod key"})
-// key["key"] is the long-lived bearer credential
+resp, err := http.PostForm(baseURL+"/realms/"+realmName+"/token", url.Values{
+    "grant_type":    {"client_credentials"},
+    "scope":         {"docs:read"},
+    "client_id":     {login["client_id"].(string)},
+    "client_secret": {login["client_secret"].(string)},
+})
+if err != nil {
+    return err
+}
+defer resp.Body.Close()
 ```
+
+The realm must declare each scope (`docs:read` here, under `scopes` in `hearth.yaml`); an unknown
+scope is refused. On its own, an agent gets only the scopes that its login lists. `POST /v1/agents/{id}/login/secret`
+issues a new secret and ends the old one.
 
 ### DPoP-bound tokens (RFC 9449)
 
@@ -666,27 +687,29 @@ func makeDPopProof(priv *ecdsa.PrivateKey, htm, htu, nonce string) string { ... 
 
 ### RFC 8693 Token Exchange
 
+The application that the subject token was issued to must list the agent ID in
+`token_exchange_clients`. The new token holds the user's tool permissions for its scopes, nothing else.
+
 ```go
 vals := url.Values{
     "grant_type":            {"urn:ietf:params:oauth:grant-type:token-exchange"},
     "subject_token":         {subjectToken},
     "subject_token_type":    {"urn:ietf:params:oauth:token-type:access_token"},
     "requested_token_type":  {"urn:ietf:params:oauth:token-type:access_token"},
-    "scope":                 {"openid"},
+    "scope":                 {"docs:read"}, // at most the subject token's scope
+    "client_id":             {login["client_id"].(string)},
+    "client_secret":         {login["client_secret"].(string)},
 }
-resp, _ := http.PostForm(baseURL+"/token", vals)
+resp, _ := http.PostForm(baseURL+"/realms/"+realmName+"/token", vals)
 // Exchanged token contains: act.sub = actorClientID (RFC 8693 §4.1)
 ```
 
 ### AATs and Transaction Tokens (Phase D)
 
 ```go
-// These routes take the bare UUID of an agent.
-agentUUID := strings.TrimPrefix(agent["id"].(string), "agt_")
-
 // Issue root AAT
 rootAat, _ := post(ctx, "/v1/aats", map[string]interface{}{
-    "agent_id": agentUUID,
+    "agent_id": agent["id"],
     "tools":    []map[string]interface{}{{"tool": "read_docs", "actions": []string{"read"}}},
     "scope":    []string{},
     "expires_in_secs": 3600,
@@ -702,8 +725,8 @@ childAat, _ := post(ctx, "/v1/aats/derive", map[string]interface{}{
 
 // Issue transaction token (agent-a → agent-b, single-use, 60s TTL)
 txn, _ := post(ctx, "/v1/transaction-tokens", map[string]interface{}{
-    "requesting_agent_id": agentUUID,
-    "target_agent_id":     targetAgentUUID,
+    "requesting_agent_id": agent["id"],
+    "target_agent_id":     targetAgent["id"],
     "txn_id":              "txn-" + uuid.New().String(),
 })
 

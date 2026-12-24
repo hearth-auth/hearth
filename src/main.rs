@@ -7,11 +7,12 @@ use clap::{CommandFactory, Parser};
 
 mod cli;
 mod cluster_cli;
+mod realm_cli;
+use cli::admin_create::run_admin_create;
 use cli::admin_token::run_admin_token;
 use cli::alloc::cap_malloc_arenas;
 use cli::args::{
-    AdminAction, AppAction, BackupAction, Cli, ClusterAction, Commands, ConfigAction,
-    MigrateSource, RealmAction,
+    AdminAction, AppAction, BackupAction, Cli, ClusterAction, Commands, ConfigAction, MigrateSource,
 };
 use cli::backup::{
     run_backup_create, run_backup_inspect, run_backup_keygen, run_backup_restore, run_backup_sign,
@@ -24,10 +25,14 @@ use cli::serve::run_serve;
 use hearth::webhook::outbound;
 use tracing::error;
 
+const MAX_BLOCKING_THREADS: usize =
+    hearth::identity::MAX_IDENTITY_CALLS + 2 * hearth::protocol::http::limits::MAX_WRITE_REQUESTS;
+
 fn main() {
     cap_malloc_arenas();
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
         .build()
         .expect("failed to start the Tokio runtime")
         .block_on(async_main());
@@ -48,14 +53,14 @@ async fn async_main() {
                 exit_on_serve_error(e);
             }
         }
-        Commands::Realm { action } => match action {
-            RealmAction::Create => {
-                if let Err(e) = run_realm_create() {
-                    error!("{e}");
-                    std::process::exit(1);
-                }
+        Commands::Realm { action } => {
+            let code = tokio::task::spawn_blocking(move || realm_cli::run(action))
+                .await
+                .unwrap_or(2);
+            if code != 0 {
+                std::process::exit(code);
             }
-        },
+        }
         Commands::App { action } => match action {
             AppAction::Create {
                 server,
@@ -140,12 +145,17 @@ fn run_migrate_command(source: MigrateSource) {
         MigrateSource::Keycloak {
             file,
             data_dir,
+            config,
             realm,
             dry_run,
         } => {
-            if let Err(e) =
-                run_migrate_keycloak(&file, data_dir.as_deref(), realm.as_deref(), dry_run)
-            {
+            if let Err(e) = run_migrate_keycloak(
+                &file,
+                data_dir.as_deref(),
+                config.as_deref(),
+                realm.as_deref(),
+                dry_run,
+            ) {
                 error!("{e}");
                 std::process::exit(1);
             }
@@ -153,11 +163,17 @@ fn run_migrate_command(source: MigrateSource) {
         MigrateSource::Auth0 {
             file,
             data_dir,
+            config,
             realm,
             dry_run,
         } => {
-            if let Err(e) = run_migrate_auth0(&file, data_dir.as_deref(), realm.as_deref(), dry_run)
-            {
+            if let Err(e) = run_migrate_auth0(
+                &file,
+                data_dir.as_deref(),
+                config.as_deref(),
+                realm.as_deref(),
+                dry_run,
+            ) {
                 error!("{e}");
                 std::process::exit(1);
             }
@@ -279,25 +295,20 @@ fn backup_exit_code(action: BackupAction) -> i32 {
 
 fn admin_exit_code(action: AdminAction) -> i32 {
     match action {
-        AdminAction::Token {
-            user,
-            ttl,
-            data_dir,
-            config,
-            sole_cluster_node,
-        } => match run_admin_token(
+        AdminAction::Create { user, name, store } => error_exit_code(run_admin_create(
+            &user,
+            name.as_deref(),
+            store.data_dir.as_deref(),
+            store.config.as_deref(),
+            store.sole_cluster_node,
+        )),
+        AdminAction::Token { user, ttl, store } => error_exit_code(run_admin_token(
             &user,
             &ttl,
-            data_dir.as_deref(),
-            config.as_deref(),
-            sole_cluster_node,
-        ) {
-            Ok(()) => 0,
-            Err(e) => {
-                tracing::error!("error: {e}");
-                2
-            }
-        },
+            store.data_dir.as_deref(),
+            store.config.as_deref(),
+            store.sole_cluster_node,
+        )),
     }
 }
 
@@ -309,12 +320,6 @@ fn error_exit_code(result: Result<(), Box<dyn std::error::Error>>) -> i32 {
             2
         }
     }
-}
-
-fn run_realm_create() -> std::io::Result<()> {
-    let realm_id = uuid::Uuid::new_v4();
-    let output = serde_json::json!({ "realm_id": realm_id.to_string() });
-    writeln!(std::io::stdout().lock(), "{output}")
 }
 
 fn run_app_create(

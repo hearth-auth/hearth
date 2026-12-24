@@ -49,7 +49,7 @@ def install_test_key(client):
 def sign_jwt(
     payload: dict[str, Any],
     *,
-    issuer: str | None = "http://localhost:8420",
+    issuer: str | None = "http://localhost:8420/realms/realm-1",
     kid: str = TEST_KID,
 ) -> str:
     """Sign *payload* with the suite's Ed25519 key, filling in iss/aud/exp/iat.

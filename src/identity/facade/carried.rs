@@ -2,8 +2,9 @@ use std::borrow::Borrow;
 
 use crate::identity::{
     ra_token, types, CleartextPassword, CodeChallengeMethod, CompleteAuthenticationParams,
-    MfaProof, OrganizationId, OrganizationRole, RealmId, RealmStatus, RegisterUserRequest,
-    RequiredAction, ResponseMode, SignInMethod, SignedIn, Timestamp, VerificationOrigin,
+    InvitationAcceptor, MfaProof, OrganizationId, OrganizationRole, RealmId, RealmStatus,
+    RegisterUserRequest, RequiredAction, ResponseMode, SignInMethod, SignedIn, Timestamp,
+    UserStatus, VerificationOrigin,
 };
 
 pub(super) trait Carried {
@@ -64,7 +65,7 @@ macro_rules! carried_by_move {
     };
 }
 
-carried_by_move!(CleartextPassword, RegisterUserRequest);
+carried_by_move!(CleartextPassword, InvitationAcceptor, RegisterUserRequest);
 
 pub(super) struct OwnedAuthenticationParams {
     credential_id: Vec<u8>,
@@ -134,6 +135,7 @@ carried_by_value!(
     Option<String>,
     Vec<String>,
     Timestamp,
+    UserStatus,
     std::time::Duration,
     MfaProof,
     SignedIn,
@@ -142,6 +144,7 @@ carried_by_value!(
     Option<RealmId>,
     Option<ResponseMode>,
     Option<crate::identity::search::RealmSortField>,
+    Option<(crate::core::SessionId, crate::core::RealmId)>,
     Option<crate::identity::search::UserSortField>,
     Option<types::ApprovalRequestStatus>,
     OrganizationRole,
@@ -149,6 +152,7 @@ carried_by_value!(
     Vec<RequiredAction>,
     VerificationOrigin,
     crate::identity::federation::FederatedAddress,
+    crate::identity::SamlKeyStep,
     crate::identity::search::SessionStatusFilter,
     crate::identity::search::SortDir,
     crate::identity::search::UserSortField,

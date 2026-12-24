@@ -32,7 +32,7 @@ from hearth.middleware import (
     _Refused,
 )
 
-BASE_URL = "http://localhost:8420"
+BASE_URL = "http://localhost:8420/realms/r1"
 JWKS_URL = f"{BASE_URL}/.well-known/jwks.json"
 
 
@@ -337,7 +337,7 @@ def test_wsgi_answers_401_with_a_bearer_challenge_without_a_token(mode):
 
 @respx.mock
 def test_introspection_answers_401_for_an_inactive_token():
-    respx.post(f"{BASE_URL}/realms/r1/introspect").mock(
+    respx.post(f"{BASE_URL}/introspect").mock(
         return_value=httpx.Response(200, json={"active": False})
     )
     mw = WsgiPermissionMiddleware(

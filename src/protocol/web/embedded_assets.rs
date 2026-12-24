@@ -9,7 +9,6 @@ pub(super) const ADMIN_USERS_IMPORT_JS: &[u8] = include_bytes!("assets/admin/use
 pub(super) const ADMIN_USERS_LIST_JS: &[u8] = include_bytes!("assets/admin/users-list.js");
 pub(super) const ADMIN_USERS_NEW_JS: &[u8] = include_bytes!("assets/admin/users-new.js");
 pub(super) const ADMIN_RBAC_DEBUG_JS: &[u8] = include_bytes!("assets/admin/rbac-debug.js");
-pub(super) const ADMIN_ATTR_ROWS_JS: &[u8] = include_bytes!("assets/admin/attr-rows.js");
 pub(super) const DEV_MAIL_DETAIL_JS: &[u8] = include_bytes!("assets/dev/mail-detail.js");
 pub(super) const DEV_CONSOLE_JS: &[u8] = include_bytes!("assets/dev/console.js");
 pub(super) const FONT_FRAUNCES: &[u8] = include_bytes!("assets/fonts/fraunces-latin.woff2");

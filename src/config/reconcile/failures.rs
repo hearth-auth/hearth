@@ -36,9 +36,8 @@ impl Failures {
         if self.0.is_empty() {
             return Ok(());
         }
-        let list: Vec<String> = self.0.into_iter().collect();
-        Err(IdentityError::InvalidInput {
-            reason: list.join("; "),
+        Err(IdentityError::ConfigNotApplied {
+            parts: self.0.into_iter().collect(),
         })
     }
 }

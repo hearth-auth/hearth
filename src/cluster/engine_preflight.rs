@@ -8,6 +8,7 @@ use crate::cluster::membership_plan::{Leadership, MembershipRequest, NotReady, R
 use crate::cluster::network::{NodeInfoClient, NodeInfoFailure};
 use crate::cluster::node_info::{NodeInfo, SigningKeyCheck, BUILD_VERSION};
 use crate::cluster::peer_identity::PeerRefusal;
+use crate::cluster::settings::CLUSTER_WITHOUT_AN_ID;
 use crate::cluster::types::ClusterId;
 use crate::cluster::SigningKeyProbe;
 
@@ -43,7 +44,7 @@ impl ClusterEngine {
         }
     }
 
-    pub(super) async fn local_node_info(&self) -> Result<NodeInfo, String> {
+    pub(in crate::cluster) async fn local_node_info(&self) -> Result<NodeInfo, String> {
         let (Some(node_id), Some(preflight)) = (self.self_node_id, self.preflight.as_ref()) else {
             return Err("Raft not initialised".to_string());
         };
@@ -57,6 +58,10 @@ impl ClusterEngine {
                     .unwrap_or(SigningKeyCheck::NotChecked)
             }
         };
+        let holds_raft_log = match self.raft.as_ref() {
+            Some(raft) => Some(raft.is_initialized().await.map_err(|e| e.to_string())?),
+            None => None,
+        };
         Ok(NodeInfo {
             node_id,
             cluster_id: self.cluster_id(),
@@ -66,7 +71,31 @@ impl ClusterEngine {
                 None => self.forming.as_ref().and_then(|forming| forming.digest()),
                 Some(_) => None,
             },
+            holds_raft_log,
+            settings: self.settings.keyed(self.settings_key(holds_raft_log)),
         })
+    }
+
+    fn settings_key(&self, holds_raft_log: Option<bool>) -> Option<ClusterId> {
+        let waits_for_an_id = || {
+            self.cluster_identity
+                .as_ref()
+                .is_some_and(|identity| !identity.forwardable())
+        };
+        self.cluster_id().or_else(|| {
+            (holds_raft_log == Some(true) && !waits_for_an_id()).then_some(CLUSTER_WITHOUT_AN_ID)
+        })
+    }
+
+    pub(in crate::cluster) async fn info_of(
+        &self,
+        node: u64,
+        addr: &str,
+    ) -> Result<NodeInfo, NodeInfoFailure> {
+        let Some(preflight) = &self.preflight else {
+            return Err(NodeInfoFailure::Unsupported);
+        };
+        preflight.client.get(node, addr, NODE_INFO_WAIT).await
     }
 
     pub(super) async fn preflight(
@@ -181,6 +210,8 @@ mod tests {
             build_version: "4.16.0".to_string(),
             signing_key: SigningKeyCheck::Unwrapped,
             store_digest: None,
+            holds_raft_log: Some(true),
+            settings: None,
         }
     }
 
@@ -252,6 +283,8 @@ mod tests {
             build_version: "4.15.2".to_string(),
             signing_key: SigningKeyCheck::Failed,
             store_digest: None,
+            holds_raft_log: Some(true),
+            settings: None,
         };
         assert_eq!(
             judged(all_wrong.clone()),

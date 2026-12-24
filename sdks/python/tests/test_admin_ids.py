@@ -21,10 +21,17 @@ def test_the_table_finds_the_methods():
     assert len(ID_METHODS) >= 18
 
 
+def test_admin_refuses_a_realm_name():
+    from hearth.errors import ConfigurationError
+
+    with pytest.raises(ConfigurationError, match="UUID"):
+        AdminClient(BASE, "tok", "acme")
+
+
 @pytest.mark.parametrize("value", ["", ".", ".."])
 @pytest.mark.parametrize("name, ids, params", ID_METHODS, ids=lambda v: str(v))
 def test_an_id_that_changes_the_route_is_refused(name, ids, params, value, respx_mock):
-    admin = AdminClient(BASE, "tok", "realm")
+    admin = AdminClient(BASE, "tok", "11111111-1111-1111-1111-111111111111")
     for bad in ids:
         if name == "add_member_role" and bad == "role_name":
             continue  # sent in the body

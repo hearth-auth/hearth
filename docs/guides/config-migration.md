@@ -1,6 +1,6 @@
 # Config-Driven Data Migration
 
-Hearth tracks a secrets-stripped snapshot of `hearth.yaml` in the WAL after each successful startup. On the next boot it diffs the new config against that snapshot and automatically performs any required data operations — no manual admin steps, no CLI flags, no scheduled jobs.
+Hearth tracks a secrets-stripped snapshot of `hearth.yaml` in the WAL after each successful startup. On the next boot it diffs the new config against that snapshot and automatically performs the data operations that a changed setting needs. One-time actions, such as moving users or rotating a signing key, are commands.
 
 This page covers every migration type the engine handles.
 
@@ -19,59 +19,60 @@ hearth.yaml removes "legacy" slug
 
 Re-adding the same slug later **restores** the realm exactly as it was. The slug is the permanent identity of a realm — Hearth will never create a second realm with the same slug while an archived one exists.
 
-To permanently destroy an archived realm's data, either:
-- Add `archive_drop: true` to its YAML entry before removing the slug, **or**
-- Click "Delete permanently" in the Admin UI after it is archived.
+To delete an archived realm's data for good, run the command where it reaches the server, or click "Delete permanently" in the Admin UI:
+
+```bash
+export HEARTH_ADMIN_TOKEN=$(hearth admin token --user ops@example.com)
+hearth realm delete legacy --url https://auth.example.com --token-env HEARTH_ADMIN_TOKEN
+```
+
+The command refuses a realm that is still in use. Only a backup brings the data back.
 
 ---
 
 ## Cross-Realm User Migration
 
-Declare `migrate_from` on the **destination** realm (the one that should receive users). Hearth runs the migration on the next boot automatically.
+Two commands bring the users of one realm to another realm. They call the admin API of the running server, and only an administrator of the system realm may use them.
 
-```yaml
-realms:
-  new-portal:                    # destination
-    migrate_from: legacy-portal  # source slug
-    migrate:
-      orgs: true                 # default: true — organization memberships and roles
-      on_conflict: error         # "error" (default) | "skip"
+```bash
+hearth realm move-users legacy-portal --to new-portal --url https://auth.example.com --token-env HEARTH_ADMIN_TOKEN
+hearth realm copy-users production --to staging --without-organizations --url https://auth.example.com --token-env HEARTH_ADMIN_TOKEN
 ```
 
-### Move vs. Copy
+| Command | The source realm |
+|---------|------------------|
+| `move-users` | Must stand still: suspended, or archived because `hearth.yaml` no longer names it. The moved users are deleted there. |
+| `copy-users` | May be in use, and stays as it is. |
 
-| Key | Source after migration |
-|-----|----------------------|
-| `migrate_from` | Archived automatically |
-| `copy_from` | Remains Active |
+| Option | Meaning |
+|--------|---------|
+| `--without-organizations` | Copy nothing that belongs to an organization. |
+| `--skip-existing` | Go on without the users whose address or user ID exists in the destination realm. They stay in the source realm. Without this option such a user stops the command before anybody is moved, and the command names the addresses. |
 
-```yaml
-realms:
-  replica:
-    copy_from: production        # source stays Active
-    migrate:
-      orgs: false
-      on_conflict: skip
-```
+The user quota of the destination realm (`quotas.max_users`) counts for both commands: a user for whom there is no room stays in the source realm, and the command names the user. The 90 days in which the address of a deleted user is reserved do not count, because a moved user is not a new account. So users who went to the wrong realm can move back at once.
 
-A move or a copy runs at the start of Hearth only. A configuration reload (`SIGHUP`) of a file with an unfinished `migrate_from` or `copy_from` is refused and changes nothing. If a user could not be moved, the log of the last start names the reason: remove it and start Hearth again. To give up the move, put the source realm back into the file and remove `migrate_from` or `copy_from`.
+### Moving a realm step by step
 
-One source realm goes to one destination realm. When two realms name the same source in `migrate_from` or `copy_from`, the configuration is refused and the message names both realms.
+1. Make a backup.
+2. Declare the destination realm in `hearth.yaml` with everything that the users need there (see "Roles, groups, permissions and organizations"), and run `hearth config reload`.
+3. Take the source realm out of `hearth.yaml` and run `hearth config reload`, which archives it. Or suspend it with `POST /admin/realms/{id}/suspend`. From now on nobody can sign in to it, so that no change to a user gets lost during the move.
+4. Run `hearth realm move-users <source> --to <destination>`.
+5. If the command names users who did not move, solve the reasons and run it again. The exit code is 0 only when nobody is left.
+6. The source realm stays archived or suspended. When you no longer need it, delete it with `hearth realm delete <source>`.
 
-### Conflict resolution
+A move out of a realm that is in use is refused by the server. When somebody resumes the realm during the move, the move stops, and the users who have not moved stay complete in the source realm.
 
-| `on_conflict` | Behaviour |
-|---------------|-----------|
-| `error` (default) | Startup aborts if a user with the same email or the same user ID already exists in the destination. Operator must resolve manually. |
-| `skip` | Conflicting users are left in the source; migration continues with the remaining records. |
+### When a command is interrupted
 
-### Atomicity and crash safety
+The server works in rounds of at most 100 users, and the command calls it again until everybody is done. When the command or the server stops, run the same command again: it goes on where it stopped. A user is never moved or copied twice. Until that run is finished, do not change the users in the destination realm: a copy that was not complete is removed and written again.
 
-The account of each user is written as an atomic batch, and a progress key (`config:migration:progress:{source}:{user_id}`) records how far the user has come. If Hearth stops during the migration, the next boot continues where it stopped, with each `on_conflict` setting. A user who is already in the destination is not copied again: the next boot only removes the account from the source.
+Until the move of a user is complete, the account in the source realm is the account. It is deleted only when the account and the access of the user are in the destination realm. When a write fails, or somebody changed the user in the source realm during the copy, Hearth removes the unfinished copy from the destination realm and names the user with the reason. An account that was already in the destination realm is never changed. This also applies when the destination organization is suspended or full. When a restore of the source or the destination realm did not finish, the command is refused until the restore is finished or the realm is unsuspended.
 
-The account in the source goes only when the account and the access of the user (see "Roles, groups, permissions and organizations") are in the destination. When one of them cannot be written, the user stays complete in the source, the migration is recorded as failed, an error in the log names the user ID with the reason, and the next boot tries again. This also applies when the destination organization is suspended or full. When a restore of the source or the destination realm did not finish, nobody is migrated until the restore is finished or the realm is unsuspended.
+When Hearth stops between the copy and the removal, or only the removal failed, the account is in both realms until you run the command again. **From the copy on, the account in the destination realm counts, with its password and second factors.** A password that was changed later in the source realm is lost. The next run removes the account from the source realm and names the user. It also disables the account in the destination realm if it is disabled in the source realm, and names each access that only the source realm gave.
 
-An unfinished migration belongs to its destination. When `hearth.yaml` names another destination realm before the migration is finished, Hearth refuses to start and changes nothing. Either put the first destination back and start again, or remove `migrate_from` or `copy_from` and move the remaining users by hand.
+A move that stopped half way belongs to its destination: a move or copy to another realm is refused until the same command has run again.
+
+The page **Migration History** of the console lists the moves and copies with their results, and the audit log of the destination realm has an event for each round.
 
 ### Roles, groups, permissions and organizations
 
@@ -86,99 +87,69 @@ Before the migration, give the destination realm the organizations, roles, group
 
 "The same permissions" counts everything that a role gets from its parent roles, and everything that a group gets from its roles and parent groups. A role or group that gives more or less in the destination realm is not the same one.
 
-Organizations are matched by the slug alone. The log names each pair with the names of both organizations: check that they are the same customer. With `migrate.orgs: false`, nothing that belongs to an organization is copied.
+Organizations are matched by the slug alone. The command names each pair with the names of both organizations: check that they are the same customer. With `--without-organizations`, nothing that belongs to an organization is copied.
 
 When the destination realm does not have one of these records:
 
-- **A move (`migrate_from`)** does not start for this user. The account stays in the source realm, and the destination realm has nothing of it. The log has one warning for each of these users, with the user ID and what is missing, and the migration history shows the migration as failed. Add what is missing and start Hearth again. The user then moves as the source realm has them at that time. Until then the user signs in to the source realm. When `hearth.yaml` no longer has the source realm, that realm is archived and this user cannot sign in at all, so leave the source realm in the file until the history shows the migration as completed.
-- **A copy (`copy_from`)** goes on, and the log names what each user did not get.
+- **A move** does not start for this user. The account stays in the source realm, and the destination realm has nothing of it. The command names the user ID and what is missing. Add what is missing and run the command again.
+- **A copy** goes on, and the command names what each user did not get.
 
-**Administrator rights are never carried over.** A role, group or permission that gives them is only named in the log, and the account still moves. Name the administrators of the source realm again in the destination realm before the move.
-
-### When a move fails or stops
-
-Until the move of a user is complete, the account in the source realm is the account. When a write fails, Hearth removes the unfinished copy from the destination realm and reports the user as failed. When Hearth stops during the copy, the next start removes the unfinished copy and starts again from the source realm as it is then. An account that was already in the destination realm is never changed.
-
-When only the removal from the source realm failed, the account is in both realms until the next start. That start disables the account in the destination realm if it is disabled in the source realm, and the log names each access that only the source realm gave. A password that the user changed in only one of the realms in this time stays as it is in the destination realm.
+**Administrator rights are never carried over.** A role, group or permission that gives them is only named by the command, and the account still moves. Name the administrators of the source realm again in the destination realm before the move.
 
 ### What a move does to the source account
 
-`migrate_from` deletes each moved user from the source realm in the same way as a deletion in the admin console: the sessions and refresh tokens of the user in the source realm end, and the audit log of the source realm has a `user_deleted` event. The user signs in again in the destination realm. `copy_from` changes nothing in the source realm.
+`move-users` deletes each moved user from the source realm in the same way as a deletion in the admin console: the sessions and refresh tokens of the user in the source realm end, and the audit log of the source realm has a `user_deleted` event. The user signs in again in the destination realm. `copy-users` changes nothing in the source realm.
 
-These things of a user are not copied, and a move deletes them with the account. The log names them for each user:
+These things of a user are not copied, and a move deletes them with the account. The command names them for each user:
 
 | Not copied | What to do |
 |------------|------------|
-| Links to outside sign-in providers | The user links the account again after the first sign-in. A user with no password and no passkey can sign in with a link by e-mail, when the destination realm allows it (`allowed_auth_methods`). If not, add the same provider to the destination realm. The log has a line of its own for each of these users. |
+| Links to outside sign-in providers | The user links the account again after the first sign-in. A user with no password and no passkey can sign in with a link by e-mail, when the destination realm allows it (`allowed_auth_methods`). If not, add the same provider to the destination realm. The command has a line of its own for each of these users. |
 | Agents that the user owns | Create the agent again in the destination realm. It gets new credentials. |
 | Roles, groups and permissions that give administrator rights | Give them again in the destination realm. |
+| The identifier of the user in a user directory (SCIM) | Let the directory send the user again to the destination realm. |
+| Consents to applications | Each application asks for the consent again. |
 
-The log does not name these for each user. They do not come along either: sessions, consents to applications, and the external IDs of SCIM, so the directory has to link its users again. Applications, webhooks, roles, groups and organizations belong to a realm, not to a user: set them up in the destination realm before the move.
+Sessions do not come along either; the command does not name them. Applications, webhooks, roles, groups and organizations belong to a realm, not to a user: set them up in the destination realm before the move.
 
-To see what a move will leave out, run it as `copy_from` in a copy of the data directory first.
+To see what a move will leave out, run `copy-users` against a server with a copy of the data directory first.
 
 ### A move in a cluster
 
-A node with a `cluster:` section does not run `migrate_from` or `copy_from`, whatever the number of nodes. A server whose data directory holds a `raft.db` does not either. Each node logs an error at the start that names the move, and applies nothing of `hearth.yaml`: the realms stay as they are, and people still sign in to the source realm. Put the source realm back into the file and remove `migrate_from` or `copy_from`, and the next start applies the file.
+A cluster refuses both commands, whatever the number of nodes. A server whose data directory holds a `raft.db` does too.
 
 Do the move on one node alone, from a backup, and build the cluster again from its store. Sign-in is not possible during this time.
 
 1. Stop client writes and take a backup of the running cluster with every realm and the system realm.
 2. Stop every node. Keep the old data directories, and do not start a node on them again after step 6.
 3. Restore the backup into a new, empty data directory on one node (`hearth backup restore`).
-4. Start that node with the new `hearth.yaml`, but without the `cluster:` section. Wait for `cross-realm migration finished` in the log. If it names users who did not move, add what is missing and start the node again.
+4. Start that node with the new `hearth.yaml`, but without the `cluster:` section, and run `hearth realm move-users` against it until nobody is left.
 5. Stop the node and copy its data directory to the new, empty data directory of every other node. It must not hold a `raft.db`.
 6. Put the `cluster:` section back and start all nodes.
 
 A backup does not carry everything, and the restore needs the same keys. Read [the steps for a rebuild from a backup](upgrading.md#upgrading-a-cluster-whose-raft-logs-were-purged) before you start: the commands and what does not come back are the same.
 
-### `archive_drop`
-
-```yaml
-realms:
-  legacy-portal:
-    archive_drop: true           # permanently destroy on archive
-```
-
-When `archive_drop: true` is set and the slug is removed (or migration completes), Hearth hard-deletes the realm and all its data instead of archiving it. Use this only when you are certain the data is no longer needed.
-
 ---
 
 ## Signing Key Rotation
 
-Setting `rotate_signing_key: true` on a realm generates a new Ed25519 signing key on the next boot:
+A rotation is an action, not a setting, so it is a command:
 
-```yaml
-realms:
-  production:
-    rotate_signing_key: true     # consumed on the boot that applies it
+```bash
+hearth realm rotate-signing-key production --grace-period 7d \
+  --url https://auth.example.com --token-env HEARTH_ADMIN_TOKEN
 ```
 
-1. A new key is generated and stored.
-2. Both the old key and the new key are served in the JWKS endpoint for a grace period set by `token.signing_key_rotation_grace_period`, so existing tokens remain valid.
-3. New tokens are signed with the new key immediately.
-4. After the grace period the old key is retired from JWKS.
-5. The rotation is recorded in the realm's audit log as a `realm_updated` event with `metadata.action = "rotate_signing_key"` and `metadata.source = "config"`.
+1. The server creates a new Ed25519 key, and a new RS256 ID-token key if the realm has one. New tokens are signed with it at once.
+2. The JWKS endpoint serves the old and the new key for the grace period, and tokens of the old key stay valid.
+3. After the grace period the old key is gone.
+4. The rotation is in the realm's audit log as a `realm_updated` event with `metadata.action = "rotate_signing_key"`.
 
-**The default grace period is the longest refresh-token lifetime the config can
-issue** — the greater of `token.refresh_token_ttl` (default `7d`) and any
-per-realm `auth.token.refresh_token_ttl`. A planned rotation should not
-invalidate refresh tokens that have not reached their own `exp`. Set
-`token.signing_key_rotation_grace_period` to override; a value shorter than the
-refresh-token TTL is honoured verbatim but logs a startup warning, because it
-signs out every session holding a longer-lived refresh token.
+For a planned rotation, use the longest refresh-token lifetime of the realm (`7d` by default). A shorter time signs out every session with an older refresh token.
 
-For a **compromised** key, do not use this path: call
-`POST /admin/realms/{id}/rotate-signing-key`, which revokes the retired key
-immediately unless the request asks for a window. See the
-[Disaster Recovery Guide](./disaster-recovery.md#post-incident-signing-key-rotation).
+For a **stolen** key, use `--grace-period 0s`: the old key stops working at once, and Hearth refuses every access and refresh token that it signed. Apps must send their users to Hearth again. The sign-in session in the browser stays, because the realm key does not sign it: whoever still has one gets new tokens without a password. See the [Disaster Recovery Guide](./disaster-recovery.md#post-incident-signing-key-rotation).
 
-> **The flag is not cleared from the snapshot.** The saved config snapshot keeps
-> `rotate_signing_key: true`, matching the YAML: the next boot then sees
-> `true → true`, which is not a transition and does not re-rotate. Clearing it
-> to `false` would make the *following* boot see `false → true` again and rotate
-> a second time. Remove the key from `hearth.yaml` once the rotation has been
-> applied.
+Each run of the command rotates the key once.
 
 ---
 
@@ -280,48 +251,15 @@ realms:
 
 ## Orphaned Realms
 
-If a realm is archived while it still has users and no `migrate_from` destination was configured, Hearth:
+If a realm is archived while it still has users, Hearth:
 
 1. Emits a structured `WARN` log entry at startup identifying the realm and user count.
 2. Continues startup normally — orphaned realms are **never** a startup blocker.
 3. Displays a recovery banner in the Admin UI on the realm's detail page.
 
 From the Admin UI an operator can:
-- Configure a `migrate_from` on another realm and restart to migrate the data.
+- Get the `hearth realm move-users` command that moves the users to another realm.
 - Click "Delete permanently" to hard-delete the orphaned realm and all its data.
-
----
-
-## Full Example
-
-```yaml
-realms:
-  # Destination realm — absorbs users from "legacy" on next boot.
-  customer-portal:
-    display_name: "Customer Portal"
-    migrate_from: legacy           # move semantics; "legacy" archived after success
-    migrate:
-      orgs: true
-      on_conflict: skip            # skip conflicting emails, keep going
-    rotate_signing_key: true       # also rotate JWT signing key this boot
-
-  # Source realm — will be archived automatically after migration.
-  # Remove archive_drop or set to false to preserve data after archiving.
-  legacy:
-    display_name: "Legacy (migrating out)"
-    archive_drop: false
-
-  # A realm that is copied to "staging" without being archived.
-  production:
-    display_name: "Production"
-
-  staging:
-    display_name: "Staging"
-    copy_from: production          # copy semantics; "production" stays Active
-    migrate:
-      orgs: false
-      on_conflict: skip
-```
 
 ---
 
@@ -335,10 +273,6 @@ On the next boot the diff engine compares the new config against the snapshot an
 |-----------------|---------|
 | Realm slug added | Restore archived realm or create new |
 | Realm slug removed | Archive realm (soft-delete) |
-| `migrate_from` declared | Run cross-realm user migration |
-| `copy_from` declared | Run cross-realm copy |
-| `rotate_signing_key: true` | Generate new Ed25519 key (and a new RS256 ID-token key, if the realm has one), enter grace period, write an audit event |
 | `password_memory_cost` changed | Mark realm for lazy rehash |
-| `archive_drop: true` set | Hard-delete instead of archive on slug removal |
 
 The `ConfigDiff` enum is exhaustive — the Rust compiler enforces that every variant has a handler, preventing silent no-ops when new migration types are added.

@@ -3,9 +3,10 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::types::{User, UserStatus};
 use crate::identity::user_index::index_writes;
+use crate::rbac::OperatorTurn;
 use crate::storage::Precondition;
 
-use super::access_cut::RowChange;
+use super::access_cut::{Ending, RowChange};
 use super::{EmbeddedIdentityEngine, StoredEmailReservation, EMAIL_RESERVED_MICROS};
 
 pub(super) type Row = (Vec<u8>, Vec<u8>);
@@ -42,7 +43,7 @@ impl EmbeddedIdentityEngine {
         Ok((Precondition { key, expected }, owner))
     }
 
-    fn unreserved_email(
+    pub(super) fn unreserved_email(
         &self,
         realm_id: &RealmId,
         email: &str,
@@ -65,6 +66,31 @@ impl EmbeddedIdentityEngine {
         Ok(Precondition { key, expected })
     }
 
+    pub(super) fn new_user_rows(
+        &self,
+        realm_id: &RealmId,
+        user: &User,
+        reuse_reserved_email: bool,
+    ) -> Result<RowChange, IdentityError> {
+        let (address, _) = self.email_index_row(realm_id, user.email())?;
+        if address.expected.is_some() {
+            return Err(IdentityError::DuplicateEmail);
+        }
+        let reservation = self.unreserved_email(realm_id, user.email(), reuse_reserved_email)?;
+        self.check_user_quota(realm_id)?;
+        let mut puts = index_writes(None, Some(user)).0;
+        puts.extend([
+            (address.key.clone(), keys::encode_user_id_value(user.id())),
+            (keys::encode_user_id(user.id()), Self::serialize_user(user)?),
+        ]);
+        Ok(RowChange {
+            deletes: vec![reservation.key.clone()],
+            conditions: vec![address, reservation],
+            puts,
+            ..RowChange::default()
+        })
+    }
+
     pub(super) fn insert_user(
         &self,
         realm_id: &RealmId,
@@ -72,28 +98,12 @@ impl EmbeddedIdentityEngine {
         reuse_reserved_email: bool,
         linked: impl Fn() -> Result<RowChange, IdentityError>,
     ) -> Result<(), IdentityError> {
-        let email_key = keys::encode_user_email(user.email());
-        let mut puts = index_writes(None, Some(user)).0;
-        puts.extend([
-            (email_key.clone(), keys::encode_user_id_value(user.id())),
-            (keys::encode_user_id(user.id()), Self::serialize_user(user)?),
-        ]);
         loop {
-            if self
-                .email_index_row(realm_id, user.email())?
-                .0
-                .expected
-                .is_some()
-            {
-                return Err(IdentityError::DuplicateEmail);
-            }
-            let reservation =
-                self.unreserved_email(realm_id, user.email(), reuse_reserved_email)?;
-            let mut rows = linked()?;
-            rows.deletes.push(reservation.key.clone());
-            rows.conditions
-                .extend([Precondition::absent(email_key.clone()), reservation]);
-            rows.puts.extend(puts.clone());
+            let mut rows = self.new_user_rows(realm_id, user, reuse_reserved_email)?;
+            let linked = linked()?;
+            rows.conditions.extend(linked.conditions);
+            rows.puts.extend(linked.puts);
+            rows.deletes.extend(linked.deletes);
             if self.write_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)? {
                 return Ok(());
             }
@@ -123,7 +133,9 @@ impl EmbeddedIdentityEngine {
             let mut user = before.clone();
             change(&mut user)?;
             let left_open = user.status() != UserStatus::Active
-                && !self.live_sessions_of(realm_id, user_id, None)?.is_empty();
+                && !self
+                    .live_sessions_of(realm_id, user_id, Ending::All)?
+                    .is_empty();
             let linked = linked(&before, &user)?;
             if user == before && !left_open && linked.changes_nothing() {
                 return Ok(Some((before, user)));
@@ -158,7 +170,7 @@ impl EmbeddedIdentityEngine {
                 }
             }
             let written = if ends_access {
-                self.write_and_end_access(realm_id, user_id, None, &write)?
+                self.write_and_end_access(realm_id, user_id, Ending::All, &write)?
                     .is_some()
             } else {
                 self.write_if(realm_id, &write.conditions, &write.puts, &write.deletes)?
@@ -167,6 +179,24 @@ impl EmbeddedIdentityEngine {
                 return Ok(Some((before, user)));
             }
         }
+    }
+
+    pub(super) fn rows_of_the_turn(
+        &self,
+        realm_id: &RealmId,
+        turn: Option<&OperatorTurn>,
+    ) -> Result<RowChange, IdentityError> {
+        let Some(turn) = turn else {
+            return Ok(RowChange::default());
+        };
+        if self.row_as_seen(realm_id, turn.row().key.clone())? != *turn.row() {
+            return Err(IdentityError::OperatorTurnTaken);
+        }
+        Ok(RowChange {
+            conditions: vec![turn.row().clone()],
+            puts: vec![turn.next_row()],
+            ..RowChange::default()
+        })
     }
 
     pub(super) fn remove_user(
@@ -179,12 +209,14 @@ impl EmbeddedIdentityEngine {
                 return Ok(false);
             };
             self.cascade_user_rows(realm_id, user_id)?;
+            self.withdraw_invitations_to(realm_id, user.email())?;
 
             let (mut puts, mut deletes) = index_writes(Some(&user), None);
             deletes.extend([
                 keys::encode_user_id(user_id),
                 keys::encode_ra_generation(user_id),
                 keys::encode_access_generation(user_id),
+                keys::realm_move_copy_key(user_id),
             ]);
             let (mut conditions, factors) = self.second_factor_rows(realm_id, user_id)?;
             conditions.push(unchanged);
@@ -204,6 +236,7 @@ impl EmbeddedIdentityEngine {
             }
             if self.write_if(realm_id, &conditions, &puts, &deletes)? {
                 self.cascade_user_rows(realm_id, user_id)?;
+                self.withdraw_invitations_to(realm_id, user.email())?;
                 self.delete_second_factors(realm_id, user_id)?;
                 return Ok(true);
             }

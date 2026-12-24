@@ -10,6 +10,13 @@ pub trait UserGrantEngine: Send + Sync {
     ) -> Result<UserPermissionGrant, RbacError>;
 
     #[doc(hidden)]
+    fn grant_user_permission_while(
+        &self,
+        realm_id: &RealmId,
+        grant: &UserPermissionGrant,
+        unchanged: &[Precondition],
+    ) -> Result<bool, RbacError>;
+
     fn seed_user_permission_unchecked(
         &self,
         realm_id: &RealmId,

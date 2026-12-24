@@ -13,8 +13,8 @@ use crate::identity::federation::saml::types::{
 };
 use crate::identity::federation::saml::SamlError;
 use crate::identity::federation::saml::{
-    build_authn_request_xml, build_redirect_url, build_sp_metadata, parse_post_form_saml,
-    parse_response, SamlSpOutcome, SamlSpService, SpMetadataParams,
+    build_authn_request_xml, build_redirect_url, build_sp_metadata, certificate_expiry_notices,
+    parse_post_form_saml, parse_response, SamlSpOutcome, SamlSpService, SpMetadataParams,
 };
 use crate::identity::federation::{IdpConfig, IdpKind};
 use crate::identity::{IdentityError, IdentityFacade};
@@ -51,12 +51,12 @@ pub async fn sp_metadata(
     let acs_url = format!("{realm_url}/federation/saml/acs");
     let sp_entity_id = realm_url.clone();
 
-    let signing_key = match state
+    let certificates = match state
         .identity
-        .get_or_create_saml_signing_key(&realm, &sp_entity_id)
+        .saml_signing_certificates(&realm, &sp_entity_id)
         .await
     {
-        Ok(key) => key,
+        Ok(certificates) => certificates,
         Err(error) => return saml_key_unavailable(&error),
     };
 
@@ -66,7 +66,7 @@ pub async fn sp_metadata(
         slo_url: None,
         sign_authn_requests: idp.sign_authn_requests,
         want_assertions_signed: true,
-        signing_cert_der: Some(signing_key.cert_der()),
+        signing_certs_der: &certificates,
     });
 
     Response::builder()
@@ -105,11 +105,8 @@ pub async fn sp_acs(
         "hearth.saml.role" = "sp",
     );
     async {
-        let caller = state.identity_for(&crate::protocol::client_info::build_session_context(
-            &headers,
-            peer_addr,
-            &state.trusted_proxies,
-        ));
+        let client = super::required_action::client_context(&state, &headers, peer_addr);
+        let caller = state.identity_for(&client);
         let begun_here = form
             .relay_state
             .as_deref()
@@ -164,6 +161,7 @@ pub async fn sp_acs(
                 assertion,
                 ..
             } => {
+                warn_about_certificates(&idp_cfg, now);
                 let mut response = accept_saml_assertion(
                     &state,
                     &caller,
@@ -241,6 +239,12 @@ async fn begun_sign_in(
     Ok((xml, bag, idp_cfg))
 }
 
+fn warn_about_certificates(idp: &IdpConfig, now: crate::core::Timestamp) {
+    for notice in certificate_expiry_notices(idp.client_secret.expose_secret(), now) {
+        tracing::warn!(idp = %idp.name, "{notice}; the sign-in was accepted");
+    }
+}
+
 fn saml_idp_config(
     idp_cfg: &crate::identity::federation::IdpConfig,
 ) -> crate::identity::federation::saml::SamlIdpConfig {
@@ -284,13 +288,7 @@ async fn accept_saml_assertion(
         .unwrap_or_else(|| "/ui/account".to_string());
 
     let service = super::federation::build_service(state, realm_name);
-    let link_mode = match state.identity.get_realm(realm).await {
-        Ok(Some(r)) => r
-            .config()
-            .federation_link_mode
-            .unwrap_or(crate::identity::federation::LinkMode::Confirm),
-        _ => crate::identity::federation::LinkMode::Confirm,
-    };
+    let link_mode = super::federation::link_mode(state, realm).await;
     let external_sub = identity.external_sub.clone();
     let fed_outcome = match service.resolve_identity(realm, identity, link_mode, &return_to, now) {
         Ok(o) => o,
@@ -319,7 +317,12 @@ async fn accept_saml_assertion(
     if let Some(refused) = super::federation::refusal(&response) {
         audit_saml_failure(caller, realm, refused.reason, &assertion.id).await;
     } else if issued_session_cookie(&response) {
-        audit_saml_completed(state, realm, external_sub, &assertion.id, idp_name);
+        let user = state
+            .identity
+            .find_user_by_external_identity(realm, &bag.idp_id, &external_sub)
+            .await;
+        let user = (user.ok().flatten(), external_sub.as_str());
+        audit_saml_completed(state, realm, user, &assertion.id, idp_name);
     } else if response.status().is_redirection() {
         tracing::info!(
             assertion_id = %assertion.id,
@@ -358,7 +361,7 @@ async fn consume_saml_assertion(
 fn audit_saml_completed(
     state: &WebState,
     realm: &RealmId,
-    external_sub: String,
+    (user, external_sub): (Option<crate::core::UserId>, &str),
     assertion_id: &str,
     idp_name: &str,
 ) {
@@ -366,12 +369,12 @@ fn audit_saml_completed(
         state.audit.as_ref(),
         &CreateAuditEvent {
             realm_id: realm.clone(),
-            actor: external_sub,
+            actor: user.map_or_else(|| "unknown".to_string(), |user| user.as_uuid().to_string()),
             action: AuditAction::SamlLoginCompleted,
             resource_type: "saml".to_string(),
             resource_id: assertion_id.to_owned(),
             metadata: Some(crate::audit::AuditMetadata::of(
-                &serde_json::json!({ "idp": idp_name }),
+                &serde_json::json!({ "idp": idp_name, "external_sub": external_sub }),
             )),
         },
     );
@@ -534,6 +537,9 @@ pub(super) async fn begin_sign_in(
     idp_cfg: &IdpConfig,
     return_to: Option<&str>,
 ) -> Response {
+    if !super::federation::providers_allowed(state, realm).await {
+        return super::federation::login_error(realm_name, "federation_not_allowed", None);
+    }
     let Some(realm_url) = realm_base_url_from_headers(state, headers, realm_name) else {
         return saml_origin_unconfigured();
     };

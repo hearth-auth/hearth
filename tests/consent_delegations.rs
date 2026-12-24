@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::common::{self, ListedExchange};
 
 use hearth::core::{ClientId, RealmId, UserId};
 use hearth::identity::{
@@ -102,7 +102,7 @@ fn build_subject_jwt(
             session.id(),
             &TokenIssuanceContext {
                 amr: Vec::new(),
-                client_id: None,
+                client_id: Some(common::issuing_app(identity, realm_id)),
                 granted_scopes,
                 oid: None,
                 resource: None,
@@ -142,7 +142,7 @@ async fn delegation_grant_persisted_after_exchange() {
     };
 
     identity
-        .rfc8693_token_exchange(&realm_id, &request)
+        .listed_exchange(&realm_id, &request)
         .expect("token exchange should succeed");
 
     let user_sub = user_id.to_string();
@@ -191,7 +191,7 @@ async fn revoked_delegation_rejects_previously_issued_obo_token() {
     };
 
     let exchange = identity
-        .rfc8693_token_exchange(&realm_id, &request)
+        .listed_exchange(&realm_id, &request)
         .expect("exchange should succeed");
     let obo_token = exchange.access_token.clone();
 
@@ -293,7 +293,7 @@ async fn revoked_delegation_is_inactive_on_introspect_and_decide() {
         dpop_jti: None,
     };
     let obo_token = identity
-        .rfc8693_token_exchange(&realm_id, &request)
+        .listed_exchange(&realm_id, &request)
         .expect("exchange should succeed")
         .access_token;
 
@@ -375,7 +375,7 @@ fn exchange_onward(
 ) -> String {
     let (actor_client_id, actor_token) = make_actor_token(identity, realm_id, "mcp:tools:invoke");
     identity
-        .rfc8693_token_exchange(
+        .listed_exchange(
             realm_id,
             &Rfc8693Request {
                 client_id: actor_client_id,
@@ -466,6 +466,34 @@ async fn revoking_a_delegation_revokes_onward_exchanges() {
 }
 
 #[tokio::test]
+async fn deleting_a_user_ends_what_was_delegated_in_the_users_name() {
+    let harness = common::TestHarness::in_process()
+        .await
+        .expect("test setup failed");
+    let identity = harness.identity();
+    let realm_id = make_realm(&harness);
+    let user_id = make_user(identity, &realm_id);
+    let subject = build_subject_jwt(identity, &user_id, &realm_id, "mcp:tools:invoke");
+    let first = exchange_onward(identity, &realm_id, subject);
+    let second = exchange_onward(identity, &realm_id, first.clone());
+
+    identity.delete_user(&realm_id, &user_id).expect("delete");
+
+    let refused = |token: &str| {
+        let answer = identity.validate_token(&realm_id, token);
+        matches!(
+            answer,
+            Err(IdentityError::TokenRevoked | IdentityError::InvalidToken)
+        ) && !introspects_active(identity, &realm_id, token)
+    };
+    assert_eq!([refused(&first), refused(&second)], [true, true]);
+    let left = harness.storage().scan(&realm_id, b"dgrant:", b"dgrant;");
+    let mut left = left.expect("scan");
+    left.retain(|row| !row.key.starts_with(b"dgrant:parent:"));
+    assert_eq!(left, Vec::new());
+}
+
+#[tokio::test]
 async fn revoke_other_users_delegation_is_not_found() {
     let harness = common::TestHarness::in_process()
         .await
@@ -493,7 +521,7 @@ async fn revoke_other_users_delegation_is_not_found() {
     };
 
     identity
-        .rfc8693_token_exchange(&realm_id, &request)
+        .listed_exchange(&realm_id, &request)
         .expect("exchange should succeed");
 
     let sub_a = user_a.to_string();
@@ -541,7 +569,7 @@ async fn revoke_delegation_is_idempotent() {
     };
 
     identity
-        .rfc8693_token_exchange(&realm_id, &request)
+        .listed_exchange(&realm_id, &request)
         .expect("exchange should succeed");
 
     let user_sub = user_id.to_string();

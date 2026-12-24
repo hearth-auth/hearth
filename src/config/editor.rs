@@ -118,6 +118,7 @@ pub(super) fn hidden_secret_issue(yaml: &str) -> Option<ConfigError> {
 fn issues(yaml: &str, lookup: impl Fn(&str) -> Option<String>) -> Vec<ValidationIssue> {
     let config = match Config::parse_with(env::substitute_with(yaml, lookup)) {
         Ok(config) => config,
+        Err(ConfigError::RemovedKeys(keys)) => return keys.iter().map(load_error_issue).collect(),
         Err(e) => return vec![load_error_issue(&e)],
     };
     if config.dev_mode {

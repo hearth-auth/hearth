@@ -4,7 +4,8 @@ use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::prelude::*;
 use crate::rbac::types::{
-    CreateGroupRequest, Group, GroupId, GroupMember, GroupMembership, Page, UpdateGroupRequest,
+    AccessRemoval, CreateGroupRequest, Group, GroupId, GroupMember, GroupMembership, Page,
+    UpdateGroupRequest,
 };
 
 use super::EmbeddedRbacEngine;
@@ -86,7 +87,8 @@ impl GroupEngine for EmbeddedRbacEngine {
     }
 
     fn delete_group(&self, realm_id: &RealmId, group_id: &GroupId) -> Result<(), RbacError> {
-        self.remove_group(realm_id, group_id)
+        let _ending = crate::storage::ending_access();
+        self.remove_group(realm_id, group_id, None)
     }
 
     fn list_groups(
@@ -146,16 +148,9 @@ impl GroupEngine for EmbeddedRbacEngine {
         group_id: &GroupId,
         member: &GroupMember,
     ) -> Result<(), RbacError> {
-        self.store.write_batch(
-            realm_id,
-            &[],
-            &[
-                keys::encode_gm_forward(group_id, member),
-                keys::encode_gm_reverse(member, group_id),
-            ],
-        )?;
-
-        Ok(())
+        let _ending = crate::storage::ending_access();
+        let removal = AccessRemoval::Member(group_id.clone(), member.clone());
+        self.remove_access(realm_id, &removal, None)
     }
 
     fn list_group_members(

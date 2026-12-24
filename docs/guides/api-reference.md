@@ -191,13 +191,105 @@ scanners or unauthorized callers ([HEA-1138](/HEA/issues/HEA-1138)).
 
 | Capability flag | Routes registered | Phase |
 |-----------------|-------------------|-------|
-| `capabilities.identity: true` | `GET/POST /v1/agents` • `GET/PATCH/DELETE /v1/agents/{id}` • `POST /v1/agents/{id}/credentials/keys` • `GET /v1/agents/{id}/credentials` • `DELETE /v1/agents/{id}/credentials/{cred_id}` • `GET /.well-known/agent.json` | Phase A |
+| `capabilities.identity: true` | `GET/POST /v1/agents` • `GET/PATCH/DELETE /v1/agents/{id}` • `GET/PATCH /v1/agents/{id}/login` • `POST /v1/agents/{id}/login/secret` • `GET /.well-known/agent.json` | Phase A |
 | `capabilities.approval: true` | `GET/POST /v1/approval-requests` • `GET /v1/approval-requests/{id}` • `POST /v1/approval-requests/{id}/approve` • `POST /v1/approval-requests/{id}/deny` • `POST /v1/tools/invoke` | Phase B+C |
 | `capabilities.advanced: true` | `POST /v1/aats` • `POST /v1/aats/derive` • `POST /v1/aats/validate` • `DELETE /v1/aats/{jti}` • `POST /v1/transaction-tokens` • `POST /v1/transaction-tokens/consume` • `GET/POST /v1/cross-realm-policies` • `GET/DELETE /v1/cross-realm-policies/{id}` | Phase D |
 
 These routes are absent from the default `openapi.json` when the capabilities are disabled.
 Enable the relevant capability in `agent_auth.capabilities` (see [docs/guides/configuration-reference.md](configuration-reference.md#agent_auth))
 before importing the spec into a client that requires them.
+
+### Approving a tool call
+
+A user or a role that holds `tool.<name>.invoke_with_approval` (or the `toolgroup.` form) may use the
+tool only after a person approves each call.
+
+1. The agent gets a delegated token by token exchange and sends `POST /v1/approval-requests` with it:
+
+   ```json
+   {"tool": "delete_email", "action": "invoke", "parameters": {"id": 42}, "context": "Clean-up you asked for"}
+   ```
+
+   `action` is `invoke` unless given. `expires_in_secs` is at most 3600, the default. Hearth takes the
+   agent and the user from the token; a body that names them is refused.
+2. The user decides under **Account → Approvals**, or with `POST /v1/approval-requests/{id}/approve` or
+   `/deny` and an own token. A holder of `hearth.agents.admin` can decide every request. A delegated
+   token and an agent's own token cannot decide.
+3. The agent reads `GET /v1/approval-requests/{id}` with its own token (`client_credentials`). After the
+   approval the answer carries `capability_token`, valid for `capability_ttl_secs` after the decision
+   (300 by default, at most 3600).
+4. The agent sends `POST /v1/tools/invoke` with the delegated token, the capability token in
+   `X-Capability-Token`, and the same `tool`, `action` and `parameters`.
+
+One approval covers one call with exactly these parameters. Hearth compares them by value: the order of
+keys does not matter, and `1` equals `1.0`. It refuses duplicate keys, numbers beyond ±(2^53 − 1), more
+than 16 levels, and more than 16 KiB. The call is refused when the user no longer may use the tool, or
+when the agent was suspended after the approval.
+
+### The owner of an agent
+
+Hearth serves an agent only while its owner is active. While the owning user is disabled, or the
+owning organization is suspended:
+
+- the agent cannot sign in or exchange a token (`invalid_client`), and its tool calls answer `403`
+  with `error_code: agent_owner_inactive`;
+- nobody can create an agent for that owner, or issue a new client secret for the agent (`403`);
+- its tokens, and the tokens users delegated to it, introspect `active: false` and are refused at
+  `/userinfo` and `/v1/me/permissions`;
+- the agent answers carry `not_served_reason: owner_disabled` (`owner_deleted` when the owner is
+  gone). The `status` of the agent does not change, and it is served again when the owner is active.
+
+An agent whose owner is enabled again less than 60 seconds after it was disabled answers
+`503 temporarily_unavailable` with a `Retry-After` header first. This is not a fault: it is the same
+wait as for [a suspended agent that is active again](#grant_typeclient_credentials-and-other-endpoint-authenticated-grant-types), because the clocks of
+two nodes can differ. The tokens from before stay refused.
+
+A service that checks the signature of a token itself, without introspection, accepts the token
+until it expires. Use introspection, or a short token lifetime, where that matters.
+
+To give an agent a new owner, send `owner_type` and `owner_id` together to `PATCH /v1/agents/{id}`.
+The new owner must be active, and the agent must not be revoked (`403` if not). Deleting an owner still deletes its agents, so change
+the owner first.
+
+### Let an outside agent use tools
+
+An outside app that acts for a user gets the scopes that the user agrees to on the consent page.
+
+1. Declare a scope that names the tool permission, for example `mail:read` with
+   `tool.read_mail.invoke`, under `scopes` in `hearth.yaml`, and give the permission to the users.
+2. The app registers itself at `POST /register`, or you register it, and it sends the user to the
+   authorization endpoint with `scope=mail:read`.
+3. Your API or MCP server checks the `scope` or the `permissions` of the token, or asks
+   `POST /oauth/authorize` or `POST /v1/tools/invoke`.
+
+The consent page lists the tools of each scope. The token carries exactly these tool permissions, as
+far as the user holds them, and no role, group or other permission. What a later change does:
+
+- **You add a tool to a scope.** The app keeps the tools that the user agreed to. Its next token
+  renewal answers `consent_required`: send the user to the authorization endpoint again.
+- **A scope names a whole tool group** (`toolgroup.mail.invoke`). A tool that you add to the group
+  later reaches the app without a new question, and the consent page says so. If you do not want
+  that, name single tools.
+- **You take a scope away from an app** (`declared_scopes`). It is left out of the token from the next
+  renewal on. `POST /oauth/authorize` and `POST /v1/tools/invoke` refuse its tools at once.
+- **The user withdraws the consent.** These two endpoints refuse the app at once.
+- **You change the app from outside to own** (`trust_level: first_party`). From the next renewal on, it
+  gets all permissions of its users, also through refresh tokens that it holds already.
+
+An API that reads the token by itself sees the old permissions until the token ends. Ask one of the
+two endpoints, or use a short token lifetime, where that matters.
+
+Both endpoints use the same rule: a permission through a tool group counts, and a deny wins.
+`POST /oauth/authorize` answers from what the user holds now. `POST /v1/tools/invoke` also needs
+the permission in the token, so a new permission counts there from the next token on. A refusal
+there answers `403 tool_access_denied`, and `error_description` names the missing permission.
+
+### Trust policies
+
+A policy at `/v1/cross-realm-policies` limits what administrators of the system realm may do in your
+realm, so `source_realm_id` must be the system realm; another source answers `400`. After
+`expires_in_secs` the policy permits nothing. Delete it to return to the default, which permits
+the system realm.
 
 All `Phase A` routes require a Bearer token in the `Authorization` header. Requests without
 a valid token receive `401 Unauthorized`, not `404`.
@@ -224,7 +316,7 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 | OAuth/OIDC | `POST` | `/device_authorization` | RFC 8628 device code start |
 | OAuth/OIDC | `POST` | `/register` | RFC 7591 dynamic client registration |
 | OAuth/OIDC | `POST` | `/clients` | Static client registration (used by `hearth app create`) |
-| OAuth/OIDC | `GET`/`POST` | `/end_session` | OIDC RP-initiated logout; `POST` reads query or form parameters. Notifies the back-channel and front-channel URIs of every client signed in from the same browser session |
+| OAuth/OIDC | `GET`/`POST` | `/end_session` | OIDC RP-initiated logout; `POST` reads query or form parameters. Ends the browser session and the sessions of every client signed in from it, and notifies their back-channel and front-channel URIs |
 | Admin | `GET`/`POST` | `/admin/users` | List / create users |
 | Admin | `POST` | `/admin/users/bulk` | Bulk user creation (max 10,000 users per request) |
 | Admin | `POST` | `/admin/users/import` | Import users from JSON (max 10,000 users per request) |
@@ -273,6 +365,8 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 All `/admin/*` routes require a bearer token whose `permissions` claim contains `hearth.admin` for the target realm (typically via the seed `realm.admin` role). SCIM routes use a realm-scoped bearer token. The path names the realm, so an IdP needs only the base URL `/realms/{realm_name}/scim/v2` and the token. The same SCIM routes are also served under `/scim/v2`, where the `X-Realm-ID` header selects the realm (see the [SCIM Provisioning guide](scim-provisioning.md)).
 
 Every OAuth endpoint also answers under the realm's own address, `/realms/{realm_name}/{endpoint}`, without `X-Realm-ID` and with the same behaviour: `/authorize`, `/as/par`, `/token`, `/revoke`, `/introspect`, `/device_authorization`, `/userinfo`, `/end_session`, `/register`, `/clients`, `/v1/me/permissions`, `/oauth/authorize` and `/oauth/consents`.
+
+The six `/webauthn/*` routes answer under the realm's address too, `/realms/{realm_name}/webauthn/...`, without `X-Realm-ID` and with the same behaviour. A client built from the realm's address reaches passkeys with no second identifier; a header that names a different realm still answers `realm_mismatch`.
 
 `POST /v1/{realm}/auth/magic-link` mails a sign-in link. `{realm}` is the name or the ID of the realm; if a realm has that name, it wins.
 
@@ -560,6 +654,14 @@ and `client_secret`) before processing the request. A missing, wrong, or unrecog
 secret on any of these paths returns `401 invalid_client` — the same RFC 6749-registered
 code returned by the `authorization_code` and `refresh_token` arms.
 
+**A suspended agent that is active again.** Suspending an agent ends every token that it got
+before, for good. Because the clocks of two nodes can differ, Hearth also refuses tokens that were
+issued up to 60 seconds after the suspension. An agent that is reactivated earlier than that
+cannot get a token yet: a sign-in or a token exchange with a valid login answers
+`503 temporarily_unavailable` with `error_code: agent_not_ready` and a `Retry-After` header. Wait
+that many seconds and send the request again. Creating an AAT or a transaction token for the agent
+answers in the same way.
+
 `POST /introspect` (and `POST /realms/<realm-name>/introspect`) serves **confidential
 clients only** (RFC 7662 §2.1). Authenticate with `client_secret_basic`,
 `client_secret_post`, or `private_key_jwt` (`client_id` + `client_assertion_type` +
@@ -582,6 +684,26 @@ session stays live. Being named in a token's `aud` does not make a resource serv
 a session that no client owns, use the admin session API (`DELETE /admin/sessions/{id}`).
 Discovery lists the accepted methods in `introspection_endpoint_auth_methods_supported`
 and `revocation_endpoint_auth_methods_supported`.
+
+### Token exchange: acting for a user
+
+A service or an agent exchanges a user's access token (`subject_token`) for a delegated token
+(RFC 8693). The delegated token names the user in `sub` and the caller in `act.sub`.
+
+- The caller may exchange its own tokens, and the tokens of an application that lists the caller in
+  `token_exchange_clients`. Any other exchange answers `unauthorized_client`. A delegated token
+  belongs to the client in its `act.sub`. For an agent, set the list with
+  `PATCH /v1/agents/{id}/login`.
+- `permissions` holds only the tool permissions (`tool.*`, `toolgroup.*`) that the scopes of the
+  delegated token name and that the user has now. A tool deny of the user stays.
+  Ask for a scope that names a tool: with `openid` alone, the list is empty. By default a token of a
+  third-party application carries no permissions, and neither does a token delegated from it.
+- With `resource` or `audience` for another target, each scope is resolved again there. A scope that
+  the target does not define is left out; if none is left, the answer is `invalid_scope`. For a
+  third-party application, the user must have agreed to the scopes for that target, or the answer is
+  `invalid_grant`.
+- After the user revokes the delegation, the same caller cannot exchange the same subject token
+  again (`invalid_grant`).
 
 ### Realm-scoped token endpoint
 

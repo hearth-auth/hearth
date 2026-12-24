@@ -10,6 +10,8 @@ use crate::identity::error::IdentityError;
 
 pub(crate) const MAGIC_LINK_EXPIRY_MICROS: i64 = 15 * 60 * 1_000_000;
 
+pub(crate) const UNDATED_LINK_KEPT_MICROS: i64 = 7 * 24 * 60 * 60 * 1_000_000;
+
 pub(crate) const PASSWORD_RESET_EXPIRY_MICROS: i64 = 30 * 60 * 1_000_000;
 
 pub(crate) const SET_PASSWORD_EXPIRY_MICROS: i64 = 72 * 3_600 * 1_000_000;
@@ -21,11 +23,19 @@ pub(crate) struct StoredMagicLink {
     pub email: String,
     pub user_id: Option<String>,
     pub created_at_micros: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_micros: Option<i64>,
     pub used: bool,
     #[serde(default)]
     pub access_generation: uuid::Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_mark: Option<uuid::Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct NewestMagicLink {
+    pub token_hash: String,
+    pub expires_at_micros: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -137,6 +147,7 @@ mod tests {
             email: "alice@example.com".to_string(),
             user_id: Some("user-123".to_string()),
             created_at_micros: 1_000_000,
+            expires_at_micros: Some(2_000_000),
             used: false,
             access_generation: uuid::Uuid::nil(),
             link_mark: None,

@@ -40,10 +40,11 @@ pub use serve::{
 };
 pub use state::AppState;
 
+pub(crate) use admin::{Admin, ClusterOperator};
 pub(crate) use auth::AdminAuth;
 pub(crate) use auth::{
-    ceiling_refusal, extract_admin_auth, extract_cluster_admin_auth, require_admin_permission,
-    require_any_admin_permission, require_app_admin, require_superuser, require_user_admin_ceiling,
+    ceiling_refusal, extract_admin_auth, require_admin_permission, require_any_admin_permission,
+    require_app_admin, require_cluster_operator, require_superuser, require_user_admin_ceiling,
 };
 
 pub(crate) use auth::{
@@ -64,8 +65,6 @@ const BODY_LIMIT_DEFAULT: usize = 1024 * 1024;
 
 const BODY_LIMIT_SMALL: usize = 64 * 1024;
 
-pub const BACKUP_RESTORE_BODY_LIMIT: usize = 4 * 1024 * 1024 * 1024;
-
 pub(crate) const BODY_LIMIT_SAML: usize = 4 * 1024 * 1024;
 
 pub(crate) const BODY_LIMIT_CSV_IMPORT: usize = 16 * 1024 * 1024;
@@ -78,7 +77,30 @@ pub(crate) fn identity_error_response(err: &crate::identity::IdentityError) -> R
     if let crate::identity::IdentityError::KdfOverloaded { retry_after } = err {
         return kdf_shed_json_response(*retry_after);
     }
+    if let crate::identity::IdentityError::AgentNotReady { retry_after } = err {
+        return agent_not_ready_response(err, *retry_after);
+    }
     auth::identity_error_to_response(err).into_response()
+}
+
+fn agent_not_ready_response(
+    err: &crate::identity::IdentityError,
+    retry_after: std::time::Duration,
+) -> Response {
+    let mut resp = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        axum::Json(serde_json::json!({
+            "error": "temporarily_unavailable",
+            "error_description": err.to_string(),
+            "error_code": err.wire_error_code(),
+        })),
+    )
+        .into_response();
+    resp.headers_mut().insert(
+        axum::http::header::RETRY_AFTER,
+        axum::http::HeaderValue::from(retry_after.as_secs()),
+    );
+    resp
 }
 
 pub(crate) fn kdf_shed_json_response(retry_after: std::time::Duration) -> Response {
@@ -538,6 +560,7 @@ pub fn router_with(state: Arc<AppState>, extra: Router) -> Router {
         .route_layer(CatchPanicLayer::custom(|_| panic_response()))
         .route_layer(axum::middleware::from_fn(track_metrics))
         .route_layer(axum::middleware::from_fn(json_depth_guard))
+        .route_layer(axum::middleware::from_fn(limits::limit_write_requests))
         .route_layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
             http_rate_limit,

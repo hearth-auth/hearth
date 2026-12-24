@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::common::{self, ListedExchange};
 
 use hearth::core::{ClientId, RealmId, UserId};
 use hearth::core::{Clock, SystemClock};
@@ -130,7 +130,7 @@ fn make_subject_token(
             session.id(),
             &TokenIssuanceContext {
                 amr: Vec::new(),
-                client_id: None,
+                client_id: Some(common::issuing_app(identity, realm_id)),
                 granted_scopes,
                 oid: None,
                 resource: None,
@@ -321,7 +321,7 @@ async fn token_exchange_requires_access_token_type() {
     };
 
     let err = identity
-        .rfc8693_token_exchange(&realm_id, &request)
+        .listed_exchange(&realm_id, &request)
         .expect_err("expected error");
     assert!(
         matches!(
@@ -370,7 +370,7 @@ async fn token_exchange_rejects_expired_subject_token() {
     };
 
     let err = identity
-        .rfc8693_token_exchange(&realm_id, &request)
+        .listed_exchange(&realm_id, &request)
         .expect_err("expected error");
     assert!(
         matches!(
@@ -411,7 +411,7 @@ async fn token_exchange_empty_scope_intersection_rejected() {
     };
 
     let err = identity
-        .rfc8693_token_exchange(&realm_id, &request)
+        .listed_exchange(&realm_id, &request)
         .expect_err("expected error");
     assert!(
         matches!(err, IdentityError::EmptyScopeIntersection),
@@ -456,7 +456,7 @@ async fn token_exchange_produces_act_claim() {
     };
 
     let response = identity
-        .rfc8693_token_exchange(&realm_id, &request)
+        .listed_exchange(&realm_id, &request)
         .expect("exchange should succeed");
 
     assert_eq!(
@@ -507,7 +507,7 @@ async fn token_exchange_actor_token_requires_jwt_actor_token_type() {
         };
 
         let err = identity
-            .rfc8693_token_exchange(&realm_id, &request)
+            .listed_exchange(&realm_id, &request)
             .expect_err("an actor token without the JWT token type must be refused");
         assert!(
             matches!(
@@ -553,11 +553,11 @@ async fn token_exchange_actor_jti_replay_rejected() {
     let subject_token_2 = make_subject_token(identity, &realm_id, &user_id_2, "mcp:tools:invoke");
 
     identity
-        .rfc8693_token_exchange(&realm_id, &make_request(subject_token_1))
+        .listed_exchange(&realm_id, &make_request(subject_token_1))
         .expect("first exchange should succeed");
 
     let err = identity
-        .rfc8693_token_exchange(&realm_id, &make_request(subject_token_2))
+        .listed_exchange(&realm_id, &make_request(subject_token_2))
         .expect_err("replay should be rejected");
 
     assert!(
@@ -583,7 +583,7 @@ async fn token_exchange_delegation_depth_enforced() {
         let (hop_actor_id, hop_actor_token) =
             make_actor_token(identity, &realm_id, Some("mcp:tools:invoke"));
         current_subject = identity
-            .rfc8693_token_exchange(
+            .listed_exchange(
                 &realm_id,
                 &Rfc8693Request {
                     client_id: hop_actor_id,
@@ -607,7 +607,7 @@ async fn token_exchange_delegation_depth_enforced() {
         make_actor_token(identity, &realm_id, Some("mcp:tools:invoke"));
 
     let err = identity
-        .rfc8693_token_exchange(
+        .listed_exchange(
             &realm_id,
             &Rfc8693Request {
                 client_id: final_actor_id,
@@ -667,7 +667,7 @@ async fn token_exchange_lifetime_bounded_by_subject() {
     };
 
     let response = identity
-        .rfc8693_token_exchange(&realm_id, &request)
+        .listed_exchange(&realm_id, &request)
         .expect("exchange should succeed");
 
     assert!(
@@ -696,7 +696,7 @@ async fn token_exchange_nested_act_chain_two_hops() {
         make_actor_token(identity, &realm_id, Some("mcp:tools:invoke"));
 
     let subject_with_first_hop = identity
-        .rfc8693_token_exchange(
+        .listed_exchange(
             &realm_id,
             &Rfc8693Request {
                 client_id: first_actor_id.clone(),
@@ -719,7 +719,7 @@ async fn token_exchange_nested_act_chain_two_hops() {
         make_actor_token(identity, &realm_id, Some("mcp:tools:invoke"));
 
     let response = identity
-        .rfc8693_token_exchange(
+        .listed_exchange(
             &realm_id,
             &Rfc8693Request {
                 client_id: second_actor_id.clone(),
@@ -800,7 +800,7 @@ async fn token_exchange_actor_scope_limits_result() {
     };
 
     let response = identity
-        .rfc8693_token_exchange(&realm_id, &request)
+        .listed_exchange(&realm_id, &request)
         .expect("exchange should succeed — actor and subject share mcp:tools:list");
 
     assert_eq!(
@@ -844,7 +844,7 @@ async fn token_exchange_zero_scope_actor_rejected() {
     };
 
     let err = identity
-        .rfc8693_token_exchange(&realm_id, &request)
+        .listed_exchange(&realm_id, &request)
         .expect_err("zero-scope actor must be rejected");
 
     assert!(
@@ -881,7 +881,7 @@ async fn token_exchange_rejects_cross_realm_subject_tid() {
     };
 
     let err = identity
-        .rfc8693_token_exchange(&realm_b, &request)
+        .listed_exchange(&realm_b, &request)
         .expect_err("cross-realm subject token must be rejected");
 
     assert!(
@@ -926,7 +926,7 @@ async fn token_exchange_actor_sub_mismatch_rejected() {
     };
 
     let err = identity
-        .rfc8693_token_exchange(&realm_id, &request)
+        .listed_exchange(&realm_id, &request)
         .expect_err("sub mismatch must be rejected");
 
     assert!(
@@ -968,7 +968,7 @@ async fn token_exchange_overrides_iss_and_tid_to_serving_realm() {
     };
 
     let response = identity
-        .rfc8693_token_exchange(&realm_id, &request)
+        .listed_exchange(&realm_id, &request)
         .expect("same-realm exchange should succeed");
 
     let claims = decode_claims_unverified(&response.access_token).expect("decode issued token");
@@ -1004,7 +1004,7 @@ async fn token_exchange_rejects_forged_subject_token_bogus_signature() {
     );
 
     let err = identity
-        .rfc8693_token_exchange(
+        .listed_exchange(
             &realm_id,
             &Rfc8693Request {
                 client_id,

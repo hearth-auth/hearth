@@ -69,11 +69,7 @@ impl Permission {
     }
 
     pub fn is_tool_deny(&self) -> bool {
-        self.0
-            .strip_prefix("tool.")
-            .or_else(|| self.0.strip_prefix("toolgroup."))
-            .and_then(|rest| rest.strip_suffix(".deny"))
-            .is_some_and(|name| !name.is_empty())
+        crate::rbac::tool_permissions::is_tool_deny(&self.0)
     }
 
     pub fn validate(s: &str) -> Result<(), String> {
@@ -108,6 +104,12 @@ impl Permission {
             }
         }
         Ok(())
+    }
+}
+
+impl AsRef<str> for Permission {
+    fn as_ref(&self) -> &str {
+        &self.0
     }
 }
 
@@ -274,6 +276,12 @@ pub enum Scope {
     },
 }
 
+impl Scope {
+    pub(crate) fn is_in(&self, organization: &OrganizationId) -> bool {
+        matches!(self, Self::Org { org_id } if org_id == organization)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleAssignment {
     pub id: AssignmentId,
@@ -321,6 +329,7 @@ pub struct ScopeRequest<'a> {
     pub resource: Option<&'a crate::core::Uri>,
     pub mode: ScopeMode,
     pub narrowed: bool,
+    pub tool_groups: &'a crate::rbac::tool_permissions::ToolGroupMap,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -369,7 +378,7 @@ pub enum AccessRemoval {
     Member(GroupId, GroupMember),
     Group(GroupId),
     Role(RoleId),
-    RolePermissions(RoleId, Vec<Permission>),
+    RoleUpdate(RoleId, UpdateRoleRequest),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1,4 +1,4 @@
-use crate::core::{ImportOutcome, RealmId, Timestamp, UserId};
+use crate::core::{ImportOutcome, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::{
     ra_token, IdentityError, JwksDocument, MfaProof, RealmConfig, RequiredAction, SignInMethod,
 };
@@ -28,6 +28,7 @@ pub trait KeyEngine: Send + Sync {
         sign_in: SignInMethod,
         access_generation: uuid::Uuid,
         old_factor_proved: bool,
+        replaces: Option<(SessionId, RealmId)>,
         flow: Option<&str>,
         now: Timestamp,
     ) -> Result<String, IdentityError>;

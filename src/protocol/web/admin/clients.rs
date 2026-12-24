@@ -83,6 +83,7 @@ pub async fn admin_app_detail(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, cid)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let client_id = match cid.parse::<uuid::Uuid>() {
         Ok(u) => ClientId::new(u),
@@ -90,25 +91,28 @@ pub async fn admin_app_detail(
     };
 
     match state.identity.get_client(target.id(), &client_id).await {
-        Ok(Some(app)) => render(&AppDetailTemplate {
-            app,
-            realm_name: target.0.name().to_string(),
-            client_secret: state
-                .secret_reveals
-                .take(&session.session_id, &client_id)
-                .map(|secret| secret.as_str().to_string()),
-            chrome: true,
-            active: "applications",
-            user_email: Some(session.user_email.clone()),
-            is_admin: true,
-            flash: None,
-            csrf: session.csrf.clone(),
-            narrow: false,
-            product_name: state.product_name.clone(),
-            logo_url: state.logo_url.clone(),
-            realm_theme_url: state.realm_theme_url(),
-            inline_theme_css: state.inline_theme_css(),
-        }),
+        Ok(Some(app)) => {
+            let page = render(&AppDetailTemplate {
+                app,
+                realm_name: target.0.name().to_string(),
+                client_secret: state
+                    .secret_reveals
+                    .take(&session.session_id, &client_id)
+                    .map(|secret| secret.as_str().to_string()),
+                chrome: true,
+                active: "applications",
+                user_email: Some(session.user_email.clone()),
+                is_admin: true,
+                flash: super::templates::take_flash_cookie(&headers),
+                csrf: session.csrf.clone(),
+                narrow: false,
+                product_name: state.product_name.clone(),
+                logo_url: state.logo_url.clone(),
+                realm_theme_url: state.realm_theme_url(),
+                inline_theme_css: state.inline_theme_css(),
+            });
+            super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
+        }
         Ok(None) => super::handlers_common::not_found("Application not found"),
         Err(e) => {
             tracing::warn!(error = %e, "get_client failed");
@@ -448,6 +452,7 @@ pub async fn admin_app_create_submit(
 #[template(path = "ui/admin/applications/edit.html")]
 struct AppEditTemplate {
     app: OAuthClient,
+    opened: String,
     error: Option<String>,
     realm_name: String,
     form_client_name: String,
@@ -460,6 +465,7 @@ struct AppEditTemplate {
     form_trust_level: String,
     form_require_consent: bool,
     form_declared_scopes: String,
+    form_token_exchange_clients: String,
     form_client_logo_url: String,
     form_access_token_authorization: String,
     form_id_token_signed_response_alg: String,
@@ -474,6 +480,22 @@ struct AppEditTemplate {
     logo_url: String,
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
+}
+
+fn app_version(app: &OAuthClient) -> String {
+    super::handlers_common::version_of(&(
+        app.client_name(),
+        app.slug(),
+        app.redirect_uris(),
+        app.grant_types(),
+        app.trust_level(),
+        app.require_consent(),
+        app.declared_scopes(),
+        app.token_exchange_clients(),
+        app.client_logo_url(),
+        app.access_token_authorization(),
+        app.id_token_signed_response_alg().as_str(),
+    ))
 }
 
 impl AppEditTemplate {
@@ -500,6 +522,12 @@ impl AppEditTemplate {
             "third_party".to_string()
         };
         let declared_scopes = app.declared_scopes().join(" ");
+        let token_exchange_clients = app
+            .token_exchange_clients()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
         let client_logo_url = app.client_logo_url().unwrap_or("").to_string();
         let slug = app.slug().to_string();
         let require_consent = app.require_consent();
@@ -514,6 +542,7 @@ impl AppEditTemplate {
         let id_token_alg = app.id_token_signed_response_alg();
 
         Self {
+            opened: app_version(&app),
             app,
             error: None,
             realm_name: realm.name().to_string(),
@@ -527,6 +556,7 @@ impl AppEditTemplate {
             form_trust_level: trust_level,
             form_require_consent: require_consent,
             form_declared_scopes: declared_scopes,
+            form_token_exchange_clients: token_exchange_clients,
             form_client_logo_url: client_logo_url,
             form_access_token_authorization: access_token_authorization_mode,
             form_id_token_signed_response_alg: id_token_alg.as_str().to_string(),
@@ -605,12 +635,15 @@ pub struct AppEditForm {
     pub require_consent: String,
     #[serde(default)]
     pub declared_scopes: String,
+    pub token_exchange_clients: Option<String>,
     #[serde(default)]
     pub client_logo_url: String,
     #[serde(default)]
     pub access_token_authorization: String,
     #[serde(default)]
     pub id_token_signed_response_alg: String,
+    #[serde(default)]
+    pub opened: String,
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
@@ -649,9 +682,25 @@ fn edit_form_grant_types(form: &AppEditForm, existing: Option<&OAuthClient>) -> 
     grant_types
 }
 
+fn parse_exchange_clients(form: &AppEditForm) -> Result<Option<Vec<ClientId>>, IdentityError> {
+    form.token_exchange_clients
+        .as_deref()
+        .map(|list| {
+            list.split_whitespace()
+                .map(|id| {
+                    id.parse().map_err(|_| IdentityError::InvalidInput {
+                        reason: format!("'{id}' is not a client ID"),
+                    })
+                })
+                .collect()
+        })
+        .transpose()
+}
+
 fn build_app_update_request(
     form: &AppEditForm,
     existing: Option<&OAuthClient>,
+    token_exchange_clients: Option<Vec<ClientId>>,
 ) -> UpdateClientRequest {
     let redirect_uris: Vec<String> = form
         .redirect_uris
@@ -708,6 +757,7 @@ fn build_app_update_request(
         slug,
         trust_level,
         declared_scopes: Some(declared_scopes),
+        token_exchange_clients,
         consent_spans_orgs: None,
         backchannel_logout_uri: None,
         frontchannel_logout_uri: None,
@@ -735,7 +785,11 @@ fn render_app_edit_invalid(
 ) -> Response {
     let mut tpl = AppEditTemplate::from_client(app, &target.0, session, state);
     tpl.error = Some(reason);
+    tpl.opened.clone_from(&form.opened);
     tpl.form_client_name.clone_from(&form.client_name);
+    if let Some(exchangers) = &form.token_exchange_clients {
+        tpl.form_token_exchange_clients.clone_from(exchangers);
+    }
     tpl.form_access_token_authorization
         .clone_from(&form.access_token_authorization);
     if !form.id_token_signed_response_alg.is_empty() {
@@ -763,13 +817,17 @@ pub async fn admin_app_edit_submit(
         Err(_) => return super::handlers_common::not_found("Application not found"),
     };
 
-    let existing = state
-        .identity
-        .get_client(target.id(), &client_id)
-        .await
-        .ok()
-        .flatten();
-    if existing.as_ref().is_some_and(OAuthClient::is_yaml_managed) {
+    let loaded = state.identity.get_client(target.id(), &client_id).await;
+    let existing = match super::handlers_common::opened_record(
+        loaded,
+        app_version,
+        &form.opened,
+        "Application not found",
+    ) {
+        Ok(app) => app,
+        Err(refusal) => return refusal,
+    };
+    if existing.is_yaml_managed() {
         return super::templates::redirect_with_flash(
             &format!(
                 "/ui/admin/realms/{}/applications/{}",
@@ -782,15 +840,19 @@ pub async fn admin_app_edit_submit(
         );
     }
 
-    let req = build_app_update_request(&form, existing.as_ref());
-
     let realm_name = target.0.name().to_string();
 
-    match state
-        .identity_as(&session)
-        .update_client(target.id(), &client_id, &req)
-        .await
-    {
+    let updated = match parse_exchange_clients(&form) {
+        Ok(exchangers) => {
+            let req = build_app_update_request(&form, Some(&existing), exchangers);
+            state
+                .identity_as(&session)
+                .update_client(target.id(), &client_id, &req)
+                .await
+        }
+        Err(e) => Err(e),
+    };
+    match updated {
         Ok(_client) => Redirect::to(&format!(
             "/ui/admin/realms/{}/applications/{}",
             realm_name,

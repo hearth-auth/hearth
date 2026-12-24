@@ -101,6 +101,7 @@ pub struct ImportClientRequest {
     pub backchannel_logout_uri: Option<String>,
     pub frontchannel_logout_uri: Option<String>,
     pub post_logout_redirect_uris: Vec<String>,
+    pub token_exchange_clients: Vec<crate::core::ClientId>,
     pub cors_origins: Vec<String>,
     pub assertion_public_key: Option<String>,
     pub access_token_authorization: crate::identity::AccessTokenAuthorization,
@@ -110,6 +111,7 @@ pub struct ImportClientRequest {
     pub mfa_required: Option<bool>,
     pub created_at: Option<Timestamp>,
     pub require_pkce: Option<bool>,
+    pub agent: bool,
     pub yaml_managed: bool,
 }
 
@@ -128,6 +130,13 @@ pub struct DemoSeedOutcome {
     pub skipped: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportedApplication {
+    pub name: String,
+    pub source_client_id: String,
+    pub client_id: crate::core::ClientId,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct MigrationReport {
     pub realm_id: Option<RealmId>,
@@ -135,7 +144,16 @@ pub struct MigrationReport {
     pub users_with_skipped_credentials: usize,
     pub clients_imported: usize,
     pub role_assignments_written: usize,
+    pub applications: Vec<ImportedApplication>,
+    pub failures: usize,
     pub warnings: Vec<String>,
+}
+
+impl MigrationReport {
+    pub(crate) fn fail(&mut self, reason: String) {
+        self.failures += 1;
+        self.warnings.push(reason);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

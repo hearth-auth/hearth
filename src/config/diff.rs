@@ -38,8 +38,6 @@ pub struct RealmSnapshot {
     pub role_names: BTreeSet<String>,
     #[serde(default)]
     pub group_names: BTreeSet<String>,
-    #[serde(default)]
-    pub rotate_signing_key: bool,
 }
 
 impl RealmSnapshot {
@@ -104,7 +102,6 @@ impl RealmSnapshot {
             app_keys,
             role_names,
             group_names,
-            rotate_signing_key: yaml.rotate_signing_key.unwrap_or(false),
         }
     }
 }
@@ -255,9 +252,6 @@ pub enum ConfigDiff {
     GroupRemoved {
         realm: String,
         name: String,
-    },
-    RealmSigningKeyRotationRequested {
-        realm: String,
     },
 }
 
@@ -412,12 +406,6 @@ fn diff_realm_contents(
         diffs.push(ConfigDiff::GroupRemoved {
             realm: realm_name.to_string(),
             name: name.clone(),
-        });
-    }
-
-    if !old_rs.rotate_signing_key && new_rs.rotate_signing_key {
-        diffs.push(ConfigDiff::RealmSigningKeyRotationRequested {
-            realm: realm_name.to_string(),
         });
     }
 }

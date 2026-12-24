@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 use serde::Deserialize;
@@ -13,7 +13,8 @@ use crate::webhook::{
     WebhookQuery,
 };
 
-use super::super::{extract_admin_auth, require_admin_permission, AdminAuth, AppState};
+use super::super::{AdminAuth, AppState};
+use super::gate::{Admin, RealmAdmin};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,17 +84,10 @@ fn parse_event_filters(
 }
 
 pub(super) async fn admin_list_webhooks(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(params): Query<WebhookListParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
     let engine = match require_webhook_engine(&state) {
         Ok(e) => e,
         Err(e) => return e.into_response(),
@@ -122,17 +116,10 @@ pub(super) async fn admin_list_webhooks(
 }
 
 pub(super) async fn admin_create_webhook(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<CreateWebhookBody>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
     let engine = match require_webhook_engine(&state) {
         Ok(e) => e,
         Err(e) => return e.into_response(),
@@ -194,17 +181,10 @@ pub(super) async fn admin_create_webhook(
 }
 
 pub(super) async fn admin_get_webhook(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
     let engine = match require_webhook_engine(&state) {
         Ok(e) => e,
         Err(e) => return e.into_response(),
@@ -233,18 +213,11 @@ pub(super) async fn admin_get_webhook(
 }
 
 pub(super) async fn admin_update_webhook(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<UpdateWebhookBody>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
     let engine = match require_webhook_engine(&state) {
         Ok(e) => e,
         Err(e) => return e.into_response(),
@@ -320,17 +293,10 @@ pub(super) async fn admin_update_webhook(
 }
 
 pub(super) async fn admin_delete_webhook(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
     let engine = match require_webhook_engine(&state) {
         Ok(e) => e,
         Err(e) => return e.into_response(),
@@ -360,18 +326,11 @@ pub(super) async fn admin_delete_webhook(
 }
 
 pub(super) async fn admin_list_webhook_deliveries(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Query(params): Query<DeliveryListParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
     let engine = match require_webhook_engine(&state) {
         Ok(e) => e,
         Err(e) => return e.into_response(),

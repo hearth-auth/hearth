@@ -58,6 +58,12 @@ func (a *AdminClient) api(ids ...string) *admin.Client {
 					return &ConfigurationError{Field: "id", Message: fmt.Sprintf("%q cannot be used in a URL path", id)}
 				}
 			}
+			if !isUUID(a.realmID) {
+				return &ConfigurationError{
+					Field:   "realmID",
+					Message: "the admin client needs the realm's UUID (GET /admin/realms, or the realm page of the console), not its name",
+				}
+			}
 			req.Header.Set("X-Realm-ID", a.realmID)
 			req.Header.Set("Authorization", "Bearer "+a.accessToken)
 			return nil

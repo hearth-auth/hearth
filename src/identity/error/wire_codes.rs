@@ -65,8 +65,9 @@ impl IdentityError {
             Self::RealmRestoreRunning | Self::RealmRestoreLost => {
                 Some("HEARTH_REALM_RESTORE_RUNNING")
             }
+            Self::RealmImportUnfinished => Some("HEARTH_REALM_IMPORT_UNFINISHED"),
 
-            Self::InvalidInput { .. } | Self::InvalidAttribute { .. } => {
+            Self::InvalidInput { .. } | Self::InvalidAttribute { .. } | Self::MfaCannotBeMet => {
                 Some("HEARTH_INVALID_INPUT")
             }
 
@@ -84,6 +85,7 @@ impl IdentityError {
             Self::DuplicateOrgSlug => Some("HEARTH_ORG_DUPLICATE_SLUG"),
 
             Self::InvitationInvalid => Some("HEARTH_INVITATION_INVALID"),
+            Self::InvitationRequiresSignIn => Some("HEARTH_INVITATION_REQUIRES_SIGN_IN"),
             Self::DuplicateInvitation => Some("HEARTH_INVITATION_DUPLICATE"),
 
             Self::ReservedSlug { .. } => Some("HEARTH_RESERVED_SLUG"),
@@ -96,7 +98,9 @@ impl IdentityError {
             Self::RegistrationRequiresInvitation => Some("HEARTH_REGISTRATION_REQUIRES_INVITATION"),
 
             Self::MagicLinkTokenInvalid => Some("HEARTH_MAGIC_LINK_INVALID"),
-            Self::VerificationTokenInvalid => Some("HEARTH_VERIFICATION_TOKEN_INVALID"),
+            Self::VerificationTokenInvalid | Self::RegistrationPasswordRequired => {
+                Some("HEARTH_VERIFICATION_TOKEN_INVALID")
+            }
             Self::PasswordResetTokenInvalid => Some("HEARTH_PASSWORD_RESET_TOKEN_INVALID"),
             Self::EmailChangeTokenInvalid => Some("HEARTH_EMAIL_CHANGE_TOKEN_INVALID"),
             Self::SilentAuthRateLimited => Some("HEARTH_SILENT_AUTH_RATE_LIMITED"),
@@ -145,8 +149,9 @@ impl IdentityError {
 
             Self::AgentNotFound => Some("agent_not_found"),
             Self::AgentRevoked => Some("agent_revoked"),
+            Self::AgentOwnerInactive => Some("agent_owner_inactive"),
             Self::AgentRateLimitExceeded => Some("agent_rate_limit_exceeded"),
-            Self::AgentCredentialNotFound => Some("agent_credential_not_found"),
+            Self::AgentNotReady { .. } => Some("agent_not_ready"),
 
             Self::Saml(e) => e.wire_error_code(),
 
@@ -162,6 +167,8 @@ impl IdentityError {
             Self::ApprovalRequestNotFound => Some("HEARTH_APPROVAL_REQUEST_NOT_FOUND"),
             Self::ApprovalRequestNotPending { .. } => Some("HEARTH_APPROVAL_REQUEST_NOT_PENDING"),
             Self::ApprovalRequestExpired => Some("HEARTH_APPROVAL_REQUEST_EXPIRED"),
+            Self::OperatorTurnTaken => Some("HEARTH_OPERATOR_CHANGE_CONFLICT"),
+            Self::NoLongerOperator => Some("HEARTH_NOT_AN_OPERATOR"),
             Self::AatScopeEscalation => Some("HEARTH_AAT_SCOPE_ESCALATION"),
             Self::AatChainBroken { .. } => Some("HEARTH_AAT_CHAIN_BROKEN"),
             Self::AatRevoked => Some("HEARTH_AAT_REVOKED"),
@@ -179,13 +186,16 @@ impl IdentityError {
                 Some(crate::storage::RetryClass::OutcomeUnknown) => {
                     Some("HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN")
                 }
-                _ => None,
+                Some(crate::storage::RetryClass::DiskFull) => Some("HEARTH_DISK_FULL"),
+                None => None,
             },
 
             Self::SigningError { .. }
             | Self::Serialization { .. }
             | Self::Internal { .. }
             | Self::ConfigInvalid { .. }
+            | Self::ConfigNotApplied { .. }
+            | Self::RealmMoveRefused { .. }
             | Self::AuditFailure { .. } => None,
         }
     }

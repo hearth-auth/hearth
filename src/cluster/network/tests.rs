@@ -9,9 +9,10 @@ mod recording_peer {
     use crate::cluster::peer_identity::PeerClaim;
     use crate::cluster::rpc::{
         raft_service_server::RaftService, AppendEntriesRequest, AppendEntriesResponse,
-        ForwardMembershipChangeRequest, ForwardMembershipChangeResponse, ForwardWriteRequest,
-        ForwardWriteResponse, GetNodeInfoRequest, GetNodeInfoResponse, InstallSnapshotRequest,
-        InstallSnapshotResponse, VoteRequest, VoteResponse,
+        ForwardAuditedWriteRequest, ForwardAuditedWriteResponse, ForwardMembershipChangeRequest,
+        ForwardMembershipChangeResponse, ForwardWriteRequest, ForwardWriteResponse,
+        GetNodeInfoRequest, GetNodeInfoResponse, InstallSnapshotRequest, InstallSnapshotResponse,
+        VoteRequest, VoteResponse,
     };
 
     #[derive(Default)]
@@ -53,6 +54,12 @@ mod recording_peer {
         ) -> Result<Response<ForwardWriteResponse>, Status> {
             Err(self.record("forward_write", &request))
         }
+        async fn forward_audited_write(
+            &self,
+            request: Request<ForwardAuditedWriteRequest>,
+        ) -> Result<Response<ForwardAuditedWriteResponse>, Status> {
+            Err(self.record("forward_audited_write", &request))
+        }
         async fn get_node_info(
             &self,
             request: Request<GetNodeInfoRequest>,
@@ -76,9 +83,10 @@ mod stamping_peer {
 
     use crate::cluster::rpc::{
         raft_service_server::RaftService, AppendEntriesRequest, AppendEntriesResponse,
-        FollowerStamp, ForwardMembershipChangeRequest, ForwardMembershipChangeResponse,
-        ForwardWriteRequest, ForwardWriteResponse, GetNodeInfoRequest, GetNodeInfoResponse,
-        InstallSnapshotRequest, InstallSnapshotResponse, VoteRequest, VoteResponse,
+        FollowerStamp, ForwardAuditedWriteRequest, ForwardAuditedWriteResponse,
+        ForwardMembershipChangeRequest, ForwardMembershipChangeResponse, ForwardWriteRequest,
+        ForwardWriteResponse, GetNodeInfoRequest, GetNodeInfoResponse, InstallSnapshotRequest,
+        InstallSnapshotResponse, VoteRequest, VoteResponse,
     };
     use crate::cluster::wire;
 
@@ -128,6 +136,12 @@ mod stamping_peer {
             _: Request<ForwardWriteRequest>,
         ) -> Result<Response<ForwardWriteResponse>, Status> {
             Err(Status::unimplemented("forward_write"))
+        }
+        async fn forward_audited_write(
+            &self,
+            _: Request<ForwardAuditedWriteRequest>,
+        ) -> Result<Response<ForwardAuditedWriteResponse>, Status> {
+            Err(Status::unimplemented("forward_audited_write"))
         }
         async fn get_node_info(
             &self,
@@ -322,10 +336,11 @@ async fn every_outgoing_rpc_carries_the_identity_metadata() {
         done: true,
     };
     let _ = client.install_snapshot(isr, option()).await;
-    let _ = factory
-        .leader_forwarder()
-        .forward(2, &addr, vec![], any_deadline(), Duration::from_secs(5))
-        .await;
+    let (forwarder, wait) = (factory.leader_forwarder(), Duration::from_secs(5));
+    for call in [ForwardedCall::Write, ForwardedCall::AuditedWrite] {
+        let sent = forwarder.forward(call, 2, &addr, vec![], any_deadline(), wait);
+        let _ = sent.await;
+    }
     let node_info = factory
         .node_info_client()
         .get(2, &addr, Duration::from_secs(5))
@@ -348,6 +363,8 @@ async fn every_outgoing_rpc_carries_the_identity_metadata() {
         cluster_id: Some(cluster_id),
         source: 1,
         target: 2,
+        store: None,
+        target_votes: false,
     });
     let seen = peer.seen.lock().unwrap().clone();
     let rpcs: Vec<_> = seen.iter().map(|(rpc, _)| *rpc).collect();
@@ -358,6 +375,7 @@ async fn every_outgoing_rpc_carries_the_identity_metadata() {
             "vote",
             "install_snapshot",
             "forward_write",
+            "forward_audited_write",
             "get_node_info",
             "forward_membership_change"
         ],
@@ -671,8 +689,8 @@ fn a_fitting_batch_is_untouched_and_a_huge_entry_travels_alone() {
     assert!(encode_bounded(&huge).unwrap().len() <= MAX_PEER_MESSAGE_BYTES);
 }
 
-#[test]
-fn a_removed_answer_to_get_node_info_tells_the_removal() {
+#[tokio::test]
+async fn a_removed_answer_to_get_node_info_tells_the_removal() {
     let removal = Arc::new(Removal::new(false));
     let client = HearthNetworkFactory::new(
         1,

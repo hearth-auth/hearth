@@ -15,6 +15,7 @@ from hearth.client import HearthClient
 from hearth.errors import (
     ConfigurationError,
     HearthError,
+    IntrospectionError,
 )
 
 from .signing import install_test_key, sign_jwt
@@ -46,7 +47,7 @@ class TestCheckPermission:
         )
 
     def test_allowed_true_when_server_returns_allowed(self, respx_mock):
-        respx_mock.post("http://localhost:8420/oauth/authorize").mock(
+        respx_mock.post("http://localhost:8420/realms/realm-1/oauth/authorize").mock(
             return_value=httpx.Response(200, json={"allowed": True})
         )
         c = self._client()
@@ -54,7 +55,7 @@ class TestCheckPermission:
         assert result.allowed is True
 
     def test_allowed_false_when_server_denies(self, respx_mock):
-        respx_mock.post("http://localhost:8420/oauth/authorize").mock(
+        respx_mock.post("http://localhost:8420/realms/realm-1/oauth/authorize").mock(
             return_value=httpx.Response(200, json={"allowed": False})
         )
         c = self._client()
@@ -62,7 +63,7 @@ class TestCheckPermission:
         assert result.allowed is False
 
     def test_fail_closed_on_http_error(self, respx_mock):
-        respx_mock.post("http://localhost:8420/oauth/authorize").mock(
+        respx_mock.post("http://localhost:8420/realms/realm-1/oauth/authorize").mock(
             return_value=httpx.Response(503, text="unavailable")
         )
         c = self._client()
@@ -70,12 +71,22 @@ class TestCheckPermission:
         assert result.allowed is False
 
     def test_fail_closed_on_network_error(self, respx_mock):
-        respx_mock.post("http://localhost:8420/oauth/authorize").mock(
+        respx_mock.post("http://localhost:8420/realms/realm-1/oauth/authorize").mock(
             side_effect=httpx.ConnectError("down")
         )
         c = self._client()
         result = c.check_permission("tok", "docs.write")
         assert result.allowed is False
+
+    def test_bad_request_is_config_error_not_denial(self, respx_mock):
+        # A 400 means the request is malformed (e.g. a misconfigured realm), not
+        # a decision; it must raise, not be hidden as a fail-closed denial.
+        respx_mock.post("http://localhost:8420/realms/realm-1/oauth/authorize").mock(
+            return_value=httpx.Response(400, json={"error": "bad realm"})
+        )
+        c = self._client()
+        with pytest.raises(ConfigurationError):
+            c.check_permission("tok", "docs.write")
 
     def test_forwards_organization_id(self, respx_mock):
         captured = {}
@@ -84,7 +95,7 @@ class TestCheckPermission:
             captured["body"] = json.loads(request.content)
             return httpx.Response(200, json={"allowed": True})
 
-        respx_mock.post("http://localhost:8420/oauth/authorize").mock(
+        respx_mock.post("http://localhost:8420/realms/realm-1/oauth/authorize").mock(
             side_effect=handler
         )
         c = self._client()
@@ -98,7 +109,7 @@ class TestCheckPermission:
             captured["body"] = json.loads(request.content)
             return httpx.Response(200, json={"allowed": True})
 
-        respx_mock.post("http://localhost:8420/oauth/authorize").mock(
+        respx_mock.post("http://localhost:8420/realms/realm-1/oauth/authorize").mock(
             side_effect=handler
         )
         c = self._client()
@@ -161,8 +172,10 @@ class TestIntrospect:
             return_value=httpx.Response(401, text="unauthorized")
         )
         c = self._client()
-        with pytest.raises(HearthError):
+        with pytest.raises(IntrospectionError) as exc:
             c.introspect("tok", client_id="cid", client_secret="sec")
+        assert isinstance(exc.value.cause, HearthError)
+        assert exc.value.cause.status_code == 401
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +267,7 @@ class TestWsgiMiddleware:
     def test_decision_allows_when_server_returns_allowed(self, respx_mock):
         from hearth.middleware import WsgiPermissionMiddleware
 
-        respx_mock.post("http://localhost:8420/oauth/authorize").mock(
+        respx_mock.post("http://localhost:8420/realms/realm-1/oauth/authorize").mock(
             return_value=httpx.Response(200, json={"allowed": True})
         )
         inner = MagicMock(return_value=[b"ok"])
@@ -268,7 +281,7 @@ class TestWsgiMiddleware:
     def test_decision_denies_on_network_error(self, respx_mock):
         from hearth.middleware import WsgiPermissionMiddleware
 
-        respx_mock.post("http://localhost:8420/oauth/authorize").mock(
+        respx_mock.post("http://localhost:8420/realms/realm-1/oauth/authorize").mock(
             side_effect=httpx.ConnectError("down")
         )
         inner = MagicMock(return_value=[b"ok"])
@@ -443,7 +456,7 @@ class TestAsgiMiddleware:
     async def test_decision_allows_when_server_allowed(self, respx_mock):
         from hearth.middleware import RequirePermissionMiddleware
 
-        respx_mock.post("http://localhost:8420/oauth/authorize").mock(
+        respx_mock.post("http://localhost:8420/realms/realm-1/oauth/authorize").mock(
             return_value=httpx.Response(200, json={"allowed": True})
         )
 
@@ -461,7 +474,7 @@ class TestAsgiMiddleware:
     async def test_decision_fail_closed_on_network_error(self, respx_mock):
         from hearth.middleware import RequirePermissionMiddleware
 
-        respx_mock.post("http://localhost:8420/oauth/authorize").mock(
+        respx_mock.post("http://localhost:8420/realms/realm-1/oauth/authorize").mock(
             side_effect=httpx.ConnectError("down")
         )
 

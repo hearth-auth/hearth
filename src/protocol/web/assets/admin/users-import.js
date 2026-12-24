@@ -36,7 +36,9 @@
       e.preventDefault();
       dropZone.classList.remove('border-ht-content-brand', 'bg-ht-surface-overlay');
       var f = e.dataTransfer.files[0];
-      if (f) handleFile(f);
+      if (!f) return;
+      fileInput.files = e.dataTransfer.files;
+      handleFile(f);
     });
 
     fileInput.addEventListener('change', function() {

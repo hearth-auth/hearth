@@ -35,6 +35,7 @@ fn oidc_config(realm_id: &RealmId, idp_id: &IdpId, name: &str) -> IdpConfig {
         portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
+        disabled: false,
         allow_new_users: false,
         apple: None,
         created_at: Timestamp::from_micros(0),
@@ -160,6 +161,7 @@ async fn confirm_link_ticket_cannot_be_replayed() {
         identity: ExternalIdentity {
             idp_id: idp.clone(),
             issuer: ISSUER.to_string(),
+            session_until: None,
             external_sub: "s".to_string(),
             email: "a@x.c".to_string(),
             email_verified: true,
@@ -317,6 +319,7 @@ async fn userinfo_display_name_with_html_is_preserved_verbatim() {
     let id = ExternalIdentity {
         idp_id: IdpId::generate(),
         issuer: ISSUER.to_string(),
+        session_until: None,
         external_sub: "42".to_string(),
         email: String::new(),
         email_verified: false,

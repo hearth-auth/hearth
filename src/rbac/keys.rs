@@ -10,6 +10,7 @@ pub(crate) const ROLE_NAME_PREFIX: &str = "rba:role:name:";
 pub(crate) const ROLE_LAST_USE_PREFIX: &str = "rba:role_use:";
 pub(crate) const GROUP_LAST_USE_PREFIX: &str = "rba:group_use:";
 pub(crate) const ROLE_HIERARCHY: &[u8] = b"rba:hierarchy:role";
+pub(crate) const OPERATOR_TURN: &[u8] = b"rba:operator_turn";
 pub(crate) const GROUP_HIERARCHY: &[u8] = b"rba:hierarchy:group";
 pub(crate) const GROUP_PREFIX: &str = "rba:group:";
 pub(crate) const GROUP_SLUG_PREFIX: &str = "rba:group:slug:";
@@ -24,6 +25,7 @@ pub(crate) const SCOPE_PREFIX: &str = "rba:scope:";
 pub(crate) const USER_PERM_PREFIX: &str = "rba:user_perm:";
 pub(crate) const USER_PERM_BY_PERM_PREFIX: &str = "rba:user_perm:by_perm:";
 pub(crate) const ORG_ROLE_PREFIX: &str = "rba:org_role:";
+pub(crate) const FIRST_ADMINISTRATOR: &[u8] = b"rba:first_administrator";
 
 pub(crate) fn encode_role(role_id: &RoleId) -> Vec<u8> {
     format!("{ROLE_PREFIX}{}", role_id.as_uuid()).into_bytes()

@@ -411,8 +411,8 @@ function initAttrRows() {
       if (!rows) return;
       const row = document.createElement('div');
       row.className = 'flex gap-2 items-center attr-row';
-      row.innerHTML = '<input type="text" name="attr_key" placeholder="key" class="input flex-1">'
-        + '<input type="text" name="attr_val" placeholder="value" class="input flex-1">'
+      row.innerHTML = '<input type="text" name="attr_key" placeholder="key" aria-label="Attribute key" class="input flex-1">'
+        + '<input type="text" name="attr_val" placeholder="value" aria-label="Attribute value" class="input flex-1">'
         + '<button type="button" data-remove-attr-row class="text-ht-content-muted hover:text-danger-fg text-sm px-2">\u2715</button>';
       rows.appendChild(row);
     }

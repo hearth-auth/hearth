@@ -1,9 +1,3 @@
-fn validate_oidc(oidc: &OidcYamlConfig, dev_mode: bool) -> Result<(), ConfigError> {
-    let mut issues = Vec::new();
-    super::validate_oidc_all(oidc, dev_mode, &mut issues);
-    first_error(issues)
-}
-
 fn validate_token(token: &TokenYamlConfig) -> Result<(), ConfigError> {
     let mut issues = Vec::new();
     super::validate_token_all(token, &mut issues);

@@ -134,7 +134,7 @@ func (c *Client) PollDeviceToken(ctx context.Context, deviceCode string) (*Token
 // 202 whether or not the email address is registered.  Any 202 response
 // succeeds without surfacing detail.  HTTP 429 raises *APIError.
 func (c *Client) RequestMagicLink(ctx context.Context, email string) error {
-	path := fmt.Sprintf("/v1/%s/auth/magic-link", c.realmID)
+	path := fmt.Sprintf("/v1/%s/auth/magic-link", c.realm)
 	body, err := json.Marshal(map[string]string{"email": email})
 	if err != nil {
 		return err
@@ -145,7 +145,6 @@ func (c *Client) RequestMagicLink(ctx context.Context, email string) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	c.setRealmHeader(req)
 
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -198,8 +197,8 @@ func (c *Client) postTokenRequest(ctx context.Context, endpoint string, body url
 
 // newFormRequest builds a form-encoded POST to the endpoint that discovery
 // advertises under endpoint. A request for the configured client carries its
-// secret, when it has one (RFC 6749 §2.3.1). X-Realm-ID goes only to a global endpoint (see
-// setRealmHeader).
+// secret, when it has one (RFC 6749 §2.3.1). The endpoint sits under the realm
+// issuer, so no X-Realm-ID is sent.
 func (c *Client) newFormRequest(ctx context.Context, endpoint string, body url.Values) (*http.Request, error) {
 	if c.clientSecret != "" && body.Get("client_id") == c.clientID {
 		body.Set("client_secret", c.clientSecret)
@@ -213,6 +212,5 @@ func (c *Client) newFormRequest(ctx context.Context, endpoint string, body url.V
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	c.setRealmHeader(req)
 	return req, nil
 }

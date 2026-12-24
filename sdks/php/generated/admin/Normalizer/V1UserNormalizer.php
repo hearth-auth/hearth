@@ -113,9 +113,21 @@ class V1UserNormalizer implements DenormalizerInterface, NormalizerInterface, De
             $object->setRequiredActions(null);
             unset($data['required_actions']);
         }
-        foreach ($data as $key => $value_1) {
-            if (preg_match('/.*/', (string) $key)) {
-                $object[$key] = $value_1;
+        if (\array_key_exists('attributes', $data) && $data['attributes'] !== null) {
+            $values_1 = new \Hearth\Generated\Admin\Runtime\JsonObject();
+            foreach ($data['attributes'] as $key => $value_1) {
+                $values_1[$key] = $value_1;
+            }
+            $object->setAttributes($values_1);
+            unset($data['attributes']);
+        }
+        elseif (\array_key_exists('attributes', $data) && $data['attributes'] === null) {
+            $object->setAttributes(null);
+            unset($data['attributes']);
+        }
+        foreach ($data as $key_1 => $value_2) {
+            if (preg_match('/.*/', (string) $key_1)) {
+                $object[$key_1] = $value_2;
             }
         }
         return $object;
@@ -154,9 +166,16 @@ class V1UserNormalizer implements DenormalizerInterface, NormalizerInterface, De
             }
             $dataArray['required_actions'] = $values;
         }
-        foreach ($data->additionalPropertyEntries() as $key => $value_1) {
-            if (preg_match('/.*/', (string) $key)) {
-                $dataArray[$key] = $value_1;
+        if ($data->isInitialized('attributes') && null !== $data->getAttributes()) {
+            $values_1 = new \Hearth\Generated\Admin\Runtime\JsonObject();
+            foreach ($data->getAttributes() as $key => $value_1) {
+                $values_1[$key] = $value_1;
+            }
+            $dataArray['attributes'] = $values_1;
+        }
+        foreach ($data->additionalPropertyEntries() as $key_1 => $value_2) {
+            if (preg_match('/.*/', (string) $key_1)) {
+                $dataArray[$key_1] = $value_2;
             }
         }
         return $dataArray;

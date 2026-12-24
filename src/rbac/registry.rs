@@ -1,10 +1,10 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::{ClaimProfile, RealmId};
+use crate::core::{ClaimMapping, ClaimProfile, ClaimSource};
 
 use super::chain::chain_levels;
 use super::resolve::MAX_ROLE_DEPTH;
@@ -49,6 +49,9 @@ pub const TIER1_CLAIMS: &[&str] = &[
     "actor",
     "email_verified",
     "phone_number_verified",
+    "token_type",
+    "fid",
+    "org_groups",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,6 +216,19 @@ pub struct RealmPermissionRegistry {
     pub claim_profile: Option<ClaimProfile>,
 }
 
+fn allowed_sources(mapping: &ClaimMapping) -> Result<(), &'static str> {
+    match (mapping.claim.as_str(), &mapping.source) {
+        (
+            "roles",
+            ClaimSource::RolesFromAssignments | ClaimSource::RoleSubset { .. } | ClaimSource::Omit,
+        )
+        | ("groups", ClaimSource::GroupsFromMemberships | ClaimSource::Omit) => Ok(()),
+        ("roles", _) => Err("roles_from_assignments, role_subset, omit"),
+        ("groups", _) => Err("groups_from_memberships, omit"),
+        _ => Ok(()),
+    }
+}
+
 impl RealmPermissionRegistry {
     pub fn validate(&self) -> Result<(), Vec<RegistryError>> {
         let mut errors: Vec<RegistryError> = Vec::new();
@@ -225,7 +241,8 @@ impl RealmPermissionRegistry {
 
         let role_ids: HashSet<&RoleId> = self.roles.iter().map(|r| &r.id).collect();
 
-        for bundle in &self.scopes {
+        let resource_bundles = self.protected_resources.iter().flat_map(|r| &r.scopes);
+        for bundle in self.scopes.iter().chain(resource_bundles) {
             if let Err(reason) = validate_bundle_name(&bundle.name) {
                 errors.push(RegistryError::InvalidScopeBundleName {
                     name: bundle.name.clone(),
@@ -243,30 +260,6 @@ impl RealmPermissionRegistry {
                         bundle_name: bundle.name.clone(),
                         permission: perm.to_string(),
                     });
-                }
-            }
-        }
-
-        for resource in &self.protected_resources {
-            for bundle in &resource.scopes {
-                if let Err(reason) = validate_bundle_name(&bundle.name) {
-                    errors.push(RegistryError::InvalidScopeBundleName {
-                        name: bundle.name.clone(),
-                        reason,
-                    });
-                }
-                if bundle.permissions.is_empty() {
-                    errors.push(RegistryError::EmptyScopeBundle {
-                        bundle_name: bundle.name.clone(),
-                    });
-                }
-                for perm in &bundle.permissions {
-                    if !declared_perms.contains(perm.as_str()) {
-                        errors.push(RegistryError::UndeclaredPermissionInBundle {
-                            bundle_name: bundle.name.clone(),
-                            permission: perm.to_string(),
-                        });
-                    }
                 }
             }
         }
@@ -303,6 +296,13 @@ impl RealmPermissionRegistry {
                     errors.push(RegistryError::ForbiddenClaimTarget {
                         claim: mapping.claim.clone(),
                     });
+                } else if let Err(allowed) = allowed_sources(mapping) {
+                    errors.push(RegistryError::InvalidClaimName {
+                        claim: mapping.claim.clone(),
+                        reason: format!(
+                            "it may only hold what the user has; allowed sources: {allowed}"
+                        ),
+                    });
                 } else if !TIER2_CLAIMS.contains(&mapping.claim.as_str()) {
                     if let Err(reason) = validate_tier3_claim_name(&mapping.claim) {
                         errors.push(RegistryError::InvalidClaimName {
@@ -320,12 +320,6 @@ impl RealmPermissionRegistry {
             Err(errors)
         }
     }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PermissionRegistry {
-    #[serde(default)]
-    pub realms: BTreeMap<RealmId, RealmPermissionRegistry>,
 }
 
 pub fn classify_scope_string(scope: &str) -> Option<ScopeKind> {
@@ -433,6 +427,30 @@ pub fn validate_tier3_claim_name(name: &str) -> Result<(), String> {
 
 fn is_claim_uri_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || "-._~:/?#[]@!$&'()*+,;=%".contains(c)
+}
+
+pub(crate) fn declared_roles_too_deep(
+    declared: &HashMap<&str, HashSet<&str>>,
+) -> Vec<RegistryError> {
+    let all = declared.len() + super::seed::SEED_ROLES.len();
+    let mut too_deep: Vec<RegistryError> = declared
+        .iter()
+        .filter(|(_, parents)| {
+            let Ok(above) = chain_levels::<_, Infallible>((*parents).clone(), all, |name| {
+                Ok(declared.get(name).map_or_else(
+                    || super::seed::seed_role_parents(name).to_vec(),
+                    |parents| parents.iter().copied().collect(),
+                ))
+            });
+            above.len() > MAX_ROLE_DEPTH && above.len() <= all
+        })
+        .map(|(name, _)| RegistryError::RoleParentDepthExceeded {
+            role_name: (*name).to_string(),
+            limit: MAX_ROLE_DEPTH,
+        })
+        .collect();
+    too_deep.sort_by_key(ToString::to_string);
+    too_deep
 }
 
 fn detect_role_cycles(roles: &[Role]) -> Vec<RegistryError> {

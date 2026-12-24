@@ -7,6 +7,7 @@ use hearth::core::{RealmId, UserId};
 use hearth::identity::{
     CleartextPassword, CreateUserRequest, IdentityError, ImportUserRequest, RegisterUserRequest,
     RegistrationPolicy, SessionContext, UpdateRealmRequest, UpdateUserRequest, UserStatus,
+    VerificationOrigin,
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
@@ -64,7 +65,10 @@ impl Rig {
                 },
             )
             .expect("register");
-        (registered.user_id, registered.verification_token)
+        (
+            registered.user_id,
+            registered.verification_token.expect("token"),
+        )
     }
 
     fn create(&self, email: &str) -> UserId {
@@ -139,7 +143,11 @@ async fn a_new_status_ends_what_was_set_before_the_address_was_verified() {
         assert!(!rig.opens(&user), "{steps:?}");
         assert!(
             matches!(
-                identity.verify_email_token(&rig.realm, &verification),
+                identity.verify_email_token_from(
+                    &rig.realm,
+                    &verification,
+                    VerificationOrigin::SameBrowser
+                ),
                 Err(IdentityError::VerificationTokenInvalid)
             ),
             "the verification link ended: {steps:?}"
@@ -213,7 +221,7 @@ async fn an_update_that_leaves_the_account_waiting_removes_nothing() {
     assert!(rig.opens(&user));
     rig.harness
         .identity()
-        .verify_email_token(&rig.realm, &verification)
+        .verify_email_token_from(&rig.realm, &verification, VerificationOrigin::SameBrowser)
         .expect("the verification link still works");
 }
 
@@ -239,7 +247,7 @@ async fn an_account_set_back_to_waiting_keeps_its_password_and_loses_its_open_li
 
     let (registered, verification) = rig.register();
     identity
-        .verify_email_token(&rig.realm, &verification)
+        .verify_email_token_from(&rig.realm, &verification, VerificationOrigin::SameBrowser)
         .expect("verify");
     rig.set_status(&registered, UserStatus::PendingVerification);
     rig.set_status(&registered, UserStatus::Active);

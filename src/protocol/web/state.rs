@@ -26,7 +26,6 @@ pub struct WebState {
     pub current_realm: Arc<RwLock<Option<RealmId>>>,
     pub config_warnings: Vec<EnvVarWarning>,
     pub orphaned_realms: Vec<crate::config::reconcile::OrphanRecord>,
-    pub migration_records: Vec<crate::config::reconcile::MigrationHistoryRecord>,
     pub email_is_log_transport: bool,
     pub product_name: String,
     pub logo_url: String,
@@ -40,6 +39,7 @@ pub struct WebState {
     pub realm_theme_etags: HashMap<String, String>,
     pub trusted_proxies: crate::core::TrustedProxies,
     pub reload_notify: Option<Arc<tokio::sync::Notify>>,
+    pub config_status: Option<Arc<crate::config::reconcile::ConfigStatus>>,
     pub default_realm_name: Option<String>,
     pub config_path: Option<PathBuf>,
     pub federation_http: Option<Arc<dyn crate::identity::federation::FederationHttpTransport>>,
@@ -83,6 +83,21 @@ impl WebState {
         ))
     }
 
+    pub(crate) fn operators<'a>(
+        &'a self,
+        identity: &'a IdentityFacade,
+        realm_id: &'a crate::core::RealmId,
+        admin: &'a super::auth::UiSession,
+    ) -> crate::protocol::operator_turn::Operators<'a> {
+        crate::protocol::operator_turn::Operators {
+            identity,
+            rbac: self.rbac.as_ref(),
+            realm_id,
+            actor: Some(&admin.user_id),
+            audit: None,
+        }
+    }
+
     #[must_use]
     pub fn identity_as(&self, admin: &super::auth::UiSession) -> IdentityFacade {
         self.identity.acting_as(admin.as_admin())
@@ -116,7 +131,6 @@ impl WebState {
             current_realm: Arc::new(RwLock::new(None)),
             config_warnings: Vec::new(),
             orphaned_realms: Vec::new(),
-            migration_records: Vec::new(),
             email_is_log_transport: false,
             product_name: "Hearth".to_string(),
             logo_url: DEFAULT_LOGO_URL.to_string(),
@@ -130,6 +144,7 @@ impl WebState {
             realm_theme_etags: HashMap::new(),
             trusted_proxies: crate::core::TrustedProxies::default(),
             reload_notify: None,
+            config_status: None,
             default_realm_name: None,
             config_path: None,
             federation_http: None,
@@ -194,15 +209,6 @@ impl WebState {
         records: Vec<crate::config::reconcile::OrphanRecord>,
     ) -> Self {
         self.orphaned_realms = records;
-        self
-    }
-
-    #[must_use]
-    pub fn with_migration_records(
-        mut self,
-        records: Vec<crate::config::reconcile::MigrationHistoryRecord>,
-    ) -> Self {
-        self.migration_records = records;
         self
     }
 
@@ -278,6 +284,15 @@ impl WebState {
     #[must_use]
     pub fn with_reload_notify(mut self, notify: Arc<tokio::sync::Notify>) -> Self {
         self.reload_notify = Some(notify);
+        self
+    }
+
+    #[must_use]
+    pub fn with_config_status(
+        mut self,
+        status: Arc<crate::config::reconcile::ConfigStatus>,
+    ) -> Self {
+        self.config_status = Some(status);
         self
     }
 

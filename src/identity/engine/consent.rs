@@ -10,13 +10,13 @@ use crate::identity::oidc::OAuthClient;
 use crate::identity::prelude::*;
 use crate::identity::types::{
     canonicalize_scopes, ConsentDisclosure, ConsentGrant, ConsentKey, ConsentListEntry,
-    ConsentRecord, ConsentState, ScopesByResource,
+    ConsentPreview, ConsentRecord, ConsentState, ScopesByResource,
 };
 
 use super::EmbeddedIdentityEngine;
 
 impl EmbeddedIdentityEngine {
-    fn find_consent(
+    pub(super) fn find_consent(
         &self,
         realm_id: &RealmId,
         client: &OAuthClient,
@@ -54,7 +54,7 @@ impl EmbeddedIdentityEngine {
             .cloned()
             .collect();
         let granted: BTreeSet<String> = scopes.iter().cloned().collect();
-        let overrides = self.claim_profile_overrides(realm_id);
+        let overrides = self.claim_profile_overrides(realm_id)?;
         let claims: BTreeSet<String> = released_claim_targets(&overrides, client, &granted)
             .into_iter()
             .map(|(claim, target)| format!("{claim}@{}", target.as_str()))
@@ -179,6 +179,12 @@ impl EmbeddedIdentityEngine {
         Err(IdentityError::RefreshConsentRequired)
     }
 
+    fn parse_consent(bytes: &[u8]) -> Result<ConsentRecord, IdentityError> {
+        serde_json::from_slice(bytes).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })
+    }
+
     fn delete_consent_rows(
         &self,
         realm_id: &RealmId,
@@ -246,12 +252,32 @@ impl ConsentEngine for EmbeddedIdentityEngine {
         self.storage
             .get(realm_id, &keys::encode_consent_key(key))
             .map_err(Self::storage_err)?
-            .map(|bytes| {
-                serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })
-            })
+            .map(|bytes| Self::parse_consent(&bytes))
             .transpose()
+    }
+
+    fn consent_preview(
+        &self,
+        realm_id: &RealmId,
+        key: &ConsentKey,
+        scopes: &[String],
+    ) -> Result<ConsentPreview, IdentityError> {
+        let client = self
+            .get_client(realm_id, &key.client_id)?
+            .ok_or(IdentityError::ClientNotFound)?;
+        let resource = key.resource.as_ref();
+        let of = |scopes: &[String]| self.consent_disclosure(realm_id, &client, scopes, resource);
+        Ok(ConsentPreview {
+            scopes: scopes
+                .iter()
+                .map(|scope| {
+                    let alone = of(std::slice::from_ref(scope))?;
+                    Ok((scope.clone(), alone.permissions))
+                })
+                .collect::<Result<_, IdentityError>>()?,
+            claims: of(scopes)?.claims,
+            held: self.find_consent(realm_id, &client, key)?,
+        })
     }
 
     fn grant_consent(
@@ -266,36 +292,37 @@ impl ConsentEngine for EmbeddedIdentityEngine {
         let disclosure =
             self.consent_disclosure(realm_id, &client, &grant.scopes, key.resource.as_ref())?;
         let now = self.clock.now();
-        let record = match self.get_consent(realm_id, key)? {
-            Some(mut rec) => {
-                let mut all = rec.granted_scopes.clone();
-                all.extend(grant.scopes.iter().cloned());
-                rec.granted_scopes = canonicalize_scopes(all);
-                rec.disclosure.merge(&disclosure);
-                rec.updated_at = now;
-                rec.granted_by = key.user_id.clone();
-                rec.granted_via = grant.via;
-                rec
+        let row_key = keys::encode_consent_key(key);
+        let record = loop {
+            let unchanged = self.row_as_seen(realm_id, row_key.clone())?;
+            let mut record = match unchanged.expected.as_deref() {
+                Some(bytes) => Self::parse_consent(bytes)?,
+                None => ConsentRecord {
+                    user_id: key.user_id.clone(),
+                    client_id: key.client_id.clone(),
+                    context_oid: key.org_id.clone(),
+                    resource: key.resource.as_ref().map(|r| r.as_str().to_string()),
+                    granted_scopes: Vec::new(),
+                    disclosure: disclosure.clone(),
+                    granted_at: now,
+                    updated_at: now,
+                    granted_by: key.user_id.clone(),
+                    granted_via: grant.via,
+                },
+            };
+            record.granted_scopes.extend(grant.scopes.iter().cloned());
+            record.granted_scopes = canonicalize_scopes(record.granted_scopes);
+            record.disclosure.merge(&disclosure);
+            record.updated_at = now;
+            record.granted_by = key.user_id.clone();
+            record.granted_via = grant.via;
+            let bytes = serde_json::to_vec(&record).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+            if self.write_if(realm_id, &[unchanged], &[(row_key.clone(), bytes)], &[])? {
+                break record;
             }
-            None => ConsentRecord {
-                user_id: key.user_id.clone(),
-                client_id: key.client_id.clone(),
-                context_oid: key.org_id.clone(),
-                resource: key.resource.as_ref().map(|r| r.as_str().to_string()),
-                granted_scopes: canonicalize_scopes(grant.scopes.clone()),
-                disclosure,
-                granted_at: now,
-                updated_at: now,
-                granted_by: key.user_id.clone(),
-                granted_via: grant.via,
-            },
         };
-        let bytes = serde_json::to_vec(&record).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(realm_id, &keys::encode_consent_key(key), &bytes)
-            .map_err(Self::storage_err)?;
         let metadata = consent_row_metadata(key).with(&audit_metadata::GrantedVia {
             granted_via: grant.via,
         });
@@ -374,6 +401,7 @@ impl ConsentEngine for EmbeddedIdentityEngine {
         client_id: &ClientId,
         actor: &Actor,
     ) -> Result<usize, IdentityError> {
+        let _ending = crate::storage::ending_access();
         let prefix = keys::encode_consent_prefix_for_client(user_id, client_id);
         let deleted = self.delete_consent_rows(realm_id, &prefix, actor)?;
         if deleted == 0 {
@@ -388,6 +416,7 @@ impl ConsentEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<usize, IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         self.delete_user_consents(realm_id, user_id)
     }

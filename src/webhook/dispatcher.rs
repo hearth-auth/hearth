@@ -1,15 +1,15 @@
+use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Arc;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
-use tokio::sync::{broadcast, Semaphore};
+use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 use tracing::{debug, error, info, warn};
 
 use crate::audit::AuditEvent;
-use crate::core::{Clock, Timestamp, WebhookDeliveryId};
+use crate::core::{Clock, LockUnpoisoned, RealmId, Timestamp, WebhookDeliveryId};
 
 use super::engine::make_delivery;
 use super::types::{
@@ -22,10 +22,70 @@ type HmacSha256 = Hmac<Sha256>;
 
 pub const WEBHOOK_REPLAY_WINDOW_SECS: i64 = 300;
 
-const MAX_CONCURRENT_DELIVERIES: usize = 64;
+const SHARED_DELIVERIES: usize = 48;
+const RESERVED_DELIVERIES: usize = 16;
+const RESERVED_PER_REALM: usize = 2;
 
-static DELIVERY_PERMITS: LazyLock<Semaphore> =
-    LazyLock::new(|| Semaphore::new(MAX_CONCURRENT_DELIVERIES));
+static SHARED_PERMITS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(SHARED_DELIVERIES));
+static RESERVED_PERMITS: LazyLock<Semaphore> =
+    LazyLock::new(|| Semaphore::new(RESERVED_DELIVERIES));
+static REALM_SHARES: LazyLock<Mutex<HashMap<RealmId, Arc<Semaphore>>>> =
+    LazyLock::new(Mutex::default);
+
+static SLOW_REALMS: LazyLock<Mutex<HashSet<RealmId>>> = LazyLock::new(Mutex::default);
+
+const SLOW_DELIVERY: Duration = CONNECT_TIMEOUT;
+
+struct DeliveryPlace {
+    _place: Option<SemaphorePermit<'static>>,
+    _realm_share: Option<OwnedSemaphorePermit>,
+    realm_id: RealmId,
+    since: tokio::time::Instant,
+}
+
+impl Drop for DeliveryPlace {
+    fn drop(&mut self) {
+        let mut slow = SLOW_REALMS.lock_unpoisoned();
+        if self.since.elapsed() >= SLOW_DELIVERY {
+            slow.insert(self.realm_id.clone());
+        } else {
+            slow.remove(&self.realm_id);
+        }
+    }
+}
+
+fn realm_share(realm_id: &RealmId) -> Arc<Semaphore> {
+    let mut shares = REALM_SHARES.lock_unpoisoned();
+    shares.retain(|_, share| Arc::strong_count(share) > 1);
+    Arc::clone(
+        shares
+            .entry(realm_id.clone())
+            .or_insert_with(|| Arc::new(Semaphore::new(RESERVED_PER_REALM))),
+    )
+}
+
+async fn delivery_place(realm_id: &RealmId) -> DeliveryPlace {
+    let reserved = async {
+        let share = realm_share(realm_id).acquire_owned().await;
+        let place = RESERVED_PERMITS.acquire().await;
+        if SLOW_REALMS.lock_unpoisoned().contains(realm_id) {
+            drop((place, share));
+            return std::future::pending().await;
+        }
+        (place, share)
+    };
+    let (place, share) = tokio::select! {
+        biased;
+        place = SHARED_PERMITS.acquire() => (place, None),
+        (place, share) = reserved => (place, share.ok()),
+    };
+    DeliveryPlace {
+        _place: place.ok(),
+        _realm_share: share,
+        realm_id: realm_id.clone(),
+        since: tokio::time::Instant::now(),
+    }
+}
 
 pub type AuditEventSender = broadcast::Sender<AuditEvent>;
 pub type AuditEventReceiver = broadcast::Receiver<AuditEvent>;
@@ -186,6 +246,7 @@ async fn deliver_with_retry(
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
+        let place = delivery_place(&event.realm_id).await;
         let Some(sub) = webhook_now(&engine, &pending).await else {
             return;
         };
@@ -200,7 +261,7 @@ async fn deliver_with_retry(
         let body_clone = body.clone();
 
         let result = {
-            let _permit = DELIVERY_PERMITS.acquire().await;
+            let _place = place;
             tokio::task::spawn_blocking(move || {
                 deliver_once(
                     &url,
@@ -399,22 +460,83 @@ mod tests {
         assert_eq!(WEBHOOK_REPLAY_WINDOW_SECS, 300);
     }
 
-    #[tokio::test]
-    async fn delivery_permits_are_a_finite_pool() {
-        assert_eq!(
-            DELIVERY_PERMITS.available_permits(),
-            MAX_CONCURRENT_DELIVERIES
-        );
-        let all = DELIVERY_PERMITS
-            .acquire_many(u32::try_from(MAX_CONCURRENT_DELIVERIES).expect("bound fits u32"))
+    async fn every_place() -> (SemaphorePermit<'static>, SemaphorePermit<'static>) {
+        let count = |n: usize| u32::try_from(n).expect("bound fits u32");
+        let shared = SHARED_PERMITS
+            .acquire_many(count(SHARED_DELIVERIES))
             .await
             .expect("the pool is never closed");
+        let reserved = RESERVED_PERMITS
+            .acquire_many(count(RESERVED_DELIVERIES))
+            .await
+            .expect("the pool is never closed");
+        (shared, reserved)
+    }
+
+    async fn within_a_moment(realm: &RealmId) -> Option<DeliveryPlace> {
+        tokio::time::timeout(Duration::from_millis(200), delivery_place(realm))
+            .await
+            .ok()
+    }
+
+    #[tokio::test]
+    async fn delivery_places_are_a_finite_pool() {
+        assert_eq!(SHARED_DELIVERIES + RESERVED_DELIVERIES, 64);
+        let realm = RealmId::generate();
+        let all = every_place().await;
         assert!(
-            DELIVERY_PERMITS.try_acquire().is_err(),
+            within_a_moment(&realm).await.is_none(),
             "a 65th concurrent delivery must not be admitted"
         );
         drop(all);
-        assert!(DELIVERY_PERMITS.try_acquire().is_ok());
+        assert!(within_a_moment(&realm).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn one_realm_cannot_take_the_places_of_the_others() {
+        let busy = RealmId::generate();
+        let mut held = Vec::new();
+        while let Some(place) = within_a_moment(&busy).await {
+            held.push(place);
+            assert!(held.len() <= 64, "more deliveries at once than the bound");
+        }
+        assert_eq!(held.len(), SHARED_DELIVERIES + RESERVED_PER_REALM);
+        let _queue: Vec<_> = (0..200)
+            .map(|_| {
+                let busy = busy.clone();
+                tokio::spawn(async move { delivery_place(&busy).await })
+            })
+            .collect();
+        tokio::task::yield_now().await;
+
+        assert!(
+            within_a_moment(&RealmId::generate()).await.is_some(),
+            "a delivery of another realm waits behind the busy one"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_realm_with_a_slow_receiver_leaves_the_kept_places_to_the_others() {
+        let realm = RealmId::generate();
+        let deliver_for = async |time| {
+            let place = within_a_moment(&realm).await.expect("a free place");
+            tokio::time::advance(time).await;
+            drop(place);
+        };
+        let only_kept_places_left = async || {
+            let shared = SHARED_PERMITS
+                .acquire_many(u32::try_from(SHARED_DELIVERIES).expect("bound fits u32"))
+                .await
+                .expect("the pool is never closed");
+            let place = within_a_moment(&realm).await;
+            drop(shared);
+            place.is_some()
+        };
+
+        deliver_for(SLOW_DELIVERY).await;
+        assert!(!only_kept_places_left().await, "the realm is slow");
+        deliver_for(Duration::from_millis(100)).await;
+        assert!(only_kept_places_left().await, "the realm answers again");
     }
 
     #[derive(Clone)]
@@ -568,11 +690,7 @@ mod tests {
         });
         let clock = Arc::new(crate::core::SystemClock) as Arc<dyn Clock>;
 
-        let hog = DELIVERY_PERMITS
-            .acquire_many(u32::try_from(MAX_CONCURRENT_DELIVERIES).expect("bound fits u32"))
-            .await
-            .expect("the pool is never closed");
-        assert_eq!(DELIVERY_PERMITS.available_permits(), 0);
+        let hog = every_place().await;
 
         let pending = PendingDelivery {
             webhook_id: sub.id.clone(),

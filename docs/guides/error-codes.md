@@ -72,9 +72,15 @@ header. See the
 
 | Code | Meaning |
 |------|---------|
-| `HEARTH_CLUSTER_UNAVAILABLE` | The cluster could not serve the request right now (no Raft leader reachable, the leader at its forwarding limit, or this node's reads fenced by replication lag), or a single node could not take another write (`storage.max_writes_in_flight` writes already in progress). Nothing was written — retry after `Retry-After`. |
-| `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | A write may or may not have been applied (the connection to the leader was lost mid-call, or it committed but this node has not applied it yet). Re-read before retrying. |
+| `HEARTH_CLUSTER_UNAVAILABLE` | The cluster could not serve the request right now (no Raft leader reachable, the leader at its forwarding limit, or this node's reads fenced by replication lag), or a single node could not take another write (`storage.max_writes_in_flight` writes already in progress). The request wrote nothing — retry after `Retry-After`. |
+| `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | A write may or may not have been applied (the connection to the leader was lost mid-call, it committed but this node has not applied it yet, or the request had made a write before the server could not go on). Re-read before retrying. |
 | `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN` | A membership change was proposed and its commit was not confirmed in time (the leader changed, or the call timed out). Read `GET /admin/cluster/members` before retrying. |
+
+### Disk Space
+
+| Code | Meaning |
+|------|---------|
+| `HEARTH_DISK_FULL` | The volume of the data directory is almost full, so the server stores no new data. Answers `503 Service Unavailable` with a `Retry-After` header. Nothing was written. Reads, sign-outs, revocations and deletions still work. See [Data disk almost full](./disaster-recovery.md#data-disk-almost-full). |
 
 ### Cluster Membership
 
@@ -123,8 +129,15 @@ whose target state already holds is not refused: it answers success.
 |------|---------|
 | `HEARTH_REALM_SUSPENDED` | Realm is suspended; all operations are denied. |
 | `HEARTH_REALM_RESTORE_RUNNING` | Suspend, unsuspend or permanent deletion was requested while a backup restore works on the realm. Wait until the restore ends, or two minutes after its node stopped. Returned as `409`. |
+| `HEARTH_REALM_IMPORT_UNFINISHED` | Unsuspend was requested for a realm whose `hearth migrate` import did not finish. Run the same import again, or take the realm out of `hearth.yaml`, reload Hearth and delete the realm. Returned as `409`. |
 | `HEARTH_REALM_ARCHIVED` | Suspend or unsuspend was requested for a realm that is archived or being deleted; those realms follow `hearth.yaml` only. Returned as `409`. |
 | `HEARTH_REALM_NOT_ARCHIVED` | Permanent deletion was requested for a realm that is not archived. Remove it from `hearth.yaml` and restart to archive it first. Returned as `409`. |
+
+### Agents
+
+| Code | Meaning |
+|------|---------|
+| `agent_not_ready` | The agent was reactivated, or its owner enabled again, less than 60 seconds after the stop, and it cannot get a token yet. Returned as `503 temporarily_unavailable` with `Retry-After`; send the request again after that many seconds. |
 
 ### Input Validation
 
@@ -157,6 +170,7 @@ whose target state already holds is not refused: it answers success.
 | Code | Meaning |
 |------|---------|
 | `HEARTH_INVITATION_INVALID` | Invitation is invalid, expired, or already used. |
+| `HEARTH_INVITATION_REQUIRES_SIGN_IN` | The invited address has an account. Sign in to that account, then open the invitation link. |
 | `HEARTH_INVITATION_DUPLICATE` | An invitation for this email already exists. |
 
 ### Self-Service Registration
@@ -206,6 +220,7 @@ whose target state already holds is not refused: it answers success.
 | `HEARTH_SAML_INVALID` | SAML message is invalid (parse, signature, replay, audience, or destination check). |
 | `HEARTH_SAML_METADATA_FETCH_FAILED` | Fetching SAML IdP metadata failed. |
 | `HEARTH_SAML_ENTITY_NOT_FOUND` | SAML entity (SP or IdP) is not registered for this realm. |
+| `HEARTH_SAML_KEY_STEP` | The step does not fit the state of the realm's SAML signing key: there is no key yet, no new key waits, or one waits already. |
 
 ### SCIM
 

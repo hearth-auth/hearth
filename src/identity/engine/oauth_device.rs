@@ -280,7 +280,7 @@ impl EmbeddedIdentityEngine {
             &resolved.granted_scopes.iter().cloned().collect(),
             None,
             ClaimTarget::IdToken,
-        );
+        )?;
         validate_claim_payload(ClaimTarget::IdToken, &roles, &groups, &permissions)?;
         super::oauth_token::insert_auth_time(
             &mut custom,
@@ -332,6 +332,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
     ) -> Result<crate::identity::oidc::DeviceAuthorizationResponse, IdentityError> {
         use crate::identity::oidc::{DeviceCodeStatus, StoredDeviceCode};
 
+        self.require_active_realm(realm_id)?;
         let client_key = keys::encode_oauth_client(&request.client_id);
         let client_bytes = self
             .storage

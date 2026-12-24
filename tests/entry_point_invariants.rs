@@ -63,6 +63,14 @@ const fn ep(
 }
 
 const WEB: &str = "src/protocol/web/routes.rs";
+const DEV_BOOTSTRAP: &str = "POST /admin/bootstrap admin_bootstrap";
+
+const FILES_WITH_AN_OWN_ADMIN_CHECK: [&str; 3] = [
+    "src/protocol/http/admin/gate.rs",
+    "src/protocol/http/auth.rs",
+    "src/protocol/scim/auth.rs",
+];
+
 const OPEN_CONSOLE_PAGES: [&str; 14] = [
     "GET /admin closure",
     "GET /admin/admin-users/new admin_admin_user_create_alias",
@@ -126,7 +134,8 @@ const ENTRY_POINTS: &[EntryPoint] = &[
     ep("aat-issue", ADVANCED, ("POST", "/v1/aats", "issue_aat"), "/v1/aats", Token, Always),
     ep("aat-derive", ADVANCED, ("POST", "/v1/aats/derive", "derive_aat"), "/v1/aats/derive", Token, Always),
     ep("transaction-token", ADVANCED, ("POST", "/v1/transaction-tokens", "issue_transaction_token"), "/v1/transaction-tokens", Token, Always),
-    ep("agent-api-key", AGENTS, ("POST", "/v1/agents/{id}/credentials/keys", "create_api_key"), "/v1/agents/{id}/credentials/keys", Credential, Always),
+    ep("agent-create", AGENTS, ("POST", "/v1/agents", "create_agent"), "/v1/agents", Credential, Always),
+    ep("agent-secret", AGENTS, ("POST", "/v1/agents/{id}/login/secret", "issue_secret"), "/v1/agents/{id}/login/secret", Credential, Always),
     ep("admin-api-token", WEB, ("POST", "/admin/api-tokens", "admin_api_token_issue"), "/ui/admin/api-tokens", Credential, Always),
     ep("dev-console-sign-in", DEV_CONSOLE, ("POST", "/dev/sign-in/{account}", "sign_in"), "/ui/dev/sign-in/{account}", Session, DevEndpoints),
     ep("dev-bootstrap", HTTP, ("POST", "/admin/bootstrap", "admin_bootstrap"), "/admin/bootstrap", Token, DevEndpoints),
@@ -186,6 +195,22 @@ const CLI_NON_ISSUING: &[(&str, &str)] = &[
     ),
     ("RealmAction::Create", "creates a realm"),
     (
+        "RealmAction::Delete",
+        "deletes an archived realm with a token it is given",
+    ),
+    (
+        "RealmAction::MoveUsers",
+        "moves the users of a realm with a token it is given; signs no token",
+    ),
+    (
+        "RealmAction::CopyUsers",
+        "copies the users of a realm with a token it is given; signs no token",
+    ),
+    (
+        "RealmAction::RotateSigningKey",
+        "rotates a realm's key with a token it is given; signs no token",
+    ),
+    (
         "ConfigAction::Reload",
         "asks a running server to reload its config",
     ),
@@ -197,6 +222,10 @@ const CLI_NON_ISSUING: &[(&str, &str)] = &[
     (
         "AppAction::Create",
         "registers a client; tokens for it come only from /token",
+    ),
+    (
+        "AdminAction::Create",
+        "creates an account and a link that sets its password; a session comes only from a sign-in",
     ),
     ("ClusterAction::Members", "group"),
     (
@@ -240,9 +269,11 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /realms/{id} admin_get_realm",
             "PATCH /realms/{id} admin_update_realm",
             "DELETE /realms/{id} admin_delete_realm",
+            "POST /realms/{id}/replace-saml-key admin_replace_saml_key",
             "POST /realms/{id}/rotate-signing-key admin_rotate_realm_signing_key",
             "POST /realms/{id}/suspend admin_suspend_realm",
             "POST /realms/{id}/unsuspend admin_unsuspend_realm",
+            "POST /realms/{id}/move-users admin_move_realm_users",
             "GET /realms/{id}/branding admin_get_realm_branding",
             "PATCH /realms/{id}/branding admin_refuse_realm_setting",
             "GET /realms/{id}/email-templates admin_list_realm_email_templates",
@@ -332,15 +363,14 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         &[
             "GET /.well-known/agent.json agent_card",
             "GET /v1/agents list_agents",
-            "POST /v1/agents create_agent",
             "GET /v1/agents/{id} get_agent",
             "PATCH /v1/agents/{id} update_agent",
             "DELETE /v1/agents/{id} delete_agent",
             "POST /v1/agents/{id}/suspend suspend_agent",
             "POST /v1/agents/{id}/reactivate reactivate_agent",
             "POST /v1/agents/{id}/revoke revoke_agent",
-            "GET /v1/agents/{id}/credentials list_credentials",
-            "DELETE /v1/agents/{id}/credentials/{cred_id} revoke_credential",
+            "GET /v1/agents/{id}/login get_login",
+            "PATCH /v1/agents/{id}/login update_login",
         ],
     ),
     (
@@ -425,7 +455,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
     (
         "src/protocol/http/users.rs",
         &[
-            "POST /users create_user",
+            "POST /users create_user_over_api",
         ],
     ),
     (
@@ -553,6 +583,10 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /account/consents/revoke-all revoke_all_consents",
             "POST /account/applications/revoke-all revoke_all_consents",
             "POST /account/consents/{client_id}/revoke revoke_consent",
+            "GET /account/approvals approvals_index",
+            "GET /account/approvals/{request_id} approval_detail",
+            "POST /account/approvals/{request_id}/approve approve",
+            "POST /account/approvals/{request_id}/deny deny",
             "POST /account/applications/{client_id}/revoke revoke_consent",
             "GET /consent/delegations delegations_index",
             "POST /consent/delegations/{delegation_id}/revoke revoke_delegation",
@@ -705,6 +739,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /favicon.ico serve_favicon",
             "GET /favicon.svg serve_favicon",
             "GET /required-action/VERIFY_EMAIL/confirm verify_email_confirm",
+            "POST /required-action/VERIFY_EMAIL verify_email_send_again",
             "GET /required-action/UPDATE_PASSWORD update_password_page",
             "POST /required-action/ENROLL_EMAIL_OTP/send enroll_email_otp_send",
             "POST /required-action/enroll-mfa/passkey/begin passkey_begin",
@@ -938,7 +973,7 @@ fn walk_routes() -> Vec<FoundRoute> {
 }
 
 fn walk_cli_variants() -> Vec<String> {
-    let src = ["src/cli/args.rs", "src/cluster_cli.rs"]
+    let src = ["src/cli/args.rs", "src/cluster_cli.rs", "src/realm_cli.rs"]
         .map(|file| {
             std::fs::read_to_string(repo_root().join(file))
                 .unwrap_or_else(|e| panic!("read {file}: {e}"))
@@ -1124,7 +1159,8 @@ fn every_admin_route_takes_the_admin_check() {
             if under_admin && !takes_the_console_check(&sources, &route.handler) {
                 open_pages.insert(key);
             }
-        } else if (under_admin || route.file.starts_with("src/protocol/http/admin"))
+        } else if (under_admin || admin_routes::is_admin_route(&route))
+            && key != DEV_BOOTSTRAP
             && !takes_the_admin_check(&sources, &route.handler)
         {
             unchecked.insert(key);
@@ -1145,6 +1181,21 @@ fn every_admin_route_takes_the_admin_check() {
         [] as [&String; 0],
         "these routes take the check now, or are gone: delete them from \
          structure/admin-check.baseline"
+    );
+    let own_check: BTreeSet<_> = files
+        .iter()
+        .zip(&sources)
+        .filter(|(_, source)| source.contains("extract_admin_auth("))
+        .map(|(file, _)| {
+            let path = file.strip_prefix(repo_root()).expect("in the repository");
+            path.to_str().expect("utf8").to_string()
+        })
+        .collect();
+    assert_eq!(
+        own_check,
+        FILES_WITH_AN_OWN_ADMIN_CHECK.map(str::to_string).into(),
+        "files that check the token of an admin by themselves: take \
+         Admin<Permission, RealmRule> (src/protocol/http/admin/gate.rs) instead"
     );
     let open: BTreeSet<String> = OPEN_CONSOLE_PAGES.map(str::to_string).into();
     assert_eq!(
@@ -1268,7 +1319,8 @@ const AGENT_TOKENS: &[&str] = &[
     "aat-issue",
     "aat-derive",
     "transaction-token",
-    "agent-api-key",
+    "agent-create",
+    "agent-secret",
 ];
 
 const BROKEN: &[(&str, &str)] = &[];
@@ -1336,10 +1388,6 @@ const MACHINE_GRANTS: &[&str] = &[
 ];
 
 const TRACKED: &[(&str, Invariant, &str)] = &[
-    ("aat-issue", Invariant::UserStatus, "#770"),
-    ("aat-derive", Invariant::UserStatus, "#770"),
-    ("transaction-token", Invariant::UserStatus, "#770"),
-    ("agent-api-key", Invariant::UserStatus, "#770"),
     ("token[authorization_code]", Invariant::MfaPolicy, "#767"),
     (
         "token[authorization_code, org]",
@@ -1657,8 +1705,8 @@ const GIVING_WRITES: [&str; 9] = [
 const CONSOLE_HELPERS: [&str; 4] = [
     "src/protocol/web/admin/onboarding.rs grant_onboarding_realm_admin",
     "src/protocol/web/admin/user_admin.rs set_user_admin",
-    "src/protocol/web/admin/users/bulk.rs bulk_assign_role",
-    "src/protocol/web/admin/users/import.rs assign_role_by_slug",
+    "src/protocol/web/admin/users/bulk.rs assign_role",
+    "src/protocol/web/admin/users/import.rs give_role",
 ];
 
 #[test]

@@ -6,14 +6,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
-use hearth::cluster::{serve, ClusterEngine, ClusterStorageAdapter, HearthNode, PeerFaults};
+use hearth::cluster::{
+    serve, AuditChainWriter, ClusterEngine, ClusterStorageAdapter, HearthNode, PeerFaults,
+};
 use hearth::config::{ClusterConfig, PeerConfig};
-use hearth::core::{Clock, FakeClock, RealmId, SessionId, Timestamp, UserId};
+use hearth::core::{AgentId, Clock, FakeClock, RealmId, SessionId, Timestamp, UserId};
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, RealmConfig, RealmStatus, SessionContext,
-    UpdateRealmRequest,
+    AgentLoginRequest, AgentOwner, ApplicationStatus, CleartextPassword, ClientCredentialsRequest,
+    CreateAgentRequest, CreateRealmRequest, CreateUserRequest, CredentialConfig,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityError, RealmConfig, RealmStatus,
+    SessionContext, UpdateAgentLoginRequest, UpdateAgentRequest, UpdateRealmRequest,
 };
 use hearth::rbac::{
     prelude::*, AssignRoleRequest, CreateRoleRequest, EmbeddedRbacEngine, Permission, RoleId,
@@ -70,6 +73,7 @@ struct Node {
     cluster: Arc<ClusterEngine>,
     rbac: Arc<EmbeddedRbacEngine>,
     identity: Arc<EmbeddedIdentityEngine>,
+    audit: Arc<dyn AuditEngine>,
 }
 
 impl Node {
@@ -94,7 +98,11 @@ struct LeaderOnly {
     tempdir: TempDir,
 }
 
-type AppStack = (Arc<EmbeddedRbacEngine>, Arc<EmbeddedIdentityEngine>);
+type AppStack = (
+    Arc<EmbeddedRbacEngine>,
+    Arc<EmbeddedIdentityEngine>,
+    Arc<dyn AuditEngine>,
+);
 
 type StorageWrap = dyn Fn(u64, Arc<dyn StorageEngine>) -> Arc<dyn StorageEngine> + Send + Sync;
 
@@ -122,7 +130,9 @@ fn app_stack_over_storage(
     let audit = Arc::new(EmbeddedAuditEngine::new(
         Arc::clone(&storage),
         Arc::clone(&clock_dyn),
-    )) as Arc<dyn AuditEngine>;
+    ));
+    cluster.set_audit_chain_writer(Arc::clone(&audit) as Arc<dyn AuditChainWriter>);
+    let audit = audit as Arc<dyn AuditEngine>;
     let identity = Arc::new(
         EmbeddedIdentityEngine::with_rbac(
             Arc::clone(&storage),
@@ -132,14 +142,14 @@ fn app_stack_over_storage(
                 ..IdentityConfig::default()
             },
             Arc::clone(&rbac) as Arc<dyn RbacEngine>,
-            audit,
+            Arc::clone(&audit),
         )
         .unwrap(),
     );
     cluster.set_replicated_write_observer(
         &(Arc::clone(&identity) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>),
     );
-    (rbac, identity)
+    (rbac, identity, audit)
 }
 
 impl ThreeNodeCluster {
@@ -256,7 +266,7 @@ impl LeaderOnly {
             .iter()
             .position(|e| e.raft_metrics().map(|m| m.id) == Some(leader_id))
             .unwrap();
-        let (leader_rbac, leader_identity) =
+        let (leader_rbac, leader_identity, leader_audit) =
             app_stack_over_wrapped(&engines[leader_idx], clock, wrap);
 
         wait_converged(&engines, Duration::from_secs(20)).await;
@@ -265,6 +275,7 @@ impl LeaderOnly {
             cluster: Arc::clone(&engines[leader_idx]),
             rbac: leader_rbac,
             identity: leader_identity,
+            audit: leader_audit,
         };
         Self {
             engines,
@@ -299,11 +310,12 @@ impl LeaderOnly {
             if idx == leader_idx {
                 nodes.push(leader.take().unwrap());
             } else {
-                let (rbac, identity) = app_stack_over_wrapped(engine, clock, wrap);
+                let (rbac, identity, audit) = app_stack_over_wrapped(engine, clock, wrap);
                 nodes.push(Node {
                     cluster: Arc::clone(engine),
                     rbac,
                     identity,
+                    audit,
                 });
             }
         }
@@ -2317,7 +2329,9 @@ async fn a_revoked_invitation_is_not_accepted_across_a_leader_change() {
 
     let realm = seeded.realm_id.clone();
     let accept: Racer<bool> = Arc::new(move |identity: &EmbeddedIdentityEngine| {
-        identity.accept_invitation(&realm, &token).is_ok()
+        identity
+            .accept_invitation(&realm, &token, &hearth_test_support::common::new_member())
+            .is_ok()
     });
     let (new_leader_id, accepted) = raced_against_the_leader_across_a_leader_change(
         &cluster,
@@ -2366,7 +2380,13 @@ async fn an_invitation_is_accepted_once_across_a_leader_change() {
     let realm = seeded.realm_id.clone();
     let racer_token = token.clone();
     let accept: Racer<bool> = Arc::new(move |identity: &EmbeddedIdentityEngine| {
-        identity.accept_invitation(&realm, &racer_token).is_ok()
+        identity
+            .accept_invitation(
+                &realm,
+                &racer_token,
+                &hearth_test_support::common::new_member(),
+            )
+            .is_ok()
     });
     let (new_leader_id, accepted) = raced_against_the_leader_across_a_leader_change(
         &cluster,
@@ -2375,7 +2395,11 @@ async fn an_invitation_is_accepted_once_across_a_leader_change() {
         &accept,
         |identity| {
             let membership = identity
-                .accept_invitation(&seeded.realm_id, &token)
+                .accept_invitation(
+                    &seeded.realm_id,
+                    &token,
+                    &hearth_test_support::common::new_member(),
+                )
                 .expect("precondition: the leader accepts a pending invitation");
             identity
                 .remove_member(&seeded.realm_id, &org, membership.user_id())
@@ -2490,5 +2514,239 @@ async fn every_node_reaches_the_same_mfa_decision() {
     cluster.converge().await;
     assert_eq!(decisions(&cluster), vec![false; 3], "the org dropped it");
 
+    cluster.shutdown();
+}
+
+fn change_agent(engine: &dyn IdentityEngine, realm: &RealmId, agent: &AgentId, round: u64) {
+    let done = match round % 3 {
+        0 => {
+            let scopes = UpdateAgentLoginRequest {
+                scopes: Some(vec!["openid".into()]),
+                ..UpdateAgentLoginRequest::default()
+            };
+            engine
+                .update_agent_login(realm, agent, &scopes, None)
+                .map(drop)
+        }
+        1 => engine.issue_agent_secret(realm, agent, None).map(drop),
+        _ => {
+            let rename = UpdateAgentRequest {
+                display_name: Some("Renamed".into()),
+                ..UpdateAgentRequest::default()
+            };
+            engine.update_agent(realm, agent, &rename, None).map(drop)
+        }
+    };
+    assert!(
+        matches!(
+            done,
+            Ok(())
+                | Err(IdentityError::AgentNotFound
+                    | IdentityError::AgentRevoked
+                    | IdentityError::ClientNotFound)
+        ),
+        "{done:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_on_one_node_never_undoes_a_cut_off_on_another() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
+        1_700_000_000_000_000,
+    )));
+    let cluster = ThreeNodeCluster::build(&clock).await;
+    let seeded = seed_on_leader(cluster.leader(), &clock, "agent-writes");
+    let realm = seeded.realm_id.clone();
+    let leader = Arc::clone(&cluster.leader().identity);
+    let follower = Arc::clone(&cluster.followers()[0].identity);
+    for round in 0..120_u64 {
+        let made = leader
+            .create_agent_with_login(
+                &realm,
+                &CreateAgentRequest {
+                    display_name: format!("agent {round}"),
+                    description: None,
+                    owner: AgentOwner::User(seeded.user_id.clone()),
+                    capabilities: vec![],
+                    max_delegation_depth: 1,
+                    endpoint_url: None,
+                },
+                &AgentLoginRequest::default(),
+                None,
+            )
+            .unwrap();
+        cluster.converge().await;
+        let agent = made.agent.id().clone();
+        let deletes = round % 2 == 0;
+
+        let (node, on, id) = (Arc::clone(&follower), realm.clone(), agent.clone());
+        let change = tokio::task::spawn_blocking(move || change_agent(&*node, &on, &id, round));
+        let (node, on, id) = (Arc::clone(&leader), realm.clone(), agent.clone());
+        let cut = tokio::task::spawn_blocking(move || {
+            if deletes {
+                node.delete_agent(&on, &id, None)
+            } else {
+                node.suspend_agent(&on, &id, None).map(drop)
+            }
+        });
+        change.await.unwrap();
+        cut.await.unwrap().unwrap();
+        cluster.converge().await;
+
+        let login = leader.get_client(&realm, made.login.client_id()).unwrap();
+        if deletes {
+            assert!(leader.get_agent(&realm, &agent).unwrap().is_none());
+            assert!(login.is_none(), "round {round}: the login came back");
+        } else {
+            let status = login.map(|login| login.status());
+            assert_eq!(status, Some(ApplicationStatus::Archived), "round {round}");
+        }
+        clock.advance(2_000_000);
+        let secret = made.client_secret.as_ref().unwrap().expose().to_string();
+        let answer = leader.client_credentials_token(
+            &realm,
+            &ClientCredentialsRequest {
+                client_id: made.login.client_id().clone(),
+                client_secret: Some(secret),
+                scope: None,
+                resource: None,
+                dpop_jkt: None,
+                client_assertion: None,
+                client_assertion_type: None,
+            },
+        );
+        assert!(
+            matches!(
+                answer,
+                Err(IdentityError::InvalidClientSecret | IdentityError::InvalidClient)
+            ),
+            "round {round}"
+        );
+    }
+    cluster.shutdown();
+}
+
+const SIGN_INS_FOR: Duration = Duration::from_secs(5);
+const BROWSERS_PER_NODE: usize = 4;
+
+#[derive(Default)]
+struct SignIns {
+    done: u64,
+    refused: Vec<String>,
+}
+
+async fn sign_in_repeatedly(
+    identity: Arc<EmbeddedIdentityEngine>,
+    realm: RealmId,
+    user: UserId,
+    until: Instant,
+) -> SignIns {
+    tokio::task::spawn_blocking(move || {
+        let password =
+            CleartextPassword::from_string("quartz lantern 4717 meadow orbit".to_string());
+        let mut seen = SignIns::default();
+        while Instant::now() < until {
+            let session = identity
+                .verify_password(&realm, &user, &password)
+                .and_then(|right| {
+                    assert!(right, "the password is right");
+                    identity.create_session(&realm, &user, &SessionContext::default())
+                });
+            match session {
+                Ok(_) => seen.done += 1,
+                Err(e) => seen.refused.push(e.to_string()),
+            }
+        }
+        seen
+    })
+    .await
+    .expect("sign-ins")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn sign_ins_on_every_node_at_once_write_one_audit_chain() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let cluster = ThreeNodeCluster::build(&clock).await;
+    let leader = &cluster.leader().identity;
+    let realm = leader
+        .create_realm(&CreateRealmRequest {
+            name: "busy".to_string(),
+            config: Some(RealmConfig::default()),
+        })
+        .unwrap()
+        .id()
+        .clone();
+    let mut users = Vec::new();
+    for n in 0..BROWSERS_PER_NODE * cluster.nodes.len() {
+        let user = leader
+            .create_user(
+                &realm,
+                &CreateUserRequest {
+                    email: format!("user-{n}@example.com"),
+                    display_name: format!("User {n}"),
+                    first_name: String::new(),
+                    last_name: String::new(),
+                    attributes: BTreeMap::new(),
+                },
+            )
+            .unwrap();
+        let password =
+            CleartextPassword::from_string("quartz lantern 4717 meadow orbit".to_string());
+        leader.set_password(&realm, user.id(), &password).unwrap();
+        users.push(user.id().clone());
+    }
+    cluster.converge().await;
+
+    let until = Instant::now() + SIGN_INS_FOR;
+    let running: Vec<Vec<_>> = cluster
+        .nodes
+        .iter()
+        .zip(users.chunks(BROWSERS_PER_NODE))
+        .map(|(node, users)| {
+            users
+                .iter()
+                .map(|user| {
+                    tokio::spawn(sign_in_repeatedly(
+                        Arc::clone(&node.identity),
+                        realm.clone(),
+                        user.clone(),
+                        until,
+                    ))
+                })
+                .collect()
+        })
+        .collect();
+    let mut per_node = Vec::new();
+    for browsers in running {
+        let mut node = SignIns::default();
+        for browser in browsers {
+            let seen = browser.await.expect("browser");
+            node.done += seen.done;
+            node.refused.extend(seen.refused);
+        }
+        per_node.push(node);
+    }
+    cluster.converge().await;
+
+    let done: Vec<u64> = per_node.iter().map(|seen| seen.done).collect();
+    let all: u64 = done.iter().sum();
+    for (node, seen) in cluster.nodes.iter().zip(&per_node) {
+        let id = node.id();
+        assert_eq!(seen.refused, Vec::<String>::new(), "node {id}");
+        assert!(
+            seen.done * 10 >= all,
+            "node {id} got on too slowly: {done:?} sign-ins"
+        );
+        let created = hearth::audit::AuditQuery {
+            action: Some(hearth::audit::AuditAction::SessionCreated),
+            ..hearth::audit::AuditQuery::for_realm(realm.clone())
+        };
+        let recorded = node.audit.query(&created).unwrap().len();
+        assert_eq!(u64::try_from(recorded).unwrap(), all, "node {id}");
+        let intact = node.audit.verify_integrity(&realm, None, None).unwrap();
+        assert!(intact, "node {id}: the chain does not verify");
+    }
     cluster.shutdown();
 }

@@ -6,13 +6,6 @@ use crate::identity::error::IdentityError;
 use super::{advisory_lock, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
-    pub(super) fn jwt_bearer_jti_lock(
-        &self,
-        realm_id: &RealmId,
-    ) -> advisory_lock::AdvisoryLock<'_> {
-        advisory_lock::AdvisoryLock::acquire(&self.jti_locks, &realm_id.as_uuid().to_string())
-    }
-
     pub(super) fn token_redemption_lock(
         &self,
         token_hash: &str,

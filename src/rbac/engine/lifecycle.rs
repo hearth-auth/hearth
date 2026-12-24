@@ -9,7 +9,7 @@ use crate::rbac::registry::{classify_scope_string, ScopeKind};
 use crate::rbac::seed;
 use crate::rbac::types::{
     Group, GroupId, GroupMember, Permission, PermissionRecord, PermissionStatus, ProtectedResource,
-    Role, RoleId, RoleSpec, RoleStatus, Scope, ScopeSpec,
+    Role, RoleId, RoleSpec, RoleStatus, ScopeSpec,
 };
 use crate::storage::existing_or_created;
 
@@ -23,16 +23,15 @@ impl LifecycleEngine for EmbeddedRbacEngine {
         org_id: &OrganizationId,
         user_id: &UserId,
     ) -> Result<usize, RbacError> {
-        let of_org = |scope: &Scope| matches!(scope, Scope::Org { org_id: held } if held == org_id);
         let mut removed = 0usize;
         for assignment in self.list_user_assignments(realm_id, user_id)? {
-            if of_org(&assignment.scope) {
+            if assignment.scope.is_in(org_id) {
                 self.unassign_role(realm_id, &assignment.id)?;
                 removed += 1;
             }
         }
         for grant in self.load_user_permissions(realm_id, user_id)? {
-            if of_org(&grant.scope) {
+            if grant.scope.is_in(org_id) {
                 self.revoke_user_permission(realm_id, user_id, &grant.permission, &grant.scope)?;
                 removed += 1;
             }
@@ -50,6 +49,24 @@ impl LifecycleEngine for EmbeddedRbacEngine {
         if users.is_empty() {
             return Ok(Vec::new());
         }
+        let mut held = Vec::new();
+        for user_id in users {
+            for assignment in self.list_user_assignments(realm_id, user_id)? {
+                if assignment.scope.is_in(org_id) {
+                    held.extend(Self::assignment_keys(&assignment));
+                }
+            }
+            for grant in self.load_user_permissions(realm_id, user_id)? {
+                if grant.scope.is_in(org_id) {
+                    held.extend(Self::user_permission_keys(
+                        realm_id,
+                        user_id,
+                        &grant.permission,
+                        &grant.scope,
+                    ));
+                }
+            }
+        }
         let users: HashSet<String> = users.iter().map(|u| u.as_uuid().to_string()).collect();
         let prefix = keys::org_extra_role_org_scan_prefix(realm_id, org_id);
         let end = keys::prefix_end(&prefix);
@@ -60,6 +77,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                 .and_then(|rest| rest.split(':').next())
                 .is_some_and(|user| users.contains(user))
         });
+        rows.append(&mut held);
         Ok(rows)
     }
 
@@ -73,6 +91,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
     }
 
     fn purge_user_from_realm(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), RbacError> {
+        let _ending = crate::storage::ending_access();
         let assigned = keys::assign_user_scan_prefix(user_id);
         for row in self.subject_assignment_rows(realm_id, &assigned)? {
             self.store.write_batch(realm_id, &[], &row)?;
@@ -84,11 +103,8 @@ impl LifecycleEngine for EmbeddedRbacEngine {
         }
 
         for grant in self.load_user_permissions(realm_id, user_id)? {
-            let name = grant.permission.as_str();
-            let rows = [
-                keys::encode_user_permission(realm_id, user_id, &grant.scope, name),
-                keys::encode_user_permission_by_perm(realm_id, name, &grant.scope, user_id),
-            ];
+            let rows =
+                Self::user_permission_keys(realm_id, user_id, &grant.permission, &grant.scope);
             self.store.write_batch(realm_id, &[], &rows)?;
         }
 
@@ -145,16 +161,21 @@ impl LifecycleEngine for EmbeddedRbacEngine {
             let Ok(mut record) = Self::de::<PermissionRecord>(&entry.value) else {
                 continue;
             };
-            if record.status != PermissionStatus::Active {
-                continue;
-            }
             let perm_name = record.name.as_str();
             if perm_name.starts_with("hearth.") {
                 continue;
             }
-            if !yaml_names.contains(perm_name) {
-                record.status = PermissionStatus::Archived;
+            let seeded = seed::SEED_PERMISSIONS
+                .iter()
+                .any(|(name, _)| *name == perm_name);
+            let wanted = if seeded || yaml_names.contains(perm_name) {
+                PermissionStatus::Active
+            } else {
+                PermissionStatus::Archived
+            };
+            if record.status != wanted {
                 let key = keys::encode_permission(realm_id, perm_name);
+                record.status = wanted;
                 self.store.put(realm_id, &key, &Self::ser(&record)?)?;
             }
         }
@@ -181,7 +202,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
                 continue;
             }
             if !yaml_names.contains(&role.name) {
-                self.modify_role(realm_id, &id, |role| {
+                self.modify_role(realm_id, &id, None, |role| {
                     role.status = RoleStatus::Archived;
                     role.updated_at = now;
                     Ok(())
@@ -202,7 +223,7 @@ impl LifecycleEngine for EmbeddedRbacEngine {
 
     fn reconcile_roles(&self, realm_id: &RealmId, specs: &[RoleSpec]) -> Result<(), RbacError> {
         for spec in specs {
-            Self::validate_role_name(&spec.name)?;
+            Self::check_declared_role_name(&spec.name)?;
 
             let permissions: Vec<Permission> = spec
                 .permissions
@@ -372,7 +393,7 @@ impl EmbeddedRbacEngine {
         parent_roles: &[RoleId],
     ) -> Result<(), RbacError> {
         let now = self.clock.now();
-        let changed = self.modify_role(realm_id, role_id, |role| {
+        let changed = self.modify_role(realm_id, role_id, None, |role| {
             if !self.may_take_over(role, spec, permissions, parent_roles)? {
                 return Err(RbacError::RoleMadeByHand {
                     name: spec.name.clone(),
@@ -403,7 +424,7 @@ impl EmbeddedRbacEngine {
         permissions: &[Permission],
         parent_roles: &[RoleId],
     ) -> Result<bool, RbacError> {
-        if stored.yaml_managed || seed::is_seed_role(&stored.name) {
+        if stored.yaml_managed {
             return Ok(true);
         }
         Ok(stored.scope_kind == spec.scope_kind

@@ -127,6 +127,7 @@ fn required_link(kind: &str) -> Option<&'static str> {
         "verification" => Some("{{verification_url}}"),
         "password_reset" => Some("{{reset_url}}"),
         "invitation" => Some("{{accept_url}}"),
+        "welcome" => Some("{{set_password_url}}"),
         _ => None,
     }
 }

@@ -29,7 +29,7 @@ pub(super) fn start_background_tasks(
 ) -> AuditChain {
     if engines.cleanup_enabled && engines.cleanup_interval_secs > 0 {
         spawn_expiry_sweep(&engines.identity, engines.cleanup_interval_secs);
-        spawn_approval_outbox(&engines.identity, engines.cleanup_interval_secs);
+        spawn_approval_sweep(&engines.identity, engines.cleanup_interval_secs);
     }
 
     spawn_search_merger(&engines.identity, shutdown);
@@ -94,7 +94,9 @@ fn spawn_expiry_sweep(identity: &Arc<dyn IdentityEngine>, interval_secs: u64) {
                                         device_codes = stats.device_codes_deleted,
                                         pending_tickets = stats.pending_tickets_deleted,
                                         grant_families = stats.grant_families_deleted,
+                                        magic_links = stats.magic_links_deleted,
                                         saml_states = stats.saml_states_deleted,
+                                        federation_states = stats.federation_states_deleted,
                                         saml_assertions = stats.saml_assertions_deleted,
                                         revoked_jtis = stats.revoked_jtis_deleted,
                                         session_family_rows = stats.session_family_rows_deleted,
@@ -130,52 +132,41 @@ fn spawn_expiry_sweep(identity: &Arc<dyn IdentityEngine>, interval_secs: u64) {
     });
 }
 
-fn spawn_approval_outbox(identity: &Arc<dyn IdentityEngine>, interval_secs: u64) {
-    let outbox_engine = Arc::clone(identity);
+fn spawn_approval_sweep(identity: &Arc<dyn IdentityEngine>, interval_secs: u64) {
+    let sweep_engine = Arc::clone(identity);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         loop {
             interval.tick().await;
-            let engine = Arc::clone(&outbox_engine);
+            let engine = Arc::clone(&sweep_engine);
             let joined = tokio::task::spawn_blocking(move || {
                 let batch = hearth::core::MAX_PAGE_LIMIT;
                 let mut offset = 0u64;
-                let (mut delivered, mut remaining) = (0u64, 0u64);
                 loop {
                     let page =
                         match engine.list_realms(&hearth::core::PageRequest::new(offset, batch))
                         {
                             Ok(p) => p,
                             Err(e) => {
-                                warn!(error = %e, "approval_outbox: realm enumeration failed, retrying next tick");
+                                warn!(error = %e, "approval_sweep: realm enumeration failed, retrying next tick");
                                 break;
                             }
                         };
                     let n = page.items.len() as u64;
                     for realm in &page.items {
-                        let (d, r) = engine.flush_approval_webhook_outbox(realm.id());
-                        delivered += d;
-                        remaining += r;
+                        if let Err(e) = engine.sweep_approval_requests(realm.id()) {
+                            warn!(error = %e, realm_id = %realm.id(), "approval_sweep: failed for realm");
+                        }
                     }
                     if n == 0 || offset + n >= page.total {
                         break;
                     }
                     offset += n;
                 }
-                (delivered, remaining)
             })
             .await;
-            match joined {
-                Ok((delivered, remaining)) if delivered > 0 || remaining > 0 => {
-                    info!(
-                        delivered,
-                        remaining, "approval_outbox: redelivered pending approval webhooks",
-                    );
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    warn!(error = %e, "approval_outbox: flush task panicked, retrying next tick");
-                }
+            if let Err(e) = joined {
+                warn!(error = %e, "approval_sweep: task failed, retrying next tick");
             }
         }
     });
@@ -385,9 +376,13 @@ mod tests {
         };
         config.storage.data_dir = dir.path().join("data").display().to_string();
         let (_stop, shutdown) = tokio::sync::watch::channel(None);
-        let node = super::super::storage::open_storage(&config, &shutdown)
-            .await
-            .expect("storage");
+        let node = super::super::storage::open_storage(
+            &config,
+            &hearth::config::RestartSettings::default(),
+            &shutdown,
+        )
+        .await
+        .expect("storage");
         let (engines, webhook_rx) =
             super::super::identity::load_identity(&config, &node, &|| true, None)
                 .await

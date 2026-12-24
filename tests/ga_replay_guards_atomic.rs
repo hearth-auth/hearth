@@ -54,7 +54,7 @@ fn exchange_client(identity: &dyn IdentityEngine, realm: &RealmId) -> ClientId {
         .clone()
 }
 
-fn subject_token(identity: &dyn IdentityEngine, realm: &RealmId) -> String {
+fn subject_token(identity: &dyn IdentityEngine, realm: &RealmId, client: &ClientId) -> String {
     let user = identity
         .create_user(
             realm,
@@ -74,6 +74,7 @@ fn subject_token(identity: &dyn IdentityEngine, realm: &RealmId) -> String {
             user.id(),
             session.id(),
             &TokenIssuanceContext {
+                client_id: Some(client.clone()),
                 granted_scopes: std::iter::once("read".to_string()).collect(),
                 ..TokenIssuanceContext::default()
             },
@@ -98,7 +99,7 @@ async fn a_concurrently_replayed_actor_token_is_accepted_once() {
                 &ClientCredentialsRequest {
                     client_id: client.clone(),
                     client_secret: Some(SECRET.to_string()),
-                    scope: None,
+                    scope: Some("read".into()),
                     dpop_jkt: None,
                     client_assertion_type: None,
                     client_assertion: None,
@@ -109,7 +110,7 @@ async fn a_concurrently_replayed_actor_token_is_accepted_once() {
             .access_token()
             .to_string();
         let subjects: Vec<String> = (0..RACERS)
-            .map(|_| subject_token(identity.as_ref(), &realm))
+            .map(|_| subject_token(identity.as_ref(), &realm, &client))
             .collect();
 
         let wins = race(|i| {

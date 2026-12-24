@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::Path;
 
 use super::editor::hidden_secret_issue;
@@ -14,12 +14,16 @@ use super::types::{
 use crate::cluster::ClusterConfig;
 use crate::identity::credentials::{CredentialConfig, PepperConfig, PepperKey};
 use crate::identity::email::transport::{EmailConfig, EmailTransport};
+use crate::identity::mfa_can_be_met;
 use crate::telemetry::ObservabilityConfig;
 
+mod applications;
 mod config_checks;
 mod email;
 mod realm_auth;
+mod startup;
 
+use applications::validate_realm_applications_all;
 use email::validate_email_all;
 use realm_auth::validate_realm_auth_configs_all;
 
@@ -28,6 +32,8 @@ struct DevModeYaml {
     #[serde(default)]
     dev_mode: bool,
 }
+
+pub use startup::parse_key_32;
 
 pub fn yaml_declares_dev_mode(yaml: &str) -> bool {
     serde_norway::from_str::<DevModeYaml>(yaml).is_ok_and(|dm| dm.dev_mode)
@@ -75,7 +81,7 @@ pub fn check_mfa_methods(methods: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-const VALID_AUTH_METHODS: &[&str] = &["password", "magic_link", "passkey"];
+const VALID_AUTH_METHODS: &[&str] = &["password", "magic_link", "passkey", "federation"];
 
 const VALID_GRANT_TYPES: &[&str] = &[
     "authorization_code",
@@ -120,6 +126,8 @@ impl Config {
         {
             return Err(err);
         }
+        serde_norway::from_str::<serde_norway::Value>(&substituted)
+            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
         if yaml_declares_dev_mode(&substituted) {
             return Err(ConfigError::ValidationError {
                 field: "dev_mode".to_string(),
@@ -221,6 +229,8 @@ impl Config {
         {
             return Err(err);
         }
+        serde_norway::from_str::<serde_norway::Value>(&substituted)
+            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
         let mut config: Self = serde_norway::from_str(&substituted)
             .map_err(|e| ConfigError::ParseError(e.to_string()))?;
         config.config_warnings = warnings;
@@ -249,7 +259,6 @@ impl Config {
                 });
             }
         }
-        validate_migration_sources(self.realms.as_ref(), &mut issues);
         validate_realm_web_configs_all(self.realms.as_ref(), &mut issues);
         if let Some(methods) = &self.auth.mfa_methods {
             if let Err(reason) = check_mfa_methods(methods) {
@@ -276,6 +285,8 @@ impl Config {
         }
 
         self.validate_onboarding_and_security(&mut issues);
+        validate_agent_auth_all(&self.agent_auth, self.dev_mode, &mut issues);
+        startup::validate_startup_all(self, &mut issues);
 
         if !self.dev_mode {
             let mut env_issues = Vec::new();
@@ -360,6 +371,17 @@ impl SecurityYaml {
                 "must be >= 1 (a bound of 0 would shed every admin login); \
                  omit the key to default to the small reserved admin pool",
             ));
+        }
+        for (field, bound) in [
+            ("max_in_flight", self.password.kdf.max_in_flight),
+            ("admin_max_in_flight", self.password.kdf.admin_max_in_flight),
+        ] {
+            if bound.is_some_and(|bound| bound > tokio::sync::Semaphore::MAX_PERMITS) {
+                return Err(invalid(
+                    &format!("security.password.kdf.{field}"),
+                    "is larger than the server can count",
+                ));
+            }
         }
         if self.password.kdf.max_queue_wait_ms == 0 {
             return Err(invalid(
@@ -526,47 +548,21 @@ fn validate_auth_password_costs(auth: &AuthConfig, issues: &mut Vec<ValidationIs
     }
 }
 
-fn validate_argon2_ceilings(
-    auth: &AuthConfig,
-    realms: Option<&HashMap<String, RealmYamlConfig>>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let mut check = |field: String, memory: Option<u32>, time: Option<u32>| {
-        if let Some(m) = memory.filter(|m| *m > crate::identity::ARGON2_MAX_MEMORY_KIB) {
-            issues.push(ValidationIssue {
-                field: format!("{field}.password_memory_cost"),
-                reason: format!(
-                    "{m} KiB is above the Argon2 memory ceiling of {} KiB (1 GiB) that every \
-                     stored-hash verifier enforces: credentials hashed with it could never be \
-                     verified",
-                    crate::identity::ARGON2_MAX_MEMORY_KIB
-                ),
-            });
-        }
-        if let Some(t) = time.filter(|t| *t > crate::identity::ARGON2_MAX_TIME_COST) {
-            issues.push(ValidationIssue {
-                field: format!("{field}.password_time_cost"),
-                reason: format!(
-                    "{t} is above the Argon2 time-cost ceiling of {} passes that every \
-                     stored-hash verifier enforces: credentials hashed with it could never be \
-                     verified",
-                    crate::identity::ARGON2_MAX_TIME_COST
-                ),
-            });
-        }
+fn validate_argon2_ceilings(auth: &AuthConfig, issues: &mut Vec<ValidationIssue>) {
+    let ceilings = crate::identity::RealmConfig {
+        password_memory_cost: auth.password_memory_cost,
+        password_time_cost: auth.password_time_cost,
+        ..crate::identity::RealmConfig::default()
     };
-    check(
-        "auth".to_string(),
-        auth.password_memory_cost,
-        auth.password_time_cost,
+    issues.extend(
+        ceilings
+            .exceeded_limits()
+            .into_iter()
+            .map(|limit| ValidationIssue {
+                field: format!("auth.{}", limit.setting),
+                reason: limit.reason,
+            }),
     );
-    for (name, realm) in realms.into_iter().flatten() {
-        check(
-            format!("realms.{name}"),
-            realm.password_memory_cost,
-            realm.password_time_cost,
-        );
-    }
 }
 
 #[must_use]
@@ -674,8 +670,8 @@ fn validate_cluster_all(
         issues.push(ValidationIssue {
             field: "cluster.experimental_opt_in".to_string(),
             reason: "cluster mode is experimental and not supported in production: a node \
-                     cut off from the leader can serve revoked sessions, lockout counts are \
-                     per node, and the audit chain can fork (docs/dev/CONSISTENCY.md G1-G9). \
+                     cut off from the leader can serve revoked sessions, and lockout counts \
+                     are per node (docs/dev/CONSISTENCY.md G1-G9). \
                      The supported deployment is one node: remove the `cluster:` section. To \
                      run a cluster anyway, read docs/guides/clustering.md and set \
                      `cluster.experimental_opt_in: true`"
@@ -895,7 +891,7 @@ fn check_realm_name(name: &str, config: &Config) -> Result<(), crate::identity::
 
 fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue>) {
     for (name, realm) in config.realms.iter().flatten() {
-        if name == "system" || realm.archive_drop.unwrap_or(false) {
+        if name == "system" {
             continue;
         }
         if let Err(e) = check_realm_name(name, config) {
@@ -916,11 +912,20 @@ fn validate_realms_convert_all(config: &Config, issues: &mut Vec<ValidationIssue
             }
         }
         let converted = realm.to_realm_config(name, &config.auth, config.email.branding.as_ref());
-        for error in converted.err().into_iter().flatten() {
-            issues.push(ValidationIssue {
+        match converted {
+            Ok(converted) => {
+                issues.extend(super::reconcile::check_seed_users(name, realm, &converted));
+                issues.extend(converted.exceeded_limits().into_iter().map(|limit| {
+                    ValidationIssue {
+                        field: format!("realms.{name}.{}", limit.setting),
+                        reason: limit.reason,
+                    }
+                }));
+            }
+            Err(errors) => issues.extend(errors.iter().map(|error| ValidationIssue {
                 field: format!("realms.{name}"),
                 reason: error.to_string(),
-            });
+            })),
         }
     }
 }
@@ -1061,22 +1066,6 @@ fn validate_oidc_all(oidc: &OidcYamlConfig, dev_mode: bool, issues: &mut Vec<Val
             });
         }
     }
-    if oidc.enforce_nonces == Some(false) {
-        issues.push(ValidationIssue {
-            field: "oidc.enforce_nonces".to_string(),
-            reason: "this opt-out has been removed (HEA-SEC-29). Nonce replay protection is \
-                     now unconditional per OIDC Core §3.1.2.1. Remove the key from your config."
-                .to_string(),
-        });
-    }
-    if oidc.require_pkce_for_confidential_clients == Some(false) {
-        issues.push(ValidationIssue {
-            field: "oidc.require_pkce_for_confidential_clients".to_string(),
-            reason: "this opt-out has been removed (HEA-SEC-29). PKCE is now unconditional \
-                     for all clients per RFC 9700 §2.1.1. Remove the key from your config."
-                .to_string(),
-        });
-    }
 }
 
 fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>) {
@@ -1117,17 +1106,6 @@ fn validate_token_all(token: &TokenYamlConfig, issues: &mut Vec<ValidationIssue>
                     "refresh token TTL exceeds 24 hours; consider enabling rotation (HEA-SEC-27)"
                 );
             }
-            _ => {}
-        }
-    }
-    if let Some(grace) = &token.signing_key_rotation_grace_period {
-        match parse_duration_to_micros(grace) {
-            Ok(micros) if micros > REFRESH_TOKEN_TTL_MAX_MICROS => issues.push(ValidationIssue {
-                field: "token.signing_key_rotation_grace_period".to_string(),
-                reason: "signing-key rotation grace period must not exceed 30 days; \
-                         the retired key stays trusted for the whole window"
-                    .to_string(),
-            }),
             _ => {}
         }
     }
@@ -1196,26 +1174,17 @@ fn validate_realm_web_configs_all(
     }
 }
 
-fn validate_migration_sources(
-    realms: Option<&HashMap<String, RealmYamlConfig>>,
+fn validate_agent_auth_all(
+    agent_auth: &AgentAuthConfig,
+    dev_mode: bool,
     issues: &mut Vec<ValidationIssue>,
 ) {
-    let mut destinations: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (name, realm) in realms.into_iter().flatten() {
-        if let Some(source) = realm.migrate_from.as_ref().or(realm.copy_from.as_ref()) {
-            destinations.entry(source).or_default().push(name);
-        }
-    }
-    for (source, mut names) in destinations {
-        names.sort_unstable();
-        if let [first, second, ..] = names[..] {
+    let on = agent_auth.capabilities.switches(dev_mode);
+    for (name, enabled) in [("approval", on.approval), ("advanced", on.advanced)] {
+        if enabled && !on.identity {
             issues.push(ValidationIssue {
-                field: format!("realms.{second}"),
-                reason: format!(
-                    "the realms '{first}' and '{second}' both take their users from the realm \
-                     '{source}'; a source realm is migrated once, so the second one would get \
-                     no users. Remove `migrate_from` or `copy_from` from one of them"
-                ),
+                field: format!("agent_auth.capabilities.{name}"),
+                reason: "requires agent_auth.capabilities.identity: true".to_string(),
             });
         }
     }
@@ -1240,221 +1209,41 @@ fn validate_mfa_is_satisfiable(
                 global.mfa_methods.as_ref(),
             ),
         };
-        let Some(methods) = methods else { continue };
-        if required && !methods.iter().any(|m| m == "totp" || m == "webauthn") {
+        let methods = methods.map(Vec::as_slice);
+        let passkey_required = auth
+            .and_then(|a| a.webauthn_required)
+            .or(global.webauthn_required)
+            .unwrap_or(false);
+        let mut refuse = |field: String, why: &str, needed: &str| {
             issues.push(ValidationIssue {
-                field: format!("realms.{name}.auth.mfa_methods"),
-                reason: format!(
-                    "this realm requires MFA, so mfa_methods{source} must include totp or \
-                     webauthn: email OTP does not satisfy MFA"
-                ),
+                field: format!("realms.{name}.{field}"),
+                reason: format!("{why}, so mfa_methods{source} must include {needed}"),
             });
-        }
-    }
-}
-
-fn validate_app_id_token_alg(
-    prefix: &str,
-    app: &super::types::ApplicationYamlConfig,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let Some(alg) = &app.id_token_signed_response_alg else {
-        return;
-    };
-    let reason = match crate::identity::IdTokenSigningAlg::parse(alg) {
-        Err(_) => {
-            "must be \"RS256\" or \"EdDSA\" (case-sensitive); \"none\" and symmetric HS* \
-             algorithms are never supported"
-        }
-        Ok(_) => return,
-    };
-    issues.push(ValidationIssue {
-        field: format!("{prefix}.id_token_signed_response_alg"),
-        reason: reason.to_string(),
-    });
-}
-
-fn validate_app_require_pkce(
-    prefix: &str,
-    app: &super::types::ApplicationYamlConfig,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let confidential = app.confidential == Some(true) || app.jwks_json().is_some();
-    if app.require_pkce == Some(false) && !confidential {
-        issues.push(ValidationIssue {
-            field: format!("{prefix}.require_pkce"),
-            reason: "false is allowed only for a confidential application \
-                     (confidential: true, or an inline jwks for private_key_jwt)"
-                .to_string(),
-        });
-    }
-}
-
-fn validate_app_uris(
-    prefix: &str,
-    app: &super::types::ApplicationYamlConfig,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    for (key, uri, loopback) in [
-        ("backchannel_logout_uri", &app.backchannel_logout_uri, false),
-        (
-            "frontchannel_logout_uri",
-            &app.frontchannel_logout_uri,
-            true,
-        ),
-    ] {
-        if let Some(Err(e)) = uri
-            .as_deref()
-            .map(|uri| crate::identity::validate_logout_uri(key, uri, loopback))
-        {
-            issues.push(ValidationIssue {
-                field: format!("{prefix}.{key}"),
-                reason: e.to_string(),
-            });
-        }
-    }
-    for origin in app.cors_origins.iter().flatten() {
-        if let Err(e) = crate::identity::validate_cors_origin(origin) {
-            issues.push(ValidationIssue {
-                field: format!("{prefix}.cors_origins"),
-                reason: e.to_string(),
-            });
-        }
-    }
-}
-
-fn validate_app_consent(
-    prefix: &str,
-    app: &super::types::ApplicationYamlConfig,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    use crate::identity::ClientTrustLevel::{FirstParty, ThirdParty};
-    let reason = match (app.trust_level, app.require_consent) {
-        (Some(ThirdParty), Some(false)) => {
-            "false is not possible for a third_party application: Hearth always asks the user"
-        }
-        (Some(FirstParty), Some(true)) => {
-            "true is not possible for a first_party application: set trust_level: third_party"
-        }
-        _ => return,
-    };
-    issues.push(ValidationIssue {
-        field: format!("{prefix}.require_consent"),
-        reason: reason.to_string(),
-    });
-}
-
-fn validate_app_jwks(
-    prefix: &str,
-    app: &super::types::ApplicationYamlConfig,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    if let Some(jwks) = app.jwks_json() {
-        if let Err(reason) = crate::identity::validate_client_jwks(&jwks) {
-            issues.push(ValidationIssue {
-                field: format!("{prefix}.jwks"),
-                reason,
-            });
-        }
-    }
-}
-
-fn validate_realm_applications_all(
-    realms: Option<&HashMap<String, RealmYamlConfig>>,
-    issues: &mut Vec<ValidationIssue>,
-) {
-    let Some(realms) = realms else { return };
-    for (realm_name, cfg) in realms {
-        let Some(apps) = cfg.oauth_clients.as_ref().or(cfg.applications.as_ref()) else {
-            continue;
         };
-        for (app_key, app) in apps {
-            let prefix = format!("realms.{realm_name}.applications.{app_key}");
-            if app.name.trim().is_empty() {
-                issues.push(ValidationIssue {
-                    field: format!("{prefix}.name"),
-                    reason: "must not be empty".to_string(),
-                });
-            }
-            if let Some(grant_types) = &app.grant_types {
-                for gt in grant_types {
-                    if !VALID_GRANT_TYPES.contains(&gt.as_str()) {
-                        issues.push(ValidationIssue {
-                            field: format!("{prefix}.grant_types"),
-                            reason: format!(
-                                "unknown grant type '{}'; valid types are: {}",
-                                gt,
-                                VALID_GRANT_TYPES.join(", ")
-                            ),
-                        });
-                    }
-                }
-            }
-            validate_app_id_token_alg(&prefix, app, issues);
-            validate_app_jwks(&prefix, app, issues);
-            validate_app_require_pkce(&prefix, app, issues);
-            validate_app_uris(&prefix, app, issues);
-            validate_app_consent(&prefix, app, issues);
-            if app.confidential == Some(true) {
-                if let Some(secret) = &app.client_secret {
-                    if secret.trim().is_empty() {
-                        issues.push(ValidationIssue {
-                            field: format!("{prefix}.client_secret"),
-                            reason: "must not be empty on a confidential client. An empty \
-                                     secret is accepted by `client_secret_basic` as \
-                                     `Basic base64(\"<client_id>:\")`, so anyone who knows \
-                                     the client id can authenticate as it. Set a real \
-                                     secret, or set `confidential: false`."
-                                .to_string(),
-                        });
-                    }
-                }
-            }
-            let needs_redirect_uri = app.grant_types.as_ref().is_none_or(|gts| {
-                gts.iter()
-                    .any(|gt| gt == "authorization_code" || gt == "implicit")
-            });
-            match &app.redirect_uris {
-                None if needs_redirect_uri => {
-                    issues.push(ValidationIssue {
-                        field: format!("{prefix}.redirect_uris"),
-                        reason: "at least one redirect URI is required for a client that uses \
-                                 the authorization_code grant"
-                            .to_string(),
-                    });
-                }
-                Some(uris) if uris.is_empty() && needs_redirect_uri => {
-                    issues.push(ValidationIssue {
-                        field: format!("{prefix}.redirect_uris"),
-                        reason: "at least one redirect URI is required for a client that uses \
-                                 the authorization_code grant"
-                            .to_string(),
-                    });
-                }
-                None => {}
-                Some(uris) => {
-                    for uri in uris {
-                        if uri.is_empty() {
-                            issues.push(ValidationIssue {
-                                field: format!("{prefix}.redirect_uris"),
-                                reason: "redirect URIs must not be empty strings".to_string(),
-                            });
-                        }
-                    }
-                }
-            }
-            let is_confidential = app.confidential.unwrap_or(false);
-            if is_confidential && app.client_secret.is_none() {
-                issues.push(ValidationIssue {
-                    field: format!("{prefix}.client_secret"),
-                    reason: "client_secret is required when confidential is true".to_string(),
-                });
-            }
-            if !is_confidential && app.client_secret.is_some() {
-                issues.push(ValidationIssue {
-                    field: format!("{prefix}.confidential"),
-                    reason: "confidential must be true when client_secret is provided".to_string(),
-                });
+        let on_list = || "auth.mfa_methods".to_string();
+        if passkey_required && !mfa_can_be_met(methods, true) {
+            refuse(on_list(), "webauthn_required is set", "webauthn");
+        }
+        if mfa_can_be_met(methods, false) {
+            continue;
+        }
+        let strong = "totp or webauthn: email OTP does not satisfy MFA";
+        if required {
+            refuse(on_list(), "this realm requires MFA", strong);
+            continue;
+        }
+        let roles = auth.and_then(|a| a.mfa_required_roles.as_ref());
+        if roles.is_some_and(|roles| !roles.is_empty()) {
+            refuse(
+                on_list(),
+                "mfa_required_roles names roles that need MFA",
+                strong,
+            );
+        }
+        for (key, app) in cfg.applications.iter().flatten() {
+            if app.mfa_required == Some(true) {
+                let field = format!("applications.{key}.mfa_required");
+                refuse(field, "this application requires MFA", strong);
             }
         }
     }

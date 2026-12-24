@@ -12,7 +12,7 @@ const ISSUER = "https://auth.example.com";
 const REALM_ID = "my-realm";
 
 const DISCOVERY = {
-  issuer: ISSUER,
+  issuer: `${ISSUER}/realms/${REALM_ID}`,
   jwks_uri: `${ISSUER}/.well-known/jwks.json`,
   token_endpoint: `${ISSUER}/token`,
   device_authorization_endpoint: `${ISSUER}/device/authorize`,
@@ -40,11 +40,18 @@ function mockFetch(...responses: Array<{ body: unknown; status?: number }>): voi
   let callCount = 0;
   vi.stubGlobal(
     "fetch",
-    vi.fn((_url: string) => {
+    vi.fn((url: string) => {
       const resp = responses[Math.min(callCount++, responses.length - 1)];
       const status = resp.status ?? 200;
+      let body = resp.body;
+      if (body && typeof body === "object" && "issuer" in (body as object)) {
+        body = {
+          ...(body as Record<string, unknown>),
+          issuer: String(url).replace("/.well-known/openid-configuration", ""),
+        };
+      }
       return Promise.resolve(
-        new Response(JSON.stringify(resp.body), {
+        new Response(JSON.stringify(body), {
           status,
           headers: { "Content-Type": "application/json" },
         }),
@@ -292,6 +299,64 @@ describe("HearthClient.pollDeviceToken()", () => {
     const caught = p.catch((e) => e);
     await vi.runAllTimersAsync();
     expect(await caught).toBeInstanceOf(TokenExpiredError);
+  });
+
+  it("stops with TokenExpiredError once expires_in elapses without approval", async () => {
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(DISCOVERY), { status: 200 }))
+      .mockResolvedValue(
+        new Response(JSON.stringify({ error: "authorization_pending" }), { status: 400 }),
+      );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const p = makeClient().pollDeviceToken("dev-code-abc", 5, 2);
+    const caught = p.catch((e) => e);
+    await vi.runAllTimersAsync();
+    expect(await caught).toBeInstanceOf(TokenExpiredError);
+    expect(fetchSpy).toHaveBeenCalledTimes(1); // deadline reached before the first poll
+  });
+
+  it("falls back to a 5 s interval when the interval is not a finite number", async () => {
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(DISCOVERY), { status: 200 }))
+      .mockResolvedValue(new Response(JSON.stringify(TOKEN_RESPONSE), { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const p = makeClient().pollDeviceToken("dev-code-abc", NaN as unknown as number);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(fetchSpy).toHaveBeenCalledTimes(1); // discovery only; a NaN interval would poll at 0 ms
+    await vi.advanceTimersByTimeAsync(1100);
+    expect((await p).access_token).toBe(TOKEN_RESPONSE.access_token);
+  });
+
+  it.each([0, -1])("does not busy-loop when the interval is %i (floors at 5 s)", async (iv) => {
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(DISCOVERY), { status: 200 }))
+      .mockResolvedValue(new Response(JSON.stringify(TOKEN_RESPONSE), { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const p = makeClient().pollDeviceToken("dev-code-abc", iv);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(fetchSpy).toHaveBeenCalledTimes(1); // discovery only — no poll before 5 s
+    await vi.advanceTimersByTimeAsync(1100);
+    expect((await p).access_token).toBe(TOKEN_RESPONSE.access_token);
+  });
+
+  it("does not fire at once when the interval overflows a 32-bit delay", async () => {
+    const fetchSpy = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(DISCOVERY), { status: 200 }))
+      .mockResolvedValue(new Response(JSON.stringify(TOKEN_RESPONSE), { status: 200 }));
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const p = makeClient().pollDeviceToken("dev-code-abc", 1e10);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(fetchSpy).toHaveBeenCalledTimes(1); // discovery only — the huge interval is capped, not fired at 0 ms
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect((await p).access_token).toBe(TOKEN_RESPONSE.access_token);
   });
 });
 

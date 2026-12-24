@@ -1,5 +1,5 @@
 import { bootstrap } from './fixtures/bootstrap';
-import { setupAdminAuth, setupUserAuth, setupRealmUserAuth } from './fixtures/auth';
+import { setupAdminAuth, setupRealmUserAuth } from './fixtures/auth';
 import { seedTestData } from './fixtures/seed';
 
 const BASE_URL = process.env.HEARTH_URL ?? 'http://127.0.0.1:8420';
@@ -28,9 +28,6 @@ export default async function globalSetup(): Promise<void> {
 
   console.log('[globalSetup] setting up admin UI auth...');
   await setupAdminAuth();
-
-  console.log('[globalSetup] setting up user portal auth...');
-  await setupUserAuth();
 
   console.log('[globalSetup] setting up realm user auth...');
   await setupRealmUserAuth();

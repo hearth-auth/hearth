@@ -63,7 +63,8 @@ def test_device_flow_requests_have_no_realm_header(respx_mock):
         return httpx.Response(
             200,
             json={
-                "device_authorization_endpoint": f"{BASE}/realms/realm-1/device_authorization"
+                "issuer": f"{BASE}/realms/realm-1",
+                "device_authorization_endpoint": f"{BASE}/realms/realm-1/device_authorization",
             },
         )
 

@@ -21,7 +21,7 @@ import (
 func (ti *testIssuer) signWithHeader(t *testing.T, header map[string]any, claims map[string]any) string {
 	t.Helper()
 	if _, ok := claims["iss"]; !ok {
-		claims["iss"] = ti.server.URL
+		claims["iss"] = ti.server.URL + "/realms/r1"
 	}
 	if _, ok := claims["exp"]; !ok {
 		claims["exp"] = time.Now().Add(time.Hour).Unix()

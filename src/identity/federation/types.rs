@@ -111,6 +111,8 @@ pub struct IdpConfig {
     pub allow_new_users: bool,
     #[serde(default)]
     pub apple: Option<AppleConfig>,
+    #[serde(default)]
+    pub disabled: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -133,6 +135,8 @@ pub struct ExternalIdentity {
     pub idp_id: IdpId,
     #[serde(default)]
     pub issuer: String,
+    #[serde(default)]
+    pub session_until: Option<Timestamp>,
     pub external_sub: String,
     pub email: String,
     pub email_verified: bool,
@@ -212,6 +216,7 @@ mod tests {
         ExternalIdentity {
             idp_id: IdpId::generate(),
             issuer: "https://idp.example".to_string(),
+            session_until: None,
             external_sub: "sub-123".to_string(),
             email: email.to_string(),
             email_verified: verified,
@@ -330,6 +335,7 @@ mod tests {
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            disabled: false,
             allow_new_users: false,
             apple: None,
             created_at: Timestamp::from_micros(1),

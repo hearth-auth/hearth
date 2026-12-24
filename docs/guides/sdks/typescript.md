@@ -63,20 +63,20 @@ curl -X POST "http://127.0.0.1:8420/admin/realms/$REALM_ID/clients" \
 
 ## Initialize the client
 
-`HearthClient` takes the server base URL plus an optional `realmId` (UUID) and OAuth client credentials:
+`HearthClient` takes the server base URL plus an optional `realmId` (the realm's **name**, e.g. `demo` — not its UUID) and OAuth client credentials:
 
 ```typescript
 import { HearthClient } from "@hearth-auth/sdk";
 
 const client = new HearthClient({
   issuerUrl: "http://127.0.0.1:8420",  // server base URL — NOT a realm-scoped URL
-  realmId: "<realm_id>",               // optional — required for magic-link and decision mode
+  realmId: "<realm-name>",               // optional — required for magic-link and decision mode
   clientId: "<client_id>",             // optional — required for flows needing a client identity
   clientSecret: "<client_secret>",     // optional — required for confidential client flows
 });
 ```
 
-All endpoint URLs are auto-discovered from `{issuerUrl}/.well-known/openid-configuration` on first use. The `realmId` is sent as `X-Realm-ID` on endpoints that need it; for OAuth flows like `clientCredentials()` and `startDeviceFlow()`, the realm is resolved from `client_id` on the server side — no `realmId` needed.
+All endpoint URLs are auto-discovered from `{issuerUrl}/.well-known/openid-configuration` on first use. The `realmId` names the realm in the request path (`{issuerUrl}/realms/{realmId}/…`); the client sends no `X-Realm-ID` header. For OAuth flows like `clientCredentials()` and `startDeviceFlow()`, the realm is resolved from `client_id` on the server side — no `realmId` needed.
 
 ## Authenticate with PKCE
 
@@ -90,7 +90,7 @@ import { HearthApiClient, startLogin } from "@hearth-auth/sdk";
 
 const client = new HearthApiClient({
   baseUrl: "http://127.0.0.1:8420",
-  realmId: "<realm_id>",
+  realmId: "<realm-name>",
 });
 
 // startLogin discovers the authorization endpoint, generates the PKCE verifier
@@ -118,7 +118,7 @@ import { HearthApiClient } from "@hearth-auth/sdk";
 
 const client = new HearthApiClient({
   baseUrl: "http://127.0.0.1:8420",
-  realmId: "<realm_id>",
+  realmId: "<realm-name>",
 });
 
 // Verify state before exchanging the code
@@ -172,7 +172,7 @@ import {
 
 // Initialize once at app startup — handles PKCE, token storage, and silent refresh.
 // The access token stays in memory; see /docs/guides/browser-spa-tokens
-const apiClient = new HearthApiClient({ baseUrl: "http://127.0.0.1:8420", realmId: "<realm_id>" });
+const apiClient = new HearthApiClient({ baseUrl: "http://127.0.0.1:8420", realmId: "<realm-name>" });
 const auth = createHearthAuth(apiClient, {
   clientId:    "<client_id>",
   redirectUri: "http://localhost:3000/callback",
@@ -182,7 +182,7 @@ const auth = createHearthAuth(apiClient, {
 
 const hearth = createHearth({
   baseUrl:   "http://127.0.0.1:8420",
-  realmId:   "<realm_id>",
+  realmId:   "<realm-name>",
   issuerUrl: "http://127.0.0.1:8420/realms/<realm-slug>", // the realm issuer (`iss`)
   getToken:  () => auth.getAccessToken(),                  // in-memory access token
 });
@@ -215,7 +215,7 @@ function NavBar() {
 ```typescript
 import { createHearth, createHearthAuth, HearthApiClient } from "@hearth-auth/sdk";
 
-const apiClient = new HearthApiClient({ baseUrl: "http://127.0.0.1:8420", realmId: "<realm_id>" });
+const apiClient = new HearthApiClient({ baseUrl: "http://127.0.0.1:8420", realmId: "<realm-name>" });
 const auth = createHearthAuth(apiClient, {
   clientId:    "<client_id>",
   redirectUri: "http://localhost:3000/callback",
@@ -225,7 +225,7 @@ const auth = createHearthAuth(apiClient, {
 
 const hearth = createHearth({
   baseUrl:   "http://127.0.0.1:8420",
-  realmId:   "<realm_id>",
+  realmId:   "<realm-name>",
   issuerUrl: "http://127.0.0.1:8420/realms/<realm-slug>",
   getToken:  () => auth.getAccessToken(),
 });

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 use crate::poll;
+use crate::small_disk::SmallDisk;
 
 pub fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf, PathBuf)>) {
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA params");
@@ -64,6 +66,7 @@ pub struct Node {
     pub cluster: Arc<ClusterEngine>,
     pub storage: Arc<dyn StorageEngine>,
     pub faults: Arc<PeerFaults>,
+    pub free_space: Arc<AtomicU64>,
     pub server: tokio::task::JoinHandle<()>,
     stop_server: tokio::sync::oneshot::Sender<()>,
     cert: PathBuf,
@@ -77,11 +80,13 @@ pub struct ThreeNodes {
     ca_path: PathBuf,
     spare_certs: BTreeMap<u64, (PathBuf, PathBuf)>,
     identity_rows: bool,
+    read_lag_threshold_ms: u64,
     tempdir: TempDir,
 }
 
 const VOTERS: RangeInclusive<u64> = 1..=3;
 const SPARES: RangeInclusive<u64> = 4..=5;
+const READS_STAY_OPEN_MS: u64 = 30_000;
 
 pub const CLUSTER_KEK: [u8; 32] = [0x4B; 32];
 
@@ -93,6 +98,7 @@ async fn start_node(
     (cert, key): (PathBuf, PathBuf),
     kek: Option<[u8; 32]>,
     peers: Vec<PeerConfig>,
+    read_lag_threshold_ms: u64,
 ) -> Node {
     let data_dir = dir.join(format!("node-{id}-data"));
     std::fs::create_dir_all(&data_dir).expect("create data dir");
@@ -104,15 +110,19 @@ async fn start_node(
         tls_cert_path: cert.clone(),
         tls_key_path: key.clone(),
         tls_ca_cert_path: ca.to_path_buf(),
-        read_lag_threshold_ms: Some(30_000),
+        read_lag_threshold_ms: Some(read_lag_threshold_ms),
         write_timeout_ms: None,
         experimental_opt_in: true,
         join_existing: false,
     };
     let faults = PeerFaults::new();
+    let free_space = Arc::new(AtomicU64::new(u64::MAX));
     let cluster = poll::eventually(Duration::from_secs(10), async || {
-        let inner = EmbeddedStorageEngine::open(storage_cfg.clone())
-            .map_err(|e| format!("node {id} did not open: {e}"))?;
+        let inner = EmbeddedStorageEngine::open_with_fs(
+            storage_cfg.clone(),
+            Arc::new(SmallDisk(Arc::clone(&free_space))),
+        )
+        .map_err(|e| format!("node {id} did not open: {e}"))?;
         ClusterEngine::build_clustered_with_peer_faults(
             Arc::new(inner),
             &cfg,
@@ -144,6 +154,7 @@ async fn start_node(
         cluster,
         storage,
         faults,
+        free_space,
         server,
         stop_server,
         cert,
@@ -167,7 +178,12 @@ fn copy_dir(src: &Path, dst: &Path) {
 
 impl ThreeNodes {
     pub async fn start() -> Self {
-        Self::form(tempfile::tempdir().expect("tempdir")).await
+        Self::start_with_read_lag_threshold(READS_STAY_OPEN_MS).await
+    }
+
+    pub async fn start_with_read_lag_threshold(read_lag_threshold_ms: u64) -> Self {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        Self::form(tempdir, read_lag_threshold_ms).await
     }
 
     pub async fn start_on_seeded_store(
@@ -187,10 +203,10 @@ impl ThreeNodes {
             }
         })
         .await;
-        Self::form(tempdir).await
+        Self::form(tempdir, READS_STAY_OPEN_MS).await
     }
 
-    async fn form(tempdir: TempDir) -> Self {
+    async fn form(tempdir: TempDir, read_lag_threshold_ms: u64) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let all = usize::try_from(*SPARES.end()).expect("spare count fits usize");
         let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), all);
@@ -209,6 +225,7 @@ impl ThreeNodes {
                 (cert, key),
                 Some(CLUSTER_KEK),
                 vec![],
+                read_lag_threshold_ms,
             )
             .await;
             members.insert(
@@ -239,6 +256,7 @@ impl ThreeNodes {
             ca_path,
             spare_certs: leaf_certs,
             identity_rows: false,
+            read_lag_threshold_ms,
             tempdir,
         }
     }
@@ -266,6 +284,7 @@ impl ThreeNodes {
             (cert, key),
             kek,
             vec![],
+            self.read_lag_threshold_ms,
         )
         .await;
         listening(&node.addr).await;
@@ -371,6 +390,7 @@ impl ThreeNodes {
             (cert, key),
             kek,
             peers,
+            self.read_lag_threshold_ms,
         )
         .await;
         self.nodes.push(node);

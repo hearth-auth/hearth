@@ -8,7 +8,7 @@ import { AdminClient } from "../src/admin.js";
 import { ConfigurationError } from "../src/errors.js";
 
 const BASE = "https://auth.example.com";
-const REALM = "realm_abc";
+const REALM = "11111111-1111-1111-1111-111111111111";
 const TOKEN = "admin-token";
 
 function makeAdmin() {

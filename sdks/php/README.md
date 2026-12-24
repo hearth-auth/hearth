@@ -441,7 +441,7 @@ Enable `agent_auth.capabilities.identity = true` (and `advanced = true` for AATs
 | Feature | Endpoint |
 |---------|----------|
 | Create agent | `POST /v1/agents` |
-| Issue API key | `POST /v1/agents/{id}/credentials/keys` |
+| New client secret for an agent | `POST /v1/agents/{id}/login/secret` |
 | DPoP token | `POST /realms/{id}/token` with `DPoP:` header (RFC 9449) |
 | Token exchange | `POST /token` with `grant_type=…token-exchange` (RFC 8693) |
 | Issue AAT | `POST /v1/aats` |

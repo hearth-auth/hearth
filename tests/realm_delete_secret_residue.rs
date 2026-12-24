@@ -4,9 +4,8 @@ use std::collections::BTreeMap;
 
 use hearth::core::RealmId;
 use hearth::identity::{
-    AgentOwner, CleartextPassword, CreateAgentApiKeyRequest, CreateAgentRequest,
-    CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, CreateWebhookRequest,
-    PasswordPolicy, RealmConfig,
+    AgentOwner, CleartextPassword, CreateAgentRequest, CreateOrganizationRequest,
+    CreateRealmRequest, CreateUserRequest, CreateWebhookRequest, PasswordPolicy, RealmConfig,
 };
 
 const NAMED_FAMILIES: &[&str] = &[
@@ -105,16 +104,10 @@ fn build_realm_with_every_secret_family(h: &common::TestHarness) -> RealmId {
             None,
         )
         .expect("create agent");
-    h.identity()
-        .create_agent_api_key(
-            &realm_id,
-            agent.id(),
-            &CreateAgentApiKeyRequest {
-                label: "residue key".to_string(),
-            },
-            None,
-        )
-        .expect("create agent api key");
+    let old_key = format!("agt:cred:{}:{}", agent.id().as_uuid(), uuid::Uuid::new_v4());
+    h.storage()
+        .put(&realm_id, old_key.as_bytes(), b"{}")
+        .expect("store the row of a removed agent API key");
 
     h.identity()
         .enroll_totp(&realm_id, user.id())

@@ -10,7 +10,7 @@ use super::super::{
     identity_error_to_response, rbac_error_to_response, require_superuser, AdminAuth, AppState,
 };
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub(in crate::protocol::http) struct PaginationParams {
     pub(super) cursor: Option<String>,
     pub(super) limit: Option<usize>,
@@ -115,14 +115,7 @@ pub(super) async fn scoped_realm(
 ) -> Result<RealmId, Response> {
     use crate::protocol::admin_auth::{admin_realm_scope, AdminRealmScope};
 
-    match admin_realm_scope(
-        &state.identity,
-        &auth.realm_id,
-        &path_realm_id,
-        state.clock.now().as_micros(),
-    )
-    .await
-    {
+    match admin_realm_scope(&state.identity, &auth.realm_id, &path_realm_id).await {
         Ok(AdminRealmScope::Permitted) => Ok(path_realm_id),
         Ok(AdminRealmScope::OtherRealm) => Err((
             StatusCode::FORBIDDEN,

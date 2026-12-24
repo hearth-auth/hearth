@@ -17,13 +17,14 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 )
 
-// realmUUID is a realm id: the client sends it as X-Realm-ID, but only to an
-// endpoint whose path does not name the realm.
-const realmUUID = "e6efc997-46c2-4b55-b100-f7c125e9b39a"
+// realmName is the realm the stub's discovery advertises; every call goes under
+// its issuer, and no X-Realm-ID is ever sent from the main client.
+const realmName = "acme"
 
 // oauthDiscovery is the discovery document of a Hearth issuer: every endpoint
 // hangs off the issuer URL, as Hearth's own discovery documents advertise them.
@@ -38,22 +39,51 @@ func oauthDiscovery(issuer string) map[string]any {
 	}
 }
 
-// newOAuthServer starts a stub Hearth whose discovery document advertises its
-// endpoints at the server's root, as Hearth's global discovery does. Every
-// other request goes to h.
+// newOAuthServer starts a stub Hearth whose discovery document advertises the
+// issuer the request was made for (its endpoints hang off it), as Hearth's realm
+// discovery does, so the document's issuer matches whatever issuer the client is
+// built with. Every other request goes to h.
 func newOAuthServer(t *testing.T, h http.Handler) *httptest.Server {
 	t.Helper()
-	var srv *httptest.Server
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/.well-known/openid-configuration" {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
 			w.Header().Set("Content-Type", "application/json")
-			writeJSON(t, w, oauthDiscovery(srv.URL))
+			writeJSON(t, w, oauthDiscovery(issuerForRequest(r)))
 			return
 		}
-		h.ServeHTTP(w, r)
+		// Discovery advertises realm-path endpoints; strip the /realms/{name}
+		// prefix so h, which matches root paths like /token, still handles them.
+		h.ServeHTTP(w, stripRealmPrefix(r))
 	}))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+// stripRealmPrefix removes a leading /realms/{name} segment from the request
+// path, so a handler written against the root path serves a realm-path request.
+func stripRealmPrefix(r *http.Request) *http.Request {
+	if !strings.HasPrefix(r.URL.Path, "/realms/") {
+		return r
+	}
+	rest := strings.TrimPrefix(r.URL.Path, "/realms/")
+	i := strings.IndexByte(rest, '/')
+	if i < 0 {
+		return r
+	}
+	c := r.Clone(r.Context())
+	c.URL.Path = rest[i:]
+	return c
+}
+
+// issuerForRequest returns the issuer a discovery request was made for: the
+// request's own scheme and host, plus the path up to /.well-known. A stub that
+// advertises this always matches the issuer the client expects.
+func issuerForRequest(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host + strings.TrimSuffix(r.URL.Path, "/.well-known/openid-configuration")
 }
 
 // recordedRequest is one request a realmStub received.
@@ -90,7 +120,7 @@ func newRealmStub(t *testing.T) *realmStub {
 	t.Helper()
 	s := &realmStub{}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/.well-known/openid-configuration" {
+		if strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
 			s.mu.Lock()
 			s.discoveryHits++
 			s.mu.Unlock()
@@ -277,7 +307,7 @@ func TestFlows_UseDiscoveredRealmEndpoints(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := newRealmStub(t)
-			c := NewClient(stub.URL(), realmUUID, WithClientCredentials("svc", "s3cret"))
+			c := NewClient(stub.URL(), realmName, WithClientCredentials("svc", "s3cret"))
 			if err := tc.call(t.Context(), c); err != nil {
 				t.Fatalf("%s: unexpected error %T: %v", tc.name, err, err)
 			}
@@ -306,11 +336,9 @@ func TestFlows_UseDiscoveredRealmEndpoints(t *testing.T) {
 	}
 }
 
-// Regression — Go sends X-Realm-ID to the token endpoint. The realm endpoints
-// name the realm in their path, so they get no header: the server answers
-// `400 realm_mismatch` to a header that does not resolve to that realm. The
-// global endpoints read the realm from the header, so a realm UUID is still
-// sent there; a realm NAME is never a valid X-Realm-ID.
+// The main client never sends X-Realm-ID: every call goes under the realm
+// issuer, whose path names the realm, whatever token endpoint discovery
+// advertises.
 func TestTokenRequest_RealmHeader(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -318,10 +346,8 @@ func TestTokenRequest_RealmHeader(t *testing.T) {
 		realm     string
 		want      string
 	}{
-		{name: "realm endpoint, realm name", tokenPath: "/realms/conformance/token", realm: "conformance"},
-		{name: "realm endpoint, realm UUID", tokenPath: "/realms/conformance/token", realm: realmUUID},
-		{name: "global endpoint, realm name", tokenPath: "/token", realm: "conformance"},
-		{name: "global endpoint, realm UUID", tokenPath: "/token", realm: realmUUID, want: realmUUID},
+		{name: "realm endpoint", tokenPath: "/realms/conformance/token", realm: "conformance"},
+		{name: "global endpoint", tokenPath: "/token", realm: "conformance"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var (
@@ -333,9 +359,9 @@ func TestTokenRequest_RealmHeader(t *testing.T) {
 			var srv *httptest.Server
 			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Path == "/.well-known/openid-configuration" {
+				if strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
 					writeJSON(t, w, map[string]any{
-						"issuer":         srv.URL,
+						"issuer":         issuerForRequest(r),
 						"token_endpoint": srv.URL + tc.tokenPath,
 					})
 					return
@@ -366,7 +392,7 @@ func TestTokenRequest_RealmHeader(t *testing.T) {
 // Scenario: Discovery is fetched once.
 func TestDiscovery_FetchedOncePerClient(t *testing.T) {
 	stub := newRealmStub(t)
-	c := NewClient(stub.URL(), realmUUID, WithClientCredentials("svc", "s3cret"))
+	c := NewClient(stub.URL(), realmName, WithClientCredentials("svc", "s3cret"))
 	ctx := t.Context()
 	if _, err := c.ClientCredentials(ctx); err != nil {
 		t.Fatalf("ClientCredentials: %v", err)
@@ -382,13 +408,109 @@ func TestDiscovery_FetchedOncePerClient(t *testing.T) {
 	}
 }
 
+// RFC 8414 section 3.3: the document's issuer MUST equal the address it was
+// fetched for. A mismatched or absent issuer is a *DiscoveryError, even though
+// every endpoint sits on the right origin. The document names a complete set of
+// endpoints, so if the issuer comparison were removed the call would proceed to
+// the token endpoint and fail elsewhere — this stays red when the check is gone.
+func TestDiscovery_IssuerMustMatch(t *testing.T) {
+	cases := []struct {
+		name   string
+		issuer func(srvURL string) any
+	}{
+		{"wrong issuer", func(srvURL string) any { return srvURL + "/realms/other" }},
+		{"absent issuer", func(string) any { return nil }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
+					http.NotFound(w, r)
+					return
+				}
+				doc := map[string]any{
+					"jwks_uri":       srv.URL + "/.well-known/jwks.json",
+					"token_endpoint": srv.URL + "/token",
+				}
+				if iss := tc.issuer(srv.URL); iss != nil {
+					doc["issuer"] = iss
+				}
+				w.Header().Set("Content-Type", "application/json")
+				writeJSON(t, w, doc)
+			}))
+			defer srv.Close()
+
+			c := NewClient(srv.URL, "realm-1", WithClientCredentials("svc", "s3cret"))
+			_, err := c.ClientCredentials(t.Context())
+			var discErr *DiscoveryError
+			if !errors.As(err, &discErr) {
+				t.Fatalf("expected *DiscoveryError, got %T: %v", err, err)
+			}
+			if !strings.Contains(discErr.Error(), "issuer mismatch") {
+				t.Fatalf("error does not name the issuer mismatch: %v", discErr)
+			}
+		})
+	}
+}
+
+// A discovery document that names no jwks_uri is not a usable document: it must
+// not be cached, so a later call refetches once the server serves a full one.
+func TestDiscovery_IncompleteDocIsNotCached(t *testing.T) {
+	priv, _, x := makeEd25519Key(t)
+	const kid = "k1"
+	var mu sync.Mutex
+	discHits := 0
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration", "/realms/r1/.well-known/openid-configuration":
+			mu.Lock()
+			discHits++
+			first := discHits == 1
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			if first {
+				writeJSON(t, w, map[string]any{"issuer": issuerForRequest(r)})
+			} else {
+				writeJSON(t, w, map[string]any{
+					"issuer":   issuerForRequest(r),
+					"jwks_uri": srv.URL + "/.well-known/jwks.json",
+				})
+			}
+		case "/.well-known/jwks.json":
+			w.Header().Set("Content-Type", "application/json")
+			writeBody(t, w, makeJWKS(x, kid))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "r1")
+	token := signJWT(t, priv,
+		map[string]any{"alg": "EdDSA", "typ": "at+jwt", "kid": kid}, validPayload(srv.URL+"/realms/r1"))
+
+	if _, err := c.VerifyToken(t.Context(), token); err == nil {
+		t.Fatal("expected the first VerifyToken to fail on the incomplete discovery document")
+	}
+	if _, err := c.VerifyToken(t.Context(), token); err != nil {
+		t.Fatalf("second VerifyToken after a complete discovery document: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if discHits < 2 {
+		t.Fatalf("discovery fetched %d times; the incomplete document was cached", discHits)
+	}
+}
+
 // A failed discovery is a *DiscoveryError: the SDK does not post to a token
 // path it built itself.
 func TestClientCredentials_DiscoveryFailureIsDiscoveryError(t *testing.T) {
 	var mu sync.Mutex
 	var others []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/.well-known/openid-configuration" {
+		if strings.HasSuffix(r.URL.Path, "/.well-known/openid-configuration") {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -400,7 +522,7 @@ func TestClientCredentials_DiscoveryFailureIsDiscoveryError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient(srv.URL, realmUUID, WithClientCredentials("svc", "s3cret"))
+	c := NewClient(srv.URL, realmName, WithClientCredentials("svc", "s3cret"))
 	_, err := c.ClientCredentials(t.Context())
 	var discErr *DiscoveryError
 	if !errors.As(err, &discErr) {
@@ -441,7 +563,7 @@ func TestVerifyToken_DiscoveryFailureDoesNotGuessJWKSPath(t *testing.T) {
 			var srv *httptest.Server
 			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/.well-known/openid-configuration":
+				case "/.well-known/openid-configuration", "/realms/r1/.well-known/openid-configuration":
 					tc.discovery(w, srv.URL)
 				case "/.well-known/jwks.json":
 					mu.Lock()

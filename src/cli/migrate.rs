@@ -6,15 +6,16 @@ use hearth::identity::migration::{
 };
 use hearth::identity::{IdentityEngine, MigrationReport};
 use hearth::rbac::RbacEngine;
-use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth::storage::{StorageConfig, StorageEngine};
 
-use crate::cli::engines::build_engines;
-use crate::cli::engines::cli_storage_config;
-use crate::cli::engines::refuse_cluster_node_store;
+use crate::cli::engines::{build_all_engines, cli_storage_config, refuse_cluster_node_store};
+use crate::cli::keys::resolve_cli_kek;
+use crate::cli::store::open_store;
 
 pub(crate) fn run_migrate_keycloak(
     file: &std::path::Path,
     data_dir: Option<&std::path::Path>,
+    config: Option<&std::path::Path>,
     realm: Option<&str>,
     dry_run: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -22,7 +23,7 @@ pub(crate) fn run_migrate_keycloak(
         refuse_cluster_node_store(dir, "hearth migrate keycloak", dry_run)?;
     }
     let export: KeycloakRealmExport = KeycloakImporter::parse(&std::fs::read(file)?)?;
-    run_import(data_dir, realm, dry_run, |identity, rbac, realm| {
+    run_import(data_dir, config, realm, dry_run, |identity, rbac, realm| {
         KeycloakImporter::new(identity, rbac).import_realm(&export, realm)
     })
 }
@@ -30,6 +31,7 @@ pub(crate) fn run_migrate_keycloak(
 pub(crate) fn run_migrate_auth0(
     file: &std::path::Path,
     data_dir: Option<&std::path::Path>,
+    config: Option<&std::path::Path>,
     realm: Option<&str>,
     dry_run: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -37,13 +39,14 @@ pub(crate) fn run_migrate_auth0(
         refuse_cluster_node_store(dir, "hearth migrate auth0", dry_run)?;
     }
     let bundle: Auth0Bundle = Auth0Importer::parse(&std::fs::read(file)?)?;
-    run_import(data_dir, realm, dry_run, |identity, rbac, realm| {
+    run_import(data_dir, config, realm, dry_run, |identity, rbac, realm| {
         Auth0Importer::new(identity, rbac).import_bundle(&bundle, realm)
     })
 }
 
 fn run_import(
     data_dir: Option<&std::path::Path>,
+    config: Option<&std::path::Path>,
     realm: Option<&str>,
     dry_run: bool,
     import: impl FnOnce(
@@ -69,15 +72,28 @@ fn run_import(
         std::fs::create_dir_all(data_dir)?;
         cli_storage_config(data_dir)
     };
-    let storage: Arc<dyn StorageEngine> = Arc::new(EmbeddedStorageEngine::open(storage_config)?);
-    let (identity, rbac) = build_engines(&storage, dry_run)?;
+    let storage: Arc<dyn StorageEngine> = Arc::new(open_store(storage_config)?);
+    let kek = if dry_run {
+        None
+    } else {
+        resolve_cli_kek(config)?
+    };
+    let (identity, _, rbac) = build_all_engines(&storage, kek)?;
 
-    print_migration_report(&import(identity, rbac, requested_realm)?);
+    let report = import(identity, rbac, requested_realm)?;
+    print_migration_report(&report, dry_run);
     if dry_run {
         tracing::info!(
             "dry run: nothing was written; users and applications that are already in your data \
              directory were not compared"
         );
+    }
+    if report.failures > 0 {
+        return Err(format!(
+            "{} item(s) of the export failed; the warnings above name them",
+            report.failures
+        )
+        .into());
     }
     Ok(())
 }
@@ -91,7 +107,7 @@ pub(crate) fn run_migrate_rotate_pepper(
     use hearth::storage::StorageEngine as _;
 
     let storage_config = cli_storage_config(data_dir);
-    let storage = EmbeddedStorageEngine::open(storage_config)?;
+    let storage = open_store(storage_config)?;
 
     let sys_realm = hearth::core::RealmId::new(uuid::Uuid::nil());
     let realm_prefix = b"realm:";
@@ -171,7 +187,7 @@ pub(crate) fn run_migrate_rotate_pepper(
     Ok(needs_rotation == 0)
 }
 
-fn print_migration_report(report: &MigrationReport) {
+fn print_migration_report(report: &MigrationReport, dry_run: bool) {
     tracing::info!("Migration summary:");
     if let Some(tid) = &report.realm_id {
         tracing::info!("  realm:                {tid}");
@@ -188,6 +204,17 @@ fn print_migration_report(report: &MigrationReport) {
         "  role assignments:      {}",
         report.role_assignments_written
     );
+    if !report.applications.is_empty() {
+        tracing::info!("Client IDs, to change in the configuration of each application:");
+        for app in &report.applications {
+            let new_id = if dry_run {
+                "gets a new one in the import".to_string()
+            } else {
+                format!("is now {}", app.client_id)
+            };
+            tracing::info!("  {}: '{}' {new_id}", app.name, app.source_client_id);
+        }
+    }
     if !report.warnings.is_empty() {
         tracing::info!("Warnings:");
         for w in &report.warnings {

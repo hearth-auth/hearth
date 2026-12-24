@@ -118,9 +118,10 @@ curl https://auth.example.com/ui/admin/api/realms/production/audit/events \
 
 ## Exporting events
 
-`GET /admin/realms/{realm}/audit/export`
+`GET /ui/admin/realms/{realm}/audit/export`
 
-Downloads up to 10 000 events as a file attachment. The response format is determined by the `format` parameter:
+Downloads every event that matches the filters as a file attachment, oldest first. The buttons
+**Export JSON** and **Export CSV** on the audit page use it with the filters of the page. The response format is determined by the `format` parameter:
 
 | `format` | Content-Type | Filename |
 |---|---|---|
@@ -132,20 +133,27 @@ NDJSON (newline-delimited JSON) is the default and is suitable for streaming int
 **Example — download NDJSON and pipe to jq:**
 
 ```bash
-curl -s "https://auth.example.com/admin/realms/production/audit/export" \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
+curl -sf "https://auth.example.com/ui/admin/realms/production/audit/export" \
+  -b "hearth_ui_session=$SESSION" \
   | jq -r 'select(.action == "login_failed") | [.timestamp, .actor, .metadata.ip] | @tsv'
 ```
 
 **Example — download CSV:**
 
 ```bash
-curl -s "https://auth.example.com/admin/realms/production/audit/export?format=csv" \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
+curl -sf "https://auth.example.com/ui/admin/realms/production/audit/export?format=csv" \
+  -b "hearth_ui_session=$SESSION" \
   -o audit-production-$(date +%F).csv
 ```
 
-Accepts the same `actor`, `action`, `start_date`, `end_date`, and `limit` query parameters as the events API above.
+Accepts the same `actor`, `action`, `start_date` and `end_date` query parameters as the events API above.
+`limit` is optional here and has no maximum: `limit=500` gives the 500 oldest matching events.
+
+If Hearth cannot read an event, it breaks the download off, and `curl` ends with an error. Do not
+use the file then. Without an error, the file is whole.
+
+This route takes the console session, see [Retention](#retention). For a script with a bearer
+token, see [Compliance exports](#compliance-exports).
 
 ---
 
@@ -282,24 +290,38 @@ the `AuditService` gRPC methods removed in 3.0.0.
 
 ### Compliance exports
 
-For SOC 2 / ISO 27001 / PCI-DSS audit trails, schedule a nightly NDJSON export and ship it to immutable object storage (e.g., S3 Object Lock):
-
-```bash
-# /etc/cron.d/hearth-audit-export
-0 1 * * * hearth-admin /usr/local/bin/hearth-audit-export.sh >> /var/log/hearth/audit-export.log 2>&1
-```
+For SOC 2 / ISO 27001 / PCI-DSS audit trails, copy the events to immutable object storage (e.g., S3 Object Lock) every night. The script reads [`GET /admin/audit`](#admin-api-bearer-token) page by page and writes one JSON object per line. It needs `jq`.
 
 ```bash
 #!/bin/bash
-# hearth-audit-export.sh
-DATE=$(date +%F)
-REALM=production
-curl -sf "https://auth.example.com/admin/realms/$REALM/audit/export" \
-  -H "Authorization: Bearer $HEARTH_ADMIN_TOKEN" \
-  -o "/tmp/audit-$REALM-$DATE.ndjson" \
-&& aws s3 cp "/tmp/audit-$REALM-$DATE.ndjson" "s3://my-audit-bucket/hearth/$REALM/$DATE.ndjson" \
-&& rm "/tmp/audit-$REALM-$DATE.ndjson"
+# hearth-audit-copy.sh FILE [FIRST_DAY]
+# Writes the events of one realm from FIRST_DAY (YYYY-MM-DD, UTC) on, or all events, to FILE.
+set -euo pipefail
+file=$1
+from=$(( $(date -u -d "${2:-1970-01-01}" +%s) * 1000000 ))
+work=$(mktemp)
+trap 'rm -f "$work"' EXIT
+while :; do
+  page=$(curl -sf --retry 10 -G "https://auth.example.com/admin/audit" \
+    -H "Authorization: Bearer $HEARTH_ADMIN_TOKEN" \
+    -H "X-Realm-ID: $REALM_ID" \
+    -d "start_time=$from" -d "limit=200")
+  jq -c '.events[]' <<<"$page" >> "$work"
+  [ "$(jq '.events | length' <<<"$page")" -eq 200 ] || break
+  next=$(jq '.events[-1].timestamp' <<<"$page")
+  [ "$next" != "$from" ] || { echo "over 200 events in one microsecond" >&2; exit 1; }
+  from=$next
+done
+awk '!seen[$0]++' "$work" > "$file"
 ```
+
+```bash
+# Every night: the events since the start of yesterday
+./hearth-audit-copy.sh "/tmp/audit-$(date -u +%F).ndjson" "$(date -u -d yesterday +%F)" \
+  && aws s3 cp "/tmp/audit-$(date -u +%F).ndjson" "s3://my-audit-bucket/hearth/production/"
+```
+
+Two nightly files overlap; the event `id` tells which events are the same.
 
 ### Retention recommendations
 

@@ -38,9 +38,16 @@ export function HearthProvider(props: HearthProviderProps): React.ReactElement {
  * provider is mounted: the facade verifies the token asynchronously, and an
  * unverified answer is never `true`.
  */
-function useCheck(check: (client: HearthFacade) => Promise<boolean>): boolean {
+function useCheck(check: (client: HearthFacade) => Promise<boolean>, subject: string): boolean {
   const client = React.useContext(HearthContext);
   const [held, setHeld] = React.useState(false);
+  const [lastSubject, setLastSubject] = React.useState(subject);
+  // When the checked subject changes, drop the previous answer at once so a
+  // result for the old subject is never shown while the new check runs.
+  if (subject !== lastSubject) {
+    setLastSubject(subject);
+    setHeld(false);
+  }
   // No dependency list: the token can change between renders without any
   // prop changing, so the check runs again after every render. Setting the
   // same value again does not re-render.
@@ -71,20 +78,20 @@ function useCheck(check: (client: HearthFacade) => Promise<boolean>): boolean {
  * then, and when no provider is mounted.
  */
 export function useHasPermission(permission: string): boolean {
-  return useCheck((client) => client.hasPermission(permission));
+  return useCheck((client) => client.hasPermission(permission), permission);
 }
 
 /** Returns `true` once the verified token's `roles` claim is found to contain `role`. */
 export function useHasRole(role: string): boolean {
-  return useCheck((client) => client.hasRole(role));
+  return useCheck((client) => client.hasRole(role), role);
 }
 
 /** Returns `true` once the verified token's `groups` claim is found to contain `group`. */
 export function useInGroup(group: string): boolean {
-  return useCheck((client) => client.inGroup(group));
+  return useCheck((client) => client.inGroup(group), group);
 }
 
 /** Returns `true` once the verified token's `oid` claim is found to equal `org`. */
 export function useInOrg(org: string): boolean {
-  return useCheck((client) => client.inOrg(org));
+  return useCheck((client) => client.inOrg(org), org);
 }

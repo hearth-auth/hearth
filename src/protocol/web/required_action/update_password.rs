@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use axum::http::HeaderMap;
 use axum::response::Response;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
@@ -12,6 +13,23 @@ use super::super::handlers_common;
 use super::super::WebState;
 use super::{render_update_password_form, UpdatePasswordForm};
 
+pub(super) async fn asks_for_the_current_password(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+) -> bool {
+    let Ok((realm, claims)) = super::validated_ra_session(state, headers).await else {
+        return true;
+    };
+    let Ok(user_id) = super::ra_claims_user_id(&claims) else {
+        return true;
+    };
+    state
+        .identity
+        .has_password_credential(&realm, &user_id)
+        .await
+        .unwrap_or(true)
+}
+
 pub(super) async fn change_required_password(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -19,6 +37,7 @@ pub(super) async fn change_required_password(
     token: &str,
     claims: &RaClaims,
     form: &UpdatePasswordForm,
+    has_password: bool,
     csrf_echo: Option<String>,
 ) -> Result<uuid::Uuid, Response> {
     let current = CleartextPassword::new(form.current_password.as_bytes().to_vec());
@@ -53,6 +72,7 @@ pub(super) async fn change_required_password(
             return Err(render_update_password_form(
                 state,
                 Some("Unable to update password. Please try again."),
+                has_password,
                 csrf_echo,
             ));
         }
@@ -66,14 +86,19 @@ pub(super) async fn change_required_password(
         Err(IdentityError::InvalidCredential { .. }) => Err(render_update_password_form(
             state,
             Some("Current password is incorrect."),
+            has_password,
             csrf_echo,
         )),
-        Err(IdentityError::InvalidInput { reason }) => {
-            Err(render_update_password_form(state, Some(&reason), csrf_echo))
-        }
+        Err(IdentityError::InvalidInput { reason }) => Err(render_update_password_form(
+            state,
+            Some(&reason),
+            has_password,
+            csrf_echo,
+        )),
         Err(IdentityError::PasswordReused) => Err(render_update_password_form(
             state,
             Some("That password was used recently — choose a different one."),
+            has_password,
             csrf_echo,
         )),
         Err(IdentityError::KdfOverloaded { retry_after }) => {
@@ -88,6 +113,7 @@ pub(super) async fn change_required_password(
             Err(render_update_password_form(
                 state,
                 Some("Unable to update password. Please try again."),
+                has_password,
                 csrf_echo,
             ))
         }

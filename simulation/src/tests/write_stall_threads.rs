@@ -70,7 +70,7 @@ async fn run_load(storage: Arc<dyn StorageEngine>, realm: RealmId, load: Arc<Loa
         tokio::spawn(async move {
             let start = Instant::now();
             let write = move || storage.put(&realm, &key, b"v");
-            let result = if n % 2 == 0 {
+            let result = if n.is_multiple_of(2) {
                 write()
             } else {
                 tokio::task::spawn_blocking(write)

@@ -4,15 +4,18 @@ use std::sync::Arc;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine};
-use hearth::core::{Clock, FakeClock, IdpId, RealmId, Timestamp, UserId};
+use hearth::core::{ClientId, Clock, FakeClock, IdpId, PageRequest, RealmId, Timestamp, UserId};
 use hearth::identity::federation::{FederationSecret, IdpConfig, IdpKind};
+use hearth::identity::oidc::GeneratedClientSecret;
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    AuthenticationOptions, CleartextPassword, ClientExtensionResults, CompleteAuthenticationParams,
-    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmailBranding, EmailError,
-    EmailMessage, EmailSender, EmailService, EmbeddedIdentityEngine, IdentityConfig, IdentityError,
-    ImportUserRequest, MfaProof, PasswordPolicy, RawCredential, RealmConfig, RegistrationOptions,
-    SessionContext, UpdateRealmRequest, UserStatus, WebAuthnAuthResult,
+    ApplicationStatus, AuthenticationOptions, CleartextPassword, ClientExtensionResults,
+    CompleteAuthenticationParams, CreateRealmRequest, CreateUserRequest, CredentialConfig,
+    EmailBranding, EmailError, EmailMessage, EmailSender, EmailService, EmbeddedIdentityEngine,
+    IdentityConfig, IdentityError, ImportUserRequest, MfaProof, OAuthClient, PasswordPolicy,
+    ProviderSignIn, RawCredential, RealmConfig, RegisterClientRequest, RegistrationOptions,
+    SessionContext, SignInMethod, UpdateClientRequest, UpdateRealmRequest, UserStatus,
+    WebAuthnAuthResult,
 };
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use hearth_test_support::hooked_storage::HookedStorage;
@@ -921,6 +924,7 @@ const ISSUER: &str = "https://idp.example";
 
 fn connector(f: &Fixture) -> IdpConfig {
     let config = IdpConfig {
+        disabled: false,
         id: IdpId::generate(),
         realm_id: f.realm.clone(),
         name: "corp".to_string(),
@@ -1003,7 +1007,7 @@ fn a_link_is_refused_when_the_connector_changes_under_it() {
         config.issuer = "https://other-issuer.example".to_string();
         before_the_next_write(&f, "fed:ext:", move |engine, realm, _| {
             if remove {
-                engine.delete_idp(realm, &config.id).unwrap();
+                engine.disable_idp(realm, &config.id).unwrap();
             } else {
                 engine.register_idp(&config).unwrap();
             }
@@ -1022,26 +1026,36 @@ fn a_link_is_refused_when_the_connector_changes_under_it() {
 
 #[test]
 fn a_connector_change_also_removes_the_link_that_came_in_between() {
-    for remove in [false, true] {
+    let f = Fixture::new();
+    let mut config = connector(&f);
+    let idp = config.id.clone();
+    let same = idp.clone();
+    before_the_next_write(&f, "fed:idp:", move |engine, realm, user| {
+        engine
+            .link_external_identity(realm, user, &same, ISSUER, "sub-a")
+            .unwrap();
+    });
+
+    config.issuer = "https://other-issuer.example".to_string();
+    f.engine.register_idp(&config).unwrap();
+
+    f.storage.assert_hook_ran();
+    assert_eq!(owner(&f, &idp, "sub-a"), None);
+}
+
+#[test]
+fn a_connector_that_was_switched_off_keeps_its_links_only_for_the_same_issuer() {
+    for (issuer, kept) in [(ISSUER, true), ("https://other-issuer.example", false)] {
         let f = Fixture::new();
         let mut config = connector(&f);
         let idp = config.id.clone();
-        let same = idp.clone();
-        before_the_next_write(&f, "fed:idp:", move |engine, realm, user| {
-            engine
-                .link_external_identity(realm, user, &same, ISSUER, "sub-a")
-                .unwrap();
-        });
+        link(&f, &idp, "sub-a").unwrap();
+        f.engine.disable_idp(&f.realm, &idp).unwrap();
 
-        if remove {
-            f.engine.delete_idp(&f.realm, &idp).unwrap();
-        } else {
-            config.issuer = "https://other-issuer.example".to_string();
-            f.engine.register_idp(&config).unwrap();
-        }
+        config.issuer = issuer.to_string();
+        f.engine.register_idp(&config).unwrap();
 
-        f.storage.assert_hook_ran();
-        assert_eq!(owner(&f, &idp, "sub-a"), None, "removed: {remove}");
+        assert_eq!(owner(&f, &idp, "sub-a").is_some(), kept, "{issuer}");
     }
 }
 
@@ -1083,4 +1097,204 @@ fn a_user_who_is_deleted_during_a_link_leaves_no_link() {
         "{refused:?}"
     );
     assert_eq!(owner(&f, &idp, "sub-a"), None, "a link to nobody");
+}
+
+#[test]
+fn sessions_end_in_the_write_that_removes_their_link() {
+    type End = fn(&EmbeddedIdentityEngine, &RealmId, &UserId, &IdpId);
+    let ends: [(&str, End); 2] = [
+        ("unlink", |engine, realm, user, idp| {
+            engine.unlink_external_identity(realm, user, idp).unwrap();
+        }),
+        ("connector moved", |engine, realm, _, idp| {
+            let mut config = engine.get_idp(realm, idp).unwrap().unwrap();
+            config.issuer = "https://other-issuer.example".to_string();
+            engine.register_idp(&config).unwrap();
+        }),
+    ];
+    for (name, end) in ends {
+        let f = Fixture::new();
+        let idp = connector(&f).id;
+        link(&f, &idp, "sub-a").unwrap();
+        let context = SessionContext {
+            sign_in: SignInMethod::FederatedBy(ProviderSignIn::new(&idp, None)),
+            ..SessionContext::default()
+        };
+        let first = f.engine.create_session(&f.realm, &f.user, &context);
+        let first = first.unwrap().id().clone();
+        let (late, began) = std::sync::mpsc::channel();
+        f.before_next_write("fed:ext_fwd:", move |engine, realm, user| {
+            assert!(engine.get_session(realm, &first).unwrap().is_some());
+            let meanwhile = if name == "unlink" {
+                SessionContext::default()
+            } else {
+                context
+            };
+            let session = engine.create_session(realm, user, &meanwhile).unwrap();
+            late.send((first, session.id().clone())).unwrap();
+        });
+
+        end(&f.engine, &f.realm, &f.user, &idp);
+
+        f.storage.assert_hook_ran();
+        let (first, meanwhile) = began.recv().unwrap();
+        assert_eq!(owner(&f, &idp, "sub-a"), None, "{name}");
+        for (which, id) in [("before", first), ("meanwhile", meanwhile)] {
+            let session = f.engine.get_session(&f.realm, &id).unwrap();
+            assert!(session.is_none(), "{name}: a session made {which}");
+        }
+    }
+}
+
+#[test]
+fn of_two_unlinks_at_once_the_last_way_in_stays() {
+    let mut f = Fixture::new();
+    f.user = f.another_user();
+    let [one, two] = ["one", "two"].map(|sub| {
+        let idp = connector(&f).id;
+        link(&f, &idp, sub).unwrap();
+        idp
+    });
+    let first = one.clone();
+    before_the_next_write(&f, "fed:ext:", move |engine, realm, user| {
+        engine
+            .unlink_external_identity(realm, user, &first)
+            .unwrap();
+    });
+
+    let second = f.engine.unlink_external_identity(&f.realm, &f.user, &two);
+
+    f.storage.assert_hook_ran();
+    assert!(
+        matches!(second, Err(IdentityError::LastSignInMethod)),
+        "{second:?}"
+    );
+    assert_eq!(owner(&f, &one, "one"), None);
+    assert_eq!(owner(&f, &two, "two"), Some(f.user.clone()));
+}
+
+#[test]
+fn a_sign_in_that_loses_its_link_gets_no_session() {
+    let f = Fixture::new();
+    let idp = connector(&f).id;
+    link(&f, &idp, "sub-a").unwrap();
+    let same = idp.clone();
+    f.during_next_read("usr:id:", move |engine, realm, user| {
+        engine.unlink_external_identity(realm, user, &same).unwrap();
+    });
+    let context = SessionContext {
+        sign_in: SignInMethod::FederatedBy(ProviderSignIn::new(&idp, None)),
+        ..SessionContext::default()
+    };
+
+    let refused = f.engine.create_session(&f.realm, &f.user, &context);
+
+    f.storage.assert_hook_ran();
+    assert!(
+        matches!(refused, Err(IdentityError::FederationNotLinked)),
+        "{refused:?}"
+    );
+    let page = PageRequest::new(0, 10);
+    let sessions = f.engine.list_sessions_by_user(&f.realm, &f.user, &page);
+    let live = sessions.unwrap().items.into_iter().filter(|session| {
+        let found = f.engine.get_session(&f.realm, session.id()).unwrap();
+        found.is_some()
+    });
+    assert_eq!(live.count(), 0, "the session that was written is ended");
+}
+
+#[test]
+fn a_connector_changed_while_it_is_disabled_keeps_the_change() {
+    let f = Fixture::new();
+    let config = connector(&f);
+    let mut moved = config.clone();
+    moved.display_name = "Corp two".to_string();
+    f.before_next_write("fed:idp:", move |engine, _, _| {
+        engine.register_idp(&moved).unwrap();
+    });
+
+    f.engine.disable_idp(&f.realm, &config.id).unwrap();
+
+    f.storage.assert_hook_ran();
+    let row = format!("fed:idp:{}", config.id.as_uuid());
+    let stored = f.storage.get(&f.realm, row.as_bytes()).unwrap().unwrap();
+    let stored: IdpConfig = serde_json::from_slice(&stored).unwrap();
+    assert!(stored.disabled);
+    assert_eq!(stored.display_name, "Corp two");
+}
+
+fn application(f: &Fixture) -> OAuthClient {
+    let secret = GeneratedClientSecret::generate();
+    let request = RegisterClientRequest {
+        client_name: "app".to_string(),
+        redirect_uris: vec!["https://app.example.com/cb".to_string()],
+        grant_types: vec!["authorization_code".to_string()],
+        generated_client_secret: Some(secret),
+        ..RegisterClientRequest::default()
+    };
+    f.engine.register_client(&f.realm, &request).unwrap()
+}
+
+fn archive_before_the_write(f: &Fixture, client: &ClientId) {
+    let client = client.clone();
+    f.before_next_write("oauth:client:", move |engine, realm, _| {
+        let archive = UpdateClientRequest {
+            status: Some(ApplicationStatus::Archived),
+            ..UpdateClientRequest::default()
+        };
+        engine.update_client(realm, &client, &archive).unwrap();
+    });
+}
+
+fn renamed() -> UpdateClientRequest {
+    UpdateClientRequest {
+        client_name: Some("renamed".to_string()),
+        ..UpdateClientRequest::default()
+    }
+}
+
+#[test]
+fn an_application_archived_during_another_change_stays_archived() {
+    let f = Fixture::new();
+    let id = application(&f).client_id().clone();
+    archive_before_the_write(&f, &id);
+
+    let changed = f.engine.update_client(&f.realm, &id, &renamed()).unwrap();
+
+    f.storage.assert_hook_ran();
+    assert_eq!(changed.client_name(), "renamed");
+    assert_eq!(changed.status(), ApplicationStatus::Archived);
+    let stored = f.engine.get_client(&f.realm, &id).unwrap();
+    assert_eq!(stored, Some(changed));
+}
+
+#[test]
+fn an_application_archived_while_its_secret_is_renewed_stays_archived() {
+    let f = Fixture::new();
+    let before = application(&f);
+    let id = before.client_id().clone();
+    archive_before_the_write(&f, &id);
+
+    f.engine.regenerate_client_secret(&f.realm, &id).unwrap();
+
+    f.storage.assert_hook_ran();
+    let after = f.engine.get_client(&f.realm, &id).unwrap().unwrap();
+    assert_eq!(after.status(), ApplicationStatus::Archived);
+    assert_ne!(after, before);
+}
+
+#[test]
+fn an_application_deleted_during_another_change_stays_deleted() {
+    let f = Fixture::new();
+    let id = application(&f).client_id().clone();
+    let target = id.clone();
+    f.before_next_write("oauth:client:", move |engine, realm, _| {
+        engine.delete_client(realm, &target).unwrap();
+    });
+
+    let changed = f.engine.update_client(&f.realm, &id, &renamed());
+
+    f.storage.assert_hook_ran();
+    assert!(matches!(changed, Err(IdentityError::ClientNotFound)));
+    assert_eq!(f.engine.get_client(&f.realm, &id).unwrap(), None);
 }

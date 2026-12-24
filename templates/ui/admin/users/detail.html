@@ -40,13 +40,6 @@
   </div>
 </div>
 
-{# Flash message #}
-{% match flash_message %}
-  {% when Some with (msg) %}
-  <div class="mb-4 rounded-md bg-success/[0.12] px-4 py-3 text-sm text-success-fg">{{ msg }}</div>
-  {% when None %}
-{% endmatch %}
-
 {# Info card #}
 <div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
   <dl class="grid gap-4 sm:grid-cols-3">

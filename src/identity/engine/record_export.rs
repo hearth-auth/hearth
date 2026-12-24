@@ -1,8 +1,12 @@
 use zeroize::Zeroizing;
 
-use crate::core::{ImportOutcome, RealmId, UserId};
+use crate::core::{ImportOutcome, LockUnpoisoned, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::migration::cross_realm::{
+    execute_cross_realm_migration, CrossRealmMigrateOptions, CrossRealmMigrationReport,
+};
+use crate::identity::migration::{history, MigrationHistoryRecord};
 use crate::identity::oidc::OAuthClient;
 use crate::identity::prelude::*;
 use crate::identity::tokens::SigningKey;
@@ -12,8 +16,10 @@ use crate::identity::types::{
     RetiringSigningKeyExport, RevocationExport, ScimMappingExport, ScimMappingKind, User, Webhook,
 };
 
+use super::bulk_import::LiveImport;
 use super::retired_keys::KeyFamily;
-use super::{control, EmbeddedIdentityEngine, IMPORT_PIPELINE_DEPTH, RESTORE_PIPELINE_DEPTH};
+use super::{control, EmbeddedIdentityEngine, RESTORE_PIPELINE_DEPTH};
+use crate::audit::AuditContext;
 
 impl RecordEngine for EmbeddedIdentityEngine {
     fn password_pepper_versions(&self) -> Vec<u32> {
@@ -117,8 +123,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
             let Ok(agent) = serde_json::from_slice::<Agent>(&entry.value) else {
                 continue;
             };
-            let credentials = self.list_agent_credentials(realm_id, agent.id())?;
-            out.push(AgentExport { agent, credentials });
+            out.push(AgentExport { agent });
         }
         Ok(out)
     }
@@ -649,6 +654,50 @@ impl RecordEngine for EmbeddedIdentityEngine {
         }))
     }
 
+    fn move_realm_users(
+        &self,
+        source: &RealmId,
+        destination: &RealmId,
+        opts: &CrossRealmMigrateOptions,
+    ) -> Result<CrossRealmMigrationReport, IdentityError> {
+        let _one_at_a_time = self.realm_move_lock.lock_unpoisoned();
+        let name = |id: &RealmId| {
+            let realm = self.get_realm(id)?.ok_or(IdentityError::RealmNotFound)?;
+            Ok::<_, IdentityError>(realm.name().to_string())
+        };
+        let names = (name(source)?, name(destination)?);
+        let storage = self.storage.as_ref();
+        let round = execute_cross_realm_migration(
+            self,
+            self.rbac.as_ref(),
+            storage,
+            source,
+            destination,
+            &names.0,
+            opts,
+        );
+        if let Err(e) = history::record_round(
+            storage,
+            (&names.0, &names.1),
+            opts,
+            &round,
+            self.clock.now(),
+        ) {
+            tracing::warn!(error = %e, "the history of the realm move was not stored");
+        }
+        round.map_err(|e| IdentityError::RealmMoveRefused {
+            reason: e.to_string(),
+        })
+    }
+
+    fn realm_move_history(&self) -> Result<Vec<MigrationHistoryRecord>, IdentityError> {
+        history::load(self.storage.as_ref()).map_err(Self::storage_err)
+    }
+
+    fn check_room_for_user(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+        self.check_user_quota(realm_id)
+    }
+
     fn remove_moved_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
         self.delete_user_impl(realm_id, user_id, None)
     }
@@ -658,6 +707,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let reservation = match self.get_user(realm_id, user_id)? {
             Some(user) => {
                 let key = keys::encode_email_reserved(user.email());
@@ -703,8 +753,9 @@ impl RecordEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         requests: &[ImportUserRequest],
+        audit_ctx: &AuditContext,
     ) -> Vec<Result<User, IdentityError>> {
-        self.import_users_in_chunks(realm_id, requests, IMPORT_PIPELINE_DEPTH)
+        self.import_live_users(realm_id, requests, audit_ctx)
     }
 
     fn restore_users(
@@ -712,7 +763,12 @@ impl RecordEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         requests: &[ImportUserRequest],
     ) -> Vec<Result<User, IdentityError>> {
-        self.import_users_in_chunks(realm_id, requests, RESTORE_PIPELINE_DEPTH)
+        self.import_users_in_chunks(
+            realm_id,
+            requests,
+            RESTORE_PIPELINE_DEPTH,
+            &LiveImport::default(),
+        )
     }
 
     fn import_admin_user(&self, request: &ImportUserRequest) -> Result<User, IdentityError> {

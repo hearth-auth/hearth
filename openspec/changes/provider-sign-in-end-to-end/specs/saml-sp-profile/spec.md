@@ -17,3 +17,17 @@ The refusal of a second portal message within 60 seconds SHALL apply to the conn
 #### Scenario: Two portals in one browser
 - **WHEN** a portal message of one connector started a sign-in, and a message of another connector arrives
 - **THEN** the second one starts a sign-in too
+
+### Requirement: The provider's session end limits the session
+When a signed assertion carries `SessionNotOnOrAfter`, the session SHALL end at that time or earlier, also when it is refreshed and when a second factor came in between. With several values the earliest SHALL count. A value in the past, or one that is not a date and time, SHALL refuse the sign-in.
+
+#### Scenario: The time is reached
+- **WHEN** the time in `SessionNotOnOrAfter` is reached
+- **THEN** the session is over
+
+### Requirement: Certificate dates give a warning
+The SP SHALL trust the configured key also after its certificate expired. From 30 days before that date it SHALL log a warning that names the connector and the date, when the configuration is read and at each accepted sign-in.
+
+#### Scenario: The certificate has expired
+- **WHEN** a provider signs with the configured key and its certificate has expired
+- **THEN** the sign-in is accepted and a warning is logged

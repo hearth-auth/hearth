@@ -10,11 +10,9 @@ use crate::identity::Realm;
 use crate::identity::{
     AuthenticationOptions, CompleteAuthenticationParams, IdentityError, SessionContext,
 };
-use crate::protocol::client_info::{build_session_context, PeerAddr};
+use crate::protocol::client_info::PeerAddr;
 
-use super::super::auth::{
-    issue_auth_cookies, revoke_prior_session_cookie, sanitize_return_to, IssuedCookies,
-};
+use super::super::auth::{issue_auth_cookies, sanitize_return_to};
 use super::super::WebState;
 use super::dashboard::append_cookie;
 use super::realm_resolution::{resolve_admin_realm, resolve_pre_auth_realm, PreAuthRealm};
@@ -177,7 +175,7 @@ async fn passkey_login_complete_with_realm(
     peer_addr: SocketAddr,
 ) -> Response {
     use base64::Engine as _;
-    let session_ctx = build_session_context(&headers, peer_addr, &state.trusted_proxies);
+    let session_ctx = super::required_action::client_context(&state, &headers, peer_addr);
 
     let guard_ip = guard_ip_of(&session_ctx);
     if let Err(response) = crate::protocol::abuse_challenge::gate_api_sign_in(
@@ -366,11 +364,9 @@ async fn passkey_complete_for_user(
 ) -> Response {
     let _ = user_id;
 
-    if let Some(ref methods) = realm.config().allowed_auth_methods {
-        if !methods.iter().any(|m| m == "passkey") {
-            tracing::warn!(realm = %realm.id(), "passkey-login: blocked by realm policy");
-            return (StatusCode::FORBIDDEN, "Authentication method not permitted").into_response();
-        }
+    if !realm.config().allows_auth_method("passkey") {
+        tracing::warn!(realm = %realm.id(), "passkey-login: blocked by realm policy");
+        return (StatusCode::FORBIDDEN, "Authentication method not permitted").into_response();
     }
 
     let params = CompleteAuthenticationParams {
@@ -434,7 +430,6 @@ async fn passkey_complete_for_user(
         return super::second_factor::redirect_as_json(&ra);
     }
 
-    revoke_prior_session_cookie(&state.identity, headers, &state.cookie_secret).await;
     start_passkey_session(state, realm, &auth_result, &session_ctx, return_to, secure).await
 }
 
@@ -457,10 +452,8 @@ async fn start_passkey_session(
         .await
     {
         Ok(session) => {
-            let IssuedCookies {
-                session_cookie,
-                csrf_cookie,
-            } = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
+            let cookies =
+                issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
 
             state.set_current_realm(realm.id().clone());
 
@@ -468,8 +461,7 @@ async fn start_passkey_session(
                 "redirect": return_to.unwrap_or("/ui"),
             }))
             .into_response();
-            append_cookie(&mut response, &session_cookie);
-            append_cookie(&mut response, &csrf_cookie);
+            cookies.append_to(&mut response, secure);
             append_cookie(
                 &mut response,
                 &super::auth::last_realm_cookie(

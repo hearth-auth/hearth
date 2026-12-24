@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
 use tracing::{error, info, trace, warn};
 use uuid::Uuid;
@@ -7,16 +8,14 @@ use crate::config::{
     ApplicationYamlConfig, AuthConfig, Config, ConfigDiff, ConfigSnapshot, DemoConfig,
     RealmYamlConfig, SeedUserYamlConfig, SeedingYamlConfig, ValidationIssue,
 };
-use crate::core::{ClientId, RealmId, Timestamp};
+use crate::core::{ClientId, RealmId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys::{
-    config_migration_history_key, config_migration_history_scan_prefix, config_orphan_key,
-    config_orphan_scan_prefix, config_snapshot_key, prefix_end,
+    config_orphan_key, config_orphan_scan_prefix, config_snapshot_key, prefix_end,
 };
 use crate::identity::{
-    CleartextPassword, CreateRealmRequest, CreateUserRequest, DemoSeedSpec, EmbeddedIdentityEngine,
-    IdentityEngine, Realm, RealmConfig, RealmStatus, UpdateRealmRequest, UpdateUserRequest, User,
-    UserStatus,
+    CleartextPassword, CreateRealmRequest, CreateUserRequest, DeclaredUser, DemoSeedSpec,
+    EmbeddedIdentityEngine, IdentityEngine, Realm, RealmConfig, RealmStatus, UpdateRealmRequest,
 };
 use crate::rbac::{AssignRoleRequest, RbacEngine, Scope, Subject};
 use crate::storage::{existing_or_created, StorageEngine, StorageError};
@@ -24,12 +23,14 @@ use crate::storage::{existing_or_created, StorageEngine, StorageError};
 mod applications;
 mod failures;
 mod federation;
+mod outcome;
 mod rbac;
 
 use applications::DesiredApp;
 use failures::Failures;
 pub use federation::cap_federation_leeway;
 use federation::{check_provider, reconcile_federation_for_realm};
+pub use outcome::{failed_parts, Applied, AppliedFiles, ConfigStatus, ReloadAnswer};
 use rbac::reconcile_rbac_for_realm;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -40,92 +41,6 @@ pub struct OrphanRecord {
     pub org_count: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MigrationHistoryStatus {
-    Completed,
-    CompletedWithSkips,
-    Failed,
-}
-
-impl MigrationHistoryStatus {
-    #[must_use]
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Completed => "Completed",
-            Self::CompletedWithSkips => "Completed (with skips)",
-            Self::Failed => "Failed",
-        }
-    }
-
-    #[must_use]
-    pub fn badge_class(&self) -> &'static str {
-        match self {
-            Self::Completed => "text-success-fg bg-success/20",
-            Self::CompletedWithSkips => "text-warning-fg bg-warning/20",
-            Self::Failed => "text-error-fg bg-error/20",
-        }
-    }
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct MigrationHistoryRecord {
-    pub source_slug: String,
-    pub destination_slug: String,
-    pub move_semantics: bool,
-    pub users_migrated: u64,
-    pub users_skipped: u64,
-    pub role_assignments_translated: u64,
-    pub completed_at: String,
-    pub status: MigrationHistoryStatus,
-    pub conflict_emails: Vec<String>,
-}
-
-#[must_use]
-pub fn format_unix_secs_rfc3339(secs: u64) -> String {
-    let days = secs / 86_400;
-    let time_of_day = secs % 86_400;
-    let hour = time_of_day / 3_600;
-    let min = (time_of_day % 3_600) / 60;
-    let sec = time_of_day % 60;
-    let z = i64::try_from(days + 719_468).unwrap_or(i64::MAX);
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let mo = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if mo <= 2 { y + 1 } else { y };
-    format!("{y:04}-{mo:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
-}
-
-pub fn write_migration_history(storage: &dyn StorageEngine, record: &MigrationHistoryRecord) {
-    let Ok(json) = serde_json::to_vec(record) else {
-        return;
-    };
-    let sys = crate::identity::keys::system_realm_id();
-    let key = config_migration_history_key(&record.source_slug);
-    let _ = storage.put(&sys, &key, &json);
-}
-
-#[must_use]
-pub fn load_migration_records(storage: &dyn StorageEngine) -> Vec<MigrationHistoryRecord> {
-    let sys = crate::identity::keys::system_realm_id();
-    let prefix = config_migration_history_scan_prefix();
-    let end = prefix_end(&prefix);
-    let Ok(entries) = storage.scan(&sys, &prefix, &end) else {
-        return Vec::new();
-    };
-    let mut records: Vec<MigrationHistoryRecord> = entries
-        .iter()
-        .filter_map(|e| serde_json::from_slice(&e.value).ok())
-        .collect();
-    records.sort_by(|a, b| b.completed_at.cmp(&a.completed_at));
-    records
-}
-
 #[derive(Debug, Default)]
 pub struct ReconcileReport {
     pub created: Vec<String>,
@@ -133,6 +48,7 @@ pub struct ReconcileReport {
     pub archived: Vec<String>,
     pub unarchived: Vec<String>,
     pub wedged: Vec<String>,
+    pub left_out: Vec<String>,
     pub applications: Vec<AppReconcileEntry>,
 }
 
@@ -229,6 +145,59 @@ fn declared_protected_resources(
         .collect()
 }
 
+pub(super) fn check_seed_users(
+    name: &str,
+    realm: &RealmYamlConfig,
+    config: &RealmConfig,
+) -> Vec<ValidationIssue> {
+    use crate::identity::validation;
+
+    let mut issues = Vec::new();
+    for (i, user) in realm.seed_users.iter().flatten().enumerate() {
+        let mut check = |key: &str, result: Result<(), IdentityError>| {
+            if let Err(e) = result {
+                issues.push(ValidationIssue {
+                    field: format!("realms.{name}.seed_users[{i}].{key}"),
+                    reason: e.to_string(),
+                });
+            }
+        };
+        check("email", validation::validate_email(&user.email).map(|_| ()));
+        check(
+            "display_name",
+            validation::validate_display_name(&user.display_name).map(|_| ()),
+        );
+        let password = user.password.as_bytes();
+        let policy = config.password_policy.clone().unwrap_or_default();
+        let (display_name, email) = (user.display_name.as_str(), user.email.as_str());
+        check(
+            "password",
+            validation::validate_password_length(password)
+                .and_then(|()| validation::validate_password_floor(password))
+                .and_then(|()| {
+                    validation::validate_password_against_policy(
+                        password,
+                        &policy,
+                        Some(display_name),
+                        Some(email),
+                    )
+                }),
+        );
+        let declared = |role: &String| {
+            config.roles.iter().any(|r| r.name == *role) || crate::rbac::is_seed_role(role)
+        };
+        if let Some(role) = user.roles.iter().find(|role| !declared(role)) {
+            check(
+                "roles",
+                Err(IdentityError::InvalidInput {
+                    reason: format!("the file declares no role '{role}'"),
+                }),
+            );
+        }
+    }
+    issues
+}
+
 pub(super) fn check_realm(name: &str, realm: &RealmYamlConfig) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     let mut check = |field: String, result: Result<(), IdentityError>| {
@@ -264,6 +233,22 @@ pub(super) fn check_realm(name: &str, realm: &RealmYamlConfig) -> Vec<Validation
             format!("realms.{name}.federation.providers.{idp}"),
             check_provider(idp, provider),
         );
+    }
+    let methods = realm
+        .auth
+        .as_ref()
+        .and_then(|a| a.allowed_auth_methods.as_ref());
+    let has_providers = realm
+        .federation
+        .as_ref()
+        .is_some_and(|f| !f.providers.is_empty());
+    if has_providers && methods.is_some_and(|m| m.iter().all(|m| m != "federation")) {
+        issues.push(ValidationIssue {
+            field: format!("realms.{name}.auth.allowed_auth_methods"),
+            reason: "the realm has providers under `federation`, but its list of sign-in methods \
+                     leaves them out: add `federation` to the list, or remove the providers"
+                .to_string(),
+        });
     }
     issues
 }
@@ -308,145 +293,93 @@ fn reconcile_seed_user(
             reason: format!("{email} is not created: the role '{role}' of the file is not applied"),
         });
     }
-    let Some(user) = create_seed_user(engine, realm_id, realm_name, user_cfg) else {
-        return Ok(());
+    let started = Cell::new(None);
+    let give_roles = |user_id: &UserId| {
+        started.set(Some(user_id.clone()));
+        assign_seed_roles(rbac, realm_id, realm_name, &user_cfg.roles, user_id)
     };
-    activate_seed_user(engine, realm_id, realm_name, user_cfg, &user);
-    assign_seed_user_roles(rbac, realm_id, realm_name, user_cfg, &user);
-    tracing::info!(realm = realm_name, %email, "created seed user");
+    let created = existing_or_created(
+        || engine.get_user_by_email(realm_id, &user_cfg.email),
+        || {
+            let declared = DeclaredUser {
+                user: CreateUserRequest {
+                    email: user_cfg.email.clone(),
+                    display_name: user_cfg.display_name.clone(),
+                    ..Default::default()
+                },
+                password: &CleartextPassword::from_string(user_cfg.password.clone()),
+                email_verified: user_cfg.email_verified,
+            };
+            engine.create_declared_user(realm_id, &declared, &give_roles)
+        },
+    );
+    let started = started.take();
+    let user = match created {
+        Ok((user, created)) if created || started.as_ref() == Some(user.id()) => user,
+        Ok(_) => {
+            take_seed_roles_back(rbac, realm_id, started);
+            trace!(realm = realm_name, %email, "seed user already exists; skipping");
+            return Ok(());
+        }
+        Err(e) => {
+            let may_be_written = matches!(e, IdentityError::Storage(_));
+            if !may_be_written {
+                take_seed_roles_back(rbac, realm_id, started);
+            }
+            let why = match e {
+                IdentityError::EmailReserved => {
+                    "a user with this address was deleted, and the address stays reserved for a \
+                     while; remove the user from the file"
+                        .to_string()
+                }
+                e => e.to_string(),
+            };
+            return Err(IdentityError::InvalidInput {
+                reason: format!("{email} is not created: {why}"),
+            });
+        }
+    };
+    info!(realm = realm_name, %email, user = %user.id(), "created seed user");
     Ok(())
 }
 
-fn create_seed_user(
-    engine: &dyn IdentityEngine,
-    realm_id: &RealmId,
-    realm_name: &str,
-    user_cfg: &SeedUserYamlConfig,
-) -> Option<User> {
-    let email = crate::identity::email::mask_email_address(&user_cfg.email);
-    let found = existing_or_created(
-        || engine.get_user_by_email(realm_id, &user_cfg.email),
-        || {
-            engine.create_user(
-                realm_id,
-                &CreateUserRequest {
-                    email: user_cfg.email.clone(),
-                    display_name: user_cfg.display_name.clone(),
-                    first_name: String::new(),
-                    last_name: String::new(),
-                    attributes: BTreeMap::new(),
-                },
-            )
-        },
-    );
-    match found {
-        Ok((user, true)) => Some(user),
-        Ok((_, false)) => {
-            tracing::trace!(realm = realm_name, %email, "seed user already exists; skipping");
-            None
-        }
-        Err(e) => {
-            tracing::warn!(
-                realm = realm_name,
-                %email,
-                error = %e,
-                "seed user could not be created; skipping"
-            );
-            None
-        }
+fn take_seed_roles_back(rbac: &dyn RbacEngine, realm_id: &RealmId, user_id: Option<UserId>) {
+    if let Some(Err(e)) = user_id.map(|id| rbac.purge_user_from_realm(realm_id, &id)) {
+        warn!(error = %e, "the roles of a user that was not created stay in the store");
     }
 }
 
-fn activate_seed_user(
-    engine: &dyn IdentityEngine,
-    realm_id: &RealmId,
-    realm_name: &str,
-    user_cfg: &SeedUserYamlConfig,
-    user: &User,
-) {
-    let remove_required_actions = if user_cfg.email_verified {
-        user.required_actions().to_vec()
-    } else {
-        Vec::new()
-    };
-    if let Err(e) = engine.update_user(
-        realm_id,
-        user.id(),
-        &UpdateUserRequest {
-            status: Some(UserStatus::Active),
-            remove_required_actions,
-            ..Default::default()
-        },
-    ) {
-        tracing::warn!(
-            realm = realm_name,
-            email = %crate::identity::email::mask_email_address(&user_cfg.email),
-            error = %e,
-            "seed user: update_user (activate) failed"
-        );
-    }
-
-    if let Err(e) = engine.set_password(
-        realm_id,
-        user.id(),
-        &CleartextPassword::from_string(user_cfg.password.clone()),
-    ) {
-        tracing::warn!(
-            realm = realm_name,
-            email = %crate::identity::email::mask_email_address(&user_cfg.email),
-            error = %e,
-            "seed user: set_password failed"
-        );
-    }
-}
-
-fn assign_seed_user_roles(
+fn assign_seed_roles(
     rbac: &dyn RbacEngine,
     realm_id: &RealmId,
     realm_name: &str,
-    user_cfg: &SeedUserYamlConfig,
-    user: &User,
-) {
-    for role_name in &user_cfg.roles {
-        match rbac.get_role_by_name(realm_id, role_name) {
-            Ok(Some(role)) => {
-                if let Err(e) = rbac.assign_role(
-                    realm_id,
-                    &AssignRoleRequest {
-                        subject: Subject::User(user.id().clone()),
-                        role_id: role.id.clone(),
-                        scope: Scope::Realm,
-                        assigned_by: None,
-                    },
-                ) {
-                    tracing::warn!(
-                        realm = realm_name,
-                        email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                        role = role_name,
-                        error = %e,
-                        "seed user: assign_role failed"
-                    );
-                }
-            }
-            Ok(None) => {
-                tracing::warn!(
-                    realm = realm_name,
-                    email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                    role = role_name,
-                    "seed user: role not found; skipping assignment"
-                );
-            }
-            Err(e) => {
-                tracing::warn!(
-                    realm = realm_name,
-                    email = %crate::identity::email::mask_email_address(&user_cfg.email),
-                    role = role_name,
-                    error = %e,
-                    "seed user: get_role_by_name failed; skipping assignment"
-                );
-            }
-        }
+    roles: &[String],
+    user_id: &UserId,
+) -> Result<(), IdentityError> {
+    for name in roles {
+        let refused = |e: crate::rbac::RbacError| IdentityError::InvalidInput {
+            reason: e.to_string(),
+        };
+        let Some(role) = rbac.get_role_by_name(realm_id, name).map_err(refused)? else {
+            warn!(
+                realm = realm_name,
+                role = name,
+                "seed user: role not found; skipping assignment"
+            );
+            continue;
+        };
+        rbac.assign_role(
+            realm_id,
+            &AssignRoleRequest {
+                subject: Subject::User(user_id.clone()),
+                role_id: role.id,
+                scope: Scope::Realm,
+                assigned_by: None,
+            },
+        )
+        .map_err(refused)?;
     }
+    Ok(())
 }
 
 pub fn seed_demo_realms(engine: &dyn IdentityEngine, config: &Config) {
@@ -579,17 +512,24 @@ pub fn warn_about_unfinished_realms(engine: &dyn IdentityEngine) -> Result<(), I
                 warn!(
                     realm = realm.name(),
                     %realm_id,
-                    "a restore of this archived realm did not finish and part of its data can be \
-                     missing; run the restore again, or delete the realm with DELETE \
+                    "a restore or an import of this archived realm did not finish and part of \
+                     its data can be missing; run it again, or delete the realm with DELETE \
                      /admin/realms/{realm_id} as a system-realm admin"
+                );
+            } else if realm.is_unfinished_import() {
+                warn!(
+                    realm = realm.name(),
+                    %realm_id,
+                    reason = %IdentityError::RealmImportUnfinished,
+                    "this realm is closed and part of its data is missing"
                 );
             } else if realm.unfinished_restore().is_some() {
                 warn!(
                     realm = realm.name(),
                     %realm_id,
-                    "a restore of this realm did not finish, so the realm is closed and part of \
-                     its data can be missing; run the restore again, or unsuspend the realm to \
-                     open it as it is"
+                    "a restore of this realm did not finish, so the realm is \
+                     closed and part of its data can be missing; run it again, or unsuspend \
+                     the realm to open it as it is"
                 );
             }
         }
@@ -649,14 +589,6 @@ fn reconcile_declared_realms(
     let mut desired = Vec::with_capacity(yaml_realms.len());
 
     for (name, yaml_cfg) in yaml_realms {
-        if yaml_cfg.archive_drop.unwrap_or(false) {
-            trace!(
-                realm = name,
-                "reconcile_realms: skipping archive_drop entry"
-            );
-            continue;
-        }
-
         let realm_config = yaml_cfg
             .to_realm_config(name, &config.auth, config.email.branding.as_ref())
             .map_err(|errors| IdentityError::ConfigInvalid {
@@ -666,9 +598,14 @@ fn reconcile_declared_realms(
         desired.push((name, yaml_cfg, realm_config));
     }
 
+    archive_undeclared_realms(engine, &yaml_names, report, &mut failures)?;
+
     for (name, yaml_cfg, realm_config) in desired {
         let stored = store_declared_realm(engine, rbac, name, realm_config, report);
         let Some(Some(realm_id)) = failures.keep(name, "settings", stored) else {
+            report.left_out.push(format!(
+                "realm '{name}': it was deleted, or its deletion is not finished"
+            ));
             continue;
         };
         let roles_left = reconcile_rbac_for_realm(rbac, &realm_id, name, yaml_cfg, &mut failures);
@@ -685,12 +622,10 @@ fn reconcile_declared_realms(
         let apps = declared_apps(yaml_cfg);
         reconcile_applications(engine, &realm_id, name, apps, &[], report, &mut failures);
 
-        if let Some(fed) = &yaml_cfg.federation {
-            reconcile_federation_for_realm(engine, &realm_id, name, fed, &mut failures);
-        }
+        let fed = yaml_cfg.federation.as_ref();
+        reconcile_federation_for_realm(engine, &realm_id, name, fed, &mut failures);
     }
 
-    archive_undeclared_realms(engine, &yaml_names, report, &mut failures)?;
     failures.into_result()
 }
 
@@ -836,9 +771,7 @@ pub fn apply_diff(
     config: &Config,
     engine: &dyn IdentityEngine,
     rbac: &dyn RbacEngine,
-    audit: &dyn crate::audit::AuditEngine,
-) -> Result<Vec<String>, IdentityError> {
-    let mut consumed_rotations: Vec<String> = Vec::new();
+) -> Result<(), IdentityError> {
     let mut failures = Failures::default();
     for diff in diffs {
         match diff {
@@ -890,22 +823,9 @@ pub fn apply_diff(
                 );
                 apply_rbac_changes(config, engine, rbac, realm, &mut failures);
             }
-
-            ConfigDiff::RealmSigningKeyRotationRequested { realm } => {
-                info!(realm, "config diff: signing key rotation requested");
-                match apply_signing_key_rotation(config, engine, audit, realm) {
-                    Ok(()) => {
-                        consumed_rotations.push(realm.clone());
-                    }
-                    Err(e) => {
-                        warn!(realm, error = %e, "config diff: signing key rotation failed");
-                    }
-                }
-            }
         }
     }
-    failures.into_result()?;
-    Ok(consumed_rotations)
+    failures.into_result()
 }
 
 fn log_informational_diff(diff: &ConfigDiff) {
@@ -969,99 +889,8 @@ fn log_informational_diff(diff: &ConfigDiff) {
         | ConfigDiff::RoleAdded { .. }
         | ConfigDiff::RoleRemoved { .. }
         | ConfigDiff::GroupAdded { .. }
-        | ConfigDiff::GroupRemoved { .. }
-        | ConfigDiff::RealmSigningKeyRotationRequested { .. } => {}
+        | ConfigDiff::GroupRemoved { .. } => {}
     }
-}
-
-const DEFAULT_REFRESH_TOKEN_TTL_SECS: u64 = 7 * 86_400;
-
-fn duration_secs(raw: Option<&str>) -> Option<u64> {
-    let micros = crate::config::parse_duration_to_micros(raw?).ok()?;
-    u64::try_from(micros / 1_000_000).ok()
-}
-
-#[must_use]
-pub fn config_refresh_ttl_secs(config: &Config) -> u64 {
-    let global = duration_secs(config.token.refresh_token_ttl.as_deref())
-        .unwrap_or(DEFAULT_REFRESH_TOKEN_TTL_SECS);
-    config.realms.as_ref().map_or(global, |realms| {
-        realms
-            .values()
-            .filter_map(|r| {
-                duration_secs(
-                    r.auth
-                        .as_ref()
-                        .and_then(|a| a.token.as_ref())
-                        .and_then(|t| t.refresh_token_ttl.as_deref()),
-                )
-            })
-            .fold(global, u64::max)
-    })
-}
-
-#[must_use]
-#[derive(serde::Serialize)]
-struct ConfigKeyRotation {
-    action: &'static str,
-    grace_period_secs: u64,
-    source: &'static str,
-}
-
-pub fn config_rotation_grace_secs(config: &Config) -> u64 {
-    let refresh_ttl = config_refresh_ttl_secs(config);
-    match duration_secs(config.token.signing_key_rotation_grace_period.as_deref()) {
-        Some(explicit) => {
-            if explicit < refresh_ttl {
-                warn!(
-                    grace_period_secs = explicit,
-                    refresh_token_ttl_secs = refresh_ttl,
-                    "token.signing_key_rotation_grace_period is shorter than the longest \
-                     refresh-token lifetime; a config-driven rotation will invalidate \
-                     refresh tokens that have not yet reached their own exp"
-                );
-            }
-            explicit
-        }
-        None => refresh_ttl,
-    }
-}
-
-fn apply_signing_key_rotation(
-    config: &Config,
-    engine: &dyn IdentityEngine,
-    audit: &dyn crate::audit::AuditEngine,
-    realm_name: &str,
-) -> Result<(), IdentityError> {
-    let realm = match engine.get_realm_by_name(realm_name) {
-        Ok(Some(r)) => r,
-        Ok(None) => {
-            trace!(
-                realm = realm_name,
-                "apply_diff: realm not yet in storage; key rotation skipped"
-            );
-            return Ok(());
-        }
-        Err(e) => return Err(e),
-    };
-    let grace_period_secs = config_rotation_grace_secs(config);
-    engine.rotate_realm_signing_key(realm.id(), grace_period_secs)?;
-
-    if let Err(e) = audit.append(&crate::audit::CreateAuditEvent {
-        realm_id: realm.id().clone(),
-        actor: "system".to_string(),
-        action: crate::audit::AuditAction::RealmUpdated,
-        resource_type: "realm".to_string(),
-        resource_id: realm.id().as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&ConfigKeyRotation {
-            action: "rotate_signing_key",
-            grace_period_secs,
-            source: "config",
-        })),
-    }) {
-        warn!(realm = realm_name, error = %e, "config-driven signing key rotation: audit append failed");
-    }
-    Ok(())
 }
 
 fn declared_apps(realm: &RealmYamlConfig) -> &HashMap<String, ApplicationYamlConfig> {
@@ -1148,13 +977,10 @@ fn apply_rbac_changes(
 
 pub fn detect_orphaned_realms(
     engine: &dyn IdentityEngine,
-    config: &Config,
     storage: &dyn StorageEngine,
     now: Timestamp,
 ) -> Vec<OrphanRecord> {
     use std::collections::HashMap;
-
-    let resolved_slugs = resolved_orphan_slugs(config);
 
     let sys = crate::identity::keys::system_realm_id();
 
@@ -1178,9 +1004,6 @@ pub fn detect_orphaned_realms(
                     continue;
                 }
                 let slug = realm.name().to_string();
-                if resolved_slugs.contains(&slug) {
-                    continue;
-                }
                 if let Some(record) = orphan_record(engine, realm, slug.clone(), &existing, now) {
                     current.insert(slug, record);
                 }
@@ -1195,21 +1018,6 @@ pub fn detect_orphaned_realms(
     persist_orphan_records(storage, &sys, &existing, &current);
 
     current.into_values().collect()
-}
-
-fn resolved_orphan_slugs(config: &Config) -> HashSet<String> {
-    let mut resolved_slugs: HashSet<String> = HashSet::new();
-    if let Some(yaml_realms) = config.realms.as_ref() {
-        for (slug, yaml_cfg) in yaml_realms {
-            if let Some(src) = yaml_cfg.migrate_from.as_deref() {
-                resolved_slugs.insert(src.to_string());
-            }
-            if yaml_cfg.archive_drop.unwrap_or(false) {
-                resolved_slugs.insert(slug.clone());
-            }
-        }
-    }
-    resolved_slugs
 }
 
 fn stored_orphan_records(
@@ -1279,10 +1087,9 @@ fn persist_orphan_records(
                 realm = slug,
                 user_count = record.user_count,
                 org_count = record.org_count,
-                "orphaned realm detected: archived realm still contains users \
-                 with no migration destination. \
-                 Add `migrate_from: {slug}` to a destination realm in hearth.yaml, \
-                 or add `archive_drop: true` to suppress this warning.",
+                "orphaned realm detected: archived realm still contains users. \
+                 Move them with `hearth realm move-users {slug} --to <realm>`, \
+                 or delete the realm for good with `hearth realm delete {slug}`.",
             );
         }
         match serde_json::to_vec(record) {

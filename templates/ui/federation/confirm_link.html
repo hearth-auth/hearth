@@ -17,12 +17,17 @@
     is already registered with {{ product_name }}.
     {% if signed_in %}You are signed in to that account.
     {% else if proven_by_mail %}Connect your {{ idp_display_name }} account to sign in with it from now on.
-    {% else if has_password %}Enter your password, or sign in another way, to link your {{ idp_display_name }} account.
+    {% else if step_up.password %}Enter your password to link your {{ idp_display_name }} account.
     {% else %}Sign in to that account to link your {{ idp_display_name }} account.
     {% endif %}
     On future sign-ins, you can use either.
   </p>
-  {% if signed_in || proven_by_mail || has_password %}
+  {% match error %}
+  {% when Some with (msg) %}
+  <div class="mt-4 rounded-lg bg-danger/[0.12] px-4 py-3 text-sm font-medium text-danger-fg" role="alert">{{ msg }}</div>
+  {% when None %}
+  {% endmatch %}
+  {% if step_up.sign_in_url.is_none() %}
   <form method="post" action="{{ form_action }}" class="mt-6 space-y-4">
     <input type="hidden" name="ticket" value="{{ ticket }}">
     {% match csrf %}
@@ -30,22 +35,27 @@
         <input type="hidden" name="_csrf" value="{{ c }}">
       {% when None %}
     {% endmatch %}
-    {% if !signed_in && !proven_by_mail %}
+    {% if step_up.password %}
     <div>
       <label for="password" class="block text-sm text-ht-content-secondary">Password</label>
       <input id="password" name="password" type="password" required
              class="mt-1 w-full rounded-sm bg-ht-surface-base px-3 py-2 text-ht-content-primary ring-1 ring-divider-subtle focus:ring-ember-500 focus:outline-none">
     </div>
     {% endif %}
-    <button type="submit" class="btn-ember w-full">{% if proven_by_mail %}Connect account{% else %}Link account{% endif %}</button>
+    {% let proof_id = "link" %}
+    {% include "ui/account/_second_factor_fields.html" %}
+    <button type="submit" class="w-full btn-ember rounded px-4 py-2.5 text-sm font-semibold">{% if proven_by_mail %}Connect account{% else %}Link account{% endif %}</button>
   </form>
   {% endif %}
   {% endif %}
-  {% if !signed_in && !proven_by_mail %}
+  {% match step_up.sign_in_url %}
+  {% when Some with (url) %}
   <p class="mt-6 text-sm">
-    <a href="{{ sign_in_url }}" data-testid="confirm-by-sign-in" class="font-medium text-ht-content-brand hover:text-ht-brand-deep">{% if has_password || awaits_mail %}Sign in another way{% else %}Sign in{% endif %}</a>
+    {% if signed_in %}You signed in more than five minutes ago.{% endif %}
+    <a href="{{ url }}" data-testid="confirm-by-sign-in" class="font-medium text-ht-content-brand hover:text-ht-brand-deep">{% if awaits_mail %}Sign in another way{% else if signed_in %}Sign in again{% else %}Sign in{% endif %}</a>
   </p>
-  {% endif %}
+  {% when None %}
+  {% endmatch %}
   <p class="mt-4 text-xs text-ht-content-muted">
     <a href="{{ login_url }}" class="underline hover:text-ht-content-secondary">Cancel</a>
   </p>

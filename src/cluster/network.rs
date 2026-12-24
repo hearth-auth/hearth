@@ -2,9 +2,10 @@ use crate::core::LockUnpoisoned;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use openraft::RaftMetrics;
 use openraft::{
     error::{
         InstallSnapshotError, NetworkError as OraftNetworkError, RPCError, RaftError, Unreachable,
@@ -17,6 +18,7 @@ use openraft::{
     Vote,
 };
 use serde::Serialize;
+use tokio::sync::watch;
 use tonic::transport::{Channel, ClientTlsConfig, Identity};
 use tracing::{debug, warn};
 
@@ -28,8 +30,9 @@ use crate::cluster::read_gate::ReadGate;
 use crate::cluster::removal::Removal;
 use crate::cluster::rpc::{
     raft_service_client::RaftServiceClient, AppendEntriesRequest as GrpcAer,
-    ForwardMembershipChangeRequest as GrpcFmc, ForwardWriteRequest as GrpcFwr,
-    GetNodeInfoRequest as GrpcGni, InstallSnapshotRequest as GrpcIsr, VoteRequest as GrpcVr,
+    ForwardAuditedWriteRequest as GrpcFaw, ForwardMembershipChangeRequest as GrpcFmc,
+    ForwardWriteRequest as GrpcFwr, GetNodeInfoRequest as GrpcGni,
+    InstallSnapshotRequest as GrpcIsr, VoteRequest as GrpcVr,
 };
 use crate::cluster::types::{FollowerStamp, ForwardDeadline, HearthNode, HearthRaftConfig};
 use crate::cluster::wire::{self, APPEND_BATCH_BYTES, MAX_PEER_MESSAGE_BYTES};
@@ -44,6 +47,7 @@ pub(crate) struct TlsCredentials {
     pub(crate) cert: Vec<u8>,
     pub(crate) key: Vec<u8>,
     pub(crate) ca: Vec<u8>,
+    pub(crate) runtime: tokio::runtime::Handle,
 }
 
 #[derive(Debug, Default)]
@@ -255,9 +259,12 @@ async fn send_forward<T: 'static>(
         .map(|answer| answer.map(tonic::Response::into_inner))
 }
 
+pub(crate) type SeenMembers = Arc<OnceLock<watch::Receiver<RaftMetrics<u64, HearthNode>>>>;
+
 struct LocalIdentity {
     node_id: u64,
     cluster_identity: Arc<ClusterIdentity>,
+    members: SeenMembers,
 }
 
 impl LocalIdentity {
@@ -267,9 +274,19 @@ impl LocalIdentity {
             cluster_id: self.cluster_identity.get(),
             source: self.node_id,
             target,
+            store: self.cluster_identity.store_digest(),
+            target_votes: self.is_voter(target),
         }
         .stamp(request.metadata_mut());
         request
+    }
+
+    fn is_voter(&self, node: u64) -> bool {
+        self.members.get().is_some_and(|raft| {
+            let metrics = raft.borrow();
+            let membership = metrics.membership_config.membership();
+            membership.voter_ids().any(|id| id == node)
+        })
     }
 }
 
@@ -370,10 +387,12 @@ impl HearthNetworkFactory {
                 cert: cert_pem,
                 key: key_pem,
                 ca: ca_pem,
+                runtime: tokio::runtime::Handle::current(),
             }),
             local: Arc::new(LocalIdentity {
                 node_id,
                 cluster_identity,
+                members: SeenMembers::default(),
             }),
             faults: None,
             read_gate: None,
@@ -392,6 +411,10 @@ impl HearthNetworkFactory {
         self
     }
     #[must_use]
+    pub(crate) fn seen_members(&self) -> SeenMembers {
+        Arc::clone(&self.local.members)
+    }
+
     pub(crate) fn with_read_gate(mut self, gate: Arc<ReadGate>) -> Self {
         self.read_gate = Some(gate);
         self
@@ -686,9 +709,16 @@ pub(crate) struct LeaderForwarder {
     refusals: RefusalReporter,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ForwardedCall {
+    Write,
+    AuditedWrite,
+}
+
 impl LeaderForwarder {
     pub(crate) async fn forward(
         &self,
+        call: ForwardedCall,
         leader_id: u64,
         addr: &str,
         payload: Vec<u8>,
@@ -713,17 +743,27 @@ impl LeaderForwarder {
         let mut client = RaftServiceClient::new(channel)
             .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);
-        let request = self.local.request(
-            leader_id,
-            GrpcFwr {
-                payload,
-                deadline: Some(deadline.into()),
-            },
-        );
-        let call = async move { client.forward_write(request).await };
-        let answer = send_forward(self.faults.as_ref(), leader_id, timeout, call).await;
+        let faults = self.faults.as_ref();
+        let answer = match call {
+            ForwardedCall::Write => {
+                let deadline = Some(deadline.into());
+                let body = GrpcFwr { payload, deadline };
+                let request = self.local.request(leader_id, body);
+                let call = async move { client.forward_write(request).await };
+                let answer = send_forward(faults, leader_id, timeout, call).await;
+                answer.map(|sent| sent.map(|resp| resp.payload))
+            }
+            ForwardedCall::AuditedWrite => {
+                let deadline = Some(deadline.into());
+                let body = GrpcFaw { payload, deadline };
+                let request = self.local.request(leader_id, body);
+                let call = async move { client.forward_audited_write(request).await };
+                let answer = send_forward(faults, leader_id, timeout, call).await;
+                answer.map(|sent| sent.map(|resp| resp.payload))
+            }
+        };
         let reply = match answer {
-            Ok(Ok(resp)) => resp.payload,
+            Ok(Ok(payload)) => payload,
             Ok(Err(status)) if status.code() == tonic::Code::Unimplemented => {
                 return Err(ForwardFailure::Unsupported(TransportError::Rpc(status)));
             }
@@ -914,16 +954,19 @@ async fn connect_mtls(
     let endpoint = format!("https://{addr}");
     debug!(node_id = target, addr = %endpoint, "connecting to peer over mTLS");
 
-    Channel::from_shared(endpoint.clone())
+    let connect = Channel::from_shared(endpoint.clone())
         .map_err(|e| TransportError::Connect(Box::new(e)))?
         .connect_timeout(PEER_SILENCE_LIMIT)
         .http2_keep_alive_interval(PEER_PING_INTERVAL)
         .keep_alive_timeout(PEER_SILENCE_LIMIT)
         .keep_alive_while_idle(true)
         .tls_config_with_verifier(tls, Arc::new(verifier))
-        .map_err(|e| TransportError::Tls(e.to_string()))?
-        .connect()
+        .map_err(|e| TransportError::Tls(e.to_string()))?;
+    creds
+        .runtime
+        .spawn(async move { connect.connect().await })
         .await
+        .map_err(|e| TransportError::Connect(Box::new(e)))?
         .map_err(|e| {
             let error = error_chain(&e);
             warn!(node_id = target, addr = %endpoint, %error, "peer connection failed");

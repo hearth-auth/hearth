@@ -158,6 +158,7 @@ pub async fn admin_users_list(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath(_realm_name): AxumPath<String>,
+    headers: axum::http::HeaderMap,
     DedupQuery(params): DedupQuery<UserListParams>,
 ) -> Response {
     let search_query = params.q.clone().unwrap_or_default();
@@ -167,7 +168,7 @@ pub async fn admin_users_list(
         Ok((users, pagination, flash)) => {
             let sort_field_str = params.sort.clone().unwrap_or_default();
             let sort_dir_str = params.dir.clone().unwrap_or_default();
-            render(&UserListTemplate {
+            let page = render(&UserListTemplate {
                 users,
                 pagination,
                 search_query,
@@ -180,14 +181,15 @@ pub async fn admin_users_list(
                 active: "users",
                 user_email: Some(session.user_email.clone()),
                 is_admin: true,
-                flash,
+                flash: flash.or_else(|| super::templates::take_flash_cookie(&headers)),
                 csrf: session.csrf.clone(),
                 narrow: false,
                 product_name: state.product_name_for(target.id()),
                 logo_url: state.logo_url.clone(),
                 realm_theme_url: state.realm_theme_url(),
                 inline_theme_css: state.inline_theme_css(),
-            })
+            });
+            super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
         }
         Err(e) => {
             tracing::warn!(error = %e, "list_users failed");
@@ -203,6 +205,7 @@ pub async fn admin_admin_user_create_alias() -> axum::response::Redirect {
 pub async fn admin_admin_users_list(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
+    headers: axum::http::HeaderMap,
     DedupQuery(params): DedupQuery<UserListParams>,
 ) -> Response {
     let system_realm = crate::identity::keys::system_realm_id();
@@ -211,7 +214,7 @@ pub async fn admin_admin_users_list(
         Ok((users, pagination, flash)) => {
             let sort_field_str = params.sort.clone().unwrap_or_default();
             let sort_dir_str = params.dir.clone().unwrap_or_default();
-            render(&UserListTemplate {
+            let page = render(&UserListTemplate {
                 users,
                 pagination,
                 search_query,
@@ -224,14 +227,15 @@ pub async fn admin_admin_users_list(
                 active: "admin-users",
                 user_email: Some(session.user_email.clone()),
                 is_admin: true,
-                flash,
+                flash: flash.or_else(|| super::templates::take_flash_cookie(&headers)),
                 csrf: session.csrf.clone(),
                 narrow: false,
                 product_name: state.product_name.clone(),
                 logo_url: state.logo_url.clone(),
                 realm_theme_url: state.realm_theme_url(),
                 inline_theme_css: state.inline_theme_css(),
-            })
+            });
+            super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
         }
         Err(e) => {
             tracing::warn!(error = %e, "admin_admin_users_list failed");

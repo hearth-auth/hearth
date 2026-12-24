@@ -44,7 +44,7 @@ pub(crate) const SEED_PERMISSIONS: &[(&str, &str)] = &[
     ),
     (
         "hearth.agents.admin",
-        "Manage agent identities, API keys, and credential lifecycle within the current realm.",
+        "Manage agents, their logins and their lifecycle within the current realm.",
     ),
     (
         "hearth.export",
@@ -100,18 +100,14 @@ pub fn seed_permission_description(name: &str) -> Option<&'static str> {
         .map(|(_, d)| *d)
 }
 
-struct SeedRoleSpec {
+pub(super) struct SeedRoleSpec {
     name: &'static str,
     permissions: &'static [&'static str],
     parent_names: &'static [&'static str],
     scope_kind: RoleScopeKind,
 }
 
-pub(crate) fn is_seed_role(name: &str) -> bool {
-    SEED_ROLES.iter().any(|spec| spec.name == name)
-}
-
-const SEED_ROLES: &[SeedRoleSpec] = &[
+pub(super) const SEED_ROLES: &[SeedRoleSpec] = &[
     SeedRoleSpec {
         name: "realm.admin",
         permissions: &[
@@ -190,6 +186,17 @@ const SEED_ROLES: &[SeedRoleSpec] = &[
         scope_kind: RoleScopeKind::Organization,
     },
 ];
+
+pub(crate) fn is_seed_role(name: &str) -> bool {
+    SEED_ROLES.iter().any(|spec| spec.name == name)
+}
+
+pub(crate) fn seed_role_parents(name: &str) -> &'static [&'static str] {
+    SEED_ROLES
+        .iter()
+        .find(|spec| spec.name == name)
+        .map_or(&[], |spec| spec.parent_names)
+}
 
 fn seed_scope_map() -> Vec<(&'static str, Option<Vec<&'static str>>)> {
     vec![
@@ -270,32 +277,6 @@ fn seed_roles(
     let now: Timestamp = clock.now();
 
     for spec in SEED_ROLES {
-        if let Some(existing_id) = find_role_id(spec.name)? {
-            let role_key = keys::encode_role(&existing_id);
-            let Some(raw) = store.get(realm_id, &role_key)? else {
-                continue;
-            };
-            let mut role: Role =
-                serde_json::from_slice(&raw).map_err(|e| RbacError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            if role.scope_kind != spec.scope_kind {
-                role.scope_kind = spec.scope_kind;
-                role.updated_at = now;
-                let role_bytes =
-                    serde_json::to_vec(&role).map_err(|e| RbacError::Serialization {
-                        reason: e.to_string(),
-                    })?;
-                store.write_batch_if(
-                    realm_id,
-                    &[Precondition::unchanged(role_key.clone(), raw)],
-                    &[(role_key, role_bytes)],
-                    &[],
-                )?;
-            }
-            continue;
-        }
-
         let mut parent_roles = Vec::with_capacity(spec.parent_names.len());
         for pname in spec.parent_names {
             if let Some(pid) = find_role_id(pname)? {
@@ -316,6 +297,38 @@ fn seed_roles(
             .map(|p| Permission::new(*p).map_err(|reason| RbacError::InvalidPermission { reason }))
             .collect();
         let permissions = perms?;
+
+        if let Some(existing_id) = find_role_id(spec.name)? {
+            let role_key = keys::encode_role(&existing_id);
+            let Some(raw) = store.get(realm_id, &role_key)? else {
+                continue;
+            };
+            let mut role: Role =
+                serde_json::from_slice(&raw).map_err(|e| RbacError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            if role.yaml_managed || role.scope_kind != spec.scope_kind {
+                if role.yaml_managed {
+                    role.permissions = permissions;
+                    role.parent_roles = parent_roles;
+                    role.status = super::types::RoleStatus::Active;
+                    role.yaml_managed = false;
+                }
+                role.scope_kind = spec.scope_kind;
+                role.updated_at = now;
+                let role_bytes =
+                    serde_json::to_vec(&role).map_err(|e| RbacError::Serialization {
+                        reason: e.to_string(),
+                    })?;
+                store.write_batch_if(
+                    realm_id,
+                    &[Precondition::unchanged(role_key.clone(), raw)],
+                    &[(role_key, role_bytes)],
+                    &[],
+                )?;
+            }
+            continue;
+        }
 
         let role = Role {
             id: RoleId::generate(),

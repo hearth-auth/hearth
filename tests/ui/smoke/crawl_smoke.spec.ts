@@ -100,21 +100,16 @@ test.describe('Public pages smoke', () => {
 });
 
 test.describe('User portal crawler smoke', () => {
-  test.skip(
-    () => !fs.existsSync(path.join(AUTH_DIR, 'user.json')),
-    'user.json not found — globalSetup user auth skipped (login redirect or missing credentials)',
-  );
-
   test('crawls user-portal pages without errors', async ({ browser }) => {
     const context = await browser.newContext({
-      storageState: path.join(AUTH_DIR, 'user.json'),
+      storageState: path.join(AUTH_DIR, 'realm-user.json'),
     });
 
     // User-facing pages that do not require admin privileges.
-    // Use realm-scoped URL — bare /ui returns 400 in multi-realm mode.
+    // The crawler finds the other account pages from these.
     const entryPoints: string[] = [
-      `${BASE_URL}/ui/realms/${seed.realmName}/`,
       `${BASE_URL}/ui/account/consents`,
+      `${BASE_URL}/ui/account/approvals`,
       `${BASE_URL}/ui/account/applications`,
       `${BASE_URL}/ui/device`,
     ];

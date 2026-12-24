@@ -9,8 +9,9 @@ use axum::Form;
 use serde::Deserialize;
 
 use crate::core::FormSecret;
-use crate::identity::Realm;
+use crate::identity::email::{LinkEmail, OutboundCheck};
 use crate::identity::{gate, CleartextPassword, IdentityError, KdfGateError};
+use crate::identity::{Realm, RegistrationMail};
 use crate::protocol::client_info::PeerAddr;
 
 use super::super::auth::sanitize_return_to;
@@ -242,11 +243,16 @@ async fn register_form_impl(
         };
     tmpl.csrf = Some(csrf_value);
     let mut resp = render(&tmpl);
+    super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
     if let Some(cookie) = fresh_cookie {
         append_cookie(&mut resp, &cookie);
     }
     resp
 }
+
+pub(super) const ATTRIBUTE_NEEDED: &str =
+    "An account here needs information that this page cannot ask for. Ask your administrator to \
+     create the account.";
 
 fn register_error_message(err: &IdentityError) -> String {
     match err {
@@ -257,12 +263,17 @@ fn register_error_message(err: &IdentityError) -> String {
         IdentityError::RegistrationRequiresInvitation => {
             "A valid invitation is required to register in this realm.".to_string()
         }
+        IdentityError::InvitationRequiresSignIn => {
+            "You already have an account. Sign in, then open the link in the invitation mail."
+                .to_string()
+        }
         IdentityError::RegistrationDisabled => {
             "Registration is not enabled for this realm.".to_string()
         }
         IdentityError::RateLimited => {
             "Too many registration attempts. Please try again later.".to_string()
         }
+        IdentityError::InvalidAttribute { .. } => ATTRIBUTE_NEEDED.to_string(),
         _ => "Registration failed. Please try again.".to_string(),
     }
 }
@@ -343,6 +354,7 @@ async fn register_pre_gate(
         tmpl.realm_theme_url.clone_from(&realm_theme);
         tmpl.inline_theme_css.clone_from(&inline_css);
         let mut resp = render_status(&tmpl, StatusCode::UNPROCESSABLE_ENTITY);
+        super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
         append_cookie(&mut resp, &csrf_cookie);
         return Err(resp);
     }
@@ -362,7 +374,9 @@ async fn register_pre_gate(
         tmpl.csrf = super::auth::csrf_cookie_value_from_headers(headers).map(str::to_string);
         tmpl.realm_theme_url.clone_from(&realm_theme);
         tmpl.inline_theme_css.clone_from(&inline_css);
-        return Err(render_status(&tmpl, StatusCode::BAD_REQUEST));
+        let mut resp = render_status(&tmpl, StatusCode::BAD_REQUEST);
+        super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
+        return Err(resp);
     }
 
     Ok(PreparedRegister {
@@ -464,7 +478,9 @@ async fn register_submit_impl(
         tmpl.csrf = super::auth::csrf_cookie_value_from_headers(&headers).map(str::to_string);
         tmpl.realm_theme_url.clone_from(&realm_theme);
         tmpl.inline_theme_css.clone_from(&inline_css);
-        render_status(&tmpl, StatusCode::BAD_REQUEST)
+        let mut resp = render_status(&tmpl, StatusCode::BAD_REQUEST);
+        super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
+        resp
     };
     let render_err = |msg: String, email: String| render_err_with_reload(msg, email, None);
 
@@ -504,29 +520,71 @@ async fn register_submit_impl(
             return kdf_shed_html_response(&state, retry_after, Some(form_action.clone()));
         }
         Err(e) => {
-            if !matches!(
-                e,
-                IdentityError::InvalidInput { .. }
-                    | IdentityError::RegistrationDomainNotAllowed { .. }
-                    | IdentityError::RegistrationRequiresInvitation
-                    | IdentityError::RegistrationDisabled
-                    | IdentityError::RateLimited
-            ) {
-                tracing::warn!(error = %e, "register_submit: unexpected engine error");
-            }
+            log_unexpected_register_error(&e);
             return render_err(register_error_message(&e), form.email);
         }
     };
 
-    send_verification_email_off_path(
+    let Some(verification_token) = response.verification_token else {
+        return Redirect::to(&format!("{action_prefix}/login")).into_response();
+    };
+    send_registration_mail(
         &state,
         &realm,
         form.email.clone(),
-        &response.verification_token,
+        (response.mail, &verification_token),
         &action_prefix,
     );
 
-    Redirect::to(&sent_url).into_response()
+    let mut answer = Redirect::to(&sent_url).into_response();
+    append_cookie(
+        &mut answer,
+        &super::super::link_token::origin_cookie(
+            &state.cookie_secret,
+            &verification_token,
+            state.is_secure_request(&headers),
+        ),
+    );
+    answer
+}
+
+fn log_unexpected_register_error(e: &IdentityError) {
+    if !matches!(
+        e,
+        IdentityError::InvalidInput { .. }
+            | IdentityError::RegistrationDomainNotAllowed { .. }
+            | IdentityError::RegistrationRequiresInvitation
+            | IdentityError::RegistrationDisabled
+            | IdentityError::RateLimited
+    ) {
+        tracing::warn!(error = %e, "register_submit: unexpected engine error");
+    }
+}
+
+fn send_registration_mail(
+    state: &Arc<WebState>,
+    realm: &Realm,
+    recipient: String,
+    (mail, token): (RegistrationMail, &str),
+    action_prefix: &str,
+) {
+    match mail {
+        RegistrationMail::AccountExists => {
+            if let Some(email_service) = state.email.clone() {
+                let url = format!("{}{action_prefix}/login", state.public_base_url());
+                let (check, email) = realm_mail(state, realm, recipient, url, None);
+                email_service.send_account_exists_off_request_path(check, email);
+            }
+        }
+        RegistrationMail::VerificationLink => send_verification_email_off_path(
+            state,
+            realm,
+            recipient,
+            token,
+            &format!("{action_prefix}/verify-email"),
+        ),
+        RegistrationMail::Nothing => {}
+    }
 }
 
 pub(in crate::protocol::web) fn send_verification_email_off_path(
@@ -534,7 +592,7 @@ pub(in crate::protocol::web) fn send_verification_email_off_path(
     realm: &Realm,
     recipient: String,
     token: &str,
-    action_prefix: &str,
+    link_path: &str,
 ) {
     let Some(email_service) = state.email.clone() else {
         tracing::warn!(
@@ -543,10 +601,42 @@ pub(in crate::protocol::web) fn send_verification_email_off_path(
         return;
     };
     let base = state.public_base_url();
-    let verify_url = format!("{base}{action_prefix}/verify-email?token={token}");
-    let branding = realm.config().email_branding.clone();
-    let stored_verification = realm.config().email_templates.get("verification").cloned();
-    email_service.send_verification_off_request_path(
+    let verify_url = format!("{base}{link_path}?token={token}");
+    let stored = realm.config().email_templates.get("verification").cloned();
+    let (check, email) = realm_mail(state, realm, recipient, verify_url, stored);
+    email_service.send_verification_off_request_path(check, email);
+}
+
+fn realm_mail(
+    state: &WebState,
+    realm: &Realm,
+    recipient: String,
+    url: String,
+    stored: Option<crate::identity::email::LocalizedEmailTemplate>,
+) -> (OutboundCheck, LinkEmail) {
+    let check = OutboundCheck {
+        guards: Arc::clone(&state.abuse_guards),
+        audit: Arc::clone(&state.audit),
+        realm_id: realm.id().clone(),
+    };
+    let email = LinkEmail {
+        recipient,
+        url,
+        branding: realm.config().email_branding.clone(),
+        stored,
+    };
+    (check, email)
+}
+
+pub(in crate::protocol::web) fn send_address_not_accepted_off_path(
+    state: &Arc<WebState>,
+    realm: &Realm,
+    recipient: String,
+) {
+    let Some(email_service) = state.email.clone() else {
+        return;
+    };
+    email_service.send_address_not_accepted_off_request_path(
         crate::identity::email::OutboundCheck {
             guards: Arc::clone(&state.abuse_guards),
             audit: Arc::clone(&state.audit),
@@ -554,9 +644,9 @@ pub(in crate::protocol::web) fn send_verification_email_off_path(
         },
         crate::identity::email::LinkEmail {
             recipient,
-            url: verify_url,
-            branding,
-            stored: stored_verification,
+            url: String::new(),
+            branding: realm.config().email_branding.clone(),
+            stored: None,
         },
     );
 }

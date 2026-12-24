@@ -67,3 +67,16 @@ fn an_organization_the_user_cannot_use_is_access_denied() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body.0["error"], "access_denied", "{}", body.0);
 }
+
+#[test]
+fn a_write_that_the_full_disk_refused_is_503_disk_full() {
+    let refused = || Box::new(StorageError::DiskFull);
+    for (status, body) in [
+        identity_error_to_response(&IdentityError::Storage(refused())),
+        rbac_error_to_response(&RbacError::Storage(refused())),
+    ] {
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body.0["error"], "disk_full", "{}", body.0);
+        assert_eq!(body.0["error_code"], "HEARTH_DISK_FULL", "{}", body.0);
+    }
+}

@@ -790,6 +790,40 @@ async fn no_file_can_archive_an_organization_that_was_created_at_runtime() {
 }
 
 #[tokio::test]
+async fn reconcile_applies_token_exchange_clients_from_yaml() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let identity = harness.identity();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("hearth.yaml");
+    let agent = "7ac9423f-1e63-44ea-8f27-868f0c4dd612";
+    let reconcile = |list: &str| {
+        let yaml = format!(
+            "realms:\n  exchange:\n    applications:\n      app:\n        name: App\n        \
+             redirect_uris: [\"https://app.example.com/cb\"]\n{list}      service:\n        \
+             name: Service\n        redirect_uris: [\"https://service.example.com/cb\"]\n"
+        );
+        std::fs::write(&path, yaml).expect("write config");
+        let config = Config::from_file_as_dev(&path).expect("config must parse");
+        reconcile_realms(identity, harness.authz(), &config).expect("reconcile");
+        let realm = identity.get_realm_by_name("exchange").unwrap().unwrap();
+        let clients = identity
+            .list_clients(realm.id(), &hearth::core::PageRequest::new(0, 10))
+            .unwrap()
+            .items;
+        let by_name = |name: &str| clients.iter().find(|c| c.client_name() == name).unwrap();
+        (
+            by_name("App").token_exchange_clients().to_vec(),
+            by_name("Service").client_id().clone(),
+        )
+    };
+    assert_eq!(reconcile("").0, []);
+    let list = format!("        token_exchange_clients: [service, {agent}]\n");
+    let (listed, service) = reconcile(&list);
+    assert_eq!(listed, [service, agent.parse().unwrap()]);
+    assert_eq!(reconcile("").0, [], "a list removed from the file is empty");
+}
+
+#[tokio::test]
 async fn a_long_group_name_outside_ascii_gets_a_shorter_slug() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let ascii = "a".repeat(70);
@@ -930,7 +964,7 @@ async fn nothing_in_the_file_uses_a_role_of_the_same_name_that_was_made_by_hand(
         };
         harness.rbac().create_role(&realm, &request).unwrap()
     };
-    let (viewer, _) = (by_hand("viewer"), by_hand("auditor"));
+    let viewer = by_hand("viewer");
     let named = |name: &str| harness.rbac().get_role_by_name(&realm, name).unwrap();
     let editor = named("editor");
     let file = || {
@@ -938,7 +972,7 @@ async fn nothing_in_the_file_uses_a_role_of_the_same_name_that_was_made_by_hand(
             role("chief", &["editor"]),
             role("editor", &["viewer"]),
             role("viewer", &[]),
-            role("inspector", &["auditor"]),
+            role("inspector", &["realm.member"]),
         ]
     };
 
@@ -959,7 +993,7 @@ async fn nothing_in_the_file_uses_a_role_of_the_same_name_that_was_made_by_hand(
     assert_eq!(named("chief"), None, "and so does a grandchild");
     assert!(
         named("inspector").is_some(),
-        "a parent that only exists by hand is one that the file means"
+        "a built-in parent needs no entry in the file"
     );
     let clerk = || {
         harness

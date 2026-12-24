@@ -62,7 +62,11 @@ impl SamlSpService {
             return Err(IdentityError::Saml(SamlError::Signature));
         }
 
-        if count_elements(xml, ns::SAML, "Assertion")? != 1 {
+        let assertions = count_elements(xml, ns::SAML, "Assertion")?;
+        if assertions == 0 {
+            parse_response(xml)?.assertions_of_success()?;
+        }
+        if assertions != 1 {
             return Err(IdentityError::Saml(SamlError::Signature));
         }
 
@@ -150,6 +154,7 @@ fn assertion_to_external_identity(
     Ok(ExternalIdentity {
         idp_id,
         issuer: a.issuer.clone(),
+        session_until: a.session_until,
         external_sub,
         email,
         email_verified: trust_asserted_email,
@@ -194,6 +199,7 @@ mod tests {
             repeated_attributes: std::collections::BTreeSet::new(),
             in_response_to: None,
             session_index: None,
+            session_until: None,
             destination: None,
             bearer_confirmations: Vec::new(),
         };
@@ -218,6 +224,7 @@ mod tests {
             repeated_attributes: std::collections::BTreeSet::new(),
             in_response_to: None,
             session_index: None,
+            session_until: None,
             destination: None,
             bearer_confirmations: Vec::new(),
         };
@@ -257,6 +264,7 @@ mod tests {
             repeated_attributes: std::collections::BTreeSet::new(),
             in_response_to: None,
             session_index: None,
+            session_until: None,
             destination: None,
             bearer_confirmations: Vec::new(),
         };

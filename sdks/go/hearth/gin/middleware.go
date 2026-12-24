@@ -23,8 +23,11 @@
 package hearthgin
 
 import (
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 	hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
@@ -129,10 +132,20 @@ func HearthMiddleware(client *hearth.Client, opts ...MiddlewareOption) gin.Handl
 	for _, opt := range opts {
 		opt(cfg)
 	}
+	var cfgLogOnce sync.Once
+	logMisconfig := func(err error) {
+		cfgLogOnce.Do(func() {
+			slog.Error("hearth: the middleware client is misconfigured; requests fail until it is fixed", "err", err)
+		})
+	}
 	return func(c *gin.Context) {
 		token := cfg.tokenExtractor(c)
 		claims, err := client.AuthenticateToken(c.Request.Context(), token)
 		if err != nil {
+			var cfgErr *hearth.ConfigurationError
+			if errors.As(err, &cfgErr) {
+				logMisconfig(err)
+			}
 			refuse(c, err, cfg.onUnauthorized)
 			return
 		}

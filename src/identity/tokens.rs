@@ -125,7 +125,6 @@ pub struct TokenConfig {
     pub audience: String,
     pub access_token_ttl_secs: i64,
     pub refresh_token_ttl_secs: i64,
-    pub signing_key_rotation_grace_period_secs: u64,
     pub claims_cache_max: usize,
 }
 
@@ -136,7 +135,6 @@ impl Default for TokenConfig {
             audience: "hearth".to_string(),
             access_token_ttl_secs: 900,
             refresh_token_ttl_secs: 604_800,
-            signing_key_rotation_grace_period_secs: 86_400,
             claims_cache_max: 65_536,
         }
     }

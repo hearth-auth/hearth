@@ -188,7 +188,7 @@ pub async fn admin_realm_detail(
             let admins = resolve_realm_admins(&state, realm.id());
             let product_name = state.product_name_for(realm.id());
             let mfa_off = !crate::identity::realm_requires_mfa(realm.config());
-            render(&RealmDetailTemplate {
+            let page = render(&RealmDetailTemplate {
                 realm,
                 mfa_off,
                 access_token_ttl_display,
@@ -208,7 +208,8 @@ pub async fn admin_realm_detail(
                 logo_url: state.logo_url.clone(),
                 realm_theme_url: state.realm_theme_url(),
                 inline_theme_css: state.inline_theme_css(),
-            })
+            });
+            super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
         }
         Ok(None) => super::handlers_common::not_found_authed(&state, &session, "Realm not found"),
         Err(e) => {
@@ -412,7 +413,7 @@ pub async fn admin_realm_admin_grant(
         return Redirect::to(&format!("/ui/admin/realms/{}", target.0.name())).into_response();
     }
 
-    if let Err(e) = set_user_admin(&state, &realm_id, &target_user, true) {
+    if let Err(e) = set_user_admin(&state, &session, &realm_id, &target_user, true) {
         tracing::warn!(error = %e, "grant realm admin failed");
         return super::handlers_common::server_error();
     }
@@ -461,8 +462,11 @@ pub async fn admin_realm_admin_revoke(
         let secure = state.is_secure_request(&headers);
         return super::templates::redirect_with_flash(&url, &reason, "error", secure);
     }
-    if let Err(e) = set_user_admin(&state, &realm_id, &target_user, false) {
+    if let Err(e) = set_user_admin(&state, &session, &realm_id, &target_user, false) {
         tracing::warn!(error = %e, "revoke realm admin failed");
+        if matches!(e, crate::rbac::RbacError::OperatorTurnTaken) {
+            return super::handlers_common::bad_request(&e.to_string());
+        }
         return super::handlers_common::server_error();
     }
     audit_role_event(

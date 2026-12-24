@@ -1,5 +1,7 @@
 use crate::core::{RealmId, UserId};
-use crate::identity::{ConsentGrant, ConsentKey, ConsentListEntry, ConsentRecord, IdentityError};
+use crate::identity::{
+    ConsentGrant, ConsentKey, ConsentListEntry, ConsentPreview, ConsentRecord, IdentityError,
+};
 
 pub trait ConsentEngine: Send + Sync {
     fn get_consent(
@@ -13,6 +15,13 @@ pub trait ConsentEngine: Send + Sync {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<Vec<ConsentListEntry>, IdentityError>;
+
+    fn consent_preview(
+        &self,
+        realm_id: &RealmId,
+        key: &ConsentKey,
+        scopes: &[String],
+    ) -> Result<ConsentPreview, IdentityError>;
 
     fn grant_consent(
         &self,

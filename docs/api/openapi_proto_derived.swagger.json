@@ -1948,110 +1948,6 @@
         ]
       }
     },
-    "/v1/agents/{agent_id}/credentials": {
-      "get": {
-        "operationId": "IdentityAdminService_ListAgentCredentials",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/v1AgentCredentialPage"
-            }
-          },
-          "default": {
-            "description": "An unexpected error response.",
-            "schema": {
-              "$ref": "#/definitions/rpcStatus"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "type": "string"
-          }
-        ],
-        "tags": [
-          "IdentityAdminService"
-        ]
-      }
-    },
-    "/v1/agents/{agent_id}/credentials/keys": {
-      "post": {
-        "operationId": "IdentityAdminService_CreateAgentApiKey",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/v1CreateAgentApiKeyResponse"
-            }
-          },
-          "default": {
-            "description": "An unexpected error response.",
-            "schema": {
-              "$ref": "#/definitions/rpcStatus"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "type": "string"
-          },
-          {
-            "name": "body",
-            "in": "body",
-            "required": true,
-            "schema": {
-              "$ref": "#/definitions/IdentityAdminServiceCreateAgentApiKeyBody"
-            }
-          }
-        ],
-        "tags": [
-          "IdentityAdminService"
-        ]
-      }
-    },
-    "/v1/agents/{agent_id}/credentials/{credential_id}": {
-      "delete": {
-        "operationId": "IdentityAdminService_RevokeAgentCredential",
-        "responses": {
-          "200": {
-            "description": "A successful response.",
-            "schema": {
-              "$ref": "#/definitions/v1Empty"
-            }
-          },
-          "default": {
-            "description": "An unexpected error response.",
-            "schema": {
-              "$ref": "#/definitions/rpcStatus"
-            }
-          }
-        },
-        "parameters": [
-          {
-            "name": "agent_id",
-            "in": "path",
-            "required": true,
-            "type": "string"
-          },
-          {
-            "name": "credential_id",
-            "in": "path",
-            "required": true,
-            "type": "string"
-          }
-        ],
-        "tags": [
-          "IdentityAdminService"
-        ]
-      }
-    },
     "/v1/agents/{id}": {
       "get": {
         "operationId": "IdentityAdminService_GetAgent",
@@ -2148,15 +2044,6 @@
     }
   },
   "definitions": {
-    "IdentityAdminServiceCreateAgentApiKeyBody": {
-      "type": "object",
-      "properties": {
-        "label": {
-          "type": "string"
-        }
-      },
-      "description": "Request to issue an API key for an agent."
-    },
     "RbacAdminServiceAddGroupMemberBody": {
       "type": "object",
       "properties": {
@@ -2317,56 +2204,6 @@
         }
       },
       "description": "An autonomous agent registered within a realm."
-    },
-    "v1AgentCredential": {
-      "type": "object",
-      "properties": {
-        "id": {
-          "type": "string"
-        },
-        "agent_id": {
-          "type": "string"
-        },
-        "kind": {
-          "$ref": "#/definitions/v1AgentCredentialKind"
-        },
-        "label": {
-          "type": "string"
-        },
-        "created_at": {
-          "type": "string",
-          "format": "int64"
-        },
-        "revoked_at": {
-          "type": "string",
-          "format": "int64"
-        }
-      },
-      "description": "A stored agent credential record (no secret material)."
-    },
-    "v1AgentCredentialKind": {
-      "type": "string",
-      "enum": [
-        "AGENT_CREDENTIAL_KIND_UNSPECIFIED",
-        "AGENT_CREDENTIAL_KIND_API_KEY",
-        "AGENT_CREDENTIAL_KIND_ED25519_PUBLIC_KEY",
-        "AGENT_CREDENTIAL_KIND_MTLS_CERT"
-      ],
-      "default": "AGENT_CREDENTIAL_KIND_UNSPECIFIED",
-      "description": "Discriminates the type of credential stored for an agent."
-    },
-    "v1AgentCredentialPage": {
-      "type": "object",
-      "properties": {
-        "items": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "$ref": "#/definitions/v1AgentCredential"
-          }
-        }
-      },
-      "description": "A cursor-based page of agent credentials."
     },
     "v1AgentPage": {
       "type": "object",
@@ -2694,19 +2531,6 @@
         }
       }
     },
-    "v1CreateAgentApiKeyResponse": {
-      "type": "object",
-      "properties": {
-        "credential": {
-          "$ref": "#/definitions/v1AgentCredential"
-        },
-        "key": {
-          "type": "string",
-          "description": "The plaintext API key. Show to the user once and discard."
-        }
-      },
-      "description": "Response from creating an agent API key.\nThe `key` field is the raw plaintext key — shown exactly once."
-    },
     "v1CreateAgentRequest": {
       "type": "object",
       "properties": {
@@ -2894,6 +2718,16 @@
       },
       "description": "A reading of a node's monotonic clock: a follower's in an AppendEntries\nanswer, the leader's in an AppendEntries request."
     },
+    "v1ForwardAuditedWriteResponse": {
+      "type": "object",
+      "properties": {
+        "payload": {
+          "type": "string",
+          "format": "byte"
+        }
+      },
+      "description": "ForwardAuditedWrite RPC response.\nPayload is CBOR-encoded hearth::cluster::ForwardedAuditOutcome."
+    },
     "v1ForwardDeadline": {
       "type": "object",
       "properties": {
@@ -2952,7 +2786,15 @@
         "store_digest": {
           "type": "string",
           "format": "byte",
-          "description": "SHA-256 over the realm IDs in the node's store and the rows of its system\nrealm, without the node-local rate limits, taken when the node started.\nSet only while the node belongs to no cluster: the node that forms one\ncompares it with its own."
+          "description": "SHA-256 over the rows of every realm in the node's store, without the\nnode-local rate limits, taken when the node started.\nSet only while the node belongs to no cluster: the node that forms one\ncompares it with its own."
+        },
+        "holds_raft_log": {
+          "type": "boolean",
+          "description": "Whether the node holds a Raft log or vote. A cluster that a release before\n4.16.0 formed has no cluster ID; its members are known by this. Unset in\nthe answer of an older build."
+        },
+        "settings": {
+          "$ref": "#/definitions/v1NodeSettings",
+          "description": "Digests of the settings of the node's hearth.yaml. Unset while the node\nbelongs to no cluster."
         }
       },
       "description": "GetNodeInfo RPC response: what the node says about itself."
@@ -3229,6 +3071,41 @@
           }
         }
       }
+    },
+    "v1NodeSettings": {
+      "type": "object",
+      "properties": {
+        "must_match": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "byte"
+          },
+          "description": "The settings that must be the same on every node, by name."
+        },
+        "pepper_written": {
+          "type": "string",
+          "format": "byte",
+          "description": "The password pepper that this node hashes new passwords with."
+        },
+        "pepper_read": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "byte"
+          },
+          "description": "The password peppers whose hashes this node can verify, \"none\" included."
+        },
+        "others": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "byte"
+          },
+          "description": "The other settings that every node should share, by name."
+        }
+      },
+      "description": "The settings of a node, for a comparison with the other nodes. Each value is\nan HMAC-SHA256 with the cluster ID as the key (all zeros in a cluster that has\nnone), over the name and the SHA-256 of the setting. No value of a setting is\nsent."
     },
     "v1OAuthClient": {
       "type": "object",
@@ -3949,6 +3826,13 @@
             "type": "string"
           },
           "description": "Actions the user must complete before full access is granted.\nValues: \"VERIFY_EMAIL\", \"UPDATE_PASSWORD\"."
+        },
+        "attributes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Custom attributes. Left out of the JSON when the user has none."
         }
       },
       "description": "A user record within a realm."

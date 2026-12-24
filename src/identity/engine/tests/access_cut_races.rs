@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::audit::{Actor, AuditContext};
 use crate::core::PageRequest;
+use crate::identity::{CreateInvitationRequest, InvitationAcceptor, NewMember};
 
 type Meanwhile = dyn Fn(&EmbeddedIdentityEngine, &RealmId) + Send + Sync;
 
@@ -103,6 +104,39 @@ fn a_sign_in_that_meets_a_realm_suspension_leaves_no_session() {
     f.assert_hook_ran();
     assert!(signed_in.is_err());
     assert_eq!(live_sessions(&f, &user), 0);
+}
+
+#[test]
+fn an_app_opened_while_its_browser_signs_out_gets_no_session() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let browser = f
+        .engine
+        .create_session(&f.realm, &user, &SessionContext::default())
+        .expect("browser session")
+        .id()
+        .clone();
+    let generation = f
+        .engine
+        .access_generation(&f.realm, &user)
+        .expect("access generation");
+    let ended = browser.clone();
+    f.after_reading(keys::encode_session_id(&browser), move |engine, realm| {
+        engine.revoke_session(realm, &ended).expect("sign out");
+    });
+
+    let opened = f.engine.create_derived_session(
+        &f.realm,
+        &user,
+        crate::identity::MfaProof::None,
+        None,
+        generation,
+        Some(&browser),
+        None,
+    );
+
+    f.assert_hook_ran();
+    assert!(matches!(opened, Err(IdentityError::InvalidGrant { .. })));
 }
 
 #[test]
@@ -631,4 +665,230 @@ fn a_refresh_on_a_node_that_has_not_seen_the_suspension_yet_is_refused() {
         f.engine.refresh_tokens(&f.realm, &refresh, None, None),
         Err(IdentityError::RealmSuspended)
     ));
+}
+
+fn sign_in_over(
+    engine: &EmbeddedIdentityEngine,
+    realm: &RealmId,
+    user: &UserId,
+    replaces: Option<&SessionId>,
+) -> SessionId {
+    engine
+        .create_session(
+            realm,
+            user,
+            &SessionContext {
+                replaces: replaces.map(|session| (session.clone(), realm.clone())),
+                ..SessionContext::default()
+            },
+        )
+        .expect("sign in")
+        .id()
+        .clone()
+}
+
+fn open_app(
+    engine: &EmbeddedIdentityEngine,
+    realm: &RealmId,
+    user: &UserId,
+    browser: &SessionId,
+) -> Result<SessionId, IdentityError> {
+    engine
+        .create_derived_session(
+            realm,
+            user,
+            crate::identity::MfaProof::None,
+            None,
+            engine.access_generation(realm, user).expect("generation"),
+            Some(browser),
+            None,
+        )
+        .map(|session| session.id().clone())
+}
+
+#[test]
+fn an_app_opened_while_its_sign_in_ends_ends_with_it() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let browser = sign_in_over(&f.engine, &f.realm, &user, None);
+    let first = open_app(&f.engine, &f.realm, &user, &browser).expect("open an app");
+    let (opens, from) = (user.clone(), browser.clone());
+    f.after_reading(keys::encode_session_id(&first), move |engine, realm| {
+        open_app(engine, realm, &opens, &from).expect("the sign-in has not ended yet");
+    });
+
+    f.engine
+        .revoke_session(&f.realm, &browser)
+        .expect("end the sign-in");
+
+    f.assert_hook_ran();
+    assert_eq!(live_sessions(&f, &user), 0);
+}
+
+#[test]
+fn a_sign_out_during_a_renewal_leaves_no_app_without_its_sign_in() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let browser = sign_in_over(&f.engine, &f.realm, &user, None);
+    let app = open_app(&f.engine, &f.realm, &user, &browser).expect("open the app");
+    let ended = browser.clone();
+    f.after_reading(keys::encode_session_id(&browser), move |engine, realm| {
+        engine.revoke_session(realm, &ended).expect("sign out");
+    });
+
+    let again = sign_in_over(&f.engine, &f.realm, &user, Some(&browser));
+
+    f.assert_hook_ran();
+    let live = |session| {
+        f.engine
+            .get_session(&f.realm, session)
+            .expect("read the session")
+            .is_some()
+    };
+    assert!(live(&again));
+    assert!(!live(&browser) && !live(&app));
+}
+
+#[test]
+fn a_renewal_during_a_sign_out_keeps_the_sign_in_and_its_apps_together() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let browser = sign_in_over(&f.engine, &f.realm, &user, None);
+    let app = open_app(&f.engine, &f.realm, &user, &browser).expect("open the app");
+    let renewed = Arc::new(std::sync::Mutex::new(None));
+    let (slot, who, old) = (Arc::clone(&renewed), user.clone(), browser.clone());
+    f.after_reading(keys::encode_session_id(&app), move |engine, realm| {
+        *slot.lock().expect("slot") = Some(sign_in_over(engine, realm, &who, Some(&old)));
+    });
+
+    f.engine
+        .revoke_session(&f.realm, &browser)
+        .expect("end the old sign-in");
+
+    f.assert_hook_ran();
+    let again = renewed.lock().expect("slot").clone().expect("renewed");
+    let live = |session| {
+        f.engine
+            .get_session(&f.realm, session)
+            .expect("read the session")
+            .is_some()
+    };
+    assert_eq!(live(&again), live(&app));
+    assert!(!live(&browser));
+}
+
+#[test]
+fn of_two_renewals_of_one_sign_in_at_once_the_later_takes_the_browser() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let browser = sign_in_over(&f.engine, &f.realm, &user, None);
+    let app = open_app(&f.engine, &f.realm, &user, &browser).expect("open the app");
+    let renewed = Arc::new(std::sync::Mutex::new(None));
+    let (slot, who, old) = (Arc::clone(&renewed), user.clone(), browser.clone());
+    f.after_reading(keys::encode_session_id(&browser), move |engine, realm| {
+        *slot.lock().expect("slot") = Some(sign_in_over(engine, realm, &who, Some(&old)));
+    });
+
+    let late = sign_in_over(&f.engine, &f.realm, &user, Some(&browser));
+    f.assert_hook_ran();
+    let first = renewed.lock().expect("slot").clone().expect("renewed");
+    let live = |session| {
+        f.engine
+            .get_session(&f.realm, session)
+            .expect("read the session")
+            .is_some()
+    };
+    assert!(!live(&first));
+    assert!(live(&late) && live(&app));
+
+    f.engine
+        .end_session(&f.realm, &late)
+        .expect("end the later one");
+    assert!(!live(&late) && !live(&app));
+}
+
+#[test]
+fn two_joins_at_once_for_one_invitation_make_one_member() {
+    let f = Fixture::new();
+    let inviter = f.create("inviter@example.com").expect("inviter");
+    let request = CreateOrganizationRequest {
+        name: "Team".to_string(),
+        slug: "team".to_string(),
+        ..Default::default()
+    };
+    let org = f.engine.create_organization(&f.realm, &request);
+    let org = org.expect("organization").id().clone();
+    let request = CreateInvitationRequest {
+        org_id: org.clone(),
+        email: "invitee@example.com".to_string(),
+        role: OrganizationRole::Member,
+        invited_by: inviter.id().clone(),
+    };
+    let sent = f.engine.create_invitation(&f.realm, &request);
+    let (invitation, token) = sent.expect("invitation");
+    let member = || {
+        InvitationAcceptor::NewMember(NewMember {
+            display_name: "Invitee".to_string(),
+            first_name: String::new(),
+            last_name: String::new(),
+            password: password(NEW),
+        })
+    };
+    let (first, link) = (member(), token.clone());
+    let read = keys::encode_consumed_invitation(invitation.id());
+    f.after_reading(read, move |engine, realm| {
+        engine
+            .redeem_invitation(realm, &link, &first)
+            .expect("the first one joins");
+    });
+
+    let second = f.engine.redeem_invitation(&f.realm, &token, &member());
+
+    f.assert_hook_ran();
+    assert!(
+        matches!(second, Err(IdentityError::DuplicateEmail)),
+        "{second:?}"
+    );
+    let joined = f
+        .engine
+        .get_user_by_email(&f.realm, "invitee@example.com")
+        .expect("lookup")
+        .expect("one account");
+    let member = f.engine.get_membership(&f.realm, &org, joined.id());
+    assert!(member.expect("membership").is_some());
+}
+
+#[test]
+fn an_invitation_sent_while_its_user_is_deleted_is_withdrawn() {
+    let f = Fixture::new();
+    let inviter = f.create("inviter@example.com").expect("inviter");
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let request = CreateOrganizationRequest {
+        name: "Team".to_string(),
+        slug: "team".to_string(),
+        ..Default::default()
+    };
+    let org = f.engine.create_organization(&f.realm, &request);
+    let request = CreateInvitationRequest {
+        org_id: org.expect("organization").id().clone(),
+        email: EMAIL.to_string(),
+        role: OrganizationRole::Member,
+        invited_by: inviter.id().clone(),
+    };
+    let sent = Arc::new(std::sync::Mutex::new(String::new()));
+    let link = Arc::clone(&sent);
+    f.after_reading(keys::encode_user_email(EMAIL), move |engine, realm| {
+        let created = engine.create_invitation(realm, &request);
+        *link.lock().expect("link") = created.expect("invitation").1;
+    });
+
+    f.engine.delete_user(&f.realm, &user).expect("delete");
+
+    f.assert_hook_ran();
+    let token = sent.lock().expect("link").clone();
+    let open = f.engine.invitation_details(&f.realm, &token);
+    assert!(
+        matches!(open, Err(IdentityError::InvitationInvalid)),
+        "{open:?}"
+    );
 }

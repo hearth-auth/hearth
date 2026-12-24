@@ -173,9 +173,10 @@ def convert_swagger2_to_openapi3(swagger: dict) -> dict:
 
 
 def merge_paths(base: dict, overlay: dict) -> dict:
-    """Overlay paths over base; overlay wins on conflict."""
+    """Overlay paths over base; overlay wins on conflict, method by method."""
     merged = dict(base)
-    merged.update(overlay)
+    for path, item in overlay.items():
+        merged[path] = {**merged.get(path, {}), **item}
     return dict(sorted(merged.items()))
 
 

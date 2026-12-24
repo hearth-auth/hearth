@@ -186,6 +186,41 @@ pub enum AuditFailurePolicy {
 }
 
 impl AuditAction {
+    pub(crate) fn is_a_removal(&self) -> bool {
+        matches!(
+            self,
+            Self::UserDeleted
+                | Self::SessionRevoked
+                | Self::SessionsRevoked
+                | Self::RealmDeleted
+                | Self::ClientDeleted
+                | Self::TupleDeleted
+                | Self::OrgDeleted
+                | Self::GroupDeleted
+                | Self::GroupMemberRemoved
+                | Self::InvitationRevoked
+                | Self::BulkUsersDisabled
+                | Self::ConsentRevoked
+                | Self::ClientConsentRevoked
+                | Self::FederationAccountUnlinked
+                | Self::ScimUserDeleted
+                | Self::ScimGroupDeleted
+                | Self::RoleRevoked
+                | Self::RoleDeleted
+                | Self::UserPermissionRevoked
+                | Self::AgentSuspended
+                | Self::AgentRevoked
+                | Self::AgentDeleted
+                | Self::AgentCredentialRevoked
+                | Self::AgentTokenRevoked
+                | Self::AatRevoked
+                | Self::CrossRealmTrustRevoked
+                | Self::ProtectedResourceDeleted
+                | Self::MfaDisabled
+                | Self::WebhookDeleted
+        )
+    }
+
     #[must_use]
     #[allow(clippy::too_many_lines)]
     pub fn failure_policy(&self) -> AuditFailurePolicy {

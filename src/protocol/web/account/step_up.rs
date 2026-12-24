@@ -23,7 +23,16 @@ impl StepUpView {
         session: &UiSession,
         page: &str,
     ) -> Self {
-        match need(state, session) {
+        Self::of(state, &session.realm_id, need(state, session), page).await
+    }
+
+    pub(in crate::protocol::web) async fn of(
+        state: &Arc<WebState>,
+        realm_id: &RealmId,
+        need: StepUpNeed,
+        page: &str,
+    ) -> Self {
+        match need {
             StepUpNeed::Nothing => Self::default(),
             StepUpNeed::Password => Self {
                 password: true,
@@ -35,7 +44,7 @@ impl StepUpView {
                 ..Self::default()
             },
             StepUpNeed::SignInAgain => Self {
-                sign_in_url: Some(sign_in_url(state, &session.realm_id, page).await),
+                sign_in_url: Some(sign_in_url(state, realm_id, page).await),
                 ..Self::default()
             },
         }
@@ -80,7 +89,7 @@ pub(in crate::protocol::web) async fn sign_in_url(
 #[derive(Default, Deserialize)]
 pub struct ProofFields {
     #[serde(default)]
-    password: Option<FormSecret>,
+    pub(in crate::protocol::web) password: Option<FormSecret>,
     #[serde(default)]
     totp_code: Option<String>,
     #[serde(default)]

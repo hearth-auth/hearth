@@ -152,8 +152,8 @@ fn limit_malloc_arenas(limit: usize) -> bool {
     let Ok(limit) = libc::c_int::try_from(limit) else {
         return false;
     };
-    // SAFETY: `mallopt` sets a process-wide allocator parameter; it takes no
-    // pointers and is safe to call while other threads allocate.
+    // SAFETY: `mallopt` takes no pointers. It is not thread-safe: `main` calls it
+    // first, before it starts another thread.
     unsafe { libc::mallopt(libc::M_ARENA_MAX, limit) == 1 }
 }
 

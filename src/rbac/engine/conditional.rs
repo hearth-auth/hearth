@@ -3,6 +3,7 @@ use uuid::Uuid;
 use crate::core::{ImportOutcome, RealmId};
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
+use crate::rbac::operator_turn::OperatorTurn;
 use crate::rbac::store::StagedRows;
 use crate::rbac::types::{
     AssignRoleRequest, AssignmentId, Group, GroupId, GroupMember, Role, RoleAssignment, RoleId,
@@ -74,6 +75,19 @@ impl EmbeddedRbacEngine {
     ) -> Result<Precondition, RbacError> {
         let expected = self.store.get(realm_id, &key)?;
         Ok(Precondition { key, expected })
+    }
+
+    pub(super) fn rows_unchanged(
+        &self,
+        realm_id: &RealmId,
+        rows: &[Precondition],
+    ) -> Result<bool, RbacError> {
+        for row in rows {
+            if self.store.get(realm_id, &row.key)? != row.expected {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn load_role_row(
@@ -203,6 +217,7 @@ impl EmbeddedRbacEngine {
         &self,
         realm_id: &RealmId,
         role_id: &RoleId,
+        turn: Option<&OperatorTurn>,
         edit: impl Fn(&mut Role) -> Result<(), RbacError>,
     ) -> Result<Role, RbacError> {
         loop {
@@ -221,7 +236,7 @@ impl EmbeddedRbacEngine {
                 self.set_parents(realm_id, Some(&before), &role.parent_roles, &mut change)?;
             }
             change.replace(unchanged, Self::ser(&role)?);
-            if self.commit(realm_id, &change)? {
+            if self.commit_in_turn(realm_id, change, turn)? {
                 return Ok(role);
             }
         }
@@ -258,6 +273,7 @@ impl EmbeddedRbacEngine {
         realm_id: &RealmId,
         role_id: &RoleId,
         cascade: bool,
+        turn: Option<&OperatorTurn>,
     ) -> Result<(), RbacError> {
         loop {
             let last_use = self.row_as_read(realm_id, keys::encode_role_last_use(role_id))?;
@@ -275,7 +291,7 @@ impl EmbeddedRbacEngine {
             if owns_name {
                 change.remove(name);
             }
-            if self.commit(realm_id, &change)? {
+            if self.commit_in_turn(realm_id, change, turn)? {
                 return Ok(());
             }
         }
@@ -367,6 +383,7 @@ impl EmbeddedRbacEngine {
         &self,
         realm_id: &RealmId,
         group_id: &GroupId,
+        turn: Option<&OperatorTurn>,
     ) -> Result<(), RbacError> {
         loop {
             let last_use = self.row_as_read(realm_id, keys::encode_group_last_use(group_id))?;
@@ -386,7 +403,7 @@ impl EmbeddedRbacEngine {
                 let member: GroupMember = Self::de(&entry.value)?;
                 rows.push(vec![entry.key, keys::encode_gm_reverse(&member, group_id)]);
             }
-            while rows.len() > ROWS_PER_GROUP_DELETE {
+            while turn.is_none() && rows.len() > ROWS_PER_GROUP_DELETE {
                 let part = rows.drain(..ROWS_PER_GROUP_DELETE).flatten();
                 self.store
                     .write_batch(realm_id, &[], &part.collect::<RowKeys>())?;
@@ -398,7 +415,7 @@ impl EmbeddedRbacEngine {
             change.remove(last_use);
             change.remove(unchanged);
             self.release_group_slug(realm_id, &group, &mut change)?;
-            if self.commit(realm_id, &change)? {
+            if self.commit_in_turn(realm_id, change, turn)? {
                 return Ok(());
             }
         }

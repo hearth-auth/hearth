@@ -229,6 +229,8 @@ pub struct OperationalConfig {
     pub max_connections_per_ip: u32,
     #[serde(default = "OperationalConfig::default_http2_keepalive_interval_secs")]
     pub http2_keepalive_interval_secs: u64,
+    #[serde(default = "OperationalConfig::default_max_restore_upload_mb")]
+    pub max_restore_upload_mb: u32,
     #[serde(default)]
     pub user_create: UserCreateAdmissionConfig,
 }
@@ -294,6 +296,10 @@ impl OperationalConfig {
         30
     }
 
+    const fn default_max_restore_upload_mb() -> u32 {
+        1024
+    }
+
     const fn default_request_timeout_secs() -> u64 {
         30
     }
@@ -322,6 +328,7 @@ impl Default for OperationalConfig {
             tls_handshake_timeout_secs: Self::default_tls_handshake_timeout_secs(),
             max_connections_per_ip: Self::default_max_connections_per_ip(),
             http2_keepalive_interval_secs: Self::default_http2_keepalive_interval_secs(),
+            max_restore_upload_mb: Self::default_max_restore_upload_mb(),
             user_create: UserCreateAdmissionConfig::default(),
         }
     }
@@ -395,10 +402,6 @@ pub struct OidcYamlConfig {
     pub issuer: Option<String>,
     #[serde(default)]
     pub authorization_code_ttl: Option<String>,
-    #[serde(default)]
-    pub enforce_nonces: Option<bool>,
-    #[serde(default)]
-    pub require_pkce_for_confidential_clients: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -412,8 +415,6 @@ pub struct TokenYamlConfig {
     pub access_token_ttl: Option<String>,
     #[serde(default)]
     pub refresh_token_ttl: Option<String>,
-    #[serde(default)]
-    pub signing_key_rotation_grace_period: Option<String>,
     #[serde(default)]
     pub claims_cache_max: Option<usize>,
 }

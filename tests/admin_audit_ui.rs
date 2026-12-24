@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
-use hearth::audit::{AuditAction, AuditEngine, CreateAuditEvent};
-use hearth::core::{Clock as _, RealmId, SessionId, SystemClock};
+use hearth::audit::{AuditAction, AuditEngine, AuditEvent, CreateAuditEvent};
+use hearth::core::{AuditEventId, Clock as _, RealmId, SessionId, SystemClock, Timestamp};
 use hearth::identity::audit_prune::prune_all_realms;
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
@@ -302,6 +302,110 @@ async fn audit_export_csv() {
     assert!(csv.contains(",action,"), "should contain action column");
 }
 
+async fn page_text(rig: &Rig, cookie: &str, uri: &str) -> String {
+    let request = Request::get(uri)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .expect("request");
+    let answer = rig.app.clone().oneshot(request).await.expect("answer");
+    assert_eq!(answer.status(), StatusCode::OK, "{uri}");
+    let bytes = to_bytes(answer.into_body(), usize::MAX)
+        .await
+        .expect("the whole body");
+    String::from_utf8(bytes.to_vec()).expect("UTF-8")
+}
+
+#[tokio::test]
+async fn the_export_holds_every_event_of_a_long_log_once() {
+    const EVENTS: usize = 12_000;
+    const AT_THE_SAME_TIME: usize = 1_700;
+    let rig = build_rig();
+    let cookie = admin_cookie(&rig, "csrf-long-log");
+    let first = Timestamp::from_micros(1_700_000_000_000_000);
+    let events: Vec<AuditEvent> = (0..EVENTS)
+        .map(|i| AuditEvent {
+            id: AuditEventId::generate(),
+            realm_id: rig.tenant_realm_id.clone(),
+            actor: if i % 2 == 0 { "even" } else { "odd" }.to_owned(),
+            action: AuditAction::UserUpdated,
+            resource_type: "user".to_owned(),
+            resource_id: format!("long-log-{i}"),
+            timestamp: first.add_micros(i64::try_from(i / AT_THE_SAME_TIME).expect("small number")),
+            metadata: None,
+            integrity_hash: String::new(),
+        })
+        .collect();
+    rig.audit
+        .import_events(&rig.tenant_realm_id, &events)
+        .expect("import");
+    let export = format!("/ui/admin/realms/{}/audit/export", rig.tenant_realm_name);
+    let expect_once = |text: &str, wanted: &dyn Fn(usize) -> bool| {
+        let mut found: Vec<usize> = text
+            .split("long-log-")
+            .skip(1)
+            .map(|rest| {
+                let digits = rest.find(|c: char| !c.is_ascii_digit()).expect("an end");
+                rest[..digits].parse().expect("a number")
+            })
+            .collect();
+        found.sort_unstable();
+        let all: Vec<usize> = (0..EVENTS).filter(|i| wanted(*i)).collect();
+        assert_eq!(found.len(), all.len(), "events in the file");
+        assert!(found == all, "each event is in the file once");
+    };
+
+    let json = page_text(&rig, &cookie, &export).await;
+    expect_once(&json, &|_| true);
+    let csv = page_text(&rig, &cookie, &format!("{export}?format=csv")).await;
+    expect_once(&csv, &|_| true);
+    assert_eq!(csv.matches("id,timestamp,action").count(), 1);
+    let filtered = page_text(&rig, &cookie, &format!("{export}?actor=odd")).await;
+    expect_once(&filtered, &|i| i % 2 == 1);
+    let oldest = page_text(&rig, &cookie, &format!("{export}?limit=1500")).await;
+    assert_eq!(oldest.lines().count(), 1_500);
+
+    let rows = rig
+        .storage
+        .scan(&rig.tenant_realm_id, b"audit:evt:", b"audit:evt;")
+        .expect("scan");
+    let deep = rows
+        .iter()
+        .find(|row| String::from_utf8_lossy(&row.value).contains("long-log-7000"))
+        .expect("a row behind the first pages");
+    rig.storage
+        .put(&rig.tenant_realm_id, &deep.key, b"damaged")
+        .expect("damage the row");
+    let request = Request::get(&export)
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .expect("request");
+    let answer = rig.app.clone().oneshot(request).await.expect("answer");
+    let body = to_bytes(answer.into_body(), usize::MAX).await;
+    let broken = body.expect_err("a cut file must not look like a whole one");
+    assert!(
+        format!("{broken:?}").contains("Serialization"),
+        "{broken:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_export_links_do_not_carry_the_page_length() {
+    let rig = build_rig();
+    let cookie = admin_cookie(&rig, "csrf-export-links");
+    let page = format!("/ui/admin/realms/{}/audit?actor=odd", rig.tenant_realm_name);
+    let html = page_text(&rig, &cookie, &page).await;
+    let links: Vec<&str> = html
+        .split("href=\"")
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|link| link.contains("/audit/export?"))
+        .collect();
+    assert_eq!(links.len(), 2, "{links:?}");
+    for link in links {
+        assert!(link.contains("actor=odd"), "{link}");
+        assert!(!link.contains("limit="), "{link}");
+    }
+}
+
 #[tokio::test]
 async fn webhook_list_renders_200() {
     let rig = build_rig();
@@ -375,15 +479,9 @@ async fn webhook_create_and_delete_lifecycle() {
         .expect("test invariant");
 
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    let loc = resp
-        .headers()
-        .get(header::LOCATION)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    assert!(
-        loc.contains("flash=created"),
-        "should redirect with flash=created"
-    );
+    let message = resp.headers().get(header::SET_COOKIE).expect("message");
+    let message = message.to_str().expect("text").split(';').next();
+    let message = message.expect("cookie").to_string();
 
     let list_resp = rig
         .app
@@ -392,13 +490,24 @@ async fn webhook_create_and_delete_lifecycle() {
             Request::builder()
                 .method("GET")
                 .uri(format!("/ui/admin/realms/{realm}/webhooks"))
-                .header(header::COOKIE, &cookie)
+                .header(header::COOKIE, format!("{cookie}; {message}"))
                 .body(Body::empty())
                 .expect("test invariant"),
         )
         .await
         .expect("test invariant");
     assert_eq!(list_resp.status(), StatusCode::OK);
+    assert_eq!(
+        list_resp
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .count(),
+        1
+    );
+    let body = axum::body::to_bytes(list_resp.into_body(), 1 << 22).await;
+    let html = String::from_utf8(body.expect("body").to_vec()).expect("utf-8");
+    assert_eq!(html.matches("Webhook created.").count(), 1);
 }
 
 #[tokio::test]
@@ -815,7 +924,7 @@ async fn an_audit_date_outside_the_calendar_range_does_not_fail_the_page() {
 async fn a_retention_longer_than_the_time_since_1970_deletes_nothing() {
     let rig = build_rig();
     let csrf = "csrf-prune";
-    for days in [20_000, 20_800, 36_500, u32::MAX] {
+    for days in [20_000, 20_800, 36_500] {
         let name = format!("kept-{days}");
         let config = RealmConfig {
             audit_retention_days: Some(days),

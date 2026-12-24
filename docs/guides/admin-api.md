@@ -73,9 +73,10 @@ holders of a changed role over a token limit, the log says how many users get no
 delete or disable their own account, and cannot take away their own `hearth.admin`, for example by
 deleting the group it comes from. `PATCH`/`DELETE /admin/users/{id}` and the `disable` operation of
 `POST /admin/users/bulk` answer `409 own_account`, SCIM answers `409`; the console shows the reason.
-Let another operator make the change. This is one check before the change. Two operators who remove
-each other at the same moment can both succeed, and so can one operator who sends two removals of
-their own rights at the same moment. Keep at least two operators.
+Let another operator make the change. When two operators remove each other at the same moment, one of
+them stays and the other request gets `403`; in a cluster this holds once every node runs a version
+that has it. Keep at least two operators, so that one can help when the other loses their access.
+If no operator can sign in, [create a new one on the host](./disaster-recovery.md#no-administrator-can-sign-in).
 
 The limits on the size of a token (100 permissions, 50 roles, 50 groups) do not close the console to an
 operator, but an operator over one of them gets no access token. An operator in more than 1,000 groups
@@ -183,7 +184,7 @@ Returns a single user record by UUID.
 }
 ```
 
-`required_actions` is omitted from the response when the array is empty. Possible values: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`.
+`required_actions` and `attributes` are omitted from the response when they are empty. Possible values: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`.
 
 ---
 
@@ -212,7 +213,7 @@ To update custom attributes, pass the full replacement map:
 }
 ```
 
-Attributes are replaced atomically — the entire map is overwritten with the provided value. To clear all attributes, pass `"attributes": {}`.
+Attributes are replaced atomically — the entire map is overwritten with the provided value. To keep a key, send it again: read the user first. To clear all attributes, pass `"clear_attributes": true`; an empty map (`"attributes": {}`) changes nothing.
 
 When `status` takes an account out of `pending_verification` for the first time and its address was
 never verified, the password, second factors, passkeys and provider links set until then are removed,
@@ -299,6 +300,8 @@ Creates one user for each entry in `users`: at least one entry and at most 10,00
 }
 ```
 
+**Rules of the realm.** An imported user follows the same rules as a user created with `POST /admin/users`: the user quota of the realm (`quotas.max_users`), the 90 days in which the address of a deleted user is reserved, the attribute definitions, and the default required actions. An entry that breaks a rule fails with an error in `results`, and the other entries are imported. The audit log names the administrator who sent the import.
+
 **Password hashes.** `password_hash` is a PHC string in a format that sign-in verifies: bcrypt (`$2a$`, `$2b$`, `$2y$`), `$argon2id$`, `$scrypt$` or `$pbkdf2-sha256$`. Hearth stores the hash as it is, so the user signs in with their existing password. The first successful sign-in replaces it with an Argon2id hash. An entry without `password_hash` gets no password: send the user a password email (`POST /admin/users/{id}/password-email`).
 
 The import refuses an entry when its hash:
@@ -332,7 +335,9 @@ An entry that fails gets an error in `results` and no user. The other entries co
 
 `GET /admin/users/export`
 
-Downloads all users as NDJSON (`Content-Disposition: attachment`). Accepts the same filter parameters as list users.
+Returns the users of the realm in one answer: a JSON object with `count` and `users`, or one user per line with `?format=ndjson`.
+
+It takes the filters `email`, `username`, `status` and `attr` of [list users](#list-users), combined with AND. Any other parameter, `search` included, gets `400`: an export never drops a filter silently.
 
 ---
 
@@ -431,7 +436,7 @@ Body fields:
 | `slug` | ✅ | URL-safe identifier, 3–63 lowercase alphanumeric/hyphen chars. It cannot be changed later |
 | `display_name` | ✅ | Human-readable name |
 | `member_limit` | — | Maximum number of members (omit for no limit) |
-| `mfa_required` | — | `true` requires MFA for every member. Default `false`. It can only tighten the realm policy |
+| `mfa_required` | — | `true` requires MFA for every member. Default `false`. It can only tighten the realm policy. `400` when the realm's `mfa_methods` has no method that satisfies MFA |
 | `attributes` | — | Key-value metadata map |
 
 ```json
@@ -455,7 +460,8 @@ Answers `201 Created` with the new organization.
 
 Changes only the fields you send. Accepted fields: `display_name`, `status` (`active` or
 `suspended`), `member_limit`, `mfa_required` and `attributes`. A request that sends `slug` is
-refused with `400`, because the slug cannot change.
+refused with `400`, because the slug cannot change. Switching `mfa_required` on is refused with
+`400` when the realm's `mfa_methods` has no method that satisfies MFA (`totp` or `webauthn`).
 
 To replace the attribute map:
 
@@ -610,7 +616,7 @@ Creates a new OAuth client. Body fields:
 |---|---|---|
 | `client_name` | ✅ | Human-readable name |
 | `redirect_uris` | — | Allowed redirect URIs (required for `authorization_code` clients) |
-| `grant_types` | — | Array: `authorization_code`, `client_credentials`, `refresh_token`, `device_code` |
+| `grant_types` | — | Array: `authorization_code`, `client_credentials`, `refresh_token`, `urn:ietf:params:oauth:grant-type:device_code` |
 | `token_endpoint_auth_method` | — | `client_secret_basic` or `client_secret_post` for a confidential client: Hearth generates the secret and returns it once, as `client_secret`. `private_key_jwt` needs `jwks`. Omitted: a public client. A caller-chosen `client_secret` is refused with `422`. |
 | `access_token_authorization` | — | Authorization mode: `"EMBEDDED"` (default), `"INTROSPECTION"`, `"DECISION"` |
 | `trust_level` | — | `"first_party"` or `"third_party"` (default); any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
@@ -659,9 +665,10 @@ declared in `hearth.yaml` answers `409` and does not change: edit the file inste
 | `client_name` | New display name |
 | `redirect_uris` | Replacement redirect URI list. An empty list is refused with `400` for a client whose grant types need a redirect URI. |
 | `grant_types` | Replacement grant-type list. An empty list is refused with `400`. |
-| `backchannel_logout_uri` | Back-channel logout URI; `null` clears it. The client gets a signed logout token there each time one of its sessions ends: a sign-out, an administrator revoking it, or the user being disabled or deleted. Suspending a realm sends none, and neither does ending a browser session on the console or account page |
+| `backchannel_logout_uri` | Back-channel logout URI; `null` clears it. The client gets a signed logout token there each time one of its sessions ends: a sign-out, an administrator revoking it, or the user being disabled or deleted. When a sign-in ends, every app that the user opened from it is signed out and gets its token. Suspending a realm sends none |
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
 | `post_logout_redirect_uris` | Replacement post-logout redirect list |
+| `token_exchange_clients` | Replacement list of the `client_id` values that may exchange a token of this client. Empty by default; the client itself may always do so. An agent is listed by its agent ID |
 | `require_consent` | Whether to show the OAuth consent screen |
 | `access_token_authorization` | `"EMBEDDED"`, `"INTROSPECTION"`, or `"DECISION"` (lower case works too). Any other value is refused with `422`. |
 | `trust_level` | `"first_party"` or `"third_party"`, or the proto names `"CLIENT_TRUST_LEVEL_FIRST_PARTY"` and `"CLIENT_TRUST_LEVEL_THIRD_PARTY"`. Any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
@@ -860,6 +867,8 @@ new logins until it is reinstated. Unsuspend restores service; users sign in aga
   reappearing in `hearth.yaml` reactivates an archived realm.
 - **A realm that a backup restore works on does not move** (`409`,
   `HEARTH_REALM_RESTORE_RUNNING`), and cannot be deleted, until the restore ends.
+- **A realm whose `hearth migrate` import did not finish is not unsuspended** (`409`,
+  `HEARTH_REALM_IMPORT_UNFINISHED`). Run the import again, or delete the realm.
 - **Audited** in the target realm as `realm_updated`, attributed to the caller, with
   `previous_status` and `status` in the metadata.
 - **Survives reloads:** YAML reconciliation (startup or `SIGHUP`) never clears a suspension.
@@ -877,6 +886,36 @@ curl -s -X POST \
 | `403` | Not a system-realm `hearth.realm.admin`, the target is the system realm, or the target's trust policy refuses the crossing |
 | `404` | Realm not found |
 | `409` | Realm is archived or being deleted |
+
+### Move or copy the users of a realm
+
+```
+POST /admin/realms/{realm_id}/move-users
+```
+
+Moves or copies the users of this realm to another realm, at most 100 in one request. Use
+[`hearth realm move-users` and `copy-users`](./config-migration.md#cross-realm-user-migration),
+which send the requests until everybody is done.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `destination` | UUID | The realm that gets the users |
+| `copy` | bool | `true` leaves the users in the source realm. Default `false`: a move |
+| `without_organizations` | bool | Copy nothing that belongs to an organization |
+| `skip_existing` | bool | Go on without users whose address or ID exists in the destination |
+| `after` | UUID | `next` of the previous answer. Omit it in the first request |
+| `limit` | integer | Users in this request, at most 100 |
+
+The answer has `done` (a number), `left` (users who stay in the source realm, each with the reason),
+`not_copied` (what a user did not get), `organizations` (the pairs matched by slug) and `next`
+(`null` when everybody was tried).
+
+| Status | Meaning |
+|--------|---------|
+| `200` | The round is done. Read `left` and `next` |
+| `403` | Not a system-realm `hearth.realm.admin`, or a realm's trust policy refuses the crossing |
+| `404` | Realm not found |
+| `409` | Nothing was moved: the source realm is in use (a move needs a suspended or archived realm), the destination is not active, users exist there already, a move to another realm is half way, or the server is or was a cluster node |
 
 ### Delete realm
 
@@ -896,7 +935,7 @@ curl -s -X DELETE \
 | Status | Meaning |
 |--------|---------|
 | `204` | Realm permanently deleted |
-| `403` | Not your realm, or the target realm's cross-realm trust policy names the system realm without granting `hearth.admin` |
+| `403` | Not your realm, or the target realm's cross-realm trust policy names the system realm without granting `hearth.admin`, or has expired |
 | `404` | Realm not found |
 | `409` | Realm is not archived — remove it from `hearth.yaml` and restart first |
 

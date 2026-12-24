@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any
+from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
 import httpx
 import jwt
 
+from ._secure_url import is_loopback as _is_loopback
+from ._secure_url import require_secure_url as _require_secure_base
 from .claims import Claims, _refuse_sender_bound
 from .errors import (
     ConfigurationError,
     DiscoveryError,
     HearthError,
+    IntrospectionError,
     TokenAudienceError,
     TokenExpiredError,
     TokenInvalidError,
@@ -20,7 +26,6 @@ from .errors import (
 )
 from .jwks import JwksCache
 from .types import (
-    AuthorizeResponse,
     BootstrapResponse,
     CheckPermissionResponse,
     DeviceAuthorizationResponse,
@@ -41,6 +46,9 @@ DEFAULT_AUDIENCE = "hearth"
 
 #: Clock-skew allowance for ``exp``, ``nbf`` and ``iat``, in seconds (SDK spec §2).
 _CLOCK_SKEW_SECONDS = 5
+
+#: Cap on a discovery document, so a misbehaving server cannot exhaust memory.
+_MAX_DISCOVERY_BYTES = 1 << 20
 
 
 def _claims_after_decode(token: str) -> dict[str, Any]:
@@ -87,30 +95,28 @@ class HearthClient:
                 'audience must not be empty; omit it for the default "hearth"'
             )
         self._base = base_url.rstrip("/")
-        self._realm = realm_id
+        _require_secure_base(self._base)
+        self._base, self._realm, self._issuer = _split_base(self._base, realm_id)
         self._token = access_token
         self._audience = audience
         self._client_id = client_id
         self._client_secret = client_secret
         self._jwks_cache = JwksCache(
-            f"{self._base}/.well-known/jwks.json", ttl=jwks_ttl, timeout=timeout
+            f"{self._issuer}/.well-known/jwks.json", ttl=jwks_ttl, timeout=timeout
         )
         self._realm_metadata: dict[str, Any] | None = None  # realm discovery, cached
         self._http = httpx.Client(
-            headers={"X-Realm-ID": realm_id},
             timeout=timeout,
+            follow_redirects=False,
         )
 
-    def _post_realm_path(self, url: str, **kwargs: Any) -> httpx.Response:
-        """POST to a ``/realms/{realm}/...`` endpoint without ``X-Realm-ID``.
+    def _realm_scoped(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        """Reach a realm endpoint under the issuer.
 
-        The path names the realm. The server refuses an ``X-Realm-ID`` that
-        does not resolve to that realm (``400 realm_mismatch``), and
-        ``realm_id`` here is the realm name, not its UUID.
+        Every main-client call goes under ``{root}/realms/{name}``, whose path
+        names the realm; no ``X-Realm-ID`` header is sent.
         """
-        request = self._http.build_request("POST", url, **kwargs)
-        del request.headers["X-Realm-ID"]
-        return self._http.send(request)
+        return self._http.request(method, f"{self._issuer}{path}", **kwargs)
 
     # ------------------------------------------------------------------
     # Static bootstrap (dev-only)
@@ -119,7 +125,9 @@ class HearthClient:
     @staticmethod
     def bootstrap(base_url: str) -> BootstrapResponse:
         """Bootstrap a dev server, returning admin credentials (dev mode only)."""
-        resp = httpx.post(f"{base_url.rstrip('/')}/admin/bootstrap")
+        base_url = base_url.rstrip("/")
+        _require_secure_base(base_url)
+        resp = httpx.post(f"{base_url}/admin/bootstrap")
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return BootstrapResponse(**resp.json())
@@ -166,7 +174,9 @@ class HearthClient:
             "code_challenge": pkce.code_challenge,
             "code_challenge_method": "S256",
         }
-        authorization_url = f"{self._base}/authorize?" + urllib.parse.urlencode(params)
+        authorization_url = f"{self._issuer}/authorize?" + urllib.parse.urlencode(
+            params
+        )
         return LoginBeginResult(
             authorization_url=authorization_url,
             state=state,
@@ -195,30 +205,6 @@ class HearthClient:
             code, self._client_id, self._client_secret, redirect_uri, code_verifier
         )
 
-    def authorize(
-        self,
-        client_id: str,
-        redirect_uri: str,
-        scope: str = "openid",
-        state: str = "",
-        resource: str | None = None,
-    ) -> AuthorizeResponse:
-        """Initiate an OAuth 2.0 authorization code request."""
-        params = {
-            "client_id": client_id,
-            "redirect_uri": redirect_uri,
-            "response_type": "code",
-            "scope": scope,
-            "state": state,
-        }
-        if resource:
-            params["resource"] = resource
-
-        resp = self._http.get(f"{self._base}/authorize", params=params)
-        if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
-        return AuthorizeResponse(**resp.json())
-
     def exchange_code(
         self,
         code: str,
@@ -242,7 +228,7 @@ class HearthClient:
         if code_verifier:
             body["code_verifier"] = code_verifier
 
-        resp = self._http.post(f"{self._base}/token", data=body)
+        resp = self._http.post(f"{self._issuer}/token", data=body)
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return TokenResponse(**resp.json())
@@ -261,7 +247,7 @@ class HearthClient:
         }
         if client_secret:
             body["client_secret"] = client_secret
-        resp = self._http.post(f"{self._base}/token", data=body)
+        resp = self._http.post(f"{self._issuer}/token", data=body)
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return TokenResponse(**resp.json())
@@ -283,7 +269,7 @@ class HearthClient:
         if not token:
             raise HearthError(401, "no access token provided")
         resp = self._http.post(
-            f"{self._base}/clients",
+            f"{self._issuer}/clients",
             json=req.model_dump(exclude_none=True, by_alias=True),
             headers={"Authorization": f"Bearer {token}"},
         )
@@ -300,9 +286,8 @@ class HearthClient:
         token = access_token or self._token
         if not token:
             raise HearthError(401, "no access token provided")
-        resp = self._http.get(
-            f"{self._base}/userinfo",
-            headers={"Authorization": f"Bearer {token}"},
+        resp = self._realm_scoped(
+            "GET", "/userinfo", headers={"Authorization": f"Bearer {token}"}
         )
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
@@ -313,9 +298,8 @@ class HearthClient:
         token = access_token or self._token
         if not token:
             raise HearthError(401, "no access token provided")
-        resp = self._http.get(
-            f"{self._base}/v1/me/permissions",
-            headers={"Authorization": f"Bearer {token}"},
+        resp = self._realm_scoped(
+            "GET", "/v1/me/permissions", headers={"Authorization": f"Bearer {token}"}
         )
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
@@ -323,14 +307,14 @@ class HearthClient:
 
     def jwks(self) -> JwksDocument:
         """Fetch the JSON Web Key Set document."""
-        resp = self._http.get(f"{self._base}/.well-known/jwks.json")
+        resp = self._http.get(f"{self._issuer}/.well-known/jwks.json")
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return JwksDocument(**resp.json())
 
     def discovery(self) -> dict[str, Any]:
         """Fetch the OIDC discovery document."""
-        resp = self._http.get(f"{self._base}/.well-known/openid-configuration")
+        resp = self._http.get(f"{self._issuer}/.well-known/openid-configuration")
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return resp.json()
@@ -342,18 +326,46 @@ class HearthClient:
         a document that cannot be fetched, or that does not name the
         endpoint, raises :class:`DiscoveryError`.
         """
-        url = f"{self._base}/realms/{self._realm}/.well-known/openid-configuration"
+        url = f"{self._issuer}/.well-known/openid-configuration"
         if self._realm_metadata is None:
-            # The path names the realm, so no X-Realm-ID (see _post_realm_path).
             request = self._http.build_request("GET", url)
-            del request.headers["X-Realm-ID"]
             try:
-                resp = self._http.send(request)
-                if resp.status_code != 200:
-                    raise DiscoveryError(
-                        f"discovery answered HTTP {resp.status_code}", url=url
+                resp = self._http.send(request, stream=True)
+                try:
+                    if resp.status_code != 200:
+                        raise DiscoveryError(
+                            f"discovery answered HTTP {resp.status_code}", url=url
+                        )
+                    body = b""
+                    for chunk in resp.iter_bytes():
+                        body += chunk
+                        if len(body) > _MAX_DISCOVERY_BYTES:
+                            raise DiscoveryError(
+                                f"discovery answer exceeds {_MAX_DISCOVERY_BYTES} bytes",
+                                url=url,
+                            )
+                finally:
+                    resp.close()
+                data = json.loads(body)
+                _validate_discovery_endpoints(data, self._base, url)
+                # RFC 8414 section 3.3: the issuer MUST equal the address the
+                # document was fetched for, or the data MUST NOT be used.
+                doc_issuer = data.get("issuer")
+                normalized = (
+                    doc_issuer[:-1]
+                    if isinstance(doc_issuer, str) and doc_issuer.endswith("/")
+                    else doc_issuer
+                )
+                if normalized != self._issuer:
+                    got = (
+                        f'"{doc_issuer}"' if isinstance(doc_issuer, str) else "(absent)"
                     )
-                self._realm_metadata = resp.json()
+                    raise DiscoveryError(
+                        f'discovery issuer mismatch: expected "{self._issuer}", got {got}; '
+                        "set the public issuer URL",
+                        url=url,
+                    )
+                self._realm_metadata = data
             except DiscoveryError:
                 raise
             except Exception as exc:  # network or JSON failure
@@ -426,30 +438,38 @@ class HearthClient:
         predicate.  The server resolves live RBAC state and returns an explicit
         ``allowed`` / ``denied`` decision.
 
-        Fail-closed per spec §15.3: any network or server error returns
-        ``CheckPermissionResponse(allowed=False)`` rather than raising.
+        Fail-closed per spec §15.3: a network or server error returns
+        ``CheckPermissionResponse(allowed=False)`` rather than raising. A ``400``
+        is the exception: it means the request is malformed (e.g. a misconfigured
+        realm), not a decision, and raises ``ConfigurationError`` so a setup
+        mistake is not hidden as a denial.
 
         :param access_token: Bearer token to check on behalf of.
         :param permission: Permission string to check, e.g. ``"docs.write"``.
         :param organization_id: Optionally scope the check to an organisation.
         :param resource: Optional RFC 8707 resource indicator.
         """
+        body: dict[str, Any] = {"permission": permission}
+        if organization_id is not None:
+            body["organization_id"] = organization_id
+        if resource is not None:
+            body["resource"] = resource
         try:
-            body: dict[str, Any] = {"permission": permission}
-            if organization_id is not None:
-                body["organization_id"] = organization_id
-            if resource is not None:
-                body["resource"] = resource
-            resp = self._http.post(
-                f"{self._base}/oauth/authorize",
+            resp = self._realm_scoped(
+                "POST",
+                "/oauth/authorize",
                 json=body,
                 headers={"Authorization": f"Bearer {access_token}"},
             )
-            if resp.status_code != 200:
-                return CheckPermissionResponse(allowed=False)
-            return CheckPermissionResponse(**resp.json())
-        except Exception:  # noqa: BLE001 -- fail closed: any error is a deny
+        except Exception:  # noqa: BLE001 -- fail closed: a network error is a deny
             return CheckPermissionResponse(allowed=False)
+        if resp.status_code == 400:
+            raise ConfigurationError(
+                f"the decision request was rejected (400): {resp.text}"
+            )
+        if resp.status_code != 200:
+            return CheckPermissionResponse(allowed=False)
+        return CheckPermissionResponse(**resp.json())
 
     def introspect(
         self,
@@ -470,7 +490,7 @@ class HearthClient:
         request is sent.
 
         :raises ConfigurationError: when ``client_id`` or ``client_secret`` is missing.
-        :raises HearthError: on non-200 HTTP responses.
+        :raises IntrospectionError: when the introspection request fails (non-200).
         """
         if not client_id or not client_secret:
             raise ConfigurationError(
@@ -484,12 +504,15 @@ class HearthClient:
         }
         if token_type_hint is not None:
             body["token_type_hint"] = token_type_hint
-        resp = self._post_realm_path(
+        resp = self._http.post(
             f"{self._base}/realms/{self._realm}/introspect",
             json=body,
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise IntrospectionError(
+                f"introspection failed: HTTP {resp.status_code}",
+                cause=HearthError(resp.status_code, resp.text),
+            )
         return IntrospectResponse(**resp.json())
 
     # ------------------------------------------------------------------
@@ -532,7 +555,7 @@ class HearthClient:
         if assertion is not None:
             body["assertion"] = assertion
         resp = self._http.post(
-            f"{self._base}/webauthn/register/begin",
+            f"{self._issuer}/webauthn/register/begin",
             json=body,
             headers=self._user_token_header(access_token),
         )
@@ -561,7 +584,7 @@ class HearthClient:
             "discoverable": discoverable,
         }
         resp = self._http.post(
-            f"{self._base}/webauthn/register/complete",
+            f"{self._issuer}/webauthn/register/complete",
             json=body,
             headers=self._user_token_header(access_token),
         )
@@ -574,7 +597,7 @@ class HearthClient:
         body: dict = {"rp_id": rp_id}
         if user_id:
             body["user_id"] = user_id
-        resp = self._http.post(f"{self._base}/webauthn/auth/begin", json=body)
+        resp = self._http.post(f"{self._issuer}/webauthn/auth/begin", json=body)
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return resp.json()
@@ -602,7 +625,7 @@ class HearthClient:
         }
         if user_handle:
             body["user_handle"] = user_handle
-        resp = self._http.post(f"{self._base}/webauthn/auth/complete", json=body)
+        resp = self._http.post(f"{self._issuer}/webauthn/auth/complete", json=body)
         if resp.status_code != 200:
             raise HearthError(resp.status_code, resp.text)
         return resp.json()
@@ -669,7 +692,7 @@ class HearthClient:
             raise TokenInvalidError("header has no kid")
 
         key = self._jwks_cache.get_key(kid)
-        expected_iss = (issuer_url or self._base).rstrip("/")
+        expected_iss = (issuer_url or self._issuer).rstrip("/")
         expected_aud = audience or self._audience
 
         # PyJWT checks the signature first, then exp, iss, aud, nbf and iat,
@@ -744,7 +767,7 @@ class HearthClient:
         if scope is not None:
             body["scope"] = scope
 
-        resp = self._post_realm_path(
+        resp = self._http.post(
             f"{self._base}/realms/{self._realm}/token",
             data=body,
         )
@@ -780,7 +803,7 @@ class HearthClient:
         if scope is not None:
             body["scope"] = scope
 
-        resp = self._post_realm_path(
+        resp = self._http.post(
             self._realm_endpoint("device_authorization_endpoint"),
             data=body,
         )
@@ -816,7 +839,7 @@ class HearthClient:
         if self._client_secret and cid == self._client_id:
             body["client_secret"] = self._client_secret
 
-        resp = self._post_realm_path(
+        resp = self._http.post(
             f"{self._base}/realms/{self._realm}/token",
             data=body,
         )
@@ -877,7 +900,7 @@ class HearthClient:
         if self._client_id:
             body["client_id"] = self._client_id
 
-        resp = self._post_realm_path(
+        resp = self._http.post(
             f"{self._base}/realms/{self._realm}/token",
             data=body,
         )
@@ -894,3 +917,105 @@ class HearthClient:
 
     def __exit__(self, *args):
         self.close()
+
+
+_HYPHENATED_UUID = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+
+
+def _is_uuid(value: str) -> bool:
+    return bool(_HYPHENATED_UUID.match(value))
+
+
+def _split_base(base: str, realm_setting: str) -> tuple[str, str, str]:
+    """Derive ``(root, realm, issuer)`` from the configured address.
+
+    The realm is given by its NAME: an address ending in ``/realms/{name}`` (a
+    trailing slash is already stripped, any path before it stays part of the
+    root, ``{name}`` is decoded once), or the root address plus the realm name.
+    A ``realm_setting`` in the form of a UUID is refused — the server knows no
+    UUID in the path — as is a setting that is a different name from the one in
+    the address, or an address carrying a query or fragment. ``issuer`` is
+    ``{root}/realms/{realm}``; every realm call goes under it.
+    """
+    if _is_uuid(realm_setting):
+        raise ConfigurationError(
+            f'realm "{realm_setting}" is a UUID; use the realm\'s name or its address'
+        )
+    base = base.rstrip("/")
+    parts = urlsplit(base)
+    if parts.query or parts.fragment:
+        raise ConfigurationError("the base URL must not carry a query or fragment")
+    segs = parts.path.split("/")
+    url_realm: str | None = None
+    root = base
+    if len(segs) >= 2 and segs[-2] == "realms" and segs[-1]:
+        url_realm = unquote(segs[-1])
+        root = urlunsplit(
+            (parts.scheme, parts.netloc, "/".join(segs[:-2]), "", "")
+        ).rstrip("/")
+    if url_realm is not None:
+        if realm_setting and realm_setting != url_realm:
+            raise ConfigurationError(
+                f'realm "{realm_setting}" does not match the realm "{url_realm}" in the base URL'
+            )
+        realm = url_realm
+    else:
+        realm = realm_setting
+    issuer = f"{root}/realms/{realm}" if realm else root
+    return root, realm, issuer
+
+
+def _effective_port(u: SplitResult) -> int | None:
+    if u.port is not None:
+        return u.port
+    return {"https": 443, "http": 80}.get(u.scheme)
+
+
+def _same_origin(u: SplitResult, base: SplitResult) -> bool:
+    if (u.scheme, u.hostname, _effective_port(u)) == (
+        base.scheme,
+        base.hostname,
+        _effective_port(base),
+    ):
+        return True
+    return (
+        _is_loopback(u.hostname)
+        and _is_loopback(base.hostname)
+        and _effective_port(u) == _effective_port(base)
+    )
+
+
+def _validate_discovery_endpoints(
+    doc: dict[str, Any], base_url: str, disc_url: str
+) -> None:
+    """Refuse a discovery document that points an endpoint off the base URL origin.
+
+    Endpoint paths may differ from the base URL (a realm issuer sits under it);
+    only scheme, host and port must match, and a non-loopback host must use
+    https. ``localhost`` and ``127.0.0.1`` are treated as one loopback origin.
+    """
+    base = urlsplit(base_url)
+    for name in (
+        "issuer",
+        "jwks_uri",
+        "token_endpoint",
+        "device_authorization_endpoint",
+        "introspection_endpoint",
+        "userinfo_endpoint",
+    ):
+        raw = doc.get(name)
+        if not isinstance(raw, str) or not raw:
+            continue
+        u = urlsplit(raw)
+        if not _same_origin(u, base):
+            raise DiscoveryError(
+                f"discovery {name} {raw!r} is not on the base URL origin",
+                url=disc_url,
+            )
+        if u.scheme != "https" and not _is_loopback(u.hostname):
+            raise DiscoveryError(
+                f"discovery {name} {raw!r} must use https (or http on a loopback address)",
+                url=disc_url,
+            )

@@ -20,12 +20,8 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &IssueAatRequest,
     ) -> Result<AatResponse, IdentityError> {
-        let agent = self
-            .get_agent(realm_id, &request.agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-        if agent.status() != crate::identity::AgentStatus::Active {
-            return Err(IdentityError::AgentRevoked);
-        }
+        self.serve_agent(realm_id, &request.agent_id)?;
+        self.refuse_agent_not_ready(realm_id, &request.agent_id)?;
 
         for tool_perm in &request.tools {
             validate_constraint_type(&tool_perm.constraints)?;
@@ -160,7 +156,11 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        require_active_subject_agent(self, realm_id, &claims.sub)?;
+        let agent_id = subject_agent(&claims.sub)?;
+        self.require_active_agent(realm_id, &agent_id)?;
+        if self.agent_token_is_cut_off(realm_id, &agent_id, claims.iat) {
+            return Err(IdentityError::AatRevoked);
+        }
 
         check_chain_structure(&claims)?;
 
@@ -179,6 +179,7 @@ impl EmbeddedIdentityEngine {
         }
         check_chain_records(&claims, &records)?;
 
+        self.serve_agent(realm_id, &agent_id)?;
         Ok(claims)
     }
 
@@ -211,6 +212,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         jti: &str,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         let key = keys::encode_aat_revoked_jti(jti);
         self.storage
             .put(realm_id, &key, b"1")
@@ -268,22 +270,11 @@ fn check_chain_records(claims: &AatClaims, records: &[AatClaims]) -> Result<(), 
     Ok(())
 }
 
-fn require_active_subject_agent(
-    engine: &EmbeddedIdentityEngine,
-    realm_id: &RealmId,
-    sub: &str,
-) -> Result<(), IdentityError> {
+fn subject_agent(sub: &str) -> Result<crate::core::AgentId, IdentityError> {
     let raw = sub.strip_prefix("agt_").unwrap_or(sub);
-    let uuid = uuid::Uuid::parse_str(raw).map_err(|_| IdentityError::AgentNotFound)?;
-    let agent_id = crate::core::AgentId::new(uuid);
-    let agent = engine
-        .get_agent(realm_id, &agent_id)?
-        .ok_or(IdentityError::AgentNotFound)?;
-    if agent.status() == crate::identity::AgentStatus::Active {
-        Ok(())
-    } else {
-        Err(IdentityError::AgentRevoked)
-    }
+    uuid::Uuid::parse_str(raw)
+        .map(crate::core::AgentId::new)
+        .map_err(|_| IdentityError::AgentNotFound)
 }
 
 fn validate_constraint_type(constraints: &AatConstraints) -> Result<(), IdentityError> {
