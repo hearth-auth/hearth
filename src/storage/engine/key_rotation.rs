@@ -14,31 +14,13 @@ impl EmbeddedStorageEngine {
         self.key_registry.holds_old_keks()
     }
 
-    pub(super) fn may_merge_to_leave_an_old_key(&self) -> Result<bool, StorageError> {
+    pub(super) fn an_sst_needs_an_old_key(&self) -> Result<bool, StorageError> {
         if !self.key_registry.holds_old_keks() {
             return Ok(false);
         }
         let ssts = self.ssts_and_their_keks()?;
         let (newest, _) = self.key_registry.kek_for_new_files()?;
-        if ssts.iter().all(|(kek_id, _)| *kek_id == newest) {
-            return Ok(false);
-        }
-        let mut bytes = 0;
-        for (_, path) in &ssts {
-            bytes += std::fs::metadata(path)?.len();
-        }
-        let fits = self
-            .disk_reserve
-            .leaves_room_for(bytes, &*self.fs, &self.data_dir)?;
-        if !fits {
-            tracing::warn!(
-                needed_bytes = bytes,
-                "the master key changed, but the disk has no room to write the SST files again \
-                 under the new storage key. The old storage key stays in hearth.keys; the next \
-                 periodic compaction or start tries again"
-            );
-        }
-        Ok(fits)
+        Ok(ssts.iter().any(|(kek_id, _)| *kek_id != newest))
     }
 
     pub(super) fn drop_unused_keys(&self) -> Result<(), StorageError> {

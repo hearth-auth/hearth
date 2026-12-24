@@ -16,10 +16,11 @@ use hearth::identity::federation::{
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     AuthorizationRequest, CleartextPassword, ClientExtensionResults, ClientTrustLevel,
-    CodeChallengeMethod, CreateRealmRequest, CreateUserRequest, DeviceAuthorizationRequest,
-    IdentityError, MfaProof, OidcTokenResponse, PushedAuthorizationRequest, RealmConfig,
-    RegisterClientRequest, RegistrationOptions, RequiredAction, SessionContext, SignInMethod,
-    TokenExchangeRequest, UpdateRealmRequest, UpdateUserRequest, UserStatus,
+    CodeChallengeMethod, CreateRealmRequest, CreateUserRequest, CredentialConfig,
+    DeviceAuthorizationRequest, IdentityConfig, IdentityError, MfaProof, OidcTokenResponse,
+    PushedAuthorizationRequest, RealmConfig, RegisterClientRequest, RegistrationOptions,
+    RequiredAction, SessionContext, SignInMethod, TokenExchangeRequest, UpdateRealmRequest,
+    UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::http::{router as http_router, AppState};
 use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -45,6 +46,9 @@ const CALLBACK: &str = "https://app.example.com/cb";
 const NEW_PASSWORD: &str = "another-horse-staple-22";
 const RECOVERY_CODES: &str = "/ui/account/totp/recovery-codes.txt";
 const LINKED: &str = "/ui/account/linked-accounts";
+const EMAIL: &str = "/ui/account/email";
+const NEW_ADDRESS: &str = "new@example.com";
+const ASKED: &str = "Somebody asked to change the email address of";
 
 #[derive(Default)]
 struct Mailbox(Mutex<Vec<String>>, std::sync::atomic::AtomicBool);
@@ -56,7 +60,7 @@ impl EmailSender for Mailbox {
                 reason: "the mail server is down".to_string(),
             });
         }
-        let mail = format!("{}\n{}", message.to, message.text_body);
+        let mail = format!("{}\n{}\n{}", message.to, message.subject, message.text_body);
         self.0.lock().expect("mailbox").push(mail);
         Ok(())
     }
@@ -73,8 +77,12 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with(|_| {}).await
+}
+
+async fn rig_with(configure: impl FnOnce(&mut IdentityConfig)) -> Rig {
     let clock = Arc::new(FakeClock::new(SystemClock.now()));
-    let h = TestHarness::in_process_with_clock(Arc::clone(&clock) as _)
+    let h = TestHarness::in_process_with_identity(configure, Arc::clone(&clock) as _)
         .await
         .expect("harness");
     let identity = h.identity_arc();
@@ -228,19 +236,26 @@ impl Rig {
     }
 
     fn sign_in(&self, sign_in: SignInMethod, mfa_proof: MfaProof) -> Browser {
-        let session = self
-            .h
-            .identity()
-            .create_session(
-                &self.realm,
-                &self.user,
-                &SessionContext {
-                    mfa_proof,
-                    sign_in,
-                    ..SessionContext::default()
-                },
-            )
-            .expect("setup: session");
+        let context = SessionContext {
+            mfa_proof,
+            sign_in,
+            ..SessionContext::default()
+        };
+        self.browser_of(&self.user, &context)
+    }
+
+    fn sign_in_as(&self, user: &UserId, signed_in: bool) -> Browser {
+        if signed_in {
+            return self.browser_of(user, &SessionContext::default());
+        }
+        let mut browser = Browser::new(self.app.clone());
+        browser.set_header("host", RP_ID);
+        browser
+    }
+
+    fn browser_of(&self, user: &UserId, context: &SessionContext) -> Browser {
+        let session = self.h.identity().create_session(&self.realm, user, context);
+        let session = session.expect("setup: session");
         let issued = web::auth::issue_auth_cookies(
             &CookieSecret::from_bytes(COOKIE_SECRET),
             &self.realm,
@@ -920,6 +935,416 @@ async fn unlinking_from_an_old_session_without_a_credential_asks_for_a_sign_in()
     let page = unlink(&mut browser, &idp, &[]).await;
     assert!(page.contains(SIGN_IN_AGAIN), "{page}");
     assert_eq!(rig.links(), 1);
+}
+
+#[tokio::test]
+async fn a_passkey_started_before_a_cut_off_is_not_added_after_it() {
+    let rig = rig().await;
+    let identity = rig.h.identity();
+    let options = RegistrationOptions {
+        rp_id: RP_ID.to_string(),
+        discoverable: true,
+    };
+    let challenge = identity
+        .start_webauthn_registration(&rig.realm, &rig.user, &options)
+        .expect("start registration");
+    identity
+        .revoke_all_user_sessions(&rig.realm, &rig.user, None)
+        .expect("end all sessions");
+
+    let key = TestAuthenticator::new(RP_ID);
+    let (client_data, attestation) = key.build_registration_response(&challenge, ORIGIN);
+    let added = identity.complete_webauthn_registration(
+        &rig.realm,
+        &rig.user,
+        &client_data,
+        &attestation,
+        ORIGIN,
+        true,
+        &ClientExtensionResults::default(),
+    );
+
+    assert!(
+        matches!(added, Err(IdentityError::WebAuthnRegistrationFailed { .. })),
+        "{added:?}"
+    );
+    let held = identity.list_webauthn_credentials(&rig.realm, &rig.user);
+    assert!(held.expect("read").is_empty());
+    rig.enrol_passkey();
+}
+
+async fn ask_for(browser: &mut Browser, address: &str, proof: &str) -> (StatusCode, String) {
+    let fields = [("new_email", address), ("password", proof)];
+    let answer = submit(browser, EMAIL, "_csrf", &fields).await;
+    (answer.status(), body_text(answer).await)
+}
+
+impl Rig {
+    async fn mail_to(&self, address: &str) -> String {
+        let found = async {
+            loop {
+                let mails = self.mail.0.lock().expect("mailbox").clone();
+                if let Some(mail) = mails.into_iter().find(|m| m.starts_with(address)) {
+                    return mail;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), found)
+            .await
+            .unwrap_or_else(|_| panic!("no mail to {address}"))
+    }
+
+    fn allow_domain(&self, domain: &str) {
+        let identity = self.h.identity();
+        let realm = identity.get_realm(&self.realm).expect("read");
+        let mut config = realm.expect("realm").config().clone();
+        config.registration_policy = Some(hearth::identity::RegistrationPolicy::DomainRestricted(
+            vec![domain.to_string()],
+        ));
+        let request = UpdateRealmRequest {
+            config: Some(config),
+            ..Default::default()
+        };
+        let updated = identity.update_realm(&self.realm, &request);
+        updated.expect("set the policy");
+    }
+
+    fn address(&self) -> (String, bool) {
+        let user = self.h.identity().get_user(&self.realm, &self.user);
+        let user = user.expect("read").expect("user");
+        (user.email().to_owned(), user.email_verified())
+    }
+
+    async fn change_link_page(&self, browser: &mut Browser) -> String {
+        let mail = self.mail_to(NEW_ADDRESS).await;
+        let at = mail.find("/ui/realms/").expect("a link");
+        let link = mail[at..].split_whitespace().next().expect("the link");
+        location(&browser.get(link).await).expect("the token leaves the address bar")
+    }
+
+    async fn open_change_link(&self, browser: &mut Browser) -> axum::response::Response {
+        let to = self.change_link_page(browser).await;
+        let page = browser.get(&to).await;
+        if page.status() != StatusCode::OK {
+            return page;
+        }
+        let page = body_text(page).await;
+        browser.post_form(&to, &hidden_fields(&page, &to)).await
+    }
+}
+
+#[tokio::test]
+async fn a_user_changes_the_address_after_a_fresh_proof_and_through_the_new_mailbox() {
+    let rig = rig().await;
+    rig.set_password();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    assert!(body_text(browser.get("/ui/account").await)
+        .await
+        .contains(EMAIL));
+    let page = body_text(browser.get(EMAIL).await).await;
+    assert!(page.contains("name=\"new_email\""), "{page}");
+    assert!(page.contains("name=\"password\""), "{page}");
+    for proof in ["", "wrong-wrong-wrong-1"] {
+        let (status, page) = ask_for(&mut browser, NEW_ADDRESS, proof).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{page}");
+    }
+    for (address, why) in [
+        ("no-address", "must contain"),
+        ("User@Example.com", "already the address"),
+    ] {
+        let (status, page) = ask_for(&mut browser, address, PASSWORD).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{address}");
+        assert!(page.contains(why), "{page}");
+    }
+    assert!(rig.mail.0.lock().expect("mailbox").is_empty());
+
+    let (status, page) = ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    rig.mail_says(ASKED).await;
+    let asked = rig.mail_to("user@example.com").await;
+    assert!(!asked.contains("account changed"), "{asked}");
+    assert_eq!(rig.address(), ("user@example.com".to_owned(), false));
+
+    let mut elsewhere = Browser::new(rig.app.clone());
+    elsewhere.set_header("host", RP_ID);
+    let link = rig.change_link_page(&mut elsewhere).await;
+    let login = location(&elsewhere.get(&link).await).expect("asks for a sign-in");
+    assert!(
+        login.contains("/login?notice=email_link&return_to="),
+        "{login}"
+    );
+    let page = body_text(elsewhere.get(&login).await).await;
+    assert!(page.contains("Sign in to the account"), "{page}");
+    assert!(!page.contains("user@example.com"), "{page}");
+    assert_eq!(rig.sign_in_at(&mut elsewhere, &login).await, link);
+    let page = body_text(elsewhere.get(&link).await).await;
+    assert!(page.contains("user@example.com"), "{page}");
+    assert!(page.contains(NEW_ADDRESS), "{page}");
+    let done = rig.open_change_link(&mut elsewhere).await;
+    let to = location(&done).expect("on to the sign-in");
+    assert!(to.ends_with("/login?notice=email_changed"), "{to}");
+    let page = body_text(elsewhere.get(&to).await).await;
+    assert!(page.contains("Your email address is changed."), "{page}");
+    assert_eq!(rig.address(), (NEW_ADDRESS.to_owned(), true));
+    rig.mail_says("The email address was changed for").await;
+    let account = browser.get("/ui/account").await;
+    assert_ne!(account.status(), StatusCode::OK, "signed out everywhere");
+
+    let again = rig.open_change_link(&mut elsewhere).await;
+    assert_eq!(again.status(), StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn a_link_changes_nothing_in_the_browser_of_somebody_else() {
+    let rig = rig().await;
+    rig.set_password();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
+    let link = rig.change_link_page(&mut browser).await;
+    let fields = hidden_fields(&body_text(browser.get(&link).await).await, &link);
+    let binding = &fields.iter().find(|(name, _)| name == "link_binding");
+    let binding = binding.expect("the binding").1.clone();
+
+    let stranger = CreateUserRequest {
+        email: "stranger@example.com".to_string(),
+        display_name: "Stranger".to_string(),
+        ..Default::default()
+    };
+    let stranger = rig.h.identity().create_user(&rig.realm, &stranger);
+    let stranger = stranger.expect("the stranger").id().clone();
+    for signed_in in [false, true] {
+        let mut elsewhere = rig.sign_in_as(&stranger, signed_in);
+        rig.change_link_page(&mut elsewhere).await;
+        let page = elsewhere.get(&link).await;
+        let login = location(&page).expect("asks for a sign-in");
+        assert!(login.contains("/login?notice=email_link"), "{login}");
+        elsewhere.get(&login).await;
+        let csrf = elsewhere.cookie("hearth_ui_csrf").expect("csrf cookie");
+        let fields = [
+            ("link_binding".to_string(), binding.clone()),
+            ("_csrf".to_string(), csrf),
+        ];
+        let sent = elsewhere.post_form(&link, &fields).await;
+        let to = location(&sent).expect("asks for a sign-in");
+        assert!(to.contains("/login?notice=email_link"), "{to}");
+        assert_eq!(rig.address().0, "user@example.com");
+    }
+
+    let done = rig.open_change_link(&mut browser).await;
+    assert_eq!(done.status(), StatusCode::SEE_OTHER);
+    assert_eq!(rig.address().0, NEW_ADDRESS);
+}
+
+#[tokio::test]
+async fn a_user_changes_only_to_a_domain_that_the_realm_allows() {
+    let rig = rig().await;
+    rig.set_password();
+    rig.allow_domain("corp.example");
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let (status, page) = ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{page}");
+    assert!(page.contains("this domain"), "{page}");
+
+    rig.allow_domain("example.com");
+    let (status, page) = ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let link = rig.change_link_page(&mut browser).await;
+    let fields = hidden_fields(&body_text(browser.get(&link).await).await, &link);
+    rig.allow_domain("corp.example");
+    let refused = browser.post_form(&link, &fields).await;
+    assert_eq!(refused.status(), StatusCode::GONE);
+    assert_eq!(rig.address().0, "user@example.com");
+}
+
+#[tokio::test]
+async fn the_link_goes_to_the_address_that_the_account_gets() {
+    for (typed, stored) in [
+        ("NEW@Example.com", NEW_ADDRESS),
+        ("mi\u{212A}e@example.com", "mike@example.com"),
+    ] {
+        let rig = rig().await;
+        rig.set_password();
+        let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+        let (status, page) = ask_for(&mut browser, typed, PASSWORD).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let mail = rig.mail_to(stored).await;
+        assert!(mail.contains("change-email?token="), "{mail}");
+    }
+}
+
+async fn end_the_access_while_the_password_is_checked(
+    rig: &Rig,
+    request: impl std::future::Future<Output = (StatusCode, String)>,
+) -> (StatusCode, String) {
+    let (identity, realm, user) = (rig.h.identity_arc(), rig.realm.clone(), rig.user.clone());
+    let cut_off = tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        while hearth::identity::gate().available_permits() > 0 {
+            assert!(started.elapsed().as_secs() < 10, "no password was checked");
+            std::thread::yield_now();
+        }
+        identity.revoke_all_user_sessions(&realm, &user, None)
+    });
+    let answer = request.await;
+    let ended = cut_off.await.unwrap_or_else(|e| panic!("{e}: {answer:?}"));
+    ended.expect("end all sessions");
+    answer
+}
+
+fn adds_a_passkey(rig: &Rig, begin: &str, origin: &str, rp_id: &str) -> bool {
+    let sent = registration(begin, origin, rp_id);
+    let part = |name: &str| {
+        let part = sent[name].as_str().expect("a part of the answer");
+        URL_SAFE_NO_PAD.decode(part).expect("b64")
+    };
+    rig.h
+        .identity()
+        .complete_webauthn_registration(
+            &rig.realm,
+            &rig.user,
+            &part("client_data_json"),
+            &part("attestation_object"),
+            origin,
+            true,
+            &ClientExtensionResults::default(),
+        )
+        .is_ok()
+}
+
+#[tokio::test]
+async fn nothing_that_was_started_survives_an_access_that_ends_during_the_proof() {
+    hearth::identity::init_gate(hearth::identity::KdfGateConfig {
+        max_in_flight: 1,
+        ..Default::default()
+    });
+    let slow_hash = CredentialConfig::default();
+    let rig = rig_with(|config| config.credential = slow_hash).await;
+    rig.set_password();
+
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let ask = ask_for(&mut browser, NEW_ADDRESS, PASSWORD);
+    end_the_access_while_the_password_is_checked(&rig, ask).await;
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    rig.mail_says(ASKED).await;
+    let mailed = rig.mail.0.lock().expect("mailbox").clone();
+    if mailed.iter().any(|mail| mail.starts_with(NEW_ADDRESS)) {
+        rig.open_change_link(&mut browser).await;
+    }
+    assert_eq!(rig.address().0, "user@example.com");
+
+    let begin = post(&mut browser, REGISTER, json!({ "password": PASSWORD }));
+    let (status, begin) = end_the_access_while_the_password_is_checked(&rig, begin).await;
+    assert_eq!(status, StatusCode::OK, "{begin}");
+    assert!(!adds_a_passkey(&rig, &begin, ORIGIN, RP_ID), "account page");
+
+    let pair = user_token_pair(rig.h.identity(), &rig.realm, &rig.user);
+    let api = http_router(Arc::new(AppState::new(
+        rig.h.identity_arc(),
+        rig.h.rbac_arc(),
+        rig.h.audit_arc(),
+        rig.h.clock_arc(),
+    )));
+    let request = Request::post("/webauthn/register/begin")
+        .header("x-realm-id", rig.realm.as_uuid().to_string())
+        .header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", pair.access_token()),
+        )
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({ "password": PASSWORD }).to_string()))
+        .expect("request");
+    let begin = async {
+        let answer = api.oneshot(request).await.expect("begin");
+        (answer.status(), body_text(answer).await)
+    };
+    let (status, begin) = end_the_access_while_the_password_is_checked(&rig, begin).await;
+    assert_eq!(status, StatusCode::OK, "{begin}");
+    let (origin, rp_id) = ("https://hearth.local", "hearth.local");
+    assert!(!adds_a_passkey(&rig, &begin, origin, rp_id), "API");
+}
+
+#[tokio::test]
+async fn a_taken_address_gets_the_same_answer_as_a_free_one() {
+    let mut answers = Vec::new();
+    for taken in [false, true] {
+        let rig = rig().await;
+        rig.set_password();
+        if taken {
+            let other = CreateUserRequest {
+                email: NEW_ADDRESS.to_string(),
+                display_name: "Other".to_string(),
+                ..Default::default()
+            };
+            let made = rig.h.identity().create_user(&rig.realm, &other);
+            made.expect("the other account");
+        }
+        let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+        let csrf = browser.cookie("hearth_ui_csrf").expect("csrf cookie");
+        let (status, page) = ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
+        answers.push((status, page.replace(&csrf, "")));
+        rig.mail_says(ASKED).await;
+        if !taken {
+            rig.mail_to(NEW_ADDRESS).await;
+            continue;
+        }
+        let mails = rig.mail.0.lock().expect("mailbox").clone();
+        assert_eq!(mails.len(), 1, "{mails:?}");
+    }
+    assert_eq!(answers[0].0, StatusCode::OK);
+    assert_eq!(answers[0], answers[1]);
+}
+
+#[tokio::test]
+async fn a_user_mails_only_a_few_links_an_hour() {
+    let rig = rig().await;
+    rig.set_password();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    for address in ["a@example.com", "b@example.com", "c@example.com"] {
+        let (status, page) = ask_for(&mut browser, address, PASSWORD).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+    }
+    let (status, page) = ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{page}");
+    assert!(page.contains("Try again in an hour"), "{page}");
+    rig.wait(60 * 60);
+    let (status, page) = ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+}
+
+#[tokio::test]
+async fn a_user_whose_address_a_directory_manages_cannot_change_it() {
+    let rig = rig().await;
+    rig.set_password();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
+    rig.mail_to(NEW_ADDRESS).await;
+    rig.h
+        .identity()
+        .set_scim_external_id(&rig.realm, &rig.user, "directory-1")
+        .expect("managed");
+
+    let page = body_text(browser.get(EMAIL).await).await;
+    assert!(page.contains("Your organization manages"), "{page}");
+    assert!(!page.contains("name=\"new_email\""), "{page}");
+    let (status, page) = ask_for(&mut browser, "third@example.com", PASSWORD).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(page.contains("Your organization manages"), "{page}");
+    let link = rig.open_change_link(&mut browser).await;
+    assert_eq!(link.status(), StatusCode::GONE);
+    assert_eq!(rig.address().0, "user@example.com");
+}
+
+#[tokio::test]
+async fn an_old_session_without_a_credential_signs_in_again_to_change_the_address() {
+    let rig = rig().await;
+    let mut browser = rig.sign_in(SignInMethod::Inbox, MfaProof::None);
+    rig.wait(TWO_HOURS);
+    let page = body_text(browser.get(EMAIL).await).await;
+    assert!(page.contains(SIGN_IN_AGAIN), "{page}");
+    assert!(page.contains("return_to=%2Fui%2Faccount%2Femail"), "{page}");
+    let (status, page) = ask_for(&mut browser, NEW_ADDRESS, "").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{page}");
 }
 
 #[tokio::test]

@@ -103,7 +103,7 @@ impl SstWriter {
         Ok(())
     }
 
-    pub(super) fn write_sst_streaming_with_fs<I>(
+    pub(crate) fn write_sst_streaming_with_fs<I>(
         path: &Path,
         entries: I,
         drop_tombstones: bool,

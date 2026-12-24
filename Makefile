@@ -108,11 +108,12 @@ test-heap-profile:
 ## Lint both feature sets: the production one (no `dev-endpoints`, what a plain
 ## `cargo build` ships) and the dev one the test suite compiles under. Each
 ## hides code from the other, so a single pass leaves one surface unlinted.
+## The second pass takes the whole workspace, so a changed signature that breaks
+## the simulation or test-support is refused here. The first one must not: the
+## simulation turns on `test-hooks`, which the production build does not have.
 clippy:
 	PROTOC=$(PROTOC) cargo clippy --all-targets $(CARGO_FLAGS) -- -D warnings
-	PROTOC=$(PROTOC) cargo clippy --all-targets $(DEV_FEATURES) $(CARGO_FLAGS) -- -D warnings
-	cargo clippy -p xtask --all-targets $(CARGO_FLAGS) -- -D warnings
-	cargo clippy -p hearth-verification --all-targets $(CARGO_FLAGS) -- -D warnings
+	PROTOC=$(PROTOC) cargo clippy --workspace --all-targets $(DEV_FEATURES) $(CARGO_FLAGS) -- -D warnings
 
 ## `make loadtest` — that's the whole contract. Nothing else is required: no
 ## running server, no bootstrap, no seed, no ARGS, no env vars, no free port.

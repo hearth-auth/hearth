@@ -29,7 +29,7 @@ pub(super) async fn admin_create_cross_realm_policy(
     {
         return e;
     }
-    let identity = state.identity.clone();
+    let identity = auth.identity(&state);
     match identity.create_cross_realm_policy(&realm_id, &body).await {
         Ok(policy) => (StatusCode::CREATED, Json(policy)).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
@@ -37,11 +37,11 @@ pub(super) async fn admin_create_cross_realm_policy(
 }
 
 pub(super) async fn admin_delete_cross_realm_policy(
-    Admin { realm_id, .. }: Admin<RealmAdmin, RecoveryRealm>,
+    Admin { auth, realm_id, .. }: Admin<RealmAdmin, RecoveryRealm>,
     State(state): State<Arc<AppState>>,
     Path((_, policy_id)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    let identity = state.identity.clone();
+    let identity = auth.identity(&state);
     match identity
         .delete_cross_realm_policy(&realm_id, &policy_id)
         .await

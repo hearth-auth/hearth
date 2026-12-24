@@ -98,20 +98,12 @@ pub(super) async fn admin_revoke_session(
     if let Err(e) = require_session_owner_ceiling(&state, &auth, &session_id).await {
         return e.into_response();
     }
-    match state
-        .identity
+    match auth
+        .identity(&state)
         .revoke_session(&auth.realm_id, &session_id)
         .await
     {
-        Ok(()) => {
-            auth.record_change(
-                &state,
-                crate::audit::AuditAction::SessionRevoked,
-                ("session", session_id.as_uuid()),
-                &(),
-            );
-            (StatusCode::NO_CONTENT, ()).into_response()
-        }
+        Ok(()) => (StatusCode::NO_CONTENT, ()).into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }

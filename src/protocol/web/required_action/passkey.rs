@@ -153,7 +153,7 @@ async fn pending_passkey_user(
 }
 
 pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMap) -> Response {
-    let (realm, _claims, user_id) = match pending_passkey_user(&state, &headers).await {
+    let (realm, claims, user_id) = match pending_passkey_user(&state, &headers).await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
@@ -175,7 +175,7 @@ pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMa
     };
     let challenge = match state
         .identity
-        .start_webauthn_registration(&realm, &user_id, &options)
+        .start_webauthn_registration_under(&realm, &user_id, claims.access_generation, &options)
         .await
     {
         Ok(c) => c,
@@ -294,18 +294,19 @@ pub async fn passkey_complete(
     )
     .await;
     clear_persisted_action(&state, &realm, &user_id, RequiredAction::EnrollMfa).await;
-    if let Err(e) = state.audit.append(&CreateAuditEvent {
-        realm_id: realm.clone(),
-        actor: user_id.as_uuid().to_string(),
-        action: AuditAction::RequiredActionCompleted,
-        resource_type: "user".to_string(),
-        resource_id: user_id.as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(
-            &serde_json::json!({ "action_type": "ENROLL_MFA", "factor": "passkey" }),
-        )),
-    }) {
-        tracing::warn!(error = %e, "ra passkey_complete: audit append failed");
-    }
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: realm.clone(),
+            actor: user_id.as_uuid().to_string(),
+            action: AuditAction::RequiredActionCompleted,
+            resource_type: "user".to_string(),
+            resource_id: user_id.as_uuid().to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(
+                &serde_json::json!({ "action_type": "ENROLL_MFA", "factor": "passkey" }),
+            )),
+        },
+    );
 
     let secure = state.is_secure_request(&headers);
     claims.record_verified_passkey();

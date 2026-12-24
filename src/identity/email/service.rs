@@ -31,6 +31,8 @@ pub enum SignInChange {
     EmailOtp,
     Password,
     Unlinked,
+    EmailAsked,
+    Email,
 }
 
 impl SignInChange {
@@ -53,6 +55,8 @@ impl SignInChange {
             Self::EmailOtp => "E-mail codes were turned on for",
             Self::Password => "The password was changed for",
             Self::Unlinked => "An outside sign-in was removed from",
+            Self::EmailAsked => "Somebody asked to change the email address of",
+            Self::Email => "The email address was changed for",
         }
     }
 }
@@ -65,6 +69,7 @@ enum LinkKind {
     ProviderLink,
     AddressNotAccepted,
     AccountExists,
+    EmailChange,
 }
 
 impl LinkKind {
@@ -75,6 +80,7 @@ impl LinkKind {
             Self::Verification | Self::AddressNotAccepted => EmailFlow::Verification,
             Self::ProviderLink => EmailFlow::ProviderLink,
             Self::AccountExists => EmailFlow::AccountExists,
+            Self::EmailChange => EmailFlow::EmailChange,
         }
     }
 }
@@ -190,6 +196,27 @@ impl EmailService {
         self.deliver_off_request_path(LinkKind::ProviderLink, check, email);
     }
 
+    pub fn send_email_change_off_request_path(
+        self: &std::sync::Arc<Self>,
+        check: OutboundCheck,
+        email: LinkEmail,
+    ) {
+        self.deliver_off_request_path(LinkKind::EmailChange, check, email);
+    }
+
+    fn send_email_change_email(
+        &self,
+        to: &str,
+        url: &str,
+        realm_branding: Option<&EmailBranding>,
+        _stored: Option<&LocalizedEmailTemplate>,
+    ) -> Result<(), EmailError> {
+        let branding = self.resolve_branding(realm_branding);
+        let mut msg = templates::render_email_change(url, &branding)?;
+        msg.to = to.to_string();
+        self.sender.send(&msg)
+    }
+
     pub fn send_address_not_accepted_off_request_path(
         self: &std::sync::Arc<Self>,
         check: OutboundCheck,
@@ -278,6 +305,7 @@ impl EmailService {
             LinkKind::ProviderLink => Self::send_provider_link_email,
             LinkKind::AddressNotAccepted => Self::send_address_not_accepted_email,
             LinkKind::AccountExists => Self::send_account_exists_email,
+            LinkKind::EmailChange => Self::send_email_change_email,
         };
         if let Err(e) = send(
             self,
@@ -302,6 +330,9 @@ impl EmailService {
                 }
                 LinkKind::AccountExists => {
                     tracing::warn!(error = %error, "account exists email: send failed");
+                }
+                LinkKind::EmailChange => {
+                    tracing::warn!(error = %error, "email change link: send failed");
                 }
             }
         }
@@ -374,6 +405,12 @@ impl EmailService {
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
         let mut msg = templates::render_sign_in_changed(method.sentence(), &branding)?;
+        if method == SignInChange::EmailAsked {
+            msg.subject = format!(
+                "A new email address for your {} account",
+                branding.product_name
+            );
+        }
         msg.to = to.to_string();
         self.sender.send(&msg)
     }

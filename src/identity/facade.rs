@@ -36,6 +36,7 @@ use crate::storage::Precondition;
 #[macro_use]
 mod calls;
 mod carried;
+mod construct;
 mod off_thread;
 use carried::Carried;
 use off_thread::off_thread;
@@ -45,36 +46,6 @@ pub use off_thread::MAX_IDENTITY_CALLS;
 pub struct IdentityFacade {
     pub(in crate::identity) engine: Arc<dyn IdentityEngine>,
     acting: Option<AuditContext>,
-}
-
-impl IdentityFacade {
-    #[must_use]
-    pub fn new(engine: Arc<dyn IdentityEngine>) -> Self {
-        Self {
-            engine,
-            acting: None,
-        }
-    }
-
-    #[must_use]
-    pub fn acting_as(&self, who: AuditContext) -> Self {
-        Self {
-            engine: Arc::clone(&self.engine),
-            acting: Some(who),
-        }
-    }
-}
-
-impl From<Arc<dyn IdentityEngine>> for IdentityFacade {
-    fn from(engine: Arc<dyn IdentityEngine>) -> Self {
-        Self::new(engine)
-    }
-}
-
-impl<E: IdentityEngine + 'static> From<Arc<E>> for IdentityFacade {
-    fn from(engine: Arc<E>) -> Self {
-        Self::new(engine)
-    }
 }
 
 identity_facade! {
@@ -558,9 +529,10 @@ identity_facade! {
             user_id: &UserId,
             session: Option<&SessionId>,
         ) -> Result<Option<String>, IdentityError>;
-        fn start_webauthn_registration(
+        fn start_webauthn_registration_under(
             realm_id: &RealmId,
             user_id: &UserId,
+            access_generation: uuid::Uuid,
             options: &RegistrationOptions,
         ) -> Result<Vec<u8>, IdentityError>;
         fn complete_webauthn_registration(
@@ -691,8 +663,14 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
             new_email: &str,
+            access_generation: uuid::Uuid,
         ) -> Result<String, IdentityError>;
-        fn confirm_email_change(realm_id: &RealmId, token: &str) -> Result<User, IdentityError>;
+        fn get_user_by_former_email(
+            realm_id: &RealmId,
+            email: &str,
+        ) -> Result<Option<User>, IdentityError>;
+        fn pending_email_change(realm_id: &RealmId, token: &str) -> Result<types::PendingEmailChange, IdentityError>;
+        fn confirm_email_change(realm_id: &RealmId, token: &str) -> Result<types::ChangedEmail, IdentityError>;
         fn check_silent_auth_probe(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -982,6 +960,9 @@ identity_facade! {
             idp_id: &crate::core::IdpId,
             issuer: &str,
             external_sub: &str,
+        ) -> Result<(), IdentityError>;
+        fn link_confirmed_identity(
+            ticket: &federation::ConfirmLinkTicket,
         ) -> Result<(), IdentityError>;
         fn unlink_external_identity(
             realm_id: &RealmId,
@@ -1486,6 +1467,7 @@ identity_facade! {
         fn dummy_verify_password_for_realm(realm_id: &RealmId, password: CleartextPassword);
         fn record_ip_login_attempt(realm_id: &RealmId, ip: &str);
         fn record_failed_sign_in(realm_id: &RealmId, method: &str, reason: &str);
+        fn record_provider_sign_in(event: &crate::audit::CreateAuditEvent);
         fn record_second_factor_failure(realm_id: &RealmId, user_id: &UserId);
         fn clear_second_factor_failures(realm_id: &RealmId, user_id: &UserId);
     }

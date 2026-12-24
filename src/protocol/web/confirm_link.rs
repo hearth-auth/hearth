@@ -22,7 +22,7 @@ use super::account::step_up::{ProofFields, StepUpView};
 use super::auth;
 use super::federation::{
     audit_federation_completed, audit_federation_linked, complete_login, cookie_secret_32,
-    link_error_code, login_error, may_mail,
+    inactive_realm, link_error_code, login_error, may_mail, recorded, refused_by,
 };
 use super::handlers_common;
 use super::realm_resolver;
@@ -202,12 +202,7 @@ fn signed_in_since(
     headers: &HeaderMap,
     ticket: &ConfirmLinkTicket,
 ) -> Option<SignedIn> {
-    auth::cookie_value_from_headers(headers, auth::SESSION_COOKIE)
-        .and_then(|cookie| auth::parse_session_cookie(&state.cookie_secret, cookie))
-        .filter(|(_, realm_id)| *realm_id == ticket.realm_id)
-        .and_then(|(session_id, realm_id)| {
-            auth::resolve_session(&state.identity, &realm_id, &session_id)
-        })
+    auth::open_session_in_cookie(state, headers, &ticket.realm_id)
         .filter(|session| {
             *session.user_id() == ticket.user_id
                 && session.created_at().as_micros() >= ticket.issued_at().as_micros()
@@ -294,7 +289,15 @@ pub async fn confirm_link_submit_scoped(
     headers: HeaderMap,
     Form(form): Form<ConfirmLinkForm>,
 ) -> Response {
-    confirm_link_submit_impl(state, Some(realm_name), headers, peer_addr, form).await
+    let answer = confirm_link_submit_impl(
+        Arc::clone(&state),
+        Some(realm_name),
+        &headers,
+        peer_addr,
+        form,
+    )
+    .await;
+    recorded(&state, &headers, peer_addr, answer).await
 }
 
 pub async fn confirm_link_submit(
@@ -303,7 +306,9 @@ pub async fn confirm_link_submit(
     headers: HeaderMap,
     Form(form): Form<ConfirmLinkForm>,
 ) -> Response {
-    confirm_link_submit_impl(state, None, headers, peer_addr, form).await
+    let answer =
+        confirm_link_submit_impl(Arc::clone(&state), None, &headers, peer_addr, form).await;
+    recorded(&state, &headers, peer_addr, answer).await
 }
 
 fn confirm_link_path(realm_name: Option<&str>) -> String {
@@ -482,22 +487,22 @@ pub(super) async fn link_waiting_for(
 async fn confirm_link_submit_impl(
     state: Arc<WebState>,
     realm_name: Option<String>,
-    headers: HeaderMap,
+    headers: &HeaderMap,
     peer_addr: SocketAddr,
     form: ConfirmLinkForm,
 ) -> Response {
-    match auth::csrf_cookie_value_from_headers(&headers) {
+    match auth::csrf_cookie_value_from_headers(headers) {
         Some(cookie) if auth::csrf_token_eq(cookie, form.csrf.as_str()) => {}
         _ => return auth::csrf_failure_response(),
     }
 
     let login_url = login_page(realm_name.as_deref());
     let Some((realm_id, realm, ticket_rec)) =
-        offered_ticket(&state, realm_name.as_deref(), &headers, &form.ticket).await
+        offered_ticket(&state, realm_name.as_deref(), headers, &form.ticket).await
     else {
         return Redirect::to(&login_url).into_response();
     };
-    let client_ip = readable_client_ip(&headers, peer_addr, &state.trusted_proxies);
+    let client_ip = readable_client_ip(headers, peer_addr, &state.trusted_proxies);
     if state
         .identity
         .check_realm_network_policy(&realm_id, client_ip.as_deref())
@@ -506,26 +511,20 @@ async fn confirm_link_submit_impl(
     {
         return login_error(&realm, "fed_link_failed", None);
     }
-    let sent = form.proof.into_proof(&state.public_origin_str(&headers));
+    if let Some(answer) = inactive_realm(&state, &realm_id, &realm).await {
+        return answer;
+    }
+    let sent = form.proof.into_proof(&state.public_origin_str(headers));
     let page = realm_name.as_deref();
     let (ticket_rec, signed_in) =
-        match take_proven_ticket(&state, &headers, page, &realm, &ticket_rec, sent).await {
+        match take_proven_ticket(&state, headers, page, &realm, &ticket_rec, sent).await {
             Ok(proven) => proven,
             Err(refusal) => return refusal,
         };
-    if let Err(e) = state
-        .identity
-        .link_external_identity(
-            &realm_id,
-            &ticket_rec.user_id,
-            &ticket_rec.identity.idp_id,
-            &ticket_rec.identity.issuer,
-            &ticket_rec.identity.external_sub,
-        )
-        .await
-    {
+    if let Err(e) = state.identity.link_confirmed_identity(&ticket_rec).await {
         tracing::warn!(error = %e, "link_external_identity failed");
-        return login_error(&realm, link_error_code(&e), None);
+        let answer = login_error(&realm, link_error_code(&e), None);
+        return refused_by(&e, &realm_id, "link", answer);
     }
     audit_federation_linked(
         &state,
@@ -535,26 +534,29 @@ async fn confirm_link_submit_impl(
         "confirm",
         &ticket_rec.identity.external_sub,
     );
-    audit_federation_completed(
-        &state,
-        &realm_id,
-        &ticket_rec.identity.idp_id,
-        &ticket_rec.user_id,
-        true,
-    );
     if signed_in {
+        audit_federation_completed(
+            &state,
+            &realm_id,
+            &ticket_rec.identity.idp_id,
+            &ticket_rec.user_id,
+            true,
+        );
         return super::link_token::mark_spent(Redirect::to(&ticket_rec.return_to).into_response());
     }
     super::link_token::mark_spent(
         complete_login(
             &state,
-            &headers,
+            headers,
             peer_addr,
             &realm_id,
             &ticket_rec.user_id,
-            ProviderSignIn::new(
-                &ticket_rec.identity.idp_id,
-                ticket_rec.identity.session_until,
+            (
+                ProviderSignIn::new(
+                    &ticket_rec.identity.idp_id,
+                    ticket_rec.identity.session_until,
+                ),
+                true,
             ),
             &ticket_rec.return_to,
         )

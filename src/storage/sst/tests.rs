@@ -22,6 +22,46 @@ fn test_encryption_context() -> (DataEncryptionKey, EncryptionHeader) {
     (dek, enc_header)
 }
 
+fn compact(
+    input_ssts: &[&SstReader],
+    output_path: &Path,
+    output_sst_number: u64,
+    dek: &DataEncryptionKey,
+    enc_header: &EncryptionHeader,
+) -> Result<SstMetadata, StorageError> {
+    compact_with_fs_opts(
+        input_ssts,
+        output_path,
+        &RealFs,
+        output_sst_number,
+        dek,
+        enc_header,
+        true,
+    )
+}
+
+fn compact_with_fs_opts(
+    input_ssts: &[&SstReader],
+    output_path: &Path,
+    fs: &dyn Fs,
+    output_sst_number: u64,
+    dek: &DataEncryptionKey,
+    enc_header: &EncryptionHeader,
+    drop_tombstones: bool,
+) -> Result<SstMetadata, StorageError> {
+    let merged = KMergeIter::new(input_ssts);
+
+    SstWriter::write_sst_streaming_with_fs(
+        output_path,
+        merged,
+        drop_tombstones,
+        fs,
+        output_sst_number,
+        dek,
+        enc_header,
+    )
+}
+
 fn data_blocks(reader: &SstReader) -> Vec<Arc<CachedBlock>> {
     let SstBody::Blocked(body) = &reader.body else {
         panic!("expected a block-structured SST");

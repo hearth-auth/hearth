@@ -32,6 +32,7 @@ const NOT_ON_FACADE: &[&str] = &[
     "remove_moved_user",
     "remove_unfinished_copy",
     "remove_client_for_import",
+    "start_webauthn_registration",
     "sweep_approval_requests",
     "validate_magic_link",
     "web_cookie_secret",

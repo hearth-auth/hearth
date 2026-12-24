@@ -429,7 +429,7 @@ fn load_keks_from_file(
             failed.push(name);
         }
     }
-    if version == KEY_FILE_VERSION && !rest.is_empty() {
+    if version == KEY_FILE_VERSION && !rest.is_empty() && !keks.is_empty() {
         corrupted.push("the last one, which is cut off".to_string());
     }
     if !corrupted.is_empty() {

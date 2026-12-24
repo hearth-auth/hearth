@@ -749,6 +749,28 @@ fn a_used_refresh_token_ends_its_grant_on_an_almost_full_disk() {
     assert!(matches!(ended, IdentityError::TokenRevoked), "{ended:?}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cleanup_deletes_an_old_reservation_on_an_almost_full_disk() {
+    let w = World::new();
+    let user = w.user();
+    let found = w.engine.get_user(&w.realm, &user).expect("read");
+    let email = found.expect("user").email().to_string();
+    w.engine.delete_user(&w.realm, &user).expect("delete");
+    let reservation = keys::encode_email_reserved(&email);
+    let held = |w: &World| w.storage.get(&w.realm, &reservation).expect("read");
+    assert_ne!(held(&w), None);
+
+    w.clock.advance(91 * 24 * 60 * 60 * 1_000_000);
+    w.set_free_space(ALMOST_FULL);
+    let refused = w.storage.put(&w.realm, b"probe", b"1");
+    assert!(matches!(refused, Err(StorageError::DiskFull)));
+    let config = crate::identity::cleanup::CleanupConfig::default();
+    let clock: &dyn Clock = w.clock.as_ref();
+    crate::identity::cleanup::sweep_expired(&w.realm, w.storage.as_ref(), clock, &config);
+
+    assert_eq!(held(&w), None);
+}
+
 #[test]
 fn every_call_that_ends_access_is_tried_on_an_almost_full_disk() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

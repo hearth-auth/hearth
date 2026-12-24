@@ -50,6 +50,7 @@ fn registration_ceremony_none_attestation() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let (client_data_json, attestation_object) =
@@ -86,6 +87,7 @@ fn registration_ceremony_packed_self_attestation() {
         realm_id: test_realm(),
         ceremony_type: CeremonyType::Registration,
         created_at: 1_000_000,
+        started_under: uuid::Uuid::nil(),
     };
 
     let (client_data_json, attestation_object) =

@@ -472,7 +472,11 @@ impl FsFile for FaultFsFile {
 impl Fs for FaultFs {
     fn disk_space(&self, _dir: &Path) -> io::Result<hearth::storage::DiskSpace> {
         Ok(hearth::storage::DiskSpace {
-            available: self.config.free_space.load(Ordering::SeqCst),
+            available: self
+                .config
+                .free_space
+                .load(Ordering::SeqCst)
+                .min(self.config.room.load(Ordering::SeqCst)),
             total: u64::MAX,
         })
     }

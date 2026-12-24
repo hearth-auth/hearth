@@ -6,7 +6,7 @@ use tracing::{debug, error, info, warn};
 use hearth::audit::AuditEngine;
 use hearth::config::{CompactionSection, Config};
 use hearth::identity::IdentityEngine;
-use hearth::storage::{EmbeddedStorageEngine, StorageEngine};
+use hearth::storage::{EmbeddedStorageEngine, StorageEngine, StorageError};
 use hearth::webhook::dispatcher::AuditEventReceiver;
 use hearth::webhook::WebhookEngine;
 
@@ -98,6 +98,7 @@ fn spawn_expiry_sweep(identity: &Arc<dyn IdentityEngine>, interval_secs: u64) {
                                         magic_links = stats.magic_links_deleted,
                                         saml_states = stats.saml_states_deleted,
                                         federation_states = stats.federation_states_deleted,
+                                        email_reservations = stats.email_reservations_deleted,
                                         saml_assertions = stats.saml_assertions_deleted,
                                         revoked_jtis = stats.revoked_jtis_deleted,
                                         session_family_rows = stats.session_family_rows_deleted,
@@ -299,7 +300,7 @@ fn spawn_compaction(
                 (Wake::Partial, Ok(Ok(n))) if n > 0 => {
                     info!(merged = n, "partial SST compaction complete");
                 }
-                (_, Ok(Err(e))) => {
+                (_, Ok(Err(e))) if !matches!(e, StorageError::DiskFull) => {
                     warn!(error = %e, "background SST compaction failed");
                 }
                 (_, Err(join_err)) => {

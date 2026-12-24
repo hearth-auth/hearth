@@ -6,7 +6,6 @@ use crate::core::{
 pub(crate) use crate::storage::prefix_scan_end as prefix_end;
 
 const USER_ID_PREFIX: &str = "usr:id:";
-
 const USER_EMAIL_PREFIX: &str = "usr:email:";
 
 const CREDENTIAL_PREFIX: &str = "cred:user:";
@@ -63,6 +62,8 @@ const NEWEST_MAGIC_LINK_PREFIX: &str = "magic:newest:";
 const EMAIL_VERIFY_PREFIX: &str = "email:verify:";
 
 const EMAIL_RESERVED_PREFIX: &str = "email:reserved:";
+
+const FORMER_EMAIL_PREFIX: &str = "email:former:";
 
 const EMAIL_CHANGE_TOKEN_PREFIX: &str = "email:change:";
 
@@ -585,6 +586,18 @@ pub(crate) fn encode_email_verify_token(token_hash: &str) -> Vec<u8> {
 
 pub(crate) fn encode_email_reserved(email: &str) -> Vec<u8> {
     format!("{EMAIL_RESERVED_PREFIX}{email}").into_bytes()
+}
+
+pub(crate) fn email_reserved_scan_prefix() -> Vec<u8> {
+    EMAIL_RESERVED_PREFIX.as_bytes().to_vec()
+}
+
+pub(crate) fn encode_former_email(user_id: &UserId, email: &str) -> Vec<u8> {
+    [former_email_prefix(user_id), email.as_bytes().to_vec()].concat()
+}
+
+pub(crate) fn former_email_prefix(user_id: &UserId) -> Vec<u8> {
+    format!("{FORMER_EMAIL_PREFIX}{}:", user_id.as_uuid()).into_bytes()
 }
 
 pub(crate) fn encode_email_change_token(token_hash: &str) -> Vec<u8> {

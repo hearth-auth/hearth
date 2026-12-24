@@ -230,3 +230,8 @@ pub(super) struct OperatorTokenIssued {
 pub(super) struct ImportedPassword {
     pub password: &'static str,
 }
+
+#[derive(Serialize)]
+pub(super) struct ClientChange {
+    pub change: &'static str,
+}

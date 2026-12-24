@@ -1,5 +1,5 @@
 use crate::core::{RealmId, Timestamp, UserId};
-use crate::identity::{IdentityError, IdentityFacade};
+use crate::identity::{IdentityError, IdentityFacade, User};
 use crate::rbac::{AssignRoleRequest, RbacEngine, Scope, Subject};
 
 pub(crate) const DEV_REALM_NAME: &str = "dev-realm";
@@ -66,13 +66,24 @@ fn grant_realm_admin(
     Ok(())
 }
 
+pub(crate) async fn existing_account(
+    identity: &IdentityFacade,
+    realm_id: &RealmId,
+    email: &str,
+) -> Result<Option<User>, IdentityError> {
+    match identity.get_user_by_email(realm_id, email)? {
+        Some(user) => Ok(Some(user)),
+        None => identity.get_user_by_former_email(realm_id, email).await,
+    }
+}
+
 pub(crate) async fn seed_system_admin(
     identity: &IdentityFacade,
     rbac: &dyn RbacEngine,
     now: Timestamp,
 ) -> Option<(String, String)> {
     let sys = crate::identity::keys::system_realm_id();
-    match identity.get_user_by_email(&sys, SYSTEM_ADMIN_EMAIL) {
+    match existing_account(identity, &sys, SYSTEM_ADMIN_EMAIL).await {
         Ok(Some(_)) => return None,
         Ok(None) => {}
         Err(e) => {
@@ -178,8 +189,8 @@ pub(crate) async fn ensure(
 ) -> Result<DevAccounts, IdentityError> {
     let sys = crate::identity::keys::system_realm_id();
     seed_system_admin(identity, rbac, now).await;
-    let system_admin = identity
-        .get_user_by_email(&sys, SYSTEM_ADMIN_EMAIL)?
+    let system_admin = existing_account(identity, &sys, SYSTEM_ADMIN_EMAIL)
+        .await?
         .ok_or_else(|| IdentityError::Internal {
             reason: "dev accounts: the system admin could not be created".to_string(),
         })?;
@@ -200,7 +211,7 @@ pub(crate) async fn ensure(
             )
             .await?;
     }
-    let realm_admin = match identity.get_user_by_email(&realm_id, DEV_REALM_ADMIN_EMAIL)? {
+    let realm_admin = match existing_account(identity, &realm_id, DEV_REALM_ADMIN_EMAIL).await? {
         Some(user) => user.id().clone(),
         None => {
             provision_dev_realm_admin(identity, rbac, &realm_id, now)

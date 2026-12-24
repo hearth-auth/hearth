@@ -217,18 +217,19 @@ async fn webauthn_register_begin(
         Ok(issuer) => format!("{issuer}{}", uri.path()),
         Err(response) => return response,
     };
-    let (user_id, signed_in) = match super::auth::extract_first_party_user_sign_in(
-        &headers,
-        &state,
-        &realm_id,
-        method.as_str(),
-        &htu,
-    )
-    .await
-    {
-        Ok(u) => u,
-        Err(e) => return e.into_response(),
-    };
+    let (user_id, signed_in, access_generation) =
+        match super::auth::extract_first_party_user_sign_in(
+            &headers,
+            &state,
+            &realm_id,
+            method.as_str(),
+            &htu,
+        )
+        .await
+        {
+            Ok(u) => u,
+            Err(e) => return e.into_response(),
+        };
     let (origin, rp_id) = match pinned_origin_and_rp_id(&state).await {
         Ok(pinned) => pinned,
         Err(response) => return response,
@@ -252,7 +253,7 @@ async fn webauthn_register_begin(
     };
     match state
         .identity
-        .start_webauthn_registration(&realm_id, &user_id, &options)
+        .start_webauthn_registration_under(&realm_id, &user_id, access_generation, &options)
         .await
     {
         Ok(challenge) => (
@@ -613,7 +614,7 @@ async fn webauthn_delete_credential(
         Ok(issuer) => format!("{issuer}{}", uri.path()),
         Err(response) => return response,
     };
-    let (user_id, signed_in) = match super::auth::extract_first_party_user_sign_in(
+    let (user_id, signed_in, _) = match super::auth::extract_first_party_user_sign_in(
         &headers,
         &state,
         &realm_id,

@@ -11,7 +11,7 @@ use hearth::cluster::types::RaftCommand;
 use hearth::cluster::{HearthLogStore, HearthRaftConfig, HearthStateMachine};
 use hearth::core::RealmId;
 use hearth::storage::fs::Fs;
-use hearth::storage::{EmbeddedStorageEngine, RealFs, StorageConfig, StorageEngine};
+use hearth::storage::{EmbeddedStorageEngine, RealFs, StorageConfig, StorageEngine, StorageError};
 
 use crate::{FaultFs, Unsynced};
 
@@ -322,7 +322,10 @@ async fn a_disk_without_room_delays_the_rotation_and_stops_no_start() {
     faults.free_space.store(4096, Ordering::SeqCst);
     let node = Node::start(dir.path(), Arc::new(fs)).expect("start on a full disk");
 
-    assert_eq!(node.engine.compact_ssts(100).expect("no room"), 0);
+    assert!(matches!(
+        node.engine.compact_ssts(100),
+        Err(StorageError::DiskFull)
+    ));
     assert!(node.engine.holds_old_storage_keys());
     assert_eq!(keys_in(dir.path())[0], old_key);
 
@@ -354,4 +357,26 @@ async fn an_error_while_the_log_is_moved_delays_the_rotation_and_stops_no_start(
     assert_eq!(rows(&node.engine), expected);
     node.engine.compact_ssts(100).expect("compact");
     assert!(!log_is_old() && !node.engine.holds_old_storage_keys());
+}
+
+#[tokio::test]
+async fn a_start_that_does_not_open_the_raft_files_keeps_the_key_that_they_need() {
+    let dir = node_of_the_old_key().await;
+    let old_key = keys_in(dir.path()).remove(0);
+    start_with(NEW, Some(OLD));
+    let log = dir.path().join("raft.db");
+    let aside = dir.path().join("aside");
+    for snapshots_alone in [false, true] {
+        if snapshots_alone {
+            std::fs::rename(&log, &aside).expect("move aside");
+        }
+        let engine = open(dir.path(), Arc::new(RealFs)).expect("open");
+        engine.compact_ssts(100).expect("compact");
+        assert!(engine.holds_old_storage_keys(), "{snapshots_alone}");
+    }
+    std::fs::rename(&aside, &log).expect("move back");
+
+    rotate(dir.path(), Arc::new(RealFs)).await.expect("rotate");
+    start_with(NEW, None);
+    assert_rotated(dir.path(), &old_key, "after a start without raft.db").await;
 }

@@ -169,6 +169,8 @@ pub struct ConfirmLinkTicket {
     pub identity: ExternalIdentity,
     pub return_to: String,
     pub expires_at: Timestamp,
+    #[serde(default)]
+    pub offered_under: uuid::Uuid,
 }
 
 const CONFIRM_LINK_TTL_MICROS: i64 = 10 * 60 * 1_000_000;
@@ -188,6 +190,7 @@ impl ConfirmLinkTicket {
             identity,
             return_to,
             expires_at: Timestamp::from_micros(now.as_micros() + CONFIRM_LINK_TTL_MICROS),
+            offered_under: uuid::Uuid::nil(),
         }
     }
 
@@ -397,6 +400,7 @@ mod tests {
             identity: sample_identity(true, "alice@example.com"),
             return_to: "/ui/account".to_string(),
             expires_at: Timestamp::from_micros(1),
+            offered_under: uuid::Uuid::nil(),
         };
         let j = serde_json::to_string(&t).expect("ser");
         let back: ConfirmLinkTicket = serde_json::from_str(&j).expect("deser");

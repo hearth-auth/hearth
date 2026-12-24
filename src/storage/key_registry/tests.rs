@@ -410,24 +410,35 @@ fn a_version_1_file_with_a_cut_last_entry_is_written_again() {
 }
 
 #[test]
-fn a_damaged_or_cut_file_is_refused_as_damaged() {
+fn a_damaged_key_or_a_lost_newest_key_is_refused_as_damaged() {
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("hearth.keys");
-    let key = make_test_key_bytes();
-    ready(load_with_two_keys(dir.path(), key, None).expect("load"));
+    let (old, new) = (make_test_key_bytes(), make_test_key_bytes());
+    ready(load_with_two_keys(dir.path(), old, None).expect("load"));
+    ready(load_with_two_keys(dir.path(), new, Some(old)).expect("rotate"));
     let intact = std::fs::read(&file).expect("read");
     let mut damaged = intact.clone();
     *damaged.last_mut().expect("bytes") ^= 0xFF;
     for content in [damaged, intact[..intact.len() - 2].to_vec()] {
         std::fs::write(&file, content).expect("write");
-        for host_key in [key, make_test_key_bytes()] {
-            match load_with_two_keys(dir.path(), host_key, None) {
-                Err(StorageError::CorruptedKeks { keys }) => {
-                    assert_eq!(keys.len(), 1);
-                }
-                other => panic!("expected CorruptedKeks, got: {other:?}"),
-            }
+        match load_with_two_keys(dir.path(), new, None) {
+            Err(StorageError::CorruptedKeks { keys }) => assert_eq!(keys.len(), 1),
+            other => panic!("expected CorruptedKeks, got: {other:?}"),
         }
+    }
+}
+
+#[test]
+fn a_file_without_one_whole_key_has_no_key_for_new_files() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("hearth.keys");
+    let key = make_test_key_bytes();
+    ready(load_with_two_keys(dir.path(), key, None).expect("load"));
+    let intact = std::fs::read(&file).expect("read");
+    for length in [0, 1, 2, 7, intact.len() - 1] {
+        std::fs::write(&file, &intact[..length]).expect("cut");
+        let registry = load_with_two_keys(dir.path(), key, None).expect("load");
+        assert!(!registry.has_a_key_for_new_files(), "{length} bytes");
     }
 }
 

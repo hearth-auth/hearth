@@ -202,7 +202,7 @@ impl EmbeddedIdentityEngine {
         ];
         let mut deletes = Vec::new();
         if live_realm.is_some() {
-            let reservation = self.unreserved_email(realm_id, &email, false)?;
+            let reservation = self.unreserved_email(realm_id, &email, &user_id, false)?;
             deletes.push(reservation.key.clone());
             unclaimed.push(reservation);
         }

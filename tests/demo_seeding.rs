@@ -256,3 +256,54 @@ fn shipped_example_configs_parse() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_user_of_the_file_who_changed_the_address_does_not_come_back_as_a_second_account() {
+    use hearth::core::{Clock as _, FakeClock, SystemClock};
+    use std::sync::Arc;
+
+    let clock = Arc::new(FakeClock::new(SystemClock.now()));
+    let harness = common::TestHarness::in_process_with_clock(Arc::clone(&clock) as _)
+        .await
+        .expect("harness");
+    let (identity, rbac) = (harness.identity(), harness.rbac());
+    let start = |roles: &[&str]| {
+        let user = hearth::config::SeedUserYamlConfig {
+            email: "boss@corp.example".to_string(),
+            display_name: "Boss".to_string(),
+            password: "First-file-pass-77".to_string(),
+            roles: roles.iter().map(ToString::to_string).collect(),
+            email_verified: true,
+        };
+        let realm = RealmYamlConfig {
+            seed_users: Some(vec![user]),
+            ..Default::default()
+        };
+        let mut config = Config::dev();
+        config.realms = Some(HashMap::from([("acme".to_string(), realm)]));
+        reconcile_realms(identity, rbac, &config)
+    };
+    start(&["realm.admin"]).expect("first start");
+    let realm = identity.get_realm_by_name("acme").expect("read");
+    let realm = realm.expect("realm").id().clone();
+    let found = |email: &str| identity.get_user_by_email(&realm, email).expect("read");
+    let boss = found("boss@corp.example").expect("the user of the file");
+    let request = hearth::identity::UpdateUserRequest {
+        email: Some("boss@new.example".to_string()),
+        ..Default::default()
+    };
+    let changed = identity.update_user(&realm, boss.id(), &request);
+    changed.expect("change the address");
+
+    for days in [0, 91] {
+        clock.advance(days * 24 * 60 * 60 * 1_000_000);
+        start(&["realm.admin"]).expect("next start");
+        assert!(found("boss@corp.example").is_none(), "after {days} days");
+    }
+    assert_eq!(found("boss@new.example").expect("the user").id(), boss.id());
+
+    identity.delete_user(&realm, boss.id()).expect("delete");
+    let refused = start(&["realm.admin"]).expect_err("the address is reserved");
+    assert!(refused.to_string().contains("was deleted"), "{refused}");
+    assert!(found("boss@corp.example").is_none());
+}

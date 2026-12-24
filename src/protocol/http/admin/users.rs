@@ -1,3 +1,4 @@
+use crate::audit::{AuditContext, CreateAuditEvent};
 use crate::protocol::admin_auth::{is_own_operator_account, OWN_ADMIN};
 use crate::protocol::operator_turn::Operators;
 use std::sync::Arc;
@@ -8,7 +9,6 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
-use crate::audit::{AuditContext, CreateAuditEvent};
 use crate::core::{RealmId, UserId};
 use crate::protocol::convert::identity::{
     proto_user_status_to_domain, user_bulk_result_to_proto, void_bulk_result_to_proto,
@@ -316,11 +316,11 @@ pub(super) async fn admin_create_user(
 
     let identity = state.identity.clone();
     let realm_id = auth.realm_id.clone();
-    let audit_ctx = auth.as_admin();
+    let admin = auth.as_admin();
     let result = match super::run_user_create_admitted(
         async move {
             identity
-                .create_user_attributed(&realm_id, &request, &audit_ctx)
+                .create_user_attributed(&realm_id, &request, &admin)
                 .await
         },
         |e| {
@@ -615,7 +615,7 @@ async fn bulk_create_users_response(
         .map(crate::identity::CreateUserRequest::from)
         .collect();
 
-    let identity = state.identity.clone();
+    let identity = auth.identity(state);
     let realm_id = auth.realm_id.clone();
     let outcome = match super::run_user_create_admitted(
         async move { identity.bulk_create_users(&realm_id, &requests).await },
@@ -631,18 +631,6 @@ async fn bulk_create_users_response(
     };
     match outcome {
         Ok(results) => {
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &CreateAuditEvent {
-                    realm_id: auth.realm_id.clone(),
-                    actor: auth.user_id.as_uuid().to_string(),
-                    action: crate::audit::AuditAction::BulkUsersCreated,
-                    resource_type: "user".to_string(),
-                    resource_id: format!("batch:{}", results.len()),
-                    metadata: auth.as_admin().metadata,
-                },
-            );
-
             let proto_results: Vec<_> = results.iter().map(user_bulk_result_to_proto).collect();
 
             (
@@ -688,20 +676,27 @@ async fn bulk_disable_users_response(
         }
     }
 
-    match operators(state, auth, None).disable_users(&user_ids).await {
+    let identity = auth.identity(state);
+    let operators = Operators {
+        identity: &identity,
+        ..operators(state, auth, None)
+    };
+    match operators.disable_users(&user_ids).await {
         Ok(results) => {
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &CreateAuditEvent {
-                    realm_id: auth.realm_id.clone(),
-                    actor: auth.user_id.as_uuid().to_string(),
-                    action: crate::audit::AuditAction::BulkUsersDisabled,
-                    resource_type: "user".to_string(),
-                    resource_id: format!("batch:{}", results.len()),
-                    metadata: auth.as_admin().metadata,
-                },
-            );
-
+            if operators.guarded() {
+                let who = auth.as_admin();
+                crate::protocol::audit_log::record(
+                    state.audit.as_ref(),
+                    &crate::audit::CreateAuditEvent {
+                        realm_id: auth.realm_id.clone(),
+                        actor: who.actor.label(),
+                        action: crate::audit::AuditAction::BulkUsersDisabled,
+                        resource_type: "user".to_string(),
+                        resource_id: results.len().to_string(),
+                        metadata: who.metadata,
+                    },
+                );
+            }
             let proto_results: Vec<_> = results.iter().map(void_bulk_result_to_proto).collect();
 
             (
@@ -758,8 +753,8 @@ pub(super) async fn admin_patch_user_required_actions(
         Err(e) => return e,
     };
 
-    let updated = match state
-        .identity
+    let updated = match auth
+        .identity(&state)
         .update_user(
             &realm_id,
             &uid,

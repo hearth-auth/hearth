@@ -17,9 +17,6 @@ mod merge;
 mod reader;
 mod writer;
 
-#[cfg(test)]
-pub(crate) use merge::compact;
-pub(crate) use merge::compact_with_fs_opts;
 pub(crate) use writer::{remove_failed_output, SstWriter};
 
 const SST_MAGIC: &[u8; 4] = b"HSST";
@@ -1049,7 +1046,7 @@ struct MergeHead {
     idx: usize,
 }
 
-struct KMergeIter<'a> {
+pub(crate) struct KMergeIter<'a> {
     cursors: Vec<SstCursor<'a>>,
     heap: std::collections::BinaryHeap<MergeHead>,
     seeded: bool,
