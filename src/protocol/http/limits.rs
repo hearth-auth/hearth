@@ -219,9 +219,6 @@ impl WriteByteGuard<'_> {
 
 impl Drop for WriteByteGuard<'_> {
     fn drop(&mut self) {
-        if self.charged == 0 {
-            return;
-        }
         let mut counts = self.budget.counts.lock_unpoisoned();
         if let Some(count) = counts.get_mut(&self.bucket) {
             *count = count.saturating_sub(self.charged);
@@ -417,6 +414,13 @@ mod tests {
             !g.charge(1),
             "and they fill the budget like any other bytes"
         );
+    }
+
+    #[test]
+    fn a_request_with_an_empty_chunk_leaves_no_entry() {
+        let budget = WriteByteBudget::new(1024);
+        assert!(budget.guard(v4(1)).charge(0));
+        assert!(budget.counts.lock_unpoisoned().is_empty());
     }
 
     #[test]
