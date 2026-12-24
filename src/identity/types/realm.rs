@@ -485,6 +485,14 @@ impl RealmConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SamlKeyStep {
+    Publish,
+    Switch,
+    Now,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -567,12 +575,4 @@ mod tests {
         assert_eq!(def.find_value(&attrs), "gold", "the first match wins");
         assert_eq!(text.find_value(&attrs), "", "a missing key gives \"\"");
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SamlKeyStep {
-    Publish,
-    Switch,
-    Now,
 }

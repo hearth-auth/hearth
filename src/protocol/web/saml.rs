@@ -346,10 +346,9 @@ async fn consume_saml_assertion(
 ) -> Result<(), Response> {
     let sentinel_expiry_secs = assertion
         .not_on_or_after
-        .map_or_else(
-            || now.as_micros() / 1_000_000,
-            |noa| noa.as_micros() / 1_000_000,
-        )
+        .map_or(now.as_micros() / 1_000_000, |noa| {
+            noa.as_micros() / 1_000_000
+        })
         .saturating_add(SAML_ASSERTION_SENTINEL_SKEW_SECS);
     if let Err(_e) = caller
         .mark_saml_assertion_consumed(realm, &bag.idp_id, &assertion.id, sentinel_expiry_secs)
