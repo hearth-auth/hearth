@@ -472,6 +472,15 @@ pub struct UpdateRealmRequest {
     pub config: Option<RealmConfig>,
 }
 
+impl RealmConfig {
+    #[must_use]
+    pub fn allows_auth_method(&self, method: &str) -> bool {
+        self.allowed_auth_methods
+            .as_ref()
+            .is_none_or(|allowed| allowed.iter().any(|m| m == method))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,4 +551,12 @@ mod tests {
         assert_eq!(def.find_value(&attrs), "gold", "the first match wins");
         assert_eq!(text.find_value(&attrs), "", "a missing key gives \"\"");
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SamlKeyStep {
+    Publish,
+    Switch,
+    Now,
 }

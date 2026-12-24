@@ -160,6 +160,16 @@ impl FederationService {
             identity.email_verified = false;
         }
 
+        let realm = self.engine.get_realm(realm_id)?;
+        if !realm.is_some_and(|r| r.config().allows_auth_method("federation")) {
+            return Err(IdentityError::AuthMethodNotAllowed {
+                method: "federation",
+            });
+        }
+        if identity.session_until.is_some_and(|until| until <= now) {
+            return Err(IdentityError::FederationInvalidState);
+        }
+
         let connector = self.connector_of(realm_id, &identity)?;
         if identity.external_sub.trim().is_empty() {
             tracing::warn!(idp = %connector.name, "the provider's answer has an empty user ID");

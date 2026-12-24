@@ -89,12 +89,11 @@ func (c *Client) postJSON(ctx context.Context, path, bearer string, body, result
 		return err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(jsonBody))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.issuer+path, bytes.NewReader(jsonBody))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	c.setRealmHeader(req)
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}

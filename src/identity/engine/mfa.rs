@@ -15,7 +15,7 @@ use crate::identity::webauthn::{
 };
 use crate::storage::Precondition;
 
-use super::access_cut::RowChange;
+use super::access_cut::{Ending, RowChange};
 use super::failed_sign_ins::{Account, Step};
 use super::{remaining_lockout, AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
 
@@ -219,7 +219,7 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidToken);
         }
         rows.conditions.extend(access);
-        let ended = self.write_and_end_access(realm_id, user_id, None, &rows)?;
+        let ended = self.write_and_end_access(realm_id, user_id, Ending::All, &rows)?;
         Ok(ended.map(|ended| ended.access_generation))
     }
 
@@ -662,7 +662,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         match state {
             Some(s) if s.enabled => {
                 let key = keys::encode_mfa_totp_key(user_id);
-                self.end_access_with(realm_id, user_id, None, || {
+                self.end_access_with(realm_id, user_id, Ending::All, || {
                     let state = self.row_as_seen(realm_id, key.clone())?;
                     if state.expected.is_none() {
                         return Err(IdentityError::MfaNotEnabled);

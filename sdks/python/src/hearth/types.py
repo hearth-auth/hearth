@@ -109,12 +109,6 @@ class UpdateRealmRequest(BaseModel):
     status: str | None = None
 
 
-class AuthorizeResponse(BaseModel):
-    code: str
-    state: str
-    redirect_uri: str | None = None
-
-
 class LoginBeginResult(BaseModel):
     """Result of :meth:`~hearth.HearthClient.begin_login`.
 
@@ -199,7 +193,9 @@ class OAuthClient(BaseModel):
     #: response that created a ``client_secret_basic`` / ``client_secret_post``
     #: client or regenerated its secret, never again. Store it on receipt.
     secret: str | None = Field(
-        default=None, validation_alias=AliasChoices("client_secret", "secret")
+        default=None,
+        validation_alias=AliasChoices("client_secret", "secret"),
+        repr=False,
     )
 
 

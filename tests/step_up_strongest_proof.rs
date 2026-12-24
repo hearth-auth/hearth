@@ -7,7 +7,10 @@ use base64::Engine as _;
 use hearth::audit::{AuditAction, AuditQuery};
 use hearth::core::{ClientId, Clock as _, FakeClock, IdpId, RealmId, SystemClock, UserId};
 use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
-use hearth::identity::federation::{FederationSecret, IdpConfig, IdpKind};
+use hearth::identity::federation::{
+    compute_confirm_ticket_mac, ConfirmLinkTicket, ExternalIdentity, FederationSecret, IdpConfig,
+    IdpKind,
+};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     AuthorizationRequest, CleartextPassword, ClientExtensionResults, ClientTrustLevel,
@@ -1498,4 +1501,230 @@ async fn a_device_keeps_its_resource_when_the_user_first_sets_up_a_factor() {
         assert!(amr.contains(&json!(method)), "{method}: {access}");
     }
     assert_eq!(claims(tokens.id_token())["auth_time"], signed_in_at);
+}
+
+struct Offer {
+    page: String,
+    ticket: String,
+    cookie: String,
+}
+
+const AFTER_LINK: &str = "/ui/account/linked-accounts";
+
+impl Rig {
+    fn offer_link(&self) -> Offer {
+        let identity = self.h.identity();
+        let idp = IdpId::new(uuid::Uuid::new_v4());
+        let connector = provider(&self.realm, &idp);
+        identity.register_idp(&connector).expect("register");
+        let outside = ExternalIdentity {
+            idp_id: idp,
+            issuer: connector.issuer.clone(),
+            external_sub: "outside-user".to_string(),
+            email: "user@example.com".to_string(),
+            email_verified: true,
+            display_name: "Outside User".to_string(),
+            first_name: String::new(),
+            last_name: String::new(),
+            picture_url: None,
+            session_until: None,
+        };
+        let ticket = ConfirmLinkTicket::issue(
+            self.realm.clone(),
+            self.user.clone(),
+            outside,
+            AFTER_LINK.to_string(),
+            self.clock.now(),
+        );
+        identity.put_confirm_link_ticket(&ticket).expect("ticket");
+        let mac = compute_confirm_ticket_mac(&COOKIE_SECRET, &self.user, &ticket.ticket);
+        let realm = identity
+            .get_realm(&self.realm)
+            .expect("read")
+            .expect("realm");
+        Offer {
+            page: format!("/ui/realms/{}/federation/confirm-link", realm.name()),
+            cookie: format!("hearth_ui_fed_confirm={}.{mac}; Path=/ui", ticket.ticket),
+            ticket: ticket.ticket,
+        }
+    }
+
+    fn nobody(&self) -> Browser {
+        let mut browser = Browser::new(self.app.clone());
+        browser.set_header("host", RP_ID);
+        browser
+    }
+}
+
+impl Offer {
+    async fn open(&self, browser: &mut Browser) -> String {
+        browser.accept_set_cookie(&self.cookie, "/ui/login");
+        let resp = browser.get(&self.page).await;
+        assert_eq!(resp.status(), StatusCode::OK, "the offer is still there");
+        body_text(resp).await
+    }
+
+    async fn confirm(
+        &self,
+        browser: &mut Browser,
+        proof: &[(&str, &str)],
+    ) -> axum::response::Response {
+        let mut fields = vec![("ticket", self.ticket.as_str())];
+        fields.extend_from_slice(proof);
+        submit(browser, &self.page, "_csrf", &fields).await
+    }
+}
+
+#[tokio::test]
+async fn the_password_alone_links_no_provider_to_an_account_with_a_second_factor() {
+    for factor in ["totp", "withdrawn totp", "passkey"] {
+        let rig = rig().await;
+        rig.set_password();
+        match factor {
+            "totp" => drop(rig.enrol_totp()),
+            "withdrawn totp" => {
+                rig.enrol_totp();
+                rig.offer(&["webauthn"]);
+            }
+            _ => drop(rig.enrol_passkey()),
+        }
+        let offer = rig.offer_link();
+        let mut browser = rig.nobody();
+        let page = offer.open(&mut browser).await;
+        assert!(!page.contains("type=\"password\""), "{factor}: {page}");
+        assert!(page.contains("confirm-by-sign-in"), "{factor}: {page}");
+        let resp = offer.confirm(&mut browser, &[("password", PASSWORD)]).await;
+        assert_eq!(location(&resp).as_deref(), Some(offer.page.as_str()));
+        assert_eq!(rig.links(), 0, "{factor}");
+        offer.open(&mut browser).await;
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_that_proved_the_second_factor_links_the_provider() {
+    let rig = rig().await;
+    rig.set_password();
+    rig.enrol_totp();
+    let offer = rig.offer_link();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::Proved);
+    let page = offer.open(&mut browser).await;
+    assert!(!page.contains("name=\"totp_code\""), "{page}");
+    let resp = offer.confirm(&mut browser, &[]).await;
+    assert_eq!(location(&resp).as_deref(), Some(AFTER_LINK));
+    assert_eq!(rig.links(), 1);
+}
+
+#[tokio::test]
+async fn a_sign_in_that_did_not_prove_the_second_factor_is_asked_for_it() {
+    for sign_in in [SignInMethod::Password, SignInMethod::Passkey] {
+        let rig = rig().await;
+        rig.set_password();
+        let offer = rig.offer_link();
+        let mut browser = if sign_in == SignInMethod::Passkey {
+            let browser = rig.sign_in(sign_in, MfaProof::PasskeyPossession);
+            rig.enrol_passkey();
+            browser
+        } else {
+            rig.sign_in(sign_in, MfaProof::None)
+        };
+        let secret = rig.enrol_totp();
+        rig.offer(&["webauthn"]);
+        let page = offer.open(&mut browser).await;
+        assert!(page.contains("name=\"totp_code\""), "{page}");
+        assert!(!page.contains("type=\"password\""), "{page}");
+        for wrong in [
+            vec![],
+            vec![("password", PASSWORD)],
+            vec![("totp_code", "000000")],
+        ] {
+            let resp = offer.confirm(&mut browser, &wrong).await;
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{wrong:?}");
+            let page = body_text(resp).await;
+            assert!(page.contains("role=\"alert\""), "{wrong:?}: {page}");
+            assert_eq!(rig.links(), 0, "{wrong:?}");
+        }
+        let code = rig.totp_code(&secret, 1);
+        let resp = offer.confirm(&mut browser, &[("totp_code", &code)]).await;
+        assert_eq!(location(&resp).as_deref(), Some(AFTER_LINK));
+        assert_eq!(rig.links(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_passkey_confirms_the_link_of_a_provider() {
+    let rig = rig().await;
+    rig.set_password();
+    let offer = rig.offer_link();
+    let mut browser = rig.sign_in(SignInMethod::Inbox, MfaProof::None);
+    let key = rig.enrol_passkey();
+    let page = offer.open(&mut browser).await;
+    assert!(page.contains("name=\"step_up_assertion\""), "{page}");
+    let tap = assertion(&mut browser, &key, 1, false).await.to_string();
+    let resp = offer
+        .confirm(&mut browser, &[("step_up_assertion", &tap)])
+        .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(rig.links(), 0);
+    let proof = assertion(&mut browser, &key, 2, true).await.to_string();
+    let resp = offer
+        .confirm(&mut browser, &[("step_up_assertion", &proof)])
+        .await;
+    assert_eq!(location(&resp).as_deref(), Some(AFTER_LINK));
+    assert_eq!(rig.links(), 1);
+}
+
+#[tokio::test]
+async fn a_mailed_sign_in_does_not_stand_in_for_the_password() {
+    let rig = rig().await;
+    rig.set_password();
+    let offer = rig.offer_link();
+    let mut browser = rig.sign_in(SignInMethod::Inbox, MfaProof::None);
+    let page = offer.open(&mut browser).await;
+    assert!(page.contains("type=\"password\""), "{page}");
+    let resp = offer.confirm(&mut browser, &[]).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(rig.links(), 0);
+    let resp = offer.confirm(&mut browser, &[("password", PASSWORD)]).await;
+    assert_eq!(location(&resp).as_deref(), Some(AFTER_LINK));
+    assert_eq!(rig.links(), 1);
+}
+
+#[tokio::test]
+async fn a_link_confirmed_too_long_after_the_sign_in_asks_for_a_new_one() {
+    let rig = rig().await;
+    let offer = rig.offer_link();
+    let mut browser = rig.sign_in(SignInMethod::Inbox, MfaProof::None);
+    rig.wait(6 * 60);
+    let page = offer.open(&mut browser).await;
+    assert!(page.contains("confirm-by-sign-in"), "{page}");
+    offer.confirm(&mut browser, &[]).await;
+    assert_eq!(rig.links(), 0);
+    let mut browser = rig.sign_in(SignInMethod::Inbox, MfaProof::None);
+    offer.open(&mut browser).await;
+    let resp = offer.confirm(&mut browser, &[]).await;
+    assert_eq!(location(&resp).as_deref(), Some(AFTER_LINK));
+    assert_eq!(rig.links(), 1);
+}
+
+#[tokio::test]
+async fn too_many_wrong_codes_lock_the_link_page_too() {
+    let rig = rig().await;
+    rig.set_password();
+    let offer = rig.offer_link();
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let secret = rig.enrol_totp();
+    offer.open(&mut browser).await;
+    let mut last = StatusCode::OK;
+    for _ in 0..10 {
+        let resp = offer
+            .confirm(&mut browser, &[("totp_code", "000000")])
+            .await;
+        last = resp.status();
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    let code = rig.totp_code(&secret, 1);
+    let resp = offer.confirm(&mut browser, &[("totp_code", &code)]).await;
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(resp.headers().contains_key(header::RETRY_AFTER));
+    assert_eq!(rig.links(), 0);
 }

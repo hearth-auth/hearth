@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -52,16 +53,33 @@ func newTestIssuer(t *testing.T) *testIssuer {
 			}},
 		})
 	})
-	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+	discovery := func(w http.ResponseWriter, r *http.Request) {
+		// Advertise the issuer for the host the request reached us on, so a
+		// client that addresses us as localhost sees a localhost issuer (the
+		// endpoints stay on the server URL; loopback hosts are one origin).
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer":                 ti.server.URL,
+			"issuer":                 scheme + "://" + r.Host + "/realms/r1",
 			"jwks_uri":               ti.server.URL + "/.well-known/jwks.json",
 			"introspection_endpoint": ti.server.URL + "/introspect",
 		})
-	})
+	}
+	mux.HandleFunc("/.well-known/openid-configuration", discovery)
 	ti.mux = mux
-	ti.server = httptest.NewServer(mux)
+	// Hearth serves every OAuth endpoint at the host root and under the realm
+	// path; strip the realm prefix so a client that addresses the realm by its
+	// path reaches the same handlers.
+	ti.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/realms/r1/") {
+			r = r.Clone(r.Context())
+			r.URL.Path = strings.TrimPrefix(r.URL.Path, "/realms/r1")
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(ti.server.Close)
 	return ti
 }
@@ -82,7 +100,7 @@ func (ti *testIssuer) sign(t *testing.T, claims map[string]any) string {
 		body[k] = v
 	}
 	if _, ok := body["iss"]; !ok {
-		body["iss"] = ti.server.URL
+		body["iss"] = ti.server.URL + "/realms/r1"
 	}
 	// A nil value drops exp.
 	if exp, ok := body["exp"]; !ok {

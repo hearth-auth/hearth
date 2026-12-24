@@ -6,6 +6,7 @@ import {
   TokenExpiredError,
 } from "./errors.js";
 import { DEFAULT_AUDIENCE, JwksClient } from "./jwks-client.js";
+import { readJsonCapped, ResponseTooLargeError } from "./read-capped.js";
 import { IntrospectionClient, type IntrospectionResult } from "./introspection-client.js";
 import type {
   AccessTokenAuthorizationMode,
@@ -19,6 +20,7 @@ import type {
 } from "./types.js";
 import { Claims } from "./claims.js";
 import { buildAuthorizationUrl, generateCodeChallenge, generateCodeVerifier } from "./pkce.js";
+import { isLoopbackHost, requireSecureUrl } from "./secure-url.js";
 
 /** Configuration for {@link HearthClient}. */
 export interface HearthClientConfig {
@@ -62,9 +64,11 @@ export interface HearthClientConfig {
    */
   httpTimeout?: number;
   /**
-   * Realm ID sent as `X-Realm-ID` on realm-scoped requests.
-   * Required for `authorize()` and the `requirePermission()` middleware in
-   * `decision` mode.
+   * The realm's name, when `issuerUrl` is the host root rather than the realm
+   * issuer. Every realm call then goes under `{root}/realms/{realmId}`. Must be
+   * a name, not a UUID; required for `authorize()`, `mePermissions()`,
+   * `requestMagicLink()` and the `requirePermission()` middleware in `decision`
+   * mode unless `issuerUrl` already carries the realm.
    */
   realmId?: string;
   /**
@@ -96,6 +100,63 @@ type EndpointField =
   | "device_authorization_endpoint"
   | "userinfo_endpoint";
 
+// localhost and 127.0.0.1 reach the same loopback server; treat either form as
+// the same origin on the same port so a doc served from one still validates.
+function sameLoopback(a: URL, b: URL): boolean {
+  return isLoopbackHost(a.hostname) && isLoopbackHost(b.hostname) && a.port === b.port;
+}
+
+export function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+// Derive (root, issuer, realm) from the configured address once at
+// construction. The realm is given by its NAME: an address ending in
+// /realms/{name} (a trailing slash allowed, any path before it kept as the root,
+// {name} decoded once), or the root address plus the realm name. A realmId in
+// the form of a UUID is refused — the server knows no UUID in the path — as is a
+// realmId that disagrees with the address, or an address carrying a query or
+// fragment. issuer is {root}/realms/{realm}; every realm call goes under it.
+export function splitBase(
+  base: string,
+  realmId: string | undefined,
+): { root: string; issuer: string; realm: string | undefined } {
+  if (realmId !== undefined && isUuid(realmId)) {
+    throw new ConfigurationError(
+      `realmId "${realmId}" is a UUID; use the realm's name or its address`,
+    );
+  }
+  const trimmed = base.replace(/\/$/, "");
+  let root = trimmed;
+  let urlRealm: string | undefined;
+  try {
+    const u = new URL(trimmed);
+    if (u.search || u.hash) {
+      throw new ConfigurationError(`issuerUrl "${base}" must not carry a query or fragment`);
+    }
+    const segs = u.pathname.split("/");
+    if (segs.length >= 2 && segs[segs.length - 2] === "realms" && segs[segs.length - 1] !== "") {
+      urlRealm = decodeURIComponent(segs[segs.length - 1]);
+      u.pathname = segs.slice(0, segs.length - 2).join("/");
+      root = u.toString().replace(/\/$/, "");
+    }
+  } catch (e) {
+    if (e instanceof ConfigurationError) throw e;
+    // The constructor's own URL parse reports a malformed address; leave root as given.
+  }
+  let realm: string | undefined;
+  if (urlRealm !== undefined) {
+    if (realmId && realmId !== urlRealm) {
+      throw new ConfigurationError("the realm in issuerUrl does not match the configured realmId");
+    }
+    realm = urlRealm;
+  } else {
+    realm = realmId;
+  }
+  const issuer = realm ? `${root}/realms/${realm}` : root;
+  return { root, issuer, realm };
+}
+
 /**
  * Primary entry point for the Hearth SDK.
  *
@@ -119,6 +180,12 @@ export class HearthClient {
   readonly httpTimeout: number;
   /** Realm ID for realm-scoped endpoints (e.g. `/oauth/authorize`). */
   readonly realmId: string | undefined;
+  /** Server root (host-root), derived from `issuerUrl`. */
+  readonly root: string;
+  /** Realm issuer used for discovery and the `iss` check. */
+  readonly issuer: string;
+  /** Realm name used in the magic-link path. */
+  readonly realm: string | undefined;
   /** Expected authorization mode; validated on `introspect()` when present. */
   readonly expectedMode: AccessTokenAuthorizationMode | undefined;
 
@@ -131,15 +198,18 @@ export class HearthClient {
     if (!config.issuerUrl) {
       throw new ConfigurationError("issuerUrl is required");
     }
-    try {
-      new URL(config.issuerUrl);
-    } catch {
-      throw new ConfigurationError(`issuerUrl "${config.issuerUrl}" is not a valid URL`);
-    }
+    requireSecureUrl(config.issuerUrl, "issuerUrl");
 
     this.issuerUrl = config.issuerUrl.replace(/\/$/, "");
+    const split = splitBase(this.issuerUrl, config.realmId);
+    this.root = split.root;
+    this.issuer = split.issuer;
+    this.realm = split.realm;
     this.clientId = config.clientId;
     this.clientSecret = config.clientSecret;
+    // Keep the secret out of JSON.stringify and console.log output; it stays
+    // readable as a property for the token calls that need it.
+    Object.defineProperty(this, "clientSecret", { enumerable: false });
     if (config.audience === "") {
       throw new ConfigurationError(
         'audience must not be empty — leave it unset for the default "hearth"',
@@ -186,10 +256,11 @@ export class HearthClient {
   }
 
   private async fetchDiscovery(): Promise<OidcConfiguration> {
-    const url = `${this.issuerUrl}/.well-known/openid-configuration`;
+    const url = `${this.issuer}/.well-known/openid-configuration`;
     let resp: Response;
     try {
       resp = await fetch(url, {
+        redirect: "error",
         signal: AbortSignal.timeout(this.httpTimeout),
       });
     } catch (err) {
@@ -202,8 +273,13 @@ export class HearthClient {
 
     let doc: OidcConfiguration;
     try {
-      doc = (await resp.json()) as OidcConfiguration;
+      doc = (await readJsonCapped(resp)) as OidcConfiguration;
     } catch (err) {
+      if (err instanceof ResponseTooLargeError) {
+        throw new DiscoveryError(`OIDC discovery document too large: ${err.message}`, {
+          cause: err,
+        });
+      }
       throw new DiscoveryError(`OIDC discovery returned invalid JSON`, {
         cause: err,
       });
@@ -213,8 +289,53 @@ export class HearthClient {
       throw new DiscoveryError("OIDC discovery document is missing required field: jwks_uri");
     }
 
+    // RFC 8414 section 3.3: the document's `issuer` MUST be identical to the
+    // address it was fetched for, or the data MUST NOT be used.
+    const docIssuer = typeof doc.issuer === "string" ? doc.issuer.replace(/\/$/, "") : undefined;
+    if (docIssuer !== this.issuer) {
+      throw new DiscoveryError(
+        `OIDC discovery issuer mismatch: expected "${this.issuer}", got ${
+          doc.issuer === undefined ? "(absent)" : `"${doc.issuer}"`
+        }; set the public issuer URL`,
+      );
+    }
+
+    this.validateDiscoveryEndpoints(doc);
+
     this._discovery = doc;
     return doc;
+  }
+
+  private validateDiscoveryEndpoints(doc: OidcConfiguration): void {
+    const issuerOrigin = new URL(this.issuer).origin;
+    const keys = [
+      "jwks_uri",
+      "authorization_endpoint",
+      "token_endpoint",
+      "device_authorization_endpoint",
+      "introspection_endpoint",
+      "userinfo_endpoint",
+    ] as const;
+    for (const key of keys) {
+      const raw = doc[key];
+      if (typeof raw !== "string" || raw === "") continue;
+      let u: URL;
+      try {
+        u = new URL(raw);
+      } catch {
+        throw new DiscoveryError(`OIDC discovery ${key} is not a valid URL: ${raw}`);
+      }
+      if (u.origin !== issuerOrigin && !sameLoopback(u, new URL(this.issuer))) {
+        throw new DiscoveryError(
+          `OIDC discovery ${key} origin ${u.origin} does not match the issuer origin ${issuerOrigin}`,
+        );
+      }
+      if (u.protocol !== "https:" && !isLoopbackHost(u.hostname)) {
+        throw new DiscoveryError(
+          `OIDC discovery ${key} must use https (or http on a loopback address): ${raw}`,
+        );
+      }
+    }
   }
 
   /**
@@ -228,7 +349,7 @@ export class HearthClient {
       jwksUri: doc.jwks_uri,
       // Pin iss/aud on the client itself, so a caller who reaches for the
       // exported JwksClient still gets them checked.
-      issuer: this.issuerUrl,
+      issuer: this.issuer,
       audience: this.audience,
       ttl: this.jwksTtl,
       httpTimeout: this.httpTimeout,
@@ -287,29 +408,38 @@ export class HearthClient {
     permission: string,
     opts?: AuthorizePermissionOptions,
   ): Promise<boolean> {
-    if (!this.realmId) {
-      throw new ConfigurationError("realmId is required for authorize()");
-    }
+    const base = this.realmScopedBase("authorize");
     const body: Record<string, string> = { permission };
     if (opts?.organizationId !== undefined) body["organization_id"] = opts.organizationId;
     if (opts?.resource !== undefined) body["resource"] = opts.resource;
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    };
 
+    let resp: Response;
     try {
-      const resp = await fetch(`${this.issuerUrl}/oauth/authorize`, {
+      resp = await fetch(`${base}/oauth/authorize`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Realm-ID": this.realmId,
-          Authorization: `Bearer ${token}`,
-        },
+        headers,
         body: JSON.stringify(body),
+        redirect: "error",
         signal: AbortSignal.timeout(this.httpTimeout),
       });
-      if (!resp.ok) return false;
+    } catch {
+      return false; // fail-closed on network/timeout errors
+    }
+    // A 400 means the request itself is malformed (a misconfigured realm, say),
+    // not a decision; surfacing it as "not allowed" would hide a setup error.
+    if (resp.status === 400) {
+      throw new ConfigurationError(`the decision request was rejected (400): ${await resp.text()}`);
+    }
+    if (!resp.ok) return false; // an explicit refusal (401/403/…) is fail-closed
+    try {
       const data = (await resp.json()) as { allowed?: boolean };
       return data.allowed === true;
     } catch {
-      return false; // fail-closed on network/timeout errors
+      return false;
     }
   }
 
@@ -372,7 +502,7 @@ export class HearthClient {
   async verifyToken(token: string): Promise<Claims> {
     const jc = await this.jwksClient();
     return jc.verify(token, {
-      issuer: this.issuerUrl,
+      issuer: this.issuer,
       audience: this.audience,
     });
   }
@@ -525,17 +655,37 @@ export class HearthClient {
    *
    * @param deviceCode - The `device_code` from `startDeviceFlow()`.
    * @param intervalSeconds - Initial polling interval (from `startDeviceFlow().interval`).
+   *   A non-finite value falls back to RFC 8628's 5 s default.
+   * @param expiresInSeconds - Optional lifetime (from `startDeviceFlow().expires_in`); once it
+   *   elapses, polling stops with `TokenExpiredError` instead of continuing indefinitely.
    * @throws {@link TokenExpiredError} — device code has expired.
    * @throws {@link OAuthFlowError} — non-recoverable error from the server, or a network failure.
    */
-  async pollDeviceToken(deviceCode: string, intervalSeconds: number): Promise<TokenResponse> {
+  async pollDeviceToken(
+    deviceCode: string,
+    intervalSeconds: number,
+    expiresInSeconds?: number,
+  ): Promise<TokenResponse> {
     const auth = this.clientAuthParams("pollDeviceToken");
     const tokenEndpoint = await this.endpoint("token_endpoint");
-    let currentIntervalMs = intervalSeconds * 1000;
+    // RFC 8628 §3.5 floor of 5 s, with a ceiling so a non-positive interval does
+    // not busy-loop and a huge one does not overflow setTimeout's 32-bit delay
+    // (which would fire at once).
+    const MIN_INTERVAL_MS = 5000;
+    const MAX_INTERVAL_MS = 300_000;
+    const clampInterval = (ms: number) =>
+      Number.isFinite(ms)
+        ? Math.min(MAX_INTERVAL_MS, Math.max(MIN_INTERVAL_MS, ms))
+        : MIN_INTERVAL_MS;
+    let currentIntervalMs = clampInterval(intervalSeconds * 1000);
+    const deadline = Number.isFinite(expiresInSeconds)
+      ? Date.now() + (expiresInSeconds as number) * 1000
+      : Infinity;
 
     // Use while(true) + await-setTimeout so Vitest fake timers can control polling in tests.
     while (true) {
       await new Promise<void>((res) => setTimeout(res, currentIntervalMs));
+      if (Date.now() >= deadline) throw new TokenExpiredError(new Date());
 
       try {
         return await this.postForm<TokenResponse>(tokenEndpoint, {
@@ -547,7 +697,7 @@ export class HearthClient {
         if (!(err instanceof OAuthFlowError)) throw err;
         if (err.errorCode === "authorization_pending") continue;
         if (err.errorCode === "slow_down") {
-          currentIntervalMs += 5000;
+          currentIntervalMs = clampInterval(currentIntervalMs + 5000);
           continue;
         }
         if (err.errorCode === "expired_token") throw new TokenExpiredError(new Date());
@@ -563,16 +713,16 @@ export class HearthClient {
    * the server always returns 202 whether or not the email is registered.
    * HTTP 429 (rate limit) and other non-2xx responses throw `OAuthFlowError`.
    *
-   * Requires `realmId` in `HearthClientConfig`.
+   * Requires a realm (a `realmId` or a `/realms/{name}` issuer URL).
    *
-   * @throws {@link ConfigurationError} when `realmId` is absent.
+   * @throws {@link ConfigurationError} when no realm is configured.
    * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
    */
   async requestMagicLink(email: string): Promise<void> {
-    if (!this.realmId) {
-      throw new ConfigurationError("realmId is required for requestMagicLink");
+    if (!this.realm) {
+      throw new ConfigurationError("a realm is required for requestMagicLink()");
     }
-    const resp = await this.send(`${this.issuerUrl}/v1/${this.realmId}/auth/magic-link`, {
+    const resp = await this.send(`${this.root}/v1/${this.realm}/auth/magic-link`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email }),
@@ -604,7 +754,7 @@ export class HearthClient {
 
   /**
    * Fetch the OIDC userinfo claims for an access token from the discovered
-   * `userinfo_endpoint`. Sends `X-Realm-ID` when `realmId` is configured.
+   * `userinfo_endpoint`, which already names the realm in its path.
    *
    * @throws {@link ConfigurationError} when discovery has no `userinfo_endpoint`.
    * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
@@ -623,8 +773,7 @@ export class HearthClient {
    * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
    */
   async mePermissions(accessToken: string): Promise<MePermissionsResponse> {
-    this.requireRealmId("mePermissions");
-    const url = `${this.issuerUrl}/v1/me/permissions`;
+    const url = `${this.realmScopedBase("mePermissions")}/v1/me/permissions`;
     return this.getRequired<MePermissionsResponse>(url, accessToken);
   }
 
@@ -633,11 +782,6 @@ export class HearthClient {
   private requireClientId(method: string): string {
     if (!this.clientId) throw new ConfigurationError(`clientId is required for ${method}()`);
     return this.clientId;
-  }
-
-  private requireRealmId(method: string): string {
-    if (!this.realmId) throw new ConfigurationError(`realmId is required for ${method}()`);
-    return this.realmId;
   }
 
   /** `client_id`, plus `client_secret` when this is a confidential client. */
@@ -659,7 +803,11 @@ export class HearthClient {
   /** `fetch` with the configured timeout; a network failure becomes `OAuthFlowError(0)`. */
   private async send(url: string, init: RequestInit): Promise<Response> {
     try {
-      return await fetch(url, { ...init, signal: AbortSignal.timeout(this.httpTimeout) });
+      return await fetch(url, {
+        ...init,
+        redirect: "error",
+        signal: AbortSignal.timeout(this.httpTimeout),
+      });
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       throw new OAuthFlowError(0, "request_failed", `Request to ${url} failed: ${detail}`);
@@ -676,10 +824,20 @@ export class HearthClient {
     return resp.json() as Promise<T>;
   }
 
+  // Every realm call goes under the issuer, which names the realm in its path;
+  // the client sends no X-Realm-ID.
+  private realmScopedBase(method: string): string {
+    if (!this.realm) {
+      throw new ConfigurationError(
+        `a realm is required for ${method}() — set realmId or a /realms/{name} issuerUrl`,
+      );
+    }
+    return this.issuer;
+  }
+
   /** GET with a bearer token, for endpoints that must return a body. */
   private async getRequired<T>(url: string, token: string): Promise<T> {
     const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
-    if (this.realmId) headers["X-Realm-ID"] = this.realmId;
     const resp = await this.send(url, { headers });
     if (resp.status === 204) {
       throw new OAuthFlowError(204, "no_content", `${url} answered 204 No Content`);

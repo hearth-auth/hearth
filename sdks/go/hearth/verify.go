@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -88,7 +90,7 @@ func (c *Client) discoveredEndpoint(ctx context.Context, name string) (string, e
 
 // discoveryURL is the OIDC discovery document of the issuer at baseURL.
 func (c *Client) discoveryURL() string {
-	return c.baseURL + "/.well-known/openid-configuration"
+	return c.issuer + "/.well-known/openid-configuration"
 }
 
 // getDiscovery fetches the OIDC discovery document once and caches it for the
@@ -114,6 +116,22 @@ func (c *Client) getDiscovery(ctx context.Context) (*oidcDiscovery, error) {
 	return cached(), nil
 }
 
+// maxMetadataBody bounds the discovery and JWKS response bodies the SDK reads
+// into memory, so a malfunctioning or hostile endpoint cannot exhaust it.
+const maxMetadataBody = 1 << 20 // 1 MiB
+
+// readLimited reads r into memory, refusing a body larger than maxMetadataBody.
+func readLimited(r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxMetadataBody+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxMetadataBody {
+		return nil, fmt.Errorf("response body exceeds %d bytes", maxMetadataBody)
+	}
+	return body, nil
+}
+
 // fetchDiscovery fetches the discovery document and stores it.
 func (c *Client) fetchDiscovery(ctx context.Context) error {
 	discURL := c.discoveryURL()
@@ -132,7 +150,7 @@ func (c *Client) fetchDiscovery(ctx context.Context) error {
 		return &DiscoveryError{URL: discURL, Cause: fmt.Errorf("HTTP %d", resp.StatusCode)}
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimited(resp.Body)
 	if err != nil {
 		return &DiscoveryError{URL: discURL, Cause: err}
 	}
@@ -141,11 +159,108 @@ func (c *Client) fetchDiscovery(ctx context.Context) error {
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return &DiscoveryError{URL: discURL, Cause: err}
 	}
+	if !doc.hasAnyEndpoint() {
+		return &DiscoveryError{
+			URL:   discURL,
+			Cause: fmt.Errorf("the discovery document names no endpoints"),
+		}
+	}
+	// RFC 8414 section 3.3: the document's issuer MUST be identical to the
+	// address it was fetched for, or the data MUST NOT be used.
+	if strings.TrimSuffix(doc.Issuer, "/") != c.issuer {
+		got := doc.Issuer
+		if got == "" {
+			got = "(absent)"
+		}
+		return &DiscoveryError{
+			URL: discURL,
+			Cause: fmt.Errorf(
+				"discovery issuer mismatch: expected %q, got %s; set the public issuer URL",
+				c.issuer, got,
+			),
+		}
+	}
+	if err := validateDiscoveryEndpoints(&doc, c.baseURL); err != nil {
+		return &DiscoveryError{URL: discURL, Cause: err}
+	}
 
 	c.discMu.Lock()
 	defer c.discMu.Unlock()
 	c.discDoc = &doc
 	return nil
+}
+
+// validateDiscoveryEndpoints refuses a discovery document that points any
+// endpoint at an origin other than the client's base URL, or that serves one
+// over plain http on a non-loopback host. Endpoint paths may differ from the
+// base URL (a realm issuer sits under it); only scheme, host and port must
+// match, so a document cannot redirect token or JWKS traffic to another host.
+func validateDiscoveryEndpoints(doc *oidcDiscovery, baseURL string) error {
+	base, err := url.Parse(baseURL)
+	if err != nil {
+		return fmt.Errorf("invalid base URL %q: %w", baseURL, err)
+	}
+	for _, ep := range []struct{ name, raw string }{
+		{"issuer", doc.Issuer},
+		{"jwks_uri", doc.JwksURI},
+		{"token_endpoint", doc.TokenEndpoint},
+		{"device_authorization_endpoint", doc.DeviceAuthorizationEndpoint},
+		{"introspection_endpoint", doc.IntrospectionEndpoint},
+		{"userinfo_endpoint", doc.UserinfoEndpoint},
+	} {
+		if ep.raw == "" {
+			continue
+		}
+		u, err := url.Parse(ep.raw)
+		if err != nil {
+			return fmt.Errorf("discovery %s is not a valid URL: %w", ep.name, err)
+		}
+		if !sameOrigin(u, base) {
+			return fmt.Errorf("discovery %s %q is not on the client base URL origin %q://%s", ep.name, ep.raw, base.Scheme, base.Host)
+		}
+		if u.Scheme != "https" && !isLoopbackHost(u.Hostname()) {
+			return fmt.Errorf("discovery %s %q must use https (or http on a loopback address)", ep.name, ep.raw)
+		}
+	}
+	return nil
+}
+
+// sameOrigin reports whether u shares scheme, host and port with base. The
+// loopback forms localhost and 127.0.0.1 reach the same server, so either is
+// accepted for the other on the same port (a token issued under one is still
+// checked against the configured issuer elsewhere).
+func sameOrigin(u, base *url.URL) bool {
+	if originKey(u) == originKey(base) {
+		return true
+	}
+	return isLoopbackHost(u.Hostname()) && isLoopbackHost(base.Hostname()) &&
+		effectivePort(u) == effectivePort(base)
+}
+
+func originKey(u *url.URL) string {
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Hostname()) + ":" + effectivePort(u)
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // VerifyToken verifies a JWT using JWKS-based Ed25519/EdDSA local signature
@@ -162,6 +277,11 @@ func (c *Client) fetchDiscovery(ctx context.Context) error {
 //
 // This method MUST NOT silently fall back to introspection.
 func (c *Client) VerifyToken(ctx context.Context, token string, audience ...string) (*Claims, error) {
+	// A construction-time misconfiguration surfaces as itself, so errors.As
+	// finds *ConfigurationError, rather than being wrapped in a fetch error.
+	if c.configErr != nil {
+		return nil, c.configErr
+	}
 	if strings.Count(token, ".") != 2 {
 		return nil, &TokenInvalidError{Reason: "expected three dot-separated segments"}
 	}
@@ -219,7 +339,7 @@ func (c *Client) VerifyToken(ctx context.Context, token string, audience ...stri
 	// iat with one 5 s clock-skew allowance.
 	// openspec/specs/sdk-support-contract/spec.md step 3: compare with the CONFIGURED issuer (the client's
 	// base URL), never with what discovery reports.
-	issuer := strings.TrimRight(c.baseURL, "/")
+	issuer := strings.TrimRight(c.issuer, "/")
 	wantAud := c.expectedAudience()
 	if len(audience) > 0 && audience[0] != "" {
 		wantAud = audience[0]

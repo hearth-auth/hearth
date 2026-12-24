@@ -1,6 +1,5 @@
 use crate::audit::{Actor, AuditAction, AuditContext};
 use crate::core::{LockUnpoisoned, RealmId, UserId};
-use crate::identity::credentials;
 use crate::identity::error::IdentityError;
 use crate::identity::magic_link;
 use crate::identity::prelude::*;
@@ -193,26 +192,7 @@ impl EmbeddedIdentityEngine {
                 }
             })?;
 
-        let email_key = keys::encode_user_email(&email);
-        let existing = self
-            .storage
-            .get(realm_id, &email_key)
-            .map_err(Self::storage_err)?;
-        if existing.is_some() {
-            let discarded = credentials::hash_password(
-                &request.password,
-                &self.config.credential,
-                self.clock.now().as_micros(),
-            );
-            drop(discarded);
-            let fake = magic_link::generate_magic_link_token()?;
-            return Ok(RegisterUserResponse {
-                user_id: UserId::generate(),
-                verification_token: fake.as_str().to_string(),
-            });
-        }
-
-        let user = self.create_user_record(
+        let created = self.create_user_record(
             realm_id,
             &profile,
             &NewUser {
@@ -220,7 +200,17 @@ impl EmbeddedIdentityEngine {
                 ..NewUser::with_status(UserStatus::PendingVerification)
             },
             None,
-        )?;
+        );
+        let user = match created {
+            Err(IdentityError::DuplicateEmail | IdentityError::EmailReserved) => {
+                let fake = magic_link::generate_magic_link_token()?;
+                return Ok(RegisterUserResponse {
+                    user_id: UserId::generate(),
+                    verification_token: fake.as_str().to_string(),
+                });
+            }
+            created => created?,
+        };
         self.record_audit(
             realm_id,
             None,

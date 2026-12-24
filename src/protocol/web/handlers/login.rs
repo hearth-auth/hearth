@@ -152,12 +152,16 @@ pub struct LoginQuery {
     pub return_to: Option<String>,
     pub locale: Option<String>,
     pub error: Option<String>,
+    pub notice: Option<String>,
 }
 
 fn sign_in_error_text(code: &str) -> Option<String> {
     let text = match code {
         "federation_denied" => "The sign-in was cancelled, or your provider refused it.",
         "federation_failed" => "The sign-in with your provider did not finish. Try again.",
+        "federation_not_allowed" => {
+            "This service does not allow sign-in with a provider. Use another way to sign in."
+        }
         "federation_account_blocked" => {
             "You cannot sign in with this account. Ask an administrator."
         }
@@ -243,6 +247,11 @@ async fn login_form_impl(
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
     tmpl.federation_buttons = federation_buttons;
+    if query.notice.as_deref() == Some("unlinked") {
+        tmpl.flash = Some(Flash::success(
+            "The account is unlinked. You are signed out on all devices. Sign in again.",
+        ));
+    }
 
     let secure = state.is_secure_request(&headers);
     let (csrf_value, fresh_cookie) =
@@ -280,6 +289,9 @@ pub(in crate::protocol::web) async fn federation_buttons_for(
     action_prefix: &str,
     return_to: Option<&str>,
 ) -> Vec<FederationButton> {
+    if !super::super::federation::providers_allowed(state, realm_id).await {
+        return Vec::new();
+    }
     let idps = match state.identity.list_idps(realm_id).await {
         Ok(v) => v,
         Err(e) => {
@@ -674,11 +686,9 @@ fn check_login_request_allowed(
         }
     }
 
-    if let Some(ref methods) = realm.config().allowed_auth_methods {
-        if !methods.iter().any(|m| m == "password") {
-            tracing::warn!(realm = %realm.id(), "login: password auth blocked by realm policy");
-            return Err(render_ctx.generic_error(email));
-        }
+    if !realm.config().allows_auth_method("password") {
+        tracing::warn!(realm = %realm.id(), "login: password auth blocked by realm policy");
+        return Err(render_ctx.generic_error(email));
     }
     Ok(())
 }

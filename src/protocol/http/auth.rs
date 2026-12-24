@@ -570,7 +570,7 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::MagicLinkTokenInvalid => {
             (StatusCode::UNAUTHORIZED, "invalid or expired link")
         }
-        IdentityError::VerificationTokenInvalid => {
+        IdentityError::VerificationTokenInvalid | IdentityError::RegistrationPasswordRequired => {
             (StatusCode::GONE, "invalid or expired verification link")
         }
         IdentityError::PasswordResetTokenInvalid => {
@@ -656,6 +656,18 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
             crate::identity::federation::saml::SamlError::UnknownIdp => {
                 (StatusCode::NOT_FOUND, "SAML entity not found")
             }
+            crate::identity::federation::saml::SamlError::NoSigningKey => (
+                StatusCode::CONFLICT,
+                "the realm has no SAML signing key yet: it gets one with its first SAML metadata",
+            ),
+            crate::identity::federation::saml::SamlError::NoKeyWaiting => (
+                StatusCode::CONFLICT,
+                "no new SAML signing key waits: use step=publish first, or step=now",
+            ),
+            crate::identity::federation::saml::SamlError::KeyWaiting => (
+                StatusCode::CONFLICT,
+                "a new SAML signing key already waits: use step=switch, or step=now",
+            ),
             _ => (StatusCode::BAD_REQUEST, "invalid SAML message"),
         },
         IdentityError::SigningError { .. }
@@ -670,6 +682,10 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::AuthMethodNotAllowed { .. } => {
             (StatusCode::FORBIDDEN, "authentication method not permitted")
         }
+        IdentityError::MfaCannotBeMet => (
+            StatusCode::BAD_REQUEST,
+            "MFA cannot be required here: no method in the mfa_methods of this realm satisfies it",
+        ),
         IdentityError::MfaMethodNotAllowed { .. } => (
             StatusCode::FORBIDDEN,
             "mfa method not offered by this realm",
@@ -748,6 +764,8 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
             (StatusCode::CONFLICT, "approval_request_not_pending")
         }
         IdentityError::ApprovalRequestExpired => (StatusCode::GONE, "approval_request_expired"),
+        IdentityError::OperatorTurnTaken => (StatusCode::CONFLICT, "conflict"),
+        IdentityError::NoLongerOperator => (StatusCode::FORBIDDEN, "forbidden"),
         IdentityError::AatScopeEscalation
         | IdentityError::AatChainBroken { .. }
         | IdentityError::AatRevoked
@@ -826,6 +844,7 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
             (StatusCode::PAYLOAD_TOO_LARGE, "resource_exhausted")
         }
         RbacError::RoleArchived => (StatusCode::CONFLICT, "role_archived"),
+        RbacError::OperatorTurnTaken => (StatusCode::CONFLICT, "conflict"),
         RbacError::RoleInUse { .. } => (StatusCode::CONFLICT, "role_in_use"),
         RbacError::YamlManaged { .. } | RbacError::RoleMadeByHand { .. } => {
             (StatusCode::CONFLICT, "yaml_managed")

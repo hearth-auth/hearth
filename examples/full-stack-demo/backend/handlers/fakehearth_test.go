@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -33,6 +34,10 @@ type fakeHearth struct {
 // hearthFake is shared by the package's tests; TestMain starts it.
 var hearthFake *fakeHearth
 
+// realmPrefix is the realm's path. The client addresses the realm by name, so
+// the issuer, discovery, JWKS and every call sit under it.
+const realmPrefix = "/realms/demo"
+
 func TestMain(m *testing.M) {
 	hearthFake = newFakeHearth()
 	code := m.Run()
@@ -47,14 +52,14 @@ func newFakeHearth() *fakeHearth {
 	}
 	f := &fakeHearth{priv: priv, kid: "demo-test-key"}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc(realmPrefix+"/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]any{
-			"issuer":            f.server.URL,
-			"jwks_uri":          f.server.URL + "/.well-known/jwks.json",
-			"userinfo_endpoint": f.server.URL + "/userinfo",
+			"issuer":            f.server.URL + realmPrefix,
+			"jwks_uri":          f.server.URL + realmPrefix + "/.well-known/jwks.json",
+			"userinfo_endpoint": f.server.URL + realmPrefix + "/userinfo",
 		})
 	})
-	mux.HandleFunc("/.well-known/jwks.json", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc(realmPrefix+"/.well-known/jwks.json", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]any{"keys": []map[string]string{{
 			"kty": "OKP",
 			"crv": "Ed25519",
@@ -69,6 +74,13 @@ func newFakeHearth() *fakeHearth {
 		if api == nil {
 			http.Error(w, "no fake Hearth API handler for "+r.URL.Path, http.StatusNotFound)
 			return
+		}
+		// The client addresses the realm by name, so its userinfo and
+		// permissions calls arrive under realmPrefix; strip it so an api
+		// handler that serves those at the root still matches.
+		if strings.HasPrefix(r.URL.Path, realmPrefix) {
+			r = r.Clone(r.Context())
+			r.URL.Path = strings.TrimPrefix(r.URL.Path, realmPrefix)
 		}
 		api.ServeHTTP(w, r)
 	})
@@ -99,7 +111,7 @@ func (f *fakeHearth) serveAPI(t *testing.T, h http.Handler) {
 func makeToken(sub string, roles, perms []string) string {
 	claims, _ := json.Marshal(map[string]any{
 		"sub":         sub,
-		"iss":         hearthFake.server.URL,
+		"iss":         hearthFake.server.URL + realmPrefix,
 		"aud":         hearth.DefaultAudience,
 		"exp":         time.Now().Add(time.Hour).Unix(),
 		"roles":       roles,

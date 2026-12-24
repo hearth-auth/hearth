@@ -9,7 +9,7 @@ use crate::identity::prelude::*;
 use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
-use super::access_cut::RowChange;
+use super::access_cut::{Ending, RowChange};
 use super::failed_sign_ins::{Account, Step};
 use super::{remaining_lockout, AuditGap, EmbeddedIdentityEngine};
 
@@ -169,7 +169,7 @@ impl EmbeddedIdentityEngine {
         let _ = credentials::verify_hash(password, &dummy);
     }
 
-    pub(super) fn vet_new_password(
+    pub(super) fn check_password_rules(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
@@ -178,6 +178,16 @@ impl EmbeddedIdentityEngine {
         let history_depth = self.vet_password_policy(realm_id, user_id, password)?;
         let account = user_id.as_uuid().to_string();
         self.refuse_breached_password(realm_id, password, &account, &account)?;
+        Ok(history_depth)
+    }
+
+    pub(super) fn vet_new_password(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<usize, IdentityError> {
+        let history_depth = self.check_password_rules(realm_id, user_id, password)?;
         self.refuse_reused_password(realm_id, user_id, password, history_depth)?;
         Ok(history_depth)
     }
@@ -307,7 +317,8 @@ impl EmbeddedIdentityEngine {
         }
         change.conditions = vec![seen.user, seen.credential, seen.history, seen.watermark];
         change.conditions.extend(seen.access);
-        let Some(ended) = self.write_and_end_access(realm_id, user_id, None, &change)? else {
+        let Some(ended) = self.write_and_end_access(realm_id, user_id, Ending::All, &change)?
+        else {
             return Ok(None);
         };
         self.clear_attempts(realm_id, user_id);

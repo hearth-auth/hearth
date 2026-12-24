@@ -526,7 +526,16 @@ async fn register_submit_impl(
         &action_prefix,
     );
 
-    Redirect::to(&sent_url).into_response()
+    let mut answer = Redirect::to(&sent_url).into_response();
+    append_cookie(
+        &mut answer,
+        &super::super::link_token::origin_cookie(
+            &state.cookie_secret,
+            &response.verification_token,
+            state.is_secure_request(&headers),
+        ),
+    );
+    answer
 }
 
 pub(in crate::protocol::web) fn send_verification_email_off_path(
@@ -557,6 +566,29 @@ pub(in crate::protocol::web) fn send_verification_email_off_path(
             url: verify_url,
             branding,
             stored: stored_verification,
+        },
+    );
+}
+
+pub(in crate::protocol::web) fn send_address_not_accepted_off_path(
+    state: &Arc<WebState>,
+    realm: &Realm,
+    recipient: String,
+) {
+    let Some(email_service) = state.email.clone() else {
+        return;
+    };
+    email_service.send_address_not_accepted_off_request_path(
+        crate::identity::email::OutboundCheck {
+            guards: Arc::clone(&state.abuse_guards),
+            audit: Arc::clone(&state.audit),
+            realm_id: realm.id().clone(),
+        },
+        crate::identity::email::LinkEmail {
+            recipient,
+            url: String::new(),
+            branding: realm.config().email_branding.clone(),
+            stored: None,
         },
     );
 }

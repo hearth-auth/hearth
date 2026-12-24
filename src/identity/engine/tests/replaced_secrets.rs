@@ -1,5 +1,6 @@
 use super::*;
 use crate::cluster::ReplicatedWriteObserver;
+use crate::identity::SamlKeyStep;
 
 fn node_over(storage: &Arc<dyn StorageEngine>) -> EmbeddedIdentityEngine {
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000))) as Arc<dyn Clock>;
@@ -24,26 +25,15 @@ fn nonce_secret(node: &EmbeddedIdentityEngine, realm: &RealmId) -> Vec<u8> {
     node.get_realm_dpop_nonce_secret(realm).unwrap().to_vec()
 }
 
-fn saml_certificate(node: &EmbeddedIdentityEngine, realm: &RealmId) -> Vec<u8> {
-    let key = node.get_or_create_saml_signing_key(realm, "hearth");
-    key.unwrap().cert_der().to_vec()
-}
-
 #[test]
 fn a_node_forgets_a_secret_that_another_node_replaced() {
     let (_dir, here, _clock) = setup_engine();
     let there = node_over(&here.storage);
     let realm = create_test_realm(&here);
-    let system = keys::system_realm_id();
     type Secret = fn(&EmbeddedIdentityEngine, &RealmId) -> Vec<u8>;
-    let secrets: [(&RealmId, Vec<u8>, Secret); 3] = [
+    let secrets: [(&RealmId, Vec<u8>, Secret); 2] = [
         (&realm, keys::mfa_dek_key(), second_factor_key),
         (&realm, keys::dpop_nonce_secret_key(), nonce_secret),
-        (
-            &system,
-            keys::encode_realm_saml_key(&realm),
-            saml_certificate,
-        ),
     ];
 
     for (owner, row, secret) in &secrets {
@@ -71,4 +61,24 @@ fn a_node_forgets_a_secret_that_another_node_replaced() {
             );
         }
     }
+}
+
+#[test]
+fn a_node_signs_with_the_saml_key_that_another_node_replaced() {
+    let (_dir, here, _clock) = setup_engine();
+    let there = node_over(&here.storage);
+    let realm = create_test_realm(&here);
+    let signs_with = |node: &EmbeddedIdentityEngine| {
+        let key = node.get_or_create_saml_signing_key(&realm, "hearth");
+        key.unwrap().cert_der().to_vec()
+    };
+    let old = signs_with(&here);
+    assert_eq!(signs_with(&there), old);
+
+    let new = there
+        .replace_saml_signing_key(&realm, SamlKeyStep::Now)
+        .unwrap();
+
+    assert_ne!(new, old);
+    assert_eq!(signs_with(&here), new);
 }

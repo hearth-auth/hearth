@@ -139,7 +139,9 @@ async fn confirm_with_link_token(
                     axum::http::header::CONTENT_TYPE,
                     "application/x-www-form-urlencoded",
                 )
-                .body(Body::from(format!("link_binding={binding}")))
+                .body(Body::from(format!(
+                    "link_binding={binding}&password=correct-horse-battery-staple"
+                )))
                 .expect("build POST request"),
         )
         .await
@@ -284,7 +286,11 @@ async fn login_does_not_walk_realms() {
         )
         .expect("register_user");
     rig.identity
-        .verify_email_token(beta.id(), &user.verification_token)
+        .verify_email_token_from(
+            beta.id(),
+            &user.verification_token,
+            hearth::identity::VerificationOrigin::SameBrowser,
+        )
         .expect("verify");
 
     let status = post_form(

@@ -118,7 +118,7 @@ Any request whose token lacks `app.access` receives `403 Forbidden`. Requests wi
 |---------|------|---------|-------------|
 | `HEARTH_CLIENT` | `HearthClient` | — | Pre-built client (preferred). |
 | `HEARTH_BASE_URL` | `str` | — | Hearth server URL. Used when `HEARTH_CLIENT` is absent. |
-| `HEARTH_REALM_ID` | `str` | — | Target realm ID. Used when `HEARTH_CLIENT` is absent. |
+| `HEARTH_REALM_ID` | `str` | — | Target realm name. Used when `HEARTH_CLIENT` is absent. |
 | `HEARTH_MODE` | `str` | `"embedded"` | Authorization mode: `"embedded"`, `"introspection"`, or `"decision"`. |
 | `HEARTH_PERMISSION` | `str` | — | When set, every request must carry a token with this permission. An empty value is an error at startup. |
 | `HEARTH_CLIENT_ID` | `str` | the client's | Required for `"introspection"` mode. |

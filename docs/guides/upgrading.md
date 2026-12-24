@@ -157,7 +157,12 @@ Work through this list for every upgrade, including patch releases.
   ran on it. Those releases start on it without an error, but they do not build the user lists
   that later releases read. The users themselves are complete and can sign in.
 
-  To recognise such a directory, open **Users** of a realm in the admin console. The first page
+  When the server or an offline command upgrades the store format of a data directory, it first counts the users and their
+  list entries on a copy. If entries are missing, it stops, names a realm, and changes
+  nothing, so the release that ran until now still starts on the directory. The copy takes at most
+  the size of `hearth.wal` on the same volume and is removed afterwards.
+
+  To check by hand, open **Users** of a realm in the admin console. The first page
   looks right. Sort the list by name, or search for a part of a name: users are missing. New users
   and changed users do appear, so check with a user who has not changed since.
 
@@ -575,6 +580,13 @@ token of `hearth.yaml` also keep working. An ID token from before the upgrade st
 `id_token_hint` at sign-out. Links in password reset and email verification mails keep working until
 they expire.
 
+### Realms that list their sign-in methods
+
+`allowed_auth_methods` now covers sign-in through a provider (`federation:`) too. If a realm sets the
+list and has providers, add `federation` to the list before the upgrade. Otherwise Hearth does not
+start, and names the realm and the setting; `hearth config validate` shows the same message. A realm
+without the list needs no change.
+
 ### Objects stored twice under one name
 
 Up to v4.18.7, nodes that started at the same moment could store a protected resource, a role or
@@ -598,6 +610,14 @@ application changes nowhere else. Before the upgrade:
    not in the file goes back to its default.
 4. If an application has a `grant_types` list without `refresh_token`, add it when the application
    needs refresh tokens. Hearth now enforces the list.
+
+### MFA that no allowed method can meet
+
+`hearth config validate` and the start now refuse `webauthn_required` where `mfa_methods` has no
+`webauthn`, and `mfa_required_roles` or an application with `mfa_required: true` where it has
+neither `totp` nor `webauthn`. Add the method to the list, or remove the requirement. Look also for
+the startup warning that names organizations and applications whose stored requirement nobody can
+meet.
 
 ### Realm names
 

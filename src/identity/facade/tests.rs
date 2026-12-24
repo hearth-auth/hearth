@@ -273,3 +273,129 @@ async fn a_change_made_through_an_acting_facade_names_the_person() {
     .map(|(user, actor)| (user.as_uuid().to_string(), actor));
     assert_eq!(written, expected.into());
 }
+
+#[tokio::test]
+async fn a_call_over_the_limit_waits_and_a_full_queue_refuses_it() {
+    use super::{
+        off_thread, ADMITTED_CALLS, MAX_IDENTITY_CALLS, MAX_WAITING_IDENTITY_CALLS, RUNNING_CALLS,
+    };
+    let running = RUNNING_CALLS
+        .try_acquire_many(u32::try_from(MAX_IDENTITY_CALLS).unwrap())
+        .unwrap();
+    let mut waiting = Box::pin(off_thread("test", None, || Ok(7)));
+    let soon = std::time::Duration::from_millis(50);
+    assert!(matches!(
+        tokio::time::timeout(soon, waiting.as_mut()).await,
+        Err(tokio::time::error::Elapsed { .. })
+    ));
+
+    let rest = MAX_IDENTITY_CALLS + MAX_WAITING_IDENTITY_CALLS - 1;
+    let queue = ADMITTED_CALLS
+        .try_acquire_many(u32::try_from(rest).unwrap())
+        .unwrap();
+    let refused = off_thread("test", None, || Ok(8)).await.unwrap_err();
+    assert!(
+        refused.to_string().contains("identity calls run"),
+        "{refused}"
+    );
+
+    drop((queue, running));
+    assert_eq!(waiting.await.unwrap(), 7);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn calls_that_wait_for_a_password_hash_leave_places_for_the_others() {
+    use super::{ADMITTED_CALLS, MAX_IDENTITY_CALLS, MAX_WAITING_IDENTITY_CALLS, RUNNING_CALLS};
+    use crate::identity::kdf_gate::{without_permit, KdfGate, KdfGateConfig, KdfGateError};
+    const WAITING: usize = 64;
+
+    async fn in_time<T>(wait: impl std::future::Future<Output = T>) -> T {
+        let limit = std::time::Duration::from_secs(20);
+        tokio::time::timeout(limit, wait).await.expect("in time")
+    }
+
+    let gate = KdfGate::new(KdfGateConfig {
+        max_in_flight: 1,
+        max_queue_wait: std::time::Duration::from_secs(20),
+        ..KdfGateConfig::default()
+    });
+    let realm = RealmId::generate();
+    let (answer, lookup) = tokio::sync::watch::channel(false);
+    let (started, mut looks_up) = tokio::sync::mpsc::unbounded_channel();
+    let slow_call = |account: usize| {
+        let (gate, realm) = (gate.clone(), realm.clone());
+        let (mut lookup, started) = (lookup.clone(), started.clone());
+        let call = move || {
+            Ok(without_permit(&realm, &account.to_string(), || {
+                started.send(()).unwrap();
+                let answered = lookup.wait_for(|answered| *answered);
+                drop(tokio::runtime::Handle::current().block_on(answered));
+            }))
+        };
+        tokio::spawn(async move { gate.admitted(off_thread("slow", None, call)).await })
+    };
+
+    let slow: Vec<_> = (0..WAITING).map(slow_call).collect();
+    for _ in 0..WAITING {
+        in_time(looks_up.recv()).await.unwrap();
+    }
+    let refused = in_time(slow_call(WAITING)).await.unwrap().unwrap().unwrap();
+    assert!(matches!(refused, Err(KdfGateError::Overloaded { .. })));
+    assert_eq!(
+        RUNNING_CALLS.available_permits(),
+        MAX_IDENTITY_CALLS - WAITING
+    );
+    assert_eq!(
+        in_time(off_thread("other", None, || Ok(1))).await.unwrap(),
+        1
+    );
+
+    let only_hash_permit = in_time(gate.admit()).await.unwrap();
+    answer.send_replace(true);
+    assert_eq!(
+        in_time(off_thread("other", None, || Ok(2))).await.unwrap(),
+        2
+    );
+    drop(only_hash_permit);
+    for call in slow {
+        in_time(call).await.unwrap().unwrap().unwrap().unwrap();
+    }
+    assert_eq!(RUNNING_CALLS.available_permits(), MAX_IDENTITY_CALLS);
+    assert_eq!(
+        ADMITTED_CALLS.available_permits(),
+        MAX_IDENTITY_CALLS + MAX_WAITING_IDENTITY_CALLS
+    );
+}
+
+#[tokio::test]
+async fn a_call_refused_after_a_write_of_its_request_has_an_unknown_outcome() {
+    use super::{ADMITTED_CALLS, MAX_IDENTITY_CALLS, MAX_WAITING_IDENTITY_CALLS};
+    use crate::storage::{RetryClass, WriteTrace};
+
+    async fn refused_after(first: fn()) -> Option<RetryClass> {
+        WriteTrace::over_request(async {
+            let write = move || {
+                first();
+                Ok(())
+            };
+            off_thread("test", None, write).await.unwrap();
+            let all = MAX_IDENTITY_CALLS + MAX_WAITING_IDENTITY_CALLS;
+            let _full = ADMITTED_CALLS
+                .try_acquire_many(u32::try_from(all).unwrap())
+                .unwrap();
+            match off_thread("test", None, || Ok(())).await.unwrap_err() {
+                IdentityError::Storage(e) => e
+                    .downcast_ref::<crate::storage::StorageError>()
+                    .and_then(crate::storage::StorageError::retry_class),
+                _ => None,
+            }
+        })
+        .await
+    }
+
+    assert_eq!(refused_after(|| ()).await, Some(RetryClass::Unavailable));
+    assert_eq!(
+        refused_after(WriteTrace::note_write).await,
+        Some(RetryClass::OutcomeUnknown)
+    );
+}

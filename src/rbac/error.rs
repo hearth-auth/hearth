@@ -44,6 +44,7 @@ pub enum RbacError {
     AdminRoleNeedsRealmScope {
         permission: String,
     },
+    OperatorTurnTaken,
     NotAMemberOfTheOrganization,
     RoleArchived,
     RoleInUse {
@@ -113,6 +114,9 @@ impl fmt::Display for RbacError {
                  Declare it with the permissions and scope kind that it has now, or leave it out \
                  of hearth.yaml until you have renamed or deleted it"
             ),
+            Self::OperatorTurnTaken => {
+                f.write_str("the administrators changed at the same moment; try again")
+            }
             Self::RoleArchived => f.write_str("role is archived; restore it before assigning"),
             Self::RoleInUse {
                 assignments,

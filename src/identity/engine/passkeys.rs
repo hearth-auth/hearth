@@ -14,6 +14,7 @@ use crate::identity::webauthn::{
     WebAuthnCredentialInfo,
 };
 
+use super::access_cut::Ending;
 use super::failed_sign_ins::{Account, Step};
 use super::EmbeddedIdentityEngine;
 
@@ -338,7 +339,7 @@ impl EmbeddedIdentityEngine {
         self.require_active_realm(realm_id)?;
         let cred_id_b64 = URL_SAFE_NO_PAD.encode(credential_id);
 
-        self.end_access_with(realm_id, user_id, None, || {
+        self.end_access_with(realm_id, user_id, Ending::All, || {
             self.passkey_removal(realm_id, user_id, &cred_id_b64)
         })?;
         self.audit_passkey_removal(realm_id, user_id)
@@ -353,7 +354,7 @@ impl EmbeddedIdentityEngine {
         self.require_active_realm(realm_id)?;
         let cred_id_b64 = URL_SAFE_NO_PAD.encode(credential_id);
         let row = keys::encode_webauthn_credential(user_id, &cred_id_b64);
-        self.end_access_with(realm_id, user_id, None, || {
+        self.end_access_with(realm_id, user_id, Ending::All, || {
             let mut removal = self.passkey_removal(realm_id, user_id, &cred_id_b64)?;
             let other = self.another_way_in(realm_id, user_id, &row)?;
             removal.conditions.extend(other);

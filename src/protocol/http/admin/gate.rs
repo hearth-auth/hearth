@@ -80,6 +80,22 @@ impl RealmRule for PathRealm {
 }
 
 #[derive(Debug)]
+pub(crate) struct OperatorPathRealm;
+
+impl RealmRule for OperatorPathRealm {
+    async fn target(
+        parts: &mut Parts,
+        state: &AppState,
+        auth: &AdminAuth,
+    ) -> Result<RealmId, Response> {
+        if !crate::identity::keys::is_system_realm(&auth.realm_id) {
+            return Err(forbidden("only a system-realm admin may do this"));
+        }
+        PathRealm::target(parts, state, auth).await
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct Admin<P, R = CallerRealm> {
     pub(crate) auth: AdminAuth,
     pub(crate) realm_id: RealmId,
@@ -152,7 +168,7 @@ impl AdminAuth {
                 missing_permission = %missing,
                 "grant refused: it confers a permission the caller does not hold"
             );
-            return Err(grant_refusal(
+            return Err(forbidden(
                 "this grants a permission the caller does not hold",
             ));
         }
@@ -174,7 +190,7 @@ impl AdminAuth {
             }
         }
         .map_err(|e| match e {
-            UserCeilingError::Exceeded => grant_refusal(
+            UserCeilingError::Exceeded => forbidden(
                 "this changes what a stronger administrator holds; \
                  an administrator with hearth.admin has to make this change",
             ),
@@ -183,7 +199,7 @@ impl AdminAuth {
     }
 }
 
-fn grant_refusal(description: &str) -> Response {
+fn forbidden(description: &str) -> Response {
     (
         StatusCode::FORBIDDEN,
         Json(serde_json::json!({"error": "forbidden", "error_description": description})),

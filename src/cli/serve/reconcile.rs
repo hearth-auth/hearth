@@ -53,6 +53,8 @@ pub(super) async fn reconcile_config(
         Err(e) => warn!(error = %e, "could not list realms for the MFA policy check"),
     }
 
+    warn_about_unmet_mfa(engines.identity.as_ref());
+
     if let Err(e) =
         hearth::config::reconcile::warn_about_unfinished_realms(engines.identity.as_ref())
     {
@@ -194,6 +196,32 @@ fn not_applied(
     }
     error!(error = e, "hearth.yaml could not be applied on this node");
     Ok(())
+}
+
+fn first_names(names: &[String]) -> String {
+    const SHOWN: usize = 20;
+    match names.len().checked_sub(SHOWN) {
+        None | Some(0) => names.join(", "),
+        Some(more) => format!("{} and {more} more", names[..SHOWN].join(", ")),
+    }
+}
+
+pub(crate) fn warn_about_unmet_mfa(identity: &dyn hearth::identity::IdentityEngine) {
+    match hearth::identity::settings_no_method_can_meet(identity) {
+        Ok(realms) => {
+            for unmet in realms {
+                warn!(
+                    realm = %unmet.realm,
+                    organizations = %first_names(&unmet.organizations),
+                    applications = %first_names(&unmet.applications),
+                    "these organizations and applications require MFA, but no method in \
+                     mfa_methods of the realm satisfies it: nobody can meet the requirement. \
+                     Allow totp or webauthn in hearth.yaml, or switch the requirement off."
+                );
+            }
+        }
+        Err(e) => warn!(error = %e, "could not check the MFA requirements of organizations"),
+    }
 }
 
 fn warn_about_system_sourced_policies(engines: &Engines<'_>) {

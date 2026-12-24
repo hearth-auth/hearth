@@ -9,7 +9,7 @@ import { HearthError } from "../src/client.js";
 import { ConfigurationError } from "../src/errors.js";
 
 const BASE = "https://auth.example.com";
-const REALM = "realm_abc";
+const REALM = "11111111-1111-1111-1111-111111111111";
 const TOKEN = "admin-token";
 
 let fetchSpy: ReturnType<typeof vi.fn>;
@@ -33,6 +33,10 @@ describe("AdminClient — construction", () => {
     expect(() => new AdminClient("", REALM, TOKEN)).toThrow(ConfigurationError);
     expect(() => new AdminClient(BASE, "", TOKEN)).toThrow(ConfigurationError);
     expect(() => new AdminClient(BASE, REALM, "")).toThrow(ConfigurationError);
+  });
+
+  it("refuses a realm name — the admin API needs the realm's UUID", () => {
+    expect(() => new AdminClient(BASE, "acme", TOKEN)).toThrow(ConfigurationError);
   });
 
   it("strips a trailing slash from baseUrl", async () => {

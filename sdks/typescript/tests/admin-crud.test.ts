@@ -14,7 +14,7 @@ describe("TypeScript SDK: Admin CRUD", () => {
   });
 
   it("performs full CRUD on users and realms via the admin API", async () => {
-    const admin = server.client.admin(server.bootstrap.access_token);
+    const admin = server.client.admin(server.bootstrap.access_token, server.bootstrap.realm_id);
 
     // === User CRUD ===
 

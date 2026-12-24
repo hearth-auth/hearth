@@ -43,17 +43,18 @@ pub use password_reset::{
     reset_password_form_scoped, reset_password_submit, reset_password_submit_scoped,
     ForgotPasswordForm, ResetPasswordFormData,
 };
-pub(super) use register::send_verification_email_off_path;
 pub use register::{
     register_form, register_form_scoped, register_sent, register_sent_scoped, register_submit,
     register_submit_scoped, RegisterForm,
 };
+pub(super) use register::{send_address_not_accepted_off_path, send_verification_email_off_path};
 pub use setup::{setup_form, setup_sent, setup_submit, SetupForm};
 pub use verify_email::{
     admin_verify_email, admin_verify_email_submit, verify_email, verify_email_scoped,
     verify_email_submit, verify_email_submit_scoped, LinkConfirmForm,
 };
 pub(super) use verify_email::{render_link_confirm, LinkConfirmCopy};
+pub use verify_email_password::VerifyEmailForm;
 
 mod dashboard;
 mod device;
@@ -68,3 +69,4 @@ mod realm_resolution;
 mod register;
 mod setup;
 mod verify_email;
+mod verify_email_password;

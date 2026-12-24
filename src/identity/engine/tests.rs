@@ -89,6 +89,7 @@ mod locks_after_a_panic;
 mod login_rate_limit;
 mod mfa_verification;
 mod password_auth;
+mod provider_sessions;
 mod realm_lifecycle;
 mod realm_move;
 mod realm_restore;

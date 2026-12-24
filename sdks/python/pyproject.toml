@@ -2,6 +2,7 @@
 name = "hearth-sdk"
 version = "1.0.0"
 description = "Hearth identity platform Python SDK"
+license = "Apache-2.0"
 requires-python = ">=3.11"
 dependencies = [
     "anyio>=4.1",

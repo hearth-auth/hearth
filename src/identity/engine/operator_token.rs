@@ -201,10 +201,11 @@ impl EmbeddedIdentityEngine {
                      was not audited; revoke it"
                 );
             }
-            return Err(IdentityError::AuditFailure {
-                action: event.action.as_str().to_string(),
-                reason: e.to_string(),
-            });
+            return Err(super::AuditGap {
+                action: event.action,
+                error: e,
+            }
+            .into());
         }
         Ok(())
     }

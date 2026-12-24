@@ -121,4 +121,28 @@ describe("react hooks", () => {
     expect(screen.getByTestId("group").textContent).toBe("false");
     expect(screen.getByTestId("org").textContent).toBe("false");
   });
+
+  it("does not show a stale answer when the checked permission changes", async () => {
+    const hearth = stubFacade({ permissions: ["docs.edit"] });
+    function Dyn({ perm }: { perm: string }): React.ReactElement {
+      return <span data-testid="perm">{String(useHasPermission(perm))}</span>;
+    }
+    const { rerender } = render(
+      <HearthProvider client={hearth}>
+        <Dyn perm="docs.edit" />
+      </HearthProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("perm").textContent).toBe("true"));
+
+    rerender(
+      <HearthProvider client={hearth}>
+        <Dyn perm="docs.delete" />
+      </HearthProvider>,
+    );
+    // The granted answer for docs.edit must not leak as the answer for the new,
+    // ungranted docs.delete while its check is still running.
+    expect(screen.getByTestId("perm").textContent).toBe("false");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByTestId("perm").textContent).toBe("false");
+  });
 });
