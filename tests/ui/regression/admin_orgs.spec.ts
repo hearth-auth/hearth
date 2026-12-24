@@ -55,7 +55,7 @@ test.describe('Admin organizations', () => {
     await page.fill('input[name="slug"]', slug);
 
     await Promise.all([
-      page.waitForURL(/\/organizations\/[^/]+$/, { timeout: 15_000 }),
+      page.waitForURL(/\/organizations\/(?!new$)[^/]+$/, { timeout: 15_000 }),
       page.click('#main button[type="submit"]'),
     ]);
 
@@ -74,7 +74,7 @@ test.describe('Admin organizations', () => {
     await page.fill('input[name="slug"]', slug);
 
     await Promise.all([
-      page.waitForURL(/\/organizations\/[^/]+$/, { timeout: 15_000 }),
+      page.waitForURL(/\/organizations\/(?!new$)[^/]+$/, { timeout: 15_000 }),
       page.click('#main button[type="submit"]'),
     ]);
 
@@ -92,7 +92,7 @@ test.describe('Admin organizations', () => {
     await page.fill('input[name="slug"]', slug);
 
     await Promise.all([
-      page.waitForURL(/\/organizations\/[^/]+$/, { timeout: 15_000 }),
+      page.waitForURL(/\/organizations\/(?!new$)[^/]+$/, { timeout: 15_000 }),
       page.click('#main button[type="submit"]'),
     ]);
 
@@ -112,7 +112,7 @@ test.describe('Admin organizations', () => {
     await page.fill('input[name="slug"]', slug);
 
     await Promise.all([
-      page.waitForURL(/\/organizations\/[^/]+$/, { timeout: 15_000 }),
+      page.waitForURL(/\/organizations\/(?!new$)[^/]+$/, { timeout: 15_000 }),
       page.click('#main button[type="submit"]'),
     ]);
 
@@ -126,7 +126,7 @@ test.describe('Admin organizations', () => {
     await page.fill('input[name="name"]', updatedName);
 
     await Promise.all([
-      page.waitForURL(/\/organizations\/[^/]+$/, { timeout: 15_000 }),
+      page.waitForURL(/\/organizations\/(?!new$)[^/]+$/, { timeout: 15_000 }),
       page.click('#main button[type="submit"]'),
     ]);
 

@@ -1,5 +1,9 @@
 # Read by `hearth serve --dev --config tests/ui/hearth.yaml` for the UI tests.
 # The dev realm comes from the bootstrap. This one stays without users and apps.
+# Every test opens a new browser context, and Firefox keeps the old connections:
+# all tests together come from one address and pass the default of 64.
+operational:
+  max_connections_per_ip: 0
 realms:
   ui-empty: {}
   # For flows of an outside sign-in. The provider is tests/ui/fixtures/saml-idp.ts,

@@ -56,7 +56,7 @@ test.describe('Admin RBAC roles', () => {
     }
 
     await Promise.all([
-      page.waitForURL(/\/rbac\/roles\/[^/]+$/, { timeout: 15_000 }),
+      page.waitForURL(/\/rbac\/roles\/(?!new$)[^/]+$/, { timeout: 15_000 }),
       page.click('#main button[type="submit"]'),
     ]);
 
@@ -100,7 +100,7 @@ test.describe('Admin RBAC roles', () => {
     await page.fill('input[name="name"]', roleName);
 
     await Promise.all([
-      page.waitForURL(/\/rbac\/roles\/[^/]+$/, { timeout: 15_000 }),
+      page.waitForURL(/\/rbac\/roles\/(?!new$)[^/]+$/, { timeout: 15_000 }),
       page.click('#main button[type="submit"]'),
     ]);
 
@@ -112,7 +112,7 @@ test.describe('Admin RBAC roles', () => {
     await page.fill('input[name="name"]', updatedName);
 
     await Promise.all([
-      page.waitForURL(/\/rbac\/roles\/[^/]+$/, { timeout: 15_000 }),
+      page.waitForURL(/\/rbac\/roles\/(?!new$)[^/]+$/, { timeout: 15_000 }),
       page.click('#main button[type="submit"]'),
     ]);
 
