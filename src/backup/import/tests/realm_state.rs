@@ -160,6 +160,36 @@ fn a_realm_that_leaves_the_file_during_its_restore_keeps_the_suspension_of_the_b
 }
 
 #[test]
+fn a_backup_keeps_the_suspension_of_an_archived_realm_whose_restore_did_not_finish() {
+    for (status, suspended_before_archive, expected) in [
+        (RealmStatus::Suspended, false, true),
+        (RealmStatus::Archived, true, true),
+        (RealmStatus::Active, false, false),
+    ] {
+        let rig = make_rig();
+        let start = RealmRestoreStart {
+            status,
+            suspended_before_archive,
+            ..start(String::new())
+        };
+        let request = CreateRealmRequest {
+            name: SLUG.to_string(),
+            config: None,
+        };
+        rig.identity
+            .import_realm(&request, Some(realm_id()), None, Some(&start))
+            .expect("begin");
+        let backed_up = || {
+            let realm = rig.identity.get_realm(&realm_id()).expect("get");
+            realm.expect("realm").without_restore_state()
+        };
+        assert!(!backed_up().suspended_before_archive(), "still suspended");
+        set_status(&rig, RealmStatus::Archived);
+        assert_eq!(backed_up().suspended_before_archive(), expected);
+    }
+}
+
+#[test]
 fn a_realm_name_that_belongs_to_another_id_is_refused_before_any_write() {
     let tmp = TempDir::new().expect("tmpdir");
     let archive = make_test_archive(&tmp, SLUG, REALM);
