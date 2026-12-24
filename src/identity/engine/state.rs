@@ -64,7 +64,7 @@ pub struct EmbeddedIdentityEngine {
     // INVARIANT: outer guard released in scoped block before inner per-txn lock is acquired.
     // INVARIANT: inner (per-txn) guard held only across the sync guard-read + sign + guard-write; no .await in scope.
     pub(super) txn_locks: advisory_lock::AdvisoryLockMap,
-    // INVARIANT: guard held for the entire sync realm lifecycle operation; released when the method returns.
+    // INVARIANT: guard held across the sync realm lifecycle operation; delete_realm releases it before the cascade.
     pub(super) realm_ops_lock: Mutex<()>,
     // INVARIANT: guard held only while an id is added or removed; the id stays in the set until its cascade ends.
     pub(super) running_realm_deletes: Arc<Mutex<std::collections::HashSet<RealmId>>>,
@@ -81,16 +81,15 @@ pub struct EmbeddedIdentityEngine {
     pub(super) dpop_nonce_cache: Mutex<HashMap<RealmId, [u8; 32]>>,
     pub(super) blocked_dpop_jkt_cache: Arc<ShardedEpochMap<String, ()>>,
     pub(super) revoked_jti_cache: Arc<ShardedEpochMap<String, i64>>,
-    // INVARIANT: guard released before method returns; no .await in scope.
     pub(super) agent_rate_monitor: crate::abuse::agent_monitor::AgentRateMonitor,
     // INVARIANT: outer guard released in scoped block before inner per-code lock is acquired.
-    // INVARIANT: inner (per-code) guard held only across the sync load + validate + delete window; no .await in scope.
+    // INVARIANT: inner (per-code) guard held only across the sync load and the single-use claim; no .await in scope.
     pub(super) code_exchange_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     pub(super) session_row_locks: advisory_lock::AdvisoryLockMap,
     // INVARIANT: inner (per-family) guard held only across the sync rotation window; no .await in scope.
     pub(super) grant_family_locks: advisory_lock::AdvisoryLockMap,
     // INVARIANT: outer guard released inside otp_redemption_lock() before returning the inner Arc.
-    // INVARIANT: inner (per-code) guard held only across the sync verify window; no .await in scope.
+    // INVARIANT: inner guard (one per user for TOTP and recovery codes, one per nonce for mailed codes) held only across the sync verify window; no .await in scope.
     pub(super) otp_redemption_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 

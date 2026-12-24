@@ -70,14 +70,28 @@ fn forge_alg_none(valid_token: &str) -> String {
     format!("{}.{}.", header, parts[1])
 }
 
-fn forge_hs256(valid_token: &str) -> String {
+fn forge_hs256(harness: &common::TestHarness, realm: &RealmId, valid_token: &str) -> String {
+    let base64url = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let parts: Vec<&str> = valid_token.split('.').collect();
     assert_eq!(parts.len(), 3, "token must have three dot-separated parts");
-    let header =
-        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
-    let fake_sig = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(b"hs256-key-confusion-garbage-not-a-real-hmac");
-    format!("{}.{}.{}", header, parts[1], fake_sig)
+    let header = base64url.decode(parts[0]).expect("base64url header");
+    let mut header: serde_json::Value = serde_json::from_slice(&header).expect("JSON header");
+    let jwks = harness.identity().realm_jwks(realm).expect("jwks");
+    let key = jwks
+        .keys
+        .iter()
+        .find(|key| header["kid"] == key.kid)
+        .expect("the key that signed the token");
+    let public_key = base64url
+        .decode(key.x.as_ref().expect("an Ed25519 key"))
+        .expect("base64url key");
+    header["alg"] = "HS256".into();
+    let signed = format!("{}.{}", base64url.encode(header.to_string()), parts[1]);
+    let mac = ring::hmac::sign(
+        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &public_key),
+        signed.as_bytes(),
+    );
+    format!("{signed}.{}", base64url.encode(mac))
 }
 
 fn engine_with_fake_clock() -> (
@@ -280,7 +294,7 @@ async fn hs256_forgery_rejected_by_validate_token() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("tokens");
 
-    let forged = forge_hs256(pair.access_token());
+    let forged = forge_hs256(&harness, &realm, pair.access_token());
     let result = harness.identity().validate_token(&realm, &forged);
     assert!(
         matches!(result, Err(IdentityError::InvalidToken)),
@@ -302,7 +316,7 @@ async fn hs256_forgery_on_introspect_returns_inactive() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("tokens");
 
-    let forged = forge_hs256(pair.access_token());
+    let forged = forge_hs256(&harness, &realm, pair.access_token());
     let response = harness
         .identity()
         .introspect_token(
@@ -334,7 +348,7 @@ async fn hs256_forgery_rejected_by_refresh_tokens() {
         .issue_tokens(&realm, user.id(), session.id())
         .expect("tokens");
 
-    let forged = forge_hs256(pair.refresh_token());
+    let forged = forge_hs256(&harness, &realm, pair.refresh_token());
     let result = harness
         .identity()
         .refresh_tokens(&realm, &forged, None, None);
