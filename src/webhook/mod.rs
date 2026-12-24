@@ -10,6 +10,7 @@ mod types;
 
 pub use engine::EmbeddedWebhookEngine;
 pub use error::WebhookError;
+pub(crate) use keys::{delivery_time_micros, dlv_scan_prefix};
 pub use notifying_audit::NotifyingAuditEngine;
 pub use types::{
     CreateWebhookRequest, DeliveryQuery, DeliveryStatus, PendingDelivery, UpdateWebhookRequest,
