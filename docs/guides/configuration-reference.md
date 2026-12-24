@@ -1590,7 +1590,7 @@ Reconciliation:
 - A suspended realm takes the settings of the file too
 - Removed slug, or the whole `applications:` block removed → client **archived**: it cannot sign anyone in, and its grants end. It is then an ordinary application that an admin can delete
 - Hearth goes through all realms, also after one of them failed. If a part of the file could not be applied, the server starts all the same, and the log names every such realm and part (see [When a part of the file cannot be applied](#when-a-part-of-the-file-cannot-be-applied))
-- A new user in `seed_users` of a suspended realm is skipped with a warning; the server starts as usual, the file counts as applied, and the first reload or start after the realm is unsuspended creates the user
+- A new user in `seed_users` of a suspended realm is skipped with a warning: the server starts as usual, and the file counts as applied. After the realm is unsuspended, the next reload or start of a single server creates the user; in a cluster, run `hearth config reload` on the leader, because a restart is not enough
 - A realm that is stuck in its deletion, and a realm that was deleted less than `security.slug_cooldown_days` ago, are skipped with a line in the log; they do not stop the start
 
 ```yaml
@@ -1913,7 +1913,7 @@ Declarative user accounts created at startup if they do not already exist. Recon
 
 A user of the file whose address was changed is not created again under the old address: the start logs `a seed user has a new address; nothing is created`. A backup does not hold this link between the two addresses. Before a start on a restored, empty data directory, write the new address into the file or remove the user from it.
 
-A suspended realm gets no new users. Hearth logs a warning, applies the rest of the file, and creates the user at the first reload or start after the realm is unsuspended.
+A suspended realm gets no new users. Hearth logs a warning and applies the rest of the file. After the realm is unsuspended, the next reload or start of a single server creates the user. In a cluster, run `hearth config reload` on the leader: a restart is not enough.
 
 Each entry in the list is a `SeedUserYamlConfig`:
 

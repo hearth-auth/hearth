@@ -340,8 +340,9 @@ fn reconcile_seed_user(
                 warn!(
                     realm = realm_name,
                     %email,
-                    "a seed user is not created, because the realm is suspended; the first reload \
-                     or start after the realm is unsuspended creates it"
+                    "a seed user is not created, because the realm is suspended; unsuspend the \
+                     realm, then the next reload or start of a single server creates the user; in a \
+                     cluster, run `hearth config reload` on the leader, a restart is not enough"
                 );
                 return Ok(());
             }
