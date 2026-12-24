@@ -19,12 +19,6 @@
   </div>
 </div>
 
-{% match flash %}
-  {% when Some with (f) %}
-    <div class="mb-4 rounded-lg px-4 py-3 text-sm font-medium {% if f.kind == "error" %}bg-danger/[0.12] text-danger-fg{% else %}bg-success/[0.12] text-success-fg{% endif %}" role="alert">{{ f.message }}</div>
-  {% when None %}
-{% endmatch %}
-
 {# Status filter tabs #}
 <div class="mb-4 flex border-b border-divider-subtle" role="tablist" aria-label="Filter by status">
   <a href="?status=pending"

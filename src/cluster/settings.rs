@@ -519,7 +519,7 @@ mod tests {
     fn a_node_of_this_version_that_sends_no_settings_yet_has_not_answered() {
         let mut heard = Heard::default();
         assert!(!heard.take(2, Some(CLUSTER), Ok(answer(BUILD_VERSION, None))));
-        assert!(heard.take(2, Some(CLUSTER), Ok(answer("4.18.7", None))));
+        assert!(heard.take(2, Some(CLUSTER), Ok(answer("4.17.0", None))));
         assert!(heard.take(3, Some(CLUSTER), Err(NodeInfoFailure::Unsupported)));
         assert!(heard.every_other(1, &BTreeSet::from([1, 2, 3])));
 

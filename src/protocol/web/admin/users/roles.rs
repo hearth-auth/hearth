@@ -136,15 +136,14 @@ pub async fn admin_user_assign_role(
         Ok(u) => crate::core::UserId::new(u),
         Err(_) => return super::handlers_common::not_found("User not found"),
     };
-    let realm_name = target.0.name();
+    let back = |message: &str, kind: &str| {
+        super::back_to_user(&state, &headers, &target, &user_id, message, kind)
+    };
     let Ok(role_uuid) = form.role_id.parse::<uuid::Uuid>() else {
         return if is_htmx_request(&headers) {
             super::templates::htmx_toast_response("Invalid role ID", "error")
         } else {
-            Redirect::to(&format!(
-                "/ui/admin/realms/{realm_name}/users/{user_id}?flash=invalid_role"
-            ))
-            .into_response()
+            back("Choose a role.", "error")
         };
     };
     let role_id = crate::rbac::RoleId::new(role_uuid);
@@ -155,10 +154,10 @@ pub async fn admin_user_assign_role(
             return if is_htmx_request(&headers) {
                 super::templates::htmx_toast_response("Invalid scope", "error")
             } else {
-                Redirect::to(&format!(
-                    "/ui/admin/realms/{realm_name}/users/{user_id}?flash=invalid_scope"
-                ))
-                .into_response()
+                back(
+                    "Choose where this applies: the realm or one organization.",
+                    "error",
+                )
             };
         }
     };
@@ -191,10 +190,7 @@ pub async fn admin_user_assign_role(
             if is_htmx_request(&headers) {
                 render_roles_tab(&state, &session, target.id(), target.0.name(), &uid).await
             } else {
-                Redirect::to(&format!(
-                    "/ui/admin/realms/{realm_name}/users/{user_id}?flash=role_assigned"
-                ))
-                .into_response()
+                back("Role assigned.", "success")
             }
         }
         Err(e) => {
@@ -202,10 +198,7 @@ pub async fn admin_user_assign_role(
             if is_htmx_request(&headers) {
                 super::templates::htmx_toast_response(&format!("{e}"), "error")
             } else {
-                Redirect::to(&format!(
-                    "/ui/admin/realms/{realm_name}/users/{user_id}?flash=assign_role_failed"
-                ))
-                .into_response()
+                back("The role could not be assigned.", "error")
             }
         }
     }
@@ -226,17 +219,16 @@ pub async fn admin_user_unassign_role(
         Ok(u) => crate::core::UserId::new(u),
         Err(_) => return super::handlers_common::not_found("User not found"),
     };
-    let realm_name = target.0.name();
+    let back = |message: &str, kind: &str| {
+        super::back_to_user(&state, &headers, &target, &user_id, message, kind)
+    };
     let holder = crate::rbac::Subject::User(uid.clone());
     match super::remove_held_role(&state, &session, target.id(), &holder, &assignment_id) {
         Ok(()) => {
             if is_htmx_request(&headers) {
                 render_roles_tab(&state, &session, target.id(), target.0.name(), &uid).await
             } else {
-                Redirect::to(&format!(
-                    "/ui/admin/realms/{realm_name}/users/{user_id}?flash=role_unassigned"
-                ))
-                .into_response()
+                back("Role removed.", "success")
             }
         }
         Err(super::RoleNotRemoved::OwnRights) => own_admin_refusal(&headers),
@@ -248,10 +240,7 @@ pub async fn admin_user_unassign_role(
             if is_htmx_request(&headers) {
                 super::templates::htmx_toast_response(&format!("{e}"), "error")
             } else {
-                Redirect::to(&format!(
-                    "/ui/admin/realms/{realm_name}/users/{user_id}?flash=unassign_role_failed"
-                ))
-                .into_response()
+                back("The role could not be removed.", "error")
             }
         }
     }
@@ -269,7 +258,9 @@ pub async fn admin_user_grant_permission(
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
     }
-    let realm_name = target.0.name();
+    let back = |message: &str, kind: &str| {
+        super::back_to_user(&state, &headers, &target, &user_id, message, kind)
+    };
     let uid = match user_id.parse::<uuid::Uuid>() {
         Ok(u) => crate::core::UserId::new(u),
         Err(_) => return super::handlers_common::not_found("User not found"),
@@ -284,10 +275,7 @@ pub async fn admin_user_grant_permission(
                     "error",
                 )
             } else {
-                Redirect::to(&format!(
-                    "/ui/admin/realms/{realm_name}/users/{user_id}?flash=invalid_permission"
-                ))
-                .into_response()
+                back("Choose a valid permission.", "error")
             };
         }
     };
@@ -298,10 +286,10 @@ pub async fn admin_user_grant_permission(
             return if is_htmx_request(&headers) {
                 super::templates::htmx_toast_response("Invalid scope", "error")
             } else {
-                Redirect::to(&format!(
-                    "/ui/admin/realms/{realm_name}/users/{user_id}?flash=invalid_scope"
-                ))
-                .into_response()
+                back(
+                    "Choose where this applies: the realm or one organization.",
+                    "error",
+                )
             };
         }
     };
@@ -333,10 +321,7 @@ pub async fn admin_user_grant_permission(
             if is_htmx_request(&headers) {
                 render_permissions_tab(&state, &session, &target.0, &uid).await
             } else {
-                Redirect::to(&format!(
-                    "/ui/admin/realms/{realm_name}/users/{user_id}?flash=permission_granted"
-                ))
-                .into_response()
+                back("Permission granted.", "success")
             }
         }
         Err(e) => {
@@ -344,10 +329,7 @@ pub async fn admin_user_grant_permission(
             if is_htmx_request(&headers) {
                 super::templates::htmx_toast_response(&format!("{e}"), "error")
             } else {
-                Redirect::to(&format!(
-                    "/ui/admin/realms/{realm_name}/users/{user_id}?flash=grant_permission_failed"
-                ))
-                .into_response()
+                back("The permission could not be granted.", "error")
             }
         }
     }
@@ -364,7 +346,9 @@ pub async fn admin_user_revoke_permission(
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
     }
-    let realm_name = target.0.name();
+    let back = |message: &str, kind: &str| {
+        super::back_to_user(&state, &headers, &target, &user_id, message, kind)
+    };
     let uid = match user_id.parse::<uuid::Uuid>() {
         Ok(u) => crate::core::UserId::new(u),
         Err(_) => return super::handlers_common::not_found("User not found"),
@@ -376,10 +360,7 @@ pub async fn admin_user_revoke_permission(
             return if is_htmx_request(&headers) {
                 super::templates::htmx_toast_response("Invalid permission string", "error")
             } else {
-                Redirect::to(&format!(
-                    "/ui/admin/realms/{realm_name}/users/{user_id}?flash=invalid_permission"
-                ))
-                .into_response()
+                back("Choose a valid permission.", "error")
             };
         }
     };
@@ -390,10 +371,10 @@ pub async fn admin_user_revoke_permission(
             return if is_htmx_request(&headers) {
                 super::templates::htmx_toast_response("Invalid scope", "error")
             } else {
-                Redirect::to(&format!(
-                    "/ui/admin/realms/{realm_name}/users/{user_id}?flash=invalid_scope"
-                ))
-                .into_response()
+                back(
+                    "Choose where this applies: the realm or one organization.",
+                    "error",
+                )
             };
         }
     };
@@ -416,10 +397,7 @@ pub async fn admin_user_revoke_permission(
             if is_htmx_request(&headers) {
                 render_permissions_tab(&state, &session, &target.0, &uid).await
             } else {
-                Redirect::to(&format!(
-                    "/ui/admin/realms/{realm_name}/users/{user_id}?flash=permission_revoked"
-                ))
-                .into_response()
+                back("Permission revoked.", "success")
             }
         }
         Err(e) => {
@@ -427,10 +405,7 @@ pub async fn admin_user_revoke_permission(
             if is_htmx_request(&headers) {
                 super::templates::htmx_toast_response(&format!("{e}"), "error")
             } else {
-                Redirect::to(&format!(
-                    "/ui/admin/realms/{realm_name}/users/{user_id}?flash=revoke_permission_failed"
-                ))
-                .into_response()
+                back("The permission could not be revoked.", "error")
             }
         }
     }

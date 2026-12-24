@@ -127,7 +127,6 @@ struct UserDetailTemplate {
     mfa_enabled: bool,
     webauthn_credentials: Vec<WebAuthnCredRow>,
     org_memberships: Vec<OrgMembershipRow>,
-    flash_message: Option<String>,
     is_user_admin: bool,
     role_assignments: Vec<UserRoleAssignmentRow>,
     available_roles: Vec<AvailableRole>,
@@ -179,9 +178,16 @@ struct UserPermissionsTabTemplate {
     csrf: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Default)]
-pub struct UserDetailParams {
-    pub flash: Option<String>,
+fn back_to_user(
+    state: &WebState,
+    headers: &axum::http::HeaderMap,
+    target: &TargetRealm,
+    user_id: &str,
+    message: &str,
+    kind: &str,
+) -> Response {
+    let url = format!("/ui/admin/realms/{}/users/{user_id}", target.0.name());
+    super::templates::redirect_with_flash(&url, message, kind, state.is_secure_request(headers))
 }
 
 pub async fn admin_user_detail(
@@ -189,7 +195,7 @@ pub async fn admin_user_detail(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, user_id)): AxumPath<(String, String)>,
-    Query(params): Query<UserDetailParams>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
     let uid = match user_id.parse::<uuid::Uuid>() {
         Ok(u) => crate::core::UserId::new(u),
@@ -221,11 +227,6 @@ pub async fn admin_user_detail(
 
     let org_memberships = detail::user_org_membership_rows(&state, target.id(), &uid).await;
 
-    let flash_message = params
-        .flash
-        .as_deref()
-        .map(detail::user_detail_flash_message);
-
     let is_user_admin = check_user_admin(&state, target.id(), &uid);
     let created_at_display = format_ts(user.created_at());
     let created_at_iso = super::super::format_ts_iso(user.created_at());
@@ -253,7 +254,7 @@ pub async fn admin_user_detail(
 
     let attributes = detail::user_attribute_pairs(&user);
 
-    render(&UserDetailTemplate {
+    let page = render(&UserDetailTemplate {
         user_id: uid.as_uuid().to_string(),
         user,
         realm_name: target.0.name().to_string(),
@@ -261,7 +262,6 @@ pub async fn admin_user_detail(
         mfa_enabled,
         webauthn_credentials,
         org_memberships,
-        flash_message,
         is_user_admin,
         role_assignments,
         available_roles,
@@ -280,14 +280,15 @@ pub async fn admin_user_detail(
         active: "users",
         user_email: Some(session.user_email.clone()),
         is_admin: true,
-        flash: None,
+        flash: super::templates::take_flash_cookie(&headers),
         csrf: session.csrf.clone(),
         narrow: false,
         product_name: state.product_name_for(target.id()),
         logo_url: state.logo_url.clone(),
         realm_theme_url: state.realm_theme_url(),
         inline_theme_css: state.inline_theme_css(),
-    })
+    });
+    super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
 }
 
 pub async fn admin_user_send_reset(
@@ -296,6 +297,7 @@ pub async fn admin_user_send_reset(
     target: TargetRealm,
     AxumPath((_realm_name, user_id)): AxumPath<(String, String)>,
     htmx: super::templates::IsHtmx,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<CsrfOnlyForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -360,16 +362,16 @@ pub async fn admin_user_send_reset(
             .unwrap_or_else(|_| super::handlers_common::server_error());
     }
 
-    let flash = if delivery.is_ok() {
-        "reset_sent"
+    let (message, kind) = if delivery.is_ok() {
+        ("Password email sent.", "success")
     } else {
-        "reset_send_failed"
+        (
+            "Password email could NOT be sent — check the email transport configuration and the \
+             server log.",
+            "error",
+        )
     };
-    Redirect::to(&format!(
-        "/ui/admin/realms/{}/users/{user_id}?flash={flash}",
-        target.0.name()
-    ))
-    .into_response()
+    back_to_user(&state, &headers, &target, &user_id, message, kind)
 }
 
 pub async fn admin_user_disable_mfa(
@@ -377,6 +379,7 @@ pub async fn admin_user_disable_mfa(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, user_id)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<CsrfOnlyForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -407,14 +410,25 @@ pub async fn admin_user_disable_mfa(
         }
         Err(e) => {
             tracing::warn!(error = %e, "disable_mfa failed");
+            return back_to_user(
+                &state,
+                &headers,
+                &target,
+                &user_id,
+                "MFA could not be disabled.",
+                "error",
+            );
         }
     }
 
-    Redirect::to(&format!(
-        "/ui/admin/realms/{}/users/{user_id}?flash=mfa_disabled",
-        target.0.name()
-    ))
-    .into_response()
+    back_to_user(
+        &state,
+        &headers,
+        &target,
+        &user_id,
+        "MFA has been disabled for this user.",
+        "success",
+    )
 }
 
 #[derive(askama::Template)]
@@ -441,6 +455,7 @@ pub async fn admin_user_reset_mfa_codes(
     RequireAdmin(admin_session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, user_id)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<CsrfOnlyForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&admin_session, &form.csrf) {
@@ -478,18 +493,24 @@ pub async fn admin_user_reset_mfa_codes(
             };
             render(&tmpl)
         }
-        Err(IdentityError::MfaNotEnabled) => Redirect::to(&format!(
-            "/ui/admin/realms/{}/users/{user_id}?flash=mfa_not_enabled",
-            target.0.name()
-        ))
-        .into_response(),
+        Err(IdentityError::MfaNotEnabled) => back_to_user(
+            &state,
+            &headers,
+            &target,
+            &user_id,
+            "This user has no MFA, so there are no recovery codes to reset.",
+            "error",
+        ),
         Err(e) => {
             tracing::warn!(error = %e, "admin reset_mfa_codes failed");
-            Redirect::to(&format!(
-                "/ui/admin/realms/{}/users/{user_id}?flash=mfa_reset_error",
-                target.0.name()
-            ))
-            .into_response()
+            back_to_user(
+                &state,
+                &headers,
+                &target,
+                &user_id,
+                "The recovery codes could not be reset.",
+                "error",
+            )
         }
     }
 }
@@ -499,6 +520,7 @@ pub async fn admin_user_revoke_session(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, user_id, session_id)): AxumPath<(String, String, String)>,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<CsrfOnlyForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -520,14 +542,25 @@ pub async fn admin_user_revoke_session(
         }
         Err(e) => {
             tracing::warn!(error = %e, "revoke_session failed");
+            return back_to_user(
+                &state,
+                &headers,
+                &target,
+                &user_id,
+                "The session could not be revoked.",
+                "error",
+            );
         }
     }
 
-    Redirect::to(&format!(
-        "/ui/admin/realms/{}/users/{user_id}?flash=session_revoked",
-        target.0.name()
-    ))
-    .into_response()
+    back_to_user(
+        &state,
+        &headers,
+        &target,
+        &user_id,
+        "Session revoked.",
+        "success",
+    )
 }
 
 pub async fn admin_user_revoke_webauthn(
@@ -535,6 +568,7 @@ pub async fn admin_user_revoke_webauthn(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath((_realm_name, user_id, cred_id_b64)): AxumPath<(String, String, String)>,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<CsrfOnlyForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -570,14 +604,25 @@ pub async fn admin_user_revoke_webauthn(
         }
         Err(e) => {
             tracing::warn!(error = %e, "revoke_webauthn_credential failed");
+            return back_to_user(
+                &state,
+                &headers,
+                &target,
+                &user_id,
+                "The WebAuthn credential could not be revoked.",
+                "error",
+            );
         }
     }
 
-    Redirect::to(&format!(
-        "/ui/admin/realms/{}/users/{user_id}?flash=webauthn_revoked",
-        target.0.name()
-    ))
-    .into_response()
+    back_to_user(
+        &state,
+        &headers,
+        &target,
+        &user_id,
+        "WebAuthn credential revoked.",
+        "success",
+    )
 }
 
 fn build_session_row(

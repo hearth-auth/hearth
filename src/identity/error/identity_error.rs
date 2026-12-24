@@ -18,6 +18,11 @@ pub enum IdentityError {
          deleted"
     )]
     RealmRestoreLost,
+    #[error(
+        "an import into this realm did not finish; run the same import again, or take the realm \
+         out of hearth.yaml, reload Hearth and delete the realm"
+    )]
+    RealmImportUnfinished,
     #[error("a realm with this name already exists")]
     DuplicateRealmName,
     #[error("user not found")]

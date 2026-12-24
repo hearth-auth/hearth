@@ -461,6 +461,20 @@ async fn an_admin_can_ask_for_a_test_email() {
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         resp.headers().get(header::LOCATION).expect("location"),
-        "/ui/admin/settings?flash=test_email_no_transport"
+        "/ui/admin/settings"
     );
+    let message = resp.headers().get(header::SET_COOKIE).expect("message");
+    let message = message.to_str().expect("text").split(';').next();
+    let request = Request::builder()
+        .uri("/ui/admin/settings")
+        .header(
+            header::COOKIE,
+            format!("{}; {}", admin_cookie(&rig), message.expect("cookie")),
+        )
+        .body(Body::empty())
+        .expect("request");
+    let page = rig.app.clone().oneshot(request).await.expect("answer");
+    let page = axum::body::to_bytes(page.into_body(), 1 << 22).await;
+    let page = String::from_utf8(page.expect("body").to_vec()).expect("utf-8");
+    assert!(page.contains("No email transport is configured"), "{page}");
 }

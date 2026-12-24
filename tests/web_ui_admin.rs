@@ -2435,6 +2435,54 @@ async fn console_edit_sets_the_clients_that_may_exchange_the_tokens_of_an_app() 
     assert_eq!(listed(), []);
 }
 
+fn shown_next(response: &axum::response::Response) -> String {
+    let cookies = response.headers().get_all(header::SET_COOKIE).iter();
+    let mut values =
+        cookies.filter_map(|line| line.to_str().ok()?.strip_prefix("hearth_ui_flash="));
+    let Some((text, rest)) = values.next().and_then(|value| value.split_once('.')) else {
+        return String::new();
+    };
+    let text = data_encoding::BASE64URL_NOPAD.decode(text.as_bytes());
+    let text = String::from_utf8(text.expect("base64")).expect("utf-8");
+    let kind = rest.split(';').next().unwrap_or_default();
+    format!("{kind}: {text}")
+}
+
+#[tokio::test]
+async fn a_failed_action_on_a_user_is_reported_as_a_failure() {
+    let rig = build_rig();
+    let user = rig.non_admin_user_id.as_uuid();
+    let nobody = uuid::Uuid::from_u128(7);
+    for (path, form, message) in [
+        (
+            format!("{user}/roles/assign"),
+            "role_id=x&scope=realm",
+            "error: Choose a role.",
+        ),
+        (
+            format!("{user}/reset-mfa-codes"),
+            "",
+            "error: This user has no MFA, so there are no recovery codes to reset.",
+        ),
+        (
+            format!("{user}/sessions/{nobody}/revoke"),
+            "",
+            "error: The session could not be revoked.",
+        ),
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/ui/admin/realms/acme/users/{path}"))
+            .header(header::COOKIE, admin_cookie(&rig, "csrf-act"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("{form}&_csrf=csrf-act&csrf=csrf-act")))
+            .expect("request");
+        let answer = rig.app.clone().oneshot(request).await.expect("answer");
+        assert_eq!(answer.status(), StatusCode::SEE_OTHER, "{path}");
+        assert_eq!(shown_next(&answer), message, "{path}");
+    }
+}
+
 async fn user_page(
     rig: &TestRig,
     user: &hearth::core::UserId,
@@ -2455,17 +2503,13 @@ async fn user_page(
         .expect("request");
     let response = rig.app.clone().oneshot(request).await.expect("response");
     let status = response.status();
-    let location = response
-        .headers()
-        .get(header::LOCATION)
-        .map(|v| v.to_str().expect("text").to_string())
-        .unwrap_or_default();
+    let message = shown_next(&response);
     let body = to_bytes(response.into_body(), 1024 * 1024)
         .await
         .expect("body");
     (
         status,
-        location,
+        message,
         String::from_utf8(body.to_vec()).expect("utf-8"),
     )
 }
@@ -2509,9 +2553,9 @@ async fn admin_edit_says_before_and_after_that_a_new_status_removes_unverified_s
     assert!(page.contains(notice), "the notice comes before the click");
 
     let activate = "email=reg%40acme.test&display_name=Registrant&status=Active";
-    let (status, location, _) = user_page(&rig, &user, Some(activate)).await;
+    let (status, message, _) = user_page(&rig, &user, Some(activate)).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    assert!(location.ends_with("?flash=sign_in_removed"), "{location}");
+    assert!(message.contains("send a password email"), "{message}");
     assert!(!rig
         .identity
         .has_password_credential(&rig.realm_id, &user)
@@ -2538,9 +2582,9 @@ async fn admin_edit_sets_a_password_for_a_user_who_has_none_and_replaces_nobody_
     assert!(page.contains("Choose another status"), "{page}");
 
     let activate = format!("{form}&status=Active&{password}");
-    let (status, location, _) = user_page(&rig, &user, Some(&activate)).await;
+    let (status, message, _) = user_page(&rig, &user, Some(&activate)).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    assert!(location.ends_with("?flash=sign_in_replaced"), "{location}");
+    assert!(message.contains("the new password is set"), "{message}");
     let set = CleartextPassword::from_string("set-by-an-administrator-1".to_string());
     assert!(rig
         .identity

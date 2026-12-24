@@ -123,33 +123,6 @@ fn an_import_refuses_a_realm_that_it_did_not_leave_unfinished() {
 }
 
 #[test]
-fn an_unfinished_import_that_an_administrator_opened_is_kept() {
-    let export = KeycloakImporter::parse(EXPORT.as_bytes()).expect("parse");
-    let portal = Portal::new();
-    portal.storage.arm(12, false);
-    assert!(importer(&portal).import_realm(&export, None).is_err());
-    portal.storage.arm(NEVER, true);
-    let realm = portal.engine.get_realm_by_name("acme").expect("read");
-    let realm = realm.expect("the unfinished realm").id().clone();
-    let open = UpdateRealmRequest {
-        status: Some(RealmStatus::Active),
-        ..UpdateRealmRequest::default()
-    };
-    portal.engine.update_realm(&realm, &open).expect("open");
-
-    let refused = importer(&portal).import_realm(&export, None);
-
-    assert!(
-        matches!(
-            refused,
-            Err(MigrationError::RealmExists { ref name }) if name == "acme"
-        ),
-        "{refused:?}"
-    );
-    assert!(portal.engine.get_realm(&realm).expect("read").is_some());
-}
-
-#[test]
 fn a_realm_of_an_unfinished_restore_takes_no_changes_that_an_import_makes() {
     let portal = Portal::new();
     let mut restore = RealmRestoreStart {
@@ -178,6 +151,44 @@ fn a_realm_of_an_unfinished_restore_takes_no_changes_that_an_import_makes() {
         } else {
             assert!(matches!(created, Err(IdentityError::RealmSuspended)));
         }
+    }
+}
+
+#[test]
+fn an_unfinished_import_is_not_activated_and_can_be_run_again_or_deleted() {
+    let export = KeycloakImporter::parse(EXPORT.as_bytes()).expect("parse");
+    for delete in [false, true] {
+        let portal = Portal::new();
+        portal.storage.arm(12, false);
+        assert!(importer(&portal).import_realm(&export, None).is_err());
+        portal.storage.arm(NEVER, true);
+        let engine = &portal.engine;
+        let realm = engine.get_realm_by_name("acme").expect("read");
+        let realm = realm.expect("the unfinished realm").id().clone();
+        let set = |status| {
+            let change = UpdateRealmRequest {
+                status: Some(status),
+                ..UpdateRealmRequest::default()
+            };
+            engine.update_realm(&realm, &change)
+        };
+
+        let activated = set(RealmStatus::Active);
+
+        assert!(
+            matches!(activated, Err(IdentityError::RealmImportUnfinished)),
+            "{activated:?}"
+        );
+        let kept = engine.get_realm(&realm).expect("read").expect("realm");
+        assert_eq!(kept.status(), RealmStatus::Suspended);
+        if delete {
+            set(RealmStatus::Archived).expect("archive");
+            engine.delete_realm(&realm).expect("delete");
+        }
+        let report = importer(&portal).import_realm(&export, None);
+        assert_eq!(report.expect("import again").users_imported, 2);
+        let live = engine.get_realm_by_name("acme").expect("read");
+        assert_eq!(live.expect("realm").status(), RealmStatus::Active);
     }
 }
 
