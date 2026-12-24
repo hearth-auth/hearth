@@ -1,5 +1,6 @@
 use hearth_test_support::cluster_fixture;
 use hearth_test_support::poll;
+use hearth_test_support::ports::free_port;
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -880,7 +881,7 @@ async fn held_new_follower(fail_first: bool) -> HeldNewFollower {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let tempdir = tempfile::tempdir().unwrap();
     let (ca_path, leafs) = cluster_fixture::generate_cluster_certs(tempdir.path(), 2);
-    let ports = cluster_fixture::pick_free_loopback_ports(2);
+    let ports = [free_port(), free_port()];
     let (release, held) = tokio::sync::watch::channel(false);
 
     let mut nodes = Vec::new();

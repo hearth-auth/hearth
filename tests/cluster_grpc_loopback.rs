@@ -1,4 +1,5 @@
 use hearth_test_support::poll;
+use hearth_test_support::ports::free_port;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -50,19 +51,6 @@ fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf,
     (ca_path, leafs)
 }
 
-fn pick_free_loopback_ports(n: usize) -> Vec<u16> {
-    use std::net::TcpListener;
-    let mut ports = Vec::with_capacity(n);
-    let mut listeners = Vec::with_capacity(n);
-    for _ in 0..n {
-        let l = TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0");
-        ports.push(l.local_addr().expect("local_addr").port());
-        listeners.push(l);
-    }
-    drop(listeners);
-    ports
-}
-
 async fn listening(addr: &str) {
     poll::eventually(Duration::from_secs(10), async || {
         tokio::net::TcpStream::connect(addr).await.map(drop)
@@ -85,7 +73,7 @@ impl TestCluster {
     async fn build_with_write_timeout(n: usize, write_timeout_ms: Option<u64>) -> Self {
         let tempdir = tempfile::tempdir().expect("tempdir");
         let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), n);
-        let ports = pick_free_loopback_ports(n);
+        let ports: Vec<u16> = (0..n).map(|_| free_port()).collect();
 
         let mut engines = Vec::with_capacity(n);
         let mut faults = Vec::with_capacity(n);

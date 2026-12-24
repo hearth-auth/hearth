@@ -1,13 +1,11 @@
 use hearth_test_support::poll;
+use hearth_test_support::ports::{free_port, free_port_pair};
 use hearth_test_support::server_output::ServerOutput;
 
 use std::fmt::Write as _;
-use std::hash::{DefaultHasher, Hash, Hasher};
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
@@ -39,107 +37,6 @@ impl Drop for Server {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn free_port_pair() -> u16 {
-    for _ in 0..100 {
-        let redirect = next_ports(2);
-        if is_free(redirect) && is_free(redirect + 1) {
-            return redirect + 1;
-        }
-    }
-    panic!("no free port pair below the ephemeral range on 127.0.0.1");
-}
-
-fn free_port() -> u16 {
-    for _ in 0..100 {
-        let port = next_ports(1);
-        if is_free(port) {
-            return port;
-        }
-    }
-    panic!("no free port below the ephemeral range on 127.0.0.1");
-}
-
-fn is_free(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
-}
-
-const LOWEST_TEST_PORT: u16 = 20_000;
-
-fn next_ports(count: u16) -> u16 {
-    static FIRST: OnceLock<u32> = OnceLock::new();
-    static USED: AtomicU32 = AtomicU32::new(0);
-    let first = FIRST.get_or_init(|| {
-        let span = u32::from(ephemeral_low().saturating_sub(LOWEST_TEST_PORT));
-        assert!(
-            span >= 1_000,
-            "fewer than 1,000 ports below the ephemeral range"
-        );
-        let run = std::env::var("NEXTEST_RUN_ID").unwrap_or_default();
-        let slot = std::env::var("NEXTEST_TEST_GLOBAL_SLOT")
-            .map_or(0, |slot| slot.parse().expect("a slot number"));
-        first_port_offset(&run, slot, span)
-    });
-    let used = USED.fetch_add(u32::from(count), Ordering::Relaxed);
-    assert!(
-        used + u32::from(count) <= PORTS_PER_TEST,
-        "this test needs more than its {PORTS_PER_TEST} ports; the next ones belong to the test \
-         beside it: split it"
-    );
-    LOWEST_TEST_PORT + u16::try_from(first + used).expect("offset is below span")
-}
-
-const PORTS_PER_TEST: u32 = 100;
-
-fn first_port_offset(run: &str, slot: u32, span: u32) -> u32 {
-    let mut hasher = DefaultHasher::new();
-    run.hash(&mut hasher);
-    let blocks = span / PORTS_PER_TEST;
-    let first = u32::try_from(hasher.finish() % u64::from(blocks)).expect("a block number");
-    (first + slot) % blocks * PORTS_PER_TEST
-}
-
-#[test]
-fn tests_that_run_together_take_their_ports_from_different_blocks() {
-    let span = 12_768;
-    let mut offsets: Vec<u32> = (0..64).map(|s| first_port_offset("run", s, span)).collect();
-    offsets.sort_unstable();
-    for pair in offsets.windows(2) {
-        assert!(pair[1] - pair[0] >= PORTS_PER_TEST, "{offsets:?}");
-    }
-    assert!(offsets[63] + PORTS_PER_TEST <= span, "{offsets:?}");
-}
-
-fn ephemeral_low() -> u16 {
-    std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
-        .ok()
-        .and_then(|range| range.split_whitespace().next()?.parse().ok())
-        .unwrap_or(32_768)
-}
-
-#[test]
-fn node_ports_come_from_below_the_ephemeral_range() {
-    let low = ephemeral_low();
-    let mut ports = Vec::new();
-    for _ in 0..3 {
-        let port = free_port_pair();
-        ports.extend([port - 1, port, free_port()]);
-    }
-    for port in &ports {
-        assert!(
-            *port < low,
-            "port {port} is in the ephemeral range (from {low}): {ports:?}"
-        );
-    }
-    let mut distinct = ports.clone();
-    distinct.sort_unstable();
-    distinct.dedup();
-    assert_eq!(
-        distinct.len(),
-        ports.len(),
-        "every node port is different: {ports:?}"
-    );
 }
 
 fn write_certs(dir: &Path) -> String {
