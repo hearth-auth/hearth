@@ -64,7 +64,7 @@ A move out of a realm that is in use is refused by the server. When somebody res
 
 ### When a command is interrupted
 
-The server works in rounds of at most 100 users, and the command calls it again until everybody is done. When the command or the server stops, run the same command again: it goes on where it stopped. A user is never moved or copied twice.
+The server works in rounds of at most 100 users, and the command calls it again until everybody is done. When the command or the server stops, run the same command again: it goes on where it stopped. A user is never moved or copied twice. Until that run is finished, do not change the users in the destination realm: a copy that was not complete is removed and written again.
 
 Until the move of a user is complete, the account in the source realm is the account. It is deleted only when the account and the access of the user are in the destination realm. When a write fails, or somebody changed the user in the source realm during the copy, Hearth removes the unfinished copy from the destination realm and names the user with the reason. An account that was already in the destination realm is never changed. This also applies when the destination organization is suspended or full. When a restore of the source or the destination realm did not finish, the command is refused until the restore is finished or the realm is unsuspended.
 
