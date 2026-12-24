@@ -179,8 +179,9 @@ impl SstFiles {
         let mut bytes = 0;
         let entries = KMergeIter::new(&oldest_first).map(|entry| {
             let (key, value) = entry?;
+            bytes += key.key().len();
             if let MemtableValue::Data(data) = &value {
-                bytes += key.key().len() + data.len();
+                bytes += data.len();
             }
             if bytes >= BYTES_BETWEEN_LOOKS {
                 bytes = 0;

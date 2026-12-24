@@ -322,7 +322,7 @@ pub trait StorageEngine: Send + Sync {
         false
     }
 
-    fn is_half_of_the_disk_reserve_used(&self) -> bool {
+    fn is_a_quarter_of_the_disk_reserve_used(&self) -> bool {
         false
     }
 

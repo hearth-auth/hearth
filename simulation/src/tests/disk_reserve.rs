@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use hearth::audit::{AuditAction, AuditEngine, CreateAuditEvent, EmbeddedAuditEngine};
 use hearth::cluster::{ClusterEngine, ClusterStorageAdapter};
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp};
 use hearth::storage::{
@@ -267,6 +268,96 @@ fn a_merge_leaves_half_of_the_reserve_for_what_ends_access() {
         volume.faults.room.store(u64::MAX, Ordering::SeqCst);
         assert!(volume.engine.compact_ssts(3).expect("space again") > 2);
     }
+}
+
+#[test]
+fn a_merge_without_the_oldest_file_stops_too_when_it_copies_deletions() {
+    let realm = RealmId::generate();
+    let volume = Volume::new();
+    let key = |file: u32, n: u32| format!("{:0>200}", file * 10_000 + n).into_bytes();
+    for n in 0..30_000 {
+        volume.engine.put(&realm, &key(9, n), b"row").expect("put");
+    }
+    volume.engine.flush_memtable().expect("flush");
+    volume.engine.compact_ssts(1).expect("one old file");
+    for file in 0..12 {
+        for n in 0..3_000 {
+            volume.engine.delete(&realm, &key(file, n)).expect("delete");
+        }
+        volume.engine.flush_memtable().expect("flush");
+    }
+    let before = ssts(&volume);
+    volume.faults.room.store(RESERVE / 2 + 1, Ordering::SeqCst);
+
+    let merged = volume.engine.compact_partial();
+
+    assert!(matches!(merged, Err(StorageError::DiskFull)), "{merged:?}");
+    assert_eq!(ssts(&volume), before);
+    let left = volume.faults.room.load(Ordering::SeqCst);
+    let between_two_looks = 5 << 18;
+    assert!(
+        left + between_two_looks > RESERVE / 2,
+        "{left} bytes are left"
+    );
+    assert_a_sign_out_is_stored(&volume, &realm, RESERVE / 2 + 1);
+}
+
+#[test]
+fn a_prune_that_stopped_for_space_goes_on_after_a_merge() {
+    const EVENTS: u64 = 4_000;
+    let realm = RealmId::generate();
+    let volume = Volume::new();
+    let audit = EmbeddedAuditEngine::new(
+        Arc::clone(&volume.engine) as Arc<dyn StorageEngine>,
+        Arc::clone(&volume.clock) as Arc<dyn Clock>,
+    );
+    let event = CreateAuditEvent {
+        realm_id: realm.clone(),
+        actor: "admin".to_string(),
+        action: AuditAction::UserCreated,
+        resource_type: "user".to_string(),
+        resource_id: "x".repeat(200),
+        metadata: None,
+    };
+    for _ in 0..EVENTS {
+        audit.append(&event).expect("append");
+    }
+    volume.engine.flush_memtable().expect("flush");
+    volume.engine.compact_ssts(1).expect("merge");
+    let others = VOLUME - used(&volume.config.data_dir) - RESERVE * 7 / 8;
+    let look = || {
+        let free = volume.free() - others;
+        volume.faults.free_space.store(free, Ordering::SeqCst);
+        volume.clock.advance(1_000_000);
+        free
+    };
+
+    let mut stops = 0;
+    let mut left = EVENTS;
+    while left > 0 {
+        let free = look();
+        {
+            let _ending = ending_access();
+            volume
+                .store
+                .put(&realm, b"revoked", &[1; VALUE])
+                .expect("a sign-out");
+        }
+        match audit.prune_oldest(&realm, 100) {
+            Ok(_) => left = audit.count_events(&realm).expect("count"),
+            Err(e) => {
+                stops += 1;
+                assert!(stops < 40, "stuck at {left} events with {free} bytes: {e}");
+                volume.engine.flush_memtable().expect("flush");
+                let merged = volume.engine.compact_ssts(2);
+                assert!(
+                    matches!(merged, Ok(2..)),
+                    "after a prune that stopped at {free}: {merged:?}"
+                );
+            }
+        }
+    }
+    assert!(stops > 0, "the prune never stopped");
 }
 
 #[test]
