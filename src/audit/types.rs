@@ -218,6 +218,9 @@ impl AuditAction {
                 | Self::ProtectedResourceDeleted
                 | Self::MfaDisabled
                 | Self::WebhookDeleted
+                | Self::SessionEvicted
+                | Self::AuditLogPruned
+                | Self::Cleanup
         )
     }
 

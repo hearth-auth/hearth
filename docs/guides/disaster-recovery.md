@@ -418,6 +418,7 @@ so that a full disk does not fence the WAL.
 | Disabling or deleting a user; suspending or deleting a realm | Other changes to a user, a realm or a setting, and a new password. If a password is known to somebody else, disable the account or end its sessions |
 | Suspending, revoking or deleting an agent; archiving a client | Granting a role or a permission |
 | Removing a role, a member, a passkey, a provider or a webhook; an update that only takes permissions, scopes or exchange clients away | |
+| Audit retention, and the regular removal of expired sessions, codes and tokens | |
 
 Flushing and compaction are never refused.
 

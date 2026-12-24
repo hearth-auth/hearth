@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::audit::Actor;
+use crate::audit::{Actor, CreateAuditEvent};
 use crate::cluster::test_fs::TestFs;
 use crate::cluster::{ClusterEngine, ClusterStorageAdapter};
 use crate::core::{AgentId, IdpId, InvitationId};
@@ -25,6 +25,7 @@ struct World {
     fs: Arc<TestFs>,
     storage: Arc<dyn StorageEngine>,
     clock: Arc<FakeClock>,
+    audit: Arc<dyn AuditEngine>,
     engine: EmbeddedIdentityEngine,
     realm: RealmId,
 }
@@ -40,8 +41,10 @@ impl World {
         let single = ClusterEngine::single_node(Arc::new(store.expect("open")));
         let storage =
             Arc::new(ClusterStorageAdapter::new(Arc::new(single))) as Arc<dyn StorageEngine>;
-        let audit =
-            EmbeddedAuditEngine::new(Arc::clone(&storage), Arc::clone(&clock) as Arc<dyn Clock>);
+        let audit = Arc::new(EmbeddedAuditEngine::new(
+            Arc::clone(&storage),
+            Arc::clone(&clock) as Arc<dyn Clock>,
+        )) as Arc<dyn AuditEngine>;
         let engine = EmbeddedIdentityEngine::new(
             Arc::clone(&storage),
             Arc::clone(&clock) as Arc<dyn Clock>,
@@ -49,7 +52,7 @@ impl World {
                 credential: CredentialConfig::fast_for_testing(),
                 ..IdentityConfig::default()
             },
-            Arc::new(audit) as Arc<dyn AuditEngine>,
+            Arc::clone(&audit),
         )
         .expect("engine")
         .with_hibp_transport(Arc::new(NeverPwnedStub));
@@ -59,6 +62,7 @@ impl World {
             fs,
             storage,
             clock,
+            audit,
             engine,
             realm,
         }
@@ -798,4 +802,56 @@ fn every_call_that_ends_access_is_tried_on_an_almost_full_disk() {
         .filter(|name| !tried.contains(&format!("removal(\"{name}\"")))
         .collect();
     assert!(missing.is_empty(), "not tried: {missing:?}");
+}
+
+#[test]
+fn the_jobs_that_free_space_run_on_an_almost_full_disk() {
+    let w = World::new();
+    let config = RealmConfig {
+        idle_timeout_secs: Some(60),
+        ..RealmConfig::default()
+    };
+    let request = CreateRealmRequest {
+        name: "idle".to_string(),
+        config: Some(config),
+    };
+    let realm = w.engine.create_realm(&request).expect("realm").id().clone();
+    let user = create_test_user(&w.engine, &realm).id().clone();
+    let context = SessionContext::default();
+    let session = w.engine.create_session(&realm, &user, &context);
+    let session = session.expect("session").id().clone();
+    let stored = w.audit.count_events(&realm).expect("count");
+    assert!(stored > 1, "{stored} events to prune");
+
+    w.clock.advance(120_000_000);
+    w.set_free_space(ALMOST_FULL);
+    let refused = w.engine.create_session(&realm, &user, &context);
+    assert!(is_refused_for_space(&refused.expect_err("a new session")));
+
+    let swept = w.engine.sweep_expired(&realm).expect("sweep");
+    assert_eq!((swept.sessions_evicted, swept.errors), (1, 0));
+    let live = w.engine.get_session(&realm, &session).expect("read");
+    assert!(
+        live.is_none_or(|s| s.is_revoked()),
+        "the idle session ended"
+    );
+
+    let before = w.audit.count_events(&realm).expect("count");
+    assert_eq!(before, stored + 2, "the end of the session and the sweep");
+    let pruned = CreateAuditEvent {
+        realm_id: realm.clone(),
+        actor: "admin".to_string(),
+        action: AuditAction::AuditLogPruned,
+        resource_type: "audit_log".to_string(),
+        resource_id: realm.as_uuid().to_string(),
+        metadata: None,
+    };
+    w.audit.append(&pruned).expect("who pruned is recorded");
+    let deleted = w.audit.prune_oldest(&realm, stored).expect("prune");
+    assert_eq!(deleted, stored);
+    assert_eq!(w.audit.count_events(&realm).expect("count"), 3);
+    assert!(w
+        .audit
+        .verify_integrity(&realm, None, None)
+        .expect("verify"));
 }
