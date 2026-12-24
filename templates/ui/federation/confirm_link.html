@@ -44,7 +44,7 @@
     {% endif %}
     {% let proof_id = "link" %}
     {% include "ui/account/_second_factor_fields.html" %}
-    <button type="submit" class="btn-ember w-full">{% if proven_by_mail %}Connect account{% else %}Link account{% endif %}</button>
+    <button type="submit" class="w-full btn-ember rounded px-4 py-2.5 text-sm font-semibold">{% if proven_by_mail %}Connect account{% else %}Link account{% endif %}</button>
   </form>
   {% endif %}
   {% endif %}
