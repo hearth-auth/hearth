@@ -168,6 +168,7 @@ impl IncomingRpcDispatch for FakeDispatch {
             signing_key: crate::cluster::SigningKeyCheck::Unwrapped,
             store_digest: None,
             holds_raft_log: None,
+            settings: None,
         })
     }
 
@@ -489,6 +490,7 @@ async fn get_node_info_answers_only_a_peer_that_passes_the_identity_checks() {
             signing_key: crate::cluster::SigningKeyCheck::Unwrapped,
             store_digest: None,
             holds_raft_log: None,
+            settings: None,
         })
     );
 

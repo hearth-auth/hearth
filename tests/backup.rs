@@ -2036,6 +2036,7 @@ async fn restore_carries_identity_providers_and_their_federation_links() {
         portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
+        disabled: false,
         allow_new_users: false,
         apple: None,
         created_at: hearth::core::Timestamp::from_micros(1),
@@ -2276,7 +2277,11 @@ async fn restore_carries_invitations_that_still_redeem() {
 
     let membership = dst
         .identity()
-        .accept_invitation(&restored_realm, &token)
+        .accept_invitation(
+            &restored_realm,
+            &token,
+            &hearth_test_support::common::new_member(),
+        )
         .expect(
             "the invitation link must still redeem after the restore — the token index is what it \
              resolves through",
@@ -3377,6 +3382,7 @@ fn mint_update_ra_token(
                 .access_generation(realm, user)
                 .expect("access generation"),
             false,
+            None,
             None,
             now,
         )

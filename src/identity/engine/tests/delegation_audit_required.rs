@@ -207,3 +207,48 @@ fn a_delegation_whose_audit_write_fails_issues_no_token() {
         "no delegation grant is stored for a token that was not issued"
     );
 }
+
+#[test]
+fn a_sign_in_over_an_old_one_deletes_its_rows_with_and_without_the_audit_event() {
+    for refused in [AuditAction::AgentDelegation, AuditAction::SessionCreated] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = Arc::new(
+            EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf()))
+                .expect("open"),
+        ) as Arc<dyn StorageEngine>;
+        let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+        let audit = Arc::new(RefusesOneAction {
+            inner: Arc::new(EmbeddedAuditEngine::new(
+                Arc::clone(&storage),
+                Arc::clone(&clock) as Arc<dyn Clock>,
+            )),
+            action: refused,
+        });
+        let config = IdentityConfig {
+            credential: CredentialConfig::fast_for_testing(),
+            ..IdentityConfig::default()
+        };
+        let engine = EmbeddedIdentityEngine::new(Arc::clone(&storage), clock, config, audit)
+            .expect("engine");
+        let realm = create_test_realm(&engine);
+        let user = create_test_user(&engine, &realm);
+        let sign_in = |replaces| {
+            let context = SessionContext {
+                replaces,
+                ..SessionContext::default()
+            };
+            engine
+                .create_session(&realm, user.id(), &context)
+                .expect("sign in")
+        };
+        let old = sign_in(None);
+        let row = keys::encode_live_session(old.id());
+        assert!(storage.get(&realm, &row).expect("read").is_some());
+
+        let new = sign_in(Some((old.id().clone(), realm.clone())));
+
+        assert_eq!(storage.get(&realm, &row).expect("read"), None);
+        let live = |session| engine.get_session(&realm, session).expect("read").is_some();
+        assert_eq!((live(old.id()), live(new.id())), (false, true));
+    }
+}

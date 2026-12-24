@@ -347,40 +347,34 @@ impl EmbeddedIdentityEngine {
         jti: &str,
         assertion_exp: i64,
     ) -> Result<(), IdentityError> {
-        let jti_key = keys::encode_jwt_bearer_jti(jti);
-        let lock = self.jwt_bearer_jti_lock(realm_id);
-        let _guard = lock.hold();
-
-        if self
+        let used_before_the_shared_store = self
             .storage
-            .put_if_absent(realm_id, &jti_key, &assertion_exp.to_be_bytes())
+            .get(realm_id, &keys::encode_jwt_bearer_jti(jti))
             .map_err(Self::storage_err)?
+            .is_some();
+        if used_before_the_shared_store
+            || !self.claim_assertion_jti(realm_id, jti, assertion_exp)?
         {
-            return Ok(());
+            return Err(IdentityError::JwtBearerAssertionInvalid {
+                reason: "assertion jti has already been used (replay)".to_string(),
+            });
         }
-        if let Some(stored) = self
-            .storage
-            .get(realm_id, &jti_key)
-            .map_err(Self::storage_err)?
-        {
-            let bytes: [u8; 8] =
-                stored
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| IdentityError::Internal {
-                        reason: format!("JTI entry has unexpected length {}", stored.len()),
-                    })?;
-            let stored_exp = i64::from_be_bytes(bytes);
-            let now_secs = self.clock.now().as_micros() / 1_000_000;
-            if now_secs <= stored_exp.saturating_add(CLOCK_SKEW_SECS) {
-                return Err(IdentityError::JwtBearerAssertionInvalid {
-                    reason: "assertion jti has already been used (replay)".to_string(),
-                });
-            }
-        }
-        self.storage
-            .put(realm_id, &jti_key, &assertion_exp.to_be_bytes())
-            .map_err(Self::storage_err)?;
         Ok(())
+    }
+
+    pub(super) fn claim_assertion_jti(
+        &self,
+        realm_id: &RealmId,
+        jti: &str,
+        assertion_exp: i64,
+    ) -> Result<bool, IdentityError> {
+        let expires_at = assertion_exp.saturating_add(CLOCK_SKEW_SECS);
+        self.storage
+            .put_if_absent(
+                realm_id,
+                &keys::encode_client_assertion_jti(jti),
+                &expires_at.to_le_bytes(),
+            )
+            .map_err(Self::storage_err)
     }
 }

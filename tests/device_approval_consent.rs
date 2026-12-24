@@ -439,3 +439,33 @@ async fn a_device_approved_from_an_unproved_session_gets_an_unproved_session() {
         "the device proved nothing the approving session did not"
     );
 }
+
+#[tokio::test]
+async fn approving_wrong_codes_counts_like_any_other_wrong_code() {
+    use hearth::abuse::device_approval::{DeviceApprovalConfig, DeviceApprovalGuard};
+    use hearth::abuse::shaper::ShaperConfig;
+    let mut rig = rig();
+    rig.state = rig
+        .state
+        .with_device_approval_guard(Arc::new(DeviceApprovalGuard::with_config(
+            DeviceApprovalConfig {
+                shaper: ShaperConfig {
+                    ip_rps: None,
+                    realm_rps: None,
+                },
+                ..DeviceApprovalConfig::default()
+            },
+        )));
+    let mut answers = Vec::new();
+    for n in 0..6 {
+        let (status, _, _) = rig
+            .post(&format!("user_code=WRNGCD{n}{n}&decision=approve"))
+            .await;
+        answers.push(status);
+    }
+    assert_eq!(
+        answers.last(),
+        Some(&StatusCode::TOO_MANY_REQUESTS),
+        "{answers:?}"
+    );
+}

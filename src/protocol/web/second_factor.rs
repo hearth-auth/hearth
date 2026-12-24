@@ -13,12 +13,12 @@ use crate::identity::{
     Realm, RequiredAction, SecondFactor, SessionContext, SignInMethod, SignInStep, User,
 };
 use crate::protocol::audit_log::signing_in;
-use crate::protocol::client_info::{build_session_context, PeerAddr};
+use crate::protocol::client_info::PeerAddr;
 
 use super::auth::{
     clear_mfa_pending_cookie, cookie_value_from_headers, issue_auth_cookies,
-    issue_mfa_pending_cookie_after, live_pending_sign_in, revoke_prior_session_cookie, FirstFactor,
-    IssuedCookies, MfaPending, MFA_PENDING_COOKIE,
+    issue_mfa_pending_cookie_after, live_pending_sign_in, FirstFactor, MfaPending,
+    MFA_PENDING_COOKIE,
 };
 use super::handlers::{append_cookie, OtpFactor, PasskeyLoginCompleteBody};
 use super::templates::{render, Flash};
@@ -467,7 +467,7 @@ pub async fn mfa_passkey_challenge_complete(
         Err(resp) => return resp,
     };
 
-    let client = build_session_context(&headers, peer_addr, &state.trusted_proxies);
+    let client = super::required_action::client_context(&state, &headers, peer_addr);
     let ip = client.limit_address.as_deref();
     let result =
         match verify_passkey_assertion(&state, &headers, ip, realm.id(), user.id(), &body).await {
@@ -525,7 +525,6 @@ pub async fn mfa_passkey_challenge_complete(
         return response;
     }
 
-    revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
     start_passkey_mfa_session(&state, &realm, &user, &pending, &session_ctx, secure).await
 }
 
@@ -591,15 +590,12 @@ async fn start_passkey_mfa_session(
         .await
     {
         Ok(session) => {
-            let IssuedCookies {
-                session_cookie,
-                csrf_cookie,
-            } = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
+            let cookies =
+                issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
             state.set_current_realm(realm.id().clone());
             let location = pending.return_to.as_deref().unwrap_or("/ui");
             let mut response = Json(serde_json::json!({ "redirect": location })).into_response();
-            append_cookie(&mut response, &session_cookie);
-            append_cookie(&mut response, &csrf_cookie);
+            cookies.append_to(&mut response, secure);
             append_cookie(&mut response, &clear_mfa_pending_cookie(secure));
             append_cookie(
                 &mut response,

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
@@ -189,20 +190,33 @@ async fn caller(headers: &HeaderMap, state: &AppState) -> Result<(RealmId, Calle
     Ok((realm_id, Caller::Person(decider)))
 }
 
-async fn person(
-    headers: &HeaderMap,
-    state: &AppState,
-) -> Result<(RealmId, ApprovalDecider), Refusal> {
-    match caller(headers, state).await? {
-        (realm_id, Caller::Person(decider)) => Ok((realm_id, decider)),
-        (_, Caller::Agent(_)) => Err((
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": "forbidden",
-                "error_description": "only a user can use this endpoint"
-            })),
-        )
-            .into_response()),
+struct AgentCall(RealmId, Arc<TokenClaims>);
+
+impl FromRequestParts<Arc<AppState>> for AgentCall {
+    type Rejection = Refusal;
+
+    async fn from_request_parts(parts: &mut Parts, state: &Arc<AppState>) -> Result<Self, Refusal> {
+        token_claims(&parts.headers, state).map(|(realm_id, claims)| Self(realm_id, claims))
+    }
+}
+
+struct Person(RealmId, ApprovalDecider);
+
+impl FromRequestParts<Arc<AppState>> for Person {
+    type Rejection = Refusal;
+
+    async fn from_request_parts(parts: &mut Parts, state: &Arc<AppState>) -> Result<Self, Refusal> {
+        match caller(&parts.headers, state).await? {
+            (realm_id, Caller::Person(decider)) => Ok(Self(realm_id, decider)),
+            (_, Caller::Agent(_)) => Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "forbidden",
+                    "error_description": "only a user can use this endpoint"
+                })),
+            )
+                .into_response()),
+        }
     }
 }
 
@@ -214,14 +228,10 @@ fn answer(result: Result<ApprovalRequest, IdentityError>) -> axum::response::Res
 }
 
 async fn create_approval_request(
+    AgentCall(realm_id, claims): AgentCall,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<CreateApprovalRequestBody>,
 ) -> axum::response::Response {
-    let (realm_id, claims) = match token_claims(&headers, &state) {
-        Ok(found) => found,
-        Err(refusal) => return refusal,
-    };
     if claims.act.is_none() {
         return (
             StatusCode::FORBIDDEN,
@@ -252,14 +262,10 @@ async fn create_approval_request(
 }
 
 async fn list_approval_requests(
+    Person(realm_id, decider): Person,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(params): Query<ListQuery>,
 ) -> axum::response::Response {
-    let (realm_id, decider) = match person(&headers, &state).await {
-        Ok(found) => found,
-        Err(refusal) => return refusal,
-    };
     let user_id = match &decider {
         ApprovalDecider::User(id) => Some(id),
         ApprovalDecider::AgentAdmin(_) => None,
@@ -315,15 +321,11 @@ async fn get_approval_request(
 }
 
 async fn approve_approval_request(
+    Person(realm_id, decider): Person,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     body: Option<Json<ApproveBody>>,
 ) -> axum::response::Response {
-    let (realm_id, decider) = match person(&headers, &state).await {
-        Ok(found) => found,
-        Err(refusal) => return refusal,
-    };
     let ttl = body.and_then(|b| b.capability_ttl_secs);
     answer(
         state
@@ -334,15 +336,11 @@ async fn approve_approval_request(
 }
 
 async fn deny_approval_request(
+    Person(realm_id, decider): Person,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     body: Option<Json<DenyBody>>,
 ) -> axum::response::Response {
-    let (realm_id, decider) = match person(&headers, &state).await {
-        Ok(found) => found,
-        Err(refusal) => return refusal,
-    };
     let reason = body.and_then(|b| b.0.reason);
     answer(
         state

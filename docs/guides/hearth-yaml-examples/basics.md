@@ -133,7 +133,7 @@ realms:
 - All `password_policy` fields are optional; omit any you don't need.
 - `not_username` and `not_email` perform case-insensitive substring checks.
 - `history_depth` stores Argon2id hashes of previous passwords — it does not store plaintext.
-- `max_age_days` forces a password-reset flow; it does not lock the account.
+- `max_age_days`: a sign-in with an older password leads to the page that sets a new one; it does not lock the account.
 
 ---
 
@@ -184,7 +184,7 @@ Valid `registration.mode` values:
 |-------|----------|
 | `disabled` | No self-registration; admins create users (default) |
 | `open` | Anyone may register |
-| `invite_only` | Must present a valid organization invitation |
+| `invite_only` | Must present a valid organization invitation, which also adds the user to the organization |
 | `domain_restricted` | Email must match `allowed_domains` |
 
 For `domain_restricted`, add:

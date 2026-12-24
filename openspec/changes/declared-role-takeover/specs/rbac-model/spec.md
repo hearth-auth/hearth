@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A declared role does not change a role made by hand
-When `hearth.yaml` declares a role whose name belongs to a role made by hand, Hearth SHALL take that role over only if it is active, has the same scope kind and grants the same permissions, those of its parents included. A role that left the file and was then changed by hand SHALL count as made by hand. A built-in role MAY always be declared.
+When `hearth.yaml` declares a role whose name belongs to a role made by hand, Hearth SHALL take that role over only if it is active, has the same scope kind and grants the same permissions, those of its parents included. A role that left the file and was then changed by hand SHALL count as made by hand. The file SHALL NOT declare a built-in role.
 
 #### Scenario: Other permissions
 - **WHEN** the file declares `cashier` with `payments.refund`, and somebody has made a role `cashier` without it
@@ -24,7 +24,7 @@ Hearth SHALL apply the rest of the file when it does not take a role over, and S
 
 #### Scenario: A start with such a role
 - **WHEN** a single server starts with a file whose role `cashier` meets a different role made by hand
-- **THEN** the start stops with a message that names `roles.cashier`, and the other roles of the file are stored
+- **THEN** the server starts and says that the file is not applied, its log names `roles.cashier`, and the other roles of the file are stored
 
 ### Requirement: What the file builds on a role waits for that role
 Hearth SHALL apply a declared role only after every parent that the same file declares is applied in the same run, whatever their order in the file. A role that still waits at the end SHALL stay as it was and SHALL be reported as a failure that names the parent. Hearth SHALL NOT create a declared seed user while a role of that user that the file declares is not applied, and SHALL report the user.
@@ -38,5 +38,5 @@ Hearth SHALL apply a declared role only after every parent that the same file de
 - **THEN** both are applied in one run
 
 #### Scenario: A parent that the file does not declare
-- **WHEN** a declared role names a parent that exists but is not in the file
-- **THEN** the role inherits from that parent
+- **WHEN** a declared role names a built-in role as its parent, and the file does not declare that role
+- **THEN** the role inherits from the built-in role

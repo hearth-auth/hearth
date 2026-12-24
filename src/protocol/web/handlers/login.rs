@@ -11,17 +11,14 @@ use serde::Deserialize;
 use crate::abuse::runtime::PreAuthVerdict;
 use crate::audit::Actor;
 use crate::core::FormSecret;
-use crate::identity::Realm;
 use crate::identity::{
     admin_gate, gate, CleartextPassword, IdentityError, KdfGateError, SessionContext,
 };
+use crate::identity::{Realm, User};
 use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
-use super::super::auth::{
-    issue_auth_cookies, issue_mfa_pending_cookie, revoke_prior_session_cookie, sanitize_return_to,
-    IssuedCookies,
-};
+use super::super::auth::{issue_auth_cookies, issue_mfa_pending_cookie, sanitize_return_to};
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
 use super::dashboard::append_cookie;
@@ -64,7 +61,6 @@ pub(super) struct LoginTemplate {
     show_totp: bool,
     totp_action: String,
     recovery_code_url: String,
-    resend_verification_url: Option<String>,
     pub(super) new_magic_link_url: Option<String>,
     reload_url: Option<String>,
     federation_buttons: Vec<FederationButton>,
@@ -127,7 +123,6 @@ impl LoginTemplate {
             show_totp: false,
             totp_action: "/ui/mfa-challenge".to_string(),
             recovery_code_url: "/ui/mfa-recovery".to_string(),
-            resend_verification_url: None,
             new_magic_link_url: None,
             reload_url: None,
             federation_buttons: Vec::new(),
@@ -510,6 +505,29 @@ impl LoginRenderCtx {
     }
 }
 
+async fn send_new_verification_link(
+    state: &Arc<WebState>,
+    realm: &Realm,
+    user: &User,
+    action_prefix: &str,
+) {
+    match state
+        .identity
+        .request_verification_link(realm.id(), user.id(), false)
+        .await
+    {
+        Ok(Some(token)) => super::register::send_verification_email_off_path(
+            state,
+            realm,
+            user.email().to_string(),
+            &token,
+            &format!("{action_prefix}/verify-email"),
+        ),
+        Ok(None) | Err(IdentityError::RateLimited) => {}
+        Err(e) => tracing::warn!(error = %e, "login: no verification mail sent"),
+    }
+}
+
 struct PreparedLogin {
     realm: Realm,
     render_ctx: LoginRenderCtx,
@@ -521,6 +539,8 @@ struct PreparedLogin {
     captcha_pending: bool,
 }
 
+const REFUSED_SIGN_IN_STEP: std::time::Duration = std::time::Duration::from_millis(500);
+
 async fn login_submit_gated(
     state: Arc<WebState>,
     headers: HeaderMap,
@@ -528,6 +548,7 @@ async fn login_submit_gated(
     source: RealmSource,
     peer_addr: SocketAddr,
 ) -> Response {
+    let started = tokio::time::Instant::now();
     let prepared = match login_prepare(&state, &headers, &form, source, peer_addr).await {
         Ok(prepared) => prepared,
         Err(response) => return response,
@@ -555,12 +576,25 @@ async fn login_submit_gated(
         gate().admitted(finish).await
     };
     match gated {
-        Ok(response) => response,
+        Ok(response) => {
+            if response.status() == StatusCode::UNAUTHORIZED {
+                wait_for_the_next_step(started).await;
+            }
+            response
+        }
         Err(KdfGateError::Overloaded { retry_after }) => {
             kdf_shed_html_response(&shed_state, retry_after, Some(retry_url))
         }
         Err(KdfGateError::Join(_)) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+async fn wait_for_the_next_step(started: tokio::time::Instant) {
+    let mut answer_at = started + REFUSED_SIGN_IN_STEP;
+    while answer_at < tokio::time::Instant::now() {
+        answer_at += REFUSED_SIGN_IN_STEP;
+    }
+    tokio::time::sleep_until(answer_at).await;
 }
 
 async fn login_prepare(
@@ -579,7 +613,7 @@ async fn login_prepare(
             .get(header::ACCEPT_LANGUAGE)
             .and_then(|v| v.to_str().ok()),
     );
-    let session_ctx = build_session_context(headers, peer_addr, &state.trusted_proxies);
+    let session_ctx = super::required_action::client_context(state, headers, peer_addr);
 
     let (realm, action_prefix) = match resolve_for_source(state, source, true).await {
         Ok(PreAuthRealm {
@@ -730,9 +764,10 @@ async fn login_finish(
     }
 
     if user.status() == crate::identity::UserStatus::PendingVerification {
+        send_new_verification_link(&state, &realm, &user, &render_ctx.action_prefix).await;
         return render_ctx.error_page(
-            "Your email is not verified yet. Check your inbox (or the server \
-             logs) for the verification link and click it before signing in.",
+            "Your email is not verified yet. Open the link in our latest mail, then sign in. \
+             We send a new link with your sign-in, at most once an hour.",
             StatusCode::FORBIDDEN,
             Some(&email),
         );
@@ -770,8 +805,6 @@ async fn login_finish(
         state.set_current_realm(realm.id().clone());
         return ra_response;
     }
-
-    revoke_prior_session_cookie(&state.identity, &headers, &state.cookie_secret).await;
 
     start_login_session(
         &state,
@@ -956,17 +989,14 @@ async fn start_login_session(
         .await
     {
         Ok(session) => {
-            let IssuedCookies {
-                session_cookie,
-                csrf_cookie,
-            } = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
+            let cookies =
+                issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
 
             state.set_current_realm(realm.id().clone());
 
             let location = render_ctx.return_to.as_deref().unwrap_or("/ui");
             let mut response = Redirect::to(location).into_response();
-            append_cookie(&mut response, &session_cookie);
-            append_cookie(&mut response, &csrf_cookie);
+            cookies.append_to(&mut response, secure);
             append_cookie(
                 &mut response,
                 &super::auth::last_realm_cookie(

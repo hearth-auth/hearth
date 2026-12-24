@@ -6,6 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
+use crate::audit::{Actor, AuditContext};
 use crate::core::{FormSecret, RealmId, UserId};
 use crate::protocol::proto::identity::v1 as pb;
 
@@ -13,10 +14,10 @@ use super::common::PaginationParams;
 use super::users::UserFieldFilter;
 
 use super::super::{
-    check_export_capability, check_export_rate_limit, emit_export_watermark, extract_admin_auth,
-    identity_error_to_response, proto_to_rest_json, require_admin_permission, AppState,
-    BODY_LIMIT_USER_IMPORT,
+    check_export_capability, check_export_rate_limit, emit_export_watermark,
+    identity_error_to_response, proto_to_rest_json, AppState, BODY_LIMIT_USER_IMPORT,
 };
+use super::gate::{Admin, UsersAdmin};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,17 +78,11 @@ async fn read_import_body(
 }
 
 pub(super) async fn admin_import_users(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: axum::body::Body,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
     let body = match read_import_body(&headers, body).await {
         Ok(body) => body,
         Err(response) => return response,
@@ -113,8 +108,14 @@ pub(super) async fn admin_import_users(
     let identity = auth.identity(&state);
     let realm_id = auth.realm_id.clone();
     let users = body.users;
+    let audit_ctx = AuditContext {
+        actor: Actor::User(auth.user_id.clone()),
+        metadata: Some(crate::audit::AuditMetadata::of(
+            &serde_json::json!({"via": "admin_api", "source": "import"}),
+        )),
+    };
     match super::run_user_create_admitted(
-        async move { import_users_blocking(&identity, &realm_id, &users).await },
+        async move { import_users_blocking(&identity, &realm_id, &users, &audit_ctx).await },
         |e| {
             tracing::error!(error = %e, "admin_import_users task failed");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -130,6 +131,7 @@ async fn import_users_blocking(
     identity: &crate::identity::IdentityFacade,
     realm_id: &RealmId,
     users: &[ImportUserEntry],
+    audit_ctx: &AuditContext,
 ) -> Response {
     let mut entry_errors: Vec<Option<String>> = Vec::with_capacity(users.len());
     let mut requests = Vec::with_capacity(users.len());
@@ -171,7 +173,7 @@ async fn import_users_blocking(
         });
     }
 
-    let mut outcomes = match identity.import_users(realm_id, &requests).await {
+    let mut outcomes = match identity.import_users(realm_id, &requests, audit_ctx).await {
         Ok(outcomes) => outcomes.into_iter(),
         Err(e) => return identity_error_to_response(&e).into_response(),
     };
@@ -230,18 +232,10 @@ pub(super) struct ExportParams {
 }
 
 pub(super) async fn admin_export_users(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(params): Query<ExportParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
-
     if let Err(e) = check_export_capability(&auth) {
         return e.into_response();
     }

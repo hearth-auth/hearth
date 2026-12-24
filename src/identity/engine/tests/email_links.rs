@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::Ordering;
 
 fn realm_with_registration_policy(
     engine: &EmbeddedIdentityEngine,
@@ -93,10 +94,8 @@ fn magic_link_respects_domain_restriction() {
     engine
         .validate_magic_link(&realm, &allowed_token)
         .expect("an allowed domain must still provision");
-    assert!(engine
-        .get_user_by_email(&realm, allowed)
-        .expect("lookup")
-        .is_some());
+    let user = engine.get_user_by_email(&realm, allowed).expect("lookup");
+    assert!(user.is_some_and(|user| user.email_verified()));
 }
 
 #[test]
@@ -510,6 +509,75 @@ fn magic_link_reissue_invalidates_prior_token_under_long_realm_ttl() {
         matches!(err, IdentityError::MagicLinkTokenInvalid),
         "expected MagicLinkTokenInvalid for the superseded link, got: {err:?}"
     );
+}
+
+#[test]
+fn a_new_magic_link_reads_no_link_of_another_address() {
+    let (_dir, storage, engine, _clock) = super::session_list_reads::counting_engine();
+    let realm = create_test_realm(&engine);
+    let mut links = Vec::new();
+    for _ in 0..20 {
+        let user = create_test_user(&engine, &realm);
+        let link = engine
+            .request_magic_link(&realm, user.email())
+            .expect("a link of somebody else");
+        links.push((user, link));
+    }
+    assert_eq!(
+        storage.magic_link_reads.load(Ordering::SeqCst),
+        0,
+        "asking for a link read links that exist already"
+    );
+    for (user, link) in links {
+        let signed_in = engine
+            .redeem_magic_link(&realm, link.token())
+            .expect("the newest link of each address signs in");
+        assert_eq!(&signed_in.user_id, user.id());
+    }
+}
+
+#[test]
+fn a_magic_link_from_before_the_newest_row_still_signs_in() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    let user = create_test_user(&engine, &realm);
+    let link = engine
+        .request_magic_link(&realm, user.email())
+        .expect("a link");
+    engine
+        .storage
+        .delete(&realm, &keys::encode_newest_magic_link(user.email()))
+        .expect("as an older version stored it");
+
+    let signed_in = engine
+        .redeem_magic_link(&realm, link.token())
+        .expect("a link that an older version sent");
+    assert_eq!(&signed_in.user_id, user.id());
+}
+
+#[test]
+fn the_cleanup_removes_expired_magic_links_and_keeps_live_ones() {
+    let (_dir, engine, clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    let old = create_test_user(&engine, &realm);
+    let new = create_test_user(&engine, &realm);
+    engine
+        .request_magic_link(&realm, old.email())
+        .expect("a link that expires");
+    clock.advance(MAGIC_LINK_EXPIRY_MICROS + 1);
+    let live = engine
+        .request_magic_link(&realm, new.email())
+        .expect("a live link");
+
+    let stats = engine.sweep_expired(&realm).expect("cleanup");
+    assert_eq!(
+        stats.magic_links_deleted, 2,
+        "the expired link and the row that names it"
+    );
+    let signed_in = engine
+        .redeem_magic_link(&realm, live.token())
+        .expect("the live link signs in after the cleanup");
+    assert_eq!(&signed_in.user_id, new.id());
 }
 
 #[test]

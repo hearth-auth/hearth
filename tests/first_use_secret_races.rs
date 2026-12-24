@@ -165,6 +165,27 @@ fn two_nodes_that_start_on_an_empty_store_share_the_signing_key() {
 }
 
 #[test]
+fn two_nodes_that_start_on_an_empty_store_share_the_cookie_secret() {
+    let nodes = Arc::new(Nodes::new());
+    let other = Arc::clone(&nodes);
+    let first = Arc::new(std::sync::Mutex::new(None));
+    let slot = Arc::clone(&first);
+    nodes
+        .storage
+        .after_next_read("sys:web:cookie_secret", move || {
+            *slot.lock().unwrap() = Some(other.start());
+        });
+    let second = nodes.start();
+    nodes.storage.assert_hook_ran();
+
+    let first = first.lock().unwrap().take().unwrap();
+    assert!(
+        first.web_cookie_secret().unwrap() == second.web_cookie_secret().unwrap(),
+        "a cookie of one node is refused by the other"
+    );
+}
+
+#[test]
 fn a_rotation_during_a_rotation_leaves_one_key_on_every_node() {
     let nodes = Nodes::new();
     let (here, there, third) = (nodes.start(), nodes.start(), nodes.start());

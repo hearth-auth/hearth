@@ -3,5 +3,3 @@
   <code class="min-w-0 font-mono text-[11px] text-ht-content-secondary">{{ scope.name }}</code>
 </span>
 {% if let Some(detail) = scope.detail %}<span class="mt-0.5 block text-xs text-ht-content-muted"><bdi>{{ detail }}</bdi></span>{% endif %}
-{% for tool in scope.tools %}<span class="mt-0.5 block text-xs text-ht-content-secondary"><bdi>{{ tool }}</bdi></span>
-{% endfor %}

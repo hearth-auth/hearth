@@ -5,7 +5,7 @@ use crate::identity::{IdentityError, Realm, ScopesByResource};
 use crate::rbac::tool_permissions::{
     parse_tool_permission, parse_toolgroup_permission, ToolPermissionKind,
 };
-use crate::rbac::{Permission, ProtectedResource, ScopeBundle};
+use crate::rbac::{ProtectedResource, ScopeBundle};
 
 use super::WebState;
 
@@ -14,7 +14,6 @@ pub struct ScopeRow {
     pub name: String,
     pub title: Option<String>,
     pub detail: Option<String>,
-    pub tools: Vec<String>,
 }
 
 #[derive(Default)]
@@ -41,9 +40,6 @@ impl ScopeTexts {
                         .map(str::to_string)
                         .or_else(|| bundle.map(|b| b.display_name.clone())),
                     detail: bundle.and_then(|b| b.description.clone()),
-                    tools: bundle.map_or_else(Vec::new, |b| {
-                        b.permissions.iter().filter_map(tool_label).collect()
-                    }),
                 }
             })
             .collect()
@@ -55,10 +51,6 @@ impl ScopeTexts {
             .flat_map(|(resource, names)| {
                 self.rows(resource.as_deref(), names.iter().map(String::as_str))
             })
-            .map(|row| ScopeRow {
-                tools: Vec::new(),
-                ..row
-            })
             .collect();
         rows.into_iter().collect()
     }
@@ -67,6 +59,15 @@ impl ScopeTexts {
         self.resource(resource)
             .map_or(resource, |r| &r.display_name)
             .to_string()
+    }
+
+    pub(super) fn permission_text(&self, name: &str) -> Option<String> {
+        if let Some(label) = tool_label(name) {
+            return Some(label);
+        }
+        let declared = &self.0.as_ref()?.config().permissions;
+        let permission = declared.iter().find(|p| p.name.as_str() == name)?;
+        Some(permission.display_name.clone())
     }
 
     fn bundles(&self, resource: Option<&str>) -> &[ScopeBundle] {
@@ -96,23 +97,21 @@ fn standard_scope(name: &str) -> Option<&'static str> {
     })
 }
 
-fn tool_label(permission: &Permission) -> Option<String> {
-    let (label, kind) = if let Some((tool, kind)) = parse_tool_permission(permission.as_str()) {
-        (format!("Use the tool {tool}"), kind)
+fn tool_label(permission: &str) -> Option<String> {
+    let (tools, later, kind) = if let Some((tool, kind)) = parse_tool_permission(permission) {
+        (format!("the tool {tool}"), "", kind)
     } else {
-        let (group, kind) = parse_toolgroup_permission(permission.as_str())?;
-        (
-            format!("Use every tool in the group {group}, also tools added later"),
-            kind,
-        )
+        let (group, kind) = parse_toolgroup_permission(permission)?;
+        let tools = format!("every tool in the group {group}");
+        (tools, ", also tools added later", kind)
     };
-    match kind {
-        ToolPermissionKind::Invoke => Some(label),
+    Some(match kind {
+        ToolPermissionKind::Invoke => format!("Use {tools}{later}"),
         ToolPermissionKind::InvokeWithApproval => {
-            Some(format!("{label}, each time after an approval"))
+            format!("Use {tools}{later}, each time after an approval")
         }
-        ToolPermissionKind::Deny => None,
-    }
+        ToolPermissionKind::Deny => format!("Not allowed: {tools}{later}"),
+    })
 }
 
 #[cfg(test)]
@@ -131,13 +130,13 @@ mod tests {
                 "toolgroup.mail.invoke",
                 Some("Use every tool in the group mail, also tools added later"),
             ),
-            ("toolgroup.mail.deny", None),
+            (
+                "toolgroup.mail.deny",
+                Some("Not allowed: every tool in the group mail, also tools added later"),
+            ),
             ("docs.view", None),
         ] {
-            assert_eq!(
-                tool_label(&Permission::new(permission).unwrap()).as_deref(),
-                shown
-            );
+            assert_eq!(tool_label(permission).as_deref(), shown);
         }
     }
 }

@@ -76,6 +76,7 @@ fn make_idp_config(leeway_seconds: u32) -> hearth::identity::federation::IdpConf
         portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
+        disabled: false,
         allow_new_users: false,
         apple: None,
         created_at: Timestamp::from_micros(0),

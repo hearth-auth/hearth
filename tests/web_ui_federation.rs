@@ -18,9 +18,9 @@ use hearth::identity::federation::{
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::tokens::RsaSigningKey;
 use hearth::identity::{
-    CleartextPassword, CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest,
-    CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
-    OrganizationRole, RealmConfig, RegistrationPolicy, UpdateRealmRequest,
+    CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, RegistrationPolicy,
+    UpdateRealmRequest,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -148,6 +148,7 @@ fn build_rig_with_mail(stub: Arc<StubFederationTransport>, mail: Arc<EmailServic
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            disabled: false,
             allow_new_users: true,
             apple: None,
             created_at: hearth::core::Timestamp::from_micros(0),
@@ -446,8 +447,8 @@ fn login_page_omits_federation_section_when_no_connectors() {
     let stub = Arc::new(StubFederationTransport::new());
     let rig = build_rig(stub);
     rig.identity
-        .delete_idp(&rig.realm_id, &rig.idp_id)
-        .expect("delete idp");
+        .disable_idp(&rig.realm_id, &rig.idp_id)
+        .expect("disable idp");
     let resp = send(
         &rig.app,
         Request::builder()
@@ -1052,6 +1053,7 @@ fn register_apple_idp(rig: &Rig) {
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            disabled: false,
             allow_new_users: true,
             apple: Some(AppleConfig {
                 team_id: "A1B2C3D4E5".to_string(),
@@ -1880,7 +1882,7 @@ fn a_link_offered_before_the_provider_changed_or_went_is_not_made() {
             rig.identity.register_idp(&config).expect("update");
         }
         if change == "removed" {
-            let removed = rig.identity.delete_idp(&rig.realm_id, &rig.idp_id);
+            let removed = rig.identity.disable_idp(&rig.realm_id, &rig.idp_id);
             removed.expect("remove");
         }
         let resp = send(&rig.app, request);
@@ -2999,39 +3001,10 @@ struct Waiting {
     browser: String,
 }
 
-fn invited_person_signs_in_upstream() -> Waiting {
+fn person_without_a_password_signs_in_upstream() -> Waiting {
     let (rig, stub, outbox) = rig_with_outbox();
     set_allow_new_users(&rig, false);
-    let inviter = add_local_user(&rig, "owner@corp.example");
-    let org = rig
-        .identity
-        .create_organization(
-            &rig.realm_id,
-            &CreateOrganizationRequest {
-                name: "Corp".to_string(),
-                slug: "corp".to_string(),
-                ..Default::default()
-            },
-        )
-        .expect("create organization");
-    let (_, token) = rig
-        .identity
-        .create_invitation(
-            &rig.realm_id,
-            &CreateInvitationRequest {
-                org_id: org.id().clone(),
-                email: "invited@corp.example".to_string(),
-                role: OrganizationRole::Member,
-                invited_by: inviter,
-            },
-        )
-        .expect("invite");
-    let user = rig
-        .identity
-        .accept_invitation(&rig.realm_id, &token)
-        .expect("accept")
-        .user_id()
-        .clone();
+    let user = add_local_user(&rig, "invited@corp.example");
 
     let resp = sign_in_upstream(&rig, &stub, "ext-invited", "invited@corp.example", true);
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
@@ -3107,7 +3080,7 @@ impl Waiting {
 
 #[test]
 fn an_invited_person_without_a_password_connects_the_provider_through_a_mailed_link() {
-    let person = invited_person_signs_in_upstream();
+    let person = person_without_a_password_signs_in_upstream();
     let page = body_text(person.get(&person.page, &person.browser));
     assert!(page.contains("Check your email"), "{page}");
     assert!(!page.contains("type=\"password\""), "{page}");
@@ -3165,7 +3138,7 @@ fn a_connected_person_goes_on_to_the_app_and_the_mailed_link_is_used_up() {
 
 #[test]
 fn a_mailed_link_connects_nothing_in_a_browser_that_did_not_start_the_sign_in() {
-    let person = invited_person_signs_in_upstream();
+    let person = person_without_a_password_signs_in_upstream();
     let mailed = person.open_mailed_link();
     let resp = person.get(&person.page, &mailed);
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
@@ -3176,7 +3149,7 @@ fn a_mailed_link_connects_nothing_in_a_browser_that_did_not_start_the_sign_in() 
 #[test]
 fn the_browser_that_started_the_sign_in_connects_nothing_without_the_mail() {
     for guess in ["", "hearth_link_token=wrong"] {
-        let person = invited_person_signs_in_upstream();
+        let person = person_without_a_password_signs_in_upstream();
         let resp = person.submit(guess);
         assert!(!has_session(&resp), "{guess:?}");
         assert_eq!(person.linked(), None, "{guess:?}");
@@ -3185,7 +3158,7 @@ fn the_browser_that_started_the_sign_in_connects_nothing_without_the_mail() {
 
 #[test]
 fn a_mailed_link_stops_counting_once_the_account_has_a_password() {
-    let person = invited_person_signs_in_upstream();
+    let person = person_without_a_password_signs_in_upstream();
     let mailed = person.open_mailed_link();
     person
         .rig
@@ -3213,7 +3186,7 @@ fn a_mailed_link_stops_counting_once_the_account_has_another_address_or_is_not_a
         ..Default::default()
     };
     for change in [moved, waiting] {
-        let person = invited_person_signs_in_upstream();
+        let person = person_without_a_password_signs_in_upstream();
         let mailed = person.open_mailed_link();
         person
             .rig

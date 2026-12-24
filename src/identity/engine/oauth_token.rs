@@ -83,7 +83,7 @@ impl EmbeddedIdentityEngine {
             oid.as_deref(),
         )?;
 
-        let signing_key = self.get_signing_key_or_default(realm_id);
+        let signing_key = self.issuing_key(realm_id)?;
         let id_token_signer =
             self.id_token_signer(realm_id, Some(&client), std::sync::Arc::clone(&signing_key))?;
 
@@ -96,9 +96,6 @@ impl EmbeddedIdentityEngine {
             stored_code.authorizing_session_id.as_ref(),
             stored_code.browser_address.clone(),
         )?;
-        if let Some(authorizing) = stored_code.authorizing_session_id.as_ref() {
-            self.link_token_session(realm_id, session.id(), authorizing)?;
-        }
 
         let family_id = uuid::Uuid::new_v4().to_string();
         let iat = now.as_micros() / 1_000_000;
@@ -421,7 +418,7 @@ impl EmbeddedIdentityEngine {
                 &granted_scopes,
                 oid,
                 ClaimTarget::AccessToken,
-            );
+            )?;
         validate_claim_payload(
             ClaimTarget::AccessToken,
             &access_roles,
@@ -436,7 +433,7 @@ impl EmbeddedIdentityEngine {
             &granted_scopes,
             oid,
             ClaimTarget::IdToken,
-        );
+        )?;
         validate_claim_payload(ClaimTarget::IdToken, &id_roles, &id_groups, &id_permissions)?;
         insert_auth_time(&mut id_custom, stored_code.auth_time);
 

@@ -434,7 +434,9 @@ async fn progress_and_completion_markers_written() {
     let sys = RealmId::new(uuid::Uuid::nil());
 
     let user_uuid = user.id().as_uuid();
-    let progress_key = format!("config:migration:progress:markers-src:{user_uuid}").into_bytes();
+    let run = format!("{}:move", dst.as_uuid());
+    let progress_key =
+        format!("config:migration:progress:markers-src:{run}:{user_uuid}").into_bytes();
     assert!(
         storage
             .get(&sys, &progress_key)
@@ -443,7 +445,7 @@ async fn progress_and_completion_markers_written() {
         "per-user progress marker must be written after successful migration"
     );
 
-    let completed_key = b"config:migration:completed:markers-src".to_vec();
+    let completed_key = format!("config:migration:completed:markers-src:{run}").into_bytes();
     assert!(
         storage
             .get(&sys, &completed_key)

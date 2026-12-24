@@ -150,7 +150,7 @@ pub struct ForwardMembershipChangeResponse {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct GetNodeInfoRequest {}
 /// GetNodeInfo RPC response: what the node says about itself.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct GetNodeInfoResponse {
     /// The node ID in the node's own configuration (cluster.node_id). A Raft
     /// node ID, as in the peer identity metadata.
@@ -175,8 +175,36 @@ pub struct GetNodeInfoResponse {
     /// Whether the node holds a Raft log or vote. A cluster that a release before
     /// 4.16.0 formed has no cluster ID; its members are known by this. Unset in
     /// the answer of an older build.
-    #[prost(bool, optional, tag = "6")]
+    #[prost(bool, optional, tag = "7")]
     pub holds_raft_log: ::core::option::Option<bool>,
+    /// Digests of the settings of the node's hearth.yaml. Unset while the node
+    /// belongs to no cluster.
+    #[prost(message, optional, tag = "6")]
+    pub settings: ::core::option::Option<NodeSettings>,
+}
+/// The settings of a node, for a comparison with the other nodes. Each value is
+/// an HMAC-SHA256 with the cluster ID as the key, over the name and the SHA-256
+/// of the setting. No value of a setting is sent.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct NodeSettings {
+    /// The settings that must be the same on every node, by name.
+    #[prost(map = "string, bytes", tag = "1")]
+    pub must_match: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        ::prost::alloc::vec::Vec<u8>,
+    >,
+    /// The password pepper that this node hashes new passwords with.
+    #[prost(bytes = "vec", tag = "2")]
+    pub pepper_written: ::prost::alloc::vec::Vec<u8>,
+    /// The password peppers whose hashes this node can verify, "none" included.
+    #[prost(bytes = "vec", repeated, tag = "3")]
+    pub pepper_read: ::prost::alloc::vec::Vec<::prost::alloc::vec::Vec<u8>>,
+    /// The other settings that every node should share, by name.
+    #[prost(map = "string, bytes", tag = "4")]
+    pub others: ::std::collections::HashMap<
+        ::prost::alloc::string::String,
+        ::prost::alloc::vec::Vec<u8>,
+    >,
 }
 /// The outcome of a node's attempt to unwrap the system realm's global
 /// signing key with its own key-encryption key.
@@ -226,6 +254,7 @@ pub mod raft_service_client {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     use tonic::codegen::http::Uri;
@@ -538,6 +567,7 @@ pub mod raft_service_server {
         missing_docs,
         clippy::wildcard_imports,
         clippy::let_unit_value,
+        clippy::double_must_use,
     )]
     use tonic::codegen::*;
     /// Generated trait containing gRPC methods that should be implemented for use with RaftServiceServer.

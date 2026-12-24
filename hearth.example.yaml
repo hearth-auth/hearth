@@ -224,6 +224,7 @@ operational:
   # header_read_timeout_secs: 10        # first bytes + each HTTP/1 header block
   # tls_handshake_timeout_secs: 10
   # http2_keepalive_interval_secs: 30   # 0 = no keep-alive pings
+  # max_restore_upload_mb: 1024          # largest upload to /admin/backup/restore
   # User-create admission limit (#446): every create route (admin API, SCIM,
   # bulk/import, self-registration) waits up to max_queue_wait_ms for one of
   # max_in_flight permits, then answers 503 + Retry-After. Defaults shown.
@@ -314,11 +315,6 @@ email:
 oidc:
   issuer: "https://auth.example.com"   # REQUIRED — set to your public HTTPS URL
 #   authorization_code_ttl: "10m"        # default: 10 minutes
-#   enforce_nonces: true                 # default: true (recommended)
-#                                        # Set to false ONLY for legacy clients that cannot
-#                                        # supply nonces. Disabling this removes replay
-#                                        # protection for confidential (server-side) clients
-#                                        # and emits a startup warning.
 
 # --- Token issuance ---------------------------------------------------------
 # Controls JWT claims and expiration. `token.issuer` defaults to `oidc.issuer`
@@ -760,9 +756,8 @@ oidc:
 # status to `Archived` and preserves all data. Re-adding the same slug later
 # restores the realm exactly as it was (slug is the permanent identity).
 #
-# To permanently discard an archived realm's data, add `archive_drop: true`
-# to its YAML entry before removing it, OR use "Delete permanently" in the
-# Admin UI after it is archived.
+# To delete an archived realm's data for good, run `hearth realm delete <name>`
+# or use "Delete permanently" in the Admin UI.
 #
 # ── Cross-realm user migration ───────────────────────────────────────────────
 #
@@ -791,27 +786,9 @@ oidc:
 #
 # ── Signing key rotation ─────────────────────────────────────────────────────
 #
-# Setting `rotate_signing_key: true` on a realm triggers a new Ed25519 key to
-# be generated at next startup. The old key is kept in JWKS during a grace
-# period so existing tokens remain valid, and the rotation is written to the
-# realm's audit log.
-#
-# The grace period comes from `token.signing_key_rotation_grace_period`. Left
-# unset it defaults to the longest refresh-token lifetime this config can issue
-# (the greater of token.refresh_token_ttl and any per-realm override), so a
-# planned rotation does not sign out sessions whose refresh tokens are still
-# valid.
-#
-# The flag is NOT cleared from the stored snapshot — it is left matching the
-# YAML, so the next boot sees true -> true, which is not a transition and does
-# not re-rotate. Remove it from this file once the rotation has been applied.
-#
-# For a COMPROMISED key use POST /admin/realms/{id}/rotate-signing-key instead:
-# it revokes the retired key rather than granting it a window.
-#
-# realms:
-#   production:
-#     rotate_signing_key: true       # remove after the boot that applies it
+# Not a setting: run `hearth realm rotate-signing-key <name> --grace-period 7d`.
+# Tokens of the old key stay valid for the grace period. Use the longest
+# refresh-token lifetime for a planned rotation, and 0s for a stolen key.
 #
 # ── Host-key (master key) rotation ──────────────────────────────────────────
 #
@@ -848,13 +825,10 @@ oidc:
 #     migrate:
 #       orgs: true
 #       on_conflict: skip
-#     rotate_signing_key: true       # rotate JWT signing key this boot
 #
 #   # Source realm — will be archived automatically after migration succeeds.
-#   # archive_drop: true would permanently destroy it instead of archiving.
 #   legacy:
 #     display_name: "Legacy (migrating out)"
-#     archive_drop: false            # keep data after archiving (default)
 
 onboarding:
   # enabled: true  # set to false to permanently disable the /ui/setup flow

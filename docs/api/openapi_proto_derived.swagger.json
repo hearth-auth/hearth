@@ -2791,6 +2791,10 @@
         "holds_raft_log": {
           "type": "boolean",
           "description": "Whether the node holds a Raft log or vote. A cluster that a release before\n4.16.0 formed has no cluster ID; its members are known by this. Unset in\nthe answer of an older build."
+        },
+        "settings": {
+          "$ref": "#/definitions/v1NodeSettings",
+          "description": "Digests of the settings of the node's hearth.yaml. Unset while the node\nbelongs to no cluster."
         }
       },
       "description": "GetNodeInfo RPC response: what the node says about itself."
@@ -3067,6 +3071,41 @@
           }
         }
       }
+    },
+    "v1NodeSettings": {
+      "type": "object",
+      "properties": {
+        "must_match": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "byte"
+          },
+          "description": "The settings that must be the same on every node, by name."
+        },
+        "pepper_written": {
+          "type": "string",
+          "format": "byte",
+          "description": "The password pepper that this node hashes new passwords with."
+        },
+        "pepper_read": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "byte"
+          },
+          "description": "The password peppers whose hashes this node can verify, \"none\" included."
+        },
+        "others": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "format": "byte"
+          },
+          "description": "The other settings that every node should share, by name."
+        }
+      },
+      "description": "The settings of a node, for a comparison with the other nodes. Each value is\nan HMAC-SHA256 with the cluster ID as the key, over the name and the SHA-256\nof the setting. No value of a setting is sent."
     },
     "v1OAuthClient": {
       "type": "object",

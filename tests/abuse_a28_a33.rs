@@ -148,10 +148,20 @@ async fn a28_invitation_double_spend_rejected() {
     let token_a = token.clone();
     let token_b = token.clone();
 
-    let task_a =
-        tokio::task::spawn_blocking(move || identity_a.accept_invitation(&realm_a, &token_a));
-    let task_b =
-        tokio::task::spawn_blocking(move || identity_b.accept_invitation(&realm_b, &token_b));
+    let task_a = tokio::task::spawn_blocking(move || {
+        identity_a.accept_invitation(
+            &realm_a,
+            &token_a,
+            &hearth_test_support::common::new_member(),
+        )
+    });
+    let task_b = tokio::task::spawn_blocking(move || {
+        identity_b.accept_invitation(
+            &realm_b,
+            &token_b,
+            &hearth_test_support::common::new_member(),
+        )
+    });
 
     let (result_a, result_b) = tokio::join!(task_a, task_b);
     let result_a = result_a.expect("task_a join");

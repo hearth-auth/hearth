@@ -472,6 +472,7 @@ mod tests {
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            disabled: false,
             allow_new_users: false,
             apple: Some(AppleConfig {
                 team_id: "TEAM123456".to_string(),

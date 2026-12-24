@@ -56,7 +56,8 @@ fn token_with_act(engine: &EmbeddedIdentityEngine, realm: &RealmId, act: ActClai
     let mut claims = decode_claims_unverified(pair.access_token()).expect("decode claims");
     claims.act = Some(act);
     engine
-        .get_signing_key_or_default(realm)
+        .issuing_key(realm)
+        .expect("signing key")
         .issue_token(&claims)
         .expect("re-sign with an act chain")
 }

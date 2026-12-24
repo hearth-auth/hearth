@@ -9,7 +9,7 @@ use hearth::identity::{
     BreachCheckConfig, CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
     EmbeddedIdentityEngine, IdentityConfig, IdentityError, RealmConfig,
 };
-use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
+use hearth::rbac::{AssignmentEngine, EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use secrecy::SecretString;
 
@@ -57,6 +57,17 @@ impl HibpTransport for UnreachableTransport {
 fn build_engine_with_transport(
     transport: Arc<dyn HibpTransport>,
 ) -> (EmbeddedIdentityEngine, Arc<EmbeddedAuditEngine>) {
+    let (engine, audit, _) = build_engines(transport);
+    (engine, audit)
+}
+
+fn build_engines(
+    transport: Arc<dyn HibpTransport>,
+) -> (
+    EmbeddedIdentityEngine,
+    Arc<EmbeddedAuditEngine>,
+    Arc<EmbeddedRbacEngine>,
+) {
     let temp_dir = tempfile::tempdir().expect("tempdir");
     let storage = Arc::new(
         EmbeddedStorageEngine::open(StorageConfig::dev(temp_dir.path().to_path_buf()))
@@ -84,7 +95,7 @@ fn build_engine_with_transport(
     .expect("engine")
     .with_hibp_transport(transport);
 
-    (engine, audit)
+    (engine, audit, rbac)
 }
 
 fn create_realm_with_breach_check(
@@ -247,4 +258,74 @@ fn safe_password_accepted_when_breach_check_enabled() {
     engine
         .set_password(realm.id(), user.id(), &pw)
         .expect("should accept safe password");
+}
+
+#[test]
+fn a_seed_user_that_was_refused_is_created_once_the_file_is_corrected() {
+    let (engine, _, rbac) = build_engines(Arc::new(AlwaysPwnedTransport));
+    let start = |password: &str| {
+        let yaml = format!(
+            "acme:\n  seed_users:\n    - {{ email: ann@example.com, display_name: Ann, \
+             password: '{password}', roles: [realm.member] }}\n"
+        );
+        let config = hearth::config::Config {
+            realms: Some(serde_norway::from_str(&yaml).expect("realms")),
+            ..Default::default()
+        };
+        hearth::config::reconcile::reconcile_realms(&engine, rbac.as_ref(), &config)
+    };
+    let ann = || {
+        let realm = engine.get_realm_by_name("acme").expect("lookup");
+        let realm = realm.expect("the realm").id().clone();
+        let user = engine.get_user_by_email(&realm, "ann@example.com");
+        (realm, user.expect("lookup"))
+    };
+
+    let refused = start("password-hibp!!").expect_err("a breached password");
+    assert!(refused.to_string().contains("seed_users"), "{refused}");
+    assert!(ann().1.is_none(), "nothing is created in part");
+
+    start("a password of its own").expect("the corrected file is applied");
+    let (realm, user) = ann();
+    let user = user.expect("the seed user");
+    assert_eq!(user.status(), hearth::identity::UserStatus::Active);
+    let password = CleartextPassword::from_string("a password of its own".to_string());
+    assert!(engine
+        .verify_password(&realm, user.id(), &password)
+        .expect("verify"));
+    let held = rbac.list_user_assignments(&realm, user.id()).expect("list");
+    assert_eq!(held.len(), 1, "{held:?}");
+}
+
+#[test]
+fn a_declared_user_whose_roles_fail_can_be_created_again() {
+    let (engine, _) = build_engine_with_transport(Arc::new(NeverPwnedTransport));
+    let realm = create_realm_with_breach_check(&engine, false).id().clone();
+    let password = CleartextPassword::from_string("a password of its own".to_string());
+    let declared = hearth::identity::DeclaredUser {
+        user: CreateUserRequest {
+            email: "ann@example.com".to_string(),
+            display_name: "Ann".to_string(),
+            ..Default::default()
+        },
+        password: &password,
+        email_verified: true,
+    };
+    let role_store_fails = |_: &hearth::core::UserId| {
+        Err(IdentityError::InvalidInput {
+            reason: "no role".to_string(),
+        })
+    };
+
+    let refused = engine.create_declared_user(&realm, &declared, &role_store_fails);
+    assert!(
+        matches!(&refused, Err(IdentityError::InvalidInput { reason }) if reason == "no role"),
+        "{refused:?}"
+    );
+    let found = engine.get_user_by_email(&realm, "ann@example.com");
+    assert!(found.expect("lookup").is_none());
+
+    engine
+        .create_declared_user(&realm, &declared, &|_| Ok(()))
+        .expect("the next try creates the user");
 }

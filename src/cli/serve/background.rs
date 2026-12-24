@@ -94,7 +94,9 @@ fn spawn_expiry_sweep(identity: &Arc<dyn IdentityEngine>, interval_secs: u64) {
                                         device_codes = stats.device_codes_deleted,
                                         pending_tickets = stats.pending_tickets_deleted,
                                         grant_families = stats.grant_families_deleted,
+                                        magic_links = stats.magic_links_deleted,
                                         saml_states = stats.saml_states_deleted,
+                                        federation_states = stats.federation_states_deleted,
                                         saml_assertions = stats.saml_assertions_deleted,
                                         revoked_jtis = stats.revoked_jtis_deleted,
                                         session_family_rows = stats.session_family_rows_deleted,
@@ -374,9 +376,13 @@ mod tests {
         };
         config.storage.data_dir = dir.path().join("data").display().to_string();
         let (_stop, shutdown) = tokio::sync::watch::channel(None);
-        let node = super::super::storage::open_storage(&config, &shutdown)
-            .await
-            .expect("storage");
+        let node = super::super::storage::open_storage(
+            &config,
+            &hearth::config::RestartSettings::default(),
+            &shutdown,
+        )
+        .await
+        .expect("storage");
         let (engines, webhook_rx) =
             super::super::identity::load_identity(&config, &node, &|| true, None)
                 .await

@@ -251,3 +251,82 @@ fn no_oidc_rsa_key_material_is_written_to_storage() {
         rows.len()
     );
 }
+
+#[test]
+fn a_retiring_key_read_before_an_emergency_rotation_is_not_kept() {
+    let (_dir, engine, gate) = setup_engine_gated();
+    let engine = Arc::new(engine);
+    let realm = create_test_realm(&engine);
+    engine
+        .rotate_realm_signing_key(&realm, 3600)
+        .expect("rotate with a grace period");
+    engine.realm_retiring_keys.remove(&realm);
+    gate.arm(keys::realm_retiring_key_scan_prefix(&realm));
+
+    let reader = {
+        let (engine, realm) = (Arc::clone(&engine), realm.clone());
+        std::thread::spawn(move || engine.get_or_load_realm_retiring_keys(&realm).len())
+    };
+    gate.wait_reached();
+    engine
+        .rotate_realm_signing_key(&realm, 0)
+        .expect("emergency rotation");
+    gate.release();
+
+    assert_eq!(reader.join().expect("reader"), 1, "the reader saw the key");
+    assert_eq!(
+        engine.get_or_load_realm_retiring_keys(&realm).len(),
+        0,
+        "a key that an emergency rotation ended must not come back from the cache"
+    );
+}
+
+#[test]
+fn no_token_is_issued_when_the_realm_key_cannot_be_read() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    let user = create_test_user(&engine, &realm);
+    let session = engine
+        .create_session(&realm, user.id(), &SessionContext::default())
+        .expect("create session");
+    let row = keys::encode_realm_signing_key(&realm);
+    let system = keys::system_realm_id();
+    engine
+        .storage
+        .put(&system, &row, b"damaged")
+        .expect("damage the row");
+    engine.realm_signing_keys.remove(&realm);
+
+    let damaged = engine.issue_tokens(&realm, user.id(), session.id());
+    engine.storage.delete(&system, &row).expect("delete row");
+    let missing = engine.issue_tokens(&realm, user.id(), session.id());
+
+    assert!(
+        damaged.is_err() && missing.is_err(),
+        "a token signed with another key than the realm's is of no use to anyone"
+    );
+}
+
+#[test]
+fn claim_settings_that_cannot_be_read_are_an_error_not_the_defaults() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    engine
+        .claim_profile_overrides(&realm)
+        .expect("readable realm");
+    engine
+        .storage
+        .put(
+            &keys::system_realm_id(),
+            &keys::encode_realm_id(&realm),
+            b"damaged",
+        )
+        .expect("damage the row");
+    assert!(
+        matches!(
+            engine.claim_profile_overrides(&realm),
+            Err(IdentityError::Serialization { .. })
+        ),
+        "the default claims may hold what the realm leaves out"
+    );
+}

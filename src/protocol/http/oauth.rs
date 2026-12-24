@@ -23,15 +23,15 @@ mod userinfo;
 
 use token_grants::token_exchange;
 
-use super::{auth, extract_admin_auth, require_admin_permission, require_app_admin};
+use super::{auth, require_app_admin};
 use authorize::{authorize, authorize_browser_redirect, pushed_authorization_request};
-pub(super) use client_auth::enforce_confidential_client_auth;
 use client_auth::{
     backfill_client_id, invalid_client_response, parse_basic_auth, refresh_error_to_response,
     resolve_client_credentials, screen_presented_assertion, token_error_to_response,
-    token_response_not_cached, verify_assertion_client, verify_endpoint_client_or_assertion,
-    RequestBudget, GRANTS_AUTHENTICATING_CLIENT, GRANTS_CHECKING_DPOP_BINDING,
+    verify_assertion_client, verify_endpoint_client_or_assertion, RequestBudget,
+    GRANTS_AUTHENTICATING_CLIENT, GRANTS_CHECKING_DPOP_BINDING,
 };
+pub(super) use client_auth::{enforce_confidential_client_auth, response_not_cached};
 use cors::{apply_cors_to_response, preflight};
 use device::device_authorization;
 use discovery::{
@@ -93,12 +93,7 @@ fn endpoints() -> axum::Router<Arc<AppState>> {
             post(pushed_authorization_request)
                 .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL)),
         )
-        .route(
-            "/token",
-            post(token_exchange)
-                .options(preflight)
-                .route_layer(axum::middleware::from_fn(token_response_not_cached)),
-        )
+        .route("/token", post(token_exchange).options(preflight))
         .route(
             "/revoke",
             post(token_revocation)
@@ -134,10 +129,15 @@ fn endpoints() -> axum::Router<Arc<AppState>> {
             "/oauth/consents/{client_id}",
             axum::routing::delete(self_revoke_consent),
         )
+        .route_layer(axum::middleware::from_fn(response_not_cached))
 }
 
 pub(super) fn admin_routes() -> axum::Router<Arc<AppState>> {
-    axum::Router::new().route("/clients", axum::routing::post(register_client))
+    axum::Router::new().route(
+        "/clients",
+        axum::routing::post(register_client)
+            .route_layer(axum::middleware::from_fn(response_not_cached)),
+    )
 }
 
 pub(super) fn realm_routes(

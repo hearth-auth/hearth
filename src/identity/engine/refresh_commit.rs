@@ -18,16 +18,20 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<(Session, Precondition), IdentityError> {
+        let limits = self.session_limits(realm_id);
         while let Some((session, unchanged)) = self.load_session_row(realm_id, session_id)? {
             let now = self.clock.now();
-            if !session.is_valid(now) {
-                break;
-            }
-            if !session.is_policy_expired(now) {
+            if session.is_live(now, limits) {
                 return Ok((session, unchanged));
             }
+            let Some(reason) = session
+                .limit_reached(now, limits)
+                .filter(|_| session.is_valid(now))
+            else {
+                break;
+            };
             if !matches!(
-                self.evict_session_by_policy(realm_id, &session, unchanged, now),
+                self.evict_session_by_policy(realm_id, &session, unchanged, reason),
                 Ok(false)
             ) {
                 break;
@@ -58,7 +62,11 @@ impl EmbeddedIdentityEngine {
             if refused.as_ref() == Some(&unchanged) {
                 return Ok(RotationCommit::AlreadyClaimed);
             }
-            session.refresh(self.clock.now(), self.config.session.ttl_micros);
+            session.refresh(
+                self.clock.now(),
+                self.session_limits(realm_id),
+                self.config.session.ttl_micros,
+            );
             let mut rows = Self::slid_session_rows(&session)?;
             rows.extend([marker.clone(), family_row.clone()]);
             let conditions = [Precondition::absent(claim_key.to_vec()), unchanged];

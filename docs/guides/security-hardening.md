@@ -108,9 +108,9 @@ is not a fit.
 
 ### SAML ACS URL validation
 
-Hearth validates that the `AssertionConsumerServiceURL` in incoming `AuthnRequest` messages
-matches a pre-registered ACS URL. Do not configure wildcard ACS URLs; always register the
-exact endpoint URL.
+Hearth receives no `AuthnRequest` messages: it sends them, and each one names the realm's own ACS
+URL. An answer whose `Destination` or `Recipient` is another address is refused. At the IdP,
+register exactly the ACS URL from the SP metadata, without wildcards.
 
 ---
 
@@ -308,12 +308,13 @@ Blocks sustained per-account password attacks.
 
 When the lockout ends, the count starts again from zero. A successful login or a new password also
 clears it. An administrator can clear it with `PATCH /admin/users/{id}` and `{"status": "active"}`.
-In a cluster each node has its own count: a new password or an administrator's unlock clears the
-count on the node that answers.
+In a cluster each node has its own count, so three nodes with the default allow up to 15 wrong
+passwords. A new password or an administrator's unlock clears the count on the node that answers.
 
 Second factors are stricter. After 5 wrong codes the second factor is locked for 5 minutes, and
 when that ends, one more wrong code locks it again. The count goes back to zero only after a right
-code, or when an administrator sets the user to active through the admin API.
+code, or when an administrator sets the user to active through the admin API. All nodes of a
+cluster share this count.
 
 This limiter **persists across restarts** — the lockout state is WAL-persisted and restored at
 startup.

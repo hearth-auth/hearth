@@ -633,6 +633,14 @@ async fn the_verify_email_mail_uses_the_template_and_the_branding_of_the_realm()
     );
     assert_eq!(page.await.expect("page").status(), StatusCode::OK);
 
+    let arrived = async {
+        while sent.0.lock().expect("lock").is_empty() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), arrived)
+        .await
+        .expect("a mail");
     let mails = sent.0.lock().expect("lock");
     let mail = mails.last().expect("one mail");
     assert_eq!(mail.subject, "Acme: help@acme.example");

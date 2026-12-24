@@ -1,0 +1,13 @@
+You already have a {{ product_name }} account
+
+Somebody tried to register a {{ product_name }} account with this address. You already have one, so nothing was created or changed.
+
+If this was you, sign in. If you forgot your password, choose a new one from the sign-in page:
+
+{{ login_url }}
+
+If this was not you, ignore this email.
+{% if support_email.is_some() %}
+Need help? Contact {{ support_email.as_deref().unwrap_or_default() }}
+{% endif %}
+{% if custom_footer_text.is_some() %}{{ custom_footer_text.as_deref().unwrap_or_default() }}{% endif %}

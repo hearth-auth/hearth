@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
-use crate::identity::keys::system_realm_id;
+use crate::identity::keys::{encode_realm_id, system_realm_id};
 use crate::identity::{
     CredentialConfig, MfaFactorExport, RealmConfig, RealmStatus, RegisterClientRequest,
     UpdateRealmRequest, UpdateUserRequest, UserStatus,
@@ -662,25 +662,21 @@ fn archive_with_password_costs(memory: u32, time: u32) -> (TempDir, RealmId, Use
             &CleartextPassword::from_string(LOW_COST_PASSWORD.to_string()),
         )
         .expect("password");
-    let stored = source
+    let mut stored = source
         .identity
         .get_realm(&realm)
         .expect("get")
         .expect("realm");
+    stored.set_config(RealmConfig {
+        password_memory_cost: Some(memory),
+        password_time_cost: Some(time),
+        ..stored.config().clone()
+    });
+    let row = serde_json::to_vec(&stored).expect("encode");
     source
-        .identity
-        .update_realm(
-            &realm,
-            &UpdateRealmRequest {
-                config: Some(RealmConfig {
-                    password_memory_cost: Some(memory),
-                    password_time_cost: Some(time),
-                    ..stored.config().clone()
-                }),
-                ..UpdateRealmRequest::default()
-            },
-        )
-        .expect("a test engine accepts it");
+        .storage
+        .put(&system_realm_id(), &encode_realm_id(&realm), &row)
+        .expect("a realm of an earlier version");
     let dir = TempDir::new().expect("tmpdir");
     write_archive(&source, &realm, &dir.path().join("a.bak"));
     (dir, realm, user)

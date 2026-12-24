@@ -2,14 +2,6 @@ use super::*;
 use crate::core::{ClientId, IdpId, InvitationId, OrganizationId, RealmId, SessionId};
 use uuid::Uuid;
 
-fn fed_state_scan_prefix() -> Vec<u8> {
-    FED_STATE_PREFIX.as_bytes().to_vec()
-}
-
-fn fed_confirm_scan_prefix() -> Vec<u8> {
-    FED_CONFIRM_PREFIX.as_bytes().to_vec()
-}
-
 fn fed_ext_scan_prefix() -> Vec<u8> {
     FED_EXT_PREFIX.as_bytes().to_vec()
 }
@@ -572,26 +564,9 @@ fn encode_federation_ext_key_format() {
 }
 
 #[test]
-fn federation_ext_key_starts_with_idp_prefix() {
-    let idp_id = IdpId::generate();
-    let key = encode_federation_ext_key(&idp_id, "sub-abc");
-    let prefix = encode_federation_ext_prefix_for_idp(&idp_id);
-    assert!(key.starts_with(&prefix));
-}
-
-#[test]
 fn federation_ext_key_starts_with_realm_scan_prefix() {
     let key = encode_federation_ext_key(&IdpId::generate(), "sub");
     assert!(key.starts_with(&fed_ext_scan_prefix()));
-}
-
-#[test]
-fn different_idps_produce_disjoint_ext_prefixes() {
-    let p1 = encode_federation_ext_prefix_for_idp(&IdpId::generate());
-    let p2 = encode_federation_ext_prefix_for_idp(&IdpId::generate());
-    assert_ne!(p1, p2);
-    assert!(!p1.starts_with(&p2));
-    assert!(!p2.starts_with(&p1));
 }
 
 #[test]
@@ -735,4 +710,57 @@ fn id_token_rsa_key_layout_is_disjoint_from_every_other_key_family() {
     }
     assert!(is_key_material(&active));
     assert!(is_key_material(&retiring));
+}
+
+const ROWS_DELETED_ELSEWHERE: [(&str, &str); 13] = [
+    ("encode_user_id", "remove_user"),
+    ("encode_ra_generation", "remove_user"),
+    ("encode_mfa_totp_key", "second_factor_rows"),
+    ("encode_webauthn_credential", "second_factor_rows"),
+    ("encode_attempt_tracker", "clear_attempts"),
+    (
+        "encode_user_session",
+        "cascade_user_sessions_and_memberships",
+    ),
+    (
+        "encode_membership_by_org",
+        "cascade_user_sessions_and_memberships",
+    ),
+    (
+        "encode_membership_by_user",
+        "cascade_user_sessions_and_memberships",
+    ),
+    ("encode_federation_ext_fwd_key", "cascade_user_links"),
+    ("encode_scim_ext_user_fwd_key", "cascade_user_links"),
+    ("encode_consumed_totp_step", "expires"),
+    ("encode_consumed_recovery_code", "expires"),
+    ("config_migration_progress_key", "row of a migration"),
+];
+
+#[test]
+fn every_row_of_a_user_is_deleted_with_the_user() {
+    let source = include_str!("../keys.rs");
+    let list = source
+        .split_once("fn rows_of_user(")
+        .and_then(|(_, rest)| rest.split_once("\n}\n"))
+        .map(|(body, _)| body)
+        .expect("rows_of_user");
+    let unknown: Vec<&str> = source
+        .split("pub(crate) fn ")
+        .skip(1)
+        .filter_map(|function| {
+            let (name, rest) = function.split_once('(')?;
+            let (arguments, _) = rest.split_once("->")?;
+            arguments.contains("user_id: &UserId").then_some(name)
+        })
+        .filter(|name| !name.contains("prefix") && *name != "encode_user_id_value")
+        .filter(|name| *name != "rows_of_user" && !list.contains(&format!("{name}(")))
+        .filter(|name| ROWS_DELETED_ELSEWHERE.iter().all(|(row, _)| row != name))
+        .collect();
+    assert_eq!(
+        unknown,
+        Vec::<&str>::new(),
+        "a new row of a user belongs into `rows_of_user`, or into the list of this test with \
+         the function that deletes it"
+    );
 }

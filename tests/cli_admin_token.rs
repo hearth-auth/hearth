@@ -485,8 +485,8 @@ fn create(config: &Path, more: &[&str]) -> Run {
 }
 
 fn setup_link(e: &Engines, data_dir: &Path) -> Option<String> {
-    let identity = e.identity.as_ref();
-    ensure_setup_token(identity, data_dir, None, None, None, false).expect("setup token")
+    let (identity, rbac) = (e.identity.as_ref(), e.rbac.as_ref());
+    ensure_setup_token(identity, rbac, data_dir, None, None, None, false).expect("setup token")
 }
 
 fn holds_admin(e: &Engines, email: &str) -> bool {
@@ -516,7 +516,7 @@ fn admin_create_makes_an_operator_who_sets_the_password_with_a_link_that_works_o
     let e = open(&data_dir);
     let sys = system_realm();
     assert!(holds_admin(&e, NEW_OPERATOR));
-    let password = || CleartextPassword::new(b"correct horse battery staple".to_vec());
+    let password = || CleartextPassword::new(b"quartz lantern 4717 meadow orbit".to_vec());
     let set = e
         .identity
         .reset_password_with_token(&sys, secret, &password());

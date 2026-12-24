@@ -1,9 +1,9 @@
 use super::*;
 
-pub(super) async fn send_resent_invitation_email(
+pub(super) async fn send_invitation_email(
     state: &Arc<WebState>,
     session: &auth::UiSession,
-    realm_id: &RealmId,
+    realm: &Realm,
     org_id: &OrganizationId,
     email: &str,
     token: &str,
@@ -12,38 +12,28 @@ pub(super) async fn send_resent_invitation_email(
     if let Some(ref email_service) = state.email {
         let org_name = state
             .identity
-            .get_organization(realm_id, org_id)
+            .get_organization(realm.id(), org_id)
             .await
             .ok()
             .flatten()
             .map_or_else(|| "your organization".to_string(), |o| o.name().to_string());
-        let base_url = state.public_base_url();
-        let accept_url = format!("{base_url}/ui/accept-invitation?token={token}");
-        let realm_branding = state
-            .identity
-            .get_realm(realm_id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|t| t.config().email_branding.clone());
-        let stored_invitation = state
-            .identity
-            .get_realm(realm_id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|t| t.config().email_templates.get("invitation").cloned());
+        let accept_url = format!(
+            "{}/ui/realms/{}/accept-invitation?token={token}",
+            state.public_base_url(),
+            realm.name()
+        );
+        let config = realm.config();
         if let Err(e) = email_service.send_invitation_email(
             email,
             &accept_url,
             &org_name,
             &session.user_email,
-            realm_branding.as_ref(),
-            stored_invitation.as_ref(),
+            config.email_branding.as_ref(),
+            config.email_templates.get("invitation"),
         ) {
             tracing::warn!(
                 error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
-                "failed to send resend invitation email"
+                "failed to send invitation email"
             );
             delivery = InviteDelivery::TransportFailed;
         } else {
@@ -97,51 +87,9 @@ pub async fn admin_org_invite(
         .await
     {
         Ok((_invitation, token)) => {
-            let mut delivery = InviteDelivery::NoTransport;
-            if let Some(ref email_service) = state.email {
-                let org_name = state
-                    .identity
-                    .get_organization(target.id(), &org_id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .map_or_else(|| "your organization".to_string(), |o| o.name().to_string());
-
-                let base_url = state.public_base_url();
-                let accept_url = format!("{base_url}/ui/accept-invitation?token={token}");
-
-                let realm_branding = state
-                    .identity
-                    .get_realm(target.id())
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|t| t.config().email_branding.clone());
-
-                let stored_invitation = state
-                    .identity
-                    .get_realm(target.id())
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|t| t.config().email_templates.get("invitation").cloned());
-                if let Err(e) = email_service.send_invitation_email(
-                    &form.email,
-                    &accept_url,
-                    &org_name,
-                    &session.user_email,
-                    realm_branding.as_ref(),
-                    stored_invitation.as_ref(),
-                ) {
-                    tracing::warn!(
-                        error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
-                        "failed to send invitation email"
-                    );
-                    delivery = InviteDelivery::TransportFailed;
-                } else {
-                    delivery = InviteDelivery::Delivered;
-                }
-            }
+            let delivery =
+                send_invitation_email(&state, &session, &target.0, &org_id, &form.email, &token)
+                    .await;
             let (msg, kind) = invite_flash(&form.email, "sent", delivery);
             org_redirect_flash(&org_id, target.0.name(), &msg, kind, secure)
         }
@@ -227,7 +175,7 @@ pub async fn admin_org_resend_invite(
 
     let existing = match state
         .identity
-        .list_invitations(target.id(), &org_id, None, 200)
+        .list_invitations(target.id(), &org_id, None, WHOLE_LIST)
         .await
     {
         Ok(page) => page
@@ -275,15 +223,8 @@ pub async fn admin_org_resend_invite(
         .await
     {
         Ok((_invitation, token)) => {
-            let delivery = send_resent_invitation_email(
-                &state,
-                &session,
-                target.id(),
-                &org_id,
-                &email,
-                &token,
-            )
-            .await;
+            let delivery =
+                send_invitation_email(&state, &session, &target.0, &org_id, &email, &token).await;
             let (msg, kind) = invite_flash(&email, "resent", delivery);
             org_redirect_flash(&org_id, target.0.name(), &msg, kind, secure)
         }

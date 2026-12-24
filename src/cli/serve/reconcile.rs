@@ -2,12 +2,16 @@ use std::sync::Arc;
 
 use tracing::{error, info, warn};
 
-use hearth::config::reconcile::{MigrationHistoryRecord, MigrationHistoryStatus, OrphanRecord};
+use hearth::config::reconcile::{
+    Applied, MigrationHistoryRecord, MigrationHistoryStatus, OrphanRecord,
+};
 use hearth::config::Config;
 use hearth::identity::migration::cross_realm::{
     CrossRealmMigrationError, CrossRealmMigrationReport,
 };
+use hearth::identity::IdentityError;
 
+use super::cluster_file::{not_applied, ClusterFile, Turn};
 use super::identity::Engines;
 use super::storage::NodeStorage;
 use crate::cli::config_cmd::{is_cluster_node, migration_source, unfinished_moves};
@@ -24,17 +28,30 @@ pub(super) async fn reconcile_config(
     node: &NodeStorage,
     engines: &mut Engines<'_>,
     verbose: bool,
+    cluster_file: Option<&ClusterFile>,
 ) -> Result<Reconciled, Box<dyn std::error::Error>> {
-    let refused = if is_cluster_node(config) {
-        unfinished_moves(config, engines.identity.as_ref(), node.storage.as_ref())
-    } else {
-        None
+    let turn = match cluster_file {
+        Some(file) => file.turn_at_start().await,
+        None => Turn::Apply,
     };
-    if let Some(moves) = &refused {
-        error!("hearth.yaml was not applied, nothing was changed: {moves}");
-    } else {
-        apply_config_diff(config, node, engines)?;
-    }
+    let apply = || match refused_moves(config, node, engines) {
+        Some(moves) => Ok(Err(vec![moves])),
+        None => apply_config_diff(config, node, engines),
+    };
+    let applied = match cluster_file {
+        _ if turn != Turn::Apply => false,
+        Some(file) => file
+            .apply_at_start(|| apply().unwrap_or_else(|e| Err(vec![e])))
+            .is_ok(),
+        None => {
+            let applied = apply()
+                .map_err(|e| not_applied(&[e]))?
+                .inspect_err(|parts| error!("{}", not_applied(parts)));
+            node.config_status
+                .set(applied.as_ref().err().map_or(&[], Vec::as_slice));
+            applied.is_ok()
+        }
+    };
 
     engines
         .window
@@ -69,18 +86,22 @@ pub(super) async fn reconcile_config(
         engines.rbac.as_ref(),
     );
 
-    if refused.is_none() {
+    if applied {
         finish_apply(config, node, engines);
     }
 
     log_orphaned_references(engines.identity.as_ref(), engines.rbac.as_ref(), config);
 
-    let orphaned_realms = hearth::config::reconcile::detect_orphaned_realms(
-        engines.identity.as_ref(),
-        config,
-        node.storage.as_ref(),
-        node.clock.now(),
-    );
+    let orphaned_realms = if matches!(turn, Turn::Apply | Turn::Applied | Turn::Retry) {
+        hearth::config::reconcile::detect_orphaned_realms(
+            engines.identity.as_ref(),
+            config,
+            node.storage.as_ref(),
+            node.clock.now(),
+        )
+    } else {
+        Vec::new()
+    };
 
     warn_about_system_sourced_policies(engines);
 
@@ -97,6 +118,14 @@ pub(super) async fn reconcile_config(
         orphaned_realms,
         migration_records,
     })
+}
+
+fn refused_moves(config: &Config, node: &NodeStorage, engines: &Engines<'_>) -> Option<String> {
+    if !is_cluster_node(config) {
+        return None;
+    }
+    let moves = unfinished_moves(config, engines.identity.as_ref(), node.storage.as_ref())?;
+    Some(format!("nothing was changed: {moves}"))
 }
 
 fn finish_apply(config: &Config, node: &NodeStorage, engines: &Engines<'_>) {
@@ -124,7 +153,7 @@ fn apply_config_diff(
     config: &Config,
     node: &NodeStorage,
     engines: &Engines<'_>,
-) -> Result<(), String> {
+) -> Result<Applied, String> {
     let prev_snapshot = match hearth::config::reconcile::load_snapshot(node.storage.as_ref()) {
         Ok(snap) => snap,
         Err(e) => {
@@ -152,10 +181,7 @@ fn apply_config_diff(
         config,
         engines.identity.as_ref(),
         engines.rbac.as_ref(),
-        engines.audit.as_ref(),
-    )
-    .err()
-    .map(|e| e.to_string());
+    );
 
     let realms = match hearth::config::reconcile::reconcile_realms(
         engines.identity.as_ref(),
@@ -176,29 +202,22 @@ fn apply_config_diff(
                     "realm reconciliation complete"
                 );
             }
-            None
+            report.left_out
         }
-        Err(e) => Some(e.to_string()),
+        Err(e) => parts_of(e)?,
     };
-    not_applied(config, changes, realms)
+    let mut parts = changes.map_or_else(parts_of, |()| Ok(Vec::new()))?;
+    parts.extend(realms);
+    parts.sort();
+    parts.dedup();
+    Ok(if parts.is_empty() { Ok(()) } else { Err(parts) })
 }
 
-fn not_applied(
-    config: &Config,
-    changes: Option<String>,
-    realms: Option<String>,
-) -> Result<(), String> {
-    let e = match (changes, realms) {
-        (None, None) => return Ok(()),
-        (Some(e), None) | (None, Some(e)) => e,
-        (Some(changes), Some(realms)) if realms.contains(&changes) => realms,
-        (Some(changes), Some(realms)) => format!("{changes}; {realms}"),
-    };
-    if config.cluster.is_none() {
-        return Err(format!("hearth.yaml could not be applied: {e}"));
+fn parts_of(error: IdentityError) -> Result<Vec<String>, String> {
+    match error {
+        IdentityError::ConfigNotApplied { parts } => Ok(parts),
+        other => Err(other.to_string()),
     }
-    error!(error = e, "hearth.yaml could not be applied on this node");
-    Ok(())
 }
 
 fn first_names(names: &[String]) -> String {
@@ -332,6 +351,7 @@ fn run_realm_migrations(config: &Config, node: &NodeStorage, engines: &Engines<'
                 src_slug,
                 &opts,
             ) {
+                Ok(report) if report.already_completed => {}
                 Ok(report) => {
                     info!(
                         src_slug,

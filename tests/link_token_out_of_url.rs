@@ -5,6 +5,7 @@ use axum::body::{to_bytes, Body};
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::response::Response;
 use hearth::core::{Clock, RealmId, SystemClock, UserId};
+use hearth::identity::hibp::{HibpError, HibpTransport};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
@@ -21,11 +22,33 @@ const COOKIE_SECRET_BYTES: [u8; 32] = [23u8; 32];
 const OLD_PASSWORD: &str = "correct-horse-battery-staple";
 const NEW_PASSWORD: &str = "a-perfectly-fine-passphrase";
 
+const LEAKED_PASSWORD: &str = "a-leaked-password-1";
+const LEAKED_SHA1: (&str, &str) = ("018B0", "299E9B477BFA04F97C47B4687F7FFE2A9ED");
+
+struct OneLeakedPassword;
+
+impl HibpTransport for OneLeakedPassword {
+    fn get_range(
+        &self,
+        prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
+        let (leaked, suffix) = LEAKED_SHA1;
+        Ok(if prefix == leaked {
+            format!("{suffix}:9")
+        } else {
+            String::new()
+        })
+    }
+}
+
 struct Rig {
     app: axum::Router,
     identity: Arc<dyn IdentityEngine>,
     realm_id: RealmId,
     data_dir: std::path::PathBuf,
+    rbac: Arc<dyn RbacEngine>,
 }
 
 fn build_rig(with_realm: bool) -> Rig {
@@ -55,7 +78,8 @@ fn build_rig_with(with_realm: bool, tls: bool) -> Rig {
             },
             Arc::clone(&audit),
         )
-        .expect("identity engine"),
+        .expect("identity engine")
+        .with_hibp_transport(Arc::new(OneLeakedPassword)),
     ) as Arc<dyn IdentityEngine>;
     let authz = Arc::new(EmbeddedRbacEngine::new(
         Arc::clone(&storage) as Arc<dyn StorageEngine>,
@@ -116,6 +140,7 @@ fn build_rig_with(with_realm: bool, tls: bool) -> Rig {
         identity,
         realm_id,
         data_dir,
+        rbac: authz,
     }
 }
 
@@ -599,13 +624,16 @@ async fn invitation_get_confirms_and_post_accepts_once() {
     confirm_page(&rig.app, path, &link, &token).await;
     let page = confirm_page(&rig.app, path, &link, &token).await;
 
-    let ok = post_form(&rig.app, path, Some(&page.cookie), &page.body).await;
+    let account =
+        "first_name=Ada&last_name=Acme&password=quiet-harbour-77&password_confirm=quiet-harbour-77";
+    let body = format!("{}&{account}", page.body);
+    let ok = post_form(&rig.app, path, Some(&page.cookie), &body).await;
     assert_eq!(ok.status(), StatusCode::OK);
     assert!(link_cookie_line(ok.headers()).is_some_and(|c| c.contains("Max-Age=0")));
     let html = body_text(ok).await;
     assert!(html.contains("joined acme-org"), "the POST accepts: {html}");
 
-    let replay = post_form(&rig.app, path, Some(&page.cookie), &page.body).await;
+    let replay = post_form(&rig.app, path, Some(&page.cookie), &body).await;
     let html = body_text(replay).await;
     assert!(
         html.contains("expired or is invalid"),
@@ -680,6 +708,7 @@ async fn setup_and_reset_gets_do_not_spend_their_tokens() {
     let fresh = build_rig(false);
     let token = hearth::identity::onboarding::ensure_setup_token(
         fresh.identity.as_ref(),
+        fresh.rbac.as_ref(),
         &fresh.data_dir,
         None,
         None,
@@ -711,6 +740,7 @@ async fn setup_page_reads_the_stashed_token() {
     let rig = build_rig(false);
     let token = hearth::identity::onboarding::ensure_setup_token(
         rig.identity.as_ref(),
+        rig.rbac.as_ref(),
         &rig.data_dir,
         None,
         None,
@@ -749,6 +779,38 @@ async fn setup_page_reads_the_stashed_token() {
         StatusCode::NOT_FOUND,
         "a setup POST without the binding is refused"
     );
+}
+
+#[tokio::test]
+async fn setup_says_that_a_password_is_leaked_and_accepts_the_next_one() {
+    let rig = build_rig(false);
+    let dir = &rig.data_dir;
+    let token = hearth::identity::onboarding::ensure_setup_token(
+        rig.identity.as_ref(),
+        rig.rbac.as_ref(),
+        dir,
+        None,
+        None,
+        None,
+        true,
+    )
+    .expect("setup token")
+    .expect("fresh instance issues one");
+    let cookie = stash(&rig.app, "/ui/setup", &token).await;
+    let submit = async |password: &str| {
+        let body = format!(
+            "link_binding={}&admin_email=a%40b.test&admin_display_name=A&admin_password={password}",
+            binding(&token)
+        );
+        post_form(&rig.app, "/ui/setup", Some(&cookie), &body).await
+    };
+
+    let leaked = submit(LEAKED_PASSWORD).await;
+    assert_eq!(leaked.status(), StatusCode::BAD_REQUEST);
+    let html = body_text(leaked).await;
+    assert!(html.contains("known data leak"), "{html}");
+    let accepted = submit(NEW_PASSWORD).await;
+    assert_eq!(header_str(accepted.headers(), "location"), "/ui/setup/sent");
 }
 
 #[tokio::test]

@@ -298,7 +298,7 @@ impl EmbeddedIdentityEngine {
             if !matches(&listed) {
                 continue;
             }
-            self.revoke_family_row(realm_id, &entry.key, &listed.family_id)?;
+            self.revoke_family(realm_id, &listed.family_id)?;
         }
         Ok(())
     }
@@ -331,7 +331,7 @@ impl EmbeddedIdentityEngine {
                     continue;
                 }
             }
-            if self.revoke_family_row(realm_id, &entry.key, &family.family_id)? {
+            if self.revoke_family(realm_id, &family.family_id)? {
                 ended += 1;
             }
             if session.is_some_and(|s| !s.is_revoked()) {
@@ -383,33 +383,6 @@ impl EmbeddedIdentityEngine {
         self.storage
             .write_batch(realm_id, &[], &doomed)
             .map_err(Self::storage_err)
-    }
-
-    fn revoke_family_row(
-        &self,
-        realm_id: &RealmId,
-        key: &[u8],
-        family_id: &str,
-    ) -> Result<bool, IdentityError> {
-        let lock = self.grant_family_lock(realm_id, family_id);
-        // INVARIANT: guard held only across the sync re-read + revoke-write window; no .await in scope.
-        let _guard = lock.hold();
-        let Some(bytes) = self.storage.get(realm_id, key).map_err(Self::storage_err)? else {
-            return Ok(false);
-        };
-        let mut family: StoredGrantFamily = stored_row(&bytes)?;
-        if self.grant_family_is_revoked(realm_id, &family)? {
-            return Ok(false);
-        }
-        self.mark_grant_family_revoked(realm_id, &family)?;
-        family.revoked = true;
-        let updated = serde_json::to_vec(&family).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(realm_id, key, &updated)
-            .map_err(Self::storage_err)?;
-        Ok(true)
     }
 
     pub(super) fn audience_token_cutoff_id(aud: &str) -> String {
@@ -749,7 +722,7 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-fn stored_row<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, IdentityError> {
+pub(super) fn stored_row<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, IdentityError> {
     serde_json::from_slice(bytes).map_err(|e| IdentityError::Serialization {
         reason: e.to_string(),
     })

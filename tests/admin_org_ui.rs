@@ -480,7 +480,7 @@ async fn org_page(rig: &Rig, cookie: &str, path: &str) -> String {
         .await
         .expect("oneshot");
     assert_eq!(response.status(), StatusCode::OK, "{path}");
-    let body = to_bytes(response.into_body(), 1024 * 1024)
+    let body = to_bytes(response.into_body(), 8 * 1024 * 1024)
         .await
         .expect("body");
     String::from_utf8(body.to_vec()).expect("utf-8")
@@ -780,6 +780,65 @@ async fn invite_reports_failure_when_the_transport_refuses_the_message() {
     );
 }
 
+#[derive(Clone, Default)]
+struct Outbox(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl hearth::identity::email::EmailSender for Outbox {
+    fn send(
+        &self,
+        message: &hearth::identity::email::EmailMessage,
+    ) -> Result<(), hearth::identity::email::EmailError> {
+        self.0
+            .lock()
+            .expect("outbox")
+            .push(message.text_body.clone());
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn both_invitation_mails_link_to_the_page_of_their_realm() {
+    let outbox = Outbox::default();
+    let service = EmailService::new(
+        Arc::new(outbox.clone()),
+        "Hearth".to_string(),
+        None,
+        EmailBranding::default(),
+        String::new(),
+        None,
+    );
+    let rig = build_rig_with_email(Some(Arc::new(service.expect("email service"))));
+    let resp = post_invite(&rig, "invitee%40acme.test").await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    let invited = rig
+        .identity
+        .list_invitations(&rig.org_realm_id, &rig.org_id, None, 10)
+        .expect("invitations");
+    let resend = format!(
+        "/ui/admin/realms/acme/organizations/{}/invitations/{}/resend",
+        rig.org_id.as_uuid(),
+        invited.items[0].id().as_uuid()
+    );
+    let request = Request::builder()
+        .method("POST")
+        .uri(resend)
+        .header(header::COOKIE, admin_cookie(&rig, "csrf-invite"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("_csrf=csrf-invite"))
+        .expect("request");
+    let resp = rig.app.clone().oneshot(request).await.expect("response");
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+
+    let mails = outbox.0.lock().expect("outbox");
+    assert_eq!(mails.len(), 2);
+    for mail in mails.iter() {
+        assert!(
+            mail.contains("/ui/realms/acme/accept-invitation?token="),
+            "{mail}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn invite_reports_that_nothing_was_sent_when_no_transport_is_configured() {
     let rig = build_rig();
@@ -879,4 +938,94 @@ async fn an_admin_role_cannot_be_assigned_for_one_organization_in_the_console() 
             assert_eq!(take_assignments(), stored, "{role} at {uri}");
         }
     }
+}
+
+fn fill_org(rig: &Rig, count: usize) -> Vec<String> {
+    let org_id = &rig.org_id;
+    let ids = (1..count).map(|n| {
+        let request = CreateUserRequest {
+            email: format!("member{n}@acme.test"),
+            display_name: format!("Member {n}"),
+            ..CreateUserRequest::default()
+        };
+        let user = rig.identity.create_user(&rig.org_realm_id, &request);
+        let id = user.expect("user").id().clone();
+        rig.identity
+            .add_member(&rig.org_realm_id, org_id, &id, OrganizationRole::Member)
+            .expect("member");
+        let invite = hearth::identity::CreateInvitationRequest {
+            org_id: org_id.clone(),
+            email: format!("guest{n}@acme.test"),
+            role: OrganizationRole::Member,
+            invited_by: rig.member_user_id.clone(),
+        };
+        rig.identity
+            .create_invitation(&rig.org_realm_id, &invite)
+            .expect("invitation");
+        id.as_uuid().to_string()
+    });
+    ids.collect()
+}
+
+#[tokio::test]
+async fn the_organization_page_reaches_every_member_and_every_invitation() {
+    let rig = build_rig();
+    let members = fill_org(&rig, 231);
+    let cookie = admin_cookie(&rig, "csrf");
+    let org = format!(
+        "/ui/admin/realms/acme/organizations/{}",
+        rig.org_id.as_uuid()
+    );
+    let mut pages = [String::new(), String::new()];
+    for (tab, shown) in ["members", "invitations"].iter().zip(&mut pages) {
+        for page in 1..=3 {
+            let path = format!("{org}?tab={tab}&per_page=100&page={page}");
+            let html = org_page(&rig, &cookie, &path).await;
+            assert!(html.contains("231 members"), "the header counts all");
+            assert!(
+                html.matches("<tr").count() <= 101 + 2 * 100,
+                "one page holds 100 entries"
+            );
+            shown.push_str(&html);
+        }
+    }
+    let [member_pages, invitation_pages] = pages;
+    let missing = |id: &&String| !member_pages.contains(&format!("id=\"member-{id}\""));
+    assert_eq!(members.iter().filter(missing).count(), 0, "members missing");
+    let missing = |n: &usize| !invitation_pages.contains(&format!(">guest{n}@acme.test<"));
+    assert_eq!((1..231).filter(missing).count(), 0, "invitations missing");
+
+    let danger = org_page(&rig, &cookie, &format!("{org}?tab=danger")).await;
+    assert!(danger.contains("231 members") && danger.contains("230 invitations"));
+    let past_the_end = org_page(&rig, &cookie, &format!("{org}?tab=members&page=99")).await;
+    assert!(!past_the_end.contains("No members yet"), "the last page");
+}
+
+#[tokio::test]
+async fn an_invitation_far_down_the_list_can_be_sent_again() {
+    let rig = build_rig();
+    fill_org(&rig, 231);
+    let all = rig
+        .identity
+        .list_invitations(&rig.org_realm_id, &rig.org_id, None, 1000)
+        .expect("list");
+    let last = all
+        .items
+        .last()
+        .expect("invitation")
+        .id()
+        .as_uuid()
+        .to_string();
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!(
+            "/ui/admin/realms/acme/organizations/{}/invitations/{last}/resend",
+            rig.org_id.as_uuid()
+        ))
+        .header(header::COOKIE, admin_cookie(&rig, "csrf"))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from("_csrf=csrf"))
+        .expect("request");
+    let answer = rig.app.clone().oneshot(request).await.expect("answer");
+    assert_eq!(answer.status(), StatusCode::SEE_OTHER);
 }

@@ -58,6 +58,7 @@ const WEBAUTHN_CRED_PREFIX: &str = "webauthn:cred:";
 const WEBAUTHN_DISC_PREFIX: &str = "webauthn:disc:";
 
 const MAGIC_LINK_PREFIX: &str = "magic:link:";
+const NEWEST_MAGIC_LINK_PREFIX: &str = "magic:newest:";
 
 const EMAIL_VERIFY_PREFIX: &str = "email:verify:";
 
@@ -177,6 +178,22 @@ pub(crate) fn decode_user_record_key(key: &[u8]) -> Option<UserId> {
 
 pub(crate) fn user_id_scan_prefix() -> Vec<u8> {
     USER_ID_PREFIX.as_bytes().to_vec()
+}
+
+pub(crate) fn rows_of_user(user_id: &UserId) -> [Vec<u8>; 11] {
+    [
+        encode_credential_key(user_id),
+        encode_credential_history_key(user_id),
+        encode_password_reset_watermark(user_id),
+        encode_left_waiting(user_id),
+        encode_access_generation(user_id),
+        encode_link_mark(user_id),
+        encode_sign_in_removal(user_id),
+        encode_latest_session(user_id),
+        encode_client_metadata_reads(user_id),
+        encode_prompt_none_tracker(user_id),
+        encode_mfa_guesses(user_id),
+    ]
 }
 
 pub(crate) fn encode_credential_key(user_id: &UserId) -> Vec<u8> {
@@ -336,6 +353,10 @@ pub(crate) fn encode_realm_signing_key(realm_id: &RealmId) -> Vec<u8> {
 
 pub(crate) fn encode_global_signing_key() -> Vec<u8> {
     b"sys:global:key".to_vec()
+}
+
+pub(crate) fn web_cookie_secret_key() -> Vec<u8> {
+    b"sys:web:cookie_secret".to_vec()
 }
 
 pub(crate) fn legacy_oidc_rsa_scan_prefix() -> Vec<u8> {
@@ -546,6 +567,14 @@ pub(crate) fn magic_link_token_scan_prefix() -> Vec<u8> {
     MAGIC_LINK_PREFIX.as_bytes().to_vec()
 }
 
+pub(crate) fn encode_newest_magic_link(email: &str) -> Vec<u8> {
+    format!("{NEWEST_MAGIC_LINK_PREFIX}{}", hash_rate_limit_email(email)).into_bytes()
+}
+
+pub(crate) fn newest_magic_link_scan_prefix() -> Vec<u8> {
+    NEWEST_MAGIC_LINK_PREFIX.as_bytes().to_vec()
+}
+
 pub(crate) fn encode_email_verify_token(token_hash: &str) -> Vec<u8> {
     format!("{EMAIL_VERIFY_PREFIX}{token_hash}").into_bytes()
 }
@@ -729,6 +758,15 @@ pub(crate) fn encode_invitation_org_email(org_id: &OrganizationId, email: &str) 
     format!("{ORGI_ORG_PREFIX}{}:email:{email}", org_id.as_uuid()).into_bytes()
 }
 
+pub(crate) fn invitation_org_email_prefix() -> Vec<u8> {
+    ORGI_ORG_PREFIX.as_bytes().to_vec()
+}
+
+pub(crate) fn is_invitation_to(key: &[u8], email: &str) -> bool {
+    key.get(ORGI_ORG_PREFIX.len() + uuid::fmt::Hyphenated::LENGTH..)
+        == Some(format!(":email:{email}").as_bytes())
+}
+
 pub(crate) fn encode_invitation_list(
     org_id: &OrganizationId,
     invitation_id: &InvitationId,
@@ -759,6 +797,14 @@ pub(crate) fn encode_federation_state_key(state_token: &str) -> Vec<u8> {
 
 pub(crate) fn encode_federation_confirm_key(ticket: &str) -> Vec<u8> {
     format!("{FED_CONFIRM_PREFIX}{ticket}").into_bytes()
+}
+
+pub(crate) fn fed_state_scan_prefix() -> Vec<u8> {
+    FED_STATE_PREFIX.as_bytes().to_vec()
+}
+
+pub(crate) fn fed_confirm_scan_prefix() -> Vec<u8> {
+    FED_CONFIRM_PREFIX.as_bytes().to_vec()
 }
 
 pub(crate) fn encode_federation_ext_key(idp_id: &IdpId, external_sub: &str) -> Vec<u8> {
@@ -931,6 +977,10 @@ pub(crate) fn config_snapshot_key() -> Vec<u8> {
     CONFIG_SNAPSHOT_KEY.as_bytes().to_vec()
 }
 
+pub(crate) fn config_applied_files_key() -> Vec<u8> {
+    b"config:applied_files".to_vec()
+}
+
 const CONFIG_ORPHAN_PREFIX: &str = "config:orphan:";
 
 pub(crate) fn config_orphan_key(slug: &str) -> Vec<u8> {
@@ -1012,7 +1062,12 @@ const DPOP_JTI_PREFIX: &str = "agt:dpop:jti:";
 const DPOP_NONCE_SECRET_KEY: &str = "agt:dpop:nonce-secret";
 
 pub(crate) fn encode_dpop_jti(jti: &str) -> Vec<u8> {
-    format!("{DPOP_JTI_PREFIX}{jti}").into_bytes()
+    use sha2::{Digest, Sha256};
+    format!(
+        "{DPOP_JTI_PREFIX}{}",
+        hex::encode(Sha256::digest(jti.as_bytes()))
+    )
+    .into_bytes()
 }
 
 pub(crate) fn dpop_jti_scan_prefix() -> Vec<u8> {
@@ -1049,8 +1104,14 @@ pub(crate) fn ip_login_tracker_scan_prefix() -> Vec<u8> {
     IP_LOGIN_TRACKER_PREFIX.as_bytes().to_vec()
 }
 
-pub(crate) fn encode_mfa_tracker(user_id: &UserId) -> Vec<u8> {
-    format!("{MFA_TRACKER_PREFIX}{}", user_id.as_uuid()).into_bytes()
+const MFA_GUESSES_PREFIX: &str = "mfa:guesses:";
+
+pub(crate) fn encode_mfa_guesses(user_id: &UserId) -> Vec<u8> {
+    format!("{MFA_GUESSES_PREFIX}{}", user_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn mfa_guesses_scan_prefix() -> Vec<u8> {
+    MFA_GUESSES_PREFIX.as_bytes().to_vec()
 }
 
 pub(crate) fn mfa_tracker_scan_prefix() -> Vec<u8> {
@@ -1144,6 +1205,10 @@ pub(crate) fn encode_consumed_device_code(device_code_hash: &str) -> Vec<u8> {
 
 pub(crate) fn encode_consumed_magic_link(token_hash: &str) -> Vec<u8> {
     encode_consumed("magic", token_hash)
+}
+
+pub(crate) fn encode_consumed_passkey_challenge(challenge_hash: &str) -> Vec<u8> {
+    encode_consumed("passkey", challenge_hash)
 }
 
 pub(crate) fn encode_consumed_password_reset(token_hash: &str) -> Vec<u8> {
