@@ -1,8 +1,11 @@
 use std::sync::Arc;
 
+use zeroize::Zeroizing;
+
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{IdpId, OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
+use crate::identity::key_encryption::{unwrap, wrap, RowName};
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::types::{ExternalIdChange, OrganizationRole, User};
@@ -52,16 +55,53 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
         entries
             .iter()
-            .map(|entry| Self::parse_idp(&entry.value))
+            .map(|entry| {
+                self.open_idp(realm_id, &entry.key, &entry.value)
+                    .map_err(|e| {
+                        let id = String::from_utf8_lossy(&entry.key[prefix.len()..]);
+                        IdentityError::Internal {
+                            reason: format!(
+                                "the identity provider {id} of the realm {} cannot be read: {e}. \
+                             Check that HEARTH_KEK is the key of this store. If it is, the record \
+                             is damaged: restore the realm from a backup",
+                                realm_id.as_uuid()
+                            ),
+                        }
+                    })
+            })
             .collect()
     }
 }
 
 impl EmbeddedIdentityEngine {
-    fn parse_idp(bytes: &[u8]) -> Result<crate::identity::federation::IdpConfig, IdentityError> {
-        serde_json::from_slice(bytes).map_err(|e| IdentityError::Serialization {
+    fn record_kek(&self) -> Option<&[u8; 32]> {
+        let kek = self.config.key_encryption_key.as_ref();
+        kek.map(crate::storage::kek::StorageKek::as_bytes)
+    }
+
+    fn open_idp(
+        &self,
+        realm: &RealmId,
+        key: &[u8],
+        bytes: &[u8],
+    ) -> Result<crate::identity::federation::IdpConfig, IdentityError> {
+        let json = unwrap(bytes, self.record_kek(), Some(RowName { realm, key }))?;
+        serde_json::from_slice(&json).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),
         })
+    }
+
+    pub(super) fn sealed_idp(
+        &self,
+        realm: &RealmId,
+        key: &[u8],
+        config: &crate::identity::federation::IdpConfig,
+    ) -> Result<Vec<u8>, IdentityError> {
+        let json = serde_json::to_vec(config).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        let row = Some(RowName { realm, key });
+        Ok(wrap(&Zeroizing::new(json), self.record_kek(), row)?)
     }
 
     pub(super) fn record_link_made(
@@ -90,7 +130,7 @@ impl EmbeddedIdentityEngine {
         let connector = self.row_as_seen(realm_id, keys::encode_idp_key(idp_id))?;
         let held = connector.expected.as_deref();
         let held = held.ok_or(IdentityError::FederationInvalidState)?;
-        let connector_now = Self::parse_idp(held)?;
+        let connector_now = self.open_idp(realm_id, &keys::encode_idp_key(idp_id), held)?;
         if connector_now.disabled || connector_now.issuer != issuer {
             return Err(IdentityError::FederationInvalidState);
         }
@@ -199,9 +239,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         config: &crate::identity::federation::IdpConfig,
     ) -> Result<(), IdentityError> {
         let key = keys::encode_idp_key(&config.id);
-        let bytes = serde_json::to_vec(config).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
+        let bytes = self.sealed_idp(&config.realm_id, &key, config)?;
         self.record_audit(
             &config.realm_id,
             None,
@@ -213,7 +251,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         loop {
             let unchanged = self.row_as_seen(&config.realm_id, key.clone())?;
             if let Some(before) = unchanged.expected.as_deref() {
-                let before = Self::parse_idp(before)?;
+                let before = self.open_idp(&config.realm_id, &key, before)?;
                 moved |= before.issuer != config.issuer || before.kind != config.kind;
             }
             if moved {
@@ -248,7 +286,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         else {
             return Ok(None);
         };
-        Ok(Some(Self::parse_idp(&bytes)?).filter(|cfg| !cfg.disabled))
+        Ok(Some(self.open_idp(realm_id, &key, &bytes)?).filter(|cfg| !cfg.disabled))
     }
 
     fn get_idp_by_name(
@@ -287,14 +325,18 @@ impl FederationEngine for EmbeddedIdentityEngine {
             &idp_id.as_uuid().to_string(),
         )?;
         let key = keys::encode_idp_key(idp_id);
-        self.modify_row(
-            realm_id,
-            &key,
-            |idp: &mut crate::identity::federation::IdpConfig| {
-                idp.disabled = true;
-                Ok(())
-            },
-        )?;
+        loop {
+            let unchanged = self.row_as_seen(realm_id, key.clone())?;
+            let Some(before) = unchanged.expected.as_deref() else {
+                break;
+            };
+            let mut idp = self.open_idp(realm_id, &key, before)?;
+            idp.disabled = true;
+            let bytes = self.sealed_idp(realm_id, &key, &idp)?;
+            if self.write_if(realm_id, &[unchanged], &[(key.clone(), bytes)], &[])? {
+                break;
+            }
+        }
         self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Keep)?;
         Ok(())
     }

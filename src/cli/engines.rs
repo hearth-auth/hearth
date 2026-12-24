@@ -90,11 +90,13 @@ pub(crate) type AllEngines = (
 
 pub(crate) fn cli_webhook_engine(
     storage: &Arc<EmbeddedStorageEngine>,
+    kek: Option<&hearth::identity::key_encryption::StorageKek>,
 ) -> Arc<dyn hearth::webhook::WebhookEngine> {
-    Arc::new(hearth::webhook::EmbeddedWebhookEngine::new(
+    let engine = hearth::webhook::EmbeddedWebhookEngine::new(
         Arc::clone(storage) as Arc<dyn StorageEngine>,
         Arc::new(SystemClock) as Arc<dyn Clock>,
-    ))
+    );
+    Arc::new(engine.with_kek(kek.map(|k| *k.as_bytes())))
 }
 
 pub(crate) fn build_all_engines(

@@ -28,6 +28,22 @@ impl EmbeddedIdentityEngine {
         Ok(Some((realm, Precondition::unchanged(realm_key, bytes))))
     }
 
+    pub(super) fn drop_old_approval_webhook(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(), IdentityError> {
+        const FIELD: &[u8] = b"\"approval_webhook\":";
+        let Some((realm, row)) = self.load_realm_row(realm_id)? else {
+            return Ok(());
+        };
+        let stored = row.expected.as_deref().unwrap_or_default();
+        if stored.windows(FIELD.len()).any(|part| part == FIELD) {
+            let without = (row.key.clone(), Self::serialize_realm(&realm)?);
+            self.write_if(&keys::system_realm_id(), &[row], &[without], &[])?;
+        }
+        Ok(())
+    }
+
     fn free_realm_name(
         &self,
         name: &str,
