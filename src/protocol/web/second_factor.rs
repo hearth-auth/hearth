@@ -10,14 +10,14 @@ use crate::audit::Actor;
 use crate::core::{ClientId, RealmId, UserId};
 use crate::identity::{
     AuthenticationOptions, CompleteAuthenticationParams, FactorEnrolment, IdentityError, MfaProof,
-    Realm, SecondFactor, SessionContext, SignInMethod, SignInStep, User,
+    Realm, RequiredAction, SecondFactor, SessionContext, SignInMethod, SignInStep, User,
 };
 use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::PeerAddr;
 
 use super::auth::{
     clear_mfa_pending_cookie, cookie_value_from_headers, issue_auth_cookies,
-    issue_mfa_pending_cookie_after, live_pending_sign_in, FirstFactor, IssuedCookies, MfaPending,
+    issue_mfa_pending_cookie_after, live_pending_sign_in, FirstFactor, MfaPending,
     MFA_PENDING_COOKIE,
 };
 use super::handlers::{append_cookie, OtpFactor, PasskeyLoginCompleteBody};
@@ -87,12 +87,15 @@ pub(super) async fn second_factor_step(
         .second_factors(realm.id(), user.id())
         .await?
         .email_otp();
+    let address_comes_first = user
+        .required_actions()
+        .contains(&RequiredAction::VerifyEmail);
     Ok(match sign_in_step(state, realm, user, first).await? {
         SignInStep::Prove(SecondFactor::Totp) => Some(SecondFactorStep::Totp),
         SignInStep::Prove(SecondFactor::WithdrawnTotp) => Some(SecondFactorStep::WithdrawnTotp),
         SignInStep::Prove(SecondFactor::EmailOtp) => Some(SecondFactorStep::Otp(OtpFactor::Email)),
         SignInStep::Prove(SecondFactor::Passkey) => Some(SecondFactorStep::Passkey),
-        SignInStep::Enrol(FactorEnrolment::Totp) if !holds_email_otp => {
+        SignInStep::Enrol(FactorEnrolment::Totp) if !holds_email_otp && !address_comes_first => {
             Some(SecondFactorStep::EnrolTotp)
         }
         SignInStep::VerifyPasskeyUser if realm.config().webauthn_required.unwrap_or(false) => {
@@ -587,15 +590,12 @@ async fn start_passkey_mfa_session(
         .await
     {
         Ok(session) => {
-            let IssuedCookies {
-                session_cookie,
-                csrf_cookie,
-            } = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
+            let cookies =
+                issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
             state.set_current_realm(realm.id().clone());
             let location = pending.return_to.as_deref().unwrap_or("/ui");
             let mut response = Json(serde_json::json!({ "redirect": location })).into_response();
-            append_cookie(&mut response, &session_cookie);
-            append_cookie(&mut response, &csrf_cookie);
+            cookies.append_to(&mut response, secure);
             append_cookie(&mut response, &clear_mfa_pending_cookie(secure));
             append_cookie(
                 &mut response,

@@ -42,6 +42,20 @@ impl OfferedMethods {
             email_otp: offers("email_otp"),
         }
     }
+
+    #[must_use]
+    pub fn set_up_for_mfa(self, passkey_required: bool) -> Option<FactorEnrolment> {
+        if passkey_required {
+            return self.passkey.then_some(FactorEnrolment::Passkey);
+        }
+        if self.totp {
+            Some(FactorEnrolment::Totp)
+        } else if self.passkey {
+            Some(FactorEnrolment::Passkey)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -217,16 +231,7 @@ impl SecondFactors {
 
     #[must_use]
     pub fn enrolment(self) -> Option<FactorEnrolment> {
-        if self.passkey_required {
-            return self.offered.passkey.then_some(FactorEnrolment::Passkey);
-        }
-        if self.offered.totp {
-            Some(FactorEnrolment::Totp)
-        } else if self.offered.passkey {
-            Some(FactorEnrolment::Passkey)
-        } else {
-            None
-        }
+        self.offered.set_up_for_mfa(self.passkey_required)
     }
 
     #[must_use]

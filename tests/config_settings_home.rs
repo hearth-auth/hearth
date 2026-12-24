@@ -19,13 +19,11 @@ const NAMED_ENTRY_MAPS: &[&str] = &[
 
 const APPLIED_OUTSIDE_THE_REALM_RECORD: &[&str] = &[
     "applications",
-    "archive_drop",
     "copy_from",
     "federation.providers",
     "migrate",
     "migrate_from",
     "oauth_clients",
-    "rotate_signing_key",
     "seed_users",
     "seeding",
     "web.custom_css",
@@ -395,6 +393,10 @@ fn a_realm_that_cannot_be_applied_fails_the_shared_check() {
         (
             "{ email: { templates: { invitation: { text_body: Hello } } } }",
             "{{accept_url}}",
+        ),
+        (
+            "{ email: { templates: { welcome: { text_body: Hello } } } }",
+            "{{set_password_url}}",
         ),
     ] {
         let issues = first_issue_for(realm);

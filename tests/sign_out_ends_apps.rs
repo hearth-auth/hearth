@@ -723,3 +723,112 @@ async fn an_app_that_needs_a_second_factor_does_not_sign_the_other_apps_out() {
     assert!(!rig.is_live(&old), "the app gets a new sign-in");
     rig.refresh(&app).expect("the other app stays signed in");
 }
+
+#[tokio::test]
+async fn a_login_page_that_was_sent_twice_leaves_no_app_behind() {
+    let (rig, _notices) = Rig::new().await;
+    let mut browser = rig.browser();
+    log_in(&mut browser, "sign-out", ADA, PASSWORD).await;
+    let old = held(&browser);
+    let app = rig.open(&rig.clients[0], &old);
+    let first = rig
+        .sign_in_over(Some(&old), &rig.user)
+        .expect("first click");
+
+    log_in(&mut browser, "sign-out", ADA, PASSWORD).await;
+
+    assert!(!rig.is_live(&first), "the second click takes over");
+    rig.refresh(&app).expect("the app stays signed in");
+    let last = held(&browser);
+    rig.h
+        .identity()
+        .sign_out(&rig.realm, &last)
+        .expect("sign out");
+    assert!(!rig.is_live(&app.session));
+}
+
+#[tokio::test]
+async fn another_person_ends_the_sign_in_that_replaced_the_one_in_the_cookie() {
+    let (rig, _notices) = Rig::new().await;
+    let old = rig.sign_in_over(None, &rig.user).expect("sign in");
+    let now = rig.sign_in_over(Some(&old), &rig.user).expect("again");
+    let app = rig.open(&rig.clients[0], &now);
+    let grace = Rig::add_user(&rig.h, &rig.realm, "grace.two@example.com");
+
+    rig.sign_in_over(Some(&old), &grace).expect("Grace");
+
+    assert!(!rig.is_live(&now) && !rig.is_live(&app.session));
+}
+
+#[tokio::test]
+async fn an_app_that_outlives_its_sign_in_still_belongs_to_the_browser() {
+    for (next, from_before_the_update) in [(ADA, false), (GRACE, false), (ADA, true)] {
+        let clock = Arc::new(FakeClock::new(SystemClock.now()));
+        let (rig, _notices) = Rig::with_clock(Arc::clone(&clock) as _).await;
+        let identity = rig.h.identity();
+        let mut browser = rig.browser();
+        log_in(&mut browser, "sign-out", ADA, PASSWORD).await;
+        let old = held(&browser);
+        if from_before_the_update {
+            let link = format!("oauth:session_child:{0}:{0}", old.as_uuid()).into_bytes();
+            let storage = rig.h.storage();
+            let written = storage.get(&rig.realm, &link).expect("read");
+            assert!(written.is_some(), "a sign-in writes its link");
+            storage.delete(&rig.realm, &link).expect("delete");
+        }
+        let expires = identity
+            .get_session(&rig.realm, &old)
+            .expect("read")
+            .expect("session")
+            .expires_at();
+        clock.advance(expires.as_micros() - clock.now().as_micros() - 60_000_000);
+        let app = rig.open(&rig.clients[0], &old);
+        clock.advance(3_700_000_000);
+        identity.sweep_expired(&rig.realm).expect("sweep");
+        assert!(!rig.is_live(&old) && rig.is_live(&app.session));
+
+        log_in(&mut browser, "sign-out", next, PASSWORD).await;
+        if next == ADA {
+            assert!(rig.is_live(&app.session));
+            identity
+                .sign_out(&rig.realm, &held(&browser))
+                .expect("sign out");
+        }
+
+        assert!(!rig.is_live(&app.session), "{next} signed in next");
+    }
+}
+
+#[tokio::test]
+async fn a_new_sign_in_closes_the_required_action_open_in_another_tab() {
+    let (rig, _notices) = Rig::new().await;
+    let identity = rig.h.identity();
+    let mut browser = rig.browser();
+    let grace = identity
+        .get_user_by_email(&rig.realm, GRACE)
+        .expect("read")
+        .expect("Grace");
+    let owes = UpdateUserRequest {
+        add_required_actions: vec![RequiredAction::VerifyEmail],
+        ..UpdateUserRequest::default()
+    };
+    identity
+        .update_user(&rig.realm, grace.id(), &owes)
+        .expect("add the action");
+    let step = log_in(&mut browser, "sign-out", GRACE, PASSWORD)
+        .await
+        .expect("a required action");
+    log_in(&mut browser, "sign-out", ADA, PASSWORD).await;
+    let ada = held(&browser);
+    let link = identity
+        .issue_email_verification_token(&rig.realm, grace.id())
+        .expect("link");
+    identity
+        .verify_email_token(&rig.realm, &link)
+        .expect("verify");
+
+    browser.get(&step).await;
+
+    assert_eq!(held(&browser), ada, "the browser stays Ada's");
+    assert!(rig.is_live(&ada));
+}

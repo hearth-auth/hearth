@@ -3,7 +3,7 @@ use hearth_test_support::common;
 use hearth::core::RealmId;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, IdentityError, RealmConfig, RegisterUserRequest,
-    RegistrationPolicy, SessionContext, UserStatus,
+    RegistrationMail, RegistrationPolicy, SessionContext, UserStatus, VerificationOrigin,
 };
 
 fn create_realm_with_policy(
@@ -46,7 +46,9 @@ async fn full_signup_verify_login_flow() {
         .register_user(&realm, &default_request(&email))
         .expect("register_user");
     assert!(
-        !resp.verification_token.is_empty(),
+        resp.verification_token
+            .as_deref()
+            .is_some_and(|t| !t.is_empty()),
         "token must be returned"
     );
 
@@ -68,7 +70,11 @@ async fn full_signup_verify_login_flow() {
 
     let verified_user_id = harness
         .identity()
-        .verify_email_token(&realm, &resp.verification_token)
+        .verify_email_token_from(
+            &realm,
+            resp.verification_token.as_deref().expect("token"),
+            hearth::identity::VerificationOrigin::SameBrowser,
+        )
         .expect("verify token");
     assert_eq!(verified_user_id, resp.user_id);
 
@@ -160,19 +166,32 @@ async fn signup_duplicate_email_returns_generic_success() {
         .identity()
         .register_user(&realm, &default_request(&email))
         .expect("second register must not error");
-    assert_ne!(second.verification_token, "");
-    let verify_fake = harness
-        .identity()
-        .verify_email_token(&realm, &second.verification_token);
-    assert!(
-        matches!(verify_fake, Err(IdentityError::VerificationTokenInvalid)),
-        "fake token from duplicate signup must not verify, got: {verify_fake:?}"
-    );
+    assert_eq!(second.mail, RegistrationMail::VerificationLink);
+    assert_ne!(second.user_id, first.user_id, "the answer names nobody");
     let verified = harness
         .identity()
-        .verify_email_token(&realm, &first.verification_token)
-        .expect("first token must verify");
+        .verify_email_token_from(
+            &realm,
+            second.verification_token.as_deref().expect("token"),
+            VerificationOrigin::SameBrowser,
+        )
+        .expect("the link of the second registration works");
     assert_eq!(verified, first.user_id);
+
+    let third = harness
+        .identity()
+        .register_user(&realm, &default_request(&email))
+        .expect("third register must not error");
+    assert_eq!(third.mail, RegistrationMail::AccountExists);
+    let made_up = harness.identity().verify_email_token_from(
+        &realm,
+        third.verification_token.as_deref().expect("token"),
+        VerificationOrigin::SameBrowser,
+    );
+    assert!(
+        matches!(made_up, Err(IdentityError::VerificationTokenInvalid)),
+        "an active account gets no working token, got: {made_up:?}"
+    );
 }
 
 #[tokio::test]
@@ -187,12 +206,18 @@ async fn verification_link_single_use() {
 
     harness
         .identity()
-        .verify_email_token(&realm, &resp.verification_token)
+        .verify_email_token_from(
+            &realm,
+            resp.verification_token.as_deref().expect("token"),
+            hearth::identity::VerificationOrigin::SameBrowser,
+        )
         .expect("first verify");
 
-    let second = harness
-        .identity()
-        .verify_email_token(&realm, &resp.verification_token);
+    let second = harness.identity().verify_email_token_from(
+        &realm,
+        resp.verification_token.as_deref().expect("token"),
+        hearth::identity::VerificationOrigin::SameBrowser,
+    );
     assert!(
         matches!(second, Err(IdentityError::VerificationTokenInvalid)),
         "second verify must fail, got: {second:?}"
@@ -300,7 +325,9 @@ async fn blank_display_name_synthesized_from_first_last() {
         .register_user(&realm, &req)
         .expect("blank display_name with first+last must succeed");
     assert!(
-        !resp.verification_token.is_empty(),
+        resp.verification_token
+            .as_deref()
+            .is_some_and(|t| !t.is_empty()),
         "verification token must be issued"
     );
 

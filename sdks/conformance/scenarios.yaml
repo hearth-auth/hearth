@@ -36,6 +36,8 @@
 #   resource_access an m2m_access token exchanged (RFC 8693, `audience=`) for
 #                   one whose `aud` is the registered protected resource
 #                   https://api.example.com
+#   dpop_bound      an m2m_access token bound to a DPoP key (RFC 9449 `cnf.jkt`),
+#                   minted with a real Ed25519 proof and the nonce flow
 #
 # A token whose `iat` is in the future cannot be minted: the driver holds no
 # realm key, and the server always stamps its own clock. TypeScript's future
@@ -48,6 +50,9 @@
 #   wrong_audience  the token's realm issuer, audience `not-hearth`
 #   wrong_issuer    the same realm reached as `localhost` instead of
 #                   `127.0.0.1`: same keys, different `iss`
+#
+# A scenario may carry `sdks: [go, python, typescript]` to run on only those
+# SDKs; the default is every SDK.
 
 scenarios:
   - id: user-token-validates
@@ -115,10 +120,28 @@ scenarios:
       outcome: ok
       claims: [sub, scope, permissions]
 
+  # A misconfigured issuer, caught at two different layers. TypeScript and Go
+  # are discovery-driven: verify fetches the discovery document for its jwks_uri
+  # and refuses a document whose issuer is not the configured one (OIDC
+  # Discovery 4.3), so they fail with DiscoveryError before the token's own iss
+  # is read.
   - id: wrong-issuer-fails
     kind: verify_token
     token: user_access
     config: wrong_issuer
+    sdks: [typescript, go]
+    expect: {outcome: error, error: DiscoveryError}
+
+  # Python and PHP read the key address from their own configuration and do no
+  # discovery in the token check, so the same misconfiguration is caught one
+  # layer down, at the token's iss. The control is user-token-validates above:
+  # the same user_access token verifies under the default configuration, so the
+  # key and signature are right and only iss decides.
+  - id: wrong-issuer-token-fails
+    kind: verify_token
+    token: user_access
+    config: wrong_issuer
+    sdks: [python, php]
     expect: {outcome: error, error: TokenIssuerError}
 
   # The SDK runs its own client-credentials call against the `conformance`
@@ -130,3 +153,14 @@ scenarios:
     expect:
       outcome: ok
       claims: [sub, scope, permissions]
+
+  # A cnf-bound (RFC 9449 DPoP) access token presented as a plain bearer. The
+  # Go, Python and TypeScript SDKs refuse it with TokenInvalidError: they do not
+  # check the proof of possession, so a sender-bound token is not theirs to
+  # accept. PHP is not part of this release, so it is left out by name here.
+  - id: dpop-bound-token-refused
+    kind: verify_token
+    token: dpop_bound
+    config: default
+    sdks: [go, python, typescript]
+    expect: {outcome: error, error: TokenInvalidError}

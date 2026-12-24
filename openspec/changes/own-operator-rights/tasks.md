@@ -9,6 +9,7 @@
 
 - [x] 2.1 Test first: the table lists every holder, and "Revoke" names what else gives the rights.
 
-## 3. Later
+## 3. At the same moment
 
-- [ ] 3.1 Two operators who remove each other at the same moment, and one operator who sends two removals of their own rights at the same moment, are not covered: the check and the write are two steps.
+- [x] 3.1 Test first: two operators remove each other at the same moment, over two nodes and over every route, and one of them stays.
+- [x] 3.2 Test first: one operator sends two removals of their own rights at the same moment, and one source stays.

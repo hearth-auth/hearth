@@ -135,7 +135,7 @@ pub fn sign_archive(
     let tmp = tempfile::NamedTempFile::new_in(dir)?;
     let mut writer = BackupArchive::create(tmp.path())?;
 
-    let mut archive = tar::Archive::new(zstd::Decoder::new(reader.source.reader()?)?);
+    let mut archive = tar::Archive::new(super::archive::decoder(reader.source.reader()?)?);
     for entry in archive.entries()? {
         let mut entry = entry?;
         let path = entry.path()?.to_string_lossy().into_owned();

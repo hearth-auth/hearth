@@ -13,6 +13,7 @@ use crate::audit::CreateAuditEvent;
 use crate::core::RealmId;
 use crate::protocol::proto::identity::v1 as pb;
 
+use super::super::admin::gate::{Admin, ClientsAdmin};
 use super::super::{
     extract_access_token, extract_realm_id, identity_error_to_response, proto_to_rest_json,
     validate_user_token_with_dpop, AppState,
@@ -228,18 +229,10 @@ fn dcr_engine_refusal(err: &crate::identity::IdentityError) -> Response {
 }
 
 pub(super) async fn register_client(
+    Admin { auth, .. }: Admin<ClientsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let auth = match super::extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = super::require_admin_permission(&auth, "hearth.clients.admin") {
-        return e.into_response();
-    }
-
     let request = match admin_registration_request(body) {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -337,7 +330,7 @@ async fn dcr_grant_types(
         Ok(discovery) => discovery.grant_types_supported,
         Err(e) => return Err(identity_error_to_response(&e).into_response()),
     };
-    let mut grant_types = Vec::with_capacity(requested.len());
+    let mut grant_types = Vec::new();
     for name in requested {
         if !supported.contains(&name) {
             return Err(dcr_invalid_metadata(&format!(

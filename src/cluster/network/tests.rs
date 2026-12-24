@@ -671,8 +671,8 @@ fn a_fitting_batch_is_untouched_and_a_huge_entry_travels_alone() {
     assert!(encode_bounded(&huge).unwrap().len() <= MAX_PEER_MESSAGE_BYTES);
 }
 
-#[test]
-fn a_removed_answer_to_get_node_info_tells_the_removal() {
+#[tokio::test]
+async fn a_removed_answer_to_get_node_info_tells_the_removal() {
     let removal = Arc::new(Removal::new(false));
     let client = HearthNetworkFactory::new(
         1,

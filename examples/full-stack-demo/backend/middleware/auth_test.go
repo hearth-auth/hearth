@@ -20,7 +20,7 @@ func TestAuth_JunkTokensDoNotFetchKeysEachTime(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if strings.HasSuffix(r.URL.Path, "openid-configuration") {
-			fmt.Fprintf(w, `{"issuer":"http://%s","jwks_uri":"http://%s/jwks"}`, r.Host, r.Host)
+			fmt.Fprintf(w, `{"issuer":"http://%s/realms/demo","jwks_uri":"http://%s/realms/demo/jwks"}`, r.Host, r.Host)
 			return
 		}
 		fetches.Add(1)

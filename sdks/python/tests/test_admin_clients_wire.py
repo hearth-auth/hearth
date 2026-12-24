@@ -31,7 +31,7 @@ SERVER_CLIENT = {
 
 
 def _admin() -> AdminClient:
-    return AdminClient(BASE, "admin-token", "realm-1")
+    return AdminClient(BASE, "admin-token", "11111111-1111-1111-1111-111111111111")
 
 
 def test_create_client_sends_client_name_not_name(respx_mock):

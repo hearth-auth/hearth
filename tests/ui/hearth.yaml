@@ -2,3 +2,44 @@
 # The dev realm comes from the bootstrap. This one stays without users and apps.
 realms:
   ui-empty: {}
+  # For flows of an outside sign-in. The provider is tests/ui/fixtures/saml-idp.ts,
+  # and the key next to it belongs to this certificate. Test use only.
+  ui-federation:
+    auth:
+      mfa_required: false
+    seed_users:
+      - email: linked@ui-federation.example
+        display_name: Linked Person
+        password: Correct-Horse-Battery-9
+    federation:
+      link_existing_accounts: confirm
+      providers:
+        ui-idp:
+          type: saml
+          display_name: Example Provider
+          entity_id: "https://idp.ui-federation.example/metadata"
+          sso_url: "https://idp.ui-federation.example/sso"
+          trust_asserted_email: true
+          sign_authn_requests: false
+          idp_certificate_pem: |
+            -----BEGIN CERTIFICATE-----
+            MIIDFzCCAf+gAwIBAgIUBzMQhnn2u42kgvNebhMyI+BGRn0wDQYJKoZIhvcNAQEL
+            BQAwGjEYMBYGA1UEAwwPSGVhcnRoIFVJIHRlc3RzMCAXDTI2MTIyMzE2NTA1MloY
+            DzIxMjYxMTI5MTY1MDUyWjAaMRgwFgYDVQQDDA9IZWFydGggVUkgdGVzdHMwggEi
+            MA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQCPEqZ78/4didy/hrUCmnW9WuoC
+            ymgfT5flZP6xsFk8ewPkxvnTYYx2mOG3H35jTLk6P2MUDWiOLR+xG6JPl+GLovF8
+            UllxwPccMv91CQmqOBcqI5AzDSR14opvh4P5XN43LMjHnO4ILIdQJPrfOksEQxsP
+            IfG5OCAzSz1BbWikFe1LVreiH7wQ73BqqUrUmY1VSkF6VJhpgC5Zc6jntbkbWKkk
+            SFya7j/HpmKnYRc0Zfb1/RdOa+1XSm8z5hCUcTiM+CDF9Dqlspoa0FCr3eVjZ7CK
+            Js26dOzOHnCjloVNad7wnNVIMKMZ+1P+8K68qyFLqR+VOz0HBAIz5sViFyiDAgMB
+            AAGjUzBRMB0GA1UdDgQWBBQmRbrftWNu59wAZPRiZqNG1pUl5TAfBgNVHSMEGDAW
+            gBQmRbrftWNu59wAZPRiZqNG1pUl5TAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3
+            DQEBCwUAA4IBAQA64Aoz9g1wMRtquUTaJy11RCFU9sTnEzX+KH9Yyz52/59rL7ai
+            B/ZXke5xOPez9NglMzwIvX42nxwcRUhSsFXoRvYsulI051AMiftU7r93c1nxM7ZU
+            j/kVyRyB0+3KcePDMdMIo0nEvh7Vxih4j3xnyq+N6ejtsZA/z91SwQJRqaDtCLf1
+            pWHzH4WyZz6wIrCyv9xuFfHQgiytbmzGGZwlck+2FseLZ/ohjKxayHN3akAv5rTL
+            cJ6DherZj6IvG1gZ4ixNStMC2b9i8UYdf33Ext/5xINebpFRWSvImxSVYTG6agbf
+            EmqFjZG/CjsgNFMlM11ABvUl2l3ZuaLEbG5W
+            -----END CERTIFICATE-----
+          attribute_map:
+            email: "NameID"

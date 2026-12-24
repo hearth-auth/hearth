@@ -40,6 +40,7 @@ pub struct WebState {
     pub realm_theme_etags: HashMap<String, String>,
     pub trusted_proxies: crate::core::TrustedProxies,
     pub reload_notify: Option<Arc<tokio::sync::Notify>>,
+    pub config_status: Option<Arc<crate::config::reconcile::ConfigStatus>>,
     pub default_realm_name: Option<String>,
     pub config_path: Option<PathBuf>,
     pub federation_http: Option<Arc<dyn crate::identity::federation::FederationHttpTransport>>,
@@ -81,6 +82,21 @@ impl WebState {
             Actor::Anonymous,
             client.limit_address.as_deref(),
         ))
+    }
+
+    pub(crate) fn operators<'a>(
+        &'a self,
+        identity: &'a IdentityFacade,
+        realm_id: &'a crate::core::RealmId,
+        admin: &'a super::auth::UiSession,
+    ) -> crate::protocol::operator_turn::Operators<'a> {
+        crate::protocol::operator_turn::Operators {
+            identity,
+            rbac: self.rbac.as_ref(),
+            realm_id,
+            actor: Some(&admin.user_id),
+            audit: None,
+        }
     }
 
     #[must_use]
@@ -130,6 +146,7 @@ impl WebState {
             realm_theme_etags: HashMap::new(),
             trusted_proxies: crate::core::TrustedProxies::default(),
             reload_notify: None,
+            config_status: None,
             default_realm_name: None,
             config_path: None,
             federation_http: None,
@@ -278,6 +295,15 @@ impl WebState {
     #[must_use]
     pub fn with_reload_notify(mut self, notify: Arc<tokio::sync::Notify>) -> Self {
         self.reload_notify = Some(notify);
+        self
+    }
+
+    #[must_use]
+    pub fn with_config_status(
+        mut self,
+        status: Arc<crate::config::reconcile::ConfigStatus>,
+    ) -> Self {
+        self.config_status = Some(status);
         self
     }
 

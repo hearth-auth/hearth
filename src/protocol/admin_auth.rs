@@ -302,20 +302,7 @@ pub(crate) fn realms_are_yaml_managed() -> axum::response::Response {
         .into_response()
 }
 
-pub const SUPERUSER_PERMISSION: &str = "hearth.admin";
-
-pub const ADMIN_PERMISSIONS: &[&str] = &[
-    SUPERUSER_PERMISSION,
-    "hearth.users.admin",
-    "hearth.clients.admin",
-    "hearth.realm.admin",
-    "hearth.agents.admin",
-];
-
-#[must_use]
-pub fn is_admin_permission(permission: &str) -> bool {
-    ADMIN_PERMISSIONS.contains(&permission)
-}
+pub use crate::rbac::{is_admin_permission, ADMIN_PERMISSIONS, SUPERUSER_PERMISSION};
 
 #[must_use]
 pub fn grants_admin_permission(permissions: &[String], required: &str) -> bool {
@@ -888,16 +875,14 @@ fn inheriting(
 pub(crate) const OWN_ADMIN: &str = "This would take away your own access as an administrator of \
      this server. Another administrator with hearth.admin has to do this.";
 
-pub(crate) fn takes_own_admin(
+pub(crate) fn holds_admin_without(
     rbac: &dyn crate::rbac::RbacEngine,
     realm_id: &RealmId,
-    actor: &UserId,
-    removal: &crate::rbac::AccessRemoval,
-) -> bool {
-    crate::identity::keys::is_system_realm(realm_id)
-        && !rbac
-            .resolve_without(actor, realm_id, removal)
-            .is_ok_and(|held| gives_admin(&held))
+    user: &UserId,
+    removal: Option<&crate::rbac::AccessRemoval>,
+) -> Result<bool, crate::rbac::RbacError> {
+    let held = rbac.resolve_without(user, realm_id, removal)?;
+    Ok(gives_admin(&held))
 }
 
 pub(crate) fn holds_admin(
@@ -1062,7 +1047,6 @@ pub async fn admin_realm_scope(
     identity: &crate::identity::IdentityFacade,
     caller_realm: &RealmId,
     target_realm: &RealmId,
-    now_micros: i64,
 ) -> Result<AdminRealmScope, crate::identity::IdentityError> {
     if caller_realm == target_realm {
         return Ok(AdminRealmScope::Permitted);
@@ -1076,12 +1060,11 @@ pub async fn admin_realm_scope(
     {
         return Ok(AdminRealmScope::Permitted);
     }
-    let now = crate::core::Timestamp::from_micros(now_micros);
     let governed = identity
         .list_cross_realm_policies(target_realm)
         .await?
         .iter()
-        .any(|p| &p.source_realm_id == caller_realm && p.expires_at.is_none_or(|exp| now < exp));
+        .any(|p| &p.source_realm_id == caller_realm);
     if governed {
         tracing::warn!(
             source_realm = %caller_realm.as_uuid(),

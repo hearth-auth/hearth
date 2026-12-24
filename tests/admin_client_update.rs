@@ -185,3 +185,25 @@ async fn both_spellings_of_a_mode_and_a_trust_level_are_stored_as_asked() {
         assert_eq!(f.stored().trust_level(), stored, "{value}");
     }
 }
+
+#[tokio::test]
+async fn the_clients_that_may_exchange_its_tokens_are_stored_as_asked() {
+    let f = setup().await;
+    let service = ClientId::generate();
+    let listed = json!({"token_exchange_clients": [service.as_uuid()]});
+    assert_eq!(f.patch(&listed).await, StatusCode::OK);
+    assert_eq!(
+        f.stored().token_exchange_clients(),
+        std::slice::from_ref(&service)
+    );
+    assert_eq!(
+        f.patch(&json!({"client_name": "Other"})).await,
+        StatusCode::OK
+    );
+    assert_eq!(f.stored().token_exchange_clients(), [service]);
+    assert_eq!(
+        f.patch(&json!({"token_exchange_clients": []})).await,
+        StatusCode::OK
+    );
+    assert_eq!(f.stored().token_exchange_clients(), []);
+}

@@ -2,15 +2,25 @@ use crate::audit::AuditContext;
 use crate::core::{PageRequest, PagedResult, RealmId, UserId};
 use crate::identity::federation::{ExternalIdentity, FederatedAddress};
 use crate::identity::{
-    BulkResult, CleartextPassword, CreateScimUserRequest, CreateUserRequest, DemoSeedOutcome,
-    DemoSeedSpec, IdentityError, UpdateScimUserRequest, UpdateUserRequest, User,
+    BeforeUserWrite, BulkResult, CleartextPassword, CreateScimUserRequest, CreateUserRequest,
+    DeclaredUser, DemoSeedOutcome, DemoSeedSpec, IdentityError, UpdateScimUserRequest,
+    UpdateUserRequest, User, UserStatus,
 };
+use crate::rbac::OperatorTurn;
 
 pub trait UserEngine: Send + Sync {
     fn create_user(
         &self,
         realm_id: &RealmId,
         request: &CreateUserRequest,
+    ) -> Result<User, IdentityError>;
+
+    fn create_user_with_password(
+        &self,
+        realm_id: &RealmId,
+        request: &CreateUserRequest,
+        password: &CleartextPassword,
+        status: UserStatus,
     ) -> Result<User, IdentityError>;
 
     fn provision_federated_user(
@@ -59,14 +69,39 @@ pub trait UserEngine: Send + Sync {
         request: &CreateScimUserRequest,
     ) -> Result<User, IdentityError>;
 
+    fn create_declared_user(
+        &self,
+        realm_id: &RealmId,
+        declared: &DeclaredUser<'_>,
+        before_write: &BeforeUserWrite<'_>,
+    ) -> Result<User, IdentityError>;
+
     fn update_scim_user(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
         request: &UpdateScimUserRequest,
+        turn: Option<&OperatorTurn>,
     ) -> Result<User, IdentityError>;
 
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
+
+    fn update_user_in_turn(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        request: &UpdateUserRequest,
+        audit_ctx: Option<&AuditContext>,
+        turn: Option<&OperatorTurn>,
+    ) -> Result<User, IdentityError>;
+
+    fn delete_user_in_turn(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        audit_ctx: Option<&AuditContext>,
+        turn: Option<&OperatorTurn>,
+    ) -> Result<(), IdentityError>;
 
     fn create_user_attributed(
         &self,

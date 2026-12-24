@@ -39,11 +39,6 @@ pub(super) fn build_guards(config: &Config) -> Result<RequestGuards, Box<dyn std
     })?;
 
     let dpop_nonce_secret = dpop_nonce_secret(config.security.dpop_nonce_secret.as_deref())?;
-    assert_ne!(
-        dpop_nonce_secret,
-        [0u8; 32],
-        "dpop_nonce_secret must not be the zero key — use \"auto\" or supply a real 32-byte hex secret"
-    );
 
     let jwks_rate_limiter = if config.dev_mode {
         Arc::new(JwksRateLimiter::disabled())
@@ -140,22 +135,8 @@ fn dpop_nonce_secret(configured: Option<&str>) -> Result<[u8; 32], Box<dyn std::
         info!("dpop_nonce_secret: auto-generated (ephemeral; configure security.dpop_nonce_secret for persistence)");
         return Ok(bytes);
     }
-    if raw.len() != 64 {
-        return Err(format!(
-            "security.dpop_nonce_secret must be 64 hex chars (32 bytes) or \"auto\", got {} chars",
-            raw.len()
-        )
-        .into());
-    }
-    let mut bytes = [0u8; 32];
-    for (i, chunk) in raw.as_bytes().chunks(2).enumerate() {
-        let hex = std::str::from_utf8(chunk)
-            .map_err(|_| "security.dpop_nonce_secret contains non-UTF8 bytes")?;
-        bytes[i] = u8::from_str_radix(hex, 16).map_err(|_| {
-            format!("security.dpop_nonce_secret: invalid hex byte '{hex}' at position {i}")
-        })?;
-    }
-    Ok(bytes)
+    hearth::config::parse_key_32(raw)
+        .map_err(|reason| format!("security.dpop_nonce_secret {reason}").into())
 }
 
 fn load_test_unthrottled(config: &Config, bind: &str) -> bool {
@@ -491,13 +472,13 @@ mod tests {
         let short = dpop_nonce_secret(Some("abcd")).expect_err("too short");
         assert_eq!(
             short.to_string(),
-            "security.dpop_nonce_secret must be 64 hex chars (32 bytes) or \"auto\", got 4 chars"
+            "security.dpop_nonce_secret must be 64 hex characters (32 bytes): openssl rand -hex 32"
         );
         let not_hex = format!("zz{}", "0".repeat(62));
         let bad = dpop_nonce_secret(Some(&not_hex)).expect_err("not hex");
         assert_eq!(
             bad.to_string(),
-            "security.dpop_nonce_secret: invalid hex byte 'zz' at position 0"
+            "security.dpop_nonce_secret must be 64 hex characters (32 bytes): openssl rand -hex 32"
         );
     }
 }

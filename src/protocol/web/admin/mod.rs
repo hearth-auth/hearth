@@ -69,7 +69,7 @@ pub use identity_providers::*;
 pub use migrations::*;
 pub use onboarding::*;
 pub use orgs::*;
-use own_admin::{own_admin_refusal, refuse_own_admin_loss};
+use own_admin::{own_admin_refusal, remove_access, unless_own_rights};
 pub use pagination::{
     AdminPageParams, PaginationView, PrevNextPager, DEFAULT_PER_PAGE, PAGE_SIZES,
 };
@@ -81,6 +81,7 @@ pub use realms::*;
 use user_access::{
     build_available_orgs, build_permission_grant_rows, build_role_assignment_rows,
     build_role_inherited_groups, collect_org_permissions, collect_realm_permissions,
+    permission_names_after_denies,
 };
 pub use user_access::{
     AvailableOrg, AvailableRole, RoleInheritedGroup, UserPermissionGrantRow, UserRoleAssignmentRow,

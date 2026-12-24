@@ -363,3 +363,49 @@ async fn reconcile_does_not_undo_a_runtime_suspension() {
         "the reload did apply the YAML change"
     );
 }
+
+#[tokio::test]
+async fn a_suspended_realm_starts_no_device_sign_in_and_replaces_no_secret() {
+    let f = Fixture::new().await;
+    let (_, operator) = f.operator();
+    let tenant = f.tenant();
+    let identity = f.h.identity();
+    let client = identity
+        .register_client(
+            &tenant,
+            &hearth::identity::RegisterClientRequest {
+                client_name: "tv".to_string(),
+                client_secret: Some("a-long-enough-secret".to_string()),
+                grant_types: vec!["urn:ietf:params:oauth:grant-type:device_code".to_string()],
+                ..Default::default()
+            },
+        )
+        .expect("client")
+        .client_id()
+        .clone();
+    let device = || {
+        identity
+            .device_authorize(
+                &tenant,
+                &hearth::identity::DeviceAuthorizationRequest {
+                    client_id: client.clone(),
+                    scope: Some("openid".to_string()),
+                    resource: None,
+                },
+            )
+            .map(|_| ())
+    };
+    device().expect("the realm is active");
+    let suspended = f.suspend(&tenant, &system_realm(), &operator).await;
+    assert_eq!(suspended, StatusCode::OK);
+
+    let secret = identity
+        .regenerate_client_secret(&tenant, &client)
+        .map(|_| ());
+    for (what, result) in [("device code", device()), ("client secret", secret)] {
+        assert!(
+            matches!(result, Err(IdentityError::RealmSuspended)),
+            "{what}: {result:?}"
+        );
+    }
+}

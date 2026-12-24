@@ -289,3 +289,18 @@ fn a_user_line_keeps_its_own_credential() {
         assert_eq!(raw.created_at_micros, Some(7));
     }
 }
+
+#[test]
+fn a_restored_user_is_in_the_user_lists() {
+    let rig = make_rig();
+    let archives = TempDir::new().expect("tmpdir");
+    let archive = make_test_archive(&archives, "lists", "11111111-1111-1111-1111-111111111111");
+    let reader = BackupArchive::open(&archive).expect("open");
+    let report = importer(&rig)
+        .import_realm("lists", &reader, &opts_with_passphrase())
+        .expect("import");
+    assert!(report.users.created > 0, "{report:?}");
+
+    let missing = crate::identity::migration::realm_with_unlisted_users(&*rig.storage);
+    assert_eq!(missing.expect("read the store"), None);
+}

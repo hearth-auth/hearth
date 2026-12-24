@@ -66,6 +66,8 @@ pub trait SessionEngine: Send + Sync {
         page: &PageRequest,
     ) -> Result<PagedResult<Session>, IdentityError>;
 
+    fn count_live_sessions(&self) -> Result<u64, IdentityError>;
+
     fn list_sessions_by_realm(
         &self,
         realm_id: &RealmId,

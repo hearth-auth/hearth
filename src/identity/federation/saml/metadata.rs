@@ -2,6 +2,7 @@ use super::xml::{escape_attr, ns, parse_err, walk_outside_signatures, XmlStep};
 use crate::identity::error::IdentityError;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
+use std::fmt::Write as _;
 
 pub struct SpMetadataParams<'a> {
     pub entity_id: &'a str,
@@ -9,22 +10,20 @@ pub struct SpMetadataParams<'a> {
     pub slo_url: Option<&'a str>,
     pub sign_authn_requests: bool,
     pub want_assertions_signed: bool,
-    pub signing_cert_der: Option<&'a [u8]>,
+    pub signing_certs_der: &'a [Vec<u8>],
 }
 
 #[must_use]
 pub fn build_sp_metadata(p: &SpMetadataParams<'_>) -> String {
-    let key_desc = p
-        .signing_cert_der
-        .map(|der| {
-            let b64 = B64.encode(der);
-            format!(
-                r#"<md:KeyDescriptor use="signing"><ds:KeyInfo xmlns:ds="{ds}"><ds:X509Data><ds:X509Certificate>{cert}</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>"#,
-                ds = ns::DS,
-                cert = b64,
-            )
-        })
-        .unwrap_or_default();
+    let mut key_desc = String::new();
+    for der in p.signing_certs_der {
+        let _ = write!(
+            key_desc,
+            r#"<md:KeyDescriptor use="signing"><ds:KeyInfo xmlns:ds="{ds}"><ds:X509Data><ds:X509Certificate>{cert}</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>"#,
+            ds = ns::DS,
+            cert = B64.encode(der),
+        );
+    }
 
     let slo = p
         .slo_url
@@ -166,7 +165,7 @@ mod tests {
             slo_url: None,
             sign_authn_requests: false,
             want_assertions_signed: true,
-            signing_cert_der: None,
+            signing_certs_der: &[],
         };
         let xml = build_sp_metadata(&p);
         assert!(xml.contains("AssertionConsumerService"));

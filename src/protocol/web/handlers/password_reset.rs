@@ -644,6 +644,11 @@ async fn reset_password_submit_impl(
             )
             .await
         }
+        Err(IdentityError::KdfOverloaded { retry_after }) => kdf_shed_html_response(
+            &state,
+            retry_after,
+            Some(format!("{action_prefix}/reset-password")),
+        ),
         Err(e) => {
             tracing::warn!(error = %e, "reset_password: error resetting password");
             reset_err(

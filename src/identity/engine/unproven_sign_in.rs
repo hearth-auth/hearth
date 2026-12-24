@@ -178,7 +178,7 @@ impl EmbeddedIdentityEngine {
         keep: Option<&ProviderSubject>,
         found: &mut SignInRows,
     ) -> Result<(), IdentityError> {
-        let known = self.list_idps(realm_id)?.into_iter().map(|idp| idp.id);
+        let known = self.stored_idps(realm_id)?.into_iter().map(|idp| idp.id);
         let linked = self.list_external_identities_for_user(realm_id, user_id)?;
         let providers: HashSet<IdpId> = known.chain(linked.into_iter().map(|(id, _)| id)).collect();
         for idp_id in providers {
@@ -269,7 +269,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    fn new_link_mark(user_id: &UserId) -> (Vec<u8>, Vec<u8>) {
+    pub(super) fn new_link_mark(user_id: &UserId) -> (Vec<u8>, Vec<u8>) {
         let mark = uuid::Uuid::new_v4().as_bytes().to_vec();
         (keys::encode_link_mark(user_id), mark)
     }

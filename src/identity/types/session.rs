@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::core::{RealmId, SessionId, Timestamp, UserId};
+use crate::core::{IdpId, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::types::RealmConfig;
 
 const SECOND: i64 = 1_000_000;
@@ -77,6 +77,33 @@ pub enum SignInMethod {
     Passkey,
     Inbox,
     Federated,
+    FederatedBy(ProviderSignIn),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderSignIn {
+    connector: uuid::Uuid,
+    until: Option<Timestamp>,
+}
+
+impl ProviderSignIn {
+    #[must_use]
+    pub fn new(connector: &IdpId, until: Option<Timestamp>) -> Self {
+        Self {
+            connector: *connector.as_uuid(),
+            until,
+        }
+    }
+
+    #[must_use]
+    pub fn connector(&self) -> IdpId {
+        IdpId::new(self.connector)
+    }
+
+    #[must_use]
+    pub fn until(&self) -> Option<Timestamp> {
+        self.until
+    }
 }
 
 impl SignInMethod {
@@ -87,7 +114,7 @@ impl SignInMethod {
             Self::Password => Some("password"),
             Self::Passkey => Some("passkey"),
             Self::Inbox => Some("email"),
-            Self::Federated => Some("federation"),
+            Self::Federated | Self::FederatedBy(_) => Some("federation"),
         }
     }
 
@@ -97,7 +124,7 @@ impl SignInMethod {
         match self {
             Self::Password => values.push("pwd"),
             Self::Passkey => values.extend(["hwk", "user"]),
-            Self::Unknown | Self::Inbox | Self::Federated => {}
+            Self::Unknown | Self::Inbox | Self::Federated | Self::FederatedBy(_) => {}
         }
         match proof {
             MfaProof::Proved => values.push("otp"),
@@ -231,6 +258,13 @@ impl Session {
         }
     }
 
+    fn provider_ends_it_at(&self) -> Option<Timestamp> {
+        match self.sign_in {
+            SignInMethod::FederatedBy(provider) => provider.until,
+            _ => None,
+        }
+    }
+
     fn limited_since(&self) -> Timestamp {
         self.signed_in_at.unwrap_or(self.created_at)
     }
@@ -279,10 +313,15 @@ impl Session {
             .absolute
             .filter(|_| self.origin != SessionOrigin::OperatorToken)
             .map(|limit| self.limited_since().add_micros(limit));
-        let ends_at = [self.idle_deadline, self.absolute_deadline, absolute]
-            .into_iter()
-            .flatten()
-            .fold(self.expires_at, Timestamp::min);
+        let ends_at = [
+            self.idle_deadline,
+            self.absolute_deadline,
+            absolute,
+            self.provider_ends_it_at(),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(self.expires_at, Timestamp::min);
         (ends_at.as_micros().saturating_sub(now.as_micros()) / 1_000_000).max(1)
     }
 
@@ -357,7 +396,8 @@ impl Session {
             self.absolute_deadline,
             self.limited_since(),
             limits.absolute,
-        ) {
+        ) || self.provider_ends_it_at().is_some_and(|end| now >= end)
+        {
             return Some("absolute_timeout");
         }
         None

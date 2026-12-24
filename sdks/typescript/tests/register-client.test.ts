@@ -24,7 +24,7 @@ describe("HearthApiClient.registerClient", () => {
   });
 
   it("sends the trust level as the proto enum name", async () => {
-    const client = new HearthApiClient({ baseUrl: "http://hearth.test", realmId: "r1" });
+    const client = new HearthApiClient({ baseUrl: "https://hearth.test", realmId: "r1" });
     await client.registerClient(
       { clientName: "app", redirectUris: ["http://app.test/cb"], trustLevel: "first_party" },
       "admin-token",
@@ -33,7 +33,7 @@ describe("HearthApiClient.registerClient", () => {
   });
 
   it("maps third_party to its proto enum name", async () => {
-    const client = new HearthApiClient({ baseUrl: "http://hearth.test", realmId: "r1" });
+    const client = new HearthApiClient({ baseUrl: "https://hearth.test", realmId: "r1" });
     await client.registerClient(
       { clientName: "app", redirectUris: ["http://app.test/cb"], trustLevel: "third_party" },
       "admin-token",
@@ -42,7 +42,7 @@ describe("HearthApiClient.registerClient", () => {
   });
 
   it("omits trust_level when none is given, so the server default applies", async () => {
-    const client = new HearthApiClient({ baseUrl: "http://hearth.test", realmId: "r1" });
+    const client = new HearthApiClient({ baseUrl: "https://hearth.test", realmId: "r1" });
     await client.registerClient(
       { clientName: "app", redirectUris: ["http://app.test/cb"] },
       "admin-token",
@@ -63,7 +63,7 @@ describe("HearthApiClient.registerClient", () => {
         { status: 201, headers: { "Content-Type": "application/json" } },
       ),
     );
-    const client = new HearthApiClient({ baseUrl: "http://hearth.test", realmId: "r1" });
+    const client = new HearthApiClient({ baseUrl: "https://hearth.test", realmId: "r1" });
     const created = await client.registerClient(
       {
         clientName: "svc",
@@ -77,7 +77,7 @@ describe("HearthApiClient.registerClient", () => {
   });
 
   it("omits token_endpoint_auth_method when none is given", async () => {
-    const client = new HearthApiClient({ baseUrl: "http://hearth.test", realmId: "r1" });
+    const client = new HearthApiClient({ baseUrl: "https://hearth.test", realmId: "r1" });
     await client.registerClient(
       { clientName: "app", redirectUris: ["http://app.test/cb"] },
       "admin-token",

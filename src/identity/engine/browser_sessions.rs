@@ -3,6 +3,7 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::LogoutTargets;
 use crate::identity::types::Session;
+use crate::storage::Precondition;
 
 use super::access_cut::{RowChange, ROUNDS_AGAINST_NEW_SESSIONS};
 use super::EmbeddedIdentityEngine;
@@ -82,12 +83,12 @@ impl EmbeddedIdentityEngine {
         let Some((replaces, _)) = replaces.filter(|(_, realm)| realm == realm_id) else {
             return Ok(None);
         };
-        let Some((old, unchanged)) = self.load_session_row(realm_id, replaces)? else {
+        let Some((old, unchanged)) = self
+            .current_sign_in(realm_id, replaces)?
+            .filter(|(old, _)| old.user_id() == user_id)
+        else {
             return Ok(None);
         };
-        if old.is_app() || old.user_id() != user_id || !self.is_current_sign_in(realm_id, &old)? {
-            return Ok(None);
-        }
         let mut change = RowChange {
             conditions: vec![unchanged],
             deletes: vec![keys::encode_session_child(old.browser(), old.id())],
@@ -107,10 +108,10 @@ impl EmbeddedIdentityEngine {
             return Ok(());
         };
         let of_another = self
-            .load_session_raw(their_realm, replaces)?
-            .is_some_and(|session| (their_realm, session.user_id()) != (realm_id, user_id));
-        if of_another {
-            match self.end_session(their_realm, replaces) {
+            .current_sign_in(their_realm, replaces)?
+            .filter(|(session, _)| (their_realm, session.user_id()) != (realm_id, user_id));
+        if let Some((session, _)) = of_another {
+            match self.end_session(their_realm, session.id()) {
                 Err(IdentityError::RealmSuspended | IdentityError::RealmNotFound) | Ok(_) => {}
                 Err(e) => return Err(e),
             }
@@ -144,6 +145,30 @@ impl EmbeddedIdentityEngine {
             .unwrap_or_else(|| session.browser().clone()))
     }
 
+    fn current_sign_in(
+        &self,
+        realm_id: &RealmId,
+        in_the_cookie: &SessionId,
+    ) -> Result<Option<(Session, Precondition)>, IdentityError> {
+        let Some(named) = self
+            .load_session_row(realm_id, in_the_cookie)?
+            .filter(|(session, _)| !session.is_app())
+        else {
+            return Ok(None);
+        };
+        if self.is_current_sign_in(realm_id, &named.0)? {
+            return Ok(Some(named));
+        }
+        for id in self.session_ids_of_browser(realm_id, named.0.browser())? {
+            if let Some(row) = self.load_session_row(realm_id, &id)? {
+                if !row.0.is_app() && self.is_current_sign_in(realm_id, &row.0)? {
+                    return Ok(Some(row));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     fn is_current_sign_in(
         &self,
         realm_id: &RealmId,
@@ -156,11 +181,11 @@ impl EmbeddedIdentityEngine {
         Ok(self.row_as_seen(realm_id, link)?.expected.is_some())
     }
 
-    fn live_sessions_of_browser(
+    fn session_ids_of_browser(
         &self,
         realm_id: &RealmId,
         browser: &SessionId,
-    ) -> Result<Vec<Session>, IdentityError> {
+    ) -> Result<Vec<SessionId>, IdentityError> {
         let prefix = keys::encode_session_child_prefix(browser);
         let rows = self
             .storage
@@ -173,6 +198,15 @@ impl EmbeddedIdentityEngine {
         if !ids.contains(browser) {
             ids.push(browser.clone());
         }
+        Ok(ids)
+    }
+
+    fn live_sessions_of_browser(
+        &self,
+        realm_id: &RealmId,
+        browser: &SessionId,
+    ) -> Result<Vec<Session>, IdentityError> {
+        let ids = self.session_ids_of_browser(realm_id, browser)?;
         let now = self.clock.now();
         let mut live = Vec::with_capacity(ids.len());
         for id in ids {

@@ -7,9 +7,10 @@ use axum::Router;
 use super::dev_console;
 use super::static_assets::serve_static;
 use super::{
-    account, account_consents, account_linked, admin, confirm_link, consent_delegations,
-    continue_page, federation, handlers, link_token, network_gate, oauth_consent, required_action,
-    saml, second_factor, security, serve_branded_404, serve_favicon, WebState,
+    account, account_approvals, account_consents, account_linked, admin, confirm_link,
+    consent_delegations, continue_page, federation, handlers, link_token, network_gate,
+    oauth_consent, required_action, saml, second_factor, security, serve_branded_404,
+    serve_favicon, WebState,
 };
 
 type WebRouter = Router<Arc<WebState>>;
@@ -403,6 +404,22 @@ fn account_grant_routes(routes: WebRouter) -> WebRouter {
         .route(
             "/account/applications/{client_id}/revoke",
             axum::routing::post(account_consents::revoke_consent),
+        )
+        .route(
+            "/account/approvals",
+            axum::routing::get(account_approvals::approvals_index),
+        )
+        .route(
+            "/account/approvals/{request_id}",
+            axum::routing::get(account_approvals::approval_detail),
+        )
+        .route(
+            "/account/approvals/{request_id}/approve",
+            axum::routing::post(account_approvals::approve),
+        )
+        .route(
+            "/account/approvals/{request_id}/deny",
+            axum::routing::post(account_approvals::deny),
         )
         .route(
             "/consent/delegations",
@@ -1019,7 +1036,8 @@ fn required_action_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRoute
         )
         .route(
             "/required-action/VERIFY_EMAIL",
-            axum::routing::get(required_action::verify_email_page),
+            axum::routing::get(required_action::verify_email_page)
+                .post(required_action::verify_email_send_again),
         )
         .route(
             "/required-action/UPDATE_PASSWORD",

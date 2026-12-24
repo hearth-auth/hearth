@@ -15,6 +15,13 @@ Hearth is a single-binary server with an embedded storage engine. Upgrading mean
 Work through this list for every upgrade, including patch releases.
 
 - [ ] **Read the CHANGELOG.** Check `CHANGELOG.md` for your target version. Look for `### Changed`, `### Removed`, and `### Security` entries that affect your configuration or integration. Breaking changes are prefixed `**Breaking:**`.
+- [ ] **Check your file with the new version, before you stop the old server.** Put the new binary beside the old one and run it on your file, with the server's environment variables. It writes nothing. Fix what it names and run it again until it passes:
+
+  ```bash
+  ./hearth-<version>-linux-x86_64 config validate /etc/hearth/hearth.yaml
+  ```
+
+  A file with your fixes may not load in the old version, so keep the old file until the new version runs.
 - [ ] **Copy the data directory.** This copy is your way back ([rollback](#rollback-procedure)). Stop the
   server first (step 1 of the [upgrade procedure](#upgrade-procedure)), then copy the whole directory,
   with owners and permissions:
@@ -157,7 +164,12 @@ Work through this list for every upgrade, including patch releases.
   ran on it. Those releases start on it without an error, but they do not build the user lists
   that later releases read. The users themselves are complete and can sign in.
 
-  To recognise such a directory, open **Users** of a realm in the admin console. The first page
+  When the server or an offline command upgrades the store format of a data directory, it first counts the users and their
+  list entries on a copy. If entries are missing, it stops, names a realm, and changes
+  nothing, so the release that ran until now still starts on the directory. The copy takes at most
+  the size of `hearth.wal` on the same volume and is removed afterwards.
+
+  To check by hand, open **Users** of a realm in the admin console. The first page
   looks right. Sort the list by name, or search for a part of a name: users are missing. New users
   and changed users do appear, so check with a user who has not changed since.
 
@@ -554,6 +566,34 @@ providers are not affected.
 If a provider takes only one address, change it right after the upgrade. Sign-in through that
 provider may not work between the two steps.
 
+### Tokens from before v5.0.0
+
+v5.0.0 names the kind of each token in its header and refuses tokens without it. So every token from
+an earlier version stops working with the upgrade, even if it has not expired:
+
+- **Access tokens**, also of service clients, and operator tokens from the admin console or
+  `hearth admin token` answer `401`. Introspection says `"active": false`.
+- **Refresh tokens** answer `400` with `invalid_grant`.
+
+What to do:
+
+1. Tell your users that they sign in once more in every application. An application that follows the
+   OAuth standard starts that sign-in by itself after `invalid_grant`.
+2. After the upgrade, create new operator tokens, and give them to every script and metrics scraper
+   that holds one.
+
+The signing keys stay, so applications and APIs need no new key set. Client secrets and the SCIM
+token of `hearth.yaml` also keep working. An ID token from before the upgrade still works as
+`id_token_hint` at sign-out. Links in password reset and email verification mails keep working until
+they expire.
+
+### Realms that list their sign-in methods
+
+`allowed_auth_methods` now covers sign-in through a provider (`federation:`) too. If a realm sets the
+list and has providers, add `federation` to the list before the upgrade. Otherwise Hearth does not
+start, and names the realm and the setting; `hearth config validate` shows the same message. A realm
+without the list needs no change.
+
 ### Objects stored twice under one name
 
 Up to v4.18.7, nodes that started at the same moment could store a protected resource, a role or
@@ -567,7 +607,9 @@ application changes nowhere else. Before the upgrade:
 
 1. An application without `trust_level` becomes third party: its users see a consent page, its
    tokens carry only what the granted scopes allow, and each token request must name a scope. For
-   your own applications, add `trust_level: first_party`.
+   your own applications, add `trust_level: first_party`. This includes an application whose token a
+   script or tool uses for the admin API: as a third party it gets `403`, because its token no longer
+   carries the user's permissions.
 2. If you generated a new secret for an application of the file, write that secret into
    `client_secret`. The file's value replaces the stored one.
 3. Write into the file what you set for such an application over the admin API or in the console,
@@ -576,13 +618,160 @@ application changes nowhere else. Before the upgrade:
 4. If an application has a `grant_types` list without `refresh_token`, add it when the application
    needs refresh tokens. Hearth now enforces the list.
 
+### MFA that no allowed method can meet
+
+`hearth config validate` and the start now refuse `webauthn_required` where `mfa_methods` has no
+`webauthn`, and `mfa_required_roles` or an application with `mfa_required: true` where it has
+neither `totp` nor `webauthn`. Add the method to the list, or remove the requirement. Look also for
+the startup warning that names organizations and applications whose stored requirement nobody can
+meet.
+
+### Denied tools
+
+A tool deny (`tool.<name>.deny`, `toolgroup.<name>.deny`) now removes the tools that it covers from new
+tokens. Tokens issued before the upgrade can still list them until they expire.
+
+An API that reads the `permissions` claim itself sees a new deny only in the next token, so after at
+most one access token lifetime (`token.access_token_ttl`, 15 minutes by default, or the value of the
+realm). The answers of Hearth count it at once: `POST /v1/tools/invoke`, the decision endpoint and
+introspection.
+
+### Agents
+
+An agent from before this version has no login. Create one with `POST /v1/agents/{id}/login/secret`,
+then list its scopes with `PATCH /v1/agents/{id}/login`. The agent API keys are gone; stored keys are
+not used.
+
+The generated Go and TypeScript types of `CreateAgentApiKey`, `ListAgentCredentials` and
+`RevokeAgentCredential` are gone too. Use `POST /v1/agents/{id}/login/secret`.
+
+### Token exchange
+
+- A client can exchange only its own tokens and the tokens of an application that lists it. The list
+  is empty after the upgrade, so an exchange across applications answers `unauthorized_client` until
+  you add each client to `token_exchange_clients` of the application that the token was issued to: in
+  `hearth.yaml`, with `PATCH /admin/applications/{id}`, or in the console. For the delegated tokens of
+  an agent, use `PATCH /v1/agents/{id}/login`.
+- A token that names no client, for example one from a magic link, cannot be exchanged.
+- An exchange for another resource keeps only the scopes that this resource defines. For a third-party
+  application, the user must have agreed to these scopes for that resource.
+- An `actor_token` without a `scope` allows nothing. Ask for the scope when you get that token.
+
+### Approvals of tool calls
+
+These changes concern you if you use `agent_auth.capabilities.approval`.
+
+- The agent asks. `POST /v1/approval-requests` needs the token that the agent got for the user in a
+  token exchange, and takes the user and the delegation chain from it. The body has `tool`,
+  `parameters`, and optionally `action`, `context` and `expires_in_secs`; another field answers `422`.
+  An administrator can no longer create a request.
+- An approval covers one call with exactly the parameters of the request. Send the same `parameters`
+  to `POST /v1/tools/invoke`.
+- The answer to an approval no longer holds the capability token. The agent reads its request with its
+  own token (`GET /v1/approval-requests/{id}`) and finds the token there.
+- The user that the agent acts for can decide, on `/ui/account/approvals` or through the API. Agent
+  administrators still can.
+- Requests that are pending during the upgrade have no user and no parameters. They show as expired;
+  the agent asks again.
+- The internal approval webhook is gone. No setting could switch it on. To be told about a new
+  request, subscribe a webhook to the event `approval_requested`.
+
 ### Realm names
 
 `hearth config validate` and the start now refuse a realm with a reserved name: a word of the admin
 URLs, such as `users` or `webhooks`, or an entry of `security.reserved_slugs`, such as `login`. If
 you already have such a realm and the name is in `security.reserved_slugs`, set that list without the
-name. For a word of the admin URLs, declare a realm with another name and move the users with
-`migrate_from`.
+name.
+
+For a word of the admin URLs, move the users to a realm with another name. Try the steps on a copy
+of the data directory first: a user who cannot move stays in the old realm, which is archived, and
+cannot sign in until the move is complete.
+
+1. Stop Hearth and make a backup. `migrate_from` deletes each moved user from the old realm.
+2. Declare the new realm. Write its applications, roles, groups, permissions and sign-in providers
+   into `hearth.yaml`, also those that were made in the console or over the API.
+3. Set `migrate_from: <old name>` on the new realm, remove the old realm from the file and run
+   `hearth config validate`.
+4. Start Hearth. The log names each user who could not move, with the reason, and everything of a
+   user that stays behind. Add what is missing and start again: the other users have moved already.
+
+| Comes along | Does not come along |
+|-------------|---------------------|
+| The account, the password, the authenticator app, recovery codes and passkeys | Applications that were made in the console or over the API: they get a new client ID in the new realm |
+| Membership of an organization with the same slug | Organizations themselves, webhooks and the settings of the old realm |
+| Roles, groups and permissions, when the new realm has the same ones | Roles, groups and permissions that give administrator rights |
+| | Agents and links to outside sign-in providers |
+| | SCIM external IDs: the directory has to link the users again |
+| | Sessions and consents: everyone signs in again, at the new realm's addresses |
+
+[Moving users between realms](config-migration.md#cross-realm-user-migration) has the details. A
+cluster does not run a move by itself: follow [A move in a cluster](config-migration.md#a-move-in-a-cluster).
+
+### Roles, permissions and connectors in `hearth.yaml`
+
+What the file no longer names is now switched off on each start and reload, also when a whole
+`roles`, `permissions` or `federation` block is gone. Before the upgrade:
+
+1. If a role, permission or connector came from the file and still counts for your users, put it back
+   into the file. Compare the console's roles, permissions and identity providers pages with it.
+2. Run `hearth config validate`. It now refuses a role with an unknown parent, a role that is
+   declared twice, a role with a `hearth.*` permission and an unknown `scope_kind`. Such a role was
+   left out before, with a line in the log. It also refuses a role with the name of a built-in role,
+   such as `realm.admin`: such an entry replaced the permissions of that role, so administrators
+   could lose their access. Declare a role of your own, with the built-in one as its parent. A
+   built-in role that an earlier file changed gets its permissions back at the first start.
+
+### `hearth.yaml` in a cluster
+
+Only the leader now applies the file, and a node whose file differs from the applied one is not
+ready. Before the upgrade, make `realms`, `auth` and `email.branding` the same in the file of every
+node. See [Changing `hearth.yaml` in a cluster](./clustering.md#changing-hearthyaml-in-a-cluster).
+
+### The issuer and the pepper in a cluster
+
+A cluster node whose issuer or password pepper does not fit the other nodes is not ready. Make them
+the same on every node before the upgrade. While you change the issuer later, a rollout that waits for
+each node to be ready (a Kubernetes StatefulSet does) stops at the first node: restart the others by
+hand. A pepper can change with every node ready. See
+[Settings that every node must share](./clustering.md#settings-that-every-node-must-share).
+
+### One-time actions are commands
+
+`archive_drop`, `rotate_signing_key` and `token.signing_key_rotation_grace_period` left
+`hearth.yaml`, and a file with one of them is refused. Remove them. To delete a realm for good,
+remove it from the file, reload, and run `hearth realm delete <name>`. To rotate a signing key, run
+`hearth realm rotate-signing-key <name> --grace-period 7d`. A rotation that the file asked for
+before the upgrade is not repeated. See
+[Config-Driven Data Migration](./config-migration.md#signing-key-rotation).
+
+### What the file check refuses
+
+`hearth config validate` now uses the same check as the start, and both refuse more. Run it with the
+new version before you upgrade. New refusals:
+
+- a name that is written twice at one place, for example two realms with the same name;
+- `applications` and `oauth_clients` in one realm: move everything under `applications`;
+- an identity provider without `client_id`, `client_secret`, an endpoint or `jwks_uri` that its type
+  needs;
+- `type: microsoft`, which accepted every Microsoft tenant. Use `type: oidc` with your tenant, as in
+  the [federation guide](./federation.md). The issuer changes with it, so the links of your users
+  end, and each user links the provider again;
+- a provider whose `client_id` is empty, whose endpoint is not an `http` or `https` URL, or whose
+  Microsoft endpoint names `common`, `organizations` or `consumers` instead of your tenant;
+- a role name with a character other than letters, digits, `.`, `_` and `-`, a group without a name,
+  and two groups with the same slug. Without a `slug` it comes from the name: `Ops Team` and
+  `ops team` are the same;
+- a seed user whose address, name, password or role is not accepted. The start left out such a user
+  before, with a line in the log;
+- a claim mapping that fills `roles` or `groups` from a constant, an attribute or another list. Put
+  such a value into a claim with another name;
+- the keys `oidc.enforce_nonces` and `oidc.require_pkce_for_confidential_clients`, which had no
+  effect: remove them;
+- a `server.bind_address` that is a name and not an IP address, a `server.default_realm` that the
+  file does not declare (without a `realms` block only `default` is accepted), and a `security.dpop_nonce_secret` or `security.key_encryption_key` that is
+  not 64 hex characters;
+- a `max_age_days` above `36500`, and a session timeout, a duration or an Argon2 cost above its
+  limit. If passwords must never expire, leave `max_age_days` out.
 
 ## Cluster upgrades
 

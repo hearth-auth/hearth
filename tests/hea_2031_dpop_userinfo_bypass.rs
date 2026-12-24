@@ -442,3 +442,55 @@ async fn oauth_decide_permission_denies_bound_token_replayed_as_plain_bearer() {
          not silently authorized; got: {json}"
     );
 }
+
+async fn post_register_begin(f: &Fixture, htu: &str) -> (StatusCode, serde_json::Value) {
+    let proof = make_resource_dpop_proof(&f.dpop_key, "POST", htu, &f.access_token);
+    let resp = app(f)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/realms/{}/webauthn/register/begin", f.realm_name))
+                .header("Authorization", format!("DPoP {}", f.access_token))
+                .header("Content-Type", "application/json")
+                .header("DPoP", proof)
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn realm_mfa_binds_dpop_to_the_original_realm_address() {
+    let f = setup().await;
+    let realm_htu = format!(
+        "https://hearth.local/realms/{}/webauthn/register/begin",
+        f.realm_name
+    );
+    let (status, json) = post_register_begin(&f, &realm_htu).await;
+    assert_ne!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "a proof bound to the realm address must clear DPoP enforcement (it then \
+         stops at the third-party-client check); got {status}: {json}"
+    );
+
+    let (status, json) =
+        post_register_begin(&f, "https://hearth.local/webauthn/register/begin").await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "a proof bound to the host root must be refused at the realm address; got {status}: {json}"
+    );
+    assert_eq!(
+        json["error"].as_str(),
+        Some("invalid_dpop_proof"),
+        "got {json}"
+    );
+}

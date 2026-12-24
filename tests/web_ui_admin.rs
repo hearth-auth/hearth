@@ -596,6 +596,28 @@ async fn admin_create_user_succeeds() {
 }
 
 #[tokio::test]
+async fn a_refused_password_leaves_the_address_free_for_the_next_try() {
+    let rig = build_rig();
+    let csrf = "csrf-retry";
+    for (password, expected) in [
+        ("short", StatusCode::OK),
+        ("super-secret-password-12", StatusCode::SEE_OTHER),
+    ] {
+        let form =
+            format!("email=dora%40acme.test&display_name=Dora&password={password}&_csrf={csrf}");
+        let request = Request::builder()
+            .method("POST")
+            .uri("/ui/admin/realms/acme/users/new")
+            .header(header::COOKIE, admin_cookie(&rig, csrf))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form))
+            .expect("build request");
+        let response = rig.app.clone().oneshot(request).await.expect("oneshot");
+        assert_eq!(response.status(), expected, "{password}");
+    }
+}
+
+#[tokio::test]
 async fn admin_create_user_duplicate_email_shows_error() {
     let rig = build_rig();
     let csrf = "csrf-dup";
@@ -2349,6 +2371,60 @@ async fn admin_sessions_list_pages_newest_first_with_a_cursor() {
         words(&all).contains("1–5 of"),
         "the All list shows its total"
     );
+}
+
+#[tokio::test]
+async fn console_edit_sets_the_clients_that_may_exchange_the_tokens_of_an_app() {
+    let rig = build_rig();
+    let client = register_rp(&rig, "EdDSA");
+    let service = register_rp(&rig, "EdDSA").client_id().clone();
+    let path = format!(
+        "/ui/admin/realms/acme/applications/{}",
+        client.client_id().as_uuid()
+    );
+    let edit = format!("{path}/edit");
+    let listed = || {
+        rig.identity
+            .get_client(&rig.realm_id, client.client_id())
+            .expect("get_client")
+            .expect("the client exists")
+            .token_exchange_clients()
+            .to_vec()
+    };
+    let form = |field: &str| format!("client_name=Console+RP&{RP_FORM}{field}");
+
+    let list = format!("&token_exchange_clients={}", service.as_uuid());
+    let (status, _, body) = console_request(&rig, &edit, Some(&form(&list))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{:?}", form_error(&body));
+    assert_eq!(listed(), std::slice::from_ref(&service));
+    for page in [&path, &edit] {
+        let (_, _, body) = console_request(&rig, page, None).await;
+        assert!(body.contains(&service.as_uuid().to_string()), "{page}");
+    }
+
+    let wrong = "&token_exchange_clients=not-an-id";
+    let (status, _, body) = console_request(&rig, &edit, Some(&form(wrong))).await;
+    assert_eq!(status, StatusCode::OK);
+    let error = form_error(&body).expect("the form shows an error");
+    assert!(error.contains("not-an-id"), "got: {error}");
+    assert!(
+        body.matches("not-an-id").count() > 1,
+        "the typed list is kept"
+    );
+    assert_eq!(listed(), std::slice::from_ref(&service));
+
+    let (status, _, _) = console_request(&rig, &edit, Some(&form(""))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        listed(),
+        [service],
+        "a form without the field changes nothing"
+    );
+
+    let empty = "&token_exchange_clients=";
+    let (status, _, _) = console_request(&rig, &edit, Some(&form(empty))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(listed(), []);
 }
 
 async fn user_page(

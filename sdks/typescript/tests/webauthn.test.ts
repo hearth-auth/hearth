@@ -54,10 +54,10 @@ describe("HearthApiClient WebAuthn helpers (C-21)", () => {
     });
 
     const [url, init] = lastCall();
-    expect(url).toBe("https://auth.example.com/webauthn/register/begin");
+    expect(url).toBe("https://auth.example.com/realms/realm_test/webauthn/register/begin");
     expect(init.method).toBe("POST");
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer bearer-token");
-    expect((init.headers as Record<string, string>)["X-Realm-ID"]).toBe("realm_test");
+    expect((init.headers as Record<string, string>)["X-Realm-ID"]).toBeUndefined();
     expect(res.challenge).toBe("chal-1");
     expect(res.rp_id).toBe("auth.example.com");
   });
@@ -75,7 +75,7 @@ describe("HearthApiClient WebAuthn helpers (C-21)", () => {
     });
 
     const [url, init] = lastCall();
-    expect(url).toBe("https://auth.example.com/webauthn/register/complete");
+    expect(url).toBe("https://auth.example.com/realms/realm_test/webauthn/register/complete");
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer bearer-token");
     const body = JSON.parse(init.body as string);
     expect(body.client_data_json).toBe("cdj");
@@ -97,7 +97,7 @@ describe("HearthApiClient WebAuthn helpers (C-21)", () => {
     const res = await client.startWebAuthnAuthentication();
 
     const [url, init] = lastCall();
-    expect(url).toBe("https://auth.example.com/webauthn/auth/begin");
+    expect(url).toBe("https://auth.example.com/realms/realm_test/webauthn/auth/begin");
     expect(init.method).toBe("POST");
     expect((init.headers as Record<string, string>).Authorization).toBeUndefined();
     const body = JSON.parse(init.body as string);
@@ -137,7 +137,7 @@ describe("HearthApiClient WebAuthn helpers (C-21)", () => {
     });
 
     const [url, init] = lastCall();
-    expect(url).toBe("https://auth.example.com/webauthn/auth/complete");
+    expect(url).toBe("https://auth.example.com/realms/realm_test/webauthn/auth/complete");
     expect(init.method).toBe("POST");
     const body = JSON.parse(init.body as string);
     expect(body.credential_id).toBe("cred-1");

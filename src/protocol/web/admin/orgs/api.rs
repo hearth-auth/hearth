@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::reconcile::ReloadAnswer;
 
 #[derive(Debug, Deserialize)]
 pub struct UserSearchParams {
@@ -121,6 +122,8 @@ pub async fn admin_api_nav_realms(
     axum::response::Json(serde_json::json!({ "realms": items })).into_response()
 }
 
+const RELOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 pub async fn admin_api_config_reload(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -136,12 +139,26 @@ pub async fn admin_api_config_reload(
             ("config", system.as_uuid()),
             &serde_json::json!({ "outcome": "reload_requested" }),
         );
+        let asked_us = ReloadAnswer::now_us();
         notify.notify_one();
-        axum::response::Json(serde_json::json!({
-            "status": "ok",
-            "message": "configuration reload triggered"
-        }))
-        .into_response()
+        let answer = match &state.config_status {
+            Some(status) => tokio::time::timeout(RELOAD_WAIT, status.answer_since(asked_us))
+                .await
+                .ok()
+                .flatten(),
+            None => None,
+        };
+        let (code, status, message) = match answer {
+            Some(a) if a.applied => (StatusCode::OK, "ok", a.message),
+            Some(a) => (StatusCode::CONFLICT, "error", a.message),
+            None => (
+                StatusCode::ACCEPTED,
+                "pending",
+                "configuration reload triggered; the log says how it ends".to_string(),
+            ),
+        };
+        let body = serde_json::json!({ "status": status, "message": message });
+        (code, axum::response::Json(body)).into_response()
     } else {
         (
             StatusCode::SERVICE_UNAVAILABLE,

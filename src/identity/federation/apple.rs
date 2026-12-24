@@ -156,6 +156,7 @@ impl IdpConnector for AppleConnector {
         Ok(ExternalIdentity {
             idp_id: self.config.id.clone(),
             issuer: self.config.issuer.clone(),
+            session_until: None,
             external_sub: claims.sub.clone(),
             email,
             email_verified,
@@ -471,6 +472,7 @@ mod tests {
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            disabled: false,
             allow_new_users: false,
             apple: Some(AppleConfig {
                 team_id: "TEAM123456".to_string(),

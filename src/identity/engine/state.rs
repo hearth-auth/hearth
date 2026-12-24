@@ -3,11 +3,10 @@ use std::sync::atomic::{AtomicI64, AtomicU64};
 use std::sync::{Arc, Mutex};
 
 use crate::audit::AuditEngine;
-use crate::core::{Clock, EpochCell, RealmId};
+use crate::core::{Clock, EpochCell, LockUnpoisoned, RealmId};
 use crate::identity::keys;
 use crate::identity::tokens::{self, SigningKey};
 use crate::identity::types::{RealmStatus, RestoreRunId, SessionLimits};
-use crate::identity::webauthn::WebAuthnChallengeStore;
 use crate::storage::StorageEngine;
 
 use super::{
@@ -42,11 +41,8 @@ pub struct EmbeddedIdentityEngine {
     pub(super) realm_status_cache: Arc<EpochCell<HashMap<RealmId, RealmStatus>>>,
     pub(super) session_limits_cache: Arc<EpochCell<HashMap<RealmId, SessionLimits>>>,
     // INVARIANT: guard is always released inside a scoped block before any I/O or storage call.
-    pub(super) realm_saml_keys: Mutex<HashMap<String, Arc<crate::identity::tokens::RsaSigningKey>>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) attempt_trackers: Mutex<HashMap<String, AttemptTracker>>,
-    // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    pub(super) mfa_attempt_trackers: Mutex<HashMap<String, AttemptTracker>>,
     // INVARIANT: guard released before method returns; no .await in scope.
     pub(super) mfa_dek_cache: Mutex<HashMap<RealmId, [u8; 32]>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
@@ -59,11 +55,8 @@ pub struct EmbeddedIdentityEngine {
     pub(super) registration_ip_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) ip_login_rate_trackers: Mutex<HashMap<String, RecentFailures>>,
-    pub(super) webauthn_challenges: WebAuthnChallengeStore,
     // INVARIANT: inner (per-user) guard held only across the sync count-check + create window; no .await in scope.
     pub(super) session_limit_locks: advisory_lock::AdvisoryLockMap,
-    // INVARIANT: inner (per-realm) guard held only across the sync JTI check-and-consume window; no .await in scope.
-    pub(super) jti_locks: advisory_lock::AdvisoryLockMap,
     pub(super) token_redemption_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     // INVARIANT: outer guard released in scoped block before inner per-request lock is acquired.
     // INVARIANT: inner (per-request) guard held only across the sync read-check-mint-write window; no .await in scope.
@@ -78,10 +71,8 @@ pub struct EmbeddedIdentityEngine {
     // INVARIANT: guard held only while a run is added, removed or looked up; a run is in the set from before its claim is written until it ends.
     pub(super) running_realm_restores: Mutex<std::collections::HashSet<RestoreRunId>>,
     // INVARIANT: guard held for the entire sync org write operation; released when the method returns.
-    pub(super) org_write_lock: Mutex<()>,
     pub(super) search_merge_lock: Mutex<std::collections::HashMap<RealmId, Vec<u8>>>,
     pub(super) hibp: Arc<crate::identity::hibp::HibpClient>,
-    pub(super) approval_client: Arc<crate::identity::approval_notifier::ApprovalWebhookClient>,
     pub(super) session_cache: Arc<control::SessionCache>,
     pub(super) session_cache_gen: Arc<AtomicU64>,
     pub(super) token_claims_cache: Arc<control::ClaimsCache>,
@@ -117,6 +108,7 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
     fn on_replicated_put(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) {
         self.rbac.on_replicated_row(realm_id, key);
         self.audit.on_replicated_row(realm_id, key);
+        self.forget_replaced_secret(realm_id, key);
         if keys::is_system_realm(realm_id) && key == keys::encode_control_epoch().as_slice() {
             match crate::storage::decode_u64_counter(Some(value)) {
                 Ok(epoch) => self.control.signal(epoch),
@@ -148,6 +140,7 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
     fn on_replicated_delete(&self, realm_id: &RealmId, key: &[u8]) {
         self.rbac.on_replicated_row(realm_id, key);
         self.audit.on_replicated_row(realm_id, key);
+        self.forget_replaced_secret(realm_id, key);
         let prefix = keys::revoked_jti_scan_prefix();
         if let Some(jti_bytes) = key.strip_prefix(prefix.as_slice()) {
             let jti = String::from_utf8_lossy(jti_bytes);
@@ -170,6 +163,7 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.rbac.on_replicated_snapshot();
         self.audit.on_replicated_snapshot();
+        self.forget_all_secrets();
         self.control.reload_after_reset(store).map_err(|e| {
             tracing::error!(
                 error = %e,
@@ -186,5 +180,20 @@ impl Drop for EmbeddedIdentityEngine {
         for worker in std::mem::take(&mut self.control_worker) {
             let _ = worker.join();
         }
+    }
+}
+
+impl EmbeddedIdentityEngine {
+    fn forget_replaced_secret(&self, realm_id: &RealmId, key: &[u8]) {
+        if key == keys::mfa_dek_key() {
+            self.mfa_dek_cache.lock_unpoisoned().remove(realm_id);
+        } else if key == keys::dpop_nonce_secret_key() {
+            self.dpop_nonce_cache.lock_unpoisoned().remove(realm_id);
+        }
+    }
+
+    fn forget_all_secrets(&self) {
+        self.mfa_dek_cache.lock_unpoisoned().clear();
+        self.dpop_nonce_cache.lock_unpoisoned().clear();
     }
 }

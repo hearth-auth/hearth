@@ -7,3 +7,9 @@
 - [x] 3.2 Keep the way back to the app through the e-mail verification of a new account.
 - [x] 3.3 Write a new account and its link in one step.
 - [x] 3.4 Refuse empty user IDs and addresses of disabled accounts.
+- [x] 4.1 `federation` as a sign-in method that a realm can allow.
+- [x] 4.2 Sessions remember their connector, end with the link, and end with the provider's SAML session.
+- [x] 4.3 Warn about certificates that expire.
+- [x] 4.4 Audit events name the Hearth user, with the provider's user ID in the details.
+- [x] 4.5 Mail without a link to an address that gets no account.
+- [x] 4.6 Decide again when an account appears during the first sign-in.

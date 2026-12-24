@@ -99,6 +99,11 @@ persistence:
   # Mount path inside the container — must match storage.data_dir in config
   mountPath: /var/lib/hearth
 
+# Size of /tmp, where a backup or a restore writes its archive. Kubernetes
+# restarts a pod that uses more, so keep it above the size of a backup and above
+# operational.max_restore_upload_mb.
+tmpSizeLimit: 4Gi
+
 # -- Hearth configuration -------------------------------------------------------
 # Values here are rendered into a ConfigMap and mounted at /etc/hearth/hearth.yaml.
 # Secret values (TLS keys, SMTP passwords, signing keys) go in `secret` below.

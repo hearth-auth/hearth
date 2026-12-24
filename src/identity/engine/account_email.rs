@@ -2,12 +2,14 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use ring::rand::SecureRandom;
 
-use crate::audit::{Actor, AuditAction};
+use crate::audit::AuditAction;
 use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::credentials::CleartextPassword;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::magic_link::{self, MagicLinkResponse, MagicLinkSignIn, StoredMagicLink};
+use crate::identity::magic_link::{
+    self, MagicLinkResponse, MagicLinkSignIn, NewestMagicLink, StoredMagicLink,
+};
 use crate::identity::prelude::*;
 use crate::identity::types::{
     RegisterUserRequest, RegisterUserResponse, User, UserStatus, VerificationOrigin,
@@ -15,10 +17,10 @@ use crate::identity::types::{
 use crate::identity::validation;
 use crate::storage::Precondition;
 
-use super::access_cut::RowChange;
+use super::address_proof::Proof;
 use super::failed_sign_ins::{Account, Step};
-use super::federation::VERIFIED_ELSEWHERE;
 use super::unproven_sign_in::ProviderSubject;
+use super::users::NewUser;
 use super::EmbeddedIdentityEngine;
 
 pub(super) const EMAIL_VERIFY_EXPIRY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
@@ -41,7 +43,7 @@ pub(super) struct StoredEmailVerification {
 }
 
 impl StoredEmailVerification {
-    fn check_address(&self, user: &User) -> Result<(), IdentityError> {
+    pub(super) fn check_address(&self, user: &User) -> Result<(), IdentityError> {
         if self
             .email
             .as_deref()
@@ -67,8 +69,6 @@ pub(super) struct StoredEmailChangeToken {
     #[serde(default)]
     pub(super) access_generation: uuid::Uuid,
 }
-
-const PROVIDER_VERIFIED: &str = "address_verified_through_provider";
 
 impl EmbeddedIdentityEngine {
     pub(super) fn store_verification_token(
@@ -105,62 +105,6 @@ impl EmbeddedIdentityEngine {
 
         Ok(token)
     }
-
-    fn activate_verified_user(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-        stored: &StoredEmailVerification,
-        origin: VerificationOrigin,
-    ) -> Result<(), IdentityError> {
-        let provider = stored.provider.as_ref();
-        let elsewhere = origin == VerificationOrigin::Elsewhere;
-        let user = self
-            .get_user(realm_id, user_id)?
-            .ok_or(IdentityError::VerificationTokenInvalid)?;
-        stored.check_address(&user)?;
-        if provider.is_none() && elsewhere && user.status() == UserStatus::PendingVerification {
-            self.drop_federated_links_on_verification(realm_id, user_id)?;
-        }
-        let activate = |user: &mut User| {
-            stored.check_address(user)?;
-            let waits = user.status() == UserStatus::PendingVerification;
-            if waits {
-                user.set_status(UserStatus::Active);
-            }
-            if waits || !user.email_verified() {
-                user.set_email_verified(true);
-                user.set_updated_at(self.clock.now());
-            }
-            Ok(())
-        };
-        self.modify_user_and(realm_id, user_id, activate, |before, _| {
-            let mark = self.row_as_seen(realm_id, keys::encode_link_mark(user_id))?;
-            if Self::parse_link_mark(mark.expected.as_deref())? != stored.link_mark {
-                return Err(IdentityError::VerificationTokenInvalid);
-            }
-            if provider.is_none()
-                || before.email_verified()
-                || before.status() == UserStatus::Active
-            {
-                return Ok(RowChange {
-                    conditions: vec![mark],
-                    ..RowChange::default()
-                });
-            }
-            let (keep, reason) = if elsewhere {
-                (None, VERIFIED_ELSEWHERE)
-            } else {
-                (provider, PROVIDER_VERIFIED)
-            };
-            let mut rows =
-                self.sign_in_removal_rows(realm_id, user_id, keep, reason, Actor::System)?;
-            rows.conditions.push(mark);
-            Ok(rows)
-        })?
-        .ok_or(IdentityError::VerificationTokenInvalid)?;
-        self.record_removed_sign_in(realm_id, user_id)
-    }
 }
 
 impl AccountFlowEngine for EmbeddedIdentityEngine {
@@ -186,33 +130,17 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         };
         let user_id = user.map(|user| user.id().as_uuid().to_string());
 
-        let ml_prefix = keys::magic_link_token_scan_prefix();
-        let ml_end = crate::storage::prefix_scan_end(&ml_prefix);
-        let now_micros = self.clock.now().as_micros();
-        let expiry_micros = self.magic_link_expiry_micros(realm_id);
-        if let Ok(entries) = self.storage.scan(realm_id, &ml_prefix, &ml_end) {
-            for entry in entries {
-                if let Ok(mut prior) = serde_json::from_slice::<StoredMagicLink>(&entry.value) {
-                    let age = now_micros - prior.created_at_micros;
-                    if !prior.used && prior.email == normalized && age < expiry_micros {
-                        prior.used = true;
-                        if let Ok(val) = serde_json::to_vec(&prior) {
-                            let _ = self.storage.put(realm_id, &entry.key, &val);
-                        }
-                    }
-                }
-            }
-        }
-
         let token = magic_link::generate_magic_link_token()?;
 
         let token_hash = Self::sha256_hex(token.as_str().as_bytes());
 
         let now = self.clock.now().as_micros();
+        let expires_at_micros = now.saturating_add(self.magic_link_expiry_micros(realm_id));
         let stored = StoredMagicLink {
             email: normalized.clone(),
             user_id,
             created_at_micros: now,
+            expires_at_micros: Some(expires_at_micros),
             used: false,
             access_generation,
             link_mark,
@@ -222,8 +150,22 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
         let key = keys::encode_magic_link_token(&token_hash);
+        let newest = serde_json::to_vec(&NewestMagicLink {
+            token_hash,
+            expires_at_micros,
+        })
+        .map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
         self.storage
-            .put(realm_id, &key, &stored_bytes)
+            .write_batch(
+                realm_id,
+                &[
+                    (key, stored_bytes),
+                    (keys::encode_newest_magic_link(&normalized), newest),
+                ],
+                &[],
+            )
             .map_err(Self::storage_err)?;
 
         self.record_magic_link_request(realm_id, &normalized);
@@ -313,6 +255,25 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         self.store_verification_token(realm_id, &user, None)
     }
 
+    fn request_verification_link(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        asked: bool,
+    ) -> Result<Option<String>, IdentityError> {
+        let user = self
+            .get_user(realm_id, user_id)?
+            .ok_or(IdentityError::UserNotFound)?;
+        let counted = format!("verify|{}", user.email());
+        if !asked && self.registration_mail_was_recent(realm_id, &counted) {
+            return Ok(None);
+        }
+        self.check_registration_rate_limit(realm_id, &counted, None)?;
+        self.record_registration_attempt(realm_id, &counted, None);
+        self.store_verification_token(realm_id, &user, None)
+            .map(Some)
+    }
+
     fn issue_provider_verification_token(
         &self,
         realm_id: &RealmId,
@@ -335,61 +296,35 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         token: &str,
         origin: VerificationOrigin,
     ) -> Result<UserId, IdentityError> {
-        let token_hash = Self::sha256_hex(token.as_bytes());
-        let key = keys::encode_email_verify_token(&token_hash);
+        let link = self.open_verification_link(realm_id, token)?;
+        self.activate_through_link(realm_id, link, &Proof::Opened(origin))
+    }
 
-        let lock = self.token_redemption_lock(&token_hash);
-        let _guard = lock.hold();
+    fn verification_asks_for_password(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<bool, IdentityError> {
+        let link = self.open_verification_link(realm_id, token)?;
+        self.link_asks_for_password(realm_id, &link)
+    }
 
-        let bytes = self
-            .storage
-            .get(realm_id, &key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::VerificationTokenInvalid)?;
+    fn verify_email_with_password(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+        password: &CleartextPassword,
+    ) -> Result<UserId, IdentityError> {
+        self.activate_with_registered_password(realm_id, token, password)
+    }
 
-        let stored: StoredEmailVerification =
-            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-
-        if stored.used {
-            return Err(IdentityError::VerificationTokenInvalid);
-        }
-
-        let now = self.clock.now().as_micros();
-        if now - stored.created_at_micros > EMAIL_VERIFY_EXPIRY_MICROS {
-            let _ = self.storage.delete(realm_id, &key);
-            return Err(IdentityError::VerificationTokenInvalid);
-        }
-
-        let uuid =
-            uuid::Uuid::parse_str(&stored.user_id).map_err(|e| IdentityError::Serialization {
-                reason: format!("invalid stored user_id: {e}"),
-            })?;
-        let user_id = UserId::new(uuid);
-        if self.link_mark(realm_id, &user_id)? != stored.link_mark {
-            return Err(IdentityError::VerificationTokenInvalid);
-        }
-
-        if !self.claim_single_use(
-            realm_id,
-            &keys::encode_consumed_email_verify(&token_hash),
-            Timestamp::from_micros(
-                stored
-                    .created_at_micros
-                    .saturating_add(EMAIL_VERIFY_EXPIRY_MICROS),
-            ),
-        )? {
-            return Err(IdentityError::VerificationTokenInvalid);
-        }
-
-        self.activate_verified_user(realm_id, &user_id, &stored, origin)?;
-
-        self.storage
-            .delete(realm_id, &key)
-            .map_err(Self::storage_err)?;
-
-        Ok(user_id)
+    fn verify_email_with_new_password(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+        password: &CleartextPassword,
+    ) -> Result<UserId, IdentityError> {
+        self.activate_with_new_password(realm_id, token, password)
     }
 
     fn initiate_email_change(
@@ -621,7 +556,7 @@ impl EmbeddedIdentityEngine {
             })?
             .map(UserId::new);
 
-        if stored.used {
+        if stored.used || self.magic_link_is_overtaken(realm_id, &stored.email, &token_hash)? {
             return Err(IdentityError::MagicLinkTokenInvalid);
         }
 
@@ -658,15 +593,9 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         if let Some(user_id) = named {
-            let user = self.get_user(realm_id, user_id)?;
-            if user.is_none_or(|user| user.email() != stored.email)
-                || self.link_mark(realm_id, user_id)? != stored.link_mark
-            {
-                return Err(IdentityError::MagicLinkTokenInvalid);
-            }
             Ok(MagicLinkSignIn {
                 user_id: user_id.clone(),
-                access_generation: stored.access_generation,
+                access_generation: self.sign_in_through_magic_link(realm_id, user_id, &stored)?,
             })
         } else {
             self.require_jit_registration_allowed(realm_id, &stored.email)?;
@@ -675,7 +604,12 @@ impl EmbeddedIdentityEngine {
                 display_name: stored.email.clone(),
                 ..Default::default()
             };
-            let user = self.create_user(realm_id, &request)?;
+            self.check_user_creation(realm_id, "redeem_magic_link")?;
+            let proven = NewUser {
+                email_verified: true,
+                ..NewUser::with_status(UserStatus::Active)
+            };
+            let user = self.create_user_record(realm_id, &request, &proven, None)?;
             Ok(MagicLinkSignIn {
                 access_generation: self.access_generation(realm_id, user.id())?,
                 user_id: user.id().clone(),

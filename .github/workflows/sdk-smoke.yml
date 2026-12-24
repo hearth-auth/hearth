@@ -143,8 +143,8 @@ jobs:
           [ -n "$AUTH_EP" ] || { echo "ERROR: discovery missing authorization_endpoint"; exit 1; }
           echo "OK: discovery endpoint verified"
 
-          # Mirrors HearthApiClient.jwks() → GET ${baseUrl}/jwks
-          JWKS=$(curl -sf "$HEARTH_BASE_URL/jwks")
+          # Mirrors HearthApiClient.jwks() → GET ${baseUrl}/.well-known/jwks.json
+          JWKS=$(curl -sf "$HEARTH_BASE_URL/.well-known/jwks.json")
           KEY_COUNT=$(echo "$JWKS" | jq '.keys | length')
           [ "$KEY_COUNT" -gt 0 ] || { echo "ERROR: JWKS returned no keys"; exit 1; }
           echo "OK: JWKS contains $KEY_COUNT key(s)"
@@ -212,7 +212,8 @@ jobs:
         working-directory: examples/go-gin
         env:
           PORT: "8081"
-          HEARTH_ISSUER: ${{ env.HEARTH_BASE_URL }}/realms/dev-realm
+          HEARTH_URL: ${{ env.HEARTH_BASE_URL }}
+          HEARTH_REALM: dev-realm
         run: |
           go run . &
           echo "GIN_PID=$!" >> $GITHUB_ENV

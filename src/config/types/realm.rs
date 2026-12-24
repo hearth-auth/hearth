@@ -273,6 +273,8 @@ pub struct ApplicationYamlConfig {
     #[serde(default)]
     pub post_logout_redirect_uris: Option<Vec<String>>,
     #[serde(default)]
+    pub token_exchange_clients: Option<Vec<String>>,
+    #[serde(default)]
     pub confidential: Option<bool>,
     #[serde(default)]
     pub client_secret: Option<crate::core::FormSecret>,
@@ -480,15 +482,25 @@ pub struct GroupYamlConfig {
     pub description: Option<String>,
 }
 
+impl GroupYamlConfig {
+    pub(crate) fn slug(&self) -> String {
+        self.slug.clone().unwrap_or_else(|| {
+            let mut slug = self.name.to_lowercase().replace(' ', "-");
+            let mut end = slug.len().min(63);
+            while !slug.is_char_boundary(end) {
+                end -= 1;
+            }
+            slug.truncate(end);
+            slug
+        })
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RealmMigrateYaml {
     #[serde(default = "default_true")]
-    pub users: bool,
-    #[serde(default = "default_true")]
     pub orgs: bool,
-    #[serde(default)]
-    pub applications: bool,
     #[serde(default)]
     pub on_conflict: MigrateConflictPolicy,
 }
@@ -496,9 +508,7 @@ pub struct RealmMigrateYaml {
 impl Default for RealmMigrateYaml {
     fn default() -> Self {
         Self {
-            users: true,
             orgs: true,
-            applications: false,
             on_conflict: MigrateConflictPolicy::default(),
         }
     }
@@ -649,10 +659,6 @@ pub struct RealmYamlConfig {
     #[serde(default)]
     pub attribute_definitions: Option<AttributeDefinitionsYaml>,
     #[serde(default)]
-    pub archive_drop: Option<bool>,
-    #[serde(default)]
-    pub rotate_signing_key: Option<bool>,
-    #[serde(default)]
     pub seed_users: Option<Vec<SeedUserYamlConfig>>,
     #[serde(default)]
     pub seeding: Option<SeedingYamlConfig>,
@@ -794,11 +800,30 @@ impl FederationProviderYaml {
 #[serde(deny_unknown_fields)]
 pub struct AgentAuthCapabilities {
     #[serde(default)]
+    pub identity: Option<bool>,
+    #[serde(default)]
+    pub approval: Option<bool>,
+    #[serde(default)]
+    pub advanced: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentCapabilitySwitches {
     pub identity: bool,
-    #[serde(default)]
     pub approval: bool,
-    #[serde(default)]
     pub advanced: bool,
+}
+
+impl AgentAuthCapabilities {
+    pub fn switches(&self, dev_mode: bool) -> AgentCapabilitySwitches {
+        let identity = self.identity.unwrap_or(dev_mode);
+        let unnamed = dev_mode && identity;
+        AgentCapabilitySwitches {
+            identity,
+            approval: self.approval.unwrap_or(unnamed),
+            advanced: self.advanced.unwrap_or(unnamed),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]

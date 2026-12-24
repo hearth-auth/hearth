@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
+use hearth::config::reconcile::ConfigStatus;
 use hearth::config::{Config, EmailTransport};
 use hearth::core::TrustedProxies;
 use hearth::identity::onboarding::OnboardingService;
@@ -14,6 +15,7 @@ use hearth::identity::IdentityEngine;
 use hearth::protocol::http::AppState;
 use hearth::protocol::web::WebState;
 use hearth::protocol::{http, web};
+use hearth::storage::StorageEngine;
 
 use super::background::AuditChain;
 use super::guards::RequestGuards;
@@ -26,7 +28,9 @@ pub(super) struct Protocol {
     pub(super) addr: SocketAddr,
     pub(super) app_router: axum::Router,
     pub(super) reload_notify: Arc<Notify>,
+    pub(super) config_status: Arc<ConfigStatus>,
     pub(super) reload_config_path: Option<PathBuf>,
+    pub(super) storage: Arc<dyn StorageEngine>,
 }
 
 pub(super) fn build_router(
@@ -61,7 +65,7 @@ pub(super) fn build_router(
         Arc::clone(&engines.rbac),
         Arc::clone(&audit_chain.audit),
         Arc::clone(&onboarding_service),
-        web::CookieSecret::random(),
+        web::CookieSecret::from_bytes(engines.identity.web_cookie_secret()?),
         Some(Arc::clone(&onboarding.email_service)),
         Arc::clone(&node.clock),
     )
@@ -116,6 +120,7 @@ pub(super) fn build_router(
         .with_realm_product_names(overrides.product_names)
         .with_realm_logos(overrides.logos)
         .with_reload_notify(Arc::clone(&reload_notify))
+        .with_config_status(Arc::clone(&node.config_status))
         .with_tls_enabled(config.server.tls_cert_path.is_some())
         .with_trust_forwarded_proto(config.server.trust_forwarded_proto);
 
@@ -150,7 +155,9 @@ pub(super) fn build_router(
         addr,
         app_router,
         reload_notify,
+        config_status: Arc::clone(&node.config_status),
         reload_config_path,
+        storage: Arc::clone(&node.storage),
     })
 }
 
@@ -166,21 +173,11 @@ fn app_state(
     let rbac = Arc::clone(&engines.rbac);
     let audit = Arc::clone(&audit_chain.audit);
     let clock = Arc::clone(&node.clock);
-    let capabilities = &config.agent_auth.capabilities;
-    let (app_state, agent_identity, agent_approval, agent_advanced) = if config.dev_mode {
-        (
-            AppState::new_dev(identity, rbac, audit, clock),
-            true,
-            true,
-            true,
-        )
+    let agents = config.agent_auth.capabilities.switches(config.dev_mode);
+    let app_state = if config.dev_mode {
+        AppState::new_dev(identity, rbac, audit, clock)
     } else {
-        (
-            AppState::new(identity, rbac, audit, clock),
-            capabilities.identity,
-            capabilities.approval,
-            capabilities.advanced,
-        )
+        AppState::new(identity, rbac, audit, clock)
     };
     let app_state = app_state
         .with_webhook(Arc::clone(&audit_chain.webhook_engine))
@@ -199,10 +196,11 @@ fn app_state(
         )
         .with_rate_limiters_disabled(guards.load_test_unthrottled)
         .with_backup_verify_key(guards.backup_verify_key)
+        .with_config_status(Arc::clone(&node.config_status))
         .with_backup_marker_dir(Some(node.config.data_dir.clone()))
-        .with_agent_identity(agent_identity)
-        .with_agent_approval(agent_approval)
-        .with_agent_advanced(agent_advanced)
+        .with_agent_identity(agents.identity)
+        .with_agent_approval(agents.approval)
+        .with_agent_advanced(agents.advanced)
         .with_email(Some(Arc::clone(&onboarding.email_service)))
         .with_public_base_url(guards.public_base_url.clone())
         .with_abuse_guards(Arc::clone(&guards.abuse_guards));
@@ -392,6 +390,9 @@ fn server_limits(config: &Config, per_ip_exempt: TrustedProxies) -> http::limits
         per_ip_exempt,
         http2_keepalive_interval: (config.operational.http2_keepalive_interval_secs > 0)
             .then(|| Duration::from_secs(config.operational.http2_keepalive_interval_secs)),
+        max_restore_upload_bytes: usize::try_from(config.operational.max_restore_upload_mb)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(1024 * 1024),
         idle_timeout: http::limits::IDLE_TIMEOUT,
     }
 }

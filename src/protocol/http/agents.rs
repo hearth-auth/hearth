@@ -1,24 +1,24 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
-use crate::core::{AgentCredentialId, AgentId};
+use crate::core::{AgentId, ClientId, RealmId};
 use crate::identity::{
-    AgentCredentialKind, AgentOwner, AgentStatus, CreateAgentApiKeyRequest, CreateAgentRequest,
-    ListAgentsQuery, UpdateAgentRequest,
+    Agent, AgentLoginRequest, AgentNotServed, AgentOwner, AgentStatus, CreateAgentRequest,
+    GeneratedClientSecret, IdentityError, ListAgentsQuery, OAuthClient, UpdateAgentLoginRequest,
+    UpdateAgentRequest,
 };
 
-use super::{
-    auth::{extract_admin_auth, require_admin_permission},
-    identity_error_to_response, AppState,
-};
+use super::admin::deserialize_nullable_jwks;
+use super::admin::gate::{Admin, AgentsAdmin};
+use super::{identity_error_to_response, AppState};
 
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
-    use axum::routing::{delete, get, post};
+    use axum::routing::{get, post};
     axum::Router::new()
         .route("/.well-known/agent.json", get(agent_card))
         .route("/v1/agents", get(list_agents).post(create_agent))
@@ -29,12 +29,8 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
         .route("/v1/agents/{id}/suspend", post(suspend_agent))
         .route("/v1/agents/{id}/reactivate", post(reactivate_agent))
         .route("/v1/agents/{id}/revoke", post(revoke_agent))
-        .route("/v1/agents/{id}/credentials/keys", post(create_api_key))
-        .route("/v1/agents/{id}/credentials", get(list_credentials))
-        .route(
-            "/v1/agents/{id}/credentials/{cred_id}",
-            delete(revoke_credential),
-        )
+        .route("/v1/agents/{id}/login", get(get_login).patch(update_login))
+        .route("/v1/agents/{id}/login/secret", post(issue_secret))
 }
 
 #[derive(Serialize)]
@@ -46,6 +42,8 @@ struct AgentResponse {
     description: String,
     capabilities: Vec<String>,
     status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    not_served_reason: Option<AgentNotServed>,
     max_delegation_depth: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     endpoint_url: Option<String>,
@@ -60,16 +58,6 @@ struct AgentOwnerWire {
 }
 
 #[derive(Serialize)]
-struct CredentialResponse {
-    id: String,
-    agent_id: String,
-    kind: &'static str,
-    label: String,
-    created_at: i64,
-    revoked_at: Option<i64>,
-}
-
-#[derive(Serialize)]
 struct AgentCard {
     name: String,
     description: String,
@@ -80,7 +68,38 @@ struct AgentCard {
     version: u32,
 }
 
-fn agent_to_wire(a: &crate::identity::Agent) -> AgentResponse {
+async fn agents_to_wire(
+    state: &AppState,
+    realm_id: &RealmId,
+    agents: &[Agent],
+) -> Result<Vec<AgentResponse>, IdentityError> {
+    let reasons = state.identity.agents_not_served(realm_id, agents).await?;
+    Ok(agents
+        .iter()
+        .zip(reasons)
+        .map(|(agent, reason)| agent_to_wire(agent, reason))
+        .collect())
+}
+
+async fn agent_answer(
+    state: &AppState,
+    realm_id: &RealmId,
+    agent: Agent,
+) -> axum::response::Response {
+    let reason = state
+        .identity
+        .agents_not_served(realm_id, std::slice::from_ref(&agent))
+        .await;
+    match reason {
+        Ok(reasons) => {
+            let reason = reasons.into_iter().next().flatten();
+            Json(agent_to_wire(&agent, reason)).into_response()
+        }
+        Err(e) => identity_error_to_response(&e).into_response(),
+    }
+}
+
+fn agent_to_wire(a: &Agent, not_served_reason: Option<AgentNotServed>) -> AgentResponse {
     let (owner_type, owner_id) = match a.owner() {
         AgentOwner::User(uid) => ("user", uid.as_uuid().to_string()),
         AgentOwner::Organization(oid) => ("organization", oid.as_uuid().to_string()),
@@ -100,25 +119,11 @@ fn agent_to_wire(a: &crate::identity::Agent) -> AgentResponse {
             AgentStatus::Suspended => "suspended",
             AgentStatus::Revoked => "revoked",
         },
+        not_served_reason,
         max_delegation_depth: a.max_delegation_depth(),
         endpoint_url: a.endpoint_url().map(str::to_string),
         created_at: a.created_at().as_micros(),
         updated_at: a.updated_at().as_micros(),
-    }
-}
-
-fn cred_to_wire(c: &crate::identity::AgentCredential) -> CredentialResponse {
-    CredentialResponse {
-        id: c.id().to_string(),
-        agent_id: c.agent_id().to_string(),
-        kind: match c.kind() {
-            AgentCredentialKind::ApiKey => "api_key",
-            AgentCredentialKind::Ed25519PublicKey => "ed25519_public_key",
-            AgentCredentialKind::MtlsCert => "mtls_cert",
-        },
-        label: c.label().to_string(),
-        created_at: c.created_at().as_micros(),
-        revoked_at: c.revoked_at().map(|t| t.as_micros()),
     }
 }
 
@@ -128,19 +133,10 @@ struct AgentCardQuery {
 }
 
 async fn agent_card(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(query): Query<AgentCardQuery>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id;
-
     let Some(agent_id_str) = query.agent_id else {
         return (
             StatusCode::BAD_REQUEST,
@@ -167,7 +163,7 @@ async fn agent_card(
                 description: agent.description().to_string(),
                 url: agent.endpoint_url().map(str::to_string),
                 capabilities: agent.capabilities().to_vec(),
-                authentication: vec!["api_key"],
+                authentication: vec!["oauth2"],
                 version: 1,
             };
             (
@@ -199,6 +195,17 @@ struct CreateAgentBody {
     max_delegation_depth: u8,
     #[serde(default)]
     endpoint_url: Option<String>,
+    #[serde(default)]
+    scopes: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_nullable_jwks")]
+    jwks: Option<Option<String>>,
+}
+
+#[derive(Serialize)]
+struct CreatedAgentResponse {
+    #[serde(flatten)]
+    agent: AgentResponse,
+    login: LoginResponse,
 }
 
 fn default_delegation_depth() -> u8 {
@@ -206,19 +213,10 @@ fn default_delegation_depth() -> u8 {
 }
 
 async fn create_agent(
+    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<CreateAgentBody>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id;
-
     let owner = match parse_owner(&body.owner_type, &body.owner_id) {
         Ok(o) => o,
         Err(msg) => {
@@ -238,20 +236,27 @@ async fn create_agent(
         max_delegation_depth: body.max_delegation_depth,
         endpoint_url: body.endpoint_url,
     };
+    let login = AgentLoginRequest {
+        scopes: body.scopes,
+        jwks: body.jwks.flatten(),
+    };
 
     let caller = Some(auth.user_id.clone());
     let identity = state.identity.clone();
     let result = identity
-        .create_agent(&realm_id, &request, caller.as_ref())
+        .create_agent_with_login(&realm_id, &request, &login, caller.as_ref())
         .await;
 
     match result {
-        Ok(agent) => (
+        Ok(created) => (
             StatusCode::CREATED,
-            Json(serde_json::to_value(agent_to_wire(&agent)).unwrap_or_default()),
+            Json(CreatedAgentResponse {
+                agent: agent_to_wire(&created.agent, None),
+                login: login_to_wire(&created.login, created.client_secret.as_ref()),
+            }),
         )
             .into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => login_refusal(&e),
     }
 }
 
@@ -275,19 +280,10 @@ fn parse_agent_status(s: &str) -> Option<AgentStatus> {
 }
 
 async fn list_agents(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(params): Query<ListAgentsParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id;
-
     let owner = match &params.owner_id {
         Some(oid) => {
             let kind = params.owner_type.as_deref().unwrap_or("user");
@@ -335,7 +331,10 @@ async fn list_agents(
 
     match result {
         Ok(page) => {
-            let items: Vec<_> = page.items.iter().map(agent_to_wire).collect();
+            let items = match agents_to_wire(&state, &realm_id, &page.items).await {
+                Ok(items) => items,
+                Err(e) => return identity_error_to_response(&e).into_response(),
+            };
             (
                 StatusCode::OK,
                 Json(serde_json::json!({"items": items, "next_cursor": page.next_cursor})),
@@ -347,18 +346,10 @@ async fn list_agents(
 }
 
 async fn get_agent(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id;
     let Ok(agent_id) = id.parse::<AgentId>() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -371,11 +362,7 @@ async fn get_agent(
     let result = identity.get_agent(&realm_id, &agent_id).await;
 
     match result {
-        Ok(Some(agent)) => (
-            StatusCode::OK,
-            Json(serde_json::to_value(agent_to_wire(&agent)).unwrap_or_default()),
-        )
-            .into_response(),
+        Ok(Some(agent)) => agent_answer(&state, &realm_id, agent).await,
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "agent not found"})),
@@ -393,22 +380,16 @@ struct UpdateAgentBody {
     capabilities: Option<Vec<String>>,
     max_delegation_depth: Option<u8>,
     endpoint_url: Option<String>,
+    owner_type: Option<String>,
+    owner_id: Option<String>,
 }
 
 async fn update_agent(
+    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<UpdateAgentBody>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id;
     let Ok(agent_id) = id.parse::<AgentId>() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -417,7 +398,24 @@ async fn update_agent(
             .into_response();
     };
 
+    let owner = match (&body.owner_type, &body.owner_id) {
+        (None, None) => Ok(None),
+        (Some(kind), Some(id)) => parse_owner(kind, id).map(Some),
+        _ => Err("owner_type and owner_id go together"),
+    };
+    let owner = match owner {
+        Ok(owner) => owner,
+        Err(msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"error": msg})),
+            )
+                .into_response()
+        }
+    };
+
     let request = UpdateAgentRequest {
+        owner,
         display_name: body.display_name,
         description: body.description,
         capabilities: body.capabilities,
@@ -432,28 +430,16 @@ async fn update_agent(
         .await;
 
     match result {
-        Ok(agent) => (
-            StatusCode::OK,
-            Json(serde_json::to_value(agent_to_wire(&agent)).unwrap_or_default()),
-        )
-            .into_response(),
+        Ok(agent) => agent_answer(&state, &realm_id, agent).await,
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
 
 async fn delete_agent(
+    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id;
     let Ok(agent_id) = id.parse::<AgentId>() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -483,18 +469,11 @@ enum LifecycleTransition {
 
 async fn agent_lifecycle_transition(
     state: &Arc<AppState>,
-    headers: &HeaderMap,
+    admin: &Admin<AgentsAdmin>,
     id: &str,
     transition: LifecycleTransition,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(headers, state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id.clone();
+    let Admin { auth, realm_id, .. } = admin;
     let Ok(agent_id) = id.parse::<AgentId>() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -508,172 +487,173 @@ async fn agent_lifecycle_transition(
     let result = match transition {
         LifecycleTransition::Suspend => {
             identity
-                .suspend_agent(&realm_id, &agent_id, caller.as_ref())
+                .suspend_agent(realm_id, &agent_id, caller.as_ref())
                 .await
         }
         LifecycleTransition::Reactivate => {
             identity
-                .reactivate_agent(&realm_id, &agent_id, caller.as_ref())
+                .reactivate_agent(realm_id, &agent_id, caller.as_ref())
                 .await
         }
         LifecycleTransition::Revoke => {
             identity
-                .revoke_agent(&realm_id, &agent_id, caller.as_ref())
+                .revoke_agent(realm_id, &agent_id, caller.as_ref())
                 .await
         }
     };
 
     match result {
-        Ok(agent) => (
-            StatusCode::OK,
-            Json(serde_json::to_value(agent_to_wire(&agent)).unwrap_or_default()),
-        )
-            .into_response(),
+        Ok(agent) => agent_answer(state, realm_id, agent).await,
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }
 
 async fn suspend_agent(
+    admin: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    agent_lifecycle_transition(&state, &headers, &id, LifecycleTransition::Suspend).await
+    agent_lifecycle_transition(&state, &admin, &id, LifecycleTransition::Suspend).await
 }
 
 async fn reactivate_agent(
+    admin: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    agent_lifecycle_transition(&state, &headers, &id, LifecycleTransition::Reactivate).await
+    agent_lifecycle_transition(&state, &admin, &id, LifecycleTransition::Reactivate).await
 }
 
 async fn revoke_agent(
+    admin: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    agent_lifecycle_transition(&state, &headers, &id, LifecycleTransition::Revoke).await
+    agent_lifecycle_transition(&state, &admin, &id, LifecycleTransition::Revoke).await
+}
+
+#[derive(Serialize)]
+struct LoginResponse {
+    client_id: String,
+    authentication: &'static str,
+    scopes: Vec<String>,
+    token_exchange_clients: Vec<ClientId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_secret: Option<String>,
+}
+
+fn login_refusal(e: &IdentityError) -> axum::response::Response {
+    let IdentityError::InvalidScope { reason } = e else {
+        return identity_error_to_response(e).into_response();
+    };
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({"error": "invalid_scope", "error_description": reason})),
+    )
+        .into_response()
+}
+
+fn login_to_wire(
+    login: &OAuthClient,
+    client_secret: Option<&GeneratedClientSecret>,
+) -> LoginResponse {
+    LoginResponse {
+        client_id: crate::identity::tokens::issued_client_id(login.client_id()),
+        authentication: if login.is_confidential() {
+            "client_secret"
+        } else {
+            "private_key_jwt"
+        },
+        scopes: login.declared_scopes().to_vec(),
+        token_exchange_clients: login.token_exchange_clients().to_vec(),
+        client_secret: client_secret.map(|s| s.expose().to_string()),
+    }
+}
+
+fn invalid_agent_id() -> axum::response::Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({"error": "invalid agent id"})),
+    )
+        .into_response()
+}
+
+async fn get_login(
+    Admin { realm_id, .. }: Admin<AgentsAdmin>,
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> axum::response::Response {
+    let Ok(agent_id) = id.parse::<AgentId>() else {
+        return invalid_agent_id();
+    };
+    let client_id = ClientId::new(*agent_id.as_uuid());
+    match state.identity.get_client(&realm_id, &client_id).await {
+        Ok(Some(login)) if login.is_agent() => Json(login_to_wire(&login, None)).into_response(),
+        Ok(_) => identity_error_to_response(&IdentityError::ClientNotFound).into_response(),
+        Err(e) => identity_error_to_response(&e).into_response(),
+    }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CreateApiKeyBody {
-    label: String,
+struct UpdateLoginBody {
+    scopes: Option<Vec<String>>,
+    token_exchange_clients: Option<Vec<ClientId>>,
+    #[serde(default, deserialize_with = "deserialize_nullable_jwks")]
+    jwks: Option<Option<String>>,
 }
 
-async fn create_api_key(
+async fn update_login(
+    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
-    Json(body): Json<CreateApiKeyBody>,
-) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id;
+    Json(body): Json<UpdateLoginBody>,
+) -> axum::response::Response {
     let Ok(agent_id) = id.parse::<AgentId>() else {
+        return invalid_agent_id();
+    };
+    if matches!(body.jwks, Some(None)) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "invalid agent id"})),
+            Json(serde_json::json!({
+                "error": "jwks cannot be null; issue a client secret to end the keys"
+            })),
         )
             .into_response();
+    }
+    let request = UpdateAgentLoginRequest {
+        scopes: body.scopes,
+        token_exchange_clients: body.token_exchange_clients,
+        jwks: body.jwks.flatten(),
     };
-
-    let request = CreateAgentApiKeyRequest { label: body.label };
-
-    let caller = Some(auth.user_id.clone());
-    let identity = state.identity.clone();
-    let result = identity
-        .create_agent_api_key(&realm_id, &agent_id, &request, caller.as_ref())
-        .await;
-
-    match result {
-        Ok(resp) => {
-            let body = serde_json::json!({
-                "credential": cred_to_wire(&resp.credential),
-                "key": resp.plaintext_key.expose_once(),
-            });
-            (StatusCode::CREATED, Json(body)).into_response()
-        }
-        Err(e) => identity_error_to_response(&e).into_response(),
+    match state
+        .identity
+        .update_agent_login(&realm_id, &agent_id, &request, Some(&auth.user_id))
+        .await
+    {
+        Ok(login) => Json(login_to_wire(&login, None)).into_response(),
+        Err(e) => login_refusal(&e),
     }
 }
 
-async fn list_credentials(
+async fn issue_secret(
+    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
-) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id;
+) -> axum::response::Response {
     let Ok(agent_id) = id.parse::<AgentId>() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "invalid agent id"})),
+        return invalid_agent_id();
+    };
+    match state
+        .identity
+        .issue_agent_secret(&realm_id, &agent_id, Some(&auth.user_id))
+        .await
+    {
+        Ok((login, secret)) => (
+            StatusCode::CREATED,
+            Json(login_to_wire(&login, Some(&secret))),
         )
-            .into_response();
-    };
-
-    let identity = state.identity.clone();
-    let result = identity.list_agent_credentials(&realm_id, &agent_id).await;
-
-    match result {
-        Ok(creds) => {
-            let items: Vec<_> = creds.iter().map(cred_to_wire).collect();
-            (StatusCode::OK, Json(serde_json::json!({"items": items}))).into_response()
-        }
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
-}
-
-async fn revoke_credential(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path((id, cred_id)): Path<(String, String)>,
-) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.agents.admin") {
-        return e.into_response();
-    }
-    let realm_id = auth.realm_id;
-    let Ok(agent_id) = id.parse::<AgentId>() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "invalid agent id"})),
-        )
-            .into_response();
-    };
-    let Ok(cred_id) = cred_id.parse::<AgentCredentialId>() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "invalid credential id"})),
-        )
-            .into_response();
-    };
-
-    let caller = Some(auth.user_id.clone());
-    let identity = state.identity.clone();
-    let result = identity
-        .revoke_agent_credential(&realm_id, &agent_id, &cred_id, caller.as_ref())
-        .await;
-
-    match result {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            .into_response(),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }

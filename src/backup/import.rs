@@ -341,8 +341,8 @@ impl BackupUserLine {
                 required_actions: user.required_actions().to_vec(),
                 email_verified: user.email_verified(),
                 email_otp_enabled: user.email_otp_enabled(),
-                created_at: user.created_at(),
-                updated_at: user.updated_at(),
+                created_at: Some(user.created_at()),
+                updated_at: Some(user.updated_at()),
             }),
         })
     }
@@ -416,6 +416,8 @@ struct BackupClient {
     #[serde(default)]
     post_logout_redirect_uris: Vec<String>,
     #[serde(default)]
+    token_exchange_clients: Vec<ClientId>,
+    #[serde(default)]
     cors_origins: Vec<String>,
     #[serde(default)]
     assertion_public_key: Option<String>,
@@ -433,6 +435,8 @@ struct BackupClient {
     created_at: Option<crate::core::Timestamp>,
     #[serde(default = "default_true")]
     require_pkce: bool,
+    #[serde(default)]
+    agent: bool,
     #[serde(default)]
     yaml_managed: bool,
 }
@@ -510,6 +514,7 @@ impl BackupClient {
             backchannel_logout_uri: self.backchannel_logout_uri,
             frontchannel_logout_uri: self.frontchannel_logout_uri,
             post_logout_redirect_uris: self.post_logout_redirect_uris,
+            token_exchange_clients: self.token_exchange_clients,
             cors_origins: self.cors_origins,
             assertion_public_key: self.assertion_public_key,
             access_token_authorization: self.access_token_authorization,
@@ -519,6 +524,7 @@ impl BackupClient {
             mfa_required: self.mfa_required,
             created_at: self.created_at,
             require_pkce: Some(self.require_pkce),
+            agent: self.agent,
             yaml_managed: self.yaml_managed,
         }
     }
@@ -1002,7 +1008,7 @@ impl BackupImporter {
         report: &mut ImportReport,
     ) {
         if let Some(ref cid) = req.id {
-            if let Ok(()) = self.identity.delete_client(realm_id, cid) {
+            if let Ok(()) = self.identity.remove_client_for_import(realm_id, cid) {
                 match self.identity.import_client(realm_id, req) {
                     Ok(_) => report.clients.overwritten += 1,
                     Err(e) => {

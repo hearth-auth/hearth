@@ -59,40 +59,7 @@ impl RoleEngine for EmbeddedRbacEngine {
         role_id: &RoleId,
         req: &UpdateRoleRequest,
     ) -> Result<Role, RbacError> {
-        if let Some(name) = &req.name {
-            Self::validate_role_name(name)?;
-        }
-        if let Some(permissions) = &req.permissions {
-            Self::validate_permissions_for_operator(permissions)?;
-        }
-        let now = self.clock.now();
-        self.modify_role(realm_id, role_id, |role| {
-            Self::refuse_yaml_managed_role(role)?;
-            let before = role.clone();
-            if let Some(name) = &req.name {
-                role.name.clone_from(name);
-            }
-            if let Some(description) = &req.description {
-                role.description.clone_from(description);
-            }
-            if let Some(permissions) = &req.permissions {
-                role.permissions.clone_from(permissions);
-            }
-            if let Some(parents) = &req.parent_roles {
-                role.parent_roles = distinct(parents);
-            }
-            if let Some(scope_kind) = req.scope_kind {
-                role.scope_kind = scope_kind;
-            }
-            if let Some(status) = req.status {
-                role.status = status;
-            }
-            if *role != before {
-                role.yaml_managed = false;
-            }
-            role.updated_at = now;
-            Ok(())
-        })
+        self.edit_role(realm_id, role_id, req, None)
     }
 
     fn delete_role(
@@ -101,7 +68,7 @@ impl RoleEngine for EmbeddedRbacEngine {
         role_id: &RoleId,
         cascade: bool,
     ) -> Result<(), RbacError> {
-        self.remove_role(realm_id, role_id, cascade)
+        self.remove_role(realm_id, role_id, cascade, None)
     }
 
     fn list_roles(
@@ -120,5 +87,54 @@ impl RoleEngine for EmbeddedRbacEngine {
             }
         }
         Ok(Page { items, next_cursor })
+    }
+}
+
+impl EmbeddedRbacEngine {
+    pub(super) fn edit_role(
+        &self,
+        realm_id: &RealmId,
+        role_id: &RoleId,
+        req: &UpdateRoleRequest,
+        turn: Option<&crate::rbac::OperatorTurn>,
+    ) -> Result<Role, RbacError> {
+        if let Some(name) = &req.name {
+            Self::validate_role_name(name)?;
+        }
+        if let Some(permissions) = &req.permissions {
+            Self::validate_permissions_for_operator(permissions)?;
+        }
+        let now = self.clock.now();
+        self.modify_role(realm_id, role_id, turn, |role| {
+            Self::refuse_yaml_managed_role(role)?;
+            let before = role.clone();
+            with_update(role, req);
+            if *role != before {
+                role.yaml_managed = false;
+            }
+            role.updated_at = now;
+            Ok(())
+        })
+    }
+}
+
+pub(super) fn with_update(role: &mut Role, req: &UpdateRoleRequest) {
+    if let Some(name) = &req.name {
+        role.name.clone_from(name);
+    }
+    if let Some(description) = &req.description {
+        role.description.clone_from(description);
+    }
+    if let Some(permissions) = &req.permissions {
+        role.permissions.clone_from(permissions);
+    }
+    if let Some(parents) = &req.parent_roles {
+        role.parent_roles = distinct(parents);
+    }
+    if let Some(scope_kind) = req.scope_kind {
+        role.scope_kind = scope_kind;
+    }
+    if let Some(status) = req.status {
+        role.status = status;
     }
 }

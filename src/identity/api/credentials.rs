@@ -29,13 +29,6 @@ pub trait CredentialEngine: Send + Sync {
         user_id: &UserId,
     ) -> Result<bool, IdentityError>;
 
-    fn create_user_with_password(
-        &self,
-        realm_id: &RealmId,
-        request: &crate::identity::CreateUserRequest,
-        password: &CleartextPassword,
-    ) -> Result<crate::identity::User, IdentityError>;
-
     fn has_password_credential(
         &self,
         realm_id: &RealmId,

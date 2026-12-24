@@ -1,7 +1,7 @@
 use super::WebState;
 use crate::audit::AuditAction;
 use crate::core::RealmId;
-use crate::protocol::admin_auth::takes_own_admin;
+use crate::protocol::operator_turn::NotRemoved;
 use crate::rbac::{AccessRemoval, RbacError, Scope, Subject};
 
 pub(super) fn record_change(
@@ -73,13 +73,16 @@ pub(super) fn remove_held_role(
         .filter(|a| a.subject == *holder)
         .ok_or(RoleNotRemoved::NotHeld)?;
     let removal = AccessRemoval::Assignment(id.clone());
-    if takes_own_admin(state.rbac.as_ref(), realm_id, &session.user_id, &removal) {
-        return Err(RoleNotRemoved::OwnRights);
-    }
-    match state.rbac.unassign_role(realm_id, &id) {
+    match state
+        .operators(&state.identity, realm_id, session)
+        .remove(&removal)
+    {
         Ok(()) => {}
-        Err(RbacError::AssignmentNotFound) => return Err(RoleNotRemoved::NotHeld),
-        Err(e) => return Err(RoleNotRemoved::Failed(e)),
+        Err(NotRemoved::OwnRights) => return Err(RoleNotRemoved::OwnRights),
+        Err(NotRemoved::Failed(RbacError::AssignmentNotFound)) => {
+            return Err(RoleNotRemoved::NotHeld)
+        }
+        Err(NotRemoved::Failed(e)) => return Err(RoleNotRemoved::Failed(e)),
     }
     let (subject_type, subject_id) = match &held.subject {
         Subject::User(id) => ("user", id.as_uuid()),

@@ -1,4 +1,4 @@
-use hearth_test_support::common;
+use hearth_test_support::common::{self, ListedExchange};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -459,7 +459,7 @@ fn exchange(
     subject_token: &str,
 ) -> String {
     h.identity()
-        .rfc8693_token_exchange(
+        .listed_exchange(
             realm,
             &Rfc8693Request {
                 client_id: actor.clone(),
@@ -671,7 +671,7 @@ async fn an_exchanged_token_with_an_actor_token_belongs_to_the_actor() {
     let exchanged = env
         .h
         .identity()
-        .rfc8693_token_exchange(
+        .listed_exchange(
             &env.realm_id,
             &Rfc8693Request {
                 client_id: actor.clone(),
@@ -737,7 +737,7 @@ async fn an_actor_token_that_was_revoked_cannot_act() {
         200
     );
 
-    let refused = env.h.identity().rfc8693_token_exchange(
+    let refused = env.h.identity().listed_exchange(
         &env.realm_id,
         &Rfc8693Request {
             client_id: actor,

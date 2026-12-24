@@ -12,8 +12,10 @@ use crate::identity::types::{
     RetiringSigningKeyExport, RevocationExport, ScimMappingExport, ScimMappingKind, User, Webhook,
 };
 
+use super::bulk_import::LiveImport;
 use super::retired_keys::KeyFamily;
-use super::{control, EmbeddedIdentityEngine, IMPORT_PIPELINE_DEPTH, RESTORE_PIPELINE_DEPTH};
+use super::{control, EmbeddedIdentityEngine, RESTORE_PIPELINE_DEPTH};
+use crate::audit::AuditContext;
 
 impl RecordEngine for EmbeddedIdentityEngine {
     fn password_pepper_versions(&self) -> Vec<u32> {
@@ -117,8 +119,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
             let Ok(agent) = serde_json::from_slice::<Agent>(&entry.value) else {
                 continue;
             };
-            let credentials = self.list_agent_credentials(realm_id, agent.id())?;
-            out.push(AgentExport { agent, credentials });
+            out.push(AgentExport { agent });
         }
         Ok(out)
     }
@@ -580,9 +581,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
                 return ControlFlow::Continue(());
             };
             let user_id = UserId::new(uuid);
-            let factor = self
-                .load_mfa_state(realm_id, &user_id)
-                .map(|state| state.map(|state| MfaFactorExport::Totp { user_id, state }));
+            let factor = self.export_totp_factor(realm_id, &user_id);
             match factor {
                 Ok(None) => ControlFlow::Continue(()),
                 Ok(Some(factor)) => {
@@ -630,6 +629,56 @@ impl RecordEngine for EmbeddedIdentityEngine {
         failure.map_or(Ok(()), Err)
     }
 
+    fn export_totp_factor(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Option<crate::identity::MfaFactorExport>, IdentityError> {
+        let Some(mut state) = self.load_mfa_state(realm_id, user_id)? else {
+            return Ok(None);
+        };
+        for slot in &mut state.recovery_code_hashes {
+            if let Some(hash) = slot {
+                if self.recovery_code_is_claimed(realm_id, user_id, hash)? {
+                    *slot = None;
+                }
+            }
+        }
+        Ok(Some(crate::identity::MfaFactorExport::Totp {
+            user_id: user_id.clone(),
+            state,
+        }))
+    }
+
+    fn remove_moved_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
+        self.delete_user_impl(realm_id, user_id, None)
+    }
+
+    fn remove_unfinished_copy(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        let reservation = match self.get_user(realm_id, user_id)? {
+            Some(user) => {
+                let key = keys::encode_email_reserved(user.email());
+                let before = self.storage.get(realm_id, &key);
+                Some((key, before.map_err(Self::storage_err)?))
+            }
+            None => None,
+        };
+        match self.delete_user_impl(realm_id, user_id, None) {
+            Ok(()) | Err(IdentityError::UserNotFound) => {}
+            Err(e) => return Err(e),
+        }
+        match reservation {
+            Some((key, Some(before))) => self.storage.put(realm_id, &key, &before),
+            Some((key, None)) => self.storage.delete(realm_id, &key),
+            None => Ok(()),
+        }
+        .map_err(Self::storage_err)
+    }
+
     fn import_mfa_factor(
         &self,
         realm_id: &RealmId,
@@ -655,8 +704,9 @@ impl RecordEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         requests: &[ImportUserRequest],
+        audit_ctx: &AuditContext,
     ) -> Vec<Result<User, IdentityError>> {
-        self.import_users_in_chunks(realm_id, requests, IMPORT_PIPELINE_DEPTH)
+        self.import_live_users(realm_id, requests, audit_ctx)
     }
 
     fn restore_users(
@@ -664,7 +714,12 @@ impl RecordEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         requests: &[ImportUserRequest],
     ) -> Vec<Result<User, IdentityError>> {
-        self.import_users_in_chunks(realm_id, requests, RESTORE_PIPELINE_DEPTH)
+        self.import_users_in_chunks(
+            realm_id,
+            requests,
+            RESTORE_PIPELINE_DEPTH,
+            &LiveImport::default(),
+        )
     }
 
     fn import_admin_user(&self, request: &ImportUserRequest) -> Result<User, IdentityError> {

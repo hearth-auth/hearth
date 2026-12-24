@@ -30,7 +30,7 @@ use crate::identity::{
 };
 use crate::identity::{RequiredAction, SecondFactor};
 use crate::protocol::client_info::PeerAddr;
-use crate::protocol::web::auth::{issue_auth_cookies, FirstFactor, IssuedCookies};
+use crate::protocol::web::auth::{issue_auth_cookies, FirstFactor};
 
 use super::authorize_gate::{
     mfa_use_gate, refuse_if_silent, run_authorize_gates, AuthorizeParams, Gate,
@@ -528,10 +528,7 @@ pub async fn resume_browser_flow(
         }
     };
 
-    let IssuedCookies {
-        session_cookie,
-        csrf_cookie,
-    } = issue_auth_cookies(&state.cookie_secret, realm, session.id(), secure);
+    let cookies = issue_auth_cookies(&state.cookie_secret, realm, session.id(), secure);
 
     let last_realm_cookie = super::auth::last_realm_cookie(
         &super::auth::last_realm_value(&state.identity, realm).await,
@@ -545,8 +542,7 @@ pub async fn resume_browser_flow(
 
     let mut response = Redirect::to(&location).into_response();
     append_cookie(&mut response, &clear_cookie);
-    append_cookie(&mut response, &session_cookie);
-    append_cookie(&mut response, &csrf_cookie);
+    cookies.append_to(&mut response, secure);
     append_cookie(&mut response, &last_realm_cookie);
     response
 }
@@ -623,13 +619,8 @@ pub async fn resume_oidc_flow(
     )
     .await;
     append_cookie(&mut response, &clear_cookie);
-    if let Some(IssuedCookies {
-        session_cookie,
-        csrf_cookie,
-    }) = new_session_cookies
-    {
-        append_cookie(&mut response, &session_cookie);
-        append_cookie(&mut response, &csrf_cookie);
+    if let Some(cookies) = new_session_cookies {
+        cookies.append_to(&mut response, secure);
     }
     response
 }
@@ -860,8 +851,46 @@ pub async fn verify_email_page(
         .await;
     }
 
-    verify_email::send_verification_link(&state, &realm, &user_id).await;
-    verify_email::render_verify_email_page(&state, &user)
+    if let Err(e) = verify_email::send_verification_link(&state, &realm, &user, false).await {
+        tracing::warn!(error = %e, "verify_email_page: no mail sent");
+    }
+    verify_email::render_verify_email_page(&state, &headers, &user, None)
+}
+
+pub async fn verify_email_send_again(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Form(form): Form<RaFormToken>,
+) -> Response {
+    let (realm, claims, _) =
+        match validated_ra_session_at(&state, &headers, state.clock.now()).await {
+            Ok(session) => session,
+            Err(response) => return response,
+        };
+    if !ra_form_ok(&state, &headers, &form.csrf) {
+        return forbidden_page();
+    }
+    let user_id = match ra_claims_user_id(&claims) {
+        Ok(user_id) => user_id,
+        Err(response) => return response,
+    };
+    let Ok(Some(user)) = state.identity.get_user(&realm, &user_id) else {
+        return handlers_common::server_error();
+    };
+    if user.email_verified() {
+        return Redirect::to("/required-action/VERIFY_EMAIL").into_response();
+    }
+    let notice = match verify_email::send_verification_link(&state, &realm, &user, true).await {
+        Ok(()) => "We sent a new link. The earlier ones still work.",
+        Err(IdentityError::RateLimited) => {
+            "You asked for several mails in a short time. Use the latest one, or try again in an hour."
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "verify_email_send_again: no mail sent");
+            return handlers_common::server_error();
+        }
+    };
+    verify_email::render_verify_email_page(&state, &headers, &user, Some(notice))
 }
 
 pub async fn verify_email_confirm(
@@ -1091,12 +1120,6 @@ fn render_verify_email_expired(state: &Arc<WebState>) -> Response {
     render(&tmpl)
 }
 
-fn percent_encode_string(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 8);
-    percent_encode_into(value, &mut out);
-    out
-}
-
 pub async fn update_password_page(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -1314,20 +1337,6 @@ pub struct RaFormToken {
 
 fn read_ra_cookie(headers: &HeaderMap) -> Option<String> {
     super::auth::cookie_value_from_headers(headers, ra_token::RA_SESSION_COOKIE).map(str::to_string)
-}
-
-fn percent_encode_into(value: &str, out: &mut String) {
-    use std::fmt::Write as _;
-    for b in value.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(b as char);
-            }
-            _ => {
-                let _ = write!(out, "%{b:02X}");
-            }
-        }
-    }
 }
 
 pub(super) fn email_otp_hmac_key_bytes(state: &Arc<WebState>) -> Vec<u8> {

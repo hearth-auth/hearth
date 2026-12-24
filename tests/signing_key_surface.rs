@@ -1,11 +1,6 @@
-use hearth_test_support::common;
-
 use std::sync::Arc;
 
-use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine};
-use hearth::config::reconcile::apply_diff;
-use hearth::config::{compute_diff, ConfigSnapshot, RealmYamlConfig};
-use hearth::core::SystemClock;
+use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp};
 use hearth::identity::key_encryption::StorageKek;
 use hearth::identity::prelude::*;
@@ -132,97 +127,6 @@ fn a_preexisting_plaintext_oidc_rsa_row_is_purged_on_open() {
     );
 }
 
-#[tokio::test]
-async fn config_driven_rotation_emits_an_audit_event() {
-    let harness = common::TestHarness::in_process().await.unwrap();
-
-    let realm = harness
-        .identity()
-        .create_realm(&CreateRealmRequest {
-            name: "tenant".to_string(),
-            config: Some(RealmConfig::default()),
-        })
-        .unwrap();
-
-    let realm_yaml = RealmYamlConfig {
-        rotate_signing_key: Some(true),
-        ..RealmYamlConfig::default()
-    };
-    let mut config = hearth::config::Config::default();
-    let mut realms = std::collections::HashMap::new();
-    realms.insert("tenant".to_string(), realm_yaml);
-    config.realms = Some(realms);
-
-    let old_snap = {
-        let mut snap = ConfigSnapshot::from_config(&config, SystemClock.now());
-        if let Some(realm_snaps) = snap.realms.as_mut() {
-            if let Some(rs) = realm_snaps.get_mut("tenant") {
-                rs.rotate_signing_key = false;
-            }
-        }
-        snap
-    };
-    let diffs = compute_diff(&old_snap, &config);
-
-    apply_diff(
-        &diffs,
-        &config,
-        harness.identity(),
-        harness.rbac(),
-        harness.audit(),
-    )
-    .unwrap();
-
-    let events = harness
-        .audit()
-        .query(&AuditQuery {
-            realm_id: realm.id().clone(),
-            start_time: None,
-            end_time: None,
-            actor: None,
-            action: Some(AuditAction::RealmUpdated),
-            limit: None,
-            agent_id: None,
-            tool: None,
-        })
-        .unwrap();
-
-    let rotation = events.iter().find(|e| {
-        e.metadata
-            .as_ref()
-            .and_then(|m| m.get("action"))
-            .and_then(serde_json::Value::as_str)
-            == Some("rotate_signing_key")
-    });
-    assert!(
-        rotation.is_some(),
-        "config-driven rotation must write an audit event; saw {} RealmUpdated events",
-        events.len()
-    );
-}
-
-#[test]
-fn config_driven_rotation_grace_covers_the_refresh_token_lifetime() {
-    let config = hearth::config::Config::default();
-    let grace = hearth::config::reconcile::config_rotation_grace_secs(&config);
-    let refresh_ttl = hearth::config::reconcile::config_refresh_ttl_secs(&config);
-
-    assert!(
-        grace >= refresh_ttl,
-        "default rotation grace ({grace}s) must cover the refresh-token TTL ({refresh_ttl}s)"
-    );
-}
-
-#[test]
-fn an_explicit_rotation_grace_is_honoured_verbatim() {
-    let mut config = hearth::config::Config::default();
-    config.token.signing_key_rotation_grace_period = Some("1h".to_string());
-    assert_eq!(
-        hearth::config::reconcile::config_rotation_grace_secs(&config),
-        3_600
-    );
-}
-
 #[test]
 fn rotation_on_one_node_invalidates_a_second_nodes_key_cache() {
     let dir = tempfile::tempdir().unwrap();
@@ -251,6 +155,29 @@ fn rotation_on_one_node_invalidates_a_second_nodes_key_cache() {
         !kids.contains(&stale_kid.as_str()),
         "node B must stop publishing the revoked kid {stale_kid}; got {kids:?}"
     );
+}
+
+#[test]
+fn every_node_signs_saml_requests_with_the_key_that_one_node_put_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = open_storage(&dir);
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000_000_000)));
+    let node_a = engine_over(&storage, &clock, fast_config()).unwrap();
+    let node_b = engine_over(&storage, &clock, fast_config()).unwrap();
+    let realm = RealmId::generate();
+    let signs_with = |node: &EmbeddedIdentityEngine| {
+        let key = node.get_or_create_saml_signing_key(&realm, "sp").unwrap();
+        key.cert_der().to_vec()
+    };
+    let old = signs_with(&node_a);
+    assert_eq!(signs_with(&node_b), old);
+
+    let new = node_a
+        .replace_saml_signing_key(&realm, hearth::identity::SamlKeyStep::Now)
+        .unwrap();
+
+    assert_ne!(new, old);
+    assert_eq!(signs_with(&node_b), new);
 }
 
 #[test]

@@ -2,18 +2,17 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use super::super::{
-    ceiling_refusal, extract_admin_auth, identity_error_to_response, rbac_error_to_response,
-    require_admin_permission, AdminAuth, AppState,
+    ceiling_refusal, identity_error_to_response, rbac_error_to_response, AdminAuth, AppState,
 };
+use super::gate::{Admin, CallerTenantRealm, RealmAdmin};
 use super::{
-    audit_role_change, parse_user_id_path, reject_system_realm_write, require_user_in_realm,
-    ChangedRole, PaginationParams,
+    audit_role_change, parse_user_id_path, require_user_in_realm, ChangedRole, PaginationParams,
 };
 use crate::core::OrganizationId;
 use crate::identity::{
@@ -114,21 +113,6 @@ fn parse_org_id(raw: &str) -> Result<OrganizationId, Response> {
         .map_err(|_| bad_request("invalid organization id"))
 }
 
-async fn realm_admin(
-    headers: &HeaderMap,
-    state: &AppState,
-    write: bool,
-) -> Result<AdminAuth, Response> {
-    let auth = extract_admin_auth(headers, state)
-        .await
-        .map_err(IntoResponse::into_response)?;
-    require_admin_permission(&auth, "hearth.realm.admin").map_err(IntoResponse::into_response)?;
-    if write {
-        reject_system_realm_write(&auth)?;
-    }
-    Ok(auth)
-}
-
 async fn require_org(
     state: &AppState,
     auth: &AdminAuth,
@@ -142,14 +126,10 @@ async fn require_org(
 }
 
 pub(super) async fn admin_list_organizations(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(pagination): Query<PaginationParams>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, false).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     let page = pagination.as_page_request();
     match state
         .identity
@@ -171,14 +151,10 @@ pub(super) async fn admin_list_organizations(
 }
 
 pub(super) async fn admin_create_organization(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<CreateOrganizationBody>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, true).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     let request = CreateOrganizationRequest {
         name: body.display_name,
         slug: body.slug,
@@ -200,14 +176,10 @@ pub(super) async fn admin_create_organization(
 }
 
 pub(super) async fn admin_get_organization(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, false).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     let org_id = match parse_org_id(&id) {
         Ok(o) => o,
         Err(e) => return e,
@@ -219,15 +191,11 @@ pub(super) async fn admin_get_organization(
 }
 
 pub(super) async fn admin_update_organization(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<UpdateOrganizationBody>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, true).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     let org_id = match parse_org_id(&id) {
         Ok(o) => o,
         Err(e) => return e,
@@ -283,14 +251,10 @@ pub(super) async fn admin_update_organization(
 }
 
 pub(super) async fn admin_delete_organization(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, true).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     let org_id = match parse_org_id(&id) {
         Ok(o) => o,
         Err(e) => return e,
@@ -333,14 +297,10 @@ async fn member_target(
 }
 
 pub(super) async fn admin_list_additional_roles(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path((org, user)): Path<(String, String)>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, false).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     let (org_id, user_id) = match member_target(&state, &auth, &org, &user).await {
         Ok(t) => t,
         Err(e) => return e,
@@ -366,15 +326,11 @@ fn not_a_member() -> Response {
 }
 
 pub(super) async fn admin_add_additional_role(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path((org, user)): Path<(String, String)>,
     Json(body): Json<AddAdditionalRoleBody>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, true).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     let (org_id, user_id) = match member_target(&state, &auth, &org, &user).await {
         Ok(t) => t,
         Err(e) => return e,
@@ -440,14 +396,10 @@ pub(super) async fn admin_add_additional_role(
 }
 
 pub(super) async fn admin_remove_additional_role(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path((org, user, role_name)): Path<(String, String, String)>,
 ) -> Response {
-    let auth = match realm_admin(&headers, &state, true).await {
-        Ok(a) => a,
-        Err(e) => return e,
-    };
     let (org_id, user_id) = match member_target(&state, &auth, &org, &user).await {
         Ok(t) => t,
         Err(e) => return e,

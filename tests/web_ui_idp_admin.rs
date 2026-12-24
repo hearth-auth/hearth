@@ -24,7 +24,12 @@ const COOKIE_SECRET: [u8; 32] = [11u8; 32];
 
 struct NoOpHibpTransport;
 impl HibpTransport for NoOpHibpTransport {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
         Ok(String::new())
     }
 }
@@ -120,6 +125,7 @@ fn build_rig_for(kind: IdpKind) -> Rig {
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            disabled: false,
             allow_new_users: false,
             apple: None,
             created_at: Timestamp::from_micros(0),

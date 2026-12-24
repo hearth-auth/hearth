@@ -503,3 +503,49 @@ class TestMiddlewareAndDecoratorIntegration:
         resp = mw(req)
         assert resp.status_code == 403
         inner.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# @require_permission decorator — async views
+# ---------------------------------------------------------------------------
+
+
+class TestRequirePermissionAsyncView:
+    def test_async_view_is_detected_as_async_and_allowed(self):
+        import asyncio
+
+        from asgiref.sync import iscoroutinefunction
+
+        token = _make_jwt({"permissions": ["docs.write"]})
+        req = _make_request(token)
+
+        with _mock_settings():
+
+            @require_permission("docs.write", client=_verifying_client())
+            async def view(request):
+                return HttpResponse("async view response")
+
+            # Django runs a view asynchronously only when it is a coroutine
+            # function; a plain sync wrapper would return an un-awaited
+            # coroutine as the response and 500.
+            assert iscoroutinefunction(view)
+            resp = asyncio.run(view(req))
+
+        assert resp.status_code == 200
+        assert resp.content == b"async view response"
+
+    def test_async_view_denies_missing_permission(self):
+        import asyncio
+
+        token = _make_jwt({"permissions": ["other.perm"]})
+        req = _make_request(token)
+
+        with _mock_settings():
+
+            @require_permission("docs.write")
+            async def view(request):
+                return HttpResponse("should not run")
+
+            resp = asyncio.run(view(req))
+
+        assert resp.status_code == 403

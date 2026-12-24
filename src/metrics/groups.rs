@@ -13,7 +13,7 @@ pub(super) struct RequestMetrics {
     pub(super) http_request_duration_seconds: HistogramVec,
     pub(super) auth_attempts_total: CounterVec,
     pub(super) tokens_issued_total: CounterVec,
-    pub(super) active_sessions: Gauge,
+    pub(super) active_sessions: IntGauge,
     pub(super) storage_operation_duration_seconds: HistogramVec,
     pub(super) audit_integrity_failures_total: Counter,
 }
@@ -26,6 +26,8 @@ pub(super) struct AgentAndFlagMetrics {
     pub(super) agent_txn_token_total: CounterVec,
     pub(super) rate_limiters_disabled: GaugeVec,
     pub(super) wal_write_fenced: GaugeVec,
+    pub(super) config_not_applied: IntGauge,
+    pub(super) cluster_settings_differ: IntGauge,
 }
 
 pub(super) struct StorageReadMetrics {
@@ -124,9 +126,9 @@ pub(super) fn request_metrics(registry: &Registry) -> RequestMetrics {
         .register(Box::new(tokens_issued_total.clone()))
         .expect("metric registration succeeds on a fresh registry");
 
-    let active_sessions = Gauge::new(
+    let active_sessions = IntGauge::new(
         "hearth_active_sessions",
-        "Instantaneous count of active sessions across all realms",
+        "Stored sessions of all realms that have not ended, counted at each scrape",
     )
     .expect("metric descriptor is valid");
     registry
@@ -163,6 +165,14 @@ pub(super) fn request_metrics(registry: &Registry) -> RequestMetrics {
         storage_operation_duration_seconds,
         audit_integrity_failures_total,
     }
+}
+
+fn int_gauge(registry: &Registry, name: &str, help: &str) -> IntGauge {
+    let gauge = IntGauge::new(name, help).expect("metric descriptor is valid");
+    registry
+        .register(Box::new(gauge.clone()))
+        .expect("metric registration succeeds on a fresh registry");
+    gauge
 }
 
 pub(super) fn agent_and_flag_metrics(registry: &Registry) -> AgentAndFlagMetrics {
@@ -246,6 +256,16 @@ pub(super) fn agent_and_flag_metrics(registry: &Registry) -> AgentAndFlagMetrics
     registry
         .register(Box::new(wal_write_fenced.clone()))
         .expect("metric registration succeeds on a fresh registry");
+    let config_not_applied = int_gauge(
+        registry,
+        "hearth_config_not_applied",
+        "1 while a part of hearth.yaml could not be applied, else 0",
+    );
+    let cluster_settings_differ = int_gauge(
+        registry,
+        "hearth_cluster_settings_differ",
+        "Settings of this node's hearth.yaml that differ from the other cluster nodes",
+    );
 
     AgentAndFlagMetrics {
         agent_delegation_total,
@@ -255,6 +275,8 @@ pub(super) fn agent_and_flag_metrics(registry: &Registry) -> AgentAndFlagMetrics
         agent_txn_token_total,
         rate_limiters_disabled,
         wal_write_fenced,
+        config_not_applied,
+        cluster_settings_differ,
     }
 }
 

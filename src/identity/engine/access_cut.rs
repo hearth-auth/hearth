@@ -1,11 +1,11 @@
 use uuid::Uuid;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{RealmId, SessionId, UserId};
+use crate::core::{IdpId, RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::oidc::LogoutTargets;
-use crate::identity::types::Session;
+use crate::identity::types::{Session, SignInMethod};
 use crate::storage::Precondition;
 
 use super::{audit_metadata, EmbeddedIdentityEngine};
@@ -16,6 +16,26 @@ pub(super) const ROUNDS_AGAINST_NEW_SESSIONS: usize = 3;
 pub(super) struct AccessEnded {
     pub(super) sessions: u32,
     pub(super) access_generation: Uuid,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Ending<'a> {
+    All,
+    AllBut(&'a SessionId),
+    Through(&'a IdpId),
+}
+
+impl Ending<'_> {
+    fn covers(self, session: &Session) -> bool {
+        match (self, session.sign_in()) {
+            (Self::AllBut(kept), _) => session.id() != kept,
+            (Self::Through(connector), SignInMethod::FederatedBy(provider)) => {
+                provider.connector() == *connector
+            }
+            (Self::All, _) | (Self::Through(_), SignInMethod::Federated) => true,
+            (Self::Through(_), _) => false,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -82,11 +102,11 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        keep: Option<&SessionId>,
+        ending: Ending<'_>,
         change: impl Fn() -> Result<RowChange, IdentityError>,
     ) -> Result<u32, IdentityError> {
         loop {
-            if let Some(ended) = self.write_and_end_access(realm_id, user_id, keep, &change()?)? {
+            if let Some(ended) = self.write_and_end_access(realm_id, user_id, ending, &change()?)? {
                 return Ok(ended.sessions);
             }
         }
@@ -96,7 +116,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        keep: Option<&SessionId>,
+        ending: Ending<'_>,
         change: &RowChange,
     ) -> Result<Option<AccessEnded>, IdentityError> {
         for round in 0..=ROUNDS_AGAINST_NEW_SESSIONS {
@@ -106,9 +126,9 @@ impl EmbeddedIdentityEngine {
             } else {
                 Some(self.row_as_seen(realm_id, keys::encode_latest_session(user_id))?)
             };
-            if let Some(mut ended) = self.cut_access(realm_id, user_id, keep, change, latest)? {
+            if let Some(mut ended) = self.cut_access(realm_id, user_id, ending, change, latest)? {
                 if last {
-                    let late = self.live_sessions_of(realm_id, user_id, keep)?;
+                    let late = self.live_sessions_of(realm_id, user_id, ending)?;
                     self.end_sessions(realm_id, &late)?;
                     ended.sessions = ended.sessions.saturating_add(count_of(&late));
                 }
@@ -126,14 +146,14 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        keep: Option<&SessionId>,
+        ending: Ending<'_>,
         change: &RowChange,
         latest: Option<Precondition>,
     ) -> Result<Option<AccessEnded>, IdentityError> {
         let mut change = change.clone();
         change.conditions.extend(latest);
         let (_, [realm_row, _]) = self.access_generation_rows(realm_id, user_id)?;
-        let sessions = self.live_sessions_of(realm_id, user_id, keep)?;
+        let sessions = self.live_sessions_of(realm_id, user_id, ending)?;
         let count = count_of(&sessions);
 
         let of_user = Uuid::new_v4();
@@ -234,11 +254,21 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        keep: Option<&SessionId>,
+        ending: Ending<'_>,
     ) -> Result<Vec<Session>, IdentityError> {
         let now = self.clock.now();
         let mut sessions = self.sessions_of_user(realm_id, user_id)?;
-        sessions.retain(|s| s.is_valid(now) && Some(s.id()) != keep);
+        let ended_sign_ins: Vec<SessionId> = sessions
+            .iter()
+            .filter(|s| !s.is_app() && ending.covers(s))
+            .map(|s| s.browser().clone())
+            .collect();
+        sessions.retain(|s| {
+            let with_its_sign_in = matches!(ending, Ending::Through(_))
+                && s.is_app()
+                && ended_sign_ins.contains(s.browser());
+            s.is_valid(now) && (ending.covers(s) || with_its_sign_in)
+        });
         Ok(sessions)
     }
 
@@ -273,12 +303,13 @@ impl EmbeddedIdentityEngine {
         sessions: &[Session],
     ) -> Result<LogoutTargets, IdentityError> {
         let mut told = LogoutTargets::default();
+        let mut ended = Ok(());
         for session in sessions {
-            self.after_session_revoked(realm_id, session)?;
+            ended = ended.and(self.after_session_revoked(realm_id, session));
             if !session.is_revoked() {
                 told.add(self.tell_clients_of_logout(realm_id, session.id(), session.user_id()));
             }
         }
-        Ok(told)
+        ended.map(|()| told)
     }
 }

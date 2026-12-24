@@ -214,6 +214,8 @@ struct OrgDetailTemplate {
     members: Vec<MemberWithAccess>,
     member_count: usize,
     invitations: Vec<OrganizationInvitation>,
+    invitation_count: usize,
+    pagination: PaginationView,
     max_members: Option<u32>,
     available_roles: Vec<AvailableRole>,
     active_subtab: &'static str,
@@ -238,6 +240,26 @@ pub struct OrgDetailParams {
     pub flash_kind: Option<String>,
     #[serde(default)]
     pub tab: Option<String>,
+    pub page: Option<u32>,
+    pub per_page: Option<u32>,
+}
+
+const WHOLE_LIST: usize = u32::MAX as usize;
+
+fn page_of<T: Clone>(all: &[T], params: &OrgDetailParams) -> crate::core::PagedResult<T> {
+    let per_page =
+        super::pagination::validate_per_page(params.per_page.unwrap_or(DEFAULT_PER_PAGE));
+    let pages = all.chunks(per_page as usize);
+    let last = u32::try_from(pages.len()).unwrap_or(u32::MAX).max(1);
+    let page = params.page.unwrap_or(1).clamp(1, last);
+    let at = crate::core::PageRequest::from_page_number(page, per_page);
+    let items = all.chunks(per_page as usize).nth(page as usize - 1);
+    crate::core::PagedResult::new(
+        items.unwrap_or_default().to_vec(),
+        all.len() as u64,
+        at.offset,
+        per_page,
+    )
 }
 
 pub async fn admin_org_detail(
@@ -262,29 +284,29 @@ pub async fn admin_org_detail(
         }
     };
 
-    let memberships = state
-        .identity
-        .list_members(target.id(), &org_id, None, 100)
-        .await
-        .map(|p| p.items)
-        .unwrap_or_default();
+    let identity = &state.identity;
+    let memberships = identity.list_members(target.id(), &org_id, None, WHOLE_LIST);
+    let invitations = identity.list_invitations(target.id(), &org_id, None, WHOLE_LIST);
+    let (memberships, invitations) = match tokio::try_join!(memberships, invitations) {
+        Ok((memberships, invitations)) => (memberships.items, invitations.items),
+        Err(e) => {
+            tracing::warn!(error = %e, "listing the members or invitations of an organization failed");
+            return super::handlers_common::server_error();
+        }
+    };
 
     let available_roles = build_org_available_roles(&state, target.id());
     let org_id_str = org_id.as_uuid().to_string();
 
-    let members = org_members_with_access(&state, target.id(), &org_id, memberships);
-
-    let invitations = state
-        .identity
-        .list_invitations(target.id(), &org_id, None, 100)
-        .await
-        .map(|p| p.items)
-        .unwrap_or_default();
+    let owner_count = owners_among(&memberships);
+    let member_count = memberships.len();
+    let invitation_count = invitations.len();
+    let memberships = page_of(&memberships, &params);
+    let invitations = page_of(&invitations, &params);
 
     let flash = org_detail_flash(&headers, &params);
 
     let max_members = org.config().max_members;
-    let member_count = members.len();
 
     let active_subtab = match params.tab.as_deref() {
         Some("members") => "members",
@@ -293,6 +315,18 @@ pub async fn admin_org_detail(
         _ => "overview",
     };
 
+    let base_url = format!(
+        "/ui/admin/realms/{}/organizations/{org_id_str}",
+        target.0.name()
+    );
+    let tab = format!("tab={active_subtab}");
+    let pagination = match active_subtab {
+        "invitations" => PaginationView::new(&invitations, base_url, tab),
+        _ => PaginationView::new(&memberships, base_url, tab),
+    };
+    let members =
+        org_members_with_access(&state, target.id(), &org_id, memberships.items, owner_count);
+
     let had_flash = flash.is_some();
     let mut response = render(&OrgDetailTemplate {
         org,
@@ -300,7 +334,9 @@ pub async fn admin_org_detail(
         org_id: org_id_str,
         members,
         member_count,
-        invitations,
+        invitations: invitations.items,
+        invitation_count,
+        pagination,
         max_members,
         available_roles,
         active_subtab,
@@ -328,17 +364,20 @@ pub async fn admin_org_detail(
     response
 }
 
+fn owners_among(memberships: &[OrganizationMembership]) -> usize {
+    let owners = memberships
+        .iter()
+        .filter(|m| m.role() == OrganizationRole::Owner);
+    owners.count()
+}
+
 fn org_members_with_access(
     state: &Arc<WebState>,
     realm_id: &RealmId,
     org_id: &OrganizationId,
     memberships: Vec<OrganizationMembership>,
+    owner_count: usize,
 ) -> Vec<MemberWithAccess> {
-    let owner_count = memberships
-        .iter()
-        .filter(|m| m.role() == OrganizationRole::Owner)
-        .count();
-
     memberships
         .into_iter()
         .map(|m| {
@@ -414,58 +453,76 @@ pub async fn admin_org_edit_form(
 
     match state.identity.get_organization(target.id(), &org_id).await {
         Ok(Some(org)) => {
-            let form_attributes: Vec<(String, String)> = org
-                .attributes()
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            let attr_defs = target
-                .0
-                .config()
-                .attribute_definitions
-                .as_ref()
-                .map(|d| d.organizations.clone())
-                .unwrap_or_default();
-            let attr_fields: Vec<(crate::identity::AttributeDefinition, String)> = attr_defs
-                .into_iter()
-                .map(|def| {
-                    let val = form_attributes
-                        .iter()
-                        .find(|(k, _)| k == &def.key)
-                        .map(|(_, v)| v.clone())
-                        .unwrap_or_default();
-                    (def, val)
-                })
-                .collect();
-            render(&OrgEditTemplate {
-                form_name: org.name().to_string(),
-                form_description: org.description().to_string(),
-                form_status: format!("{:?}", org.status()),
-                form_max_members: org.config().max_members,
-                form_mfa_required: org.config().mfa_required == OrgMfaSetting::from(true),
-                org,
-                realm_name: target.0.name().to_string(),
-                error: None,
-                form_attributes,
-                attr_fields,
-                chrome: true,
-                active: "organizations",
-                user_email: Some(session.user_email.clone()),
-                is_admin: true,
-                flash: None,
-                csrf: session.csrf.clone(),
-                narrow: false,
-                product_name: state.product_name.clone(),
-                logo_url: state.logo_url.clone(),
-                realm_theme_url: state.realm_theme_url(),
-                inline_theme_css: state.inline_theme_css(),
-            })
+            let form = EditOrgForm {
+                name: org.name().to_string(),
+                description: org.description().to_string(),
+                status: format!("{:?}", org.status()),
+                max_members: org.config().max_members,
+                mfa_required: org.config().mfa_required == OrgMfaSetting::from(true),
+                attr_keys: org.attributes().keys().cloned().collect(),
+                attr_vals: org.attributes().values().cloned().collect(),
+                csrf: String::new(),
+            };
+            render(&org_edit_page(&state, &session, &target, org, form, None))
         }
         Ok(None) => super::handlers_common::not_found("Organization not found"),
         Err(e) => {
             tracing::warn!(error = %e, "get_organization failed");
             super::handlers_common::server_error()
         }
+    }
+}
+
+fn org_edit_page(
+    state: &WebState,
+    session: &super::auth::UiSession,
+    target: &TargetRealm,
+    org: Organization,
+    form: EditOrgForm,
+    error: Option<String>,
+) -> OrgEditTemplate {
+    let form_attributes: Vec<(String, String)> =
+        form.attr_keys.into_iter().zip(form.attr_vals).collect();
+    let attr_defs = target
+        .0
+        .config()
+        .attribute_definitions
+        .as_ref()
+        .map(|d| d.organizations.clone())
+        .unwrap_or_default();
+    let attr_fields: Vec<(crate::identity::AttributeDefinition, String)> = attr_defs
+        .into_iter()
+        .map(|def| {
+            let val = form_attributes
+                .iter()
+                .find(|(k, _)| k == &def.key)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            (def, val)
+        })
+        .collect();
+    OrgEditTemplate {
+        form_name: form.name,
+        form_description: form.description,
+        form_status: form.status,
+        form_max_members: form.max_members,
+        form_mfa_required: form.mfa_required,
+        org,
+        realm_name: target.0.name().to_string(),
+        error,
+        form_attributes,
+        attr_fields,
+        chrome: true,
+        active: "organizations",
+        user_email: Some(session.user_email.clone()),
+        is_admin: true,
+        flash: None,
+        csrf: session.csrf.clone(),
+        narrow: false,
+        product_name: state.product_name.clone(),
+        logo_url: state.logo_url.clone(),
+        realm_theme_url: state.realm_theme_url(),
+        inline_theme_css: state.inline_theme_css(),
     }
 }
 
@@ -587,6 +644,17 @@ pub async fn admin_org_edit_submit(
         .into_response(),
         Err(IdentityError::OrganizationNotFound) => {
             super::handlers_common::not_found("Organization not found")
+        }
+        Err(e @ IdentityError::MfaCannotBeMet) => {
+            match state.identity.get_organization(target.id(), &org_id).await {
+                Ok(Some(org)) => {
+                    let error = Some(e.to_string());
+                    let page = org_edit_page(&state, &session, &target, org, form, error);
+                    super::templates::render_status(&page, StatusCode::BAD_REQUEST)
+                }
+                Ok(None) => super::handlers_common::not_found("Organization not found"),
+                Err(_) => super::handlers_common::server_error(),
+            }
         }
         Err(e) => {
             tracing::warn!(error = %e, "update_organization failed");
@@ -1045,14 +1113,9 @@ async fn count_org_owners(
 ) -> usize {
     state
         .identity
-        .list_members(realm_id, org_id, None, 1000)
+        .list_members(realm_id, org_id, None, WHOLE_LIST)
         .await
-        .map_or(0, |p| {
-            p.items
-                .into_iter()
-                .filter(|m| m.role() == OrganizationRole::Owner)
-                .count()
-        })
+        .map_or(0, |page| owners_among(&page.items))
 }
 
 fn build_org_available_roles(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {

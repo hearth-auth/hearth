@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 
 use crate::cluster_cli;
+use crate::realm_cli::RealmAction;
 
 #[derive(Parser)]
 #[command(name = "hearth", version, about)]
@@ -100,8 +101,44 @@ pub(crate) enum ClusterAction {
     },
 }
 
+#[derive(clap::Args)]
+pub(crate) struct OfflineStoreArgs {
+    #[arg(
+        long,
+        help = "Path to the data directory. Defaults to `storage.data_dir` from `--config`, else `data`"
+    )]
+    pub(crate) data_dir: Option<PathBuf>,
+
+    #[arg(
+        long,
+        short,
+        help = "Path to `hearth.yaml`, read for `storage.data_dir` and `security.key_encryption_key`. `HEARTH_KEK` takes precedence for the key"
+    )]
+    pub(crate) config: Option<PathBuf>,
+
+    #[arg(
+        long,
+        help = "Accept a cluster node's data directory. Only for a node that next starts as its cluster's ONLY member, with every other node rejoining empty and receiving a snapshot of this store (the disaster-recovery rebuild). Anywhere else what the command writes exists on this node alone and forks the replicated audit chain"
+    )]
+    pub(crate) sole_cluster_node: bool,
+}
+
 #[derive(Subcommand)]
 pub(crate) enum AdminAction {
+    #[command(
+        about = "Create an administrator of this server, on a stopped node",
+        long_about = "Create an administrator of this server, on a stopped node.\n\nThe way back into the admin console when no administrator can sign in: `hearth admin create --config /etc/hearth/hearth.yaml --user ops@example.com`. It creates a new account in the system realm with `hearth.admin` and prints a link that sets the password once; nothing else goes to stdout. It never changes an existing account. The first sign-in asks for a second factor. The account and its role are recorded in the system realm's audit trail.\n\nThe command opens the data directory itself, so `hearth serve` must be stopped on this node while it runs; start it again and open the link."
+    )]
+    Create {
+        #[arg(long, help = "Email of the new administrator")]
+        user: String,
+
+        #[arg(long, help = "Display name. Defaults to the email")]
+        name: Option<String>,
+
+        #[command(flatten)]
+        store: OfflineStoreArgs,
+    },
     #[command(
         about = "Print a short-lived system-realm admin token for an operator account",
         long_about = "Print a short-lived system-realm admin token for an operator account.\n\nFor runbooks that need `$SYSTEM_TOKEN` (the realm and cluster admin API) in production, where `POST /admin/bootstrap` does not exist: `SYSTEM_TOKEN=$(hearth admin token --config /etc/hearth/hearth.yaml --user ops@example.com)`. The token is written to stdout and nowhere else; logs go to stderr. Its issuance is recorded in the system realm's audit trail.\n\nThe command opens the data directory itself, so `hearth serve` must be stopped on this node while it runs; start it again afterwards and use the token within `--ttl`. On a cluster node the session and audit record it writes would exist on that node alone, outside Raft, so a data directory holding `raft.db` is refused unless `--sole-cluster-node` says why that is safe."
@@ -120,24 +157,8 @@ pub(crate) enum AdminAction {
         )]
         ttl: String,
 
-        #[arg(
-            long,
-            help = "Path to the data directory. Defaults to `storage.data_dir` from `--config`, else `data`"
-        )]
-        data_dir: Option<PathBuf>,
-
-        #[arg(
-            long,
-            short,
-            help = "Path to `hearth.yaml`, read for `storage.data_dir` and `security.key_encryption_key`. `HEARTH_KEK` takes precedence for the key"
-        )]
-        config: Option<PathBuf>,
-
-        #[arg(
-            long,
-            help = "Accept a cluster node's data directory. Only for a node that next starts as its cluster's ONLY member, with every other node rejoining empty and receiving a snapshot of this store (the disaster-recovery rebuild). Anywhere else the session and audit record exist on this node alone and fork the replicated audit chain"
-        )]
-        sole_cluster_node: bool,
+        #[command(flatten)]
+        store: OfflineStoreArgs,
     },
 }
 
@@ -327,6 +348,13 @@ pub(crate) enum MigrateSource {
 
         #[arg(
             long,
+            short,
+            help = "Path to `hearth.yaml`, read for `security.key_encryption_key`. `HEARTH_KEK` takes precedence"
+        )]
+        config: Option<PathBuf>,
+
+        #[arg(
+            long,
             help = "Optional realm UUID to import into. When omitted, the realm `id` field from the export is used; if that is also missing or malformed, a fresh UUID is generated"
         )]
         realm: Option<String>,
@@ -350,6 +378,13 @@ pub(crate) enum MigrateSource {
             help = "Data directory of the target Hearth store. Required unless `--dry-run` is set; the store will be created if it does not exist"
         )]
         data_dir: Option<PathBuf>,
+
+        #[arg(
+            long,
+            short,
+            help = "Path to `hearth.yaml`, read for `security.key_encryption_key`. `HEARTH_KEK` takes precedence"
+        )]
+        config: Option<PathBuf>,
 
         #[arg(
             long,
@@ -377,16 +412,10 @@ pub(crate) enum MigrateSource {
 }
 
 #[derive(Subcommand)]
-pub(crate) enum RealmAction {
-    #[command(about = "Create a new realm (generates a UUID)")]
-    Create,
-}
-
-#[derive(Subcommand)]
 pub(crate) enum ConfigAction {
     #[command(
         about = "Ask the running server to reload its configuration",
-        long_about = "Ask the running server on this machine to reload its configuration.\n\nChecks the file like `hearth config validate`, then sends SIGHUP to the process in `hearth.pid`, which Hearth keeps in its data directory. A file that does not pass the check sends no signal and exits 1. The signal has no answer: the server's log says whether the new configuration was applied."
+        long_about = "Ask the running server on this machine to reload its configuration.\n\nChecks the file like `hearth config validate`, then sends SIGHUP to the process in `hearth.pid`, which Hearth keeps in its data directory. A file that does not pass the check sends no signal and exits 1. Then waits up to a minute for the server's answer and prints it. Exits 1 if the server did not load the file, or could not apply a part of it."
     )]
     Reload {
         #[arg(

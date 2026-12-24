@@ -1,19 +1,44 @@
 use crate::core::{AgentId, RealmId};
+use crate::identity::oidc::{GeneratedClientSecret, OAuthClient};
 use crate::identity::{types, IdentityError};
 
 pub trait AgentEngine: Send + Sync {
+    fn create_agent_with_login(
+        &self,
+        realm_id: &RealmId,
+        request: &types::CreateAgentRequest,
+        login: &types::AgentLoginRequest,
+        caller: Option<&crate::core::UserId>,
+    ) -> Result<types::CreatedAgent, IdentityError>;
+
+    fn serve_token_agent(
+        &self,
+        realm_id: &RealmId,
+        claims: &crate::identity::tokens::TokenClaims,
+    ) -> Result<(), IdentityError>;
+
     fn create_agent(
         &self,
         realm_id: &RealmId,
         request: &types::CreateAgentRequest,
         caller: Option<&crate::core::UserId>,
-    ) -> Result<types::Agent, IdentityError>;
+    ) -> Result<types::Agent, IdentityError> {
+        let login = types::AgentLoginRequest::default();
+        self.create_agent_with_login(realm_id, request, &login, caller)
+            .map(|created| created.agent)
+    }
 
     fn get_agent(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
     ) -> Result<Option<types::Agent>, IdentityError>;
+
+    fn agents_not_served(
+        &self,
+        realm_id: &RealmId,
+        agents: &[types::Agent],
+    ) -> Result<Vec<Option<types::AgentNotServed>>, IdentityError>;
 
     fn update_agent(
         &self,
@@ -59,32 +84,18 @@ pub trait AgentEngine: Send + Sync {
         caller: Option<&crate::core::UserId>,
     ) -> Result<types::Agent, IdentityError>;
 
-    fn create_agent_api_key(
+    fn update_agent_login(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
-        request: &types::CreateAgentApiKeyRequest,
+        request: &types::UpdateAgentLoginRequest,
         caller: Option<&crate::core::UserId>,
-    ) -> Result<types::CreateAgentApiKeyResponse, IdentityError>;
+    ) -> Result<OAuthClient, IdentityError>;
 
-    fn list_agent_credentials(
+    fn issue_agent_secret(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,
-    ) -> Result<Vec<types::AgentCredential>, IdentityError>;
-
-    fn revoke_agent_credential(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-        cred_id: &crate::core::AgentCredentialId,
         caller: Option<&crate::core::UserId>,
-    ) -> Result<(), IdentityError>;
-
-    fn verify_agent_api_key(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-        plaintext_key_hex: &str,
-    ) -> Result<bool, IdentityError>;
+    ) -> Result<(OAuthClient, GeneratedClientSecret), IdentityError>;
 }

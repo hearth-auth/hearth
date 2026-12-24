@@ -10,21 +10,19 @@ use super::{
     synced_writer, BackupError, BackupManifest, BackupSigningKey, RealmManifest, MANIFEST_VERSION,
 };
 
-const MANIFEST_LIMIT: u64 = 256 * 1024 * 1024;
+const MAX_WINDOW_LOG: u32 = 23;
 
 pub struct BackupArchive;
 
 impl BackupArchive {
     pub fn create(path: &Path) -> Result<ArchiveWriter, BackupError> {
-        Self::create_with(path, false)
+        Self::create_in(std::fs::File::create(path)?, false)
     }
 
-    pub(super) fn create_keeping_room(path: &Path) -> Result<ArchiveWriter, BackupError> {
-        Self::create_with(path, true)
-    }
-
-    fn create_with(path: &Path, keep_room: bool) -> Result<ArchiveWriter, BackupError> {
-        let file = std::fs::File::create(path)?;
+    pub(super) fn create_in(
+        file: std::fs::File,
+        keep_room: bool,
+    ) -> Result<ArchiveWriter, BackupError> {
         let file = synced_writer::SyncedWriter::for_file(file, keep_room)?;
         let encoder = zstd::Encoder::new(file, 0)?;
         let builder = tar::Builder::new(encoder);
@@ -165,6 +163,12 @@ impl ArchiveWriter {
         }
 
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
+        if manifest_bytes.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err(BackupError::TooManyRealms {
+                size: manifest_bytes.len() as u64,
+                limit: MAX_MANIFEST_BYTES,
+            });
+        }
 
         let mut header = tar::Header::new_gnu();
         header.set_size(manifest_bytes.len() as u64);
@@ -222,7 +226,7 @@ impl ArchiveReader {
     }
 
     pub fn read_file(&self, archive_path: &str) -> Result<Option<Vec<u8>>, BackupError> {
-        let decoder = zstd::Decoder::new(self.source.reader()?)?;
+        let decoder = decoder(self.source.reader()?)?;
         let mut archive = tar::Archive::new(decoder);
         for entry in archive.entries()? {
             let mut entry = entry?;
@@ -241,7 +245,7 @@ impl ArchiveReader {
         slug: &str,
     ) -> Result<HashMap<String, Vec<u8>>, BackupError> {
         let prefix = format!("realms/{slug}/");
-        let decoder = zstd::Decoder::new(self.source.reader()?)?;
+        let decoder = decoder(self.source.reader()?)?;
         let mut archive = tar::Archive::new(decoder);
         let mut out = HashMap::new();
         for entry in archive.entries()? {
@@ -262,7 +266,7 @@ impl ArchiveReader {
         visit: &mut MemberVisitor<'_>,
     ) -> Result<(), BackupError> {
         let prefix = format!("realms/{slug}/");
-        let decoder = zstd::Decoder::new(self.source.reader()?)?;
+        let decoder = decoder(self.source.reader()?)?;
         let mut archive = tar::Archive::new(decoder);
         for entry in archive.entries()? {
             let mut entry = entry?;
@@ -282,7 +286,7 @@ impl ArchiveReader {
         let mut next = 0;
         while next < paths.len() {
             let start = next;
-            let decoder = zstd::Decoder::new(self.source.reader()?)?;
+            let decoder = decoder(self.source.reader()?)?;
             let mut archive = tar::Archive::new(decoder);
             for entry in archive.entries()? {
                 let mut entry = entry?;
@@ -305,7 +309,7 @@ impl ArchiveReader {
     }
 
     pub fn verify_checksums(&self) -> Result<usize, BackupError> {
-        let decoder = zstd::Decoder::new(self.source.reader()?)?;
+        let decoder = decoder(self.source.reader()?)?;
         let mut archive = tar::Archive::new(decoder);
 
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -354,32 +358,56 @@ impl ArchiveReader {
     }
 }
 
+pub(super) const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+
+const MAX_NAME_BYTES: u64 = 64 * 1024;
+
+pub(super) fn decoder<R: Read>(
+    source: R,
+) -> std::io::Result<zstd::Decoder<'static, std::io::BufReader<R>>> {
+    let mut decoder = zstd::Decoder::new(source)?;
+    decoder.window_log_max(MAX_WINDOW_LOG)?;
+    Ok(decoder)
+}
+
 fn read_manifest(path: &Path) -> Result<BackupManifest, BackupError> {
     manifest_from(std::fs::File::open(path)?)
 }
 
 fn manifest_from(source: impl Read) -> Result<BackupManifest, BackupError> {
-    let decoder = zstd::Decoder::new(source)?;
+    let decoder = decoder(source)?;
     let mut archive = tar::Archive::new(decoder);
 
-    for entry in archive.entries()? {
+    let mut manifest = None;
+    for entry in archive.entries()?.raw(true) {
         let mut entry = entry?;
         let entry_path = entry.path()?.to_string_lossy().into_owned();
-        if entry_path == "manifest.json" {
-            let mut bytes = Vec::new();
-            (&mut entry)
-                .take(MANIFEST_LIMIT + 1)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() as u64 > MANIFEST_LIMIT {
-                return Err(BackupError::Engine(format!(
-                    "manifest.json is larger than {MANIFEST_LIMIT} bytes"
-                )));
-            }
-            let manifest: BackupManifest = serde_json::from_slice(&bytes)?;
-            return Ok(manifest);
+        let kind = entry.header().entry_type();
+        let is_manifest = entry_path == "manifest.json";
+        let limit = if is_manifest {
+            MAX_MANIFEST_BYTES
+        } else if kind.is_gnu_longname() || kind.is_gnu_longlink() {
+            MAX_NAME_BYTES
+        } else if kind.is_pax_local_extensions() || kind.is_pax_global_extensions() {
+            return Err(BackupError::PaxHeader);
+        } else {
+            continue;
+        };
+        let size = entry.size();
+        if size > limit {
+            return Err(BackupError::MemberTooLarge {
+                path: entry_path,
+                size,
+                limit,
+            });
+        }
+        if is_manifest && manifest.is_none() {
+            manifest = Some(serde_json::from_reader(std::io::BufReader::new(
+                &mut entry,
+            ))?);
         }
     }
-    Err(BackupError::ManifestNotFound)
+    manifest.ok_or(BackupError::ManifestNotFound)
 }
 
 struct HashingReader<R: Read> {

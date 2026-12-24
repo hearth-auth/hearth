@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,14 +16,17 @@ import (
 	"time"
 
 	josejson "github.com/go-jose/go-jose/v4/json"
-	"github.com/google/uuid"
+	"regexp"
 )
 
 // Client is a Go client for the Hearth identity API.
 type Client struct {
-	baseURL string
-	realmID string
-	http    *http.Client
+	baseURL   string
+	issuer    string
+	realm     string
+	realmID   string
+	configErr error
+	http      *http.Client
 
 	// optional client credentials for client_credentials and device_flow grants.
 	clientID     string
@@ -59,6 +63,14 @@ type oidcDiscovery struct {
 	DeviceAuthorizationEndpoint string `json:"device_authorization_endpoint"`
 	IntrospectionEndpoint       string `json:"introspection_endpoint"`
 	UserinfoEndpoint            string `json:"userinfo_endpoint"`
+}
+
+// hasAnyEndpoint reports whether the document advertises at least one endpoint.
+// A response that names none is not a usable discovery document and must not be
+// cached.
+func (d *oidcDiscovery) hasAnyEndpoint() bool {
+	return d.JwksURI != "" || d.TokenEndpoint != "" || d.DeviceAuthorizationEndpoint != "" ||
+		d.IntrospectionEndpoint != "" || d.UserinfoEndpoint != ""
 }
 
 // DefaultHTTPTimeout bounds every outbound HTTP call of a client built by
@@ -113,35 +125,85 @@ func WithJWKSTTL(ttl time.Duration) ClientOption {
 	}
 }
 
-// setRealmHeader sends X-Realm-ID only when the client's realm is a UUID and
-// the request goes to a global endpoint. A realm endpoint
-// (/realms/{realm}/...) names the realm in its path, and the server refuses a
-// header that does not resolve to that realm (400 realm_mismatch). A realm
-// NAME is never a valid value.
-func (c *Client) setRealmHeader(req *http.Request) {
-	if strings.Contains(req.URL.Path, "/realms/") {
-		return
-	}
-	if _, err := uuid.Parse(c.realmID); err == nil {
-		req.Header.Set("X-Realm-ID", c.realmID)
-	}
-}
-
 // NewClient creates a new Hearth client.
 //
 // Every outbound HTTP call is bounded by DefaultHTTPTimeout; WithHTTPTimeout
 // sets another bound. The options are applied in order.
 func NewClient(baseURL, realmID string, opts ...ClientOption) *Client {
+	root, issuer, realm, cfgErr := splitBase(baseURL, realmID)
 	c := &Client{
-		baseURL:  baseURL,
-		realmID:  realmID,
-		http:     &http.Client{Timeout: DefaultHTTPTimeout},
-		audience: DefaultAudience,
+		baseURL:   root,
+		issuer:    issuer,
+		realm:     realm,
+		realmID:   realmID,
+		configErr: cfgErr,
+		http:      guardedClient(&http.Client{Timeout: DefaultHTTPTimeout}, cfgErr),
+		audience:  DefaultAudience,
 	}
 	for _, opt := range opts {
 		opt(c)
 	}
 	return c
+}
+
+// splitBase derives (root, issuer, realm) from the configured address, once at
+// construction. The realm is given by its NAME: an address ending in
+// /realms/{name} (a trailing slash allowed, any path before it kept as the root,
+// {name} decoded once), or the root address plus the realm name. A realmID in
+// the form of a UUID is refused — the server knows no UUID in the path — as is a
+// realmID that disagrees with the address, or an address carrying a query or
+// fragment. issuer is {root}/realms/{realm}; every realm call goes under it.
+func splitBase(baseURL, realmID string) (root, issuer, realm string, cfgErr error) {
+	if isUUID(realmID) {
+		return "", "", "", &ConfigurationError{
+			Field:   "realmID",
+			Message: "realmID is a UUID; use the realm's name or its address",
+		}
+	}
+	base := strings.TrimRight(baseURL, "/")
+	root = base
+	urlRealm := ""
+	if u, err := url.Parse(base); err == nil {
+		if u.RawQuery != "" || u.Fragment != "" {
+			return "", "", "", &ConfigurationError{
+				Field:   "baseURL",
+				Message: "the base URL must not carry a query or fragment",
+			}
+		}
+		// u.Path is already unescaped once by url.Parse; do not unescape again.
+		segs := strings.Split(u.Path, "/")
+		if len(segs) >= 2 && segs[len(segs)-2] == "realms" && segs[len(segs)-1] != "" {
+			urlRealm = segs[len(segs)-1]
+			u.Path = strings.Join(segs[:len(segs)-2], "/")
+			u.RawPath = ""
+			root = strings.TrimRight(u.String(), "/")
+		}
+	}
+	if urlRealm != "" {
+		if realmID != "" && realmID != urlRealm {
+			return "", "", "", &ConfigurationError{
+				Field:   "baseURL",
+				Message: "the realm in the base URL does not match the configured realm",
+			}
+		}
+		realm = urlRealm
+	} else {
+		realm = realmID
+	}
+	if realm != "" {
+		issuer = root + "/realms/" + realm
+	} else {
+		issuer = root
+	}
+	return root, issuer, realm, nil
+}
+
+var hyphenatedUUID = regexp.MustCompile(
+	`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`,
+)
+
+func isUUID(s string) bool {
+	return hyphenatedUUID.MatchString(s)
 }
 
 // Bootstrap calls POST /admin/bootstrap in dev mode.
@@ -153,7 +215,7 @@ func Bootstrap(ctx context.Context, baseURL string) (*BootstrapResponse, error) 
 		return nil, err
 	}
 	var result BootstrapResponse
-	if err := doRequest(&http.Client{Timeout: DefaultHTTPTimeout}, req, &result); err != nil {
+	if err := doRequest(guardedClient(&http.Client{Timeout: DefaultHTTPTimeout}, nil), req, &result); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -175,7 +237,8 @@ func (c *Client) RegisterClient(
 		token = accessToken[0]
 	}
 	var result OAuthClient
-	if err := c.postWithToken(ctx, "/clients", req, &result, token); err != nil {
+	path := strings.TrimPrefix(c.issuer, c.baseURL) + "/clients"
+	if err := c.postWithToken(ctx, path, req, &result, token); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -200,7 +263,8 @@ func (c *Client) Authorize(
 		token = accessToken[0]
 	}
 	var result AuthorizeResponse
-	if err := c.postWithToken(ctx, "/authorize", req, &result, token); err != nil {
+	path := strings.TrimPrefix(c.issuer, c.baseURL) + "/authorize"
+	if err := c.postWithToken(ctx, path, req, &result, token); err != nil {
 		return nil, err
 	}
 	return &result, nil
@@ -346,11 +410,10 @@ func (c *Client) InOrg(ctx context.Context, token, orgID string) bool {
 // GET /v1/me/permissions. Returns the claim set as the server resolves
 // it right now — not the possibly-stale set baked into the JWT.
 func (c *Client) Permissions(ctx context.Context, token string) (*MePermissionsResponse, error) {
-	httpReq, err := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/v1/me/permissions", nil)
+	httpReq, err := http.NewRequestWithContext(ctx, "GET", c.issuer+"/v1/me/permissions", nil)
 	if err != nil {
 		return nil, err
 	}
-	c.setRealmHeader(httpReq)
 	httpReq.Header.Set("Authorization", "Bearer "+token)
 
 	var result MePermissionsResponse
@@ -371,7 +434,6 @@ func (c *Client) UserInfo(ctx context.Context, accessToken string) (*UserInfoRes
 	if err != nil {
 		return nil, err
 	}
-	c.setRealmHeader(httpReq)
 	httpReq.Header.Set("Authorization", "Bearer "+accessToken)
 
 	var result UserInfoResponse
@@ -415,7 +477,6 @@ func (c *Client) Introspect(ctx context.Context, req IntrospectRequest) (*Intros
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	c.setRealmHeader(httpReq)
 
 	var result IntrospectResponse
 	if err := doRequest(c.http, httpReq, &result); err != nil {
@@ -431,31 +492,50 @@ func (c *Client) Introspect(ctx context.Context, req IntrospectRequest) (*Intros
 // This is the network call underlying ModeDecision middleware. Fail-closed:
 // any error (network, 4xx, 5xx) returns false.
 func (c *Client) CheckPermission(ctx context.Context, token string, req CheckPermissionRequest) (*CheckPermissionResponse, error) {
+	// A construction-time misconfiguration (a realm UUID, a realm that
+	// disagrees with the address) is not a decision: surface it so the caller
+	// fails loud, never as a silent "not allowed" that denies every user.
+	if c.configErr != nil {
+		return nil, c.configErr
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.baseURL+"/oauth/authorize", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, "POST", c.issuer+"/oauth/authorize", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	c.setRealmHeader(httpReq)
 	httpReq.Header.Set("Authorization", "Bearer "+token)
 
 	var result CheckPermissionResponse
 	if err := doRequest(c.http, httpReq, &result); err != nil {
-		// Fail-closed per spec: network errors deny.
+		// A 400 means the request is malformed (e.g. a misconfigured realm),
+		// not a decision; surfacing it as "not allowed" would hide a setup
+		// error. Any other error (network, 5xx) fails closed per spec.
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
+			return nil, &ConfigurationError{
+				Field:   "realmID",
+				Message: "the decision endpoint rejected the request (400): " + apiErr.Message,
+			}
+		}
 		return &CheckPermissionResponse{Allowed: false}, nil
 	}
 	return &result, nil
 }
 
-// Admin creates an AdminClient using the given access token.
-func (c *Client) Admin(accessToken string) *AdminClient {
+// Admin creates an AdminClient for the given access token and realm.
+//
+// realmID is the realm's UUID, which the admin API reads from X-Realm-ID; the
+// main client's realm name does not work there. Find it with GET /admin/realms
+// or on the realm page of the console. A value that is not a UUID is refused on
+// the first call.
+func (c *Client) Admin(accessToken, realmID string) *AdminClient {
 	return &AdminClient{
 		baseURL:     c.baseURL,
-		realmID:     c.realmID,
+		realmID:     realmID,
 		accessToken: accessToken,
 		http:        c.http,
 	}
@@ -478,12 +558,67 @@ func (c *Client) postWithToken(ctx context.Context, path string, body, result an
 		return err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	c.setRealmHeader(httpReq)
 	if token != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+token)
 	}
 
 	return doRequest(c.http, httpReq, result)
+}
+
+var errNoRedirect = errors.New("hearth: refusing to follow an HTTP redirect")
+
+// guardedClient returns a copy of c that (1) refuses HTTP redirects, so a 3xx
+// from a Hearth endpoint becomes an error instead of a silent hop to another
+// host (which would resend the request body, a client secret included), and
+// (2) refuses to send any request over plaintext http to a non-loopback host.
+// The caller's client and transport are never mutated.
+func guardedClient(c *http.Client, configErr error) *http.Client {
+	clone := *c
+	clone.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errNoRedirect
+	}
+	clone.Transport = schemeGuard{base: clone.Transport, configErr: configErr}
+	return &clone
+}
+
+type schemeGuard struct {
+	base      http.RoundTripper
+	configErr error
+}
+
+func (g schemeGuard) RoundTrip(req *http.Request) (*http.Response, error) {
+	if g.configErr != nil {
+		return nil, g.configErr
+	}
+	if err := requireSecureURL(req.URL); err != nil {
+		return nil, err
+	}
+	base := g.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(req)
+}
+
+// requireSecureURL accepts only https, or http to a loopback host. Every other
+// scheme or host, and a missing one, is a configuration error. It is the single
+// gate for both the transport above and the URL-only builders (BeginLogin).
+func requireSecureURL(u *url.URL) error {
+	if u == nil || u.Host == "" {
+		return &ConfigurationError{Field: "baseURL", Message: "must be an absolute http(s) URL"}
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if isLoopbackHost(u.Hostname()) {
+			return nil
+		}
+	}
+	return &ConfigurationError{
+		Field:   "baseURL",
+		Message: "plaintext http is allowed only to a loopback host; use https for " + u.Host,
+	}
 }
 
 func doRequest(client *http.Client, req *http.Request, result any) error {

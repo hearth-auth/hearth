@@ -159,6 +159,11 @@ secrecy = { version = "0.8", features = ["alloc"] }
 # binary keeps the system allocator. `background_threads` lets jemalloc purge
 # freed pages while the server is idle too. `stats` turns on jemalloc's
 # statistics, which `mallctl` reads for `/metrics`.
+[target.'cfg(unix)'.dependencies]
+# `hearth config reload` sends SIGHUP itself: the container image has no `kill`
+# program. Already in the tree through tempfile; MIT/Apache-2.0.
+rustix = { version = "1", features = ["process"] }
+
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator = { version = "0.7", features = ["background_threads"] }
 tikv-jemalloc-sys = { version = "0.7", features = ["stats"] }
@@ -246,10 +251,6 @@ harness = false
 
 [[bench]]
 name = "validate_token"
-harness = false
-
-[[bench]]
-name = "agent_credentials"
 harness = false
 
 [[bench]]

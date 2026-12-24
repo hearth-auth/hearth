@@ -17,13 +17,17 @@ pub(crate) fn stored_keys(storage: &dyn StorageEngine) -> Result<Vec<StoredKey>,
     let sys_realm = keys::system_realm_id();
     let mut found = Vec::new();
 
-    let global = keys::encode_global_signing_key();
-    if let Some(value) = storage.get(&sys_realm, &global)? {
-        found.push(StoredKey {
-            realm: sys_realm.clone(),
-            key: global,
-            value,
-        });
+    for key in [
+        keys::encode_global_signing_key(),
+        keys::web_cookie_secret_key(),
+    ] {
+        if let Some(value) = storage.get(&sys_realm, &key)? {
+            found.push(StoredKey {
+                realm: sys_realm.clone(),
+                key,
+                value,
+            });
+        }
     }
     for prefix in [
         keys::realm_signing_key_scan_prefix(),

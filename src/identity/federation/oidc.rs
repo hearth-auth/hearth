@@ -421,6 +421,7 @@ fn claims_to_identity(claims: &IdTokenClaims, cfg: &IdpConfig) -> ExternalIdenti
     ExternalIdentity {
         idp_id: cfg.id.clone(),
         issuer: cfg.issuer.clone(),
+        session_until: None,
         external_sub: claims.sub.clone(),
         email: claims.email.clone().unwrap_or_default(),
         email_verified: claims.email_verified.unwrap_or(false),
@@ -477,6 +478,7 @@ mod tests {
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email: false,
+            disabled: false,
             allow_new_users: false,
             apple: None,
             created_at: Timestamp::from_micros(0),

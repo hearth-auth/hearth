@@ -745,10 +745,11 @@ pub async fn admin_group_delete(
     };
     let realm_name = target.0.name().to_string();
     let removal = crate::rbac::AccessRemoval::Group(group_id.clone());
-    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
-        return refusal;
-    }
-    match state.rbac.delete_group(target.id(), &group_id) {
+    let removed = match remove_access(&state, &session, target.id(), &removal, &headers) {
+        Ok(removed) => removed,
+        Err(refusal) => return refusal,
+    };
+    match removed {
         Ok(()) => {
             audit_group_event(&state, &session, &target.0, &group_id, "delete", None);
             Redirect::to(&format!("/ui/admin/realms/{realm_name}/groups")).into_response()
@@ -961,13 +962,11 @@ pub async fn admin_group_member_remove(
         "member_id": mid,
     });
     let removal = crate::rbac::AccessRemoval::Member(group_id.clone(), member.clone());
-    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
-        return refusal;
-    }
-    match state
-        .rbac
-        .remove_group_member(target.id(), &group_id, &member)
-    {
+    let removed = match remove_access(&state, &session, target.id(), &removal, &headers) {
+        Ok(removed) => removed,
+        Err(refusal) => return refusal,
+    };
+    match removed {
         Ok(()) => {
             audit_group_event(
                 &state,

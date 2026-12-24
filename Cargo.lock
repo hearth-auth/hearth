@@ -1351,6 +1351,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rpassword",
+ "rustix 1.1.6",
  "rustls",
  "rustls-pki-types",
  "scrypt",

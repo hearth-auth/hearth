@@ -101,6 +101,13 @@ pub(super) async fn change_required_password(
             has_password,
             csrf_echo,
         )),
+        Err(IdentityError::KdfOverloaded { retry_after }) => {
+            Err(super::super::handlers::kdf_shed_html_response(
+                state,
+                retry_after,
+                Some("/required-action/UPDATE_PASSWORD".to_string()),
+            ))
+        }
         Err(e) => {
             tracing::warn!(error = %e, "update_password_submit: change_password failed");
             Err(render_update_password_form(

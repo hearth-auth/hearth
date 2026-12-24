@@ -33,7 +33,7 @@ def _req() -> RegisterClientRequest:
 
 
 def test_register_client_sends_configured_token(respx_mock):
-    route = respx_mock.post(f"{BASE}/clients").mock(
+    route = respx_mock.post(f"{BASE}/realms/realm-1/clients").mock(
         return_value=httpx.Response(201, json=CREATED)
     )
     client = HearthClient(BASE, "realm-1", access_token="admin-token-xyz")
@@ -43,7 +43,7 @@ def test_register_client_sends_configured_token(respx_mock):
     assert route.called
     sent = route.calls.last.request
     assert sent.headers["Authorization"] == "Bearer admin-token-xyz"
-    assert sent.headers["X-Realm-ID"] == "realm-1"
+    assert "X-Realm-ID" not in sent.headers
     body = json.loads(sent.content)
     assert body["client_name"] == "My App"
     assert "name" not in body
@@ -53,7 +53,7 @@ def test_register_client_sends_configured_token(respx_mock):
 
 
 def test_register_client_explicit_token_overrides_configured(respx_mock):
-    route = respx_mock.post(f"{BASE}/clients").mock(
+    route = respx_mock.post(f"{BASE}/realms/realm-1/clients").mock(
         return_value=httpx.Response(201, json=CREATED)
     )
     client = HearthClient(BASE, "realm-1", access_token="configured")
@@ -64,7 +64,7 @@ def test_register_client_explicit_token_overrides_configured(respx_mock):
 
 
 def test_register_client_without_any_token_fails_before_the_network(respx_mock):
-    route = respx_mock.post(f"{BASE}/clients").mock(
+    route = respx_mock.post(f"{BASE}/realms/realm-1/clients").mock(
         return_value=httpx.Response(201, json=CREATED)
     )
     client = HearthClient(BASE, "realm-1")
@@ -77,7 +77,7 @@ def test_register_client_without_any_token_fails_before_the_network(respx_mock):
 
 
 def test_register_client_surfaces_server_error(respx_mock):
-    respx_mock.post(f"{BASE}/clients").mock(
+    respx_mock.post(f"{BASE}/realms/realm-1/clients").mock(
         return_value=httpx.Response(403, json={"error": "forbidden"})
     )
     client = HearthClient(BASE, "realm-1", access_token="weak")
@@ -91,7 +91,7 @@ def test_register_client_surfaces_server_error(respx_mock):
 def test_register_client_sends_trust_level_as_proto_enum_name(respx_mock):
     # The proto body's `trust_level` is the `ClientTrustLevel` enum: the server
     # rejects the snake_case spelling `first_party` with a 422.
-    route = respx_mock.post(f"{BASE}/clients").mock(
+    route = respx_mock.post(f"{BASE}/realms/realm-1/clients").mock(
         return_value=httpx.Response(201, json=CREATED)
     )
     client = HearthClient(BASE, "realm-1", access_token="admin-token-xyz")
@@ -107,7 +107,7 @@ def test_register_client_sends_trust_level_as_proto_enum_name(respx_mock):
 def test_register_client_requests_and_returns_a_generated_secret(respx_mock):
     """``token_endpoint_auth_method`` asks the server to generate the secret;
     the create response carries it once, as ``client_secret``."""
-    route = respx_mock.post(f"{BASE}/clients").mock(
+    route = respx_mock.post(f"{BASE}/realms/realm-1/clients").mock(
         return_value=httpx.Response(
             201,
             json={
@@ -133,10 +133,18 @@ def test_register_client_requests_and_returns_a_generated_secret(respx_mock):
 
 
 def test_register_client_omits_unset_auth_method(respx_mock):
-    route = respx_mock.post(f"{BASE}/clients").mock(
+    route = respx_mock.post(f"{BASE}/realms/realm-1/clients").mock(
         return_value=httpx.Response(201, json=CREATED)
     )
     HearthClient(BASE, "realm-1", access_token="t").register_client(_req())
     assert "token_endpoint_auth_method" not in json.loads(
         route.calls.last.request.content
     )
+
+
+def test_oauth_client_repr_hides_the_secret():
+    from hearth import OAuthClient
+
+    client = OAuthClient(id="c1", name="App", secret="sh-secret")
+    assert client.secret == "sh-secret"
+    assert "sh-secret" not in repr(client)

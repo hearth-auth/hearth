@@ -30,7 +30,7 @@ from hearth.fastapi import HearthFastAPIDep
 
 client = HearthClient(
     base_url="https://hearth.example.com",
-    realm_id="<realm-id>",
+    realm_id="<realm-name>",
 )
 
 # Create the reusable dependency — call it auth by convention
@@ -170,7 +170,7 @@ auth     = HearthFastAPIDep(client=client, mode="embedded")
 | Variable | Description |
 |----------|-------------|
 | `HEARTH_BASE_URL` | Hearth server URL — e.g. `https://hearth.example.com` |
-| `HEARTH_REALM_ID` | Target realm ID |
+| `HEARTH_REALM_ID` | Target realm name |
 | `HEARTH_CLIENT_ID` | OAuth client ID (optional) |
 | `HEARTH_CLIENT_SECRET` | Client secret — **never** commit to source control |
 
@@ -204,7 +204,7 @@ def create_doc(claims: WriteDocs):
 Run locally:
 
 ```bash
-HEARTH_BASE_URL=http://127.0.0.1:8420 HEARTH_REALM_ID=<realm-id> uvicorn main:app
+HEARTH_BASE_URL=http://127.0.0.1:8420 HEARTH_REALM_ID=<realm-name> uvicorn main:app
 ```
 
 ## Next steps

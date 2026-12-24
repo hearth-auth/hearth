@@ -111,11 +111,8 @@ pub async fn admin_rbac_debug(
                             has_result = true;
                             roles = resolved.roles;
                             groups = resolved.groups;
-                            permissions = resolved
-                                .permissions
-                                .into_iter()
-                                .map(crate::rbac::Permission::into_string)
-                                .collect();
+                            permissions =
+                                permission_names_after_denies(&target.0, resolved.permissions);
                             if let Ok(Some(user)) = state.identity.get_user(target.id(), &user_id) {
                                 resolved_user = Some((
                                     user.display_name().to_string(),
@@ -194,11 +191,8 @@ pub async fn admin_rbac_token_preview(
                     to_string_pretty(&v).unwrap_or_default()
                 }
                 Ok(resolved) => {
-                    let permissions: Vec<String> = resolved
-                        .permissions
-                        .into_iter()
-                        .map(crate::rbac::Permission::into_string)
-                        .collect();
+                    let permissions: Vec<String> =
+                        permission_names_after_denies(&target.0, resolved.permissions);
                     let v = json!({
                         "sub": u.to_string(),
                         "oid": null,
@@ -658,13 +652,11 @@ pub async fn admin_org_member_revoke_perm(
     };
     let removal =
         crate::rbac::AccessRemoval::Permission(user_id.clone(), permission.clone(), scope.clone());
-    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
-        return refusal;
-    }
-    match state
-        .rbac
-        .revoke_user_permission(target.id(), &user_id, &permission, &scope)
-    {
+    let removed = match remove_access(&state, &session, target.id(), &removal, &headers) {
+        Ok(removed) => removed,
+        Err(refusal) => return refusal,
+    };
+    match removed {
         Ok(()) => {
             super::record_change(
                 &state,
@@ -1211,10 +1203,6 @@ pub async fn admin_role_edit_submit(
         }
     };
 
-    let removal = crate::rbac::AccessRemoval::RolePermissions(role_id.clone(), permissions.clone());
-    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
-        return refusal;
-    }
     let req = UpdateRoleRequest {
         name: if form.name.is_empty() {
             None
@@ -1232,7 +1220,12 @@ pub async fn admin_role_edit_submit(
         status: None,
     };
 
-    match state.rbac.update_role(target.id(), &role_id, &req) {
+    let operators = state.operators(&state.identity, target.id(), &session);
+    let updated = match unless_own_rights(operators.update_role(&role_id, &req), &headers) {
+        Ok(updated) => updated,
+        Err(refusal) => return refusal,
+    };
+    match updated {
         Ok(role) => {
             super::record_change(
                 &state,
@@ -1302,10 +1295,11 @@ pub async fn admin_role_delete(
     let realm_name = target.0.name().to_string();
 
     let removal = crate::rbac::AccessRemoval::Role(role_id.clone());
-    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
-        return refusal;
-    }
-    match state.rbac.delete_role(target.id(), &role_id, true) {
+    let removed = match remove_access(&state, &session, target.id(), &removal, &headers) {
+        Ok(removed) => removed,
+        Err(refusal) => return refusal,
+    };
+    match removed {
         Ok(()) => {
             super::record_change(
                 &state,

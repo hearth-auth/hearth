@@ -1,0 +1,9 @@
+This sign-in was not accepted
+
+Somebody signed in to {{ product_name }} through another provider with this address. The provider did not say that the address belongs to them, so {{ product_name }} made no account and connected nothing.
+
+If this was you, sign in the way you did before. If that does not work, ask your administrator to let you in. If this was not you, ignore this email.
+{% if support_email.is_some() %}
+Need help? Contact {{ support_email.as_deref().unwrap_or_default() }}
+{% endif %}
+{% if custom_footer_text.is_some() %}{{ custom_footer_text.as_deref().unwrap_or_default() }}{% endif %}

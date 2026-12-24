@@ -13,10 +13,10 @@ This guide walks you through moving an existing Auth0 tenant to Hearth. Because 
 | Auth0 concept | Hearth equivalent | Notes |
 |---|---|---|
 | **Tenant** | **Realm** | One Auth0 tenant maps to one Hearth realm. The tenant `name` becomes the realm name. |
-| **Application** (client) | **Application** (OAuth client) | `client_id`, `callbacks` (redirect URIs), and grant types map directly. |
-| **User** | **User** | Email, name, email-verified, and blocked status all import. |
-| **Role** | **Role** | Auth0 roles become Hearth RBAC roles with the same name. Assignments are preserved. |
-| **Organization** | **Organization** | Auth0 organizations import with their member lists and per-member role assignments. |
+| **Application** (client) | **Application** (OAuth client) | `callbacks` (redirect URIs) and grant types map directly. The client ID changes. |
+| **User** | **User** | Email, name, email-verified, and blocked status all import. A user with an unverified address verifies it at the first sign-in. |
+| **Role** | **Role** | Auth0 roles become Hearth RBAC roles. Assignments are preserved. See [Role names](#role-names). |
+| **Organization** | **Organization** | Auth0 organizations import with their member lists. Every user is a plain member; the report names the roles that each one had. |
 | **Connection** (Google, SAML, social) | **Federation provider** (`realms.<name>.federation.providers`) | Google, GitHub, Apple, any OIDC provider, and SAML 2.0 IdPs. Providers are declared in `hearth.yaml`, not imported — see [How to Configure Federation](federation.md). AD/LDAP connections are not available. |
 | **Actions / Rules / Hooks** | Not applicable | Hearth uses a built-in auth policy engine instead. |
 | **MFA factors** | Not migrated | Auth0 does not export TOTP secrets; users must re-enroll. |
@@ -87,7 +87,7 @@ The printed report shows:
 - Organizations and member assignments
 - Roles created and assigned
 
-No data directory is needed for a dry run.
+A dry run does the whole import in a temporary directory and deletes it, so the report has the same notes as the real import. It does not need or look at your data directory.
 
 ---
 
@@ -95,6 +95,9 @@ No data directory is needed for a dry run.
 
 `--data-dir` opens the store as production does, so `HEARTH_MASTER_KEY` must be set to the
 same stable value the server will run with; the command refuses to run without it.
+
+When the server has a key-encryption key, give the same key to the import: set `HEARTH_KEK`, or
+pass `--config /etc/hearth/hearth.yaml` when `security.key_encryption_key` is in that file.
 
 ```bash
 hearth migrate auth0 \
@@ -107,9 +110,12 @@ hearth migrate auth0 \
 | Flag | Purpose |
 |---|---|
 | `--realm <uuid>` | Force the realm to a specific UUID instead of the tenant's `id` field (or a fresh UUID). Useful for predictable realm IDs that your apps reference. |
+| `--config <path>` | Read `security.key_encryption_key` from this `hearth.yaml`. `HEARTH_KEK` takes precedence. |
 | `--dry-run` | Validate without writing. |
 
-The import is atomic at the WAL record level. If interrupted, re-running the import converges to a clean state.
+An import that stops half way is not live: the realm stays suspended until the last record is written. Run the same command again. It deletes the unfinished realm and imports everything from the start. It never deletes another realm: when a finished import, a realm that you unsuspended, or any other realm has the name, the command stops, names the realm and writes nothing.
+
+The command ends with exit code 1 when a user, an application or a role assignment in the file failed. The rest is imported, and the warnings name each failure.
 
 ---
 
@@ -121,9 +127,25 @@ The Auth0 importer (`src/identity/migration/auth0.rs`) processes:
 - **Users** — email, given name, family name, nickname, email-verified flag, blocked (→ `UserStatus::Disabled`)
 - **Password credentials** — bcrypt hashes via `custom_password_hash` are passed through as PHC strings and verified natively. Unsupported algorithms are noted in the report; those users import without a credential.
 - **Auth0 user IDs** — when the `user_id` is a valid UUID (e.g. `550e8400-e29b-41d4-a716-446655440000`), it is preserved as the Hearth `UserId`. Non-UUID IDs (e.g. `auth0|abc123`, `google-oauth2|...`) generate a fresh UUID — record the mapping if you need to correlate.
-- **OAuth clients** — client ID, redirect URIs (`callbacks`), grant types, public/confidential designation
+- **OAuth clients** — redirect URIs (`callbacks`), grant types, public/confidential designation, trust level (`is_first_party`)
 - **Roles** — created in the Hearth RBAC engine; assignments to users are preserved
-- **Organizations** — created as Hearth Organizations; member lists and per-member roles are applied
+- **Organizations** — created as Hearth Organizations; member lists are applied, without the per-member roles
+
+Three things to know before you switch traffic:
+
+- **The imported realm requires MFA**, like a realm in `hearth.yaml`. A user without a second factor sets one up at the first sign-in. Set `realms.<name>.auth.mfa_required: false` to opt out.
+- **A user with `email_verified: false` or no `email_verified`** must verify the address at the first sign-in. Set up [email delivery](configuration-reference.md) first.
+- **An application is first party only when the bundle says `"is_first_party": true`.** The report lists these applications: they show no consent page. Every other application is imported as third party: users see a consent page, and its tokens carry only the permissions of the scopes that it requests. A bundle from an older version of the bundler script does not have the field; create the bundle again, or change the trust level in the admin console or the admin API.
+
+### Role names
+
+A Hearth role name has only letters, digits, `.`, `_` and `-`. The import writes `-` for every other character and names each changed role: `Billing Admin` becomes `Billing-Admin`. An imported role has no permissions until you give it some.
+
+The import stops before it writes anything when a role has the name of a built-in Hearth role, such as `realm.admin`, or when two roles would get the same name. Rename these roles in the file.
+
+### Applications
+
+The client ID of an application changes. The report lists the old and the new client ID of each application: put the new one into the configuration of the application. Every imported application must use PKCE. For an application that cannot, set `require_pkce` to `false` after the import. The report also names the settings that are not imported.
 
 ---
 

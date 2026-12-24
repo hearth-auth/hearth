@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use hearth::protocol::error_codes;
+use hearth::webhook::outbound;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
@@ -128,7 +129,7 @@ pub(crate) struct Endpoint {
     pub(crate) ca_cert: Option<PathBuf>,
 }
 
-fn parse_wait(s: &str) -> Result<Duration, String> {
+pub(crate) fn parse_wait(s: &str) -> Result<Duration, String> {
     let micros = hearth::config::parse_duration_to_micros(s)?;
     u64::try_from(micros)
         .map(Duration::from_micros)
@@ -226,7 +227,7 @@ impl Exit {
 }
 
 pub(crate) struct HttpApi {
-    agent: ureq::Agent,
+    calls: ureq::config::Config,
     base: String,
     token: Zeroizing<String>,
 }
@@ -261,15 +262,11 @@ impl HttpApi {
         if let Some(path) = ca_cert {
             tls = tls.root_certs(read_roots(path)?);
         }
-        let agent = ureq::config::Config::builder()
+        let calls = outbound::config(CONNECT_TIMEOUT, CALL_TIMEOUT)
             .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_connect(Some(CONNECT_TIMEOUT))
-            .timeout_global(Some(CALL_TIMEOUT))
             .tls_config(tls.build())
-            .build()
-            .new_agent();
-        Ok(Self { agent, base, token })
+            .build();
+        Ok(Self { calls, base, token })
     }
 }
 
@@ -328,22 +325,20 @@ impl AdminApi for HttpApi {
     fn send(&self, method: Method, path: &str, body: Option<&Value>) -> Result<Answer, Failure> {
         let url = format!("{}{path}", self.base);
         let bearer = Zeroizing::new(format!("Bearer {}", self.token.as_str()));
+        let agent = outbound::agent_for_one_call(self.calls.clone());
         let sent = match method {
-            Method::Get => self
-                .agent
+            Method::Get => agent
                 .get(&url)
                 .header("Authorization", bearer.as_str())
                 .header("X-Realm-ID", SYSTEM_REALM)
                 .call(),
-            Method::Delete => self
-                .agent
+            Method::Delete => agent
                 .delete(&url)
                 .header("Authorization", bearer.as_str())
                 .header("X-Realm-ID", SYSTEM_REALM)
                 .call(),
             Method::Post => {
-                let request = self
-                    .agent
+                let request = agent
                     .post(&url)
                     .header("Authorization", bearer.as_str())
                     .header("X-Realm-ID", SYSTEM_REALM);
@@ -353,9 +348,9 @@ impl AdminApi for HttpApi {
                 }
             }
         };
-        let mut response = sent.map_err(|e| failure(&e))?;
+        let response = sent.map_err(|e| failure(&e))?;
         let status = response.status().as_u16();
-        let text = response.body_mut().read_to_string().unwrap_or_default();
+        let text = outbound::text(response).unwrap_or_default();
         let body = serde_json::from_str(&text).unwrap_or_else(|_| {
             let text = text.trim();
             if text.is_empty() {

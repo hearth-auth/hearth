@@ -412,7 +412,7 @@ pub async fn admin_realm_admin_grant(
         return Redirect::to(&format!("/ui/admin/realms/{}", target.0.name())).into_response();
     }
 
-    if let Err(e) = set_user_admin(&state, &realm_id, &target_user, true) {
+    if let Err(e) = set_user_admin(&state, &session, &realm_id, &target_user, true) {
         tracing::warn!(error = %e, "grant realm admin failed");
         return super::handlers_common::server_error();
     }
@@ -461,8 +461,11 @@ pub async fn admin_realm_admin_revoke(
         let secure = state.is_secure_request(&headers);
         return super::templates::redirect_with_flash(&url, &reason, "error", secure);
     }
-    if let Err(e) = set_user_admin(&state, &realm_id, &target_user, false) {
+    if let Err(e) = set_user_admin(&state, &session, &realm_id, &target_user, false) {
         tracing::warn!(error = %e, "revoke realm admin failed");
+        if matches!(e, crate::rbac::RbacError::OperatorTurnTaken) {
+            return super::handlers_common::bad_request(&e.to_string());
+        }
         return super::handlers_common::server_error();
     }
     audit_role_event(

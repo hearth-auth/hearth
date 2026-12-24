@@ -1,4 +1,3 @@
-use ring::rand::SecureRandom;
 use zeroize::Zeroizing;
 
 use crate::audit::{Actor, AuditAction, AuditContext};
@@ -16,9 +15,9 @@ use crate::identity::webauthn::{
 };
 use crate::storage::Precondition;
 
-use super::access_cut::RowChange;
+use super::access_cut::{Ending, RowChange};
 use super::failed_sign_ins::{Account, Step};
-use super::{remaining_lockout, AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
+use super::EmbeddedIdentityEngine;
 
 impl EmbeddedIdentityEngine {
     fn holds_a_passkey(&self, realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError> {
@@ -29,10 +28,6 @@ impl EmbeddedIdentityEngine {
             .scan(realm_id, &prefix, &end)
             .map_err(Self::storage_err)?
             .is_empty())
-    }
-
-    pub(super) fn mfa_tracker_key(realm_id: &RealmId, user_id: &UserId) -> String {
-        format!("mfa:{}:{}", realm_id.as_uuid(), user_id.as_uuid())
     }
 
     pub(super) fn require_mfa_method(
@@ -54,62 +49,6 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    pub(super) fn check_mfa_rate_limit(
-        &self,
-        realm_id: &RealmId,
-        user_id: &UserId,
-    ) -> Result<(), IdentityError> {
-        let key = Self::mfa_tracker_key(realm_id, user_id);
-        let trackers = self.mfa_attempt_trackers.lock_unpoisoned();
-        if let Some(tracker) = trackers.get(&key) {
-            if tracker.failed_count >= Self::MFA_MAX_ATTEMPTS {
-                let now = self.clock.now().as_micros();
-                let elapsed = now - tracker.last_failure_micros;
-                if elapsed < Self::MFA_LOCKOUT_MICROS {
-                    return Err(IdentityError::RateLimited);
-                }
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn record_mfa_failed_attempt(&self, realm_id: &RealmId, user_id: &UserId) {
-        let key = Self::mfa_tracker_key(realm_id, user_id);
-        let now = self.clock.now().as_micros();
-        let new_count = {
-            let mut trackers = self.mfa_attempt_trackers.lock_unpoisoned();
-            let tracker = trackers.entry(key).or_insert(AttemptTracker {
-                failed_count: 0,
-                last_failure_micros: now,
-            });
-            tracker.failed_count = tracker.failed_count.saturating_add(1);
-            tracker.last_failure_micros = now;
-            tracker.failed_count
-        };
-        let wal_key = keys::encode_mfa_tracker(user_id);
-        let blob = RateTrackerBlob {
-            failed_count: u64::from(new_count),
-            last_failure_micros: now,
-            recent_micros: Vec::new(),
-        };
-        if let Ok(bytes) = serde_json::to_vec(&blob) {
-            if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
-                tracing::warn!(error = %e, "failed to persist rate-limit tracker");
-            }
-        }
-    }
-
-    pub(super) fn clear_mfa_attempts(&self, realm_id: &RealmId, user_id: &UserId) {
-        let key = Self::mfa_tracker_key(realm_id, user_id);
-        let mut trackers = self.mfa_attempt_trackers.lock_unpoisoned();
-        trackers.remove(&key);
-        drop(trackers);
-        let wal_key = keys::encode_mfa_tracker(user_id);
-        if let Err(e) = self.storage.delete_node_local(realm_id, &wal_key) {
-            tracing::warn!(error = %e, "failed to clear persisted rate-limit tracker");
-        }
-    }
-
     pub(super) fn get_or_create_realm_mfa_dek(
         &self,
         realm_id: &RealmId,
@@ -126,47 +65,12 @@ impl EmbeddedIdentityEngine {
             .key_encryption_key
             .as_ref()
             .map(crate::storage::kek::StorageKek::as_bytes);
-        let storage_key = keys::mfa_dek_key();
-
-        let key_bytes: [u8; 32] = if let Some(raw) = self
-            .storage
-            .get(realm_id, &storage_key)
-            .map_err(Self::storage_err)?
-        {
-            let plaintext =
-                crate::identity::key_encryption::unwrap_key_strict(&raw, kek).map_err(|e| {
-                    IdentityError::SigningError {
-                        reason: format!("MFA DEK unwrap failed: {e}"),
-                    }
-                })?;
-            if plaintext.len() != 32 {
-                return Err(IdentityError::SigningError {
-                    reason: format!(
-                        "MFA DEK has wrong length: {} bytes (expected 32)",
-                        plaintext.len()
-                    ),
-                });
-            }
-            let mut arr = [0u8; 32];
-            arr.copy_from_slice(&plaintext);
-            arr
-        } else {
-            let rng = ring::rand::SystemRandom::new();
-            let mut key = [0u8; 32];
-            rng.fill(&mut key)
-                .map_err(|_| IdentityError::SigningError {
-                    reason: "MFA DEK generation failed".into(),
-                })?;
-            let wrapped = crate::identity::key_encryption::wrap_key(&key, kek).map_err(|e| {
-                IdentityError::SigningError {
-                    reason: format!("MFA DEK wrap failed: {e}"),
-                }
-            })?;
-            self.storage
-                .put(realm_id, &storage_key, &wrapped)
-                .map_err(Self::storage_err)?;
-            key
-        };
+        let key_bytes = crate::storage::kek::existing_or_new_secret::<IdentityError>(
+            self.storage.as_ref(),
+            realm_id,
+            &keys::mfa_dek_key(),
+            kek,
+        )?;
 
         let mut cache = self.mfa_dek_cache.lock_unpoisoned();
         cache.insert(realm_id.clone(), key_bytes);
@@ -255,7 +159,7 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidToken);
         }
         rows.conditions.extend(access);
-        let ended = self.write_and_end_access(realm_id, user_id, None, &rows)?;
+        let ended = self.write_and_end_access(realm_id, user_id, Ending::All, &rows)?;
         Ok(ended.map(|ended| ended.access_generation))
     }
 
@@ -300,7 +204,7 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         code: &str,
     ) -> Result<(), IdentityError> {
-        self.check_mfa_rate_limit(realm_id, user_id)?;
+        self.require_mfa_guess_left(realm_id, user_id)?;
 
         let redemption_lock =
             self.otp_redemption_lock(&Self::mfa_state_lock_key(realm_id, user_id));
@@ -333,8 +237,7 @@ impl EmbeddedIdentityEngine {
                 state.last_used_step = state.last_used_step.max(Some(step));
                 Ok(())
             })?;
-            self.clear_mfa_attempts(realm_id, user_id);
-            self.release_mfa_guesses(realm_id, user_id);
+            self.forget_mfa_guesses(realm_id, user_id);
             self.record_audit(
                 realm_id,
                 Some(&AuditContext {
@@ -347,7 +250,6 @@ impl EmbeddedIdentityEngine {
             )?;
             Ok(())
         } else {
-            self.record_mfa_failed_attempt(realm_id, user_id);
             self.emit_mfa_failed_audit(realm_id, user_id, "totp");
             Err(IdentityError::InvalidMfaCode)
         }
@@ -359,7 +261,7 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         code: &str,
     ) -> Result<(), IdentityError> {
-        self.check_mfa_rate_limit(realm_id, user_id)?;
+        self.require_mfa_guess_left(realm_id, user_id)?;
 
         let redemption_lock =
             self.otp_redemption_lock(&Self::mfa_state_lock_key(realm_id, user_id));
@@ -392,8 +294,7 @@ impl EmbeddedIdentityEngine {
                 *slot = None;
                 Ok(())
             })?;
-            self.clear_mfa_attempts(realm_id, user_id);
-            self.release_mfa_guesses(realm_id, user_id);
+            self.forget_mfa_guesses(realm_id, user_id);
             self.record_audit(
                 realm_id,
                 Some(&AuditContext {
@@ -406,7 +307,6 @@ impl EmbeddedIdentityEngine {
             )?;
             Ok(())
         } else {
-            self.record_mfa_failed_attempt(realm_id, user_id);
             self.emit_mfa_failed_audit(realm_id, user_id, "recovery_code");
             Err(IdentityError::InvalidMfaCode)
         }
@@ -422,7 +322,7 @@ impl EmbeddedIdentityEngine {
         self.require_active_realm(realm_id)?;
         self.require_mfa_method(realm_id, "totp")?;
 
-        self.check_mfa_rate_limit(realm_id, user_id)?;
+        self.require_mfa_guess_left(realm_id, user_id)?;
 
         let redemption_lock =
             self.otp_redemption_lock(&Self::mfa_state_lock_key(realm_id, user_id));
@@ -493,8 +393,7 @@ impl EmbeddedIdentityEngine {
                 self.modify_mfa_state(realm_id, user_id, current, change)?;
                 self.access_generation(realm_id, user_id)?
             };
-            self.clear_mfa_attempts(realm_id, user_id);
-            self.release_mfa_guesses(realm_id, user_id);
+            self.forget_mfa_guesses(realm_id, user_id);
             self.record_audit(
                 realm_id,
                 Some(&AuditContext {
@@ -507,7 +406,6 @@ impl EmbeddedIdentityEngine {
             )?;
             Ok(access_generation)
         } else {
-            self.record_mfa_failed_attempt(realm_id, user_id);
             self.emit_mfa_failed_audit(realm_id, user_id, "totp_enrollment");
             Err(IdentityError::InvalidMfaCode)
         }
@@ -698,7 +596,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         match state {
             Some(s) if s.enabled => {
                 let key = keys::encode_mfa_totp_key(user_id);
-                self.end_access_with(realm_id, user_id, None, || {
+                self.end_access_with(realm_id, user_id, Ending::All, || {
                     let state = self.row_as_seen(realm_id, key.clone())?;
                     if state.expected.is_none() {
                         return Err(IdentityError::MfaNotEnabled);
@@ -709,7 +607,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
                         ..RowChange::default()
                     })
                 })?;
-                self.clear_mfa_attempts(realm_id, user_id);
+                self.forget_mfa_guesses(realm_id, user_id);
                 self.record_audit(
                     realm_id,
                     Some(&AuditContext {
@@ -828,20 +726,11 @@ impl MfaEngine for EmbeddedIdentityEngine {
     }
 
     fn mfa_lockout_remaining(&self, realm_id: &RealmId, user_id: &UserId) -> std::time::Duration {
-        let now = self.clock.now().as_micros();
-        let tracker = {
-            let trackers = self.mfa_attempt_trackers.lock_unpoisoned();
-            trackers
-                .get(&Self::mfa_tracker_key(realm_id, user_id))
-                .and_then(|t| {
-                    remaining_lockout(t, Self::MFA_MAX_ATTEMPTS, Self::MFA_LOCKOUT_MICROS, now)
-                })
-        };
-        let (_, window_ends) = self.mfa_guess_window(user_id);
-        let window = std::time::Duration::from_micros(
-            u64::try_from(window_ends.as_micros().saturating_sub(now)).unwrap_or(0),
-        );
-        tracker.map_or(window, |t| t.max(window))
+        let lockout = std::time::Duration::from_micros(Self::MFA_LOCKOUT_MICROS.unsigned_abs());
+        match self.mfa_guesses(realm_id, user_id) {
+            Ok((_, guesses)) => self.mfa_lockout(&guesses).unwrap_or_default(),
+            Err(_) => lockout,
+        }
     }
 
     fn second_factors(
@@ -869,18 +758,15 @@ impl MfaEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
-        self.check_mfa_rate_limit(realm_id, user_id)?;
         self.claim_mfa_guess(realm_id, user_id)
     }
 
     fn record_second_factor_failure(&self, realm_id: &RealmId, user_id: &UserId) {
-        self.record_mfa_failed_attempt(realm_id, user_id);
         self.emit_mfa_failed_audit(realm_id, user_id, "email_code");
     }
 
     fn clear_second_factor_failures(&self, realm_id: &RealmId, user_id: &UserId) {
-        self.clear_mfa_attempts(realm_id, user_id);
-        self.release_mfa_guesses(realm_id, user_id);
+        self.forget_mfa_guesses(realm_id, user_id);
     }
 
     fn start_webauthn_registration(

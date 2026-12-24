@@ -10,13 +10,13 @@ use crate::identity::oidc::OAuthClient;
 use crate::identity::prelude::*;
 use crate::identity::types::{
     canonicalize_scopes, ConsentDisclosure, ConsentGrant, ConsentKey, ConsentListEntry,
-    ConsentRecord, ConsentState,
+    ConsentPreview, ConsentRecord, ConsentState, ScopesByResource,
 };
 
 use super::EmbeddedIdentityEngine;
 
 impl EmbeddedIdentityEngine {
-    fn find_consent(
+    pub(super) fn find_consent(
         &self,
         realm_id: &RealmId,
         client: &OAuthClient,
@@ -54,7 +54,7 @@ impl EmbeddedIdentityEngine {
             .cloned()
             .collect();
         let granted: BTreeSet<String> = scopes.iter().cloned().collect();
-        let overrides = self.claim_profile_overrides(realm_id);
+        let overrides = self.claim_profile_overrides(realm_id)?;
         let claims: BTreeSet<String> = released_claim_targets(&overrides, client, &granted)
             .into_iter()
             .map(|(claim, target)| format!("{claim}@{}", target.as_str()))
@@ -254,6 +254,30 @@ impl ConsentEngine for EmbeddedIdentityEngine {
             .transpose()
     }
 
+    fn consent_preview(
+        &self,
+        realm_id: &RealmId,
+        key: &ConsentKey,
+        scopes: &[String],
+    ) -> Result<ConsentPreview, IdentityError> {
+        let client = self
+            .get_client(realm_id, &key.client_id)?
+            .ok_or(IdentityError::ClientNotFound)?;
+        let resource = key.resource.as_ref();
+        let of = |scopes: &[String]| self.consent_disclosure(realm_id, &client, scopes, resource);
+        Ok(ConsentPreview {
+            scopes: scopes
+                .iter()
+                .map(|scope| {
+                    let alone = of(std::slice::from_ref(scope))?;
+                    Ok((scope.clone(), alone.permissions))
+                })
+                .collect::<Result<_, IdentityError>>()?,
+            claims: of(scopes)?.claims,
+            held: self.find_consent(realm_id, &client, key)?,
+        })
+    }
+
     fn grant_consent(
         &self,
         realm_id: &RealmId,
@@ -324,11 +348,16 @@ impl ConsentEngine for EmbeddedIdentityEngine {
             .scan(realm_id, &prefix, &end)
             .map_err(Self::storage_err)?;
         let mut by_client: BTreeMap<ClientId, ConsentRecord> = BTreeMap::new();
+        let mut scopes: BTreeMap<ClientId, ScopesByResource> = BTreeMap::new();
         for entry in &entries {
             let rec: ConsentRecord =
                 serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
                     reason: e.to_string(),
                 })?;
+            scopes
+                .entry(rec.client_id.clone())
+                .or_default()
+                .push((rec.resource.clone(), rec.granted_scopes.clone()));
             match by_client.remove(&rec.client_id) {
                 None => {
                     by_client.insert(rec.client_id.clone(), rec);
@@ -355,6 +384,7 @@ impl ConsentEngine for EmbeddedIdentityEngine {
             out.push(ConsentListEntry {
                 client_name: client.client_name().to_string(),
                 client_logo_url: client.client_logo_url().map(str::to_string),
+                scopes_by_resource: scopes.remove(&rec.client_id).unwrap_or_default(),
                 record: rec,
             });
         }

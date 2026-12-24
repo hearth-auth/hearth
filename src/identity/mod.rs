@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 mod api;
-pub mod approval_notifier;
 pub mod audit_prune;
 pub mod backchannel_logout;
 pub mod claims_config;
@@ -16,6 +15,7 @@ pub mod error;
 mod facade;
 pub mod federation;
 pub mod hibp;
+pub mod host_operator;
 pub mod kdf_gate;
 pub mod kek_rotation;
 pub(crate) mod keys;
@@ -32,6 +32,7 @@ pub(crate) mod otp;
 mod paging;
 pub mod prelude;
 pub mod ra_token;
+mod realm_limits;
 pub mod search;
 pub(crate) mod search_index;
 pub mod second_factors;
@@ -39,13 +40,12 @@ pub mod sessions;
 pub mod signing_key_probe;
 pub mod step_up;
 pub mod tokens;
-pub mod tool_permissions;
 pub(crate) mod totp;
 mod types;
 pub mod user_code;
 pub mod user_create_gate;
 pub(crate) mod user_index;
-mod validation;
+pub(crate) mod validation;
 pub(crate) mod webauthn;
 
 pub use crate::storage::kek as key_encryption;
@@ -73,13 +73,16 @@ pub use engine::{
     TokenIssuanceContext,
 };
 pub use error::IdentityError;
-pub use facade::IdentityFacade;
+pub use facade::{IdentityFacade, MAX_IDENTITY_CALLS};
 pub use kdf_gate::{
     admin_gate, gate, gate_for_realm, init_admin_gate, init_gate, KdfGate, KdfGateConfig,
     KdfGateError, KdfPermit, DEFAULT_ADMIN_MAX_IN_FLIGHT, DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS,
 };
 pub use magic_link::{MagicLinkResponse, MagicLinkSignIn};
-pub use mfa_policy::{realm_requires_mfa, realms_with_mfa_off, MfaSetting, OrgMfaSetting};
+pub use mfa_policy::{
+    mfa_can_be_met, realm_requires_mfa, realms_with_mfa_off, settings_no_method_can_meet,
+    MfaSetting, OrgMfaSetting, UnmetMfaSettings,
+};
 pub use oidc::{
     fuzz_parse_token_exchange, AccessTokenAuthorization, ApplicationStatus, AuthorizationRequest,
     AuthorizationResponse, ClientCredentialsRequest, ClientCredentialsResponse, ClientTrustLevel,
@@ -112,34 +115,35 @@ pub use tokens::{
 };
 pub use totp::{is_totp_code, RecoveryCodes, TotpEnrollment};
 pub use types::{
-    canonicalize_scopes, ApprovalWebhookConfig, AttributeDefinition, AttributeDefinitions,
-    AttributeType, AuthorizationScopes, BreachCheckConfig, BulkResult, CidrPolicy, ConsentDecision,
-    ConsentDisclosure, ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry, ConsentRecord,
-    ConsentState, ConsentSurface, CreateInvitationRequest, CreateOrganizationRequest,
-    CreateRealmRequest, CreateScimUserRequest, CreateUserRequest, CreateWebhookRequest,
-    CredentialExport, DcrPolicy, DemoSeedOutcome, DemoSeedSpec, ExternalIdChange,
-    FederationLinkExport, ImportClientRequest, ImportRecords, ImportUserRequest, InvitationStatus,
-    MfaFactorExport, MfaProof, MigrationReport, Organization, OrganizationConfig,
-    OrganizationInvitation, OrganizationMembership, OrganizationRole, OrganizationStatus, Page,
-    PasswordEmail, PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest, RawCredential,
+    canonicalize_scopes, AttributeDefinition, AttributeDefinitions, AttributeType,
+    AuthorizationScopes, BeforeUserWrite, BreachCheckConfig, BulkResult, CidrPolicy,
+    ConsentDecision, ConsentDisclosure, ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry,
+    ConsentPreview, ConsentRecord, ConsentState, ConsentSurface, CreateInvitationRequest,
+    CreateOrganizationRequest, CreateRealmRequest, CreateScimUserRequest, CreateUserRequest,
+    CreateWebhookRequest, CredentialExport, DcrPolicy, DeclaredUser, DemoSeedOutcome, DemoSeedSpec,
+    ExternalIdChange, FederationLinkExport, ImportClientRequest, ImportRecords, ImportUserRequest,
+    ImportedApplication, InvitationAcceptor, InvitationDetails, InvitationStatus, MfaFactorExport,
+    MfaProof, MigrationReport, NewMember, Organization, OrganizationConfig, OrganizationInvitation,
+    OrganizationMembership, OrganizationRole, OrganizationStatus, Page, PasswordEmail,
+    PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest, ProviderSignIn, RawCredential,
     Realm, RealmConfig, RealmQuotaConfig, RealmStatus, RegisterUserRequest, RegisterUserResponse,
-    RegistrationPolicy, RequiredAction, RestoredUserState, ScimMappingExport, ScimMappingKind,
-    ScimMembersStored, Session, SessionContext, SessionLimitPolicy, SignInMethod,
-    UpdateOrganizationRequest, UpdateRealmRequest, UpdateScimOrganizationRequest,
-    UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest, User, UserStatus,
-    VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
+    RegistrationMail, RegistrationPolicy, RequiredAction, RestoredUserState, SamlKeyStep,
+    ScimMappingExport, ScimMappingKind, ScimMembersStored, ScopesByResource, Session,
+    SessionContext, SessionLimitPolicy, SignInMethod, UpdateOrganizationRequest,
+    UpdateRealmRequest, UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest,
+    UpdateWebhookRequest, User, UserStatus, VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
-    AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentCredential,
-    AgentCredentialKind, AgentExport, AgentOwner, AgentStatus, ApprovalRequest,
-    ApprovalRequestResponse, ApprovalRequestStatus, CapabilityTokenInfo, CreateAgentApiKeyRequest,
-    CreateAgentApiKeyResponse, CreateAgentRequest, CreateApprovalRequestInput,
-    CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest, CrossRealmTrustPolicy,
-    DelegationGrantEntry, DeriveAatRequest, IssueAatRequest, ListAgentsQuery, PlaintextApiKey,
-    ProtectedResource, ProtectedResourceReconcileReport, RealmRestoreStart,
-    RegisterProtectedResourceRequest, RestoreRunId, RetiringSigningKeyExport, RevocationExport,
-    Rfc8693Request, Rfc8693Response, StoredDelegationGrant, TransactionTokenClaims,
-    TransactionTokenResponse, UpdateAgentRequest, UpdateProtectedResourceRequest,
+    AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentExport,
+    AgentLoginRequest, AgentNotServed, AgentOwner, AgentStatus, ApprovalDecider, ApprovalRequest,
+    ApprovalRequestStatus, CallParameters, CapabilityTokenInfo, CreateAgentRequest,
+    CreateApprovalRequestInput, CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest,
+    CreatedAgent, CrossRealmTrustPolicy, DelegationGrantEntry, DeriveAatRequest, IssueAatRequest,
+    ListAgentsQuery, ParameterValue, ProtectedResource, ProtectedResourceReconcileReport,
+    RealmRestoreStart, RegisterProtectedResourceRequest, RestoreRunId, RetiringSigningKeyExport,
+    RevocationExport, Rfc8693Request, Rfc8693Response, StoredDelegationGrant, ToolCall,
+    TransactionTokenClaims, TransactionTokenResponse, UpdateAgentLoginRequest, UpdateAgentRequest,
+    UpdateProtectedResourceRequest,
 };
 pub use user_create_gate::{
     init_user_create_gate, user_create_gate, UserCreateGate, UserCreateGateConfig,

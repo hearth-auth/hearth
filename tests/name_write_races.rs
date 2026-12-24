@@ -451,7 +451,7 @@ fn whole_file() -> Config {
     gateway.seed_users = Some(vec![SeedUserYamlConfig {
         email: "seed@example.com".to_string(),
         display_name: "Seed".to_string(),
-        password: "correct horse battery staple".to_string(),
+        password: "a seed password of these tests, 7f3c".to_string(),
         roles: vec!["service.client".to_string()],
         email_verified: true,
     }]);
@@ -667,4 +667,21 @@ fn a_sign_in_whose_answer_was_lost_stores_one_session() {
         .unwrap();
     let ids: Vec<_> = stored.items.iter().map(|s| s.id().clone()).collect();
     assert_eq!(ids, [session.id().clone()]);
+}
+
+#[test]
+fn two_nodes_that_start_without_declared_realms_share_the_default_realm() {
+    let nodes = TwoNodes::new();
+    let storage = Arc::clone(&nodes.storage);
+    nodes.there_before_writing("realm:name:default", move |there| {
+        let report = reconcile_realms(there, &rbac(&storage), &Config::dev()).unwrap();
+        assert_eq!(report.created, ["default"]);
+    });
+
+    let report = reconcile_realms(&nodes.here, &rbac(&nodes.storage), &Config::dev()).unwrap();
+
+    nodes.storage.assert_hook_ran();
+    assert_eq!(report.created, [] as [&str; 0]);
+    let page = hearth::core::PageRequest::new(0, 10);
+    assert_eq!(nodes.here.list_realms(&page).unwrap().items.len(), 1);
 }

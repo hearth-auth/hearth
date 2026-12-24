@@ -191,6 +191,7 @@ fn register_saml_idp_trusting(
             portal_sign_in: false,
             want_assertions_signed: false,
             trust_asserted_email,
+            disabled: false,
             allow_new_users: true,
             apple: None,
             created_at: now,
@@ -207,6 +208,17 @@ fn signed_saml_response_b64(
     sp_entity_id: &str,
     idp_entity_id: &str,
     email: &str,
+) -> String {
+    let parties = [acs_url, sp_entity_id, idp_entity_id];
+    signed_saml_response_with(key, request_id, parties, email, "")
+}
+
+fn signed_saml_response_with(
+    key: &hearth::identity::tokens::RsaSigningKey,
+    request_id: &str,
+    [acs_url, sp_entity_id, idp_entity_id]: [&str; 3],
+    email: &str,
+    session_end: &str,
 ) -> String {
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine as _;
@@ -230,6 +242,8 @@ fn signed_saml_response_b64(
         not_on_or_after: hearth::core::Timestamp::from_micros(now.as_micros() + 600_000_000),
         attributes: &attrs,
     });
+    let statement = format!("<saml:AuthnStatement{session_end} ");
+    let xml = xml.replace("<saml:AuthnStatement ", &statement);
     let signed = sign_element(xml.as_bytes(), "_resp_19_5", key).expect("sign response");
     B64.encode(signed)
 }
@@ -324,6 +338,8 @@ fn cookie_pairs(resp: &axum::http::Response<Body>) -> String {
 
 struct StartedSignIn {
     app: axum::Router,
+    identity: Arc<dyn IdentityEngine>,
+    realm_id: hearth::core::RealmId,
     relay_state: String,
     response_b64: String,
     bind_cookie: Option<String>,
@@ -365,6 +381,8 @@ fn start_sign_in() -> StartedSignIn {
     StartedSignIn {
         relay_state: query["RelayState"].clone(),
         app,
+        identity,
+        realm_id,
         response_b64,
         bind_cookie,
     }
@@ -717,10 +735,32 @@ fn sp_acs_audits_completed_only_for_a_login_that_happened() {
         1,
         "the accepted assertion must be audited as exactly one completed login"
     );
-    assert_eq!(
-        completed[0].actor, "audited@corp.example",
-        "the completed-login event must name the asserted subject"
-    );
+    let user = identity
+        .find_user_by_external_identity(&realm_id, &idp_id, "audited@corp.example")
+        .expect("lookup")
+        .expect("user");
+    assert_eq!(completed[0].actor, user.as_uuid().to_string());
+    for action in [
+        AuditAction::SamlLoginCompleted,
+        AuditAction::FederationJitProvisioned,
+        AuditAction::FederationAccountLinked,
+    ] {
+        let mut q = hearth::audit::AuditQuery::for_realm(realm_id.clone());
+        q.action = Some(action.clone());
+        let named = audit
+            .query(&q)
+            .expect("audit query")
+            .into_iter()
+            .any(|event| {
+                let details = serde_json::to_string(&event.metadata).expect("details");
+                event.actor == user.as_uuid().to_string()
+                    && details.contains(r#""external_sub":"audited@corp.example""#)
+            });
+        assert!(
+            named,
+            "{action:?} names the user and the user ID at the provider"
+        );
+    }
 }
 
 #[test]
@@ -748,6 +788,33 @@ fn an_empty_saml_name_signs_nobody_in() {
         let users = identity.list_users(&realm_id, &page).expect("users");
         assert_eq!(users.total, 0, "{name:?}");
     }
+}
+
+#[test]
+fn a_realm_whose_methods_leave_out_federation_starts_no_saml_sign_in() {
+    let (app, identity, realm_id, _audit) = build_app_audited();
+    let key = hearth::identity::tokens::RsaSigningKey::generate("corp", 365, SystemClock.now())
+        .expect("key");
+    let pem = cert_der_to_pem(key.cert_der());
+    let issuer = "https://corp-idp.example";
+    register_saml_idp(identity.as_ref(), &realm_id, "corp", issuer, pem);
+    let begin = || {
+        let resp = get(&app, "/ui/realms/demo/federation/saml/begin?idp=corp");
+        let to = resp.headers().get("location").expect("a redirect");
+        to.to_str().expect("text").to_string()
+    };
+    assert!(begin().starts_with(issuer), "{}", begin());
+
+    let request = hearth::identity::UpdateRealmRequest {
+        config: Some(RealmConfig {
+            allowed_auth_methods: Some(vec!["password".to_string()]),
+            ..RealmConfig::default()
+        }),
+        ..Default::default()
+    };
+    identity.update_realm(&realm_id, &request).expect("update");
+    let refused = "/ui/realms/demo/login?error=federation_not_allowed";
+    assert!(begin().starts_with(refused), "{}", begin());
 }
 
 fn csp_of(resp: &axum::http::Response<Body>) -> String {
@@ -999,9 +1066,24 @@ fn portal_message(issuer: &str, in_response_to: Option<&str>) -> String {
     base64::engine::general_purpose::STANDARD.encode(xml)
 }
 
+fn verifies(location: &str, certificate: &[u8]) -> bool {
+    use base64::Engine as _;
+    let (_, raw_query) = location.split_once('?').expect("query");
+    let (signed, _) = raw_query.split_once("&Signature=").expect("Signature");
+    let signature = base64::engine::general_purpose::STANDARD
+        .decode(&query_of(location)["Signature"])
+        .expect("base64");
+    let (_, certificate) = x509_parser::parse_x509_certificate(certificate).expect("certificate");
+    let public = &certificate.public_key().subject_public_key.data;
+    let algorithm = &ring::signature::RSA_PKCS1_2048_8192_SHA256;
+    ring::signature::UnparsedPublicKey::new(algorithm, public)
+        .verify(signed.as_bytes(), &signature)
+        .is_ok()
+}
+
 #[test]
 fn a_signed_authn_request_verifies_with_the_published_certificate() {
-    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+    use base64::engine::general_purpose::STANDARD;
     use base64::Engine as _;
 
     let corp = corp_with(|config| config.sign_authn_requests = true);
@@ -1025,23 +1107,10 @@ fn a_signed_authn_request_verifies_with_the_published_certificate() {
         .identity
         .get_or_create_saml_signing_key(&corp.realm_id, PORTAL_SP)
         .expect("signing key");
-    let jwk = key.to_jwk().expect("jwk");
-    let part = |value: Option<String>| {
-        URL_SAFE_NO_PAD
-            .decode(value.expect("key part"))
-            .expect("base64url")
-    };
-    let signature = STANDARD.decode(&query["Signature"]).expect("base64");
-    ring::signature::RsaPublicKeyComponents {
-        n: part(jwk.n),
-        e: part(jwk.e),
-    }
-    .verify(
-        &ring::signature::RSA_PKCS1_2048_8192_SHA256,
-        signed.as_bytes(),
-        &signature,
-    )
-    .expect("the signature covers the query as sent");
+    assert!(
+        verifies(&location, key.cert_der()),
+        "covers the query as sent"
+    );
 
     let metadata = get(
         &corp.app,
@@ -1056,6 +1125,68 @@ fn a_signed_authn_request_verifies_with_the_published_certificate() {
         metadata.contains(&STANDARD.encode(key.cert_der())),
         "{metadata}"
     );
+}
+
+#[test]
+fn a_provider_can_import_the_new_certificate_before_requests_are_signed_with_it() {
+    use base64::Engine as _;
+    use hearth::identity::SamlKeyStep;
+    let corp = corp_with(|config| config.sign_authn_requests = true);
+    let request = || {
+        location_of(&get(
+            &corp.app,
+            "/ui/realms/demo/federation/saml/begin?idp=corp",
+        ))
+    };
+    let certificates = || {
+        let uri = "/ui/realms/demo/federation/saml/metadata?idp=corp";
+        let metadata = body_text(get(&corp.app, uri));
+        let parts = metadata.split("<ds:X509Certificate>").skip(1);
+        parts
+            .map(|rest| rest.split('<').next().expect("end").to_string())
+            .map(|text| base64::engine::general_purpose::STANDARD.decode(text))
+            .collect::<Result<Vec<_>, _>>()
+            .expect("base64")
+    };
+    let step = |step| {
+        corp.identity
+            .replace_saml_signing_key(&corp.realm_id, step)
+            .expect("step")
+    };
+    let old = certificates().pop().expect("a certificate");
+
+    let new = step(SamlKeyStep::Publish);
+    assert_eq!(certificates(), [old.clone(), new.clone()]);
+    let sent = request();
+    assert!(verifies(&sent, &old) && !verifies(&sent, &new));
+
+    step(SamlKeyStep::Switch);
+    assert_eq!(certificates(), std::slice::from_ref(&new));
+    let sent = request();
+    assert!(verifies(&sent, &new) && !verifies(&sent, &old));
+}
+
+#[test]
+fn a_sign_in_under_way_ends_well_when_the_key_is_replaced_at_once() {
+    let started = start_sign_in();
+    get(
+        &started.app,
+        "/ui/realms/demo/federation/saml/metadata?idp=corp",
+    );
+    started
+        .identity
+        .replace_saml_signing_key(&started.realm_id, hearth::identity::SamlKeyStep::Now)
+        .expect("replace");
+
+    let set_cookie = started.bind_cookie.expect("begin sets a cookie");
+    let pair = set_cookie.split(';').next().expect("cookie pair");
+    let resp = post_acs_from(
+        &started.app,
+        &started.response_b64,
+        &started.relay_state,
+        &[("cookie", pair)],
+    );
+    assert!(signs_in(&resp), "{}", resp.status());
 }
 
 #[test]
@@ -1279,4 +1410,60 @@ fn a_cancelled_saml_sign_in_returns_to_the_login_page() {
         location_of(&resp),
         "/ui/realms/demo/login?error=federation_denied&return_to=%2Fui%2Faccount"
     );
+}
+
+#[test]
+fn a_saml_session_is_limited_by_the_providers_session_end() {
+    let hour = 3_600_000_000;
+    for (offset, refused) in [(Some(hour), false), (Some(-hour), true), (None, false)] {
+        let corp = corp_with(|_| {});
+        let idp = corp
+            .identity
+            .get_idp_by_name(&corp.realm_id, "corp")
+            .expect("read")
+            .expect("connector");
+        seed_saml_state(
+            corp.identity.as_ref(),
+            &corp.realm_id,
+            &idp.id,
+            "relay",
+            "_req",
+        );
+        let until = offset.map(|micros| SystemClock.now().add_micros(micros));
+        let session_end = until.map_or(String::new(), |until| {
+            let at = hearth::identity::federation::saml::authn_request::format_xsd_datetime(until);
+            format!(" SessionNotOnOrAfter=\"{at}\"")
+        });
+        let sp = "http://localhost:8420/ui/realms/demo";
+        let acs = format!("{sp}/federation/saml/acs");
+        let message = signed_saml_response_with(
+            &corp.key,
+            "_req",
+            [&acs, sp, CORP],
+            "limited@corp.example",
+            &session_end,
+        );
+        let resp = post_acs(&corp.app, &message, "relay", &[]);
+        assert_eq!(signs_in(&resp), !refused, "{offset:?}: {}", resp.status());
+        let user = corp
+            .identity
+            .get_user_by_email(&corp.realm_id, "limited@corp.example")
+            .expect("lookup");
+        if refused {
+            assert!(user.is_none(), "no account is left behind");
+            continue;
+        }
+        let page = hearth::core::PageRequest::new(0, 10);
+        let sessions = corp
+            .identity
+            .list_sessions_by_user(&corp.realm_id, user.expect("account").id(), &page)
+            .expect("sessions");
+        let hearth::identity::SignInMethod::FederatedBy(provider) = sessions.items[0].sign_in()
+        else {
+            panic!("{:?}", sessions.items[0].sign_in());
+        };
+        assert_eq!(provider.connector(), idp.id);
+        let seconds = |at: hearth::core::Timestamp| at.as_micros() / 1_000_000;
+        assert_eq!(provider.until().map(seconds), until.map(seconds));
+    }
 }

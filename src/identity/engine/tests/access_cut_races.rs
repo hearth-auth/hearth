@@ -777,7 +777,7 @@ fn a_renewal_during_a_sign_out_keeps_the_sign_in_and_its_apps_together() {
 }
 
 #[test]
-fn two_renewals_of_one_sign_in_at_once_do_not_share_the_browser() {
+fn of_two_renewals_of_one_sign_in_at_once_the_later_takes_the_browser() {
     let f = Fixture::new();
     let user = f.create(EMAIL).expect("user").id().clone();
     let browser = sign_in_over(&f.engine, &f.realm, &user, None);
@@ -791,16 +791,17 @@ fn two_renewals_of_one_sign_in_at_once_do_not_share_the_browser() {
     let late = sign_in_over(&f.engine, &f.realm, &user, Some(&browser));
     f.assert_hook_ran();
     let first = renewed.lock().expect("slot").clone().expect("renewed");
-    f.engine
-        .revoke_session(&f.realm, &late)
-        .expect("end the later one");
-
     let live = |session| {
         f.engine
             .get_session(&f.realm, session)
             .expect("read the session")
             .is_some()
     };
-    assert!(live(&first) && live(&app));
-    assert!(!live(&late));
+    assert!(!live(&first));
+    assert!(live(&late) && live(&app));
+
+    f.engine
+        .end_session(&f.realm, &late)
+        .expect("end the later one");
+    assert!(!live(&late) && !live(&app));
 }

@@ -2,9 +2,8 @@ use hearth_test_support::common;
 
 use hearth::core::{AgentId, RealmId, UserId};
 use hearth::identity::{
-    Agent, AgentCredentialKind, AgentOwner, AgentStatus, CreateAgentApiKeyRequest,
-    CreateAgentRequest, CreateRealmRequest, CreateUserRequest, IdentityEngine, IdentityError,
-    ListAgentsQuery, UpdateAgentRequest,
+    Agent, AgentOwner, AgentStatus, CreateAgentRequest, CreateRealmRequest, CreateUserRequest,
+    IdentityEngine, IdentityError, ListAgentsQuery, UpdateAgentRequest,
 };
 
 fn make_realm(identity: &dyn IdentityEngine) -> RealmId {
@@ -123,6 +122,7 @@ async fn agent_update_metadata() {
             &realm_id,
             agent.id(),
             &UpdateAgentRequest {
+                owner: None,
                 display_name: Some("Updated Name".to_string()),
                 description: Some("Updated description".to_string()),
                 capabilities: None,
@@ -508,279 +508,6 @@ async fn create_agent_respects_max_agents_quota() {
 }
 
 #[tokio::test]
-async fn agent_api_key_create_show_once() {
-    let harness = common::TestHarness::in_process().await.expect("harness");
-    let identity = harness.identity();
-    let realm_id = make_realm(identity);
-    let user_id = make_user(identity, &realm_id);
-    let agent = create_agent(identity, &realm_id, &user_id, "Key Holder");
-
-    let resp = identity
-        .create_agent_api_key(
-            &realm_id,
-            agent.id(),
-            &CreateAgentApiKeyRequest {
-                label: "primary".to_string(),
-            },
-            None,
-        )
-        .expect("create API key");
-
-    let key_hex = resp.plaintext_key.expose_once();
-    assert_eq!(
-        key_hex.len(),
-        64,
-        "API key must be 64 hex chars (256-bit entropy)"
-    );
-    assert!(
-        key_hex.chars().all(|c| c.is_ascii_hexdigit()),
-        "API key must be hex"
-    );
-
-    let cred = &resp.credential;
-    assert_eq!(cred.kind(), AgentCredentialKind::ApiKey);
-    assert_ne!(
-        cred.credential_hash(),
-        key_hex,
-        "hash must differ from plaintext"
-    );
-    assert!(!cred.is_revoked());
-
-    let expected_hash = {
-        use sha2::{Digest, Sha256};
-        let bytes = hex::decode(key_hex).expect("decode hex");
-        hex::encode(Sha256::digest(&bytes))
-    };
-    assert_eq!(
-        cred.credential_hash(),
-        expected_hash,
-        "stored hash must be SHA-256 of plaintext"
-    );
-}
-
-#[tokio::test]
-async fn agent_api_key_list_and_revoke() {
-    let harness = common::TestHarness::in_process().await.expect("harness");
-    let identity = harness.identity();
-    let realm_id = make_realm(identity);
-    let user_id = make_user(identity, &realm_id);
-    let agent = create_agent(identity, &realm_id, &user_id, "Multi-Key Agent");
-
-    let r1 = identity
-        .create_agent_api_key(
-            &realm_id,
-            agent.id(),
-            &CreateAgentApiKeyRequest { label: "k1".into() },
-            None,
-        )
-        .expect("key1");
-    let r2 = identity
-        .create_agent_api_key(
-            &realm_id,
-            agent.id(),
-            &CreateAgentApiKeyRequest { label: "k2".into() },
-            None,
-        )
-        .expect("key2");
-
-    let creds = identity
-        .list_agent_credentials(&realm_id, agent.id())
-        .expect("list");
-    assert_eq!(creds.len(), 2, "two credentials expected");
-    assert!(creds.iter().all(|c| !c.is_revoked()));
-
-    identity
-        .revoke_agent_credential(&realm_id, agent.id(), r1.credential.id(), None)
-        .expect("revoke");
-
-    let creds_after = identity
-        .list_agent_credentials(&realm_id, agent.id())
-        .expect("list after revoke");
-    let revoked: Vec<_> = creds_after.iter().filter(|c| c.is_revoked()).collect();
-    let active: Vec<_> = creds_after.iter().filter(|c| !c.is_revoked()).collect();
-    assert_eq!(revoked.len(), 1, "one revoked");
-    assert_eq!(active.len(), 1, "one active");
-    assert_eq!(active[0].id(), r2.credential.id());
-}
-
-#[tokio::test]
-async fn agent_api_key_verify_correct_key() {
-    let harness = common::TestHarness::in_process().await.expect("harness");
-    let identity = harness.identity();
-    let realm_id = make_realm(identity);
-    let user_id = make_user(identity, &realm_id);
-    let agent = create_agent(identity, &realm_id, &user_id, "Verify Agent");
-
-    let resp = identity
-        .create_agent_api_key(
-            &realm_id,
-            agent.id(),
-            &CreateAgentApiKeyRequest { label: "v".into() },
-            None,
-        )
-        .expect("create key");
-    let key_hex = resp.plaintext_key.expose_once().to_string();
-
-    let verified = identity
-        .verify_agent_api_key(&realm_id, agent.id(), &key_hex)
-        .expect("verify");
-    assert!(verified, "correct key must verify");
-}
-
-#[tokio::test]
-async fn agent_api_key_verify_wrong_key_fails() {
-    let harness = common::TestHarness::in_process().await.expect("harness");
-    let identity = harness.identity();
-    let realm_id = make_realm(identity);
-    let user_id = make_user(identity, &realm_id);
-    let agent = create_agent(identity, &realm_id, &user_id, "Verify Reject Agent");
-
-    identity
-        .create_agent_api_key(
-            &realm_id,
-            agent.id(),
-            &CreateAgentApiKeyRequest { label: "k".into() },
-            None,
-        )
-        .expect("create key");
-
-    let bad_key = "0".repeat(64);
-    let verified = identity
-        .verify_agent_api_key(&realm_id, agent.id(), &bad_key)
-        .expect("verify call");
-    assert!(!verified, "wrong key must not verify");
-}
-
-#[tokio::test]
-async fn agent_api_key_revoked_key_does_not_verify() {
-    let harness = common::TestHarness::in_process().await.expect("harness");
-    let identity = harness.identity();
-    let realm_id = make_realm(identity);
-    let user_id = make_user(identity, &realm_id);
-    let agent = create_agent(identity, &realm_id, &user_id, "Revoke Verify Agent");
-
-    let resp = identity
-        .create_agent_api_key(
-            &realm_id,
-            agent.id(),
-            &CreateAgentApiKeyRequest { label: "r".into() },
-            None,
-        )
-        .expect("create key");
-    let key_hex = resp.plaintext_key.expose_once().to_string();
-    let cred_id = resp.credential.id().clone();
-
-    identity
-        .revoke_agent_credential(&realm_id, agent.id(), &cred_id, None)
-        .expect("revoke");
-
-    let verified = identity
-        .verify_agent_api_key(&realm_id, agent.id(), &key_hex)
-        .expect("verify call");
-    assert!(!verified, "revoked key must not verify");
-}
-
-#[tokio::test]
-async fn agent_api_key_of_revoked_agent_does_not_verify() {
-    let harness = common::TestHarness::in_process().await.expect("harness");
-    let identity = harness.identity();
-    let realm_id = make_realm(identity);
-    let user_id = make_user(identity, &realm_id);
-    let agent = create_agent(identity, &realm_id, &user_id, "Revoked Agent Key");
-
-    let resp = identity
-        .create_agent_api_key(
-            &realm_id,
-            agent.id(),
-            &CreateAgentApiKeyRequest { label: "a".into() },
-            None,
-        )
-        .expect("create key");
-    let key_hex = resp.plaintext_key.expose_once().to_string();
-
-    identity
-        .revoke_agent(&realm_id, agent.id(), None)
-        .expect("revoke agent");
-
-    let result = identity.verify_agent_api_key(&realm_id, agent.id(), &key_hex);
-    assert!(
-        matches!(result, Err(IdentityError::AgentRevoked)),
-        "a revoked agent's key must not verify"
-    );
-}
-
-#[tokio::test]
-async fn agent_api_key_of_suspended_agent_does_not_verify() {
-    let harness = common::TestHarness::in_process().await.expect("harness");
-    let identity = harness.identity();
-    let realm_id = make_realm(identity);
-    let user_id = make_user(identity, &realm_id);
-    let agent = create_agent(identity, &realm_id, &user_id, "Suspended Agent Key");
-
-    let resp = identity
-        .create_agent_api_key(
-            &realm_id,
-            agent.id(),
-            &CreateAgentApiKeyRequest { label: "s".into() },
-            None,
-        )
-        .expect("create key");
-    let key_hex = resp.plaintext_key.expose_once().to_string();
-
-    identity
-        .suspend_agent(&realm_id, agent.id(), None)
-        .expect("suspend agent");
-
-    let result = identity.verify_agent_api_key(&realm_id, agent.id(), &key_hex);
-    assert!(
-        matches!(result, Err(IdentityError::AgentRevoked)),
-        "a suspended agent's key must not verify"
-    );
-}
-
-#[tokio::test]
-async fn delete_agent_purges_credentials() {
-    let harness = common::TestHarness::in_process().await.expect("harness");
-    let identity = harness.identity();
-    let realm_id = make_realm(identity);
-    let user_id = make_user(identity, &realm_id);
-    let agent = create_agent(identity, &realm_id, &user_id, "Doomed Agent");
-    let agent_id = agent.id().clone();
-
-    identity
-        .create_agent_api_key(
-            &realm_id,
-            &agent_id,
-            &CreateAgentApiKeyRequest { label: "k1".into() },
-            None,
-        )
-        .expect("k1");
-    identity
-        .create_agent_api_key(
-            &realm_id,
-            &agent_id,
-            &CreateAgentApiKeyRequest { label: "k2".into() },
-            None,
-        )
-        .expect("k2");
-
-    identity
-        .delete_agent(&realm_id, &agent_id, None)
-        .expect("delete agent");
-
-    let fetched = identity.get_agent(&realm_id, &agent_id).expect("get");
-    assert!(fetched.is_none(), "agent must be deleted");
-
-    let creds = identity
-        .list_agent_credentials(&realm_id, &agent_id)
-        .expect("list");
-    assert!(
-        creds.is_empty(),
-        "credentials must be purged on agent delete"
-    );
-}
-
-#[tokio::test]
 async fn delete_user_cascades_owned_agents() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
@@ -944,44 +671,6 @@ async fn agent_capability_bounds_enforced_on_update() {
 }
 
 #[tokio::test]
-async fn agent_credential_quota_enforced() {
-    let harness = common::TestHarness::in_process().await.expect("harness");
-    let identity = harness.identity();
-    let realm_id = make_realm(identity);
-    let user_id = make_user(identity, &realm_id);
-    let agent = create_agent(identity, &realm_id, &user_id, "Quota Agent");
-
-    for i in 0..25u32 {
-        identity
-            .create_agent_api_key(
-                &realm_id,
-                agent.id(),
-                &CreateAgentApiKeyRequest {
-                    label: format!("key-{i}"),
-                },
-                None,
-            )
-            .unwrap_or_else(|e| panic!("key {i} should succeed: {e:?}"));
-    }
-
-    match identity.create_agent_api_key(
-        &realm_id,
-        agent.id(),
-        &CreateAgentApiKeyRequest {
-            label: "key-overflow".to_string(),
-        },
-        None,
-    ) {
-        Err(IdentityError::QuotaExceeded {
-            resource: "agent_credentials",
-            ..
-        }) => {}
-        Err(e) => panic!("expected QuotaExceeded(agent_credentials), got {e:?}"),
-        Ok(_) => panic!("26th credential should have been rejected by quota"),
-    }
-}
-
-#[tokio::test]
 async fn agent_endpoints_require_auth() {
     std::env::set_var(
         "HEARTH_MASTER_KEY",
@@ -995,14 +684,12 @@ async fn agent_endpoints_require_auth() {
 
     let realm_hdr = uuid::Uuid::nil().to_string();
     let fake_agent_id = "agt_00000000000000000000000000000000";
-    let fake_cred_id = "agcr_00000000000000000000000000000000";
 
     let agent_get = format!("/v1/agents/{fake_agent_id}");
     let agent_patch = format!("/v1/agents/{fake_agent_id}");
     let agent_delete = format!("/v1/agents/{fake_agent_id}");
-    let cred_keys = format!("/v1/agents/{fake_agent_id}/credentials/keys");
-    let cred_list = format!("/v1/agents/{fake_agent_id}/credentials");
-    let cred_revoke = format!("/v1/agents/{fake_agent_id}/credentials/{fake_cred_id}");
+    let login = format!("/v1/agents/{fake_agent_id}/login");
+    let secret = format!("/v1/agents/{fake_agent_id}/login/secret");
     let agent_suspend = format!("/v1/agents/{fake_agent_id}/suspend");
     let agent_reactivate = format!("/v1/agents/{fake_agent_id}/reactivate");
     let agent_revoke = format!("/v1/agents/{fake_agent_id}/revoke");
@@ -1028,13 +715,13 @@ async fn agent_endpoints_require_auth() {
             Some(serde_json::json!({})),
         ),
         (&agent_delete, reqwest::Method::DELETE, None),
+        (&login, reqwest::Method::GET, None),
         (
-            &cred_keys,
-            reqwest::Method::POST,
-            Some(serde_json::json!({"label": "x"})),
+            &login,
+            reqwest::Method::PATCH,
+            Some(serde_json::json!({"scopes": []})),
         ),
-        (&cred_list, reqwest::Method::GET, None),
-        (&cred_revoke, reqwest::Method::DELETE, None),
+        (&secret, reqwest::Method::POST, None),
         (&agent_suspend, reqwest::Method::POST, None),
         (&agent_reactivate, reqwest::Method::POST, None),
         (&agent_revoke, reqwest::Method::POST, None),
@@ -1143,72 +830,6 @@ async fn m1_non_agent_token_claim_set_unchanged() {
     );
 }
 
-#[tokio::test]
-async fn agent_credential_audit_actor_attributed() {
-    use hearth::audit::{AuditAction, AuditQuery};
-
-    let harness = common::TestHarness::in_process().await.expect("harness");
-    let identity = harness.identity();
-    let audit = harness.audit();
-    let realm_id = make_realm(identity);
-    let caller_id = make_user(identity, &realm_id);
-    let agent = create_agent(identity, &realm_id, &caller_id, "Audit-Test Agent");
-
-    let resp = identity
-        .create_agent_api_key(
-            &realm_id,
-            agent.id(),
-            &CreateAgentApiKeyRequest {
-                label: "audit-test-key".to_string(),
-            },
-            Some(&caller_id),
-        )
-        .expect("create API key");
-    let cred_id = resp.credential.id().clone();
-
-    let events = audit
-        .query(&AuditQuery::for_realm(realm_id.clone()))
-        .expect("audit query");
-    let create_event = events
-        .iter()
-        .find(|e| e.action == AuditAction::AgentCredentialCreated)
-        .expect("AgentCredentialCreated event must be present");
-    assert_eq!(
-        create_event.actor,
-        caller_id.as_uuid().to_string(),
-        "credential-created actor must be the caller's user UUID"
-    );
-    assert_eq!(create_event.resource_type, "agent_credential");
-    assert_eq!(
-        create_event.resource_id,
-        cred_id.as_uuid().to_string(),
-        "credential-created resource_id must match the new credential"
-    );
-
-    identity
-        .revoke_agent_credential(&realm_id, agent.id(), &cred_id, Some(&caller_id))
-        .expect("revoke credential");
-
-    let events_after = audit
-        .query(&AuditQuery::for_realm(realm_id.clone()))
-        .expect("audit query after revoke");
-    let revoke_event = events_after
-        .iter()
-        .find(|e| e.action == AuditAction::AgentCredentialRevoked)
-        .expect("AgentCredentialRevoked event must be present");
-    assert_eq!(
-        revoke_event.actor,
-        caller_id.as_uuid().to_string(),
-        "credential-revoked actor must be the caller's user UUID"
-    );
-    assert_eq!(revoke_event.resource_type, "agent_credential");
-    assert_eq!(
-        revoke_event.resource_id,
-        cred_id.as_uuid().to_string(),
-        "credential-revoked resource_id must match the revoked credential"
-    );
-}
-
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
@@ -1313,48 +934,6 @@ async fn agent_rest_crud_positive_http() {
         "PATCH must update the display_name"
     );
 
-    let key_resp = auth(client.post(format!("{base}/v1/agents/{agent_id}/credentials/keys")))
-        .json(&serde_json::json!({ "label": "ci-key" }))
-        .send()
-        .await
-        .expect("create key request");
-    assert_eq!(
-        key_resp.status().as_u16(),
-        201,
-        "POST credentials/keys must return 201"
-    );
-    let key_body: serde_json::Value = key_resp.json().await.expect("key json");
-    assert!(
-        key_body["key"].as_str().is_some_and(|k| !k.is_empty()),
-        "issued API key must include a non-empty show-once secret"
-    );
-    let cred_id = key_body["credential"]["id"]
-        .as_str()
-        .expect("credential id")
-        .to_string();
-    assert_eq!(key_body["credential"]["kind"], "api_key");
-
-    let creds = auth(client.get(format!("{base}/v1/agents/{agent_id}/credentials")))
-        .send()
-        .await
-        .expect("list creds request");
-    assert_eq!(
-        creds.status().as_u16(),
-        200,
-        "GET credentials must return 200"
-    );
-    let creds_body: serde_json::Value = creds.json().await.expect("creds json");
-    let cred_items = creds_body["items"]
-        .as_array()
-        .or_else(|| creds_body.as_array())
-        .expect("credential list");
-    assert!(
-        cred_items
-            .iter()
-            .any(|c| c["id"] == serde_json::json!(cred_id)),
-        "credential list must include the issued key"
-    );
-
     let card = auth(client.get(format!("{base}/.well-known/agent.json?agent_id={agent_id}")))
         .send()
         .await
@@ -1369,6 +948,7 @@ async fn agent_rest_crud_positive_http() {
         card_body["name"], "Renamed Agent",
         "card reflects current name"
     );
+    assert_eq!(card_body["authentication"], serde_json::json!(["oauth2"]));
     assert!(
         card_body["capabilities"]
             .as_array()

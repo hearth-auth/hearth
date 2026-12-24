@@ -138,7 +138,7 @@ impl SstFiles {
             &path,
             |sink| {
                 for e in map {
-                    sink(e.key(), e.value())?;
+                    sink(e.key(), &e.value().load())?;
                 }
                 Ok(())
             },

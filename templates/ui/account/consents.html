@@ -40,9 +40,9 @@
         </svg>
       </div>
       {% endmatch %}
-      <div class="flex-1">
+      <div class="min-w-0 flex-1 break-words">
         <div class="flex items-center justify-between gap-3">
-          <h3 class="text-sm font-semibold text-ht-content-primary">{{ c.client_name }}</h3>
+          <h3 class="min-w-0 text-sm font-semibold text-ht-content-primary"><bdi>{{ c.client_name }}</bdi></h3>
           <form method="post" action="/ui/account/applications/{{ c.client_id }}/revoke" data-testid="revoke-consent-form">
             {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
             <button type="submit"
@@ -54,9 +54,9 @@
         {% if c.scopes.is_empty() %}
         <p class="mt-1 text-xs text-ht-content-muted">No scopes granted.</p>
         {% else %}
-        <ul class="mt-2 flex flex-wrap gap-1.5">
-          {% for s in c.scopes %}
-          <li class="rounded-full bg-ht-surface-base px-2 py-0.5 font-mono text-[11px] text-ht-content-secondary ring-1 ring-divider-subtle">{{ s }}</li>
+        <ul class="mt-2 space-y-2">
+          {% for scope in c.scopes %}
+          <li>{% include "ui/_scope.html" %}</li>
           {% endfor %}
         </ul>
         {% endif %}

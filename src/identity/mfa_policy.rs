@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-use crate::core::{ClientId, OrganizationId, PageRequest, RealmId, UserId, MAX_PAGE_LIMIT};
+use crate::core::{
+    ClientId, OrganizationId, PageRequest, PagedResult, RealmId, UserId, MAX_PAGE_LIMIT,
+};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::{IdentityEngine, RealmConfig};
+use crate::identity::second_factors::OfferedMethods;
+use crate::identity::{IdentityEngine, OAuthClient, Organization, Realm, RealmConfig};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -28,6 +31,47 @@ impl From<bool> for OrgMfaSetting {
 #[must_use]
 pub fn realm_requires_mfa(config: &RealmConfig) -> bool {
     config.mfa_required.0.unwrap_or(false)
+}
+
+#[must_use]
+pub fn mfa_can_be_met(methods: Option<&[String]>, passkey_required: bool) -> bool {
+    OfferedMethods::from_list(methods)
+        .set_up_for_mfa(passkey_required)
+        .is_some()
+}
+
+fn realm_can_meet_mfa(config: &RealmConfig) -> bool {
+    mfa_can_be_met(
+        config.mfa_methods.as_deref(),
+        config.webauthn_required.unwrap_or(false),
+    )
+}
+
+pub(super) fn check_org_requirement(
+    realm: &RealmConfig,
+    before: OrgMfaSetting,
+    after: OrgMfaSetting,
+) -> Result<(), IdentityError> {
+    check_new_requirement(realm, before.0, after.0)
+}
+
+pub(super) fn check_client_requirement(
+    realm: &RealmConfig,
+    before: MfaSetting,
+    after: MfaSetting,
+) -> Result<(), IdentityError> {
+    check_new_requirement(realm, before.0 == Some(true), after.0 == Some(true))
+}
+
+fn check_new_requirement(
+    realm: &RealmConfig,
+    before: bool,
+    after: bool,
+) -> Result<(), IdentityError> {
+    if after && !before && !realm_can_meet_mfa(realm) {
+        return Err(IdentityError::MfaCannotBeMet);
+    }
+    Ok(())
 }
 
 pub(super) fn effective_mfa_requirement(
@@ -93,28 +137,82 @@ pub(super) fn any_user_organization(
 }
 
 pub fn realms_with_mfa_off(engine: &dyn IdentityEngine) -> Result<Vec<String>, IdentityError> {
-    let mut off = Vec::new();
-    if let Some(system) = engine.get_realm(&keys::system_realm_id())? {
-        if !realm_requires_mfa(system.config()) {
-            off.push(keys::SYSTEM_REALM_NAME.to_string());
-        }
-    }
+    let system = engine.get_realm(&keys::system_realm_id())?;
+    let system_off = system.is_some_and(|realm| !realm_requires_mfa(realm.config()));
+    let mut off: Vec<String> = system_off
+        .then(|| keys::SYSTEM_REALM_NAME.to_string())
+        .into_iter()
+        .collect();
+    let named = names_where(
+        |page| engine.list_realms(page),
+        |realm| !realm_requires_mfa(realm.config()),
+        Realm::name,
+    )?;
+    off.extend(named);
+    Ok(off)
+}
+
+fn names_where<T>(
+    list: impl Fn(&PageRequest) -> Result<PagedResult<T>, IdentityError>,
+    matches: impl Fn(&T) -> bool,
+    name: impl Fn(&T) -> &str,
+) -> Result<Vec<String>, IdentityError> {
+    let found = all_where(list, matches)?;
+    Ok(found.iter().map(|item| name(item).to_string()).collect())
+}
+
+fn all_where<T>(
+    list: impl Fn(&PageRequest) -> Result<PagedResult<T>, IdentityError>,
+    matches: impl Fn(&T) -> bool,
+) -> Result<Vec<T>, IdentityError> {
+    let mut found = Vec::new();
     let mut offset = 0u64;
     loop {
-        let page = engine.list_realms(&PageRequest::new(offset, MAX_PAGE_LIMIT))?;
-        let n = page.items.len() as u64;
-        off.extend(
-            page.items
-                .iter()
-                .filter(|r| !realm_requires_mfa(r.config()))
-                .map(|r| r.name().to_string()),
-        );
-        if n == 0 || offset + n >= page.total {
-            break;
+        let page = list(&PageRequest::new(offset, MAX_PAGE_LIMIT))?;
+        let (n, total) = (page.items.len() as u64, page.total);
+        found.extend(page.items.into_iter().filter(|item| matches(item)));
+        if n == 0 || offset + n >= total {
+            return Ok(found);
         }
         offset += n;
     }
-    Ok(off)
+}
+
+#[derive(Debug)]
+pub struct UnmetMfaSettings {
+    pub realm: String,
+    pub organizations: Vec<String>,
+    pub applications: Vec<String>,
+}
+
+pub fn settings_no_method_can_meet(
+    engine: &dyn IdentityEngine,
+) -> Result<Vec<UnmetMfaSettings>, IdentityError> {
+    let realms = all_where(
+        |page| engine.list_realms(page),
+        |realm| !realm_can_meet_mfa(realm.config()),
+    )?;
+    let mut unmet = Vec::new();
+    for realm in realms {
+        let organizations = names_where(
+            |page| engine.list_organizations(realm.id(), page),
+            |org| org.config().mfa_required.0,
+            Organization::name,
+        )?;
+        let applications = names_where(
+            |page| engine.list_clients(realm.id(), page),
+            |client| client.mfa_required().0 == Some(true),
+            OAuthClient::client_name,
+        )?;
+        if !organizations.is_empty() || !applications.is_empty() {
+            unmet.push(UnmetMfaSettings {
+                realm: realm.name().to_string(),
+                organizations,
+                applications,
+            });
+        }
+    }
+    Ok(unmet)
 }
 
 #[cfg(test)]

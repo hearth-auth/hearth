@@ -13,7 +13,7 @@ use crate::identity::{IdentityError, StepUpError};
 
 use super::account::step_up::{self, ProofFields, StepUpView};
 use super::account::LAST_WAY_IN;
-use super::auth::{verify_csrf_form_field, UiSession};
+use super::auth::{last_realm_value, login_url_for_realm, verify_csrf_form_field, UiSession};
 use super::federation::audit_federation_unlinked;
 use super::handlers_common;
 use super::templates::render;
@@ -145,7 +145,9 @@ pub async fn unlink(
                 SignInChange::Unlinked,
             )
             .await;
-            Redirect::to(PAGE).into_response()
+            let realm = last_realm_value(&state.identity, &session.realm_id).await;
+            let sign_in = login_url_for_realm(Some(&realm));
+            Redirect::to(&format!("{sign_in}?notice=unlinked")).into_response()
         }
         Err(IdentityError::LastSignInMethod) => {
             let why = Some(LAST_WAY_IN.to_string());

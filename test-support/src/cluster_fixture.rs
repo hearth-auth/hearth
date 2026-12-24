@@ -77,11 +77,13 @@ pub struct ThreeNodes {
     ca_path: PathBuf,
     spare_certs: BTreeMap<u64, (PathBuf, PathBuf)>,
     identity_rows: bool,
+    read_lag_threshold_ms: u64,
     tempdir: TempDir,
 }
 
 const VOTERS: RangeInclusive<u64> = 1..=3;
 const SPARES: RangeInclusive<u64> = 4..=5;
+const READS_STAY_OPEN_MS: u64 = 30_000;
 
 pub const CLUSTER_KEK: [u8; 32] = [0x4B; 32];
 
@@ -93,6 +95,7 @@ async fn start_node(
     (cert, key): (PathBuf, PathBuf),
     kek: Option<[u8; 32]>,
     peers: Vec<PeerConfig>,
+    read_lag_threshold_ms: u64,
 ) -> Node {
     let data_dir = dir.join(format!("node-{id}-data"));
     std::fs::create_dir_all(&data_dir).expect("create data dir");
@@ -104,7 +107,7 @@ async fn start_node(
         tls_cert_path: cert.clone(),
         tls_key_path: key.clone(),
         tls_ca_cert_path: ca.to_path_buf(),
-        read_lag_threshold_ms: Some(30_000),
+        read_lag_threshold_ms: Some(read_lag_threshold_ms),
         write_timeout_ms: None,
         experimental_opt_in: true,
         join_existing: false,
@@ -167,7 +170,12 @@ fn copy_dir(src: &Path, dst: &Path) {
 
 impl ThreeNodes {
     pub async fn start() -> Self {
-        Self::form(tempfile::tempdir().expect("tempdir")).await
+        Self::start_with_read_lag_threshold(READS_STAY_OPEN_MS).await
+    }
+
+    pub async fn start_with_read_lag_threshold(read_lag_threshold_ms: u64) -> Self {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        Self::form(tempdir, read_lag_threshold_ms).await
     }
 
     pub async fn start_on_seeded_store(
@@ -187,10 +195,10 @@ impl ThreeNodes {
             }
         })
         .await;
-        Self::form(tempdir).await
+        Self::form(tempdir, READS_STAY_OPEN_MS).await
     }
 
-    async fn form(tempdir: TempDir) -> Self {
+    async fn form(tempdir: TempDir, read_lag_threshold_ms: u64) -> Self {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let all = usize::try_from(*SPARES.end()).expect("spare count fits usize");
         let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), all);
@@ -209,6 +217,7 @@ impl ThreeNodes {
                 (cert, key),
                 Some(CLUSTER_KEK),
                 vec![],
+                read_lag_threshold_ms,
             )
             .await;
             members.insert(
@@ -239,6 +248,7 @@ impl ThreeNodes {
             ca_path,
             spare_certs: leaf_certs,
             identity_rows: false,
+            read_lag_threshold_ms,
             tempdir,
         }
     }
@@ -266,6 +276,7 @@ impl ThreeNodes {
             (cert, key),
             kek,
             vec![],
+            self.read_lag_threshold_ms,
         )
         .await;
         listening(&node.addr).await;
@@ -371,6 +382,7 @@ impl ThreeNodes {
             (cert, key),
             kek,
             peers,
+            self.read_lag_threshold_ms,
         )
         .await;
         self.nodes.push(node);

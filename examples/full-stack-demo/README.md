@@ -80,8 +80,10 @@ Built. Source lives in `frontend/`.
 ```bash
 cd frontend
 cp .env.example .env
-# Edit .env — paste the realm UUID printed by demo.sh into VITE_REALM_ID.
+# .env.example already sets VITE_REALM_SLUG=demo; the SDK addresses the realm
+# by that name, so there is no realm UUID to paste.
 npm install
+npm install --prefix ../../../sdks/typescript   # the app uses the SDK's sources
 npm run dev     # http://localhost:5173
 ```
 
@@ -110,7 +112,7 @@ and enforces `content.*` permissions using the `hearth-go` SDK.
 
 ```bash
 cd backend
-cp .env.example .env   # fill in HEARTH_URL and REALM_ID
+cp .env.example .env   # fill in HEARTH_URL and REALM_SLUG
 go run .               # http://localhost:8421
 ```
 

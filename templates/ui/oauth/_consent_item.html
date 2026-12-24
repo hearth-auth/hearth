@@ -1,0 +1,5 @@
+<li class="break-words text-[13px] text-ht-content-secondary" data-item="{{ item.name }}">
+  <code class="font-mono text-ht-content-primary">{{ item.name }}</code>
+  {% if !item.detail.is_empty() %}<span class="ml-1 text-ht-content-muted"><bdi>{{ item.detail }}</bdi></span>{% endif %}
+  {% if item.is_new %}<span class="ml-2 rounded-full bg-warning/[0.12] px-2 py-0.5 text-[11px] font-medium text-warning-fg">New</span>{% endif %}
+</li>

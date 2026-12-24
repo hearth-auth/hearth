@@ -3,8 +3,10 @@ package hearth
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 // MiddlewareConfig configures a RequirePermission middleware factory.
@@ -135,6 +137,19 @@ func RequirePermission(c *Client, permission string, cfg MiddlewareConfig) func(
 		unauth(w, r)
 	}
 
+	// logMisconfig logs a construction-time client misconfiguration at most
+	// once per middleware instance: the same error recurs on every request, so
+	// logging each one would only be noise.
+	var cfgLogOnce sync.Once
+	logMisconfig := func(err error) {
+		cfgLogOnce.Do(func() {
+			slog.Error("hearth: the middleware client is misconfigured; requests fail until it is fixed", "err", err)
+		})
+	}
+	serverError := func(w http.ResponseWriter) {
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+	}
+
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			token := extract(r)
@@ -147,6 +162,10 @@ func RequirePermission(c *Client, permission string, cfg MiddlewareConfig) func(
 			}
 			if err != nil {
 				status, value := RefusalResponse(err)
+				var cfgErr *ConfigurationError
+				if errors.As(err, &cfgErr) {
+					logMisconfig(err)
+				}
 				var rae *RequiredActionError
 				switch {
 				case status == http.StatusServiceUnavailable:
@@ -157,6 +176,17 @@ func RequirePermission(c *Client, permission string, cfg MiddlewareConfig) func(
 				default:
 					challenge(w, r, value)
 				}
+				return
+			}
+
+			// A construction-time misconfiguration (a realm UUID, a realm that
+			// disagrees with the address) is the operator's fault. In embedded
+			// mode it already surfaced above as a 5xx; the network-backed modes
+			// reach here with it unreported, so answer 5xx rather than let it
+			// read as a denial.
+			if c.configErr != nil {
+				logMisconfig(c.configErr)
+				serverError(w)
 				return
 			}
 
@@ -192,10 +222,20 @@ func RequirePermission(c *Client, permission string, cfg MiddlewareConfig) func(
 				claims = claims.withLiveRBAC(resp)
 
 			case ModeDecision:
-				// CheckPermission is fail-closed: network errors return Allowed=false.
-				resp, _ := c.CheckPermission(r.Context(), token, CheckPermissionRequest{
+				// CheckPermission is fail-closed on transient errors (network,
+				// 5xx): they come back as Allowed=false and deny below. A
+				// construction-time misconfiguration (a realm UUID, a realm that
+				// disagrees with the address) comes back as an error — that is
+				// not a decision, so answer 5xx and log it (once) rather than
+				// deny every user as 403.
+				resp, derr := c.CheckPermission(r.Context(), token, CheckPermissionRequest{
 					Permission: permission,
 				})
+				if derr != nil {
+					logMisconfig(derr)
+					serverError(w)
+					return
+				}
 				allowed = resp != nil && resp.Allowed
 
 			default:

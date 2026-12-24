@@ -30,12 +30,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 mod filtered_lists;
+mod import_resume;
 mod refresh_races;
 
 mod aat_chain_links;
 mod aat_derive_expiry;
 mod act_chain_ceiling;
 mod approval_expiry;
+mod delegated_checks;
 mod delegation_audit_required;
 mod delegation_revoke_race;
 
@@ -60,6 +62,7 @@ mod migration_user_walk;
 mod par_consume_race;
 mod password_email;
 mod refresh_durable_write;
+mod replaced_secrets;
 mod retiring_key_import_kid;
 mod revocation_reload_races;
 mod rotation_atomicity;
@@ -89,7 +92,9 @@ mod locks_after_a_panic;
 mod login_rate_limit;
 mod mfa_verification;
 mod password_auth;
+mod provider_sessions;
 mod realm_lifecycle;
+mod realm_move;
 mod realm_restore;
 mod scim_external_ids;
 mod scim_write_races;
@@ -101,7 +106,12 @@ mod validate_and_introspect;
 struct NeverPwnedStub;
 
 impl HibpTransport for NeverPwnedStub {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
         Ok(String::new())
     }
 }
@@ -228,7 +238,9 @@ impl StorageEngine for GatedStorage {
         start: &[u8],
         end: &[u8],
     ) -> Result<Vec<crate::storage::ScanEntry>, crate::storage::StorageError> {
-        self.inner.scan(realm_id, start, end)
+        let rows = self.inner.scan(realm_id, start, end)?;
+        self.gate.maybe_trip(start);
+        Ok(rows)
     }
 
     fn list_realms(&self) -> Result<Vec<crate::core::RealmId>, crate::storage::StorageError> {
@@ -848,4 +860,102 @@ mod rate_limit_property {
             );
         }
     }
+}
+
+fn grant_unchecked(rbac: &dyn crate::rbac::RbacEngine, grant: &crate::rbac::UserPermissionGrant) {
+    rbac.seed_user_permission_unchecked(&grant.realm_id, grant)
+        .expect("grant");
+}
+
+fn deployer(engine: &EmbeddedIdentityEngine, realm: &RealmId) -> UserId {
+    let user = engine
+        .create_user(
+            realm,
+            &CreateUserRequest {
+                email: format!("{}@example.com", uuid::Uuid::new_v4()),
+                display_name: "Deployer".to_string(),
+                ..CreateUserRequest::default()
+            },
+        )
+        .expect("user")
+        .id()
+        .clone();
+    let role = engine
+        .rbac
+        .create_role(
+            realm,
+            &crate::rbac::CreateRoleRequest {
+                name: format!("deployer-{}", uuid::Uuid::new_v4()),
+                permissions: vec![
+                    crate::rbac::Permission::new("tool.deploy.invoke_with_approval").unwrap(),
+                ],
+                ..crate::rbac::CreateRoleRequest::default()
+            },
+        )
+        .expect("role");
+    engine
+        .rbac
+        .assign_role(
+            realm,
+            &crate::rbac::AssignRoleRequest {
+                subject: crate::rbac::Subject::User(user.clone()),
+                role_id: role.id,
+                scope: crate::rbac::Scope::Realm,
+                assigned_by: None,
+            },
+        )
+        .expect("assignment");
+    user
+}
+
+fn delegated_claims(
+    realm: &RealmId,
+    user: &UserId,
+    agent: &crate::core::AgentId,
+    issued_at: i64,
+) -> crate::identity::TokenClaims {
+    serde_json::from_value(serde_json::json!({
+        "sub": user.to_string(),
+        "iss": "https://hearth.test",
+        "aud": "hearth",
+        "exp": i64::MAX / 2_000_000,
+        "iat": issued_at,
+        "sid": "none",
+        "tid": realm.as_uuid().to_string(),
+        "token_type": "access",
+        "scope": "tool.deploy.invoke_with_approval",
+        "permissions": ["tool.deploy.invoke_with_approval"],
+        "act": {"sub": crate::core::TokenSubject::Agent(agent.clone()).to_string()},
+    }))
+    .expect("claims")
+}
+
+fn deploy_call() -> crate::identity::ToolCall {
+    crate::identity::ToolCall {
+        tool: "deploy".to_string(),
+        action: "invoke".to_string(),
+        parameters: crate::identity::CallParameters::default(),
+    }
+}
+
+fn ask_for_approval(
+    engine: &EmbeddedIdentityEngine,
+    realm: &RealmId,
+    agent: &crate::core::AgentId,
+    expires_in_secs: Option<i64>,
+) -> String {
+    let input = crate::identity::CreateApprovalRequestInput {
+        call: deploy_call(),
+        context: None,
+        expires_in_secs,
+    };
+    let claims = delegated_claims(realm, &deployer(engine, realm), agent, 1);
+    engine
+        .create_approval_request(realm, &claims, &input)
+        .expect("create approval request")
+        .request_id
+}
+
+fn some_agent_admin() -> crate::identity::ApprovalDecider {
+    crate::identity::ApprovalDecider::AgentAdmin(UserId::generate())
 }

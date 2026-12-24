@@ -18,12 +18,12 @@ pub use response::{
     BearerConfirmation, ResponseBuilder, SamlResponse,
 };
 pub use signature::{
-    sign_element, split_pem_certificates, validate_idp_certificate_bundle,
-    validate_signing_cert_pem, verify_signed_element, verify_signed_element_with_any,
-    SignedElement,
+    certificate_expiry_notices, sign_element, split_pem_certificates,
+    validate_idp_certificate_bundle, validate_signing_cert_pem, verify_signed_element,
+    verify_signed_element_with_any, SignedElement,
 };
 pub use sp::{SamlSpOutcome, SamlSpService};
 pub use types::{
     AttributeMap, SamlIdpConfig, SamlNameIdFormat, SamlStateBag, SAML_ASSERTION_SENTINEL_SKEW_SECS,
-    SAML_STATE_MAX_PER_REALM, SAML_STATE_TTL_SECS,
+    SAML_STATE_TTL_SECS,
 };

@@ -11,16 +11,14 @@ use serde::Deserialize;
 use crate::abuse::runtime::PreAuthVerdict;
 use crate::audit::Actor;
 use crate::core::FormSecret;
-use crate::identity::Realm;
 use crate::identity::{
     admin_gate, gate, CleartextPassword, IdentityError, KdfGateError, SessionContext,
 };
+use crate::identity::{Realm, User};
 use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::{build_session_context, PeerAddr};
 
-use super::super::auth::{
-    issue_auth_cookies, issue_mfa_pending_cookie, sanitize_return_to, IssuedCookies,
-};
+use super::super::auth::{issue_auth_cookies, issue_mfa_pending_cookie, sanitize_return_to};
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
 use super::dashboard::append_cookie;
@@ -63,7 +61,6 @@ pub(super) struct LoginTemplate {
     show_totp: bool,
     totp_action: String,
     recovery_code_url: String,
-    resend_verification_url: Option<String>,
     pub(super) new_magic_link_url: Option<String>,
     reload_url: Option<String>,
     federation_buttons: Vec<FederationButton>,
@@ -126,7 +123,6 @@ impl LoginTemplate {
             show_totp: false,
             totp_action: "/ui/mfa-challenge".to_string(),
             recovery_code_url: "/ui/mfa-recovery".to_string(),
-            resend_verification_url: None,
             new_magic_link_url: None,
             reload_url: None,
             federation_buttons: Vec::new(),
@@ -151,12 +147,16 @@ pub struct LoginQuery {
     pub return_to: Option<String>,
     pub locale: Option<String>,
     pub error: Option<String>,
+    pub notice: Option<String>,
 }
 
 fn sign_in_error_text(code: &str) -> Option<String> {
     let text = match code {
         "federation_denied" => "The sign-in was cancelled, or your provider refused it.",
         "federation_failed" => "The sign-in with your provider did not finish. Try again.",
+        "federation_not_allowed" => {
+            "This service does not allow sign-in with a provider. Use another way to sign in."
+        }
         "federation_account_blocked" => {
             "You cannot sign in with this account. Ask an administrator."
         }
@@ -242,6 +242,11 @@ async fn login_form_impl(
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
     tmpl.federation_buttons = federation_buttons;
+    if query.notice.as_deref() == Some("unlinked") {
+        tmpl.flash = Some(Flash::success(
+            "The account is unlinked. You are signed out on all devices. Sign in again.",
+        ));
+    }
 
     let secure = state.is_secure_request(&headers);
     let (csrf_value, fresh_cookie) =
@@ -279,6 +284,9 @@ pub(in crate::protocol::web) async fn federation_buttons_for(
     action_prefix: &str,
     return_to: Option<&str>,
 ) -> Vec<FederationButton> {
+    if !super::super::federation::providers_allowed(state, realm_id).await {
+        return Vec::new();
+    }
     let idps = match state.identity.list_idps(realm_id).await {
         Ok(v) => v,
         Err(e) => {
@@ -497,6 +505,29 @@ impl LoginRenderCtx {
     }
 }
 
+async fn send_new_verification_link(
+    state: &Arc<WebState>,
+    realm: &Realm,
+    user: &User,
+    action_prefix: &str,
+) {
+    match state
+        .identity
+        .request_verification_link(realm.id(), user.id(), false)
+        .await
+    {
+        Ok(Some(token)) => super::register::send_verification_email_off_path(
+            state,
+            realm,
+            user.email().to_string(),
+            &token,
+            &format!("{action_prefix}/verify-email"),
+        ),
+        Ok(None) | Err(IdentityError::RateLimited) => {}
+        Err(e) => tracing::warn!(error = %e, "login: no verification mail sent"),
+    }
+}
+
 struct PreparedLogin {
     realm: Realm,
     render_ctx: LoginRenderCtx,
@@ -689,11 +720,9 @@ fn check_login_request_allowed(
         }
     }
 
-    if let Some(ref methods) = realm.config().allowed_auth_methods {
-        if !methods.iter().any(|m| m == "password") {
-            tracing::warn!(realm = %realm.id(), "login: password auth blocked by realm policy");
-            return Err(render_ctx.generic_error(email));
-        }
+    if !realm.config().allows_auth_method("password") {
+        tracing::warn!(realm = %realm.id(), "login: password auth blocked by realm policy");
+        return Err(render_ctx.generic_error(email));
     }
     Ok(())
 }
@@ -735,9 +764,10 @@ async fn login_finish(
     }
 
     if user.status() == crate::identity::UserStatus::PendingVerification {
+        send_new_verification_link(&state, &realm, &user, &render_ctx.action_prefix).await;
         return render_ctx.error_page(
-            "Your email is not verified yet. Check your inbox (or the server \
-             logs) for the verification link and click it before signing in.",
+            "Your email is not verified yet. Open the link in our latest mail, then sign in. \
+             We send a new link with your sign-in, at most once an hour.",
             StatusCode::FORBIDDEN,
             Some(&email),
         );
@@ -959,17 +989,14 @@ async fn start_login_session(
         .await
     {
         Ok(session) => {
-            let IssuedCookies {
-                session_cookie,
-                csrf_cookie,
-            } = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
+            let cookies =
+                issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
 
             state.set_current_realm(realm.id().clone());
 
             let location = render_ctx.return_to.as_deref().unwrap_or("/ui");
             let mut response = Redirect::to(location).into_response();
-            append_cookie(&mut response, &session_cookie);
-            append_cookie(&mut response, &csrf_cookie);
+            cookies.append_to(&mut response, secure);
             append_cookie(
                 &mut response,
                 &super::auth::last_realm_cookie(

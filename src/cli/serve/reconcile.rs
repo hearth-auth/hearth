@@ -2,11 +2,19 @@ use std::sync::Arc;
 
 use tracing::{error, info, warn};
 
-use hearth::config::reconcile::{MigrationHistoryRecord, OrphanRecord};
-use hearth::config::{Config, RealmYamlConfig};
+use hearth::config::reconcile::{
+    Applied, MigrationHistoryRecord, MigrationHistoryStatus, OrphanRecord,
+};
+use hearth::config::Config;
+use hearth::identity::migration::cross_realm::{
+    CrossRealmMigrationError, CrossRealmMigrationReport,
+};
+use hearth::identity::IdentityError;
 
+use super::cluster_file::{not_applied, ClusterFile, Turn};
 use super::identity::Engines;
 use super::storage::NodeStorage;
+use crate::cli::config_cmd::{is_cluster_node, migration_source, unfinished_moves};
 use crate::cli::rbac::log_orphaned_references;
 use crate::cli::startup_panel::log_verbose_startup_diagnostics;
 
@@ -20,8 +28,30 @@ pub(super) async fn reconcile_config(
     node: &NodeStorage,
     engines: &mut Engines<'_>,
     verbose: bool,
+    cluster_file: Option<&ClusterFile>,
 ) -> Result<Reconciled, Box<dyn std::error::Error>> {
-    apply_config_diff(config, node, engines)?;
+    let turn = match cluster_file {
+        Some(file) => file.turn_at_start().await,
+        None => Turn::Apply,
+    };
+    let apply = || match refused_moves(config, node, engines) {
+        Some(moves) => Ok(Err(vec![moves])),
+        None => apply_config_diff(config, node, engines),
+    };
+    let applied = match cluster_file {
+        _ if turn != Turn::Apply => false,
+        Some(file) => file
+            .apply_at_start(|| apply().unwrap_or_else(|e| Err(vec![e])))
+            .is_ok(),
+        None => {
+            let applied = apply()
+                .map_err(|e| not_applied(&[e]))?
+                .inspect_err(|parts| error!("{}", not_applied(parts)));
+            node.config_status
+                .set(applied.as_ref().err().map_or(&[], Vec::as_slice));
+            applied.is_ok()
+        }
+    };
 
     engines
         .window
@@ -40,6 +70,8 @@ pub(super) async fn reconcile_config(
         Err(e) => warn!(error = %e, "could not list realms for the MFA policy check"),
     }
 
+    warn_about_unmet_mfa(engines.identity.as_ref());
+
     if let Err(e) =
         hearth::config::reconcile::warn_about_unfinished_realms(engines.identity.as_ref())
     {
@@ -51,32 +83,22 @@ pub(super) async fn reconcile_config(
         engines.rbac.as_ref(),
     );
 
-    let current_snapshot = hearth::config::ConfigSnapshot::from_config(config, node.clock.now());
-    match hearth::config::reconcile::save_snapshot(node.storage.as_ref(), &current_snapshot) {
-        Ok(()) => {}
-        Err(e) => {
-            error!(error = %e, "failed to persist config snapshot; next startup will treat config as unchanged");
-        }
+    if applied {
+        finish_apply(config, node, engines);
     }
-
-    if config.demo.enabled {
-        let ie = Arc::clone(&engines.identity);
-        let demo_config = config.clone();
-        tokio::task::spawn_blocking(move || {
-            hearth::config::reconcile::seed_demo_realms(ie.as_ref(), &demo_config);
-        });
-    }
-
-    run_realm_migrations(config, node, engines);
 
     log_orphaned_references(engines.identity.as_ref(), engines.rbac.as_ref(), config);
 
-    let orphaned_realms = hearth::config::reconcile::detect_orphaned_realms(
-        engines.identity.as_ref(),
-        config,
-        node.storage.as_ref(),
-        node.clock.now(),
-    );
+    let orphaned_realms = if matches!(turn, Turn::Apply | Turn::Applied | Turn::Retry) {
+        hearth::config::reconcile::detect_orphaned_realms(
+            engines.identity.as_ref(),
+            config,
+            node.storage.as_ref(),
+            node.clock.now(),
+        )
+    } else {
+        Vec::new()
+    };
 
     warn_about_system_sourced_policies(engines);
 
@@ -95,11 +117,40 @@ pub(super) async fn reconcile_config(
     })
 }
 
+fn refused_moves(config: &Config, node: &NodeStorage, engines: &Engines<'_>) -> Option<String> {
+    if !is_cluster_node(config) {
+        return None;
+    }
+    let moves = unfinished_moves(config, engines.identity.as_ref(), node.storage.as_ref())?;
+    Some(format!("nothing was changed: {moves}"))
+}
+
+fn finish_apply(config: &Config, node: &NodeStorage, engines: &Engines<'_>) {
+    let current_snapshot = hearth::config::ConfigSnapshot::from_config(config, node.clock.now());
+    if let Err(e) =
+        hearth::config::reconcile::save_snapshot(node.storage.as_ref(), &current_snapshot)
+    {
+        error!(error = %e, "failed to persist config snapshot; next startup will treat config as unchanged");
+    }
+
+    if config.demo.enabled {
+        let ie = Arc::clone(&engines.identity);
+        let demo_config = config.clone();
+        tokio::task::spawn_blocking(move || {
+            hearth::config::reconcile::seed_demo_realms(ie.as_ref(), &demo_config);
+        });
+    }
+
+    if !is_cluster_node(config) {
+        run_realm_migrations(config, node, engines);
+    }
+}
+
 fn apply_config_diff(
     config: &Config,
     node: &NodeStorage,
     engines: &Engines<'_>,
-) -> Result<(), String> {
+) -> Result<Applied, String> {
     let prev_snapshot = match hearth::config::reconcile::load_snapshot(node.storage.as_ref()) {
         Ok(snap) => snap,
         Err(e) => {
@@ -127,10 +178,7 @@ fn apply_config_diff(
         config,
         engines.identity.as_ref(),
         engines.rbac.as_ref(),
-        engines.audit.as_ref(),
-    )
-    .err()
-    .map(|e| e.to_string());
+    );
 
     let realms = match hearth::config::reconcile::reconcile_realms(
         engines.identity.as_ref(),
@@ -151,29 +199,48 @@ fn apply_config_diff(
                     "realm reconciliation complete"
                 );
             }
-            None
+            report.left_out
         }
-        Err(e) => Some(e.to_string()),
+        Err(e) => parts_of(e)?,
     };
-    not_applied(config, changes, realms)
+    let mut parts = changes.map_or_else(parts_of, |()| Ok(Vec::new()))?;
+    parts.extend(realms);
+    parts.sort();
+    parts.dedup();
+    Ok(if parts.is_empty() { Ok(()) } else { Err(parts) })
 }
 
-fn not_applied(
-    config: &Config,
-    changes: Option<String>,
-    realms: Option<String>,
-) -> Result<(), String> {
-    let e = match (changes, realms) {
-        (None, None) => return Ok(()),
-        (Some(e), None) | (None, Some(e)) => e,
-        (Some(changes), Some(realms)) if realms.contains(&changes) => realms,
-        (Some(changes), Some(realms)) => format!("{changes}; {realms}"),
-    };
-    if config.cluster.is_none() {
-        return Err(format!("hearth.yaml could not be applied: {e}"));
+fn parts_of(error: IdentityError) -> Result<Vec<String>, String> {
+    match error {
+        IdentityError::ConfigNotApplied { parts } => Ok(parts),
+        other => Err(other.to_string()),
     }
-    error!(error = e, "hearth.yaml could not be applied on this node");
-    Ok(())
+}
+
+fn first_names(names: &[String]) -> String {
+    const SHOWN: usize = 20;
+    match names.len().checked_sub(SHOWN) {
+        None | Some(0) => names.join(", "),
+        Some(more) => format!("{} and {more} more", names[..SHOWN].join(", ")),
+    }
+}
+
+pub(crate) fn warn_about_unmet_mfa(identity: &dyn hearth::identity::IdentityEngine) {
+    match hearth::identity::settings_no_method_can_meet(identity) {
+        Ok(realms) => {
+            for unmet in realms {
+                warn!(
+                    realm = %unmet.realm,
+                    organizations = %first_names(&unmet.organizations),
+                    applications = %first_names(&unmet.applications),
+                    "these organizations and applications require MFA, but no method in \
+                     mfa_methods of the realm satisfies it: nobody can meet the requirement. \
+                     Allow totp or webauthn in hearth.yaml, or switch the requirement off."
+                );
+            }
+        }
+        Err(e) => warn!(error = %e, "could not check the MFA requirements of organizations"),
+    }
 }
 
 fn warn_about_system_sourced_policies(engines: &Engines<'_>) {
@@ -265,7 +332,6 @@ fn run_realm_migrations(config: &Config, node: &NodeStorage, engines: &Engines<'
             let migrate_cfg = realm_cfg.migrate.clone().unwrap_or_default();
             let opts = hearth::identity::migration::cross_realm::CrossRealmMigrateOptions {
                 move_semantics,
-                users: migrate_cfg.users,
                 orgs: migrate_cfg.orgs,
                 on_conflict: migrate_cfg.on_conflict,
             };
@@ -282,20 +348,17 @@ fn run_realm_migrations(config: &Config, node: &NodeStorage, engines: &Engines<'
                 src_slug,
                 &opts,
             ) {
+                Ok(report) if report.already_completed => {}
                 Ok(report) => {
                     info!(
                         src_slug,
                         dst_realm = %dst_slug,
                         migrated = report.migrated,
                         skipped = report.skipped,
+                        failed = report.failed,
                         role_assignments_translated = report.role_assignments_translated,
-                        "cross-realm migration complete"
+                        "cross-realm migration finished"
                     );
-                    let status = if report.skipped > 0 {
-                        hearth::config::reconcile::MigrationHistoryStatus::CompletedWithSkips
-                    } else {
-                        hearth::config::reconcile::MigrationHistoryStatus::Completed
-                    };
                     hearth::config::reconcile::write_migration_history(
                         node.storage.as_ref(),
                         &hearth::config::reconcile::MigrationHistoryRecord {
@@ -303,15 +366,15 @@ fn run_realm_migrations(config: &Config, node: &NodeStorage, engines: &Engines<'
                             destination_slug: dst_slug.clone(),
                             move_semantics,
                             users_migrated: report.migrated,
-                            users_skipped: report.skipped,
+                            users_skipped: report.left_in_source(),
                             role_assignments_translated: report.role_assignments_translated,
                             completed_at: now,
-                            status,
+                            status: migration_status(&report),
                             conflict_emails: Vec::new(),
                         },
                     );
                 }
-                Err(conflict_err) => {
+                Err(CrossRealmMigrationError::Conflict(conflict_err)) => {
                     error!(error = %conflict_err, "cross-realm migration conflict; refusing to start");
                     hearth::config::reconcile::write_migration_history(
                         node.storage.as_ref(),
@@ -323,10 +386,14 @@ fn run_realm_migrations(config: &Config, node: &NodeStorage, engines: &Engines<'
                             users_skipped: 0,
                             role_assignments_translated: 0,
                             completed_at: now,
-                            status: hearth::config::reconcile::MigrationHistoryStatus::Failed,
+                            status: MigrationHistoryStatus::Failed,
                             conflict_emails: conflict_err.emails.clone(),
                         },
                     );
+                    std::process::exit(1);
+                }
+                Err(e) => {
+                    error!(error = %e, "cross-realm migration cannot run; refusing to start");
                     std::process::exit(1);
                 }
             }
@@ -334,11 +401,13 @@ fn run_realm_migrations(config: &Config, node: &NodeStorage, engines: &Engines<'
     }
 }
 
-fn migration_source(realm_cfg: &RealmYamlConfig) -> Option<(&str, bool)> {
-    match (&realm_cfg.migrate_from, &realm_cfg.copy_from) {
-        (Some(src), _) => Some((src.as_str(), true)),
-        (None, Some(src)) => Some((src.as_str(), false)),
-        (None, None) => None,
+fn migration_status(report: &CrossRealmMigrationReport) -> MigrationHistoryStatus {
+    if report.failed > 0 {
+        MigrationHistoryStatus::Failed
+    } else if report.skipped > 0 {
+        MigrationHistoryStatus::CompletedWithSkips
+    } else {
+        MigrationHistoryStatus::Completed
     }
 }
 
@@ -366,6 +435,23 @@ mod tests {
             migration_source(&realm(None, Some("old"))),
             Some(("old", false))
         );
+    }
+
+    #[test]
+    fn a_migration_with_a_failed_user_is_recorded_as_failed() {
+        let status = |failed, skipped| {
+            migration_status(&CrossRealmMigrationReport {
+                failed,
+                skipped,
+                ..Default::default()
+            })
+        };
+        assert!(matches!(status(1, 1), MigrationHistoryStatus::Failed));
+        assert!(matches!(
+            status(0, 1),
+            MigrationHistoryStatus::CompletedWithSkips
+        ));
+        assert!(matches!(status(0, 0), MigrationHistoryStatus::Completed));
     }
 
     #[test]

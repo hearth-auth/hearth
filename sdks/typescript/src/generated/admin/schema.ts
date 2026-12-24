@@ -289,7 +289,7 @@ export interface paths {
         };
         /**
          * Raft cluster status
-         * @description This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters.
+         * @description This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters. config_not_applied lists the realms and parts of hearth.yaml that could not be applied; it is empty when the file is applied. config_differs is null, or says what to do when this node's file is not the one that the cluster applied. settings_not_ready names the settings that do not fit the other nodes and keep this node not ready. settings_differ names the other settings that differ from the leader's file. No value is shown.
          */
         get: operations["adminClusterStatus"];
         put?: never;
@@ -615,6 +615,26 @@ export interface paths {
         get: operations["adminGetRealmEmailTemplate"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/realms/{id}/replace-saml-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replace the realm's SAML signing key
+         * @description `publish` makes a new key and publishes its certificate in the SP metadata next to the old one, which goes on signing. `switch` signs with the new key and removes the old one. `now` does both at once, for a stolen key. The private key is never returned. Caller must be a system-realm admin, with `X-Realm-ID` set to the system realm.
+         */
+        post: operations["adminReplaceSamlKey"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1590,6 +1610,10 @@ export interface components {
              *     Values: "VERIFY_EMAIL", "UPDATE_PASSWORD".
              */
             required_actions?: string[];
+            /** @description Custom attributes. Left out of the JSON when the user has none. */
+            attributes?: {
+                [key: string]: string;
+            };
         };
         /** @description A cursor-based page of users. */
         v1UserPage: {
@@ -3106,6 +3130,56 @@ export interface operations {
             };
         };
     };
+    adminReplaceSamlKey: {
+        parameters: {
+            query: {
+                step: "publish" | "switch" | "now";
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The step is done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        action?: string;
+                        step?: string;
+                        /** @description SHA-256 fingerprint of the new certificate, in hex */
+                        new_certificate_sha256?: string;
+                    };
+                };
+            };
+            /** @description step is missing or unknown */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The caller is not a system-realm admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The step does not fit, and nothing changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     adminRotateRealmSigningKey: {
         parameters: {
             query?: {
@@ -3547,15 +3621,32 @@ export interface operations {
     };
     adminExportUsers: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description `ndjson` for one user per line; JSON without it */
+                format?: "ndjson";
+                /** @description Exact email match */
+                email?: string;
+                /** @description Part of the display name */
+                username?: string;
+                status?: "active" | "disabled" | "pending_verification";
+                /** @description An attribute as `key:value` */
+                attr?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Exported users */
+            /** @description Exported users that match all filters */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A filter is malformed, or a parameter is not known */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
