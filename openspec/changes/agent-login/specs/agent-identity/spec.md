@@ -66,54 +66,6 @@ Every endpoint in the table MUST require the `hearth.agents.admin` permission. T
 - **WHEN** an agent is created in a realm that already holds `max_agents` agents
 - **THEN** the request is refused
 
-### Requirement: Agent status transitions
-Agent status transitions MUST be `Active → Suspended → Active` (reversible) and `Active|Suspended → Revoked` (terminal). A revoked agent MUST NOT authenticate and MUST NOT be re-activated. Every status transition, and every deletion, MUST be refused on a realm that is not `Active`.
-
-The agent's own record SHALL decide whether the agent signs in: the token endpoint SHALL refuse the login of an agent whose record is missing or not `Active`, whatever the login record says. Every change of an agent and of its login SHALL be one write of both records that fails when either changed meanwhile, on one node and in a cluster, and is then tried again on the new records. A deletion revokes the agent first, in such a write, and then removes the login and the agent; when it stops in between, the agent stays revoked, and the deletion can be repeated.
-
-A suspension, a revocation and a deletion SHALL each end every token that the agent got before: its own access tokens, every delegated token whose `act` chain names it, its AATs, and the transaction tokens that it requested or is the target of. Token validation, introspection, `/userinfo`, tool calls and token exchange SHALL refuse them. While the agent is not `Active`, its tokens SHALL be refused by its state alone, whatever time they carry. A reactivation SHALL NOT bring them back: Hearth SHALL refuse every token issued up to 60 seconds after the suspension, the same clock tolerance that token validation uses, because the clocks of two nodes can differ. In those 60 seconds a reactivated agent SHALL get no new token: a proven sign-in, a token exchange and the creation of an AAT or a transaction token SHALL answer `503` with `temporarily_unavailable` and a `Retry-After` header that names the seconds to wait. A token exchange SHALL refuse a cut-off `actor_token` with `invalid_grant`. A tool call SHALL be refused unless every agent in the `act` chain is `Active`; a missing record counts as not active.
-
-A restore SHALL NOT give an active login to an agent that the store holds as suspended or revoked.
-
-#### Scenario: Suspend and reactivate
-- **WHEN** an active agent is suspended and then reactivated
-- **THEN** its status is `Suspended` after the first step and `Active` after the second
-
-#### Scenario: Revocation is terminal
-- **WHEN** an operator tries to reactivate a revoked agent
-- **THEN** the request is refused, and the agent stays `Revoked`
-
-#### Scenario: A transition in an archived realm
-- **WHEN** an operator suspends, reactivates, revokes or deletes an agent in a realm that is not `Active`
-- **THEN** the operation is refused
-
-#### Scenario: A suspended or revoked agent cannot sign in
-- **WHEN** an agent is suspended or revoked, and then presents its valid client secret to the token endpoint
-- **THEN** the response is `invalid_client`
-- **AND** an access token that it got before is no longer accepted
-
-#### Scenario: A reactivated agent signs in again
-- **WHEN** a suspended agent is reactivated
-- **THEN** its client secret works again
-- **AND** the tokens from before the suspension stay refused
-
-#### Scenario: A reactivation right after the suspension
-- **WHEN** an agent is suspended, is reactivated 10 seconds later, and signs in at once
-- **THEN** the response is `503` with `Retry-After: 51`
-- **AND** a sign-in after that time gets a token that is accepted
-
-#### Scenario: A token from a node whose clock runs ahead
-- **WHEN** a node that is 30 seconds ahead issued a token for an agent, and another node suspends and reactivates the agent
-- **THEN** the token stays refused
-
-#### Scenario: An agent in the middle of a chain is suspended
-- **WHEN** a user's token is exchanged by agent A and the result by agent B, and A is then suspended
-- **THEN** the token that B holds is refused
-
-#### Scenario: Two nodes change one agent
-- **WHEN** one node suspends or deletes an agent while another changes its scopes, its secret or its name
-- **THEN** the agent cannot sign in afterwards
-
 ### Requirement: Agent Cards
 An Agent Card MUST be served at `/.well-known/agent.json?agent_id={agent_id}`. A request without `agent_id` SHALL be refused with `400`, and an `agent_id` that names no agent of the caller's realm SHALL answer `404`. The endpoint SHALL require a bearer token with the `hearth.agents.admin` permission. Hearth SHOULD serve an Agent Card for each registered agent, so other agents can discover it per the A2A protocol. The card MUST include `name`, `description`, `url` (the agent endpoint), `authentication` (`oauth2`) and `capabilities` (the skill list). The card MUST NOT expose internal implementation details, credential material, or the agent's full permission set. The card SHOULD include a `version` field for cache busting.
 
@@ -223,7 +175,59 @@ The operator SHALL list the scopes that an agent may ask for on its own. A liste
 - **WHEN** an agent with an assigned role that holds `hearth.realm.admin` signs in on its own
 - **THEN** its token carries no roles and no permissions, and the admin API refuses it
 
+### Requirement: The agent's status decides at once
+Agent status transitions MUST be `Active → Suspended → Active` (reversible) and `Active|Suspended → Revoked` (terminal). A revoked agent MUST NOT authenticate and MUST NOT be re-activated. Every status transition, and every deletion, MUST be refused on a realm that is not `Active`.
+
+The agent's own record SHALL decide whether the agent signs in: the token endpoint SHALL refuse the login of an agent whose record is missing or not `Active`, whatever the login record says. Every change of an agent and of its login SHALL be one write of both records that fails when either changed meanwhile, on one node and in a cluster, and is then tried again on the new records. A deletion revokes the agent first, in such a write, and then removes the login and the agent; when it stops in between, the agent stays revoked, and the deletion can be repeated.
+
+A suspension, a revocation and a deletion SHALL each end every token that the agent got before: its own access tokens, every delegated token whose `act` chain names it, its AATs, and the transaction tokens that it requested or is the target of. Token validation, introspection, `/userinfo`, tool calls and token exchange SHALL refuse them. While the agent is not `Active`, its tokens SHALL be refused by its state alone, whatever time they carry. A reactivation SHALL NOT bring them back: Hearth SHALL refuse every token issued up to 60 seconds after the suspension, the same clock tolerance that token validation uses, because the clocks of two nodes can differ. In those 60 seconds a reactivated agent SHALL get no new token: a proven sign-in, a token exchange and the creation of an AAT or a transaction token SHALL answer `503` with `temporarily_unavailable` and a `Retry-After` header that names the seconds to wait. A token exchange SHALL refuse a cut-off `actor_token` with `invalid_grant`. A tool call SHALL be refused unless every agent in the `act` chain is `Active`; a missing record counts as not active.
+
+A restore SHALL NOT give an active login to an agent that the store holds as suspended or revoked.
+
+#### Scenario: Suspend and reactivate
+- **WHEN** an active agent is suspended and then reactivated
+- **THEN** its status is `Suspended` after the first step and `Active` after the second
+
+#### Scenario: Revocation is terminal
+- **WHEN** an operator tries to reactivate a revoked agent
+- **THEN** the request is refused, and the agent stays `Revoked`
+
+#### Scenario: A transition in an archived realm
+- **WHEN** an operator suspends, reactivates, revokes or deletes an agent in a realm that is not `Active`
+- **THEN** the operation is refused
+
+#### Scenario: A suspended or revoked agent cannot sign in
+- **WHEN** an agent is suspended or revoked, and then presents its valid client secret to the token endpoint
+- **THEN** the response is `invalid_client`
+- **AND** an access token that it got before is no longer accepted
+
+#### Scenario: A reactivated agent signs in again
+- **WHEN** a suspended agent is reactivated
+- **THEN** its client secret works again
+- **AND** the tokens from before the suspension stay refused
+
+#### Scenario: A reactivation right after the suspension
+- **WHEN** an agent is suspended, is reactivated 10 seconds later, and signs in at once
+- **THEN** the response is `503` with `Retry-After: 51`
+- **AND** a sign-in after that time gets a token that is accepted
+
+#### Scenario: A token from a node whose clock runs ahead
+- **WHEN** a node that is 30 seconds ahead issued a token for an agent, and another node suspends and reactivates the agent
+- **THEN** the token stays refused
+
+#### Scenario: An agent in the middle of a chain is suspended
+- **WHEN** a user's token is exchanged by agent A and the result by agent B, and A is then suspended
+- **THEN** the token that B holds is refused
+
+#### Scenario: Two nodes change one agent
+- **WHEN** one node suspends or deletes an agent while another changes its scopes, its secret or its name
+- **THEN** the agent cannot sign in afterwards
+
 ## REMOVED Requirements
+
+### Requirement: Agent status transitions
+**Reason**: "The agent's status decides at once" replaces it and keeps its scenarios, except "A revoked agent's key does not verify": agents have no API keys any more.
+**Migration**: None.
 
 ### Requirement: Agent API keys
 **Reason**: No endpoint accepted them. An agent signs in with its login.
