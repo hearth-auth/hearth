@@ -603,7 +603,7 @@ fn a_move_names_the_agents_and_provider_links_that_it_does_not_copy() {
 
         let report = portal.move_to(&portal.destination).expect("move");
 
-        assert_eq!(report.migrated, 1);
+        assert_eq!(report.migrated, 1, "{report:?}");
         let notes = &report.not_copied;
         let id = user.as_uuid().to_string();
         assert!(notes.iter().all(|note| note.contains(&id)), "{notes:?}");
