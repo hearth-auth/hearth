@@ -32,6 +32,9 @@ Work through this list for every upgrade, including patch releases.
   ```
 
   Keep the copy as safe as the data directory itself, and delete it when you are sure of the upgrade.
+  When a release changes the store format, its first start tries the upgrade on a copy beside the data.
+  Keep free space of twice the size of `hearth.wal` on that volume. With too little, the start is refused
+  (`The disk is full`), the data stays as it was, and the old version still starts on it.
 - [ ] **Take a backup too.** Run this immediately before the upgrade — even if you took one last night.
 
   > **Stop the server first.** `hearth backup create` opens the store directly and

@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Fixed
+
+- A backup of an archived realm whose restore had not finished keeps that the realm was suspended. Before, the realm could come back active.
+
 ## [4.18.7] — 2026-12-23
 
 ### Security

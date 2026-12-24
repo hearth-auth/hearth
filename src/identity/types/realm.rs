@@ -367,14 +367,17 @@ impl Realm {
 
     pub(crate) fn finish_restore(&mut self) {
         if let Some(restore) = self.unfinished_restore.take() {
-            self.suspended_before_archive = restore.suspended_before_archive
-                || (self.status == RealmStatus::Archived
-                    && restore.status == RealmStatus::Suspended);
             if self.status == RealmStatus::Suspended {
                 self.status = restore.status;
             }
+            self.keep_suspension_of(&restore);
             self.restored_from = restore.archive;
         }
+    }
+
+    fn keep_suspension_of(&mut self, restore: &UnfinishedRestore) {
+        self.suspended_before_archive = self.status == RealmStatus::Archived
+            && (restore.suspended_before_archive || restore.status == RealmStatus::Suspended);
     }
 
     pub(crate) fn unfinished_restore_mut(&mut self) -> Option<&mut UnfinishedRestore> {
@@ -396,7 +399,9 @@ impl Realm {
 
     #[must_use]
     pub fn without_restore_state(mut self) -> Self {
-        self.unfinished_restore = None;
+        if let Some(restore) = self.unfinished_restore.take() {
+            self.keep_suspension_of(&restore);
+        }
         self.restored_from = None;
         self
     }
