@@ -276,6 +276,12 @@ pub enum Scope {
     },
 }
 
+impl Scope {
+    pub(crate) fn is_in(&self, organization: &OrganizationId) -> bool {
+        matches!(self, Self::Org { org_id } if org_id == organization)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleAssignment {
     pub id: AssignmentId,

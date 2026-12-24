@@ -98,7 +98,7 @@ impl EmbeddedRbacEngine {
         Ok(rows)
     }
 
-    fn user_permission_keys(
+    pub(super) fn user_permission_keys(
         realm_id: &RealmId,
         user_id: &UserId,
         permission: &Permission,

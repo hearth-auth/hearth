@@ -108,12 +108,15 @@ impl EmbeddedIdentityEngine {
         self.require_active_realm(realm_id)?;
         let fwd_key = keys::encode_membership_by_org(org_id, user_id);
         let rev_key = keys::encode_membership_by_user(user_id, org_id);
+        let mut role_rows = Vec::new();
         self.modify_organization(
             realm_id,
             org_id,
             |_| Ok(()),
             |_| {
                 let (membership, unchanged) = self.membership_row(realm_id, &fwd_key)?;
+                role_rows =
+                    self.organization_right_rows(realm_id, org_id, std::slice::from_ref(user_id))?;
                 if membership.role() == OrganizationRole::Owner
                     && self.owner_count(realm_id, org_id)? <= 1
                 {
@@ -121,17 +124,16 @@ impl EmbeddedIdentityEngine {
                 }
                 Ok(RowChange {
                     conditions: vec![unchanged],
-                    deletes: vec![fwd_key.clone(), rev_key.clone()],
+                    deletes: [&[fwd_key.clone(), rev_key.clone()], role_rows.as_slice()].concat(),
                     ..RowChange::default()
                 })
             },
         )?;
 
-        self.rbac
-            .purge_org_roles_for_user(realm_id, org_id, user_id)
-            .map_err(|e| IdentityError::Internal {
-                reason: format!("rbac cascade failed during remove_member: {e}"),
-            })?;
+        for key in &role_rows {
+            self.rbac.on_replicated_row(realm_id, key);
+        }
+        self.purge_organization_rights(realm_id, org_id, user_id)?;
 
         self.record_audit(
             realm_id,
@@ -142,6 +144,33 @@ impl EmbeddedIdentityEngine {
         )?;
 
         Ok(())
+    }
+
+    fn organization_right_rows(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        leaving: &[UserId],
+    ) -> Result<Vec<Vec<u8>>, IdentityError> {
+        self.rbac
+            .org_role_rows(realm_id, org_id, leaving)
+            .map_err(|e| IdentityError::Internal {
+                reason: format!("reading the organization roles of a member failed: {e}"),
+            })
+    }
+
+    fn purge_organization_rights(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        self.rbac
+            .purge_org_roles_for_user(realm_id, org_id, user_id)
+            .map(|_| ())
+            .map_err(|e| IdentityError::Internal {
+                reason: format!("rbac cascade failed after a member left: {e}"),
+            })
     }
 
     fn push_joining_member(
@@ -228,12 +257,7 @@ impl EmbeddedIdentityEngine {
             rows.deletes
                 .push(keys::encode_membership_by_user(user_id, org.id()));
         }
-        let role_rows = self
-            .rbac
-            .org_role_rows(realm_id, org.id(), &leaving)
-            .map_err(|e| IdentityError::Internal {
-                reason: format!("reading the organization roles of a member failed: {e}"),
-            })?;
+        let role_rows = self.organization_right_rows(realm_id, org.id(), &leaving)?;
         rows.deletes.extend(role_rows.iter().cloned());
         let mut joined = Vec::with_capacity(joining.len());
         for (user_id, still_a_user) in joining {
@@ -259,6 +283,7 @@ impl EmbeddedIdentityEngine {
     pub(super) fn record_member_changes(
         &self,
         realm_id: &RealmId,
+        org_id: &OrganizationId,
         step: &MemberStep,
     ) -> Result<(), IdentityError> {
         for key in &step.role_rows {
@@ -280,6 +305,9 @@ impl EmbeddedIdentityEngine {
                 "org_membership",
                 &user_id.as_uuid().to_string(),
             )?;
+        }
+        for user_id in &step.leaving {
+            self.purge_organization_rights(realm_id, org_id, user_id)?;
         }
         Ok(())
     }

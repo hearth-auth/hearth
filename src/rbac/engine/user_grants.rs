@@ -18,12 +18,27 @@ impl UserGrantEngine for EmbeddedRbacEngine {
         realm_id: &RealmId,
         grant: &UserPermissionGrant,
     ) -> Result<UserPermissionGrant, RbacError> {
-        if grant.permission.is_reserved() {
-            return Err(RbacError::ReservedNamespace {
-                permission: grant.permission.as_str().to_string(),
-            });
-        }
+        Self::refuse_reserved(grant)?;
         self.seed_user_permission_unchecked(realm_id, grant)
+    }
+
+    fn grant_user_permission_while(
+        &self,
+        realm_id: &RealmId,
+        grant: &UserPermissionGrant,
+        unchanged: &[Precondition],
+    ) -> Result<bool, RbacError> {
+        Self::refuse_reserved(grant)?;
+        let change = Change {
+            conditions: unchanged.to_vec(),
+            puts: Self::user_permission_rows(realm_id, grant)?,
+            ..Change::default()
+        };
+        let granted = self.commit(realm_id, &change)?;
+        if granted {
+            Self::log_user_permission(realm_id, grant);
+        }
+        Ok(granted)
     }
 
     fn seed_user_permission_unchecked(
@@ -33,17 +48,7 @@ impl UserGrantEngine for EmbeddedRbacEngine {
     ) -> Result<UserPermissionGrant, RbacError> {
         self.store
             .put_batch(realm_id, &Self::user_permission_rows(realm_id, grant)?)?;
-        tracing::info!(
-            realm_id = %realm_id,
-            user_id = %grant.user_id,
-            permission = grant.permission.as_str(),
-            scope_type = match &grant.scope {
-                Scope::Realm => "realm",
-                Scope::Org { .. } => "org",
-            },
-            action = "user_permission_granted",
-            "user permission granted"
-        );
+        Self::log_user_permission(realm_id, grant);
         Ok(grant.clone())
     }
 
@@ -108,10 +113,8 @@ impl UserGrantEngine for EmbeddedRbacEngine {
             Self::ser(&role_name)?,
         );
         loop {
-            for row in unchanged {
-                if self.store.get(realm_id, &row.key)? != row.expected {
-                    return Ok(false);
-                }
+            if !self.rows_unchanged(realm_id, unchanged)? {
+                return Ok(false);
             }
             let name = self.row_as_read(realm_id, keys::encode_role_name(realm_id, role_name))?;
             let Some(owner) = &name.expected else {
@@ -239,5 +242,30 @@ impl UserGrantEngine for EmbeddedRbacEngine {
             }
         }
         Ok(out)
+    }
+}
+
+impl EmbeddedRbacEngine {
+    fn refuse_reserved(grant: &UserPermissionGrant) -> Result<(), RbacError> {
+        if grant.permission.is_reserved() {
+            return Err(RbacError::ReservedNamespace {
+                permission: grant.permission.as_str().to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn log_user_permission(realm_id: &RealmId, grant: &UserPermissionGrant) {
+        tracing::info!(
+            realm_id = %realm_id,
+            user_id = %grant.user_id,
+            permission = grant.permission.as_str(),
+            scope_type = match &grant.scope {
+                Scope::Realm => "realm",
+                Scope::Org { .. } => "org",
+            },
+            action = "user_permission_granted",
+            "user permission granted"
+        );
     }
 }

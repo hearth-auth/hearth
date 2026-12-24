@@ -29,6 +29,7 @@ use super::{
     WebAuthnCredentialInfo, Webhook, WebhookId,
 };
 use crate::rbac::tool_permissions::ToolAccessDecision;
+use crate::storage::Precondition;
 
 #[macro_use]
 mod calls;
@@ -852,6 +853,11 @@ identity_facade! {
             org_id: &OrganizationId,
             user_id: &UserId,
         ) -> Result<Option<OrganizationMembership>, IdentityError>;
+        fn membership_as_stored(
+            realm_id: &RealmId,
+            org_id: &OrganizationId,
+            user_id: &UserId,
+        ) -> Result<Option<Precondition>, IdentityError>;
         fn list_members(
             realm_id: &RealmId,
             org_id: &OrganizationId,
