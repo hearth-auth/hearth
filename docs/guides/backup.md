@@ -546,7 +546,7 @@ hearth backup restore --input <archive> [OPTIONS]
 | `--input`, `-i` | required | Path to the archive |
 | `--realm` | all realms | Restore only this realm (by archive slug) |
 | `--mode` | `skip` | Conflict resolution: `skip` keeps existing records. `overwrite` is **refused** when the target realm is already present, also when this same archive restored it, unless a restore of it did not finish — see below |
-| `--dry-run` | off | Parse and report without writing anything |
+| `--dry-run` | off | Check the archive and report its records without restoring them. Records that the data directory already holds are not compared: the real run keeps them and counts them as skipped. A data directory without a store is not created. Opening an older store can still upgrade its format |
 | `--skip-verify` | off | Skip the integrity check restore runs before it writes. Only for a very large archive already verified out of band. **Refused whenever a verify key is configured** — usable only together with `--allow-unsigned` (see below) |
 | `--accept-broken-audit-chain` | off | Restore the audit events even though their hash chain is broken in the archive, and record each break in the audit log ([Audit chain verification](#audit-chain-verification)) |
 | `--allow-missing-signing-key` | off | Restore anyway when the archive has no restorable signing key, accepting a freshly generated key (see below) |
@@ -643,6 +643,12 @@ hearth backup restore \
 > memberships and invitations that belong to it. The report names each of them. Two roles that are
 > the same (built-in roles, and roles with the same permissions, scope and status and no parent)
 > count as one: assignments go to the role of the realm.
+>
+> **Old passwords and deleted accounts come back.** What a restore brings back is as it was when the
+> archive was made. After a restore into an empty data directory, a password or client secret that
+> was replaced since then is valid again, in place of the new one. Users, applications and agents
+> that were deleted or disabled since then are active again. After a restore of an older archive,
+> disable or delete these accounts again, and replace passwords and secrets that must not be valid.
 >
 > **Users and rights that come back.** A restore into a live realm can bring back a user or a right
 > that was removed since the backup. The report lists each one: under "users and rights that the

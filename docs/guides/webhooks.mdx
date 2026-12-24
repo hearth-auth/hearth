@@ -148,7 +148,7 @@ Hearth computes the signature as:
 HMAC-SHA256(secret, request_body_bytes)
 ```
 
-and encodes it as `sha256=<lowercase-hex>`. Use **constant-time comparison** to prevent timing attacks.
+and encodes it as `sha256=<lowercase-hex>`. Use **constant-time comparison** to prevent timing attacks. Anyone can send a request to your endpoint, so answer `401` when the header is missing or has another form.
 
 The following examples show complete signature verification handlers for each language:
 
@@ -163,7 +163,7 @@ const app = express();
 app.use(express.raw({ type: "application/json" })); // preserve raw body for signature
 
 app.post("/hearth-events", (req, res) => {
-  const signature = req.headers["x-hearth-signature-256"] as string;
+  const signature = req.get("x-hearth-signature-256") ?? "";
   if (!verifySignature(process.env.WEBHOOK_SECRET!, req.body, signature)) {
     return res.status(401).json({ error: "invalid signature" });
   }
@@ -177,8 +177,10 @@ function verifySignature(secret: string, body: Buffer, header: string): boolean 
     .createHmac("sha256", secret)
     .update(body)
     .digest("hex");
-  // Constant-time comparison — prevents timing attacks
-  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(header));
+  const want = Buffer.from(expected);
+  const got = Buffer.from(header);
+  // Constant-time comparison; timingSafeEqual throws when the lengths differ
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
 }
 ```
 
@@ -194,7 +196,10 @@ function verifySignature(secret, body, header) {
     .createHmac("sha256", secret)
     .update(body)
     .digest("hex");
-  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(header));
+  const want = Buffer.from(expected);
+  const got = Buffer.from(header);
+  // Constant-time comparison; timingSafeEqual throws when the lengths differ
+  return got.length === want.length && crypto.timingSafeEqual(got, want);
 }
 
 http.createServer((req, res) => {
@@ -205,7 +210,7 @@ http.createServer((req, res) => {
   req.on("data", c => chunks.push(c));
   req.on("end", () => {
     const body = Buffer.concat(chunks);
-    const sig = req.headers["x-hearth-signature-256"];
+    const sig = req.headers["x-hearth-signature-256"] ?? "";
     if (!verifySignature(process.env.WEBHOOK_SECRET, body, sig)) {
       res.writeHead(401); res.end(JSON.stringify({ error: "invalid signature" })); return;
     }
@@ -220,6 +225,8 @@ http.createServer((req, res) => {
 <TabItem value="go" label="Go">
 
 ```go
+package main
+
 import (
     "crypto/hmac"
     "crypto/sha256"
@@ -227,6 +234,7 @@ import (
     "fmt"
     "io"
     "net/http"
+    "os"
 )
 
 func verifySignature(secret string, body []byte, header string) bool {
@@ -238,7 +246,11 @@ func verifySignature(secret string, body []byte, header string) bool {
 }
 
 func hearthEventsHandler(w http.ResponseWriter, r *http.Request) {
-    body, _ := io.ReadAll(r.Body)
+    body, err := io.ReadAll(r.Body)
+    if err != nil {
+        http.Error(w, "cannot read the body", http.StatusBadRequest)
+        return
+    }
     sig := r.Header.Get("X-Hearth-Signature-256")
     if !verifySignature(os.Getenv("WEBHOOK_SECRET"), body, sig) {
         http.Error(w, "invalid signature", http.StatusUnauthorized)
@@ -246,6 +258,13 @@ func hearthEventsHandler(w http.ResponseWriter, r *http.Request) {
     }
     fmt.Println("verified event:", r.Header.Get("X-Hearth-Event"))
     w.WriteHeader(http.StatusOK)
+}
+
+func main() {
+    http.HandleFunc("POST /hearth-events", hearthEventsHandler)
+    if err := http.ListenAndServe(":8080", nil); err != nil {
+        panic(err)
+    }
 }
 ```
 
@@ -265,8 +284,8 @@ def verify_signature(secret: str, body: bytes, header: str) -> bool:
     expected = "sha256=" + hmac.new(
         secret.encode(), body, hashlib.sha256
     ).hexdigest()
-    # hmac.compare_digest uses constant-time comparison
-    return hmac.compare_digest(expected, header)
+    # Constant-time comparison; compare_digest takes only ASCII text, so compare bytes
+    return hmac.compare_digest(expected.encode(), header.encode())
 
 @app.post("/hearth-events")
 def hearth_events():
@@ -290,11 +309,13 @@ use sha2::Sha256;
 type HmacSha256 = Hmac<Sha256>;
 
 fn verify_signature(secret: &[u8], body: &[u8], header: &str) -> bool {
-    let mut mac = HmacSha256::new_from_slice(secret).unwrap();
+    let Some(signature) = header.strip_prefix("sha256=").and_then(|h| hex::decode(h).ok()) else {
+        return false;
+    };
+    let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC takes a key of any length");
     mac.update(body);
-    let expected = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
-    // Constant-time comparison via the subtle crate (used internally by hmac)
-    expected.as_bytes() == header.as_bytes()
+    // verify_slice compares in constant time
+    mac.verify_slice(&signature).is_ok()
 }
 
 async fn hearth_events(headers: HeaderMap, body: Bytes) -> StatusCode {
@@ -302,7 +323,7 @@ async fn hearth_events(headers: HeaderMap, body: Bytes) -> StatusCode {
         .get("x-hearth-signature-256")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let secret = std::env::var("WEBHOOK_SECRET").unwrap_or_default();
+    let secret = std::env::var("WEBHOOK_SECRET").expect("WEBHOOK_SECRET is set");
     if !verify_signature(secret.as_bytes(), &body, sig) {
         return StatusCode::UNAUTHORIZED;
     }
@@ -310,19 +331,27 @@ async fn hearth_events(headers: HeaderMap, body: Bytes) -> StatusCode {
     StatusCode::OK
 }
 
-let app = Router::new().route("/hearth-events", post(hearth_events));
+#[tokio::main]
+async fn main() {
+    let app = Router::new().route("/hearth-events", post(hearth_events));
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await.expect("bind");
+    axum::serve(listener, app).await.expect("serve");
+}
 ```
 
 </TabItem>
 <TabItem value="kotlin" label="Kotlin">
 
 ```kotlin
-import jakarta.crypto.Mac
-import jakarta.crypto.spec.SecretKeySpec
+import java.security.MessageDigest
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import org.springframework.http.HttpStatus
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RestController
+import org.springframework.web.server.ResponseStatusException
 
 @RestController
 class WebhookController {
@@ -331,7 +360,7 @@ class WebhookController {
 
     @PostMapping("/hearth-events")
     fun hearthEvents(
-        @RequestHeader("X-Hearth-Signature-256") signature: String,
+        @RequestHeader("X-Hearth-Signature-256", defaultValue = "") signature: String,
         @RequestBody body: ByteArray,
     ) {
         val mac = Mac.getInstance("HmacSHA256").apply {
@@ -339,7 +368,7 @@ class WebhookController {
         }
         val expected = "sha256=" + mac.doFinal(body).joinToString("") { "%02x".format(it) }
         // Constant-time comparison to prevent timing attacks
-        if (!expected.equals(signature, ignoreCase = false)) {
+        if (!MessageDigest.isEqual(expected.toByteArray(), signature.toByteArray())) {
             throw ResponseStatusException(HttpStatus.UNAUTHORIZED)
         }
         // Process event (parse body as JSON)

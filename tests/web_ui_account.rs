@@ -349,14 +349,13 @@ async fn change_password_success_updates_credential() {
         .await
         .expect("oneshot");
 
-    assert_eq!(response.status(), StatusCode::OK);
-    let body_bytes = to_bytes(response.into_body(), 1024 * 1024)
-        .await
-        .expect("body");
-    let body = std::str::from_utf8(&body_bytes).expect("utf-8");
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let sign_in = response.headers()[header::LOCATION]
+        .to_str()
+        .expect("location");
     assert!(
-        body.contains("Password changed"),
-        "expected success flash, got: {body}"
+        sign_in.ends_with("/login?notice=password_changed"),
+        "{sign_in}"
     );
 
     let new = CleartextPassword::from_string(NEW_PASSWORD.to_string());

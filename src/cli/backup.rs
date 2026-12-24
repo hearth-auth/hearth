@@ -12,7 +12,8 @@ use crate::cli::engines::build_all_engines_with;
 use crate::cli::engines::cli_storage_config;
 use crate::cli::engines::cli_webhook_engine;
 use crate::cli::engines::refuse_cluster_node_store;
-use crate::cli::keys::resolve_cli_kek;
+use crate::cli::keys::{read_only_kek, resolve_cli_kek};
+use crate::cli::offline_store::scratch_without_store;
 use crate::cli::restore_marker;
 use crate::cli::store::open_store;
 
@@ -372,11 +373,17 @@ fn resolve_restore_verify_key(
 fn restore_engines(
     storage: &Arc<EmbeddedStorageEngine>,
     config_path: Option<&std::path::Path>,
+    dry_run: bool,
 ) -> Result<crate::cli::engines::AllEngines, Box<dyn std::error::Error>> {
+    let key_encryption_key = if dry_run {
+        read_only_kek(storage.as_ref(), config_path)?
+    } else {
+        resolve_cli_kek(config_path)?
+    };
     build_all_engines_with(
         &(Arc::clone(storage) as Arc<dyn StorageEngine>),
         IdentityConfig {
-            key_encryption_key: resolve_cli_kek(config_path)?,
+            key_encryption_key,
             credential: CredentialConfig {
                 pepper: restore_pepper(config_path)?,
                 ..CredentialConfig::default()
@@ -514,6 +521,8 @@ pub(crate) fn run_backup_restore(
     let checked = BackupImporter::check_archive(&slugs, &reader, &opts)?;
     checked.check_room(data_dir)?;
 
+    let scratch = scratch_without_store(data_dir, dry_run)?;
+    let data_dir = scratch.as_ref().map_or(data_dir, |dir| dir.path());
     std::fs::create_dir_all(data_dir)?;
     if !dry_run && !data_dir.join("hearth.wal").exists() {
         restore_marker::begin(data_dir, &slugs)?;
@@ -521,8 +530,13 @@ pub(crate) fn run_backup_restore(
     let storage_config = cli_storage_config(data_dir);
     let storage = Arc::new(open_store(storage_config)?);
     let compaction = hearth::storage::CompactionWorker::start(Arc::clone(&storage))?;
-    let (identity, audit, rbac) = restore_engines(&storage, config_path)?;
-    let webhooks = cli_webhook_engine(&storage, resolve_cli_kek(config_path)?.as_ref());
+    let (identity, audit, rbac) = restore_engines(&storage, config_path, dry_run)?;
+    let kek = if dry_run {
+        read_only_kek(storage.as_ref(), config_path)?
+    } else {
+        resolve_cli_kek(config_path)?
+    };
+    let webhooks = cli_webhook_engine(&storage, kek.as_ref());
 
     let page = hearth::core::PageRequest::new(0, 1);
     let holds_no_realm = identity.list_realms(&page)?.total == 0;
@@ -534,7 +548,7 @@ pub(crate) fn run_backup_restore(
     }
 
     if dry_run {
-        tracing::info!("(dry-run: no data will be written)");
+        announce_dry_run(holds_no_realm);
     }
 
     let mut had_errors = false;
@@ -557,11 +571,44 @@ pub(crate) fn run_backup_restore(
     report_system_realm_restore(system_report, dry_run);
     ImportReport::refuse_already_restored(&reports)?;
     warn_unexported_families("This restore did NOT bring back");
+    warn_restored_state(&reader.manifest);
     #[cfg(unix)]
     if let Some(warning) = restored_owner_warning(data_dir)? {
         tracing::warn!("{warning}");
     }
     Ok(had_errors)
+}
+
+fn announce_dry_run(holds_no_realm: bool) {
+    tracing::info!("(dry-run: no data will be written)");
+    if !holds_no_realm {
+        tracing::warn!(
+            "dry run: the counts are those of the archive. Records that the data directory \
+             already holds were not compared; the real run keeps them and counts them as \
+             skipped"
+        );
+    }
+}
+
+fn warn_restored_state(manifest: &hearth::backup::BackupManifest) {
+    tracing::warn!(
+        "What a restore brings back is as it was on {}. Passwords and client secrets that were \
+         replaced since then can be valid again, and users, applications and agents that were \
+         deleted or disabled since then can be active again. Check them, and replace what must \
+         not be valid.",
+        archive_time(manifest)
+    );
+}
+
+fn archive_time(manifest: &hearth::backup::BackupManifest) -> String {
+    let micros = manifest.created_at.as_micros();
+    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(micros) * 1000)
+        .ok()
+        .and_then(|dt| {
+            dt.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .unwrap_or_else(|| format!("{micros}µs (unix)"))
 }
 
 fn stop_compaction(compaction: hearth::storage::CompactionWorker) {
@@ -793,19 +840,10 @@ pub(crate) fn run_backup_inspect(
         (Some(_), None) => "present (no wrapping params — malformed)",
         _ => "absent",
     };
-    let created_at_display = time::OffsetDateTime::from_unix_timestamp_nanos(
-        i128::from(m.created_at.as_micros()) * 1000,
-    )
-    .ok()
-    .and_then(|dt| {
-        dt.format(&time::format_description::well_known::Rfc3339)
-            .ok()
-    })
-    .unwrap_or_else(|| format!("{}µs (unix)", m.created_at.as_micros()));
     tracing::info!("Archive:           {}", input.display());
     tracing::info!("  format version : {}", m.format_version);
     tracing::info!("  hearth version : {}", m.hearth_version);
-    tracing::info!("  created at     : {created_at_display}");
+    tracing::info!("  created at     : {}", archive_time(m));
     tracing::info!("  signing key DEK: {dek_status}");
     tracing::info!(
         "  signature      : {}",

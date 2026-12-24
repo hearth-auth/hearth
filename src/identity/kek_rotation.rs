@@ -158,6 +158,11 @@ pub(crate) fn wrap_clear_records(
     Ok(())
 }
 
+pub fn holds_wrapped_key(storage: &dyn StorageEngine) -> Result<bool, StorageError> {
+    let keys = stored_keys(storage)?;
+    Ok(keys.iter().any(|key| is_enveloped(&key.value)))
+}
+
 pub fn rotate_key_encryption_key(
     storage: &Arc<dyn StorageEngine>,
     kek: &StorageKek,

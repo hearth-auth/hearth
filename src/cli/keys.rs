@@ -94,6 +94,15 @@ pub(crate) fn resolve_cli_kek(
     resolve_storage_kek(kek.as_deref())
 }
 
+pub(crate) fn read_only_kek(
+    storage: &dyn hearth::storage::StorageEngine,
+    config_path: Option<&std::path::Path>,
+) -> Result<Option<hearth::identity::key_encryption::StorageKek>, Box<dyn std::error::Error>> {
+    let kek = resolve_cli_kek(config_path)?;
+    let wrapped = hearth::identity::kek_rotation::holds_wrapped_key(storage)?;
+    Ok(kek.filter(|_| wrapped))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

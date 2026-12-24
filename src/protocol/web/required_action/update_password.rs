@@ -95,6 +95,12 @@ pub(super) async fn change_required_password(
             has_password,
             csrf_echo,
         )),
+        Err(IdentityError::PasswordCompromised) => Err(render_update_password_form(
+            state,
+            Some(handlers_common::PASSWORD_LEAKED),
+            has_password,
+            csrf_echo,
+        )),
         Err(IdentityError::PasswordReused) => Err(render_update_password_form(
             state,
             Some("That password was used recently — choose a different one."),

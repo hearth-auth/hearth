@@ -198,7 +198,7 @@ pub async fn setup_submit(
             setup_err(format!("Invalid input: {reason}"), StatusCode::BAD_REQUEST)
         }
         Err(OnboardingError::Identity(IdentityError::PasswordCompromised)) => setup_err(
-            "This password appears in a known data leak. Choose a different one.".to_string(),
+            crate::protocol::web::handlers_common::PASSWORD_LEAKED.to_string(),
             StatusCode::BAD_REQUEST,
         ),
         Err(OnboardingError::Email(e)) => {

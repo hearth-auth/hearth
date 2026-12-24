@@ -14,7 +14,8 @@ use crate::cli::engines::build_all_engines;
 use crate::cli::engines::cli_storage_config;
 use crate::cli::engines::refuse_cluster_node_store;
 use crate::cli::engines::AllEngines;
-use crate::cli::keys::resolve_cli_kek;
+use crate::cli::keys::{read_only_kek, resolve_cli_kek};
+use crate::cli::offline_store::scratch_without_store;
 use crate::cli::store::open_store;
 
 pub(crate) fn run_rbac_command(action: RbacAction) {
@@ -108,10 +109,18 @@ fn orphan_subject(subject: &hearth::rbac::Subject) -> (&'static str, String) {
 
 fn open_orphan_engines(
     data_dir: &std::path::Path,
-) -> Result<AllEngines, Box<dyn std::error::Error>> {
+    read_only: bool,
+) -> Result<(Option<tempfile::TempDir>, AllEngines), Box<dyn std::error::Error>> {
+    let scratch = scratch_without_store(data_dir, read_only)?;
+    let data_dir = scratch.as_ref().map_or(data_dir, |dir| dir.path());
     std::fs::create_dir_all(data_dir)?;
     let storage = Arc::new(open_store(cli_storage_config(data_dir))?) as Arc<dyn StorageEngine>;
-    build_all_engines(&storage, resolve_cli_kek(None)?)
+    let kek = if read_only {
+        read_only_kek(storage.as_ref(), None)?
+    } else {
+        resolve_cli_kek(None)?
+    };
+    Ok((scratch, build_all_engines(&storage, kek)?))
 }
 
 fn orphan_realms(
@@ -230,7 +239,7 @@ fn run_rbac_orphans_list(
     realm: Option<&str>,
     data_dir: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (identity, _audit, rbac) = open_orphan_engines(data_dir)?;
+    let (_scratch, (identity, _audit, rbac)) = open_orphan_engines(data_dir, true)?;
     let mut count = 0usize;
     for realm in orphan_realms(identity.as_ref(), realm)? {
         for row in find_orphaned_rows(rbac.as_ref(), realm.id())? {
@@ -248,7 +257,7 @@ fn run_rbac_orphans_purge(
     dry_run: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     refuse_cluster_node_store(data_dir, "hearth rbac orphans purge", dry_run)?;
-    let (identity, audit, rbac) = open_orphan_engines(data_dir)?;
+    let (_scratch, (identity, audit, rbac)) = open_orphan_engines(data_dir, dry_run)?;
     let mut count = 0usize;
     for realm in orphan_realms(identity.as_ref(), realm)? {
         for row in find_orphaned_rows(rbac.as_ref(), realm.id())? {

@@ -322,7 +322,7 @@ fn a_server_refuses_the_folder_of_a_restore_that_was_killed() {
         &[("--data-dir", &target), ("--input", &archive)],
     );
     assert_eq!(code, 0, "{text}");
-    assert!(!marker.exists(), "a dry run restores nothing");
+    assert!(!target.exists(), "a dry run writes nothing");
 
     let mut killed = Command::new(env!("CARGO_BIN_EXE_hearth"))
         .args(["backup", "restore", "--allow-unsigned", "--data-dir"])
@@ -482,5 +482,77 @@ fn a_restore_to_a_volume_without_room_is_refused_before_it_writes() {
         out.contains("the volume of the data directory has too little free space")
             && out.contains("0 MiB free"),
         "{out}"
+    );
+}
+
+fn with_kek(args: &[&str], paths: &[(&str, &Path)]) -> (i32, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_hearth"));
+    command
+        .args(args)
+        .env("HEARTH_MASTER_KEY", MASTER_KEY)
+        .env("HEARTH_BACKUP_PASSPHRASE", OPEN.expect("passphrase"))
+        .env("HEARTH_KEK", "7b".repeat(32))
+        .stdin(std::process::Stdio::null());
+    for (flag, path) in paths {
+        command.arg(flag).arg(path);
+    }
+    let out = command.output().expect("run hearth");
+    let text = [out.stdout, out.stderr].concat();
+    (
+        out.status.code().expect("exit code"),
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+#[test]
+fn a_dry_run_does_not_wrap_the_keys_of_a_store() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = store_with(dir.path(), &["acme"]);
+    let archive = dir.path().join("a.bak");
+    let (code, text) = create(OPEN, &data, &archive);
+    assert_eq!(code, 0, "{text}");
+    let restore_args = ["backup", "restore", "--allow-unsigned", "--dry-run"];
+    let paths: [(&str, &Path); 2] = [("--data-dir", &data), ("--input", &archive)];
+
+    let (code, text) = with_kek(&restore_args, &paths);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("were not compared"), "{text}");
+    let orphans = ["rbac", "orphans", "purge", "--dry-run"];
+    let (code, text) = with_kek(&orphans, &paths[..1]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(realm_names(&data), ["acme"], "opens without the key");
+
+    let (code, text) = with_kek(&["rbac", "orphans", "purge"], &paths[..1]);
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = with_kek(&restore_args, &paths);
+    assert_eq!(code, 0, "a dry run opens a store with wrapped keys: {text}");
+}
+
+#[test]
+fn a_dry_run_of_the_role_cleanup_does_not_create_a_store() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("missing");
+    for args in [
+        &["rbac", "orphans", "list"][..],
+        &["rbac", "orphans", "purge", "--dry-run"],
+    ] {
+        let (code, text) = hearth(None, args, &[("--data-dir", &missing)]);
+        assert_eq!(code, 0, "{text}");
+        assert!(!missing.exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn a_restore_says_that_old_passwords_and_deleted_users_come_back() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = store_with(dir.path(), &["acme"]);
+    let archive = dir.path().join("a.bak");
+    let (code, text) = create(OPEN, &data, &archive);
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = restore(&dir.path().join("target"), &archive);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("Passwords and client secrets that were replaced since then"),
+        "{text}"
     );
 }

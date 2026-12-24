@@ -1048,7 +1048,11 @@ async fn a_totp_that_the_realm_withdrew_can_be_removed() {
     remove_totp(&mut browser, "000000".to_string()).await;
     assert!(has_totp(), "a wrong code must not remove it");
     let resp = remove_totp(&mut browser, totp_code(&totp.secret, 1)).await;
-    assert_eq!(location(&resp).as_deref(), Some("/ui/account"));
+    let sign_in = location(&resp).expect("the sign-in page");
+    let page = body_text(browser.get(&sign_in).await).await;
+    assert!(page.contains("The authenticator app is removed."), "{page}");
+    let account = browser.get("/ui/account").await;
+    assert_eq!(account.status(), StatusCode::SEE_OTHER, "still signed in");
     assert!(!has_totp());
 }
 
@@ -1349,7 +1353,8 @@ async fn a_recovery_code_removes_a_totp_that_is_not_required() {
     let (_, elsewhere) = rig.signed_in(SignInMethod::Password, MfaProof::Proved);
 
     let resp = remove_totp(&mut browser, totp.recovery_codes[0].clone()).await;
-    assert_eq!(location(&resp).as_deref(), Some("/ui/account"));
+    let sign_in = location(&resp).expect("the sign-in page");
+    assert!(sign_in.ends_with("?notice=totp_removed"), "{sign_in}");
     let on = rig.h.identity().mfa_enabled(&rig.realm, &rig.user);
     assert!(!on.expect("mfa state"));
     assert!(!rig.live(&here) && !rig.live(&elsewhere));

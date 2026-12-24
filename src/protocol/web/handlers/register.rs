@@ -267,6 +267,9 @@ pub(super) const ATTRIBUTE_NEEDED: &str =
 fn register_error_message(err: &IdentityError) -> String {
     match err {
         IdentityError::InvalidInput { reason } => reason.clone(),
+        IdentityError::PasswordCompromised => {
+            crate::protocol::web::handlers_common::PASSWORD_LEAKED.to_string()
+        }
         IdentityError::RegistrationDomainNotAllowed { .. } => {
             "That email domain is not permitted for registration.".to_string()
         }

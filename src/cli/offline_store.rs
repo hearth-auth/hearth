@@ -112,8 +112,18 @@ impl OfflineStore {
     }
 }
 
+pub(crate) fn scratch_without_store(
+    data_dir: &Path,
+    read_only: bool,
+) -> std::io::Result<Option<tempfile::TempDir>> {
+    if !read_only || holds_a_store(data_dir)? {
+        return Ok(None);
+    }
+    tempfile::tempdir().map(Some)
+}
+
 fn holds_a_store(data_dir: &Path) -> std::io::Result<bool> {
-    for file in ["FORMAT", "hearth.wal", "hearth.keys"] {
+    for file in ["FORMAT", "hearth.wal", "hearth.keys", "hearth.host_key"] {
         if data_dir.join(file).try_exists()? {
             return Ok(true);
         }

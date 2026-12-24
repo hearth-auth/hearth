@@ -637,6 +637,13 @@ async fn reset_password_submit_impl(
             }
             reset_err(form.link_binding.clone(), format!("{msg}.")).await
         }
+        Err(IdentityError::PasswordCompromised) => {
+            reset_err(
+                form.link_binding.clone(),
+                crate::protocol::web::handlers_common::PASSWORD_LEAKED.to_string(),
+            )
+            .await
+        }
         Err(IdentityError::PasswordReused) => {
             reset_err(
                 form.link_binding.clone(),
