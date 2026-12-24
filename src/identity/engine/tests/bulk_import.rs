@@ -298,8 +298,7 @@ impl AuditEngine for SometimesUnmerged {
     fn with_pending_append(
         &self,
         request: &crate::audit::CreateAuditEvent,
-        conditions: &[crate::storage::Precondition],
-        rows: &[(Vec<u8>, Vec<u8>)],
+        rows: crate::storage::RowWrite<'_>,
     ) -> Result<crate::audit::AuditPendingWrite, crate::audit::AuditError> {
         let call = self
             .merged_calls
@@ -307,7 +306,7 @@ impl AuditEngine for SometimesUnmerged {
         if call % 3 == 1 {
             return Err(crate::audit::AuditError::MergedAppendNotSupported);
         }
-        self.inner.with_pending_append(request, conditions, rows)
+        self.inner.with_pending_append(request, rows)
     }
 }
 

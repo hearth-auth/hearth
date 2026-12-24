@@ -367,11 +367,13 @@ async fn an_audited_write_that_waits_past_its_deadline_for_a_place_is_not_writte
     let all_places = forwarding.proposals.acquire_many(places).await.unwrap();
     let (realm, in_time) = (RealmId::generate(), Arc::new(AtomicBool::new(true)));
     let row = [(b"late".to_vec(), b"v".to_vec())];
+    let rows = crate::storage::RowWrite {
+        puts: &row,
+        ..Default::default()
+    };
     let write = async |in_time: Arc<AtomicBool>| {
         let in_time = || in_time.load(Ordering::SeqCst);
-        engine
-            .write_batch_in_time(&realm, &[], &row, &in_time)
-            .await
+        engine.write_batch_in_time(&realm, rows, &in_time).await
     };
     let mut waits = Box::pin(write(Arc::clone(&in_time)));
     let early = tokio::time::timeout(Duration::from_millis(50), &mut waits).await;

@@ -26,7 +26,8 @@ fn claiming(realm: &RealmId, key: &str, resource: &str) -> Waiting {
             metadata: None,
         },
         conditions: vec![Precondition::absent(key.as_bytes().to_vec())],
-        rows: vec![(key.as_bytes().to_vec(), resource.as_bytes().to_vec())],
+        puts: vec![(key.as_bytes().to_vec(), resource.as_bytes().to_vec())],
+        deletes: Vec::new(),
         in_time: None,
         reply: None,
     }
@@ -99,8 +100,7 @@ fn claims_from_many_threads_are_won_once() {
                 let (engine, realm) = (&engine, &realm);
                 scope.spawn(move || {
                     let write = claiming(realm, "one", &n.to_string());
-                    let answer =
-                        engine.append_together(&write.request, &write.conditions, &write.rows);
+                    let answer = engine.append_together(&write.request, write.rows());
                     match answer {
                         Ok(_) => 1,
                         Err(AuditError::WriteRefused) => 0,
@@ -147,8 +147,8 @@ fn a_writer_that_panics_in_its_turn_does_not_stop_the_chain() {
     let (_dir, engine, realm) = engine();
     let request = |resource: &str| claiming(&realm, "unused", resource).request;
     engine.append(&request("before")).expect("append");
-    let mut panics = engine.wait_for_turn(&request("lost"), &[], &[], None);
-    let mut in_its_batch = engine.wait_for_turn(&request("lost too"), &[], &[], None);
+    let mut panics = engine.wait_for_turn(&request("lost"), RowWrite::default(), None);
+    let mut in_its_batch = engine.wait_for_turn(&request("lost too"), RowWrite::default(), None);
     let Ok(Message::YourTurn(turn)) = panics.try_recv() else {
         panic!("the first writer has the turn");
     };
@@ -172,12 +172,12 @@ fn a_writer_that_panics_in_its_turn_does_not_stop_the_chain() {
         ),
         "an event of the stopped writer is answered, with an error"
     );
-    let mut next = engine.wait_for_turn(&request("next"), &[], &[], None);
+    let mut next = engine.wait_for_turn(&request("next"), RowWrite::default(), None);
     let Ok(Message::YourTurn(turn)) = next.try_recv() else {
         panic!("the turn was lost");
     };
     let answer = engine.write_waiting(turn, &realm);
-    let answer = engine.finish(answer, &request("next"), &[], &[], None);
+    let answer = engine.finish(answer, &request("next"), RowWrite::default(), None);
     assert_eq!(answer.expect("the next event").resource_id, "next");
     engine.append(&request("after")).expect("append");
     assert_eq!(engine.count_events(&realm).expect("count"), 3);
@@ -190,7 +190,7 @@ fn one_entry_holds_a_limited_number_of_bytes_and_events() {
     let queue = Arc::new(ChainQueue::default());
     let big = |key: &str| {
         let mut write = claiming(&realm, key, key);
-        write.rows[0].1 = vec![0; MAX_BYTES_PER_ENTRY / 2 + 1];
+        write.puts[0].1 = vec![0; MAX_BYTES_PER_ENTRY / 2 + 1];
         write
     };
     let mut large_event = claiming(&realm, "b", "large");
@@ -224,12 +224,12 @@ fn an_event_that_waited_while_its_realm_was_deleted_is_not_written() {
         .expect("realm");
     let write = claiming(&realm, "a", "in time");
     engine
-        .append_together(&write.request, &write.conditions, &write.rows)
+        .append_together(&write.request, write.rows())
         .expect("event of a realm that exists");
 
-    let turn = engine.wait_for_turn(&write.request, &[], &[], None);
+    let turn = engine.wait_for_turn(&write.request, RowWrite::default(), None);
     let late = claiming(&realm, "b", "late");
-    let mut waiting = engine.wait_for_turn(&late.request, &late.conditions, &late.rows, None);
+    let mut waiting = engine.wait_for_turn(&late.request, late.rows(), None);
     let rows = engine.storage.scan(&realm, &[], &[0xff; 8]).expect("scan");
     let keys: Vec<Vec<u8>> = rows.into_iter().map(|row| row.key).collect();
     engine
@@ -266,18 +266,18 @@ fn a_full_entry_stays_below_the_limit_of_one_cluster_write() {
         let mut write = claiming(&realm, "k", &odd);
         write.request.actor = odd.repeat(many);
         write.request.metadata = Some(crate::audit::AuditMetadata::of(&odd.repeat(many)));
-        write.rows = vec![(b"k".to_vec(), Vec::new()); many];
+        write.puts = vec![(b"k".to_vec(), Vec::new()); many];
         write.conditions = vec![Precondition::absent(b"k".to_vec()); many];
         let staged = engine
             .stage(&write.request, &hmac_key, &head)
             .expect("stage");
         let counted = entry_bytes(&write);
-        write.rows.extend(staged.event_rows);
+        write.puts.extend(staged.event_rows);
         let stored = crate::cluster::RaftCommand::WriteBatchIf {
             leader_timestamp: 0,
             realm: realm.clone(),
             conditions: write.conditions,
-            puts: write.rows,
+            puts: write.puts,
             deletes: Vec::new(),
         }
         .wire_size_estimate();
@@ -311,4 +311,29 @@ fn a_caller_whose_event_another_thread_wrote_remembers_the_write() {
             Answer::Failed(StorageError::ClusterWriteOutcomeUnknown { .. })
         ));
     });
+}
+
+#[test]
+fn a_write_in_the_same_entry_never_meets_a_row_that_an_earlier_one_deletes() {
+    let (_dir, engine, realm) = engine();
+    engine.storage.put(&realm, b"old", b"1").expect("old row");
+    let deletes = Waiting {
+        deletes: vec![b"old".to_vec()],
+        ..claiming(&realm, "a", "deletes")
+    };
+    let puts_it = Waiting {
+        conditions: Vec::new(),
+        ..claiming(&realm, "old", "puts it")
+    };
+    let read_it = Waiting {
+        conditions: vec![Precondition::unchanged(b"old".to_vec(), b"1".to_vec())],
+        ..claiming(&realm, "b", "read it")
+    };
+    let batch = [deletes, puts_it, read_it, claiming(&realm, "c", "other")];
+
+    let answers = engine.write_together(&realm, &batch);
+
+    assert_eq!(written(&answers), [true, false, false, true]);
+    assert_eq!(engine.storage.get(&realm, b"old").expect("read"), None);
+    assert!(engine.verify_integrity(&realm, None, None).expect("verify"));
 }

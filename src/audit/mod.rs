@@ -25,7 +25,7 @@ pub use types::{
 };
 
 use crate::core::{RealmId, Timestamp};
-use crate::storage::Precondition;
+use crate::storage::RowWrite;
 
 pub trait AuditEngine: Send + Sync {
     fn read_view(
@@ -102,10 +102,9 @@ pub trait AuditEngine: Send + Sync {
     fn with_pending_append(
         &self,
         request: &CreateAuditEvent,
-        conditions: &[Precondition],
-        rows: &[(Vec<u8>, Vec<u8>)],
+        rows: RowWrite<'_>,
     ) -> Result<AuditPendingWrite, AuditError> {
-        let _ = (request, conditions, rows);
+        let _ = (request, rows);
         Err(AuditError::MergedAppendNotSupported)
     }
 }

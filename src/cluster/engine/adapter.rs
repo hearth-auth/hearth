@@ -4,8 +4,8 @@ use std::sync::Arc;
 use crate::cluster::types::AuditedWrite;
 use crate::core::RealmId;
 use crate::storage::{
-    EmbeddedStorageEngine, InTimeWrite, LeaderChain, Precondition, ScanEntry, StorageEngine,
-    WriteTrace,
+    EmbeddedStorageEngine, InTimeWrite, LeaderChain, Precondition, RowWrite, ScanEntry,
+    StorageEngine, WriteTrace,
 };
 
 use super::{ClusterEngine, ClusterError, DEFAULT_MAX_WRITES_IN_FLIGHT};
@@ -385,8 +385,7 @@ impl StorageEngine for ClusterStorageAdapter {
         &self,
         realm_id: &RealmId,
         event: &[u8],
-        conditions: &[Precondition],
-        rows: &[(Vec<u8>, Vec<u8>)],
+        rows: RowWrite<'_>,
     ) -> Result<LeaderChain, crate::storage::StorageError> {
         if self.engine.raft.is_none() {
             return Ok(LeaderChain::NoCluster);
@@ -394,8 +393,9 @@ impl StorageEngine for ClusterStorageAdapter {
         let write = AuditedWrite {
             realm: realm_id.clone(),
             event: event.to_vec(),
-            conditions: conditions.to_vec(),
-            rows: rows.to_vec(),
+            conditions: rows.conditions.to_vec(),
+            puts: rows.puts.to_vec(),
+            deletes: rows.deletes.to_vec(),
         };
         let chained = tokio::task::block_in_place(|| {
             self.engine
@@ -527,14 +527,11 @@ impl StorageEngine for ClusterStorageAdapter {
     fn write_batch_in_time(
         &self,
         realm_id: &RealmId,
-        conditions: &[Precondition],
-        puts: &[(Vec<u8>, Vec<u8>)],
+        rows: RowWrite<'_>,
         in_time: &(dyn Fn() -> bool + Sync),
     ) -> Result<InTimeWrite, crate::storage::StorageError> {
         write_answer(tokio::task::block_in_place(|| {
-            let write = self
-                .engine
-                .write_batch_in_time(realm_id, conditions, puts, in_time);
+            let write = self.engine.write_batch_in_time(realm_id, rows, in_time);
             self.engine.runtime().block_on(write)
         }))
     }

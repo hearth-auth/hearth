@@ -6,7 +6,7 @@ use crate::identity::oidc::OAuthClient;
 use crate::identity::types::{ImportClientRequest, ImportUserRequest, User};
 use crate::identity::{keys, validation};
 use crate::storage::write_pipeline::WRITE_PIPELINE_DEPTH;
-use crate::storage::Precondition;
+use crate::storage::{Precondition, RowWrite};
 
 use super::{audit_metadata, classify_phc_algorithm, EmbeddedIdentityEngine};
 
@@ -206,7 +206,12 @@ impl EmbeddedIdentityEngine {
                 resource_id: user.id().as_uuid().to_string(),
                 metadata: imported_password(request),
             };
-            let merged = self.audit.with_pending_append(&event, &unclaimed, &entries);
+            let rows = RowWrite {
+                conditions: &unclaimed,
+                puts: &entries,
+                deletes: &[],
+            };
+            let merged = self.audit.with_pending_append(&event, rows);
             if let Ok(pending) = merged {
                 slots.push(ImportSlot::Pending(user, Box::new(pending)));
             } else {

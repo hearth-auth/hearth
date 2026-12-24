@@ -9,7 +9,8 @@ use crate::cluster::{AuditChainWriter, AuditedWrite, ChainedAnswer, ChainedWrite
 use crate::codec;
 use crate::core::{AuditEventId, LockUnpoisoned, RealmId, Timestamp};
 use crate::storage::{
-    InTimeWrite, LeaderChain, Precondition, StorageDurabilityHandle, StorageDurabilityHandleKind,
+    InTimeWrite, LeaderChain, Precondition, RowWrite, StorageDurabilityHandle,
+    StorageDurabilityHandleKind,
 };
 
 use super::import_stream::{ImportChunk, ImportedChunk};
@@ -114,12 +115,11 @@ impl EmbeddedAuditEngine {
         write: AuditedWrite,
         in_time: InTime,
     ) -> Result<Vec<u8>, AuditError> {
-        let realm = write.realm;
+        let realm = write.realm.clone();
         match decode(&write.event)? {
             LeaderWork::Event(event) => {
                 let request = event.into_request(realm)?;
-                let written =
-                    self.append_together_async(request, write.conditions, write.rows, in_time);
+                let written = self.append_together_async(request, write, in_time);
                 encode_event(&written.await?)
             }
             LeaderWork::Prune(events) => {
@@ -162,7 +162,7 @@ impl EmbeddedAuditEngine {
     ) -> Result<Option<T>, AuditError> {
         let answer = self
             .storage
-            .chain_on_leader(realm_id, &encode(work)?, &[], &[])?;
+            .chain_on_leader(realm_id, &encode(work)?, RowWrite::default())?;
         match answer {
             LeaderChain::NoCluster | LeaderChain::ThisNode => Ok(None),
             LeaderChain::Written(answer) => decode(&answer).map(Some),
@@ -195,16 +195,15 @@ impl EmbeddedAuditEngine {
     pub(super) fn append_in_cluster(
         &self,
         request: &CreateAuditEvent,
-        conditions: &[Precondition],
-        rows: &[Row],
+        rows: RowWrite<'_>,
     ) -> Result<AuditPendingWrite, AuditError> {
         let encoded = encode(&LeaderWork::Event(ForwardedEvent::of(request)?))?;
-        let on_leader =
-            self.storage
-                .chain_on_leader(&request.realm_id, &encoded, conditions, rows)?;
+        let on_leader = self
+            .storage
+            .chain_on_leader(&request.realm_id, &encoded, rows)?;
         let event = match on_leader {
-            LeaderChain::NoCluster => return self.append_here(request, conditions, rows, None),
-            LeaderChain::ThisNode => self.append_together(request, conditions, rows)?,
+            LeaderChain::NoCluster => return self.append_here(request, rows, None),
+            LeaderChain::ThisNode => self.append_together(request, rows)?,
             LeaderChain::Written(event) => decode_event(&event)?,
             LeaderChain::ConditionUnmet => return Err(AuditError::WriteRefused),
         };
@@ -230,14 +229,13 @@ impl EmbeddedAuditEngine {
     pub(super) fn append_here(
         &self,
         request: &CreateAuditEvent,
-        conditions: &[Precondition],
-        rows: &[Row],
+        rows: RowWrite<'_>,
         in_time: Option<&InTime>,
     ) -> Result<AuditPendingWrite, AuditError> {
         let chain_lock = self.realm_chain_lock(&request.realm_id);
         let (event, handle) = {
             let mut cached = lock_off_worker(&chain_lock);
-            self.append_to_head(request, conditions, rows, in_time, &mut cached)?
+            self.append_to_head(request, rows, in_time, &mut cached)?
         };
 
         let anchor_storage = Arc::clone(&self.storage);
@@ -257,8 +255,7 @@ impl EmbeddedAuditEngine {
     fn append_to_head(
         &self,
         request: &CreateAuditEvent,
-        conditions: &[Precondition],
-        rows: &[Row],
+        rows: RowWrite<'_>,
         in_time: Option<&InTime>,
         cached: &mut Option<ChainHead>,
     ) -> Result<(AuditEvent, StorageDurabilityHandle), AuditError> {
@@ -269,13 +266,18 @@ impl EmbeddedAuditEngine {
             let staged = self.stage(request, &hmac_key, &head)?;
             let head_row = (keys::chain_head_key(), Self::head_bytes(&staged.head)?);
             let own_rows = [staged.event_rows.as_slice(), &[head_row]].concat();
-            let enqueued = if rows.is_empty() && conditions.is_empty() && in_time.is_none() {
+            let enqueued = if rows.is_empty() && in_time.is_none() {
                 self.storage
                     .enqueue_audit_batch(realm_id, &unchanged, &own_rows)?
             } else {
-                let conditions = [conditions, std::slice::from_ref(&unchanged)].concat();
-                let rows = [rows, &own_rows].concat();
-                self.enqueue_in_time(realm_id, &conditions, &rows, in_time)?
+                let conditions = [rows.conditions, std::slice::from_ref(&unchanged)].concat();
+                let puts = [rows.puts, &own_rows].concat();
+                let rows = RowWrite {
+                    conditions: &conditions,
+                    puts: &puts,
+                    deletes: rows.deletes,
+                };
+                self.enqueue_in_time(realm_id, rows, in_time)?
             };
             if let Some(handle) = enqueued {
                 *cached = Some(staged.head);
@@ -293,19 +295,23 @@ impl EmbeddedAuditEngine {
     pub(super) fn enqueue_in_time(
         &self,
         realm_id: &RealmId,
-        conditions: &[Precondition],
-        rows: &[Row],
+        rows: RowWrite<'_>,
         in_time: Option<&InTime>,
     ) -> Result<Option<StorageDurabilityHandle>, AuditError> {
         let Some(in_time) = in_time else {
+            let RowWrite {
+                conditions,
+                puts,
+                deletes,
+            } = rows;
             let enqueued = self
                 .storage
-                .enqueue_write_batch_if(realm_id, conditions, rows, &[])?;
+                .enqueue_write_batch_if(realm_id, conditions, puts, deletes)?;
             return Ok(enqueued);
         };
         match self
             .storage
-            .write_batch_in_time(realm_id, conditions, rows, &**in_time)?
+            .write_batch_in_time(realm_id, rows, &**in_time)?
         {
             InTimeWrite::Written => Ok(Some(StorageDurabilityHandle(
                 StorageDurabilityHandleKind::Immediate,

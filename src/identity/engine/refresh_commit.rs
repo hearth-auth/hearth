@@ -2,7 +2,7 @@ use crate::audit::{AuditAction, AuditError, CreateAuditEvent};
 use crate::core::{RealmId, SessionId, Timestamp};
 use crate::identity::error::IdentityError;
 use crate::identity::types::Session;
-use crate::storage::Precondition;
+use crate::storage::{Precondition, RowWrite};
 
 use super::single_use::single_use_marker;
 use super::EmbeddedIdentityEngine;
@@ -90,7 +90,12 @@ impl EmbeddedIdentityEngine {
             metadata: None,
         };
 
-        let merged = self.audit.with_pending_append(&event, conditions, rows);
+        let write = RowWrite {
+            conditions,
+            puts: rows,
+            deletes: &[],
+        };
+        let merged = self.audit.with_pending_append(&event, write);
         match merged {
             Ok(pending) => {
                 let durable = self.storage.await_batch_durable(pending.handle);

@@ -2,7 +2,7 @@ use crate::cluster::rpc;
 use serde::{Deserialize, Serialize};
 
 use crate::core::RealmId;
-use crate::storage::Precondition;
+use crate::storage::{Precondition, RowWrite};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HearthNode {
@@ -248,7 +248,19 @@ pub struct AuditedWrite {
     #[serde(with = "crate::cluster::wire::preconditions")]
     pub conditions: Vec<Precondition>,
     #[serde(with = "crate::cluster::wire::byte_pairs")]
-    pub rows: Vec<(Vec<u8>, Vec<u8>)>,
+    pub puts: Vec<(Vec<u8>, Vec<u8>)>,
+    #[serde(with = "crate::cluster::wire::byte_list")]
+    pub deletes: Vec<Vec<u8>>,
+}
+
+impl AuditedWrite {
+    pub(crate) fn rows(&self) -> RowWrite<'_> {
+        RowWrite {
+            conditions: &self.conditions,
+            puts: &self.puts,
+            deletes: &self.deletes,
+        }
+    }
 }
 
 pub type ChainedWrite = std::pin::Pin<

@@ -31,7 +31,7 @@ mod write_trace;
 
 pub use compaction_worker::CompactionWorker;
 pub(crate) use conditional::existing_or_created;
-pub use conditional::{InTimeWrite, LeaderChain, Precondition};
+pub use conditional::{InTimeWrite, LeaderChain, Precondition, RowWrite};
 pub use counter::decode_u64_counter;
 pub use durability::StorageDurabilityHandle;
 pub(crate) use durability::StorageDurabilityHandleKind;
@@ -127,10 +127,9 @@ pub trait StorageEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         event: &[u8],
-        conditions: &[Precondition],
-        rows: &[(Vec<u8>, Vec<u8>)],
+        rows: RowWrite<'_>,
     ) -> Result<LeaderChain, StorageError> {
-        let _ = (realm_id, event, conditions, rows);
+        let _ = (realm_id, event, rows);
         Ok(LeaderChain::NoCluster)
     }
 
@@ -194,14 +193,13 @@ pub trait StorageEngine: Send + Sync {
     fn write_batch_in_time(
         &self,
         realm_id: &RealmId,
-        conditions: &[Precondition],
-        puts: &[(Vec<u8>, Vec<u8>)],
+        rows: RowWrite<'_>,
         in_time: &(dyn Fn() -> bool + Sync),
     ) -> Result<InTimeWrite, StorageError> {
         if !in_time() {
             return Ok(InTimeWrite::TooLate);
         }
-        let written = self.write_batch_if(realm_id, conditions, puts, &[])?;
+        let written = self.write_batch_if(realm_id, rows.conditions, rows.puts, rows.deletes)?;
         Ok(if written {
             InTimeWrite::Written
         } else {

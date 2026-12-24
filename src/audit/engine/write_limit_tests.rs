@@ -4,8 +4,8 @@ use std::sync::Arc;
 use super::*;
 use crate::core::FakeClock;
 use crate::storage::{
-    ClusterUnavailableCause, EmbeddedStorageEngine, StorageConfig, StorageDurabilityHandle,
-    StorageError,
+    ClusterUnavailableCause, EmbeddedStorageEngine, Precondition, StorageConfig,
+    StorageDurabilityHandle, StorageError,
 };
 
 struct LimitFullStorage {

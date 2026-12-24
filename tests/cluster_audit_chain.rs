@@ -9,9 +9,9 @@ use hearth::audit::{
 };
 use hearth::cluster::{AuditChainWriter, ClusterEngine};
 use hearth::core::{AuditEventId, RealmId, SystemClock, Timestamp};
-use hearth::storage::{RetryClass, StorageError};
+use hearth::storage::{Precondition, RetryClass, RowWrite, StorageError};
 use hearth_test_support::cluster_fixture::{
-    blocking, realm, wait_converged, wait_for_leader, Node, ThreeNodes,
+    applied, blocking, realm, wait_converged, wait_for_leader, Node, ThreeNodes,
 };
 use hearth_test_support::poll;
 
@@ -328,6 +328,51 @@ async fn an_event_that_is_too_large_fails_alone() {
         .collect();
     for (writer, call) in calls.into_iter().enumerate() {
         assert_eq!(call.await.unwrap(), [writer != 0; 4], "writer {writer}");
+    }
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_event_and_the_rows_it_deletes_are_one_entry_from_every_node() {
+    let cluster = ThreeNodes::start().await;
+    let realm = realm();
+    for node in &cluster.nodes {
+        let old = format!("old-{}", node.id).into_bytes();
+        let (audit, storage) = (audit_that_serves_peers(node), Arc::clone(&node.storage));
+        let (request, warm_up) = (event(&realm, "u-2"), event(&realm, "u-1"));
+        let (of_realm, row) = (realm.clone(), old.clone());
+        let first = Arc::clone(&audit);
+        blocking(move || {
+            first.append(&warm_up).expect("first event");
+            storage.put(&of_realm, &row, b"1").expect("old row");
+        })
+        .await;
+        cluster.converge().await;
+        let before = applied(&node.cluster);
+
+        let row = old.clone();
+        blocking(move || {
+            let rows = RowWrite {
+                conditions: &[Precondition::unchanged(row.clone(), b"1".to_vec())],
+                puts: &[],
+                deletes: &[row],
+            };
+            audit.with_pending_append(&request, rows).map(|_| ())
+        })
+        .await
+        .expect("written");
+
+        cluster.converge().await;
+        assert_eq!(applied(&node.cluster), before + 1, "from node {}", node.id);
+        for reader in &cluster.nodes {
+            let left = reader.storage.get(&realm, &old).expect("read");
+            assert_eq!(left, None, "from node {} on {}", node.id, reader.id);
+        }
+    }
+    for node in &cluster.nodes {
+        let times = times_recorded(node, &realm).await;
+        let expected = [("u-1".to_string(), 3), ("u-2".to_string(), 3)];
+        assert_eq!(times, BTreeMap::from(expected));
     }
     cluster.shutdown();
 }

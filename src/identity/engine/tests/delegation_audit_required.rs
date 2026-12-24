@@ -106,11 +106,10 @@ impl AuditEngine for RefusesOneAction {
     fn with_pending_append(
         &self,
         request: &crate::audit::CreateAuditEvent,
-        conditions: &[crate::storage::Precondition],
-        rows: &[(Vec<u8>, Vec<u8>)],
+        rows: crate::storage::RowWrite<'_>,
     ) -> Result<crate::audit::AuditPendingWrite, AuditError> {
         self.check(&request.action)?;
-        self.inner.with_pending_append(request, conditions, rows)
+        self.inner.with_pending_append(request, rows)
     }
 }
 

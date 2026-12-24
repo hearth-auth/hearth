@@ -3,7 +3,9 @@ use std::sync::Arc;
 use super::*;
 use crate::cluster::{AuditChainWriter, AuditedWrite, ChainedAnswer};
 use crate::core::SystemClock;
-use crate::storage::{ClusterUnavailableCause, EmbeddedStorageEngine, StorageConfig, StorageError};
+use crate::storage::{
+    ClusterUnavailableCause, EmbeddedStorageEngine, Precondition, StorageConfig, StorageError,
+};
 
 struct TwoNodes {
     _dir: tempfile::TempDir,
@@ -167,7 +169,8 @@ async fn a_write_for_another_node_keeps_the_event_and_checks_the_condition() {
             .and_then(|event| append::encode(&append::LeaderWork::Event(event)))
             .expect("encode"),
         conditions: vec![Precondition::absent(b"claimed".to_vec())],
-        rows: vec![(b"claimed".to_vec(), b"1".to_vec())],
+        puts: vec![(b"claimed".to_vec(), b"1".to_vec())],
+        deletes: Vec::new(),
     };
     let stored = Arc::clone(&nodes.first)
         .write(write.clone(), Arc::new(|| true))

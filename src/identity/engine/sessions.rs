@@ -11,7 +11,7 @@ use crate::identity::prelude::*;
 use crate::identity::types::{
     Session, SessionContext, SessionLimitPolicy, SignInMethod, UserStatus,
 };
-use crate::storage::Precondition;
+use crate::storage::{Precondition, RowWrite};
 
 use super::access_cut::{Ending, RowChange};
 use super::failed_sign_ins::{Account, Step};
@@ -979,9 +979,12 @@ impl EmbeddedIdentityEngine {
             metadata: session_audit_ctx.metadata.clone(),
         };
 
-        let merged = self
-            .audit
-            .with_pending_append(&audit_request, conditions, &session_kvs);
+        let rows = RowWrite {
+            conditions,
+            puts: &session_kvs,
+            deletes: &[],
+        };
+        let merged = self.audit.with_pending_append(&audit_request, rows);
 
         match merged {
             Ok(pending) => {
@@ -1005,7 +1008,7 @@ impl EmbeddedIdentityEngine {
                 }
                 let Some(handle) = self
                     .storage
-                    .enqueue_write_batch_if(realm_id, conditions, &session_kvs, &[])
+                    .enqueue_write_batch_if(realm_id, rows.conditions, rows.puts, rows.deletes)
                     .map_err(Self::storage_err)?
                 else {
                     let stored = self.row_as_seen(realm_id, keys::encode_session_id(session_id))?;

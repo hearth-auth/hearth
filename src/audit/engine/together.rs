@@ -6,9 +6,9 @@ use tokio::sync::oneshot;
 use crate::audit::error::AuditError;
 use crate::audit::keys;
 use crate::audit::types::{AuditEvent, CreateAuditEvent};
-use crate::cluster::InTime;
+use crate::cluster::{AuditedWrite, InTime};
 use crate::core::{LockUnpoisoned, RealmId};
-use crate::storage::{Precondition, StorageError, WriteTrace};
+use crate::storage::{Precondition, RowWrite, StorageError, WriteTrace};
 
 use super::append::{ForwardedEvent, Row, MAX_HEAD_CHANGES};
 use super::{lock_off_worker, ChainHead, EmbeddedAuditEngine};
@@ -42,7 +42,8 @@ struct Waiting {
     bytes: usize,
     request: CreateAuditEvent,
     conditions: Vec<Precondition>,
-    rows: Vec<Row>,
+    puts: Vec<Row>,
+    deletes: Vec<Vec<u8>>,
     in_time: Option<InTime>,
     reply: Option<oneshot::Sender<Message>>,
 }
@@ -77,22 +78,34 @@ impl ChainQueue {
 }
 
 fn entry_bytes(write: &Waiting) -> usize {
-    let rows = write
-        .rows
-        .iter()
-        .map(|(key, value)| key.len() + value.len());
+    let puts = write.puts.iter().map(|(k, v)| k.len() + v.len());
+    let deletes = write.deletes.iter().map(Vec::len);
     let read = write.conditions.iter();
     let read = read.map(|c| c.key.len() + c.expected.as_ref().map_or(0, Vec::len));
     let event = ForwardedEvent::of(&write.request).map_or(0, |event| event.bytes());
     EVENT_OVERHEAD
         + event
-        + rows
+        + puts
+            .chain(deletes)
             .chain(read)
             .map(|len| len + ITEM_OVERHEAD)
             .sum::<usize>()
 }
 
 impl Waiting {
+    fn rows(&self) -> RowWrite<'_> {
+        RowWrite {
+            conditions: &self.conditions,
+            puts: &self.puts,
+            deletes: &self.deletes,
+        }
+    }
+
+    fn touched(&self) -> impl Iterator<Item = &[u8]> {
+        let puts = self.puts.iter().map(|(key, _)| key.as_slice());
+        puts.chain(self.deletes.iter().map(Vec::as_slice))
+    }
+
     fn too_late(&self) -> bool {
         self.in_time.as_ref().is_some_and(|in_time| !in_time())
     }
@@ -152,10 +165,9 @@ impl EmbeddedAuditEngine {
     pub(super) fn append_together(
         &self,
         request: &CreateAuditEvent,
-        conditions: &[Precondition],
-        rows: &[Row],
+        rows: RowWrite<'_>,
     ) -> Result<AuditEvent, AuditError> {
-        let waiting = self.wait_for_turn(request, conditions, rows, None);
+        let waiting = self.wait_for_turn(request, rows, None);
         let answer = match tokio::task::block_in_place(|| waiting.blocking_recv()) {
             Ok(Message::Answered(answer)) => answer,
             Ok(Message::YourTurn(turn)) => {
@@ -163,17 +175,16 @@ impl EmbeddedAuditEngine {
             }
             Err(_) => Answer::Failed(writer_stopped()),
         };
-        self.finish(seen_by_its_caller(answer), request, conditions, rows, None)
+        self.finish(seen_by_its_caller(answer), request, rows, None)
     }
 
     pub(super) async fn append_together_async(
         self: Arc<Self>,
         request: CreateAuditEvent,
-        conditions: Vec<Precondition>,
-        rows: Vec<Row>,
+        write: AuditedWrite,
         in_time: InTime,
     ) -> Result<AuditEvent, AuditError> {
-        let waiting = self.wait_for_turn(&request, &conditions, &rows, Some(in_time.clone()));
+        let waiting = self.wait_for_turn(&request, write.rows(), Some(in_time.clone()));
         let message = match waiting.await {
             Ok(Message::Answered(Answer::Written(event))) => return Ok(event),
             Ok(Message::Answered(Answer::Refused)) => return Err(AuditError::WriteRefused),
@@ -190,7 +201,7 @@ impl EmbeddedAuditEngine {
                 Message::Answered(answer) => answer,
                 Message::YourTurn(turn) => engine.write_waiting(turn, &request.realm_id),
             };
-            engine.finish(answer, &request, &conditions, &rows, Some(&in_time))
+            engine.finish(answer, &request, write.rows(), Some(&in_time))
         })
         .await
         .unwrap_or_else(|_| Err(AuditError::from(writer_stopped())))
@@ -199,8 +210,7 @@ impl EmbeddedAuditEngine {
     fn wait_for_turn(
         &self,
         request: &CreateAuditEvent,
-        conditions: &[Precondition],
-        rows: &[Row],
+        rows: RowWrite<'_>,
         in_time: Option<InTime>,
     ) -> oneshot::Receiver<Message> {
         let queue = {
@@ -211,8 +221,9 @@ impl EmbeddedAuditEngine {
         queue.join(Waiting {
             bytes: 0,
             request: request.clone(),
-            conditions: conditions.to_vec(),
-            rows: rows.to_vec(),
+            conditions: rows.conditions.to_vec(),
+            puts: rows.puts.to_vec(),
+            deletes: rows.deletes.to_vec(),
             in_time,
             reply: None,
         })
@@ -222,8 +233,7 @@ impl EmbeddedAuditEngine {
         &self,
         answer: Answer,
         request: &CreateAuditEvent,
-        conditions: &[Precondition],
-        rows: &[Row],
+        rows: RowWrite<'_>,
         in_time: Option<&InTime>,
     ) -> Result<AuditEvent, AuditError> {
         match answer {
@@ -232,7 +242,7 @@ impl EmbeddedAuditEngine {
             Answer::TooLate => Err(AuditError::TooLate),
             Answer::NoRealm => Err(AuditError::UnknownRealm),
             Answer::Failed(e) => Err(AuditError::from(e)),
-            Answer::Alone => self.settle(self.append_here(request, conditions, rows, in_time)?),
+            Answer::Alone => self.settle(self.append_here(request, rows, in_time)?),
         }
     }
 
@@ -262,12 +272,7 @@ impl EmbeddedAuditEngine {
         }
         if let [only] = batch {
             let written = self
-                .append_here(
-                    &only.request,
-                    &only.conditions,
-                    &only.rows,
-                    only.in_time.as_ref(),
-                )
+                .append_here(&only.request, only.rows(), only.in_time.as_ref())
                 .and_then(|pending| self.settle(pending));
             return match written {
                 Ok(event) => vec![Answer::Written(event)],
@@ -306,7 +311,8 @@ impl EmbeddedAuditEngine {
         for _ in 0..MAX_HEAD_CHANGES {
             let (mut head, unchanged) = self.head_to_extend(realm_id, &hmac_key, cached.take())?;
             let mut conditions = vec![unchanged];
-            let mut rows = Vec::new();
+            let mut puts = Vec::new();
+            let mut deletes = Vec::new();
             let mut written = HashSet::new();
             let mut limits: Vec<InTime> = Vec::new();
             let mut answers = Vec::with_capacity(batch.len());
@@ -322,23 +328,28 @@ impl EmbeddedAuditEngine {
                 let staged = self.stage(&write.request, &hmac_key, &head)?;
                 head = staged.head;
                 conditions.extend_from_slice(&write.conditions);
-                rows.extend_from_slice(&write.rows);
+                puts.extend_from_slice(&write.puts);
+                deletes.extend_from_slice(&write.deletes);
                 limits.extend(write.in_time.clone());
-                rows.extend(staged.event_rows);
-                written.extend(write.rows.iter().map(|(key, _)| key.as_slice()));
+                puts.extend(staged.event_rows);
+                written.extend(write.touched());
                 answers.push(Answer::Written(staged.event));
             }
-            if rows.is_empty() {
+            if puts.is_empty() {
                 return Ok(answers);
             }
-            rows.push((keys::chain_head_key(), Self::head_bytes(&head)?));
+            puts.push((keys::chain_head_key(), Self::head_bytes(&head)?));
             let all_in_time: Option<InTime> = (!limits.is_empty())
                 .then(|| -> InTime { Arc::new(move || limits.iter().all(|in_time| in_time())) });
-            let enqueued =
-                match self.enqueue_in_time(realm_id, &conditions, &rows, all_in_time.as_ref()) {
-                    Err(AuditError::TooLate) => continue,
-                    enqueued => enqueued?,
-                };
+            let rows = RowWrite {
+                conditions: &conditions,
+                puts: &puts,
+                deletes: &deletes,
+            };
+            let enqueued = match self.enqueue_in_time(realm_id, rows, all_in_time.as_ref()) {
+                Err(AuditError::TooLate) => continue,
+                enqueued => enqueued?,
+            };
             if let Some(handle) = enqueued {
                 self.storage.await_batch_durable(handle)?;
                 *cached = Some(head);
@@ -355,12 +366,8 @@ impl EmbeddedAuditEngine {
         write: &Waiting,
         written: &HashSet<&[u8]>,
     ) -> Result<bool, AuditError> {
-        let touched = write.rows.iter().map(|(key, _)| key);
-        let read = write.conditions.iter().map(|c| &c.key);
-        if touched
-            .chain(read)
-            .any(|key| written.contains(key.as_slice()))
-        {
+        let read = write.conditions.iter().map(|c| c.key.as_slice());
+        if write.touched().chain(read).any(|key| written.contains(key)) {
             return Ok(false);
         }
         for condition in &write.conditions {

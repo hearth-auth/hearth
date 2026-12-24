@@ -27,6 +27,20 @@ impl Precondition {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RowWrite<'a> {
+    pub conditions: &'a [Precondition],
+    pub puts: &'a [(Vec<u8>, Vec<u8>)],
+    pub deletes: &'a [Vec<u8>],
+}
+
+impl RowWrite<'_> {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.conditions.is_empty() && self.puts.is_empty() && self.deletes.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InTimeWrite {
     Written,

@@ -37,7 +37,7 @@ fn a_prune_does_not_hold_back_a_writer_whose_commit_it_waits_for() {
         let realm_id = realm_id.clone();
         move || {
             engine
-                .with_pending_append(&event(&realm_id), &[], &[])
+                .with_pending_append(&event(&realm_id), crate::storage::RowWrite::default())
                 .expect("pending append")
         }
     };

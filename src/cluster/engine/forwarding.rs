@@ -13,7 +13,7 @@ use crate::cluster::types::{
 use crate::cluster::wire::{self, MAX_COMMAND_BYTES};
 use crate::core::RealmId;
 use crate::metrics::ForwardedWriteOutcomeLabel;
-use crate::storage::{InTimeWrite, Precondition};
+use crate::storage::{InTimeWrite, RowWrite};
 
 use super::{ClusterEngine, ClusterError, Forwarding, FORWARD_GRACE};
 
@@ -134,8 +134,7 @@ impl ClusterEngine {
     pub(super) async fn write_batch_in_time(
         &self,
         realm_id: &RealmId,
-        conditions: &[Precondition],
-        puts: &[(Vec<u8>, Vec<u8>)],
+        rows: RowWrite<'_>,
         in_time: &(dyn Fn() -> bool + Sync),
     ) -> Result<InTimeWrite, ClusterError> {
         let not_leader = || ClusterError::NotLeader {
@@ -145,9 +144,9 @@ impl ClusterEngine {
         let mut cmd = RaftCommand::WriteBatchIf {
             leader_timestamp: self.leader_timestamp_now(),
             realm: realm_id.clone(),
-            conditions: conditions.to_vec(),
-            puts: puts.to_vec(),
-            deletes: Vec::new(),
+            conditions: rows.conditions.to_vec(),
+            puts: rows.puts.to_vec(),
+            deletes: rows.deletes.to_vec(),
         };
         check_command_size(&cmd)?;
         if self.is_stepping_down() {

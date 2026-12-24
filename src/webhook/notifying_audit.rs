@@ -118,10 +118,9 @@ impl crate::audit::AuditEngine for NotifyingAuditEngine {
     fn with_pending_append(
         &self,
         request: &crate::audit::CreateAuditEvent,
-        conditions: &[crate::storage::Precondition],
-        rows: &[(Vec<u8>, Vec<u8>)],
+        rows: crate::storage::RowWrite<'_>,
     ) -> Result<crate::audit::AuditPendingWrite, crate::audit::AuditError> {
-        let mut pending = self.inner.with_pending_append(request, conditions, rows)?;
+        let mut pending = self.inner.with_pending_append(request, rows)?;
         let event_for_broadcast = pending.event.clone();
         let sender = self.sender.clone();
         let inner_on_success = pending.on_success;

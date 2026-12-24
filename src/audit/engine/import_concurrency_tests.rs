@@ -1,9 +1,10 @@
 use super::*;
 use crate::core::{FakeClock, RealmId, Timestamp};
 use crate::storage::{
-    EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageDurabilityHandle, StorageError,
+    EmbeddedStorageEngine, Precondition, ScanEntry, StorageConfig, StorageDurabilityHandle,
+    StorageError,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,6 +15,7 @@ struct ParkingStorage {
     parked: Mutex<Option<mpsc::Sender<()>>>,
     release: Mutex<Option<mpsc::Receiver<()>>>,
     enqueues_before_failure: Mutex<Option<usize>>,
+    writes: AtomicUsize,
 }
 
 impl ParkingStorage {
@@ -45,6 +47,7 @@ impl StorageEngine for ParkingStorage {
         deletes: &[Vec<u8>],
     ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
         self.spend_budget()?;
+        self.writes.fetch_add(1, Ordering::SeqCst);
         self.inner
             .enqueue_write_batch_if(realm_id, conditions, puts, deletes)
     }
@@ -54,10 +57,12 @@ impl StorageEngine for ParkingStorage {
     }
 
     fn put(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
         self.inner.put(realm_id, key, value)
     }
 
     fn delete(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), StorageError> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
         self.inner.delete(realm_id, key)
     }
 
@@ -75,6 +80,7 @@ impl StorageEngine for ParkingStorage {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<(), StorageError> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
         self.inner.put_batch(realm_id, entries)
     }
 
@@ -84,6 +90,7 @@ impl StorageEngine for ParkingStorage {
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<StorageDurabilityHandle, StorageError> {
         self.spend_budget()?;
+        self.writes.fetch_add(1, Ordering::SeqCst);
         self.inner.enqueue_batch(realm_id, entries)
     }
 
@@ -105,6 +112,7 @@ impl StorageEngine for ParkingStorage {
         key: &[u8],
         value: &[u8],
     ) -> Result<bool, StorageError> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
         self.inner.put_if_absent(realm_id, key, value)
     }
 
@@ -118,6 +126,7 @@ impl StorageEngine for ParkingStorage {
         puts: &[(Vec<u8>, Vec<u8>)],
         deletes: &[Vec<u8>],
     ) -> Result<(), StorageError> {
+        self.writes.fetch_add(1, Ordering::SeqCst);
         self.inner.write_batch(realm_id, puts, deletes)
     }
 
@@ -174,6 +183,7 @@ fn live_write_during_import(prime_live_chain: bool) {
         parked: Mutex::new(Some(parked_tx)),
         release: Mutex::new(Some(release_rx)),
         enqueues_before_failure: Mutex::new(None),
+        writes: AtomicUsize::new(0),
     });
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(9_000_000)));
     let engine = Arc::new(EmbeddedAuditEngine::new(
@@ -251,6 +261,7 @@ fn a_failed_later_chunk_still_records_the_chain_anchor() {
         parked: Mutex::new(None),
         release: Mutex::new(None),
         enqueues_before_failure: Mutex::new(Some(1)),
+        writes: AtomicUsize::new(0),
     });
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(9_000_000)));
     let engine = EmbeddedAuditEngine::new(
@@ -292,4 +303,46 @@ fn a_live_audit_write_is_not_blocked_by_an_import_into_a_live_chain() {
 #[test]
 fn a_live_audit_write_is_not_blocked_by_an_import_into_an_empty_chain() {
     live_write_during_import(false);
+}
+
+#[test]
+fn an_event_and_the_rows_it_deletes_are_one_write() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let storage = Arc::new(ParkingStorage {
+        inner: Arc::new(
+            EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf()))
+                .expect("storage"),
+        ),
+        armed: AtomicBool::new(false),
+        parked: Mutex::new(None),
+        release: Mutex::new(None),
+        enqueues_before_failure: Mutex::new(None),
+        writes: AtomicUsize::new(0),
+    });
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(9_000_000)));
+    let engine = EmbeddedAuditEngine::new(Arc::clone(&storage) as Arc<dyn StorageEngine>, clock);
+    let realm = RealmId::generate();
+    engine.append(&live_event(&realm)).expect("first event");
+    storage.put(&realm, b"old", b"1").expect("old row");
+    let (puts, deletes) = ([(b"new".to_vec(), b"1".to_vec())], [b"old".to_vec()]);
+    let write = |old: Precondition| {
+        let rows = RowWrite {
+            conditions: &[old],
+            puts: &puts,
+            deletes: &deletes,
+        };
+        let pending = engine.with_pending_append(&live_event(&realm), rows)?;
+        engine.settle(pending)
+    };
+    let stored = |key: &[u8]| storage.get(&realm, key).expect("read").is_some();
+
+    let refused = write(Precondition::absent(b"old".to_vec()));
+    assert!(matches!(refused, Err(AuditError::WriteRefused)));
+    assert_eq!((stored(b"old"), stored(b"new")), (true, false));
+
+    let before = storage.writes.load(Ordering::SeqCst);
+    write(Precondition::unchanged(b"old".to_vec(), b"1".to_vec())).expect("written");
+    assert_eq!(storage.writes.load(Ordering::SeqCst), before + 1);
+    assert_eq!((stored(b"old"), stored(b"new")), (false, true));
+    assert_eq!(engine.count_events(&realm).expect("count"), 2);
 }

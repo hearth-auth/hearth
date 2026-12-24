@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 
 use crate::codec;
 use crate::core::{AuditEventId, Clock, LockUnpoisoned, RealmId, Timestamp};
-use crate::storage::{Precondition, ScanEntry, StorageEngine};
+use crate::storage::{RowWrite, ScanEntry, StorageEngine};
 
 use super::error::AuditError;
 use super::keys;
@@ -560,20 +560,19 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn append(&self, request: &CreateAuditEvent) -> Result<AuditEvent, AuditError> {
-        self.settle(self.with_pending_append(request, &[], &[])?)
+        self.settle(self.with_pending_append(request, RowWrite::default())?)
     }
 
     fn with_pending_append(
         &self,
         request: &CreateAuditEvent,
-        conditions: &[Precondition],
-        rows: &[(Vec<u8>, Vec<u8>)],
+        rows: RowWrite<'_>,
     ) -> Result<super::AuditPendingWrite, AuditError> {
         let request = super::acting::attribute(request.clone());
         if self.known_realms_only && !self.realm_is_known(&request.realm_id)? {
             return Err(AuditError::UnknownRealm);
         }
-        self.append_in_cluster(&request, conditions, rows)
+        self.append_in_cluster(&request, rows)
     }
 
     fn export_chain_material(
