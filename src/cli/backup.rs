@@ -370,16 +370,23 @@ fn resolve_restore_verify_key(
         .map_err(|reason| format!("security.backup.verify_key: {reason}"))?)
 }
 
-fn restore_engines(
+fn restore_kek(
     storage: &Arc<EmbeddedStorageEngine>,
     config_path: Option<&std::path::Path>,
     dry_run: bool,
-) -> Result<crate::cli::engines::AllEngines, Box<dyn std::error::Error>> {
-    let key_encryption_key = if dry_run {
-        read_only_kek(storage.as_ref(), config_path)?
+) -> Result<Option<hearth::identity::key_encryption::StorageKek>, Box<dyn std::error::Error>> {
+    if dry_run {
+        read_only_kek(storage.as_ref(), config_path)
     } else {
-        resolve_cli_kek(config_path)?
-    };
+        resolve_cli_kek(config_path)
+    }
+}
+
+fn restore_engines(
+    storage: &Arc<EmbeddedStorageEngine>,
+    config_path: Option<&std::path::Path>,
+    key_encryption_key: Option<hearth::identity::key_encryption::StorageKek>,
+) -> Result<crate::cli::engines::AllEngines, Box<dyn std::error::Error>> {
     build_all_engines_with(
         &(Arc::clone(storage) as Arc<dyn StorageEngine>),
         IdentityConfig {
@@ -527,16 +534,11 @@ pub(crate) fn run_backup_restore(
     if !dry_run && !data_dir.join("hearth.wal").exists() {
         restore_marker::begin(data_dir, &slugs)?;
     }
-    let storage_config = cli_storage_config(data_dir);
-    let storage = Arc::new(open_store(storage_config)?);
+    let storage = Arc::new(open_store(cli_storage_config(data_dir))?);
     let compaction = hearth::storage::CompactionWorker::start(Arc::clone(&storage))?;
-    let (identity, audit, rbac) = restore_engines(&storage, config_path, dry_run)?;
-    let kek = if dry_run {
-        read_only_kek(storage.as_ref(), config_path)?
-    } else {
-        resolve_cli_kek(config_path)?
-    };
+    let kek = restore_kek(&storage, config_path, dry_run)?;
     let webhooks = cli_webhook_engine(&storage, kek.as_ref());
+    let (identity, audit, rbac) = restore_engines(&storage, config_path, kek)?;
 
     let page = hearth::core::PageRequest::new(0, 1);
     let holds_no_realm = identity.list_realms(&page)?.total == 0;
@@ -551,16 +553,7 @@ pub(crate) fn run_backup_restore(
         announce_dry_run(holds_no_realm);
     }
 
-    let mut had_errors = false;
-    let mut reports = Vec::new();
-    for slug in &slugs {
-        let report = importer.import_checked(slug, &reader, &checked, &opts)?;
-        print_import_report(slug, &report)?;
-        if report.errored() > 0 {
-            had_errors = true;
-        }
-        reports.push(report);
-    }
+    let (reports, had_errors) = import_all(&importer, &slugs, &reader, &checked, &opts)?;
     if !dry_run {
         restore_marker::end(data_dir, &slugs)?;
     }
@@ -577,6 +570,26 @@ pub(crate) fn run_backup_restore(
         tracing::warn!("{warning}");
     }
     Ok(had_errors)
+}
+
+fn import_all(
+    importer: &hearth::backup::BackupImporter,
+    slugs: &[String],
+    reader: &hearth::backup::ArchiveReader,
+    checked: &hearth::backup::CheckedArchive,
+    opts: &hearth::backup::ImportOptions,
+) -> Result<(Vec<hearth::backup::ImportReport>, bool), Box<dyn std::error::Error>> {
+    let mut had_errors = false;
+    let mut reports = Vec::new();
+    for slug in slugs {
+        let report = importer.import_checked(slug, reader, checked, opts)?;
+        print_import_report(slug, &report)?;
+        if report.errored() > 0 {
+            had_errors = true;
+        }
+        reports.push(report);
+    }
+    Ok((reports, had_errors))
 }
 
 fn announce_dry_run(holds_no_realm: bool) {
