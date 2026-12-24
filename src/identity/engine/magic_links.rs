@@ -1,7 +1,7 @@
 use crate::core::{LockUnpoisoned, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::magic_link::MAGIC_LINK_EXPIRY_MICROS;
+use crate::identity::magic_link::{NewestMagicLink, MAGIC_LINK_EXPIRY_MICROS};
 use crate::identity::prelude::*;
 
 use super::{AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
@@ -69,5 +69,25 @@ impl EmbeddedIdentityEngine {
             .flatten()
             .and_then(|r| r.config().magic_link_ttl_micros)
             .unwrap_or(MAGIC_LINK_EXPIRY_MICROS)
+    }
+
+    pub(super) fn magic_link_is_overtaken(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+        token_hash: &str,
+    ) -> Result<bool, IdentityError> {
+        let Some(bytes) = self
+            .storage
+            .get(realm_id, &keys::encode_newest_magic_link(email))
+            .map_err(Self::storage_err)?
+        else {
+            return Ok(false);
+        };
+        let newest: NewestMagicLink =
+            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        Ok(newest.token_hash != token_hash)
     }
 }

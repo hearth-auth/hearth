@@ -98,6 +98,26 @@ pub(super) struct InvitationRole {
 }
 
 #[derive(Serialize)]
+pub(super) struct Approval<'a> {
+    pub agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    pub tool: &'a str,
+    pub action: &'a str,
+}
+
+#[derive(Serialize)]
+pub(super) struct AgentOwnerChange {
+    pub old_owner: String,
+    pub new_owner: String,
+}
+
+#[derive(Serialize)]
+pub(super) struct AgentChange<'a> {
+    pub changed: &'a [&'static str],
+}
+
+#[derive(Serialize)]
 pub(super) struct AbuseSignal {
     pub signal: &'static str,
 }

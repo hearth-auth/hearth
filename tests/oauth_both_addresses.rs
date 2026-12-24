@@ -366,16 +366,13 @@ async fn each_issued_token_is_counted_once() {
 }
 
 #[tokio::test]
-async fn the_session_gauge_returns_to_its_start_after_a_revocation() {
-    let gauge = &hearth::metrics::metrics().active_sessions;
+async fn the_session_count_returns_to_its_start_after_a_revocation() {
     for address in BOTH {
         let f = setup().await;
-        let before = gauge.get();
+        let live = || f.h.identity().count_live_sessions().expect("count");
+        let before = live();
         let login = f.login(address).await;
-        assert!(
-            (gauge.get() - before - 1.0).abs() < f64::EPSILON,
-            "{address:?}"
-        );
+        assert_eq!(live(), before + 1, "{address:?}");
         for attempt in 1..=2 {
             let reply = f
                 .form(
@@ -388,10 +385,7 @@ async fn the_session_gauge_returns_to_its_start_after_a_revocation() {
                 )
                 .await;
             assert_eq!(reply.status, StatusCode::OK, "{address:?}: {}", reply.json);
-            assert!(
-                (gauge.get() - before).abs() < f64::EPSILON,
-                "{address:?}, revocation {attempt}"
-            );
+            assert_eq!(live(), before, "{address:?}, revocation {attempt}");
         }
     }
 }

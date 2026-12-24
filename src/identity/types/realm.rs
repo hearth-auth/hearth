@@ -11,7 +11,7 @@ use crate::identity::email::EmailBranding;
 use crate::identity::federation::LinkMode;
 use crate::rbac::{Group, PermissionDefinition, ProtectedResource, Role, ScopeBundle};
 
-use super::realm_restore::UnfinishedRestore;
+use super::realm_restore::{UnfinishedRestore, IMPORT_MARK};
 use super::user::RequiredAction;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,8 +196,6 @@ pub struct RealmConfig {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub tool_groups: HashMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approval_webhook: Option<ApprovalWebhookConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_retention_days: Option<u32>,
 }
 
@@ -206,28 +204,6 @@ impl RealmConfig {
         self.email_otp_expiry_seconds
             .unwrap_or(crate::identity::otp::OTP_EXPIRY_SECS)
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApprovalWebhookConfig {
-    pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub secret: Option<String>,
-    #[serde(default = "default_approval_webhook_timeout_ms")]
-    pub timeout_ms: u64,
-}
-
-impl ApprovalWebhookConfig {
-    pub fn validate(&self) -> Result<(), String> {
-        if !self.url.starts_with("https://") {
-            return Err("approval_webhook.url must use the https:// scheme".to_string());
-        }
-        Ok(())
-    }
-}
-
-fn default_approval_webhook_timeout_ms() -> u64 {
-    5_000
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -403,6 +379,11 @@ impl Realm {
         self.unfinished_restore.as_ref()
     }
 
+    pub(crate) fn is_unfinished_import(&self) -> bool {
+        let unfinished = self.unfinished_restore.as_ref();
+        unfinished.and_then(|import| import.archive.as_deref()) == Some(IMPORT_MARK)
+    }
+
     pub fn restored_from(&self) -> Option<&str> {
         self.restored_from.as_deref()
     }
@@ -443,7 +424,9 @@ impl Realm {
     }
 
     pub(crate) fn set_status(&mut self, status: RealmStatus) {
-        if matches!(status, RealmStatus::Active | RealmStatus::Suspended) {
+        if status == RealmStatus::Active
+            || (status == RealmStatus::Suspended && !self.is_unfinished_import())
+        {
             self.unfinished_restore = None;
         }
         self.status = status;
@@ -472,9 +455,30 @@ pub struct UpdateRealmRequest {
     pub config: Option<RealmConfig>,
 }
 
+impl RealmConfig {
+    #[must_use]
+    pub fn allows_auth_method(&self, method: &str) -> bool {
+        self.allowed_auth_methods
+            .as_ref()
+            .is_none_or(|allowed| allowed.iter().any(|m| m == method))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_realm_stored_with_the_old_approval_webhook_still_reads() {
+        let stored = serde_json::to_string(&RealmConfig::default()).unwrap();
+        let old = stored.replacen(
+            '{',
+            r#"{"approval_webhook":{"url":"https://a.example.com","timeout_ms":5000},"#,
+            1,
+        );
+        let read: RealmConfig = serde_json::from_str(&old).unwrap();
+        assert_eq!(read, RealmConfig::default());
+    }
 
     #[test]
     fn breach_check_config_debug_redacts_the_api_key() {
@@ -542,4 +546,12 @@ mod tests {
         assert_eq!(def.find_value(&attrs), "gold", "the first match wins");
         assert_eq!(text.find_value(&attrs), "", "a missing key gives \"\"");
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SamlKeyStep {
+    Publish,
+    Switch,
+    Now,
 }

@@ -1,0 +1,4 @@
+- [x] 1.1 Tests first (`tests/saml_key_replacement.rs`, `tests/saml_web_hardening.rs`, `tests/signing_key_surface.rs`, `tests/backup.rs`).
+- [x] 1.2 The three steps, and both certificates in the SP metadata.
+- [x] 1.3 The admin endpoint with its audit event.
+- [x] 1.4 Guide and API description.

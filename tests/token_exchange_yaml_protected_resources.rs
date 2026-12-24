@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use hearth_test_support::common;
+use hearth_test_support::common::{self, ListedExchange};
 
 use hearth::config::reconcile::reconcile_realms;
 use hearth::config::Config;
@@ -79,8 +79,7 @@ fn client(h: &common::TestHarness, realm: &RealmId) -> ClientId {
         .clone()
 }
 
-fn subject_token(h: &common::TestHarness, realm: &RealmId) -> String {
-    h.declare_scopes(realm, &["read"]);
+fn subject_token(h: &common::TestHarness, realm: &RealmId, client: Option<&ClientId>) -> String {
     let user = h
         .identity()
         .create_user(
@@ -102,7 +101,8 @@ fn subject_token(h: &common::TestHarness, realm: &RealmId) -> String {
             user.id(),
             session.id(),
             &TokenIssuanceContext {
-                granted_scopes: std::iter::once("read".to_string()).collect(),
+                granted_scopes: std::iter::once("openid".to_string()).collect(),
+                client_id: client.cloned(),
                 ..TokenIssuanceContext::default()
             },
         )
@@ -128,12 +128,13 @@ fn exchange(
         Target::Audience => (Some(target.to_string()), None),
         Target::Resource => (None, Some(target.to_string())),
     };
+    let issuing_app = common::issuing_app(h.identity(), realm);
     h.identity()
-        .rfc8693_token_exchange(
+        .listed_exchange(
             realm,
             &Rfc8693Request {
                 client_id: client.clone(),
-                subject_token: subject_token(h, realm),
+                subject_token: subject_token(h, realm, Some(&issuing_app)),
                 subject_token_type: "urn:ietf:params:oauth:token-type:access_token".to_string(),
                 actor_token: None,
                 actor_token_type: None,
@@ -425,6 +426,7 @@ fn rbac_grants_bundle(
             resource: Some(&uri),
             mode: hearth::rbac::ScopeMode::Request,
             narrowed: false,
+            tool_groups: &hearth::rbac::tool_permissions::ToolGroupMap::default(),
         },
     ) {
         Ok(resolved) => {

@@ -136,7 +136,7 @@ fn an_update_for_an_old_version_of_a_user_changes_nothing() {
     f.after_reading(keys::encode_user_id(&id), move |engine, realm| {
         clock.advance(1);
         engine
-            .update_scim_user(realm, &target, &renamed("First"))
+            .update_scim_user(realm, &target, &renamed("First"), None)
             .expect("the first to write wins");
     });
 
@@ -148,6 +148,7 @@ fn an_update_for_an_old_version_of_a_user_changes_nothing() {
             expected_updated_at: Some(version),
             ..renamed("Second")
         },
+        None,
     );
 
     f.assert_hook_ran();
@@ -242,12 +243,12 @@ fn a_user_switched_off_during_a_scim_rename_stays_off() {
         let mut off = renamed("Off");
         off.user.status = Some(UserStatus::Disabled);
         engine
-            .update_scim_user(realm, &target, &off)
+            .update_scim_user(realm, &target, &off, None)
             .expect("switch off");
     });
 
     f.engine
-        .update_scim_user(&f.realm, &id, &renamed("Renamed"))
+        .update_scim_user(&f.realm, &id, &renamed("Renamed"), None)
         .expect("rename");
 
     f.assert_hook_ran();

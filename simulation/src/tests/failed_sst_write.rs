@@ -105,8 +105,7 @@ fn start_up_frees_leftover_files_before_the_wal_needs_space() {
     let fs = FaultFs::new();
     fs.config.fail_write_after(0);
     EmbeddedStorageEngine::open_with_fs(config(dir.path()), Arc::new(fs))
-        .err()
-        .expect("the WAL cannot be rewritten on a full disk");
+        .expect_err("the WAL cannot be rewritten on a full disk");
     let names = file_names(dir.path());
     assert!(
         leftovers.iter().all(|l| !names.iter().any(|n| n == l)),

@@ -40,7 +40,10 @@ struct ConsentDelegationsTemplate {
 }
 
 pub async fn delegations_index(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
-    let rows = load_delegations(&state, &session).await;
+    let rows = match load_delegations(&state, &session).await {
+        Ok(rows) => rows,
+        Err(e) => return handlers_common::lookup_failed(&e),
+    };
     let admin = super::handlers::is_admin(state.as_ref(), &session);
     render(&ConsentDelegationsTemplate {
         delegations: rows,
@@ -84,13 +87,16 @@ pub async fn revoke_delegation(
     }
 }
 
-async fn load_delegations(state: &Arc<WebState>, session: &UiSession) -> Vec<DelegationRow> {
+async fn load_delegations(
+    state: &Arc<WebState>,
+    session: &UiSession,
+) -> Result<Vec<DelegationRow>, IdentityError> {
     let user_sub = session.user_id.to_string();
-    state
+    let grants = state
         .identity
         .list_delegation_grants(&session.realm_id, &user_sub)
-        .await
-        .unwrap_or_default()
+        .await?;
+    Ok(grants
         .into_iter()
         .map(|e| DelegationRow {
             delegation_id: e.delegation_id,
@@ -101,5 +107,5 @@ async fn load_delegations(state: &Arc<WebState>, session: &UiSession) -> Vec<Del
             expires_at: super::format_ts(e.expires_at),
             expires_at_iso: super::format_ts_iso(e.expires_at),
         })
-        .collect()
+        .collect())
 }

@@ -553,6 +553,23 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminMoveRealmUsers($id, $requestBody), $fetch);
     }
     /**
+     * `publish` makes a new key and publishes its certificate in the SP metadata next to the old one, which goes on signing. `switch` signs with the new key and removes the old one. `now` does both at once, for a stolen key. The private key is never returned. Caller must be a system-realm admin, with `X-Realm-ID` set to the system realm.
+     * @param string $id
+     * @param array{
+     *    "step": string,
+     * } $queryParameters
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminReplaceSamlKeyBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminReplaceSamlKeyForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminReplaceSamlKeyConflictException
+     *
+     * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRealmsIdReplaceSamlKeyPostResponse200 : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminReplaceSamlKey(string $id, array $queryParameters = [], string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminReplaceSamlKey($id, $queryParameters), $fetch);
+    }
+    /**
      * Publishes a new signing key and revokes every retired key for the realm. Tokens signed with the old key stop validating immediately, which is what makes this a usable remedy for a leaked key. A planned rotation may opt into a grace window with `grace_period_secs`; do not use it after a compromise, because the window protects whoever holds the leaked key too.
      * @param string $id
      * @param array{
@@ -724,13 +741,21 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminBulkUsers($requestBody), $fetch);
     }
     /**
+     * @param array{
+     *    "format"?: string, //`ndjson` for one user per line; JSON without it
+     *    "email"?: string, //Exact email match
+     *    "username"?: string, //Part of the display name
+     *    "status"?: string,
+     *    "attr"?: string, //An attribute as `key:value`
+     * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersBadRequestException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
-    public function adminExportUsers(string $fetch = self::FETCH_OBJECT)
+    public function adminExportUsers(array $queryParameters = [], string $fetch = self::FETCH_OBJECT)
     {
-        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminExportUsers(), $fetch);
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminExportUsers($queryParameters), $fetch);
     }
     /**
      * Creates one user for each entry. An entry that fails gets an error in `results`, and the other entries continue. A request takes at most 10,000 entries and a body of at most 16 MiB; the import checks the admin token before it reads the body.

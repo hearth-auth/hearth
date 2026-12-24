@@ -177,6 +177,18 @@ pub async fn admin_org_create_submit(
             ))
             .into_response()
         }
+        Err(e @ IdentityError::MfaCannotBeMet) => {
+            let mut response = render_org_create_error(
+                &state,
+                &session,
+                realm_name,
+                form,
+                attr_definitions,
+                e.to_string(),
+            );
+            *response.status_mut() = StatusCode::BAD_REQUEST;
+            response
+        }
         Err(IdentityError::DuplicateOrgSlug) => render_org_create_error(
             &state,
             &session,

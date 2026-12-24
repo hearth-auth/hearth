@@ -66,17 +66,18 @@ describe("JWKS fetch failures surface as JWKSFetchError (#635)", () => {
   });
 
   it("HearthClient.verifyToken: the discovered JWKS endpoint refuses the connection", async () => {
-    const jwksUri = `http://127.0.0.1:${await closedPort()}/.well-known/jwks.json`;
+    const issuer = `http://127.0.0.1:${await closedPort()}`;
+    const jwksUri = `${issuer}/.well-known/jwks.json`;
     const realFetch = globalThis.fetch;
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string, init?: RequestInit) =>
         String(url).endsWith("/.well-known/openid-configuration")
-          ? Promise.resolve(new Response(JSON.stringify({ issuer: ISSUER, jwks_uri: jwksUri })))
+          ? Promise.resolve(new Response(JSON.stringify({ issuer, jwks_uri: jwksUri })))
           : realFetch(url, init),
       ),
     );
-    const client = new HearthClient({ issuerUrl: ISSUER });
+    const client = new HearthClient({ issuerUrl: issuer });
 
     const err = await rejection(client.verifyToken(await token()));
 
@@ -113,5 +114,16 @@ describe("JWKS fetch failures surface as JWKSFetchError (#635)", () => {
     const err = await rejection(client.verify(await token()));
 
     expect(err).toBeInstanceOf(JWKSFetchError);
+  });
+
+  it("the JWKS response exceeds the 1 MiB size cap", async () => {
+    const client = clientAnswering(() =>
+      Promise.resolve(new Response("a".repeat((1 << 20) + 16), { status: 200 })),
+    );
+
+    const err = await rejection(client.verify(await token()));
+
+    expect(err).toBeInstanceOf(JWKSFetchError);
+    expect(String((err as Error).message)).toContain("too large");
   });
 });

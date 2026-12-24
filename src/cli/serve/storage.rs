@@ -5,13 +5,14 @@ use tracing::{error, info, warn};
 
 use hearth::cluster::{ClusterEngine, ClusterStorageAdapter, StartUpReads};
 use hearth::config::reconcile::ConfigStatus;
-use hearth::config::{ClusterConfig, Config, StorageSection};
+use hearth::config::{ClusterConfig, Config, RestartSettings, StorageSection};
 use hearth::core::{Clock, SystemClock};
 use hearth::storage::{CompactionConfig, EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tokio::task::JoinHandle;
 
 use super::{shutdown_requested, ShutdownSignal};
 use crate::cli::restore_marker;
+use crate::cli::store::{open_cluster_store, open_store};
 use crate::report_startup_fatal;
 
 const PRODUCTION_DATA_DIR_MARKER: &str = ".hearth-production";
@@ -29,6 +30,7 @@ pub(super) struct NodeStorage {
 
 pub(super) async fn open_storage(
     config: &Config,
+    running: &RestartSettings,
     shutdown: &ShutdownSignal,
 ) -> Result<NodeStorage, Box<dyn std::error::Error>> {
     let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
@@ -74,6 +76,7 @@ pub(super) async fn open_storage(
         {
             Ok(engine) => {
                 let engine = Arc::new(engine);
+                engine.compare_settings(running.of_node(config)?);
                 let handle =
                     spawn_peer_server(cluster_cfg, Arc::clone(&engine), shutdown.clone()).await?;
                 raft_server = Some(handle);
@@ -187,12 +190,9 @@ fn open_node_storage(
     clustered: bool,
 ) -> Result<EmbeddedStorageEngine, hearth::storage::StorageError> {
     if clustered {
-        hearth::cluster::state_machine::open_storage(
-            storage_config.clone(),
-            Arc::new(hearth::storage::RealFs),
-        )
+        open_cluster_store(storage_config.clone())
     } else {
-        EmbeddedStorageEngine::open(storage_config.clone())
+        open_store(storage_config.clone())
     }
 }
 
@@ -239,12 +239,21 @@ pub(super) fn resolve_dev_data_dir(
     None
 }
 
+async fn bind_peer_server(
+    cluster_cfg: &ClusterConfig,
+    engine: &ClusterEngine,
+) -> Result<hearth::cluster::PeerServer, Box<dyn std::error::Error + Send + Sync>> {
+    let config = cluster_cfg.clone();
+    let bind = async move { hearth::cluster::PeerServer::bind(&config).await };
+    engine.runtime().spawn(bind).await?
+}
+
 async fn spawn_peer_server(
     cluster_cfg: &ClusterConfig,
     engine: Arc<ClusterEngine>,
     shutdown: ShutdownSignal,
 ) -> Result<JoinHandle<()>, Box<dyn std::error::Error>> {
-    let peer_server = match hearth::cluster::PeerServer::bind(cluster_cfg).await {
+    let peer_server = match bind_peer_server(cluster_cfg, &engine).await {
         Ok(peer_server) => peer_server,
         Err(e) => {
             report_startup_fatal(&format!("Raft peer gRPC server cannot start: {e}"));
@@ -252,7 +261,7 @@ async fn spawn_peer_server(
         }
     };
     let shutdown = shutdown_requested(shutdown);
-    Ok(tokio::spawn(async move {
+    Ok(engine.runtime().spawn(async move {
         if let Err(e) = peer_server.serve_with_shutdown(engine, shutdown).await {
             error!(error = %e, "Raft peer gRPC server terminated");
         }

@@ -6,7 +6,7 @@ End-to-end smoke test for Hearth's Agent Auth M5 surface (HEA-1409).
 
 | Step | Standard | Description |
 |------|----------|-------------|
-| Agent CRUD | AGENT_AUTH §1.2 | Create agents, issue API keys, verify agent card |
+| Agent CRUD | AGENT_AUTH §1.2 | Create agents, sign them in, verify agent card |
 | DPoP-bound token | RFC 9449 | EC P-256 key pair, JWK thumbprint, `cnf.jkt` binding |
 | RFC 8693 exchange | RFC 8693 | Token exchange with `act` chain and `on_behalf_of` claim |
 | AAT issuance | draft-niyikiza AAT | Root AAT for agent, child derivation with scope narrowing |

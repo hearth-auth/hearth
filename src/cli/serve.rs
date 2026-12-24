@@ -42,7 +42,7 @@ mod background;
 mod cluster_file;
 mod guards;
 mod identity;
-mod reconcile;
+pub(crate) mod reconcile;
 mod router;
 mod setup;
 mod storage;
@@ -101,7 +101,10 @@ pub(crate) async fn run_serve(
 
     let (shutdown_signal_tx, shutdown_signal_rx) =
         tokio::sync::watch::channel::<Option<tokio::time::Instant>>(None);
-    let node = storage::open_storage(&config, &shutdown_signal_rx).await?;
+    let running = effective_config_path(config_path.as_deref())
+        .map(|path| RestartSettings::read(&path))
+        .unwrap_or_default();
+    let node = storage::open_storage(&config, &running, &shutdown_signal_rx).await?;
 
     let joined = || node.cluster.joined();
     let add_command = config
@@ -173,11 +176,7 @@ pub(crate) async fn run_serve(
     let drain_secs = config.operational.shutdown_timeout_secs;
     let mut core_stop = drain_on_signal_or_core_stop(shutdown_signal_tx, drain_secs, &node.cluster);
 
-    let reloader = reloader_for(&engines, &protocol, &onboarding, dev, cluster_file);
-    if config.cluster.is_some() {
-        node.cluster
-            .compare_settings(reloader.running.of_node(&config)?);
-    }
+    let reloader = reloader_for(&engines, &protocol, &onboarding, dev, cluster_file, running);
     let mut drain_incomplete =
         serve_until_shutdown(&config, protocol, reloader, tls, &shutdown_signal_rx).await?;
 
@@ -210,15 +209,13 @@ fn reloader_for(
     onboarding: &setup::Onboarding,
     dev: bool,
     cluster: Option<ClusterFile>,
+    running: RestartSettings,
 ) -> Arc<Reloader> {
     let path = protocol.reload_config_path.clone();
     Arc::new(Reloader {
         engine: Arc::clone(&engines.identity),
         rbac: Arc::clone(&engines.rbac),
-        running: path
-            .as_deref()
-            .map(RestartSettings::read)
-            .unwrap_or_default(),
+        running,
         config_path: path,
         dev,
         cluster,

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,11 +49,21 @@ func newTestIssuer(t *testing.T) *testIssuer {
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"issuer":   ti.server.URL,
-			"jwks_uri": ti.server.URL + "/.well-known/jwks.json",
+			"issuer":   ti.server.URL + "/realms/r1",
+			"jwks_uri": ti.server.URL + "/realms/r1/.well-known/jwks.json",
 		})
 	})
-	ti.server = httptest.NewServer(mux)
+	// A real Hearth deployment serves the realm under /realms/{name}; the client
+	// addresses it there, so strip that prefix down to the root handlers.
+	ti.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if p := strings.TrimPrefix(r.URL.Path, "/realms/r1"); p != r.URL.Path {
+			if p == "" {
+				p = "/"
+			}
+			r.URL.Path = p
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(ti.server.Close)
 	return ti
 }
@@ -70,7 +81,7 @@ func (ti *testIssuer) sign(t *testing.T, claims map[string]any) string {
 		body[k] = v
 	}
 	if _, ok := body["iss"]; !ok {
-		body["iss"] = ti.server.URL
+		body["iss"] = ti.server.URL + "/realms/r1"
 	}
 	if _, ok := body["exp"]; !ok {
 		body["exp"] = time.Now().Add(time.Hour).Unix()

@@ -158,6 +158,29 @@ fn rotation_on_one_node_invalidates_a_second_nodes_key_cache() {
 }
 
 #[test]
+fn every_node_signs_saml_requests_with_the_key_that_one_node_put_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = open_storage(&dir);
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000_000_000)));
+    let node_a = engine_over(&storage, &clock, fast_config()).unwrap();
+    let node_b = engine_over(&storage, &clock, fast_config()).unwrap();
+    let realm = RealmId::generate();
+    let signs_with = |node: &EmbeddedIdentityEngine| {
+        let key = node.get_or_create_saml_signing_key(&realm, "sp").unwrap();
+        key.cert_der().to_vec()
+    };
+    let old = signs_with(&node_a);
+    assert_eq!(signs_with(&node_b), old);
+
+    let new = node_a
+        .replace_saml_signing_key(&realm, hearth::identity::SamlKeyStep::Now)
+        .unwrap();
+
+    assert_ne!(new, old);
+    assert_eq!(signs_with(&node_b), new);
+}
+
+#[test]
 fn unenveloped_signing_key_is_refused_when_a_kek_is_configured() {
     let dir = tempfile::tempdir().unwrap();
     let storage = open_storage(&dir);

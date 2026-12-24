@@ -299,6 +299,52 @@ fn seed_operator(data_dir: &Path) {
     .expect("grant realm.admin");
 }
 
+fn seed_realm_admin(data_dir: &Path) -> (String, String) {
+    let (identity, rbac) = open_seed(data_dir);
+    let realm = identity
+        .create_realm(&CreateRealmRequest {
+            name: "busy".to_string(),
+            config: None,
+        })
+        .expect("realm");
+    let realm = realm.id();
+    rbac.seed_realm(realm).expect("seed the realm's roles");
+    let role = rbac
+        .get_role_by_name(realm, "realm.admin")
+        .expect("look up realm.admin")
+        .expect("realm.admin seeded");
+    let user = identity
+        .create_user(
+            realm,
+            &CreateUserRequest {
+                email: "admin@hearth.example".into(),
+                display_name: "Realm admin".into(),
+                ..Default::default()
+            },
+        )
+        .expect("the realm's admin");
+    rbac.assign_role(
+        realm,
+        &AssignRoleRequest {
+            subject: Subject::User(user.id().clone()),
+            role_id: role.id.clone(),
+            scope: Scope::Realm,
+            assigned_by: None,
+        },
+    )
+    .expect("grant realm.admin");
+    let session = identity
+        .create_session(realm, user.id(), &SessionContext::default())
+        .expect("session");
+    let tokens = identity
+        .issue_tokens(realm, user.id(), session.id())
+        .expect("tokens");
+    (
+        realm.as_uuid().to_string(),
+        tokens.access_token().to_string(),
+    )
+}
+
 #[derive(Clone)]
 struct NodeSpec {
     id: u64,
@@ -1504,6 +1550,111 @@ async fn a_pepper_that_the_other_nodes_cannot_read_makes_its_node_not_ready() {
     f.await_all(&nodes[1..], (200, "\"ready\"")).await;
 }
 
+fn with_pepper(config: &Path, byte: &str) {
+    let key = byte.repeat(32);
+    let pepper =
+        format!("security:\n  password: {{ pepper: {{ version: 1, key_hex: \"{key}\" }} }}\n");
+    replace_in(config, "security:\n", &pepper);
+}
+
+const PEPPER_DIFFERS: (u16, &str) = (503, "\"settings\":[\"security.password.pepper\"]");
+
+impl FourNodes {
+    async fn never_answers(&self, node: &NodeSpec, answer: (u16, &str), during: Duration) {
+        poll::throughout(during, || async move {
+            match readyz_of(&self.client, node.port).await {
+                Some((status, body)) if status == answer.0 && body.contains(answer.1) => {
+                    let id = node.id;
+                    Err(Diagnosis(move || {
+                        format!("node {id}: {status} {body}\n{}", self.logs())
+                    }))
+                }
+                _ => Ok(()),
+            }
+        })
+        .await;
+    }
+}
+
+async fn start_together_with_a_wrong_pepper_on(wrong: usize) {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    for (i, config) in configs.iter().enumerate() {
+        with_pepper(config, if i == wrong { "22" } else { "11" });
+    }
+    let (_servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+
+    f.never_answers(&nodes[wrong], (200, ""), Duration::from_secs(20))
+        .await;
+    for (i, node) in nodes.iter().enumerate() {
+        let answer = if i == wrong {
+            PEPPER_DIFFERS
+        } else {
+            (200, "\"ready\"")
+        };
+        f.await_all(std::slice::from_ref(node), answer).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_with_a_wrong_pepper_is_never_ready_when_all_nodes_start_together() {
+    tokio::join!(
+        start_together_with_a_wrong_pepper_on(0),
+        start_together_with_a_wrong_pepper_on(2)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_with_a_wrong_pepper_stays_not_ready_when_it_leads_and_another_one_restarts() {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    for (i, config) in configs.iter().enumerate() {
+        with_pepper(config, if i == 0 { "22" } else { "11" });
+    }
+    let token = mint_token(&f.seed, &configs[1]);
+    let (servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    let mut servers: Vec<Option<Server>> = servers.into_iter().map(Some).collect();
+    let all_known = async || {
+        f.await_all(&nodes[..1], PEPPER_DIFFERS).await;
+        f.await_all(&nodes[1..], (200, "\"ready\"")).await;
+    };
+    all_known().await;
+
+    let mut stopped = 1;
+    for _ in 0..20 {
+        let leader = f.leader(nodes, &token).await;
+        if leader == 0 {
+            break;
+        }
+        stopped = leader;
+        servers[leader] = None;
+        let serving = [nodes[0].clone(), nodes[3 - leader].clone()];
+        if f.leader(&serving, &token).await == 0 {
+            break;
+        }
+        servers[leader] = Some(spawn_node(f.path(), &nodes[leader], &configs[leader]).0);
+        all_known().await;
+    }
+    servers[stopped] = None;
+    assert_eq!(f.leader(&nodes[..1], &token).await, 0);
+
+    let during = Duration::from_secs(15);
+    tokio::join!(
+        f.never_answers(&nodes[0], (200, ""), during),
+        f.never_answers(&nodes[3 - stopped], PEPPER_DIFFERS, during)
+    );
+    servers[stopped] = Some(spawn_node(f.path(), &nodes[stopped], &configs[stopped]).0);
+    all_known().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn another_setting_that_differs_is_named_and_its_node_stays_ready() {
     let f = &FourNodes::new();
@@ -2099,5 +2250,174 @@ async fn a_cluster_refuses_to_move_users_and_so_does_a_former_node_alone() {
             assert_eq!(users_of(&engine, "portal"), moved);
         }
         std::fs::remove_dir_all(&data).expect("remove the store");
+    }
+}
+
+const BURST: usize = 700;
+
+fn without_rate_limits(config: &Path) {
+    let yaml = std::fs::read_to_string(config).expect("read config");
+    let yaml = yaml.replace(
+        "security:\n",
+        "security:\n  rate_limiting:\n    admin_per_minute: 0\n  request_shaper:\n    ip_rps: 0\n",
+    );
+    std::fs::write(config, yaml).expect("write config");
+}
+
+fn clients_on_many_addresses(ca_pem: &Path) -> Vec<reqwest::Client> {
+    let ca = std::fs::read(ca_pem).expect("read the CA");
+    (1..=30)
+        .map(|host| {
+            reqwest::Client::builder()
+                .add_root_certificate(reqwest::Certificate::from_pem(&ca).expect("ca"))
+                .local_address(std::net::IpAddr::from([127, 0, 1, host]))
+                .http1_only()
+                .timeout(Duration::from_secs(60))
+                .build()
+                .expect("client")
+        })
+        .collect()
+}
+
+async fn burst(
+    f: &FourNodes,
+    node: &NodeSpec,
+    token: &str,
+    request: impl Fn(&reqwest::Client, usize) -> reqwest::RequestBuilder,
+) -> Vec<u16> {
+    let clients = clients_on_many_addresses(&f.path().join("ca.crt"));
+    let mut calls = tokio::task::JoinSet::new();
+    for n in 0..BURST {
+        let request = request(&clients[n % clients.len()], n);
+        calls.spawn(async move {
+            match request.send().await {
+                Ok(answer) => answer.status().as_u16(),
+                Err(_) => 0,
+            }
+        });
+    }
+    let prober = reqwest::Client::builder()
+        .add_root_certificate(
+            reqwest::Certificate::from_pem(
+                &std::fs::read(f.path().join("ca.crt")).expect("read the CA"),
+            )
+            .expect("ca"),
+        )
+        .timeout(Duration::from_secs(5))
+        .build()
+        .expect("client");
+    let status_url = node_url(node, "/admin/cluster/status");
+    let mut answers = Vec::new();
+    let mut ticks = tokio::time::interval(Duration::from_millis(500));
+    while answers.len() < BURST {
+        tokio::select! {
+            Some(answer) = calls.join_next() => answers.push(answer.expect("the call ends")),
+            _ = ticks.tick() => {
+                let ready = readyz_of(&prober, node.port).await;
+                assert!(ready.is_some(), "/readyz does not answer in the burst");
+                let (code, body) =
+                    admin_json(&prober, reqwest::Method::GET, &status_url, token, None).await;
+                assert!(matches!(code, 200 | 503), "a call with a token: {code} {body}");
+            }
+        }
+    }
+    answers
+}
+
+async fn applied_on(f: &FourNodes, node: &NodeSpec, token: &str) -> Option<u64> {
+    let url = node_url(node, "/admin/cluster/status");
+    let (_, status) = admin_json(&f.client, reqwest::Method::GET, &url, token, None).await;
+    status["last_applied_index"].as_u64()
+}
+
+async fn group_count(f: &FourNodes, node: &NodeSpec, realm: &str, admin: &str) -> u64 {
+    let mut count = 0;
+    let mut cursor = String::new();
+    loop {
+        let url = node_url(node, &format!("/admin/groups?limit=100{cursor}"));
+        let page = f.client.get(url).bearer_auth(admin);
+        let page = page.header("X-Realm-ID", realm).send().await;
+        let page: serde_json::Value = page.expect("a page").json().await.expect("JSON");
+        let items = page["items"].as_array().expect("items");
+        count += items
+            .iter()
+            .filter(|g| g["name"].as_str().is_some_and(|n| n.starts_with("burst-")))
+            .count() as u64;
+        match page["next_cursor"].as_str() {
+            Some(next) => cursor = format!("&cursor={next}"),
+            None => return count,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_burst_of_requests_does_not_stop_a_node() {
+    let f = FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    for c in &configs {
+        without_rate_limits(c);
+    }
+    let (realm, admin) = seed_realm_admin(&f.seed);
+    let token = mint_token(&f.seed, &configs[0]);
+    let logs = || f.logs();
+    let (_servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    for node in nodes {
+        await_readyz(&f.client, node.port, (200, "\"ready\""), 40, logs).await;
+    }
+
+    let mut leads = Vec::new();
+    for node in nodes {
+        let url = node_url(node, "/admin/cluster/status");
+        let (_, status) = admin_json(&f.client, reqwest::Method::GET, &url, &token, None).await;
+        leads.push(status["role"] == "leader");
+    }
+    let leader = leads.iter().position(|leads| *leads).expect("a leader");
+    let follower = &nodes[(leader + 1) % nodes.len()];
+
+    let mut created = 0;
+    for (n, node) in [&nodes[leader], follower].into_iter().enumerate() {
+        let groups = node_url(node, "/admin/groups");
+        let answers = burst(&f, node, &token, |client, i| {
+            let name = format!("burst-{n}-{i}");
+            client
+                .post(&groups)
+                .bearer_auth(&admin)
+                .header("X-Realm-ID", &realm)
+                .json(&serde_json::json!({"name": name, "slug": name}))
+        })
+        .await;
+        created += answers.iter().filter(|code| **code == 201).count() as u64;
+        assert!(created > 0, "{answers:?}");
+
+        let forgot = node_url(node, "/ui/realms/busy/forgot-password");
+        let answers = burst(&f, node, &token, |client, _| {
+            client
+                .post(&forgot)
+                .form(&[("email", "admin@hearth.example")])
+        })
+        .await;
+        assert!(answers.contains(&200), "{answers:?}");
+    }
+
+    poll::eventually(Duration::from_secs(30), async || {
+        let mut applied = Vec::new();
+        for node in nodes {
+            applied.push(applied_on(&f, node, &token).await);
+        }
+        let agree = applied[0].is_some() && applied.iter().all(|index| *index == applied[0]);
+        agree.then_some(()).ok_or(format!("{applied:?}"))
+    })
+    .await;
+    for node in nodes {
+        let held = group_count(&f, node, &realm, &admin).await;
+        assert!(
+            held >= created,
+            "node {} lost groups: {held} < {created}",
+            node.id
+        );
     }
 }

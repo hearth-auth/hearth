@@ -5,7 +5,8 @@ use tracing::{info, warn};
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::config::{Config, GlobalRateLimitYaml};
 use hearth::identity::{
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RateLimitConfig, StartUpWindow,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityError, RateLimitConfig,
+    StartUpWindow,
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::StorageEngine;
@@ -81,6 +82,7 @@ pub(super) async fn load_identity<'a>(
             })
             .await?,
     );
+    let agents_enabled = identity_config.agents_enabled;
     drop(identity_config);
     info!(
         elapsed_ms = identity_started.elapsed().as_millis(),
@@ -89,6 +91,10 @@ pub(super) async fn load_identity<'a>(
     node.cluster.set_replicated_write_observer(
         &(Arc::clone(&raw_identity_engine) as Arc<dyn hearth::cluster::ReplicatedWriteObserver>),
     );
+
+    if !agents_enabled {
+        warn_about_switched_off_agents(raw_identity_engine.as_ref());
+    }
 
     let engines = Engines {
         identity: raw_identity_engine,
@@ -99,6 +105,47 @@ pub(super) async fn load_identity<'a>(
         window,
     };
     Ok((engines, webhook_rx))
+}
+
+fn warn_about_switched_off_agents(identity: &dyn IdentityEngine) {
+    match count_agents(identity) {
+        Ok(0) => {}
+        Ok(agents) => warn!(
+            agents,
+            "agent_auth.capabilities.identity is off: no agent can sign in; \
+             tokens already issued to agents run until they expire"
+        ),
+        Err(e) => warn!(error = %e, "could not count the agents that cannot sign in"),
+    }
+}
+
+fn count_agents(identity: &dyn IdentityEngine) -> Result<usize, IdentityError> {
+    let batch = hearth::core::MAX_PAGE_LIMIT;
+    let mut offset = 0;
+    let mut agents = 0;
+    loop {
+        let realms = identity.list_realms(&hearth::core::PageRequest::new(offset, batch))?;
+        for realm in &realms.items {
+            let mut cursor = None;
+            loop {
+                let page = identity.list_agents(
+                    realm.id(),
+                    &hearth::identity::ListAgentsQuery::default(),
+                    cursor.as_deref(),
+                    200,
+                )?;
+                agents += page.items.len();
+                cursor = page.next_cursor;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+        }
+        offset += realms.items.len() as u64;
+        if realms.items.is_empty() || offset >= realms.total {
+            return Ok(agents);
+        }
+    }
 }
 
 async fn identity_config(
@@ -175,6 +222,11 @@ async fn identity_config(
         reserved_slugs,
         slug_cooldown_secs,
         max_act_chain_depth: config.security.max_act_chain_depth,
+        agents_enabled: config
+            .agent_auth
+            .capabilities
+            .switches(config.dev_mode)
+            .identity,
         key_encryption_key: storage_kek,
         cluster_node_id: config.cluster.as_ref().map(|cluster| cluster.node_id),
         ..IdentityConfig::default()

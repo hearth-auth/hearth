@@ -197,6 +197,10 @@ pub async fn setup_submit(
         Err(OnboardingError::Identity(IdentityError::InvalidInput { reason })) => {
             setup_err(format!("Invalid input: {reason}"), StatusCode::BAD_REQUEST)
         }
+        Err(OnboardingError::Identity(IdentityError::PasswordCompromised)) => setup_err(
+            "This password appears in a known data leak. Choose a different one.".to_string(),
+            StatusCode::BAD_REQUEST,
+        ),
         Err(OnboardingError::Email(e)) => {
             tracing::error!(
                 error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
@@ -204,8 +208,7 @@ pub async fn setup_submit(
             );
             setup_err(
                 "The account was created but the verification email could not be sent. \
-                Check the server logs for the verification link, or retry after fixing the email \
-                transport."
+                Fix the email settings and submit this form again with the same address."
                     .to_string(),
                 StatusCode::BAD_GATEWAY,
             )

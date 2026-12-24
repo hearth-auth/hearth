@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -63,6 +62,7 @@ func NewJwksCache(url string, httpClient *http.Client, ttl time.Duration) *JwksC
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
+	httpClient = guardedClient(httpClient, nil)
 	if ttl == 0 {
 		ttl = jwksDefaultTTL
 	}
@@ -167,7 +167,7 @@ func (j *JwksCache) fetch(ctx context.Context) error {
 		ttl = jwksMaxAge // spec §2 rule 5
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readLimited(resp.Body)
 	if err != nil {
 		return &JWKSFetchError{URL: j.url, Cause: err}
 	}

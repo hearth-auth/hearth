@@ -2,7 +2,7 @@
  * OAuth 2.0 authorization-code + consent flow (HEA-663).
  *
  * Drives the browser-facing consent UI end-to-end:
- *   GET /ui/oauth/authorize
+ *   GET /ui/realms/{realm}/oauth/authorize
  *     → redirect to /ui/oauth/consent
  *     → POST /ui/oauth/consent (approve or deny)
  *     → 302 to redirect_uri with ?code= or ?error=access_denied
@@ -12,24 +12,17 @@
  * its URL (including the authorization code) is still captured.
  */
 
-import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { test, expect } from '@playwright/test';
-import type { SeedFixtures } from '../fixtures/seed';
-import { loadCredentials } from '../helpers/actions';
+import { loadSeed } from '../fixtures/seed';
+import { createApp, loadCredentials } from '../helpers/actions';
 import { newInstrumentedPage, assertPageClean } from '../helpers/assertions';
 
 const BASE_URL = process.env.HEARTH_URL ?? 'http://127.0.0.1:8420';
 const AUTH_DIR = path.join(__dirname, '..', '.auth');
 const CALLBACK_ORIGIN = 'https://example.com';
 const REDIRECT_URI = `${CALLBACK_ORIGIN}/callback`;
-
-function loadSeed(): SeedFixtures {
-  const p = path.join(AUTH_DIR, 'seed.json');
-  if (!fs.existsSync(p)) throw new Error(`seed.json not found at ${p}. Run globalSetup first.`);
-  return JSON.parse(fs.readFileSync(p, 'utf-8')) as SeedFixtures;
-}
 
 /** Revoke stored consent for the realm-user so the next authorize always shows the consent page.
  *  Hearth does not implement prompt=consent, so we must clear the record via the admin API. */
@@ -52,7 +45,7 @@ function pkce(): { verifier: string; challenge: string } {
 }
 
 function buildAuthorizeUrl(clientId: string, challenge: string, state: string): URL {
-  const u = new URL(`${BASE_URL}/ui/oauth/authorize`);
+  const u = new URL(`${BASE_URL}/ui/realms/${loadSeed().realmName}/oauth/authorize`);
   u.searchParams.set('response_type', 'code');
   u.searchParams.set('client_id', clientId);
   u.searchParams.set('redirect_uri', REDIRECT_URI);
@@ -240,10 +233,60 @@ test.describe('OAuth consent — unauthenticated', () => {
     });
 
     // Should be redirected to a login page, not the consent page
-    expect(page.url()).not.toContain('/oauth/consent');
-    expect(page.url()).toMatch(/login/);
+    expect(new URL(page.url()).pathname).toBe(`/ui/realms/${seed.realmName}/login`);
 
     assertPageClean(page);
     await ctx.close();
   });
+});
+
+// ---------------------------------------------------------------------------
+// A name of the longest accepted length
+// ---------------------------------------------------------------------------
+
+test('the longest application name pushes nothing off the approval pages', async ({ browser }) => {
+  const name = 'W'.repeat(256);
+  const clientId = await createApp(name);
+
+  const ctx = await browser.newContext({
+    storageState: path.join(AUTH_DIR, 'realm-user.json'),
+    viewport: { width: 390, height: 844 },
+  });
+  const page = await newInstrumentedPage(ctx);
+  await page.route((url) => url.href.startsWith(CALLBACK_ORIGIN), (route) => route.abort());
+  const expectAllInside = async (visible: string[]) => {
+    await expect(page.locator('h1, h3').filter({ hasText: name })).toBeVisible();
+    const outside = await page.locator('main *').evaluateAll(
+      (all) => all.filter((e) => e.getBoundingClientRect().right > window.innerWidth).length,
+    );
+    expect(outside, `elements past the right edge of ${page.url()}`).toBe(0);
+    for (const selector of visible) await expect(page.locator(selector).first()).toBeVisible();
+  };
+
+  const device = await fetch(`${BASE_URL}/realms/${loadSeed().realmName}/device_authorization`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: clientId, scope: 'openid profile' }),
+  });
+  const { user_code: userCode } = (await device.json()) as { user_code: string };
+  await page.goto(`${BASE_URL}/ui/device`);
+  await page.fill('input[name="user_code"]', userCode);
+  await page.locator('form[action="/ui/device"] button[type="submit"]').click();
+  await expectAllInside(['code:text-is("profile")', '[data-testid="approve-button"]']);
+
+  await page.goto(buildAuthorizeUrl(clientId, pkce().challenge, 'longest-name').toString());
+  await expect(page).toHaveURL(/\/oauth\/consent/);
+  await expectAllInside(['code:text-is("profile")', '[data-testid="approve-button"]']);
+
+  const left = page.waitForRequest((r) => new URL(r.url()).origin === CALLBACK_ORIGIN);
+  await page.click('[data-testid="approve-button"]');
+  await left;
+  for (const list of ['applications', 'consents']) {
+    await page.goto(`${BASE_URL}/ui/account/${list}`);
+    const revoke = `form[action="/ui/account/applications/${clientId}/revoke"] button`;
+    await expectAllInside(['code:text-is("profile")', revoke]);
+  }
+
+  assertPageClean(page);
+  await ctx.close();
 });

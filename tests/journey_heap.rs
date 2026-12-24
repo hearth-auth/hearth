@@ -71,7 +71,7 @@ unsafe impl GlobalAlloc for LiveAllocator {
 static ALLOCATOR: LiveAllocator = LiveAllocator;
 
 const ROUND_JOURNEYS: usize = 500;
-const ROUNDS: usize = 72;
+const ROUNDS: usize = 96;
 const WARM_UP: usize = 24;
 const ROUND_SECS: i64 = 200;
 const MAX_BYTES_PER_JOURNEY: f64 = 3.0;
@@ -93,7 +93,12 @@ const PASSWORD: &str = "journey-heap-pass-phrase";
 
 struct NotPwned;
 impl HibpTransport for NotPwned {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: Duration,
+    ) -> Result<String, HibpError> {
         Ok(String::new())
     }
 }

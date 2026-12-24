@@ -80,7 +80,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
             &granted_set,
             oid_ref,
             ClaimTarget::AccessToken,
-        );
+        )?;
         validate_claim_payload(ClaimTarget::AccessToken, &roles, &groups, &permissions)?;
 
         let scope_str: String = resolved.granted_scopes.join(" ");
@@ -106,7 +106,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
         } else {
             &empty_perm_strs
         };
-        let realm_signing_key = self.get_signing_key_or_default(realm_id);
+        let realm_signing_key = self.issuing_key(realm_id)?;
         let family_id = uuid::Uuid::new_v4().to_string();
         let pair = realm_signing_key.issue_token_pair(&IssueTokenRequest {
             amr: ctx.amr.clone(),
@@ -282,16 +282,13 @@ impl TokenEngine for EmbeddedIdentityEngine {
         jti: &str,
         now_secs: i64,
     ) -> Result<(), IdentityError> {
-        use crate::identity::dpop::DPOP_MAX_AGE_SECS;
+        use crate::identity::dpop::{DPOP_MAX_AGE_SECS, DPOP_MAX_CLOCK_SKEW_SECS};
 
         self.get_realm(realm_id)?
             .ok_or(IdentityError::RealmNotFound)?;
 
         let jti_key = keys::encode_dpop_jti(jti);
-        let lock = self.jwt_bearer_jti_lock(realm_id);
-        let _guard = lock.hold();
-
-        let expires_at = now_secs.saturating_add(DPOP_MAX_AGE_SECS);
+        let expires_at = now_secs.saturating_add(DPOP_MAX_AGE_SECS + 2 * DPOP_MAX_CLOCK_SKEW_SECS);
         if self
             .storage
             .put_if_absent(realm_id, &jti_key, &expires_at.to_le_bytes())
@@ -301,6 +298,16 @@ impl TokenEngine for EmbeddedIdentityEngine {
         } else {
             Err(IdentityError::DPopProofReplay)
         }
+    }
+
+    fn web_cookie_secret(&self) -> Result<[u8; 32], IdentityError> {
+        let kek = self.config.key_encryption_key.as_ref();
+        crate::storage::kek::existing_or_new_secret(
+            self.storage.as_ref(),
+            &keys::system_realm_id(),
+            &keys::web_cookie_secret_key(),
+            kek.map(crate::storage::kek::StorageKek::as_bytes),
+        )
     }
 
     fn get_realm_dpop_nonce_secret(&self, realm_id: &RealmId) -> Result<[u8; 32], IdentityError> {

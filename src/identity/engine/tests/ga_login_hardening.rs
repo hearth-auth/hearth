@@ -17,7 +17,12 @@ fn realm_with(engine: &EmbeddedIdentityEngine, config: RealmConfig) -> RealmId {
 
 struct AlwaysPwned;
 impl HibpTransport for AlwaysPwned {
-    fn get_range(&self, prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
         let (pw_prefix, pw_suffix) = crate::identity::hibp::sha1_prefix_suffix(PASSWORD.as_bytes());
         if pw_prefix.eq_ignore_ascii_case(prefix) {
             Ok(format!("{pw_suffix}:42"))

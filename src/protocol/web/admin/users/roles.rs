@@ -83,24 +83,15 @@ pub(super) async fn render_roles_tab(
 pub(super) async fn render_permissions_tab(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
-    realm_id: &RealmId,
-    realm_name: &str,
+    realm: &crate::identity::Realm,
     user_id: &crate::core::UserId,
 ) -> Response {
+    let (realm_id, realm_name) = (realm.id(), realm.name());
     let user_id_str = user_id.as_uuid().to_string();
     let extra_permissions = build_permission_grant_rows(state, realm_id, user_id).await;
     let role_assignments = build_role_assignment_rows(state, realm_id, user_id).await;
     let role_inherited_groups = build_role_inherited_groups(&role_assignments);
-    let effective_permissions: Vec<String> = state
-        .rbac
-        .resolve_uncapped(user_id, realm_id, None)
-        .map(|r| {
-            r.permissions
-                .into_iter()
-                .map(crate::rbac::Permission::into_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let effective_permissions = super::detail::effective_permission_names(state, realm, user_id);
     let direct_grant_set: std::collections::HashSet<&str> = extra_permissions
         .iter()
         .map(|p| p.permission.as_str())
@@ -340,7 +331,7 @@ pub async fn admin_user_grant_permission(
                 &serde_json::json!({ "permission": grant.permission.as_str(), "scope": form.scope }),
             );
             if is_htmx_request(&headers) {
-                render_permissions_tab(&state, &session, target.id(), target.0.name(), &uid).await
+                render_permissions_tab(&state, &session, &target.0, &uid).await
             } else {
                 Redirect::to(&format!(
                     "/ui/admin/realms/{realm_name}/users/{user_id}?flash=permission_granted"
@@ -408,13 +399,11 @@ pub async fn admin_user_revoke_permission(
     };
     let removal =
         crate::rbac::AccessRemoval::Permission(uid.clone(), permission.clone(), scope.clone());
-    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
-        return refusal;
-    }
-    match state
-        .rbac
-        .revoke_user_permission(target.id(), &uid, &permission, &scope)
-    {
+    let removed = match remove_access(&state, &session, target.id(), &removal, &headers) {
+        Ok(removed) => removed,
+        Err(refusal) => return refusal,
+    };
+    match removed {
         Ok(()) => {
             super::record_change(
                 &state,
@@ -425,7 +414,7 @@ pub async fn admin_user_revoke_permission(
                 &serde_json::json!({ "permission": permission.as_str(), "scope": form.scope }),
             );
             if is_htmx_request(&headers) {
-                render_permissions_tab(&state, &session, target.id(), target.0.name(), &uid).await
+                render_permissions_tab(&state, &session, &target.0, &uid).await
             } else {
                 Redirect::to(&format!(
                     "/ui/admin/realms/{realm_name}/users/{user_id}?flash=permission_revoked"

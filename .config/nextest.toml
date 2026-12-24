@@ -1,3 +1,12 @@
+experimental = ["setup-scripts"]
+
+[scripts.setup.without-network]
+command = "scripts/tests-without-network.sh"
+
+[[profile.default.scripts]]
+filter = "all()"
+setup = "without-network"
+
 [profile.default]
 retries = 0
 slow-timeout = { period = "30s", terminate-after = 2 }
@@ -60,7 +69,7 @@ test-group = 'three-node-cluster'
 # tests restart two nodes that each wait 10 s for their turn. They get 240 s
 # (60 s x 4).
 [[profile.default.overrides]]
-filter = 'binary(cluster_serve_admin_status) & test(/joining_node|reports_drift|cli_replaces|a_new_leader/)'
+filter = 'binary(cluster_serve_admin_status) & test(/joining_node|reports_drift|cli_replaces|burst_of_requests|a_new_leader/)'
 slow-timeout = { period = "60s", terminate-after = 4 }
 
 # The peer message-size tests write several MiB and, for the snapshot case,
@@ -71,8 +80,8 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 filter = 'binary(cluster_peer_message_size)'
 slow-timeout = { period = "30s", terminate-after = 5 }
 
-# The journey heap gate (#445) sends 36,000 journeys through the router in a
-# debug build: about 60 s alone on a 12-core host, about 100 s with five
+# The journey heap gate (#445) sends 48,000 journeys through the router in a
+# debug build: about 80 s alone on a 12-core host, about 135 s with five
 # copies in parallel. It gets 300 s (60 s x 5) for a 4-core runner that also
 # runs the rest of the suite. Its four worker threads stay busy for the whole
 # run, so it takes four of nextest's test slots.

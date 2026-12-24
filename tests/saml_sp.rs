@@ -588,7 +588,7 @@ fn count_saml_state_rows(h: &TestHarness, realm: &hearth::core::RealmId) -> usiz
 }
 
 #[tokio::test]
-async fn put_saml_state_reclaims_expired_bags() {
+async fn the_cleanup_reclaims_expired_saml_state_bags() {
     use hearth::identity::federation::saml::SamlStateBag;
 
     let h = TestHarness::in_process().await.expect("harness");
@@ -632,6 +632,7 @@ async fn put_saml_state_reclaims_expired_bags() {
             created_at: Timestamp::from_micros(now_micros),
         })
         .expect("write fresh bag");
+    h.identity().sweep_expired(&realm_id).expect("cleanup");
 
     assert_eq!(
         count_saml_state_rows(&h, &realm_id),
@@ -641,6 +642,45 @@ async fn put_saml_state_reclaims_expired_bags() {
     h.identity()
         .take_saml_state(&realm_id, "in-flight")
         .expect("the live bag is the survivor");
+}
+
+#[tokio::test]
+async fn many_open_saml_sign_ins_do_not_stop_the_next_one() {
+    use hearth::identity::federation::saml::SamlStateBag;
+
+    let h = TestHarness::in_process().await.expect("harness");
+    let realm = h
+        .identity()
+        .create_realm(&hearth::identity::CreateRealmRequest {
+            name: "saml-many".into(),
+            config: None,
+        })
+        .expect("create realm");
+    let bag = |token: String| SamlStateBag {
+        request_id: format!("_req-{token}"),
+        token,
+        realm_id: realm.id().clone(),
+        idp_id: IdpId::generate(),
+        return_to: None,
+        created_at: SystemClock.now(),
+    };
+    let rows: Vec<_> = (0..10_000)
+        .map(|i| {
+            let bag = bag(format!("open-{i}"));
+            let value = serde_json::to_vec(&bag).expect("bag");
+            (format!("saml:state:{}", bag.token).into_bytes(), value)
+        })
+        .collect();
+    h.storage()
+        .put_batch(realm.id(), &rows)
+        .expect("10,000 sign-ins that somebody started and left");
+
+    h.identity()
+        .put_saml_state(&bag("a-user".into()))
+        .expect("the next user can start a sign-in");
+    h.identity()
+        .take_saml_state(realm.id(), "a-user")
+        .expect("and finish it");
 }
 
 #[tokio::test]
@@ -1530,11 +1570,63 @@ fn sp_rejects_encrypted_assertion_only() {
     let unsigned = response.replace(&assertion, ENCRYPTED_ASSERTION);
     let xml = String::from_utf8(sign_element(unsigned.as_bytes(), "_r1", &idp_key).expect("sign"))
         .expect("utf8");
-    assert_rejected_with(&idp_cfg, &xml, "encrypted assertion only", |e| {
-        matches!(
-            e,
-            IdentityError::Saml(SamlError::Signature | SamlError::Parse { .. })
-        )
+    for xml in [&unsigned, &xml] {
+        assert_rejected_with(&idp_cfg, xml, "encrypted assertion only", |e| {
+            e.to_string().contains("encrypted")
+        });
+    }
+}
+
+fn answer_without_assertion(status: &str) -> String {
+    let response = xsw_response_for_mallory(&BTreeMap::new());
+    let bare = response.replace(&extract_assertion(&response), "");
+    let start = bare.find("<samlp:Status>").expect("status");
+    let end = bare.find("</samlp:Response>").expect("end");
+    let (before, after) = (&bare[..start], &bare[end..]);
+    format!("{before}<samlp:Status>{status}</samlp:Status>{after}")
+}
+
+#[test]
+fn a_refusal_of_the_provider_is_reported_with_its_status() {
+    let idp_key = RsaSigningKey::generate("test-idp", 365, SystemClock.now()).expect("idp key");
+    let idp_cfg = xsw_idp_config(&idp_key, "NameID", true);
+    let code = |value: &str| format!(r#"<samlp:StatusCode Value="{value}"/>"#);
+    let requester = r#"<samlp:StatusCode Value="urn:oasis:names:tc:SAML:2.0:status:Requester">"#;
+    let policy = code("urn:oasis:names:tc:SAML:2.0:status:InvalidNameIDPolicy");
+    let long = format!("urn:oasis:names:tc:SAML:2.0:status:{}", "a".repeat(41));
+    let cases = [
+        (
+            code("urn:oasis:names:tc:SAML:2.0:status:Responder"),
+            "Responder",
+        ),
+        (
+            format!("{requester}{policy}</samlp:StatusCode>"),
+            "Requester, InvalidNameIDPolicy",
+        ),
+        (
+            code("urn:oasis:names:tc:SAML:2.0:status:a&#10;b"),
+            "unknown status",
+        ),
+        (code("urn:other:Requester"), "unknown status"),
+        (code(&long), "unknown status"),
+    ];
+    for (status, reported) in cases {
+        let xml = answer_without_assertion(&status);
+        let SamlSpOutcome::Rejected { error } = xsw_complete(&idp_cfg, &xml) else {
+            panic!("accepted: {xml}");
+        };
+        let IdentityError::Saml(error) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(error.category(), "provider_refused", "{error:?}");
+        let expected = format!("the identity provider refused the sign-in: {reported}");
+        assert_eq!(error.to_string(), expected);
+    }
+
+    let success = code("urn:oasis:names:tc:SAML:2.0:status:Success");
+    let xml = answer_without_assertion(&success);
+    assert_rejected_with(&idp_cfg, &xml, "success without an assertion", |e| {
+        e.to_string().contains("no assertion")
     });
 }
 

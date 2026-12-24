@@ -9,6 +9,7 @@ mod left_out;
 mod realm_access;
 mod restrictions;
 mod target;
+mod unlisted_users;
 
 pub use auth0::{
     Auth0Bundle, Auth0Client, Auth0Importer, Auth0Organization, Auth0OrganizationMember,
@@ -19,3 +20,4 @@ pub use error::MigrationError;
 pub use history::{MigrationHistoryRecord, MigrationHistoryStatus};
 pub use keycloak::{KeycloakImporter, KeycloakRealmExport};
 pub use left_out::Entries;
+pub use unlisted_users::realm_with_unlisted_users;

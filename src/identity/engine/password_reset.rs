@@ -9,6 +9,7 @@ use crate::identity::magic_link::{
 use crate::identity::prelude::*;
 use crate::identity::{keys, validation};
 
+use super::address_proof::RESET_LINK_USED;
 use super::{AttemptTracker, EmbeddedIdentityEngine, PasswordResetWatermark, RateTrackerBlob};
 
 impl EmbeddedIdentityEngine {
@@ -372,7 +373,7 @@ impl EmbeddedIdentityEngine {
         let key = keys::encode_password_reset_token(&token_hash);
 
         let lock = self.token_redemption_lock(&token_hash);
-        let _guard = lock.hold();
+        let _guard = Self::redeem_alone(&lock)?;
 
         let bytes = self
             .storage
@@ -409,10 +410,15 @@ impl EmbeddedIdentityEngine {
                 return Err(IdentityError::PasswordResetTokenInvalid);
             }
             claimed = true;
+            let proof = self
+                .waiting_account_rows(realm_id, &user_id, RESET_LINK_USED)?
+                .unwrap_or_default();
+            let password = (new_password, history_depth);
             if self
-                .store_vetted_password(realm_id, &user_id, new_password, history_depth, seen)?
+                .store_vetted_password(realm_id, &user_id, password, seen, proof)?
                 .is_some()
             {
+                self.record_removed_sign_in(realm_id, &user_id)?;
                 break;
             }
         }

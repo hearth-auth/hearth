@@ -82,6 +82,9 @@ async fn realm_end_session(
     let mut resp = end_session(State(state), h, Query(params))
         .await
         .into_response();
+    if resp.status().is_client_error() || resp.status().is_server_error() {
+        return resp;
+    }
 
     for cookie in crate::protocol::web::auth::clearing_cookies(is_secure) {
         if let Ok(val) = axum::http::HeaderValue::from_str(&cookie) {

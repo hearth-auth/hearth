@@ -111,11 +111,8 @@ pub async fn admin_rbac_debug(
                             has_result = true;
                             roles = resolved.roles;
                             groups = resolved.groups;
-                            permissions = resolved
-                                .permissions
-                                .into_iter()
-                                .map(crate::rbac::Permission::into_string)
-                                .collect();
+                            permissions =
+                                permission_names_after_denies(&target.0, resolved.permissions);
                             if let Ok(Some(user)) = state.identity.get_user(target.id(), &user_id) {
                                 resolved_user = Some((
                                     user.display_name().to_string(),
@@ -194,11 +191,8 @@ pub async fn admin_rbac_token_preview(
                     to_string_pretty(&v).unwrap_or_default()
                 }
                 Ok(resolved) => {
-                    let permissions: Vec<String> = resolved
-                        .permissions
-                        .into_iter()
-                        .map(crate::rbac::Permission::into_string)
-                        .collect();
+                    let permissions: Vec<String> =
+                        permission_names_after_denies(&target.0, resolved.permissions);
                     let v = json!({
                         "sub": u.to_string(),
                         "oid": null,
@@ -658,13 +652,11 @@ pub async fn admin_org_member_revoke_perm(
     };
     let removal =
         crate::rbac::AccessRemoval::Permission(user_id.clone(), permission.clone(), scope.clone());
-    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
-        return refusal;
-    }
-    match state
-        .rbac
-        .revoke_user_permission(target.id(), &user_id, &permission, &scope)
-    {
+    let removed = match remove_access(&state, &session, target.id(), &removal, &headers) {
+        Ok(removed) => removed,
+        Err(refusal) => return refusal,
+    };
+    match removed {
         Ok(()) => {
             super::record_change(
                 &state,
@@ -1073,6 +1065,7 @@ pub async fn admin_role_detail(
 #[template(path = "ui/admin/rbac/role_edit.html")]
 struct RoleEditTemplate {
     role: Role,
+    opened: String,
     error: Option<String>,
     realm_name: String,
     form_name: String,
@@ -1090,6 +1083,15 @@ struct RoleEditTemplate {
     logo_url: String,
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
+}
+
+fn role_version(role: &Role) -> String {
+    super::handlers_common::version_of(&(
+        &role.name,
+        &role.description,
+        role.scope_kind,
+        &role.permissions,
+    ))
 }
 
 impl RoleEditTemplate {
@@ -1113,6 +1115,7 @@ impl RoleEditTemplate {
         let form_name = role.name.clone();
         let form_description = role.description.clone().unwrap_or_default();
         Self {
+            opened: role_version(&role),
             role,
             error: None,
             realm_name,
@@ -1170,6 +1173,8 @@ pub struct RoleEditForm {
     pub scope_kind: String,
     #[serde(default)]
     pub permissions: String,
+    #[serde(default)]
+    pub opened: String,
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
@@ -1193,28 +1198,32 @@ pub async fn admin_role_edit_submit(
 
     let realm_name = target.0.name().to_string();
 
-    let permissions = match parse_permissions_field(&form.permissions) {
-        Ok(p) => p,
-        Err(msg) => {
-            return match state.rbac.get_role(target.id(), &role_id) {
-                Ok(Some(role)) => {
-                    let mut tpl = RoleEditTemplate::from_role(role, realm_name, &session, &state);
-                    tpl.error = Some(msg);
-                    tpl.form_name.clone_from(&form.name);
-                    tpl.form_description.clone_from(&form.description);
-                    tpl.form_scope_kind.clone_from(&form.scope_kind);
-                    tpl.form_permissions.clone_from(&form.permissions);
-                    render(&tpl)
-                }
-                _ => super::handlers_common::server_error(),
-            };
-        }
+    let loaded = state.rbac.get_role(target.id(), &role_id);
+    let role = match super::handlers_common::opened_record(
+        loaded,
+        role_version,
+        &form.opened,
+        "Role not found",
+    ) {
+        Ok(role) => role,
+        Err(refusal) => return refusal,
+    };
+    let refused = |message: String| {
+        let mut tpl = RoleEditTemplate::from_role(role, realm_name.clone(), &session, &state);
+        tpl.error = Some(message);
+        tpl.opened.clone_from(&form.opened);
+        tpl.form_name.clone_from(&form.name);
+        tpl.form_description.clone_from(&form.description);
+        tpl.form_scope_kind.clone_from(&form.scope_kind);
+        tpl.form_permissions.clone_from(&form.permissions);
+        render(&tpl)
     };
 
-    let removal = crate::rbac::AccessRemoval::RolePermissions(role_id.clone(), permissions.clone());
-    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
-        return refusal;
-    }
+    let permissions = match parse_permissions_field(&form.permissions) {
+        Ok(p) => p,
+        Err(msg) => return refused(msg),
+    };
+
     let req = UpdateRoleRequest {
         name: if form.name.is_empty() {
             None
@@ -1232,7 +1241,12 @@ pub async fn admin_role_edit_submit(
         status: None,
     };
 
-    match state.rbac.update_role(target.id(), &role_id, &req) {
+    let operators = state.operators(&state.identity, target.id(), &session);
+    let updated = match unless_own_rights(operators.update_role(&role_id, &req), &headers) {
+        Ok(updated) => updated,
+        Err(refusal) => return refusal,
+    };
+    match updated {
         Ok(role) => {
             super::record_change(
                 &state,
@@ -1255,26 +1269,12 @@ pub async fn admin_role_edit_submit(
         Err(
             e @ (crate::rbac::RbacError::DuplicateRoleName
             | crate::rbac::RbacError::YamlManaged { .. }),
-        ) => {
-            let message = match e {
-                crate::rbac::RbacError::DuplicateRoleName => {
-                    "A role with that name already exists in this realm.".to_string()
-                }
-                other => other.to_string(),
-            };
-            match state.rbac.get_role(target.id(), &role_id) {
-                Ok(Some(role)) => {
-                    let mut tpl = RoleEditTemplate::from_role(role, realm_name, &session, &state);
-                    tpl.error = Some(message);
-                    tpl.form_name.clone_from(&form.name);
-                    tpl.form_description.clone_from(&form.description);
-                    tpl.form_scope_kind.clone_from(&form.scope_kind);
-                    tpl.form_permissions.clone_from(&form.permissions);
-                    render(&tpl)
-                }
-                _ => super::handlers_common::server_error(),
+        ) => refused(match e {
+            crate::rbac::RbacError::DuplicateRoleName => {
+                "A role with that name already exists in this realm.".to_string()
             }
-        }
+            other => other.to_string(),
+        }),
         Err(e) => {
             tracing::warn!(error = %e, "update_role failed");
             super::handlers_common::server_error()
@@ -1302,10 +1302,11 @@ pub async fn admin_role_delete(
     let realm_name = target.0.name().to_string();
 
     let removal = crate::rbac::AccessRemoval::Role(role_id.clone());
-    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
-        return refusal;
-    }
-    match state.rbac.delete_role(target.id(), &role_id, true) {
+    let removed = match remove_access(&state, &session, target.id(), &removal, &headers) {
+        Ok(removed) => removed,
+        Err(refusal) => return refusal,
+    };
+    match removed {
         Ok(()) => {
             super::record_change(
                 &state,

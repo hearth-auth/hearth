@@ -7,11 +7,43 @@ use crate::rbac::keys;
 use crate::rbac::prelude::*;
 use crate::rbac::resolve;
 use crate::rbac::types::{
-    AssignRoleRequest, AssignmentId, GroupId, Page, RoleAssignment, RoleId, RoleStatus,
-    RoleSubject, Subject,
+    AccessRemoval, AssignRoleRequest, AssignmentId, GroupId, Page, RoleAssignment, RoleId,
+    RoleStatus, RoleSubject, Subject,
 };
+use crate::storage::Precondition;
 
 impl AssignmentEngine for EmbeddedRbacEngine {
+    fn claim_first_administrator(
+        &self,
+        system_realm: &RealmId,
+        user_id: &UserId,
+    ) -> Result<UserId, RbacError> {
+        let mark = keys::FIRST_ADMINISTRATOR.to_vec();
+        let claim = Change {
+            conditions: vec![Precondition::absent(mark.clone())],
+            puts: vec![(mark, user_id.as_uuid().as_bytes().to_vec())],
+            ..Change::default()
+        };
+        if self.commit(system_realm, &claim)? {
+            return Ok(user_id.clone());
+        }
+        self.first_administrator(system_realm)?
+            .ok_or(RbacError::AssignmentNotFound)
+    }
+
+    fn first_administrator(&self, system_realm: &RealmId) -> Result<Option<UserId>, RbacError> {
+        let stored = self.store.get(system_realm, keys::FIRST_ADMINISTRATOR)?;
+        stored
+            .map(|id| {
+                uuid::Uuid::from_slice(&id)
+                    .map(UserId::new)
+                    .map_err(|e| RbacError::Serialization {
+                        reason: e.to_string(),
+                    })
+            })
+            .transpose()
+    }
+
     fn assign_role(
         &self,
         realm_id: &RealmId,
@@ -75,19 +107,8 @@ impl AssignmentEngine for EmbeddedRbacEngine {
         realm_id: &RealmId,
         assignment_id: &AssignmentId,
     ) -> Result<(), RbacError> {
-        let Some(a) = self.load_assignment(realm_id, assignment_id)? else {
-            return Err(RbacError::AssignmentNotFound);
-        };
-
-        let mut deletes = Self::assignment_keys(&a).to_vec();
-        for same in self.subject_assignments(realm_id, &a.subject)? {
-            if same.role_id == a.role_id && same.scope == a.scope {
-                deletes.extend(Self::assignment_keys(&same));
-            }
-        }
-        self.store.write_batch(realm_id, &[], &deletes)?;
-
-        Ok(())
+        let removal = AccessRemoval::Assignment(assignment_id.clone());
+        self.remove_access(realm_id, &removal, None)
     }
 
     fn get_assignment(

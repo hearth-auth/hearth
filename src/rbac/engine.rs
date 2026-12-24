@@ -15,6 +15,7 @@ mod holders;
 mod lifecycle;
 mod lookups;
 mod records;
+mod removals;
 mod replication;
 mod resolution;
 mod resolver;

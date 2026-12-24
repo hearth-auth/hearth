@@ -130,13 +130,19 @@ find = '''
             .take_while(|entry| {
                 entry.key().realm_id == *realm_id && entry.key().key.as_slice() < end
             })
-            .map(|entry| (entry.key().key.clone(), entry.value().clone()))
+            .map(|entry| {
+                let value = MemtableValue::clone(&entry.value().load());
+                (entry.key().key.clone(), value)
+            })
 '''
 replace = '''
         let _ = (realm_id, start_key);
         map.iter()
             .filter(|entry| entry.key().key.as_slice() >= start && entry.key().key.as_slice() < end)
-            .map(|entry| (entry.key().key.clone(), entry.value().clone()))
+            .map(|entry| {
+                let value = MemtableValue::clone(&entry.value().load());
+                (entry.key().key.clone(), value)
+            })
 '''
 
 # ── 5–10. Entry-point invariants (trusted-core-confidence task 3.5, #640) ────
@@ -184,15 +190,13 @@ find = '''
                 UserStatus::Disabled => return Err(IdentityError::Unauthorized),
             }
 
-            if origin == SessionOrigin::SignIn {
-                self.check_held_second_factors(realm_id, user_id, context)?;
+            let mut change = RowChange {
 '''
 replace = '''
                 UserStatus::Disabled => {}
             }
 
-            if origin == SessionOrigin::SignIn {
-                self.check_held_second_factors(realm_id, user_id, context)?;
+            let mut change = RowChange {
 '''
 
 [[mutation]]

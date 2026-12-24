@@ -1,7 +1,7 @@
 use super::{
-    collect_realm_permissions, escape_json_for_script, format_ts, Arc, AvailableRole,
-    OrgMembershipRow, RealmId, User, UserPermissionGrantRow, UserSessionRow, WebAuthnCredRow,
-    WebState,
+    collect_realm_permissions, escape_json_for_script, format_ts, permission_names_after_denies,
+    Arc, AvailableRole, OrgMembershipRow, RealmId, User, UserPermissionGrantRow, UserSessionRow,
+    WebAuthnCredRow, WebState,
 };
 
 pub(super) async fn user_session_rows(
@@ -148,18 +148,13 @@ pub(super) fn role_perms_json(available_roles: &[AvailableRole]) -> String {
 
 pub(super) fn effective_permission_names(
     state: &Arc<WebState>,
-    realm_id: &RealmId,
+    realm: &crate::identity::Realm,
     uid: &crate::core::UserId,
 ) -> Vec<String> {
     state
         .rbac
-        .resolve_uncapped(uid, realm_id, None)
-        .map(|r| {
-            r.permissions
-                .into_iter()
-                .map(crate::rbac::Permission::into_string)
-                .collect()
-        })
+        .resolve_uncapped(uid, realm.id(), None)
+        .map(|r| permission_names_after_denies(realm, r.permissions))
         .unwrap_or_default()
 }
 

@@ -60,6 +60,7 @@ const REALM_SCOPED_ADMIN_ROUTES: &[(&str, &str, &str)] = &[
         "/move-users",
         r#"{"destination":"00000000-0000-0000-0000-000000000001"}"#,
     ),
+    ("POST", "/replace-saml-key?step=now", ""),
     ("GET", "/branding", ""),
     ("PATCH", "/branding", "{}"),
     ("GET", "/email-templates", ""),

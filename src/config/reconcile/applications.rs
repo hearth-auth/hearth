@@ -22,6 +22,7 @@ pub(super) struct DesiredApp<'a> {
     redirect_uris: Vec<String>,
     cfg_logo: Option<String>,
     cfg_post_logout: Vec<String>,
+    token_exchange_clients: Vec<ClientId>,
     cfg_id_token_alg: String,
     cfg_jwks: Option<String>,
     cfg_dpop: bool,
@@ -46,6 +47,16 @@ impl<'a> DesiredApp<'a> {
             .post_logout_redirect_uris
             .clone()
             .unwrap_or_default();
+        let token_exchange_clients = app_cfg
+            .token_exchange_clients
+            .iter()
+            .flatten()
+            .map(|entry| {
+                entry
+                    .parse()
+                    .unwrap_or_else(|_| deterministic_client_id(realm_name, entry))
+            })
+            .collect();
         let cfg_id_token_alg = app_cfg
             .id_token_signed_response_alg
             .clone()
@@ -81,6 +92,7 @@ impl<'a> DesiredApp<'a> {
             redirect_uris,
             cfg_logo,
             cfg_post_logout,
+            token_exchange_clients,
             cfg_id_token_alg,
             cfg_jwks,
             cfg_dpop,
@@ -100,6 +112,7 @@ impl<'a> DesiredApp<'a> {
             redirect_uris,
             cfg_logo,
             cfg_post_logout,
+            token_exchange_clients,
             cfg_id_token_alg,
             cfg_jwks,
             cfg_dpop,
@@ -124,6 +137,7 @@ impl<'a> DesiredApp<'a> {
             access_token_authorization: cfg_mode,
             jwks: cfg_jwks.clone(),
             post_logout_redirect_uris: cfg_post_logout.clone(),
+            token_exchange_clients,
             require_pkce: Some(cfg_require_pkce),
             backchannel_logout_uri: app_cfg.backchannel_logout_uri.clone(),
             frontchannel_logout_uri: app_cfg.frontchannel_logout_uri.clone(),
@@ -147,6 +161,7 @@ impl<'a> DesiredApp<'a> {
             access_token_authorization: Some(self.cfg_mode),
             jwks: Some(self.cfg_jwks),
             post_logout_redirect_uris: Some(self.cfg_post_logout),
+            token_exchange_clients: Some(self.token_exchange_clients),
             id_token_signed_response_alg: Some(self.cfg_id_token_alg),
             slug: Some(
                 app_cfg

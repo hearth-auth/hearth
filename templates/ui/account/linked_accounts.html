@@ -19,6 +19,7 @@
   {% if linked.is_empty() %}
   <p class="py-8 text-center text-sm text-ht-content-muted">You haven't linked any external accounts yet.</p>
   {% else %}
+  <p class="mb-4 text-sm text-ht-content-secondary">Unlinking an account signs you out on all devices, this one included.</p>
   <ul class="divide-y divide-divider-faint">
     {% for row in linked %}
     <li class="space-y-4 py-4" data-idp-id="{{ row.idp_id }}">

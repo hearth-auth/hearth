@@ -224,6 +224,7 @@ operational:
   # header_read_timeout_secs: 10        # first bytes + each HTTP/1 header block
   # tls_handshake_timeout_secs: 10
   # http2_keepalive_interval_secs: 30   # 0 = no keep-alive pings
+  # max_restore_upload_mb: 1024          # largest upload to /admin/backup/restore
   # User-create admission limit (#446): every create route (admin API, SCIM,
   # bulk/import, self-registration) waits up to max_queue_wait_ms for one of
   # max_in_flight permits, then answers 503 + Retry-After. Defaults shown.
@@ -545,6 +546,7 @@ oidc:
 #         - password
 #         - magic_link
 #         - passkey
+#         - federation                  # all providers under `federation:`
 #       password_policy:
 #         min_length: 12
 #         require_uppercase: true
@@ -857,12 +859,12 @@ onboarding:
 # Staged capability flags for the agent identity feature set.
 # Each flag activates one phase independently. All default to false.
 #
-# Phase A (M1) — agent CRUD, API-key credentials, Agent Card, REST endpoints:
+# Phase A (M1) — agent CRUD, agent logins, Agent Card, REST endpoints:
 #
 # agent_auth:
 #   capabilities:
-#     identity: true   # enables /v1/agents and /.well-known/agent.json
-#     approval: true   # enables /v1/approval-requests (Phase C)
+#     identity: true   # enables /v1/agents, /.well-known/agent.json and the sign-in of agents
+#     approval: true   # enables /v1/approval-requests and /v1/tools/invoke
 #                      # requires: identity = true
 #     advanced: true   # enables Phase D: AATs, transaction tokens, cross-realm trust
 #                      # requires: identity = true

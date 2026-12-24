@@ -269,7 +269,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
-    fn new_link_mark(user_id: &UserId) -> (Vec<u8>, Vec<u8>) {
+    pub(super) fn new_link_mark(user_id: &UserId) -> (Vec<u8>, Vec<u8>) {
         let mark = uuid::Uuid::new_v4().as_bytes().to_vec();
         (keys::encode_link_mark(user_id), mark)
     }

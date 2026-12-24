@@ -106,7 +106,8 @@ observability:
   with refresh token rotation (enabled by default) so legitimate clients transparently
   re-issue tokens without user interaction.
 - `password_policy.history_depth: 24` prevents users cycling through a small set of
-  passwords to bypass `max_age_days`. Both settings are enforced at password-change time.
+  passwords to bypass `max_age_days`. The history is checked when a password is set, the age
+  when a user signs in with it.
 - `rate_limit.max_failed_logins: 5` with `lockout_duration: "30m"` exceeds NIST SP 800-63B
   guidance; tune to your threat model.
 - Add `auth.mfa_methods: [webauthn]` alongside `totp` to support phishing-resistant

@@ -6,6 +6,7 @@ use crate::core::{ClientId, RealmId};
 use crate::identity::credentials;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::mfa_policy::{check_client_requirement, MfaSetting};
 use crate::identity::oidc::{
     ApplicationStatus, DeclaredClient, OAuthClient, RegisterClientRequest, UpdateClientRequest,
 };
@@ -14,7 +15,6 @@ use crate::identity::tokens::{self, issued_client_id};
 use crate::identity::validation;
 
 use super::EmbeddedIdentityEngine;
-use super::CLOCK_SKEW_SECS;
 
 impl EmbeddedIdentityEngine {
     pub(super) fn store_new_client(
@@ -92,7 +92,10 @@ impl EmbeddedIdentityEngine {
         Ok(client)
     }
 
-    fn check_client_registration_allowed(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+    pub(super) fn check_client_registration_allowed(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(), IdentityError> {
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "register_client",
@@ -158,6 +161,7 @@ impl EmbeddedIdentityEngine {
         client.set_dpop_bound_access_tokens(request.dpop_bound_access_tokens);
         if request.mfa_required.is_some() {
             client.set_mfa_required(request.mfa_required.into());
+            self.check_client_mfa(realm_id, MfaSetting::default(), client.mfa_required())?;
         }
         if !request.cors_origins.is_empty() {
             for origin in &request.cors_origins {
@@ -313,6 +317,18 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
+    fn check_client_mfa(
+        &self,
+        realm_id: &RealmId,
+        before: MfaSetting,
+        after: MfaSetting,
+    ) -> Result<(), IdentityError> {
+        let realm = self
+            .get_realm(realm_id)?
+            .ok_or(IdentityError::RealmNotFound)?;
+        check_client_requirement(realm.config(), before, after)
+    }
+
     pub(super) fn apply_client_update(
         &self,
         realm_id: &RealmId,
@@ -372,6 +388,9 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::YamlManagedResource {
                 kind: "application",
             });
+        }
+        if declared.is_none() {
+            self.check_client_mfa(realm_id, stored.mfa_required(), client.mfa_required())?;
         }
 
         let updated_bytes =
@@ -463,6 +482,9 @@ impl EmbeddedIdentityEngine {
         }
         if let Some(declared_scopes) = &request.declared_scopes {
             client.set_declared_scopes(declared_scopes.clone());
+        }
+        if let Some(exchangers) = &request.token_exchange_clients {
+            client.set_token_exchange_clients(exchangers.clone());
         }
         if let Some(consent_spans_orgs) = request.consent_spans_orgs {
             client.set_consent_spans_orgs(consent_spans_orgs);
@@ -658,19 +680,13 @@ impl ClientEngine for EmbeddedIdentityEngine {
                 reason: "jti claim is required for private_key_jwt assertions".to_string(),
             })?;
 
-        let jti_key = keys::encode_client_assertion_jti(jti);
-        let marker_expires_at = claims.exp.saturating_add(CLOCK_SKEW_SECS);
-        let fresh = self
-            .storage
-            .put_if_absent(realm_id, &jti_key, &marker_expires_at.to_le_bytes())
-            .map_err(Self::storage_err)?;
-        if !fresh {
+        if !self.claim_assertion_jti(realm_id, jti, claims.exp)? {
             return Err(IdentityError::InvalidClientAssertion {
                 reason: "assertion jti has already been used (replay)".to_string(),
             });
         }
 
-        Ok(())
+        self.refuse_unserved_agent_login(realm_id, &client)
     }
 
     fn list_clients(
@@ -757,7 +773,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         if stored_hash.is_none() || !matched || archived {
             return Err(IdentityError::InvalidClientSecret);
         }
-        Ok(())
+        client.map_or(Ok(()), |c| self.refuse_unserved_agent_login(realm_id, &c))
     }
 
     fn regenerate_client_secret(
@@ -765,6 +781,8 @@ impl ClientEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
     ) -> Result<String, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.refuse_agent_login(realm_id, client_id)?;
         let key = keys::encode_oauth_client(client_id);
         let bytes = self
             .storage
@@ -835,6 +853,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         request: &UpdateClientRequest,
     ) -> Result<OAuthClient, IdentityError> {
         self.require_active_realm(realm_id)?;
+        self.refuse_agent_login(realm_id, client_id)?;
         self.apply_client_update(realm_id, client_id, request, None)
     }
 
@@ -845,6 +864,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
         declared: &DeclaredClient,
     ) -> Result<OAuthClient, IdentityError> {
         self.require_realm_to_configure(realm_id)?;
+        self.refuse_agent_login(realm_id, client_id)?;
         self.apply_client_update(realm_id, client_id, &declared.settings, Some(declared))
     }
 
@@ -878,6 +898,15 @@ impl ClientEngine for EmbeddedIdentityEngine {
     }
 
     fn delete_client(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+    ) -> Result<(), IdentityError> {
+        self.refuse_agent_login(realm_id, client_id)?;
+        self.remove_client_for_import(realm_id, client_id)
+    }
+
+    fn remove_client_for_import(
         &self,
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,

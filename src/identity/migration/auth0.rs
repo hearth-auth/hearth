@@ -238,7 +238,7 @@ impl Auth0Importer {
         self.emit_role_assignments(&realm_id, &bundle.roles, &names, &user_map, &mut report);
         report.warnings.extend(renamed_role_notes(&names));
         report.warnings.extend(left_out_notes(&families(bundle)));
-        finish_realm(self.identity.as_ref(), &realm_id, &bundle.tenant.name)?;
+        finish_realm(self.identity.as_ref(), &realm_id)?;
 
         Ok(report)
     }

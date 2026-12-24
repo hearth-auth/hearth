@@ -20,14 +20,14 @@ import (
 //
 // Realm-scoped routes are keyed by the realm's *name*, and a UUID there answers
 // 404; bootstrap hands back only the id, so the name is looked up.
-func realmBaseURL(t *testing.T, srv *testServer) string {
+func realmBaseURL(t *testing.T, baseURL string, bootstrap *hearth.BootstrapResponse) string {
 	t.Helper()
-	req, err := http.NewRequest("GET", srv.baseURL+"/admin/realms/"+srv.bootstrap.RealmID, nil)
+	req, err := http.NewRequest("GET", baseURL+"/admin/realms/"+bootstrap.RealmID, nil)
 	if err != nil {
 		t.Fatalf("realm lookup request: %v", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+srv.bootstrap.AccessToken)
-	req.Header.Set("X-Realm-ID", srv.bootstrap.RealmID)
+	req.Header.Set("Authorization", "Bearer "+bootstrap.AccessToken)
+	req.Header.Set("X-Realm-ID", bootstrap.RealmID)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("realm lookup: %v", err)
@@ -40,9 +40,9 @@ func realmBaseURL(t *testing.T, srv *testServer) string {
 		t.Fatalf("decode realm: %v", err)
 	}
 	if realm.Name == "" {
-		t.Fatalf("realm %s has no name (status %d)", srv.bootstrap.RealmID, resp.StatusCode)
+		t.Fatalf("realm %s has no name (status %d)", bootstrap.RealmID, resp.StatusCode)
 	}
-	return srv.baseURL + "/realms/" + realm.Name
+	return baseURL + "/realms/" + realm.Name
 }
 
 // testServer holds a running Hearth dev server and its bootstrap credentials.
@@ -125,7 +125,7 @@ func startServer(t *testing.T) *testServer {
 		t.Fatalf("bootstrap: %v", err)
 	}
 
-	client := hearth.NewClient(baseURL, bootstrap.RealmID)
+	client := hearth.NewClient(realmBaseURL(t, baseURL, bootstrap), "")
 
 	t.Cleanup(func() {
 		// Best-effort teardown: Kill fails if the server already exited, and
@@ -164,7 +164,7 @@ func TestAuthCodeFlow(t *testing.T) {
 	}
 
 	// 2. Create a user
-	admin := srv.client.Admin(srv.bootstrap.AccessToken)
+	admin := srv.client.Admin(srv.bootstrap.AccessToken, srv.bootstrap.RealmID)
 	user, err := admin.CreateUser(ctx, hearth.CreateUserRequest{
 		Email:       "go-alice@test.local",
 		DisplayName: "Go Alice",
@@ -243,7 +243,7 @@ func TestAuthCodeFlow(t *testing.T) {
 func TestAdminCRUD(t *testing.T) {
 	srv := startServer(t)
 	ctx := context.Background()
-	admin := srv.client.Admin(srv.bootstrap.AccessToken)
+	admin := srv.client.Admin(srv.bootstrap.AccessToken, srv.bootstrap.RealmID)
 
 	// === User CRUD ===
 
@@ -346,7 +346,7 @@ func TestTransparentRefresh(t *testing.T) {
 		t.Fatalf("register client: %v", err)
 	}
 
-	admin := srv.client.Admin(srv.bootstrap.AccessToken)
+	admin := srv.client.Admin(srv.bootstrap.AccessToken, srv.bootstrap.RealmID)
 	user, err := admin.CreateUser(ctx, hearth.CreateUserRequest{
 		Email:       "go-refresh@test.local",
 		DisplayName: "Go Refresh User",
@@ -442,7 +442,7 @@ func TestVerifyToken(t *testing.T) {
 		t.Fatalf("register client: %v", err)
 	}
 
-	admin := srv.client.Admin(srv.bootstrap.AccessToken)
+	admin := srv.client.Admin(srv.bootstrap.AccessToken, srv.bootstrap.RealmID)
 	user, err := admin.CreateUser(ctx, hearth.CreateUserRequest{
 		Email:       "verify-token@test.local",
 		DisplayName: "Verify Token User",
@@ -491,7 +491,7 @@ func TestVerifyToken(t *testing.T) {
 	// Pointing the client one level down makes discovery resolve the realm's
 	// issuer and the realm's JWKS, and the existing verification path then
 	// works unchanged.
-	verifier := hearth.NewClient(realmBaseURL(t, srv), srv.bootstrap.RealmID)
+	verifier := hearth.NewClient(realmBaseURL(t, srv.baseURL, srv.bootstrap), "")
 	claims, err := verifier.VerifyToken(ctx, tokens.AccessToken)
 	if err != nil {
 		t.Fatalf("VerifyToken: %v", err)

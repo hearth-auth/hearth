@@ -15,7 +15,12 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 struct NotPwnedStub;
 impl HibpTransport for NotPwnedStub {
-    fn get_range(&self, _prefix: &str, _api_key: Option<&str>) -> Result<String, HibpError> {
+    fn get_range(
+        &self,
+        _prefix: &str,
+        _api_key: Option<&str>,
+        _timeout: std::time::Duration,
+    ) -> Result<String, HibpError> {
         Ok(String::new())
     }
 }
@@ -197,54 +202,6 @@ impl TestHarness {
         })
     }
 
-    #[allow(clippy::unused_async)]
-    pub async fn in_process_with_approval_transport(
-        transport: std::sync::Arc<
-            dyn hearth::identity::approval_notifier::ApprovalWebhookTransport,
-        >,
-    ) -> Result<Self, TestHarnessError> {
-        let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
-        let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
-        let mut config = StorageConfig::dev(temp_dir.path().to_path_buf());
-        config.clock = Arc::clone(&clock);
-        let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
-        let rbac_engine = Arc::new(EmbeddedRbacEngine::new(
-            Arc::clone(&engine) as Arc<dyn StorageEngine>,
-            Arc::clone(&clock),
-        ));
-        let identity_config = IdentityConfig {
-            credential: CredentialConfig::fast_for_testing(),
-            ..IdentityConfig::default()
-        };
-        let audit_engine = Arc::new(EmbeddedAuditEngine::new(
-            Arc::clone(&engine) as Arc<dyn StorageEngine>,
-            Arc::clone(&clock),
-        ));
-        let identity_engine = EmbeddedIdentityEngine::with_rbac(
-            Arc::clone(&engine) as Arc<dyn StorageEngine>,
-            Arc::clone(&clock),
-            identity_config,
-            Arc::clone(&rbac_engine) as Arc<dyn RbacEngine>,
-            Arc::clone(&audit_engine) as Arc<dyn AuditEngine>,
-        )
-        .expect("identity engine creation")
-        .with_hibp_transport(Arc::new(NotPwnedStub))
-        .with_approval_transport(transport);
-        let identity_engine = Arc::new(identity_engine);
-
-        Ok(Self {
-            mode: HarnessMode::InProcess,
-            engine,
-            rbac_engine,
-            identity_engine,
-            audit_engine,
-            clock,
-            base_url: None,
-            _server_handle: None,
-            _temp_dir: temp_dir,
-        })
-    }
-
     pub async fn server() -> Result<Self, TestHarnessError> {
         let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
         let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
@@ -316,8 +273,24 @@ impl TestHarness {
     }
 
     pub async fn server_with_agent_auth() -> Result<Self, TestHarnessError> {
+        Self::agent_server(true, Arc::new(SystemClock)).await
+    }
+
+    pub async fn server_with_agent_auth_and_clock(
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, TestHarnessError> {
+        Self::agent_server(true, clock).await
+    }
+
+    pub async fn server_with_agents_switched_off() -> Result<Self, TestHarnessError> {
+        Self::agent_server(false, Arc::new(SystemClock)).await
+    }
+
+    async fn agent_server(
+        agents_enabled: bool,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, TestHarnessError> {
         let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
-        let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
         let mut config = StorageConfig::dev(temp_dir.path().to_path_buf());
         config.clock = Arc::clone(&clock);
         let engine = Arc::new(EmbeddedStorageEngine::open(config)?);
@@ -327,6 +300,7 @@ impl TestHarness {
         ));
         let identity_config = IdentityConfig {
             credential: CredentialConfig::fast_for_testing(),
+            agents_enabled,
             ..IdentityConfig::default()
         };
         let audit_engine = Arc::new(EmbeddedAuditEngine::new(
@@ -355,7 +329,8 @@ impl TestHarness {
                 Arc::clone(&engine) as Arc<dyn StorageEngine>,
                 Arc::clone(&clock),
             )))
-            .with_agent_identity(true),
+            .with_agent_identity(agents_enabled)
+            .with_agent_approval(agents_enabled),
         );
         let router = hearth::protocol::http::router(app_state);
 
@@ -582,4 +557,106 @@ pub fn declare_scopes(rbac: &dyn RbacEngine, realm: &hearth::core::RealmId, scop
     }
     rbac.reconcile_scopes(realm, &specs)
         .expect("declare scopes");
+}
+
+pub fn issuing_app(
+    identity: &dyn IdentityEngine,
+    realm: &hearth::core::RealmId,
+) -> hearth::core::ClientId {
+    identity
+        .register_client(
+            realm,
+            &hearth::identity::RegisterClientRequest {
+                client_name: format!("issuing-app-{}", uuid::Uuid::new_v4()),
+                redirect_uris: vec!["https://issuing-app.example.com/callback".to_string()],
+                grant_types: vec!["authorization_code".to_string()],
+                trust_level: hearth::identity::ClientTrustLevel::FirstParty,
+                require_pkce: true,
+                ..Default::default()
+            },
+        )
+        .expect("register the issuing app")
+        .client_id()
+        .clone()
+}
+
+pub fn list_exchanger(
+    identity: &dyn IdentityEngine,
+    realm: &hearth::core::RealmId,
+    subject_token: &str,
+    exchanger: &hearth::core::ClientId,
+) {
+    let Ok(claims) = hearth::identity::tokens::decode_claims_unverified(subject_token) else {
+        return;
+    };
+    let issued_to = claims
+        .act
+        .as_ref()
+        .map(|act| act.sub.as_str())
+        .or_else(|| claims.client_id())
+        .and_then(|id| id.parse::<hearth::core::ClientId>().ok());
+    let Some(app) = issued_to.and_then(|id| identity.get_client(realm, &id).expect("read app"))
+    else {
+        return;
+    };
+    if app.token_exchange_clients().contains(exchanger) {
+        return;
+    }
+    let mut listed = app.token_exchange_clients().to_vec();
+    listed.push(exchanger.clone());
+    if app.is_agent() {
+        identity
+            .update_agent_login(
+                realm,
+                &hearth::core::AgentId::new(*app.client_id().as_uuid()),
+                &hearth::identity::UpdateAgentLoginRequest {
+                    token_exchange_clients: Some(listed),
+                    ..Default::default()
+                },
+                None,
+            )
+            .expect("list the exchanger on the agent");
+    } else {
+        identity
+            .update_client(
+                realm,
+                app.client_id(),
+                &hearth::identity::UpdateClientRequest {
+                    token_exchange_clients: Some(listed),
+                    ..Default::default()
+                },
+            )
+            .expect("list the exchanger");
+    }
+}
+
+pub trait ListedExchange {
+    fn listed_exchange(
+        &self,
+        realm: &hearth::core::RealmId,
+        request: &hearth::identity::Rfc8693Request,
+    ) -> Result<hearth::identity::Rfc8693Response, hearth::identity::IdentityError>;
+}
+
+impl ListedExchange for dyn IdentityEngine + '_ {
+    fn listed_exchange(
+        &self,
+        realm: &hearth::core::RealmId,
+        request: &hearth::identity::Rfc8693Request,
+    ) -> Result<hearth::identity::Rfc8693Response, hearth::identity::IdentityError> {
+        list_exchanger(self, realm, &request.subject_token, &request.client_id);
+        self.rfc8693_token_exchange(realm, request)
+    }
+}
+
+#[must_use]
+pub fn new_member() -> hearth::identity::InvitationAcceptor {
+    hearth::identity::InvitationAcceptor::NewMember(hearth::identity::NewMember {
+        display_name: "New Member".to_string(),
+        first_name: String::new(),
+        last_name: String::new(),
+        password: hearth::identity::CleartextPassword::from_string(
+            "quartz lantern 4717 meadow orbit".to_string(),
+        ),
+    })
 }

@@ -1,3 +1,5 @@
+use std::sync::atomic::Ordering;
+
 use openraft::error::{ClientWriteError, RaftError};
 use openraft::metrics::WaitError;
 use openraft::raft::ClientWriteResponse;
@@ -36,6 +38,12 @@ enum ForwardAttempt {
     TooLate,
     Failed(ClusterError),
 }
+
+struct PlaceInFlight<'a> {
+    _permit: Option<tokio::sync::SemaphorePermit<'a>>,
+    deadline: tokio::time::Instant,
+}
+
 const MAX_ROUTING_ROUNDS: usize = 4;
 impl ClusterEngine {
     pub(super) async fn propose(&self, cmd: RaftCommand) -> Result<(), ClusterError> {
@@ -62,7 +70,8 @@ impl ClusterEngine {
                     leader_addr: self.current_leader_addr(),
                 });
             }
-            let hint = match self.propose_local(raft, cmd.clone()).await {
+            let place = self.place_in_flight().await?;
+            let hint = match self.propose_local(raft, cmd.clone(), place).await {
                 Ok(resp) => return Ok(resp.data),
                 Err(LocalProposal::NotLeader(hint)) => hint,
                 Err(LocalProposal::Failed(e)) => return Err(e),
@@ -121,12 +130,40 @@ impl ClusterEngine {
         })
     }
 
+    async fn place_in_flight(&self) -> Result<PlaceInFlight<'_>, ClusterError> {
+        let deadline = tokio::time::Instant::now() + self.write_timeout;
+        let permit = match self.forwarding.as_ref() {
+            None => None,
+            Some(forwarding) => {
+                match tokio::time::timeout_at(deadline, forwarding.proposals.acquire()).await {
+                    Ok(permit) => permit.ok(),
+                    Err(_) => {
+                        return Err(ClusterError::LeaderBusy {
+                            leader_addr: self.current_leader_addr(),
+                        })
+                    }
+                }
+            }
+        };
+        Ok(PlaceInFlight {
+            _permit: permit,
+            deadline,
+        })
+    }
+
     async fn propose_local(
         &self,
         raft: &openraft::Raft<HearthRaftConfig>,
         cmd: RaftCommand,
+        place: PlaceInFlight<'_>,
     ) -> Result<ClientWriteResponse<HearthRaftConfig>, LocalProposal> {
-        let Ok(outcome) = tokio::time::timeout(self.write_timeout, raft.client_write(cmd)).await
+        let log_cuts = || {
+            self.forwarding
+                .as_ref()
+                .map_or(0, |f| f.log_cuts.load(Ordering::SeqCst))
+        };
+        let cuts_before = log_cuts();
+        let Ok(outcome) = tokio::time::timeout_at(place.deadline, raft.client_write(cmd)).await
         else {
             let timeout_ms = u64::try_from(self.write_timeout.as_millis()).unwrap_or(u64::MAX);
             let leader_addr = self.current_leader_addr();
@@ -141,6 +178,11 @@ impl ClusterEngine {
             }));
         };
         outcome.map_err(|e| match e {
+            RaftError::APIError(ClientWriteError::ForwardToLeader(_))
+                if log_cuts() != cuts_before =>
+            {
+                LocalProposal::Failed(ClusterError::CutOffFromLog)
+            }
             RaftError::APIError(ClientWriteError::ForwardToLeader(fwd)) => {
                 LocalProposal::NotLeader(fwd.leader_id)
             }
@@ -379,13 +421,16 @@ impl ClusterEngine {
         if self.is_stepping_down() || raft.metrics().borrow().running_state.is_err() {
             return ForwardedWriteOutcome::NotLeader { leader_id: None };
         }
+        let Ok(place) = self.place_in_flight().await else {
+            return ForwardedWriteOutcome::Busy;
+        };
         let cmd = cmd.restamped(self.leader_timestamp_now());
         if !gate.in_time(deadline) {
             warn!("a forwarded write arrived too late to be proposed; it was not written");
             crate::metrics::metrics().record_forwarded_write(ForwardedWriteOutcomeLabel::TooLate);
             return ForwardedWriteOutcome::TooLate;
         }
-        match self.propose_local(raft, cmd).await {
+        match self.propose_local(raft, cmd, place).await {
             Ok(resp) => ForwardedWriteOutcome::Committed {
                 log_index: resp.log_id.index,
                 response: resp.data,

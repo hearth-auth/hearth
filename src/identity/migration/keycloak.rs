@@ -242,7 +242,7 @@ impl KeycloakImporter {
         warn_undeclared_roles(export, &mut report);
         report.warnings.extend(renamed_role_notes(&names));
         report.warnings.extend(left_out_notes(&families(export)));
-        finish_realm(self.identity.as_ref(), &realm_id, &export.realm)?;
+        finish_realm(self.identity.as_ref(), &realm_id)?;
 
         Ok(report)
     }

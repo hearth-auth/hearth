@@ -10,11 +10,14 @@ use crate::audit::{Actor, AuditContext};
 use crate::core::{FormSecret, RealmId, UserId};
 use crate::protocol::proto::identity::v1 as pb;
 
+use super::common::PaginationParams;
+use super::users::UserFieldFilter;
+
 use super::super::{
-    check_export_capability, check_export_rate_limit, emit_export_watermark, extract_admin_auth,
-    identity_error_to_response, proto_to_rest_json, require_admin_permission, AppState,
-    BODY_LIMIT_USER_IMPORT,
+    check_export_capability, check_export_rate_limit, emit_export_watermark,
+    identity_error_to_response, proto_to_rest_json, AppState, BODY_LIMIT_USER_IMPORT,
 };
+use super::gate::{Admin, UsersAdmin};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,17 +78,11 @@ async fn read_import_body(
 }
 
 pub(super) async fn admin_import_users(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     body: axum::body::Body,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
     let body = match read_import_body(&headers, body).await {
         Ok(body) => body,
         Err(response) => return response,
@@ -225,26 +222,33 @@ async fn import_users_blocking(
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ExportParams {
     format: Option<String>,
+    email: Option<String>,
+    username: Option<String>,
+    status: Option<String>,
+    attr: Option<String>,
 }
 
 pub(super) async fn admin_export_users(
+    Admin { auth, .. }: Admin<UsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(params): Query<ExportParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.users.admin") {
-        return e.into_response();
-    }
-
     if let Err(e) = check_export_capability(&auth) {
         return e.into_response();
     }
+    let filter = match UserFieldFilter::from_params(&PaginationParams {
+        email: params.email,
+        username: params.username,
+        status: params.status,
+        attr: params.attr,
+        ..PaginationParams::default()
+    }) {
+        Ok(filter) => filter,
+        Err(refused) => return refused,
+    };
     if let Err(e) = check_export_rate_limit(&state, &auth.user_id) {
         return e.into_response();
     }
@@ -265,7 +269,7 @@ pub(super) async fn admin_export_users(
             .identity
             .walk_users(
                 &auth.realm_id,
-                crate::identity::search::UserWalk::All,
+                filter.walk(),
                 after.as_ref(),
                 crate::core::MAX_PAGE_LIMIT,
             )
@@ -274,20 +278,14 @@ pub(super) async fn admin_export_users(
             Ok(step) => step,
             Err(e) => return identity_error_to_response(&e).into_response(),
         };
-        all_users.extend(step.users);
+        all_users.extend(step.users.into_iter().filter(|u| filter.matches(u)));
         if !step.more {
             break;
         }
         after = step.last;
     }
 
-    let user_to_json = |u: &crate::identity::User| -> serde_json::Value {
-        let mut v = proto_to_rest_json(&pb::User::from(u));
-        if !u.attributes().is_empty() {
-            v["attributes"] = serde_json::json!(u.attributes());
-        }
-        v
-    };
+    let user_to_json = |u: &crate::identity::User| proto_to_rest_json(&pb::User::from(u));
 
     let ndjson = params.format.as_deref() == Some("ndjson");
     if ndjson {

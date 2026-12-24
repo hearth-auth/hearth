@@ -830,7 +830,7 @@ async fn jwt_bearer_exp_too_far_future_rejected() {
 }
 
 #[tokio::test]
-async fn jwt_bearer_corrupted_jti_bytes_returns_internal_error() {
+async fn jwt_bearer_damaged_jti_row_still_counts_as_used() {
     let harness = common::TestHarness::in_process()
         .await
         .expect("harness setup");
@@ -889,7 +889,9 @@ async fn jwt_bearer_corrupted_jti_bytes_returns_internal_error() {
         )
         .expect("first use must succeed");
 
-    let jti_key = format!("oauth:jb-jti:{jti}").into_bytes();
+    let jti_key = format!("oauth:ca-jti:{jti}").into_bytes();
+    let row = harness.storage().get(&realm, &jti_key).expect("read");
+    assert!(row.is_some(), "the first use leaves a row");
     harness
         .storage()
         .put(&realm, &jti_key, &[0u8, 1, 2])
@@ -907,11 +909,14 @@ async fn jwt_bearer_corrupted_jti_bytes_returns_internal_error() {
                 resource: None,
             },
         )
-        .expect_err("corrupted JTI bytes must produce an error");
+        .expect_err("a damaged row must not free the jti");
 
     assert!(
-        matches!(err, hearth::identity::IdentityError::Internal { .. }),
-        "expected Internal error for corrupted JTI bytes, got: {err:?}"
+        matches!(
+            err,
+            hearth::identity::IdentityError::JwtBearerAssertionInvalid { .. }
+        ),
+        "a row that cannot be read still means used, got: {err:?}"
     );
 }
 

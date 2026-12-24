@@ -1,0 +1,6 @@
+{% extends "email/base.html" %}
+{% block title %}This sign-in was not accepted{% endblock %}
+{% block content %}
+<p>Somebody signed in to {{ product_name }} through another provider with this address. The provider did not say that the address belongs to them, so {{ product_name }} made no account and connected nothing.</p>
+<p>If this was you, sign in the way you did before. If that does not work, ask your administrator to let you in. If this was not you, ignore this email.</p>
+{% endblock %}

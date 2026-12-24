@@ -98,7 +98,12 @@ async fn metrics_handler(
         }
     }
 
-    let body = crate::metrics::metrics().render();
+    let metrics = crate::metrics::metrics();
+    match state.identity.count_live_sessions().await {
+        Ok(sessions) => metrics.set_active_sessions(sessions),
+        Err(e) => tracing::warn!(error = %e, "metrics: the sessions were not counted"),
+    }
+    let body = metrics.render();
     (
         StatusCode::OK,
         [(

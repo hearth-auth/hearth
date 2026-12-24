@@ -9,7 +9,7 @@ use tracing::{info, warn};
 use crate::cluster::network::NodeInfoFailure;
 use crate::cluster::rpc;
 use crate::cluster::types::ClusterId;
-use crate::cluster::ClusterEngine;
+use crate::cluster::{ClusterEngine, NodeInfo, BUILD_VERSION};
 use crate::core::LockUnpoisoned as _;
 
 pub const SETTINGS_DIFFER_WAY_OUT: &str =
@@ -91,6 +91,10 @@ impl KeyedSettings {
         self.pepper_read.contains(&other.pepper_written)
     }
 
+    fn agrees_with(&self, other: &Self) -> bool {
+        self.must_match == other.must_match && self.agrees(other, PEPPER)
+    }
+
     fn agrees(&self, other: &Self, setting: &str) -> bool {
         if setting == PEPPER {
             self.reads_what_is_written_by(other) && other.reads_what_is_written_by(self)
@@ -106,10 +110,10 @@ struct Voters {
 }
 
 impl Voters {
-    fn enough_answered(&self, answered: &BTreeSet<u64>) -> bool {
+    fn enough_answered(&self, me: u64, answered: &BTreeSet<u64>) -> bool {
         let majority = self.ids.len() / 2 + 1;
-        self.leader.is_some_and(|leader| answered.contains(&leader))
-            || self.ids.intersection(answered).count() >= majority
+        let heard = |leader| leader != me && answered.contains(&leader);
+        self.leader.is_some_and(heard) || self.ids.intersection(answered).count() >= majority
     }
 }
 
@@ -180,6 +184,46 @@ pub struct Differences {
 }
 
 #[derive(Default)]
+struct Heard {
+    of: BTreeMap<u64, Option<KeyedSettings>>,
+    first: Option<tokio::time::Instant>,
+}
+
+impl Heard {
+    fn take(&mut self, id: u64, answer: Result<NodeInfo, NodeInfoFailure>) -> bool {
+        let settings = match answer {
+            Ok(info) if info.settings.is_none() && info.build_version == BUILD_VERSION => {
+                return false;
+            }
+            Ok(info) => info.settings,
+            Err(NodeInfoFailure::Unsupported) => None,
+            Err(NodeInfoFailure::Refused(_) | NodeInfoFailure::NoAnswer(_)) => return false,
+        };
+        self.of.insert(id, settings);
+        true
+    }
+
+    fn known(&mut self, voters: &BTreeSet<u64>) -> BTreeMap<u64, KeyedSettings> {
+        self.of.retain(|id, _| voters.contains(id));
+        let known = self.of.iter();
+        known
+            .filter_map(|(id, settings)| Some((*id, settings.clone()?)))
+            .collect()
+    }
+
+    fn every_other(&self, me: u64, voters: &BTreeSet<u64>) -> bool {
+        voters
+            .iter()
+            .all(|id| *id == me || self.of.contains_key(id))
+    }
+
+    fn waited(&mut self) -> bool {
+        let first = self.first.get_or_insert_with(tokio::time::Instant::now);
+        first.elapsed() >= COMPARE_EVERY
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct Comparison {
     mine: OnceLock<NodeSettings>,
     found: Mutex<Option<Differences>>,
@@ -192,6 +236,10 @@ impl Comparison {
 
     pub(crate) fn found(&self) -> Differences {
         self.found.lock_unpoisoned().clone().unwrap_or_default()
+    }
+
+    fn never_compared(&self) -> bool {
+        self.found.lock_unpoisoned().is_none()
     }
 
     pub(crate) fn not_ready_reason(&self) -> Option<&'static str> {
@@ -243,11 +291,12 @@ impl ClusterEngine {
         tokio::spawn(async move {
             let mut compared_with = None;
             let mut next = tokio::time::Instant::now();
+            let mut heard = Heard::default();
             while let Some(engine) = engine.upgrade() {
                 let leader = engine.leader_id();
                 let due = tokio::time::Instant::now() >= next || leader != compared_with;
                 if leader.is_some() && due {
-                    let pause = if engine.compare_once().await {
+                    let pause = if engine.compare_once(&mut heard).await {
                         COMPARE_EVERY
                     } else {
                         ASK_AGAIN_AFTER
@@ -261,16 +310,22 @@ impl ClusterEngine {
         });
     }
 
-    async fn compare_once(&self) -> bool {
+    async fn compare_once(&self, heard: &mut Heard) -> bool {
         let Ok(own) = self.local_node_info().await else {
             return false;
         };
         let (me, Some(mine)) = (own.node_id, own.settings) else {
             return false;
         };
-        let (voters, mut answered, mut known) = self.settings_of_the_others().await;
+        let (voters, mut answered) = self.ask_the_others(heard).await;
         answered.insert(me);
-        if !voters.enough_answered(&answered) {
+        if !voters.enough_answered(me, &answered) {
+            return false;
+        }
+        let mut known = heard.known(&voters.ids);
+        let all_heard = heard.every_other(me, &voters.ids);
+        let disputed = known.values().any(|other| !mine.agrees_with(other));
+        if disputed && !all_heard && !heard.waited() && self.settings.never_compared() {
             return false;
         }
         known.insert(me, mine.clone());
@@ -283,38 +338,29 @@ impl ClusterEngine {
                 .unwrap_or_default(),
         };
         self.settings.set(found);
-        true
+        all_heard
     }
 
-    async fn settings_of_the_others(
-        &self,
-    ) -> (Voters, BTreeSet<u64>, BTreeMap<u64, KeyedSettings>) {
+    async fn ask_the_others(&self, heard: &mut Heard) -> (Voters, BTreeSet<u64>) {
         let Some(metrics) = self.raft.as_ref().map(|r| r.metrics().borrow().clone()) else {
             let ids = BTreeSet::new();
-            return (
-                Voters { ids, leader: None },
-                BTreeSet::new(),
-                BTreeMap::new(),
-            );
+            return (Voters { ids, leader: None }, BTreeSet::new());
         };
         let membership = metrics.membership_config.membership();
         let voters = Voters {
             ids: membership.voter_ids().collect(),
             leader: metrics.current_leader,
         };
-        let (mut answered, mut known) = (BTreeSet::new(), BTreeMap::new());
+        let mut answered = BTreeSet::new();
         for (id, node) in membership.nodes() {
             if *id == metrics.id || !voters.ids.contains(id) {
                 continue;
             }
-            match self.info_of(*id, &node.addr).await {
-                Ok(info) => known.extend(info.settings.map(|settings| (*id, settings))),
-                Err(NodeInfoFailure::Unsupported) => {}
-                Err(NodeInfoFailure::Refused(_) | NodeInfoFailure::NoAnswer(_)) => continue,
+            if heard.take(*id, self.info_of(*id, &node.addr).await) {
+                answered.insert(*id);
             }
-            answered.insert(*id);
         }
-        (voters, answered, known)
+        (voters, answered)
     }
 }
 
@@ -440,24 +486,65 @@ mod tests {
             (None, vec![1], false),
             (Some(2), vec![1, 2], true),
             (Some(2), vec![1, 3], true),
-            (Some(1), vec![1], true),
+            (Some(1), vec![1], false),
+            (Some(1), vec![1, 3], true),
         ] {
             let answers = answered.iter().copied().collect();
-            let found = voters(leader).enough_answered(&answers);
+            let found = voters(leader).enough_answered(1, &answers);
             assert_eq!(found, enough, "{leader:?} {answered:?}");
         }
     }
 
-    #[test]
-    fn a_node_info_in_the_log_shows_no_digest() {
-        let info = crate::cluster::NodeInfo {
+    fn answer(build: &str, settings: Option<NodeSettings>) -> NodeInfo {
+        NodeInfo {
             node_id: 1,
             cluster_id: Some(CLUSTER),
-            build_version: String::new(),
+            build_version: build.to_string(),
             signing_key: crate::cluster::SigningKeyCheck::Unwrapped,
             store_digest: None,
-            settings: Some(pepper(1, &[1]).keyed(CLUSTER)),
+            settings: settings.map(|settings| settings.keyed(CLUSTER)),
+        }
+    }
+
+    #[test]
+    fn a_node_of_this_version_that_sends_no_settings_yet_has_not_answered() {
+        let mut heard = Heard::default();
+        assert!(!heard.take(2, Ok(answer(BUILD_VERSION, None))));
+        assert!(heard.take(2, Ok(answer("4.18.7", None))));
+        assert!(heard.take(3, Err(NodeInfoFailure::Unsupported)));
+        assert!(heard.every_other(1, &BTreeSet::from([1, 2, 3])));
+        assert!(!heard.every_other(1, &BTreeSet::from([1, 2, 3, 4])));
+    }
+
+    #[test]
+    fn a_voter_that_is_silent_keeps_its_vote_until_it_answers_again() {
+        let ids = BTreeSet::from([1, 2, 3]);
+        let mut heard = Heard::default();
+        assert!(heard.take(1, Ok(answer(BUILD_VERSION, Some(issuer(2))))));
+        assert!(heard.take(3, Ok(answer(BUILD_VERSION, Some(issuer(1))))));
+        let differs = |heard: &mut Heard| {
+            let mut known = heard.known(&ids);
+            known.insert(2, issuer(1).keyed(CLUSTER));
+            let voters = Voters {
+                ids: ids.clone(),
+                leader: Some(1),
+            };
+            [1, 2].map(|id| !strict_differences(id, &known, &voters).is_empty())
         };
+        assert_eq!(differs(&mut heard), [true, false]);
+
+        assert!(!heard.take(3, Err(NodeInfoFailure::NoAnswer("restart".to_string()))));
+        assert!(!heard.take(3, Ok(answer(BUILD_VERSION, None))));
+        assert_eq!(differs(&mut heard), [true, false]);
+
+        assert!(heard.take(3, Ok(answer(BUILD_VERSION, Some(issuer(2))))));
+        assert_eq!(differs(&mut heard), [false, true]);
+        assert_eq!(heard.known(&BTreeSet::from([1, 2])).len(), 1);
+    }
+
+    #[test]
+    fn a_node_info_in_the_log_shows_no_digest() {
+        let info = answer("", Some(pepper(1, &[1])));
         let shown = format!("{info:?}");
         assert!(shown.contains("KeyedSettings(..)"), "{shown}");
     }

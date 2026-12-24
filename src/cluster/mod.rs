@@ -12,6 +12,7 @@ pub(crate) mod peers_drift;
 pub(crate) mod read_gate;
 pub(crate) mod removal;
 pub(crate) mod rpc;
+mod runtime;
 pub mod server;
 pub mod settings;
 pub mod snapshot_file;

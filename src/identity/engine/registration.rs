@@ -1,13 +1,14 @@
 use crate::audit::{Actor, AuditAction, AuditContext};
 use crate::core::{LockUnpoisoned, RealmId, UserId};
-use crate::identity::credentials;
 use crate::identity::error::IdentityError;
 use crate::identity::magic_link;
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    CreateUserRequest, InvitationStatus, OrganizationInvitation, Realm, RealmStatus,
-    RegisterUserRequest, RegisterUserResponse, RegistrationPolicy, UserStatus,
+    CreateUserRequest, InvitationAcceptor, NewMember, PasswordPolicy, Realm, RealmStatus,
+    RegisterUserRequest, RegisterUserResponse, RegistrationMail, RegistrationPolicy, User,
+    UserStatus,
 };
+use crate::identity::CleartextPassword;
 use crate::identity::{keys, validation};
 
 use super::users::NewUser;
@@ -60,11 +61,32 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
+    pub(super) fn registration_mail_was_recent(&self, realm_id: &RealmId, counted: &str) -> bool {
+        let now = self.clock.now().as_micros();
+        self.registration_email_rate_trackers
+            .lock_unpoisoned()
+            .get(&Self::registration_email_tracker_key(realm_id, counted))
+            .is_some_and(|t| now - t.last_failure_micros < Self::REGISTRATION_RATE_WINDOW_MICROS)
+    }
+
     pub(super) fn record_registration_attempt(
         &self,
         realm_id: &RealmId,
         email: &str,
         client_ip: Option<&str>,
+    ) {
+        let now = self.clock.now().as_micros();
+        self.count_registration_attempt(realm_id, email, client_ip, |tracker, max| {
+            tracker.count_failure(max, Self::REGISTRATION_RATE_WINDOW_MICROS, now);
+        });
+    }
+
+    fn count_registration_attempt(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+        client_ip: Option<&str>,
+        change: impl Fn(&mut AttemptTracker, u32),
     ) {
         let now = self.clock.now().as_micros();
 
@@ -75,11 +97,7 @@ impl EmbeddedIdentityEngine {
                 failed_count: 0,
                 last_failure_micros: now,
             });
-            tracker.count_failure(
-                Self::REGISTRATION_EMAIL_MAX_REQUESTS,
-                Self::REGISTRATION_RATE_WINDOW_MICROS,
-                now,
-            );
+            change(tracker, Self::REGISTRATION_EMAIL_MAX_REQUESTS);
             tracker.failed_count
         };
         let wal_key = keys::encode_registration_email_rl_tracker(email);
@@ -101,11 +119,7 @@ impl EmbeddedIdentityEngine {
                 failed_count: 0,
                 last_failure_micros: now,
             });
-            tracker.count_failure(
-                Self::REGISTRATION_IP_MAX_REQUESTS,
-                Self::REGISTRATION_RATE_WINDOW_MICROS,
-                now,
-            );
+            change(tracker, Self::REGISTRATION_IP_MAX_REQUESTS);
         }
     }
 
@@ -173,33 +187,43 @@ impl EmbeddedIdentityEngine {
         let email = profile.email.clone();
 
         self.check_registration_policy(realm_id, &policy, &email, request)?;
+        self.check_user_quota(realm_id)?;
 
         self.check_registration_rate_limit(realm_id, &email, request.client_ip.as_deref())?;
 
-        self.record_registration_attempt(realm_id, &email, request.client_ip.as_deref());
+        let client_ip = request.client_ip.as_deref();
+        self.record_registration_attempt(realm_id, &email, client_ip);
 
-        self.refuse_breached_password(realm_id, &request.password, "registration")?;
+        let give_place_back = |e: &IdentityError| {
+            if matches!(e, IdentityError::KdfOverloaded { .. }) {
+                self.count_registration_attempt(realm_id, &email, client_ip, |tracker, _| {
+                    tracker.failed_count = tracker.failed_count.saturating_sub(1);
+                });
+            }
+        };
 
-        let email_key = keys::encode_user_email(&email);
-        let existing = self
-            .storage
-            .get(realm_id, &email_key)
-            .map_err(Self::storage_err)?;
-        if existing.is_some() {
-            let discarded = credentials::hash_password(
-                &request.password,
-                &self.config.credential,
-                self.clock.now().as_micros(),
-            );
-            drop(discarded);
-            let fake = magic_link::generate_magic_link_token()?;
+        if let (RegistrationPolicy::InviteOnly, Some(token)) = (&policy, &request.invitation_token)
+        {
+            let member = NewMember {
+                display_name: profile.display_name.clone(),
+                first_name: profile.first_name.clone(),
+                last_name: profile.last_name.clone(),
+                password: CleartextPassword::new(request.password.as_bytes().to_vec()),
+            };
+            let membership = self
+                .redeem_invitation(realm_id, token, &InvitationAcceptor::NewMember(member))
+                .inspect_err(give_place_back)?;
             return Ok(RegisterUserResponse {
-                user_id: UserId::generate(),
-                verification_token: fake.as_str().to_string(),
+                user_id: membership.user_id().clone(),
+                verification_token: None,
+                mail: RegistrationMail::Nothing,
             });
         }
 
-        let user = self.create_user_record(
+        self.refuse_breached_password(realm_id, &request.password, "registration", &email)
+            .inspect_err(give_place_back)?;
+
+        let created = self.create_user_record(
             realm_id,
             &profile,
             &NewUser {
@@ -207,7 +231,13 @@ impl EmbeddedIdentityEngine {
                 ..NewUser::with_status(UserStatus::PendingVerification)
             },
             None,
-        )?;
+        );
+        let user = match created {
+            Err(IdentityError::DuplicateEmail | IdentityError::EmailReserved) => {
+                return self.answer_for_taken_address(realm_id, &email);
+            }
+            created => created?,
+        };
         self.record_audit(
             realm_id,
             None,
@@ -232,7 +262,34 @@ impl EmbeddedIdentityEngine {
 
         Ok(RegisterUserResponse {
             user_id: new_user_id,
-            verification_token,
+            verification_token: Some(verification_token),
+            mail: RegistrationMail::VerificationLink,
+        })
+    }
+
+    fn answer_for_taken_address(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+    ) -> Result<RegisterUserResponse, IdentityError> {
+        let (token, mail) = match self.get_user_by_email(realm_id, email)? {
+            Some(user) if user.status() == UserStatus::PendingVerification => (
+                self.store_verification_token(realm_id, &user, None)?,
+                RegistrationMail::VerificationLink,
+            ),
+            owner => {
+                let made_up = magic_link::generate_magic_link_token()?;
+                let mail = match owner {
+                    Some(_) => RegistrationMail::AccountExists,
+                    None => RegistrationMail::Nothing,
+                };
+                (made_up.as_str().to_string(), mail)
+            }
+        };
+        Ok(RegisterUserResponse {
+            user_id: UserId::generate(),
+            verification_token: Some(token),
+            mail,
         })
     }
 
@@ -254,23 +311,51 @@ impl EmbeddedIdentityEngine {
         } else {
             validation::validate_display_name(&request.display_name)?
         };
-        validation::validate_password_length(request.password.as_bytes())?;
-        validation::validate_password_floor(request.password.as_bytes())?;
-        if let Some(pw_policy) = realm.config().password_policy.as_ref() {
-            validation::validate_password_against_policy(
-                request.password.as_bytes(),
-                pw_policy,
-                Some(&display_name),
-                Some(&email),
-            )?;
-        }
-        Ok(CreateUserRequest {
+        let profile = CreateUserRequest {
             email,
             display_name,
             first_name,
             last_name,
             ..Default::default()
-        })
+        };
+        Self::check_first_password(
+            realm.config().password_policy.as_ref(),
+            (&profile.display_name, &profile.email),
+            &request.password,
+        )?;
+        Ok(profile)
+    }
+
+    fn check_first_password(
+        policy: Option<&PasswordPolicy>,
+        (display_name, email): (&str, &str),
+        password: &CleartextPassword,
+    ) -> Result<(), IdentityError> {
+        validation::validate_password_length(password.as_bytes())?;
+        validation::validate_password_floor(password.as_bytes())?;
+        if let Some(policy) = policy {
+            validation::validate_password_against_policy(
+                password.as_bytes(),
+                policy,
+                Some(display_name),
+                Some(email),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn vet_first_password(
+        &self,
+        realm_id: &RealmId,
+        user: &User,
+        password: &CleartextPassword,
+    ) -> Result<(), IdentityError> {
+        Self::check_first_password(
+            self.password_policy_for_realm(realm_id)?.as_ref(),
+            (user.display_name(), user.email()),
+            password,
+        )?;
+        self.refuse_breached_password(realm_id, password, "new_user", user.email())
     }
 
     fn check_registration_policy(
@@ -298,24 +383,16 @@ impl EmbeddedIdentityEngine {
                 }
             }
             RegistrationPolicy::InviteOnly => {
-                let Some(token) = request.invitation_token.as_deref() else {
-                    return Err(IdentityError::RegistrationRequiresInvitation);
+                let invited = match request.invitation_token.as_deref() {
+                    Some(token) => self.invitation_details(realm_id, token),
+                    None => Err(IdentityError::InvitationInvalid),
                 };
-                let token_hash = Self::sha256_hex(token.as_bytes());
-                let key = keys::encode_invitation_token(&token_hash);
-                let bytes = self
-                    .storage
-                    .get(realm_id, &key)
-                    .map_err(Self::storage_err)?
-                    .ok_or(IdentityError::RegistrationRequiresInvitation)?;
-                let invitation: OrganizationInvitation =
-                    serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                        reason: e.to_string(),
-                    })?;
-                if !invitation.email().eq_ignore_ascii_case(email)
-                    || invitation.status() != InvitationStatus::Pending
-                {
-                    return Err(IdentityError::RegistrationRequiresInvitation);
+                match invited {
+                    Ok(invited) if invited.email.eq_ignore_ascii_case(email) => {}
+                    Ok(_) | Err(IdentityError::InvitationInvalid) => {
+                        return Err(IdentityError::RegistrationRequiresInvitation);
+                    }
+                    Err(e) => return Err(e),
                 }
             }
         }

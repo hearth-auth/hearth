@@ -14,7 +14,7 @@ use crate::identity::operator_token::{
 };
 use crate::identity::prelude::*;
 use crate::identity::tokens::{IssueTokenRequest, TokenConfig};
-use crate::identity::types::{Session, SessionContext, UserStatus};
+use crate::identity::types::{Session, SessionContext, SessionLimits, SessionOrigin, UserStatus};
 
 use super::{validate_claim_payload, EmbeddedIdentityEngine};
 
@@ -55,8 +55,8 @@ impl EmbeddedIdentityEngine {
                 user_agent_raw: Some(issuer.issued_via().to_string()),
                 ..SessionContext::default()
             },
-            None,
-            None,
+            SessionLimits::default(),
+            SessionOrigin::OperatorToken,
         )
         .with_sign_in_time(None);
 
@@ -66,7 +66,7 @@ impl EmbeddedIdentityEngine {
             ..self.config.token.clone()
         };
         let pair = self
-            .get_signing_key_or_default(&realm_id)
+            .issuing_key(&realm_id)?
             .issue_token_pair(&IssueTokenRequest {
                 amr: Vec::new(),
                 sub: &user_id.to_string(),
@@ -144,7 +144,7 @@ impl EmbeddedIdentityEngine {
             &BTreeSet::new(),
             None,
             ClaimTarget::AccessToken,
-        );
+        )?;
         validate_claim_payload(ClaimTarget::AccessToken, &roles, &groups, &permissions)?;
         if !permissions.iter().any(|p| p == "hearth.admin") {
             return Err(IdentityError::Unauthorized);
@@ -201,10 +201,11 @@ impl EmbeddedIdentityEngine {
                      was not audited; revoke it"
                 );
             }
-            return Err(IdentityError::AuditFailure {
-                action: event.action.as_str().to_string(),
-                reason: e.to_string(),
-            });
+            return Err(super::AuditGap {
+                action: event.action,
+                error: e,
+            }
+            .into());
         }
         Ok(())
     }

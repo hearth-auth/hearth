@@ -341,8 +341,8 @@ fn unfinished_restore(
         let realm = engine.get_realm(realm_id)?;
         if let Some(realm) = realm.filter(|realm| realm.unfinished_restore().is_some()) {
             return Ok(Some(format!(
-                "a restore of the realm '{}' did not finish; run the restore again, or unsuspend \
-                 the realm to open it as it is",
+                "a restore or an import of the realm '{}' did not finish; run it again, or \
+                 unsuspend the realm to open it as it is",
                 realm.name()
             )));
         }

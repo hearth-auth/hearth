@@ -219,7 +219,9 @@ async fn forgot_password_form_impl(state: Arc<WebState>, source: RealmSource) ->
     );
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
-    render(&tmpl)
+    let mut resp = render(&tmpl);
+    super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
+    resp
 }
 
 #[derive(Debug, Deserialize)]
@@ -285,7 +287,9 @@ async fn forgot_password_submit_impl(
         );
         tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
         tmpl.inline_theme_css = state.inline_theme_css();
-        return render(&tmpl);
+        let mut resp = render(&tmpl);
+        super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
+        return resp;
     }
 
     let sent_url = format!("{action_prefix}/forgot-password/sent");
@@ -640,6 +644,11 @@ async fn reset_password_submit_impl(
             )
             .await
         }
+        Err(IdentityError::KdfOverloaded { retry_after }) => kdf_shed_html_response(
+            &state,
+            retry_after,
+            Some(format!("{action_prefix}/reset-password")),
+        ),
         Err(e) => {
             tracing::warn!(error = %e, "reset_password: error resetting password");
             reset_err(

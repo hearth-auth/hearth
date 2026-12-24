@@ -16,7 +16,7 @@ pub struct BulkResult<T> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VerificationOrigin {
-    FederatedLoginBrowser,
+    SameBrowser,
     Elsewhere,
 }
 
@@ -283,10 +283,18 @@ pub struct RegisterUserRequest {
     pub invitation_token: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistrationMail {
+    VerificationLink,
+    AccountExists,
+    Nothing,
+}
+
 #[derive(Debug)]
 pub struct RegisterUserResponse {
     pub user_id: UserId,
-    pub verification_token: String,
+    pub verification_token: Option<String>,
+    pub mail: RegistrationMail,
 }
 
 #[derive(Clone, Debug, Default)]

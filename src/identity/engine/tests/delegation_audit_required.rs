@@ -142,26 +142,6 @@ fn a_delegation_whose_audit_write_fails_issues_no_token() {
     let realm = create_test_realm(&engine);
     declare_test_scopes(&engine, &realm, &["mcp:tools:invoke"]);
     let user = create_test_user(&engine, &realm);
-    let session = engine
-        .create_session(&realm, user.id(), &SessionContext::default())
-        .expect("session");
-    let subject_token = engine
-        .issue_tokens_with_context(
-            &realm,
-            user.id(),
-            session.id(),
-            &crate::identity::TokenIssuanceContext {
-                amr: Vec::new(),
-                client_id: None,
-                granted_scopes: std::iter::once("mcp:tools:invoke".to_string()).collect(),
-                oid: None,
-                resource: None,
-                dpop_jkt: None,
-            },
-        )
-        .expect("subject token")
-        .access_token()
-        .to_string();
     let client_id = engine
         .register_client(
             &realm,
@@ -177,6 +157,26 @@ fn a_delegation_whose_audit_write_fails_issues_no_token() {
         .expect("register exchange client")
         .client_id()
         .clone();
+    let session = engine
+        .create_session(&realm, user.id(), &SessionContext::default())
+        .expect("session");
+    let subject_token = engine
+        .issue_tokens_with_context(
+            &realm,
+            user.id(),
+            session.id(),
+            &crate::identity::TokenIssuanceContext {
+                amr: Vec::new(),
+                client_id: Some(client_id.clone()),
+                granted_scopes: std::iter::once("mcp:tools:invoke".to_string()).collect(),
+                oid: None,
+                resource: None,
+                dpop_jkt: None,
+            },
+        )
+        .expect("subject token")
+        .access_token()
+        .to_string();
 
     let result = engine.rfc8693_token_exchange(
         &realm,

@@ -2,8 +2,8 @@ use hearth_test_support::common;
 
 use hearth::config::Config;
 use hearth::identity::{
-    ApprovalWebhookConfig, CleartextPassword, CreateRealmRequest, CreateUserRequest, IdentityError,
-    PasswordPolicy, RealmConfig, RealmQuotaConfig, SessionContext, UpdateRealmRequest,
+    CleartextPassword, CreateRealmRequest, CreateUserRequest, IdentityError, PasswordPolicy,
+    RealmConfig, RealmQuotaConfig, SessionContext, UpdateRealmRequest,
 };
 
 const YEARS_100_DAYS: u32 = 36_500;
@@ -37,11 +37,6 @@ fn highest() -> RealmConfig {
             max_disk_bytes: Some(1 << 60),
             ..RealmQuotaConfig::default()
         }),
-        approval_webhook: Some(ApprovalWebhookConfig {
-            url: "https://approvals.example.com/hook".to_string(),
-            secret: None,
-            timeout_ms: 60_000,
-        }),
         ..RealmConfig::default()
     };
     config.breach_check.timeout_ms = 60_000;
@@ -52,7 +47,7 @@ fn add<T: std::ops::AddAssign + From<u8>>(value: &mut Option<T>) {
     *value.as_mut().expect("a value") += T::from(1);
 }
 
-const RAISED: [(&str, Raise); 18] = [
+const RAISED: [(&str, Raise); 17] = [
     ("session_ttl", |c| add(&mut c.session_ttl_micros)),
     ("access_token_ttl", |c| add(&mut c.access_token_ttl_micros)),
     ("refresh_token_ttl", |c| {
@@ -82,9 +77,6 @@ const RAISED: [(&str, Raise); 18] = [
     }),
     ("max_disk_bytes", |c| {
         add(&mut c.quotas.as_mut().expect("quotas").max_disk_bytes);
-    }),
-    ("approval_webhook.timeout_ms", |c| {
-        c.approval_webhook.as_mut().expect("webhook").timeout_ms += 1;
     }),
     ("breach_check.timeout_ms", |c| {
         c.breach_check.timeout_ms += 1;

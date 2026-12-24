@@ -166,6 +166,17 @@ pub async fn body_text(resp: Response) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+pub async fn opened_field(app: &axum::Router, cookie: &str, path: &str) -> String {
+    let request = Request::get(path)
+        .header(header::COOKIE, cookie)
+        .body(Body::empty())
+        .expect("request");
+    let page = app.clone().oneshot(request).await.expect("response");
+    let fields = hidden_fields(&body_text(page).await, path);
+    let opened = fields.iter().find(|(name, _)| name == "opened");
+    opened.map_or_else(String::new, |(_, value)| format!("&opened={value}"))
+}
+
 pub fn hidden_fields(html: &str, action: &str) -> Vec<(String, String)> {
     let marker = format!("action=\"{action}\"");
     let start = html

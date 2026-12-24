@@ -587,6 +587,7 @@ fn build_group_member_views(
 struct GroupEditTemplate {
     group: Group,
     realm_name: String,
+    opened: String,
     error: Option<String>,
     form_name: String,
     form_slug: String,
@@ -602,6 +603,10 @@ struct GroupEditTemplate {
     logo_url: String,
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
+}
+
+fn group_version(group: &Group) -> String {
+    super::handlers_common::version_of(&(&group.name, &group.slug, &group.description))
 }
 
 pub async fn admin_group_edit_form(
@@ -620,6 +625,7 @@ pub async fn admin_group_edit_form(
             let form_slug = group.slug.clone();
             let form_description = group.description.clone().unwrap_or_default();
             render(&GroupEditTemplate {
+                opened: group_version(&group),
                 group,
                 realm_name: target.0.name().to_string(),
                 error: None,
@@ -655,6 +661,8 @@ pub struct UpdateGroupForm {
     pub slug: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub opened: String,
     #[serde(rename = "_csrf", default)]
     pub csrf: String,
 }
@@ -674,6 +682,16 @@ pub async fn admin_group_edit_submit(
         Err(_) => return super::handlers_common::not_found("Group not found"),
     };
     let realm_name = target.0.name().to_string();
+    let loaded = state.rbac.get_group(target.id(), &group_id);
+    if let Err(refusal) = super::handlers_common::opened_record(
+        loaded,
+        group_version,
+        &form.opened,
+        "Group not found",
+    ) {
+        return refusal;
+    }
+
     let req = UpdateGroupRequest {
         name: Some(form.name.clone()),
         slug: Some(form.slug.clone()),
@@ -705,6 +723,7 @@ pub async fn admin_group_edit_submit(
                 return super::handlers_common::not_found("Group not found");
             };
             render(&GroupEditTemplate {
+                opened: form.opened,
                 group,
                 realm_name: realm_name.clone(),
                 error: Some(msg),
@@ -745,10 +764,11 @@ pub async fn admin_group_delete(
     };
     let realm_name = target.0.name().to_string();
     let removal = crate::rbac::AccessRemoval::Group(group_id.clone());
-    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
-        return refusal;
-    }
-    match state.rbac.delete_group(target.id(), &group_id) {
+    let removed = match remove_access(&state, &session, target.id(), &removal, &headers) {
+        Ok(removed) => removed,
+        Err(refusal) => return refusal,
+    };
+    match removed {
         Ok(()) => {
             audit_group_event(&state, &session, &target.0, &group_id, "delete", None);
             Redirect::to(&format!("/ui/admin/realms/{realm_name}/groups")).into_response()
@@ -961,13 +981,11 @@ pub async fn admin_group_member_remove(
         "member_id": mid,
     });
     let removal = crate::rbac::AccessRemoval::Member(group_id.clone(), member.clone());
-    if let Err(refusal) = refuse_own_admin_loss(&state, &session, target.id(), &removal, &headers) {
-        return refusal;
-    }
-    match state
-        .rbac
-        .remove_group_member(target.id(), &group_id, &member)
-    {
+    let removed = match remove_access(&state, &session, target.id(), &removal, &headers) {
+        Ok(removed) => removed,
+        Err(refusal) => return refusal,
+    };
+    match removed {
         Ok(()) => {
             audit_group_event(
                 &state,

@@ -3,15 +3,30 @@ package hearth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
 
+func TestAdminRefusesARealmName(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	err := NewClient(srv.URL, "r1").Admin("tok", "r1").DeleteUser(context.Background(), "u1")
+	var cfg *ConfigurationError
+	if !errors.As(err, &cfg) {
+		t.Fatalf("expected *ConfigurationError for a realm name, got %T: %v", err, err)
+	}
+}
+
+const testAdminRealm = "11111111-1111-1111-1111-111111111111"
+
 func newTestAdminClient(srv *httptest.Server) *AdminClient {
 	return &AdminClient{
 		baseURL:     srv.URL,
-		realmID:     "r1",
+		realmID:     testAdminRealm,
 		accessToken: "tok",
 		http:        &http.Client{},
 	}

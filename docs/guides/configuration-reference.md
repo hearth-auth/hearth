@@ -201,7 +201,7 @@ Embedded storage engine tuning. These control WAL, memtable, and hot tier behavi
 | `data_dir` | string | `"./data"` | Directory for WAL files, SSTs, and metadata. Created if it does not exist. In `--dev` mode the effective data directory follows a three-level precedence rule — see [`--dev` mode and `HEARTH_DEV_DATA_DIR`](#--dev-mode-and-hearth_dev_data_dir) below. |
 | `wal_max_size_bytes` | integer | `268435456` (256 MiB) | WAL file rotation threshold. A rotation first flushes the memtable to an SST, and writes wait for that flush. So that this flush is small, the memtable is also flushed, without stopping writes, when the WAL reaches 1/32 of this size before the threshold (8 MiB before it at the default). |
 | `memtable_flush_bytes` | integer | `67108864` (64 MiB) | Memtable size threshold before flushing to an SST file. |
-| `hot_tier_capacity` | integer | auto | When set, uses this exact number of hot tier entries. When omitted, auto-sizes from system memory (or `hot_tier_max_memory` if set). |
+| `hot_tier_capacity` | integer | auto | When set, uses this exact number of hot tier entries. When omitted, auto-sizes from the available memory, or from the memory limit of the container when that is smaller (or from `hot_tier_max_memory` if set). |
 | `hot_tier_max_memory` | integer | none | Maximum bytes to allocate for the hot tier. Overrides system memory detection during auto-sizing. Ignored when `hot_tier_capacity` is explicitly set. |
 | `hot_tier_per_realm_metrics` | bool | `true` | Export `hearth_storage_hot_tier_evictions_by_realm_total` and `hearth_storage_hot_tier_promotions_by_realm_total` with a `realm` label. The hot tier is one cache shared by every tenant, so the unlabelled totals cannot name the realm whose working set the tier holds, nor the realm evicting the others. Costs one Prometheus series per realm on each of the two counters; set `false` when the realm count makes that too expensive. The unlabelled totals are kept either way. |
 | `fsync` | bool | `true` | Whether to `fsync` WAL writes. **MUST be `true` in production.** Dev mode disables this for faster iteration. |
@@ -379,9 +379,9 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | Metric | Type | Labels | Description |
 |--------|------|--------|-------------|
 | `hearth_http_request_duration_seconds` | histogram | `method`, `route`, `status` | HTTP request latency |
-| `hearth_auth_attempts_total` | counter | `realm`, `outcome` | Authentication attempts by outcome (`success`/`failure`) |
+| `hearth_auth_attempts_total` | counter | `realm`, `outcome` | Sign-ins and `client_credentials` requests by outcome (`success`/`failure`). A wrong password, second factor or SAML answer is a failure; a sign-in succeeds when its session starts |
 | `hearth_tokens_issued_total` | counter | `realm`, `grant_type` | Tokens issued by OAuth 2.0 grant type |
-| `hearth_active_sessions` | gauge | — | Current active session count across all realms |
+| `hearth_active_sessions` | gauge | — | Stored sessions of all realms that have not ended, counted at each scrape. In a cluster every node reports the same total |
 | `hearth_storage_operation_duration_seconds` | histogram | `operation` | Storage write/scan latency |
 | `hearth_storage_hot_tier_evictions_total` | counter | — | Hot-tier evictions (clock-sweep and capacity-driven) |
 | `hearth_storage_hot_tier_promotions_total` | counter | — | Hot-tier promotions admitted (write lock taken and entry inserted) |
@@ -457,6 +457,7 @@ one is refused at start.
 | `header_read_timeout_secs` | integer | `10` | Seconds a client has to send its first bytes and each complete set of HTTP/1.1 request headers. The pause between two requests is not counted. Must be greater than 0. |
 | `tls_handshake_timeout_secs` | integer | `10` | Seconds a client has to complete the TLS handshake on the HTTPS listener. Must be greater than 0. |
 | `http2_keepalive_interval_secs` | integer | `30` | Seconds between HTTP/2 keep-alive `PING`s (HTTP(S) listener); a peer that does not acknowledge within 20 s is disconnected. `0` disables pings. |
+| `max_restore_upload_mb` | integer | `1024` | Largest upload in MiB that `POST /admin/backup/restore` accepts; a larger one is answered with `413`. The upload is written to the temporary directory (`$TMPDIR`, else `/tmp`), which needs that much free space. Must be greater than 0. `hearth backup restore` has no such limit. |
 
 Together, `max_connections_per_ip`, `header_read_timeout_secs`, `tls_handshake_timeout_secs` and `request_timeout_secs` stop one client from holding every connection slot with requests that it never finishes or responses that it never reads.
 
@@ -464,7 +465,7 @@ A connection without a request for 75 seconds is closed: an HTTP/2 client gets a
 
 #### `operational.user_create`
 
-Admission limit for user creation (#446). Every route that creates users takes a permit first: `POST /admin/users`, `POST /users`, `POST /admin/users/bulk` (`create`), `POST /admin/users/import`, SCIM `POST /Users` (under `/realms/{realm_name}/scim/v2` or `/scim/v2`), self-registration (`POST /ui/register` and its realm-scoped twin), and the admin console's create-user form and CSV imports. A bulk call, a JSON import or a CSV import takes one permit for the whole batch. A create waits for a permit without holding a thread, for at most `max_queue_wait_ms`; past that it is shed with **`503 Service Unavailable` + `Retry-After`** (REST body: `"error": "user_create_overloaded"`, `"error_code": "HEARTH_RATE_LIMITED"`; SCIM: a SCIM error with status `503`). Creating a user hashes no password, so it takes no KDF permit (`security.password.kdf`); without this limit a provisioning job or SCIM sync could fill the blocking thread pool that password hashing shares and slow sign-in for everyone. A self-registration takes this permit only after it holds its KDF permit, and does not wait for it: with every permit in use it is shed with `503` + `Retry-After` at once. So a registration never holds a create permit while it waits for a KDF permit, and a surge of sign-ins cannot use up this limit.
+Admission limit for user creation (#446). Every route that creates users takes a permit first: `POST /admin/users`, `POST /users`, `POST /admin/users/bulk` (`create`), `POST /admin/users/import`, SCIM `POST /Users` (under `/realms/{realm_name}/scim/v2` or `/scim/v2`), self-registration (`POST /ui/register` and its realm-scoped twin), and the admin console's create-user form and CSV imports. A bulk call, a JSON import or a CSV import takes one permit for the whole batch. A create waits for a permit without holding a thread, for at most `max_queue_wait_ms`; past that it is shed with **`503 Service Unavailable` + `Retry-After`** (REST body: `"error": "user_create_overloaded"`, `"error_code": "HEARTH_RATE_LIMITED"`; SCIM: a SCIM error with status `503`). Creating a user hashes no password, so it takes no KDF permit (`security.password.kdf`); without this limit a provisioning job or SCIM sync could fill the blocking thread pool that password hashing shares and slow sign-in for everyone. A self-registration takes this permit only after it holds its KDF permit, and does not wait for it: with every permit in use it is shed with `503` + `Retry-After` at once. So a registration never holds a create permit while it waits for a KDF permit, and a surge of sign-ins cannot use up this limit. While a registration waits for the breach lookup of its password, it holds neither permit; after the lookup it takes both again, in the same order, and is shed if no create permit is free. At most 64 password changes and registrations wait for a breach lookup at once, and one per account; the next one is shed with `503` + `Retry-After`.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -597,9 +598,9 @@ email:
 ```
 
 > **Email OTP key.** Email OTP codes are HMAC'd under a key derived (domain-separated) from
-> the process's random cookie secret, so the key is always secret and no dedicated variable is
-> needed. An email OTP verifies only on the process that issued it — the same scope as the
-> login cookies it completes.
+> the server's random cookie secret, so the key is always secret and no dedicated variable is
+> needed. The server makes the cookie secret at its first start and stores it, sealed with the
+> storage key when one is set. It is the same after a restart and on every node of a cluster.
 
 ### `sms` (removed)
 
@@ -651,15 +652,15 @@ Global authentication defaults. These apply to all realms unless overridden per-
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `session_ttl` | duration | `"24h"` | Default session lifetime. |
-| `session_idle_timeout_secs` | integer | `null` (off) | Seconds a session may go without a refresh. A session not refreshed for this long is rejected (`401`), and the background sweep revokes it with a `session_evicted` audit event (`reason: idle_timeout`). Each refresh restarts the window. The deadline is fixed in the session at creation, so a later config change does not affect existing sessions. Per-realm `realms.<name>.session_idle_timeout_secs` overrides. |
-| `session_absolute_timeout_secs` | integer | `null` (off) | Seconds after creation at which a session is rejected however often it is refreshed (`reason: absolute_timeout`). Fixed in the session at creation. Per-realm `realms.<name>.session_absolute_timeout_secs` overrides. |
+| `session_ttl` | duration | `"24h"` | Default session lifetime. Each token refresh extends the session by this time. A lower value also applies to existing sessions at their next use. |
+| `session_idle_timeout_secs` | integer | `null` (off) | Seconds a session may go unused. A token refresh and opening a page while signed in count as use; page use is recorded at most once a minute, so a browser session can end up to a minute early. A session not used for this long is rejected (`401`), and the background sweep revokes it with a `session_evicted` audit event (`reason: idle_timeout`). A lower value, or a timeout that is switched on, also applies to existing sessions at their next use. Removing the timeout does not release existing sessions. Per-realm `realms.<name>.session_idle_timeout_secs` overrides. |
+| `session_absolute_timeout_secs` | integer | `null` (off) | Seconds after the user's sign-in at which a session is rejected however often it is used (`reason: absolute_timeout`). The session of an app counts from the sign-in in the browser that opened it. A lower value also applies to existing sessions; a higher one does not. Per-realm `realms.<name>.session_absolute_timeout_secs` overrides. |
 | `password_memory_cost` | integer | `19456` | Argon2id memory parameter in KiB. Floored at the OWASP minimum — see below. |
 | `password_time_cost` | integer | `2` | Argon2id time parameter (iterations). Floored at the OWASP minimum — see below. |
 | `mfa_required` | bool | `true` when unset | Whether MFA is required for all users. MFA is required by default; set `false` to opt out. Per-realm `auth.mfa_required` overrides. When a realm's MFA is off, startup logs one `WARN` that names every such realm. Only a passkey (WebAuthn, user-verified), a TOTP code or a recovery code satisfies MFA. Email OTP and magic links do not. |
-| `mfa_methods` | list | — | Allowed MFA methods for every realm: `"totp"`, `"webauthn"`, `"email_otp"`. `"sms"` was removed in 3.0.0 and is refused as an unknown method. A realm's `realms.<name>.auth.mfa_methods` replaces this list wholesale rather than merging with it. Absent at both levels = all methods allowed. A realm that requires MFA must offer `totp` or `webauthn` in its effective list. A list with only `email_otp` is a validation error that stops startup. See the per-realm key for what restriction means. |
+| `mfa_methods` | list | — | Allowed MFA methods for every realm: `"totp"`, `"webauthn"`, `"email_otp"`. `"sms"` was removed in 3.0.0 and is refused as an unknown method. A realm's `realms.<name>.auth.mfa_methods` replaces this list wholesale rather than merging with it. Absent at both levels = all methods allowed. A realm that requires MFA must offer `totp` or `webauthn` in its effective list. A list with only `email_otp` is a validation error that stops startup. The same holds for `webauthn_required` without `webauthn` in the list, and for `mfa_required_roles` or an application with `mfa_required: true` where the list has neither `totp` nor `webauthn`. See the per-realm key for what restriction means. |
 | `passkey_requires_mfa` | bool | `false` | Whether passkey login requires an additional TOTP challenge. Per-realm `auth.passkey_requires_mfa` overrides. |
-| `webauthn_required` | bool | — | Global default for "every user must hold a passkey". When `true`, a user with no registered passkey is intercepted by the `ENROLL_MFA` required action, which registers one during login (user verification required; see the required-actions guide), **and** every session must be opened by a WebAuthn assertion that proved user verification — a TOTP code, a recovery code or an OTP is refused with `mfa_required` even when the account holds a passkey. Per-realm `realms.<name>.auth.webauthn_required` overrides. |
+| `webauthn_required` | bool | — | Global default for "every user must hold a passkey". When `true`, a user with no registered passkey is intercepted by the `ENROLL_MFA` required action, which registers one during login (user verification required; see the required-actions guide), **and** every session must be opened by a WebAuthn assertion that proved user verification — a TOTP code, a recovery code or an OTP is refused with `mfa_required` even when the account holds a passkey. The effective `mfa_methods` of each realm, when set, must include `webauthn`; otherwise startup stops with a validation error. Per-realm `realms.<name>.auth.webauthn_required` overrides. |
 | `webauthn_resident_key` | string | — | Global default `residentKey` preference for registration ceremonies: `"required"`, `"preferred"` or `"discouraged"`. An unrecognised value is refused at startup. Per-realm `realms.<name>.auth.webauthn_resident_key` overrides. |
 | `webauthn_user_verification` | string | — | Global default `userVerification` preference: `"required"`, `"preferred"` or `"discouraged"`. An unrecognised value is refused at startup. `"required"` is what makes a passkey a genuine second factor, and it is **enforced server-side**: an assertion whose authenticator-data UV bit is clear is rejected at completion regardless of what the challenge advertised (`realm_requires_user_verification`, `src/identity/engine/passkeys.rs`). Per-realm `realms.<name>.auth.webauthn_user_verification` overrides. See the note below on which challenge endpoints echo the preference. |
 
@@ -721,7 +722,7 @@ First-run setup flow configuration.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | `true` | When `true`, the `/ui/setup` flow is available until the first admin is created. Set to `false` to permanently disable. |
+| `enabled` | bool | `true` | When `true`, the `/ui/setup` page is available until the first administrator exists. Until that person opens the link in the mail, only the same address can ask for a new link. Then the page closes for good, on every node of a cluster, even if the administrator is deleted later. `hearth admin create` on the host makes a new administrator in that case ([No administrator can sign in](disaster-recovery.md#no-administrator-can-sign-in)). Set to `false` so that the server makes no setup token. |
 | `base_url` | string | — | Public base URL for the links that Hearth mails and for federation callback URLs (e.g. `https://auth.example.com`). When unset, Hearth uses `oidc.issuer`, and without an issuer the listener address. The `Host` header of a request is never used. |
 | `notification_email` | string | — | Email address that receives the setup URL on first boot (requires a working email transport). |
 
@@ -1180,11 +1181,13 @@ Staged capability gate for agent authentication. Features are enabled per-capabi
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `capabilities.identity` | bool | `false` | **Phase A.** Agent identity surface: `POST/GET/PATCH/DELETE /v1/agents`, credential management (`/v1/agents/{id}/credentials/keys`, `/v1/agents/{id}/credentials`), and `GET /.well-known/agent.json`. |
-| `capabilities.approval` | bool | `false` | **Phase B+C.** Approval request lifecycle and tool-level permissions. Adds `POST/GET /v1/approval-requests`, `POST /v1/approval-requests/{id}/approve`, `POST /v1/approval-requests/{id}/deny`, and `POST /v1/tools/invoke`. Requires `identity: true`. |
+| `capabilities.identity` | bool | `false` | **Phase A.** Agent identity surface: `POST/GET/PATCH/DELETE /v1/agents`, the login of an agent (`/v1/agents/{id}/login`, `/v1/agents/{id}/login/secret`), and `GET /.well-known/agent.json`. While it is `false`, no agent can sign in: the token endpoint answers `invalid_client`, the refusal is in the audit log, and a start with agents in the store logs one warning with their number. Tokens already issued to agents run until they expire. |
+| `capabilities.approval` | bool | `false` | **Phase B+C.** Approval request lifecycle and tool-level permissions. Adds `POST/GET /v1/approval-requests`, `POST /v1/approval-requests/{id}/approve`, `POST /v1/approval-requests/{id}/deny`, `POST /v1/tools/invoke`, and the page **Account → Approvals** where a user decides. Requires `identity: true`. |
 | `capabilities.advanced` | bool | `false` | **Phase D.** Attenuating Authorization Tokens (AATs), transaction tokens, and cross-realm trust policies. Adds `/v1/aats`, `/v1/transaction-tokens`, `/v1/cross-realm-policies`. Requires `identity: true`. |
 
 All three capabilities default to `false` and all routes in each group return 404 (not 401) when the capability is disabled, preventing route fingerprinting (HEA-1138).
+
+With `--dev`, a capability that the configuration does not name is on. An explicit `false` stays off, and `identity: false` also leaves the unnamed `approval` and `advanced` off.
 
 ```yaml
 agent_auth:
@@ -1383,19 +1386,34 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `mfa_required` | bool | inherits `auth.mfa_required`; `true` when both are unset | Whether MFA is required for all users in this realm. The realm value wins over the global value. MFA is required by default; set `false` to opt out. The YAML loader records `mfa_required: true` on a realm when both values are absent. This holds under `serve --dev` too. When it is `false`, startup logs one `WARN` that names the realm, and the realm page in the admin console shows "MFA is disabled for this realm". The system realm always requires MFA. Only a user-verified passkey, a TOTP code or a recovery code satisfies MFA. Email OTP and magic links do not. After a password and email OTP, the user must enrol a passkey or TOTP (`ENROLL_MFA`). |
-| `mfa_required_roles` | list | — | Names of roles whose holders must use MFA, also when `mfa_required` is `false`. It does not matter how a user holds the role: directly, through a group, through a parent role, or in an organization. A role that no one holds has no effect, so check the spelling. |
+| `mfa_required_roles` | list | — | Names of roles whose holders must use MFA, also when `mfa_required` is `false`. It does not matter how a user holds the role: directly, through a group, through a parent role, or in an organization. A role that no one holds has no effect, so check the spelling. The effective `mfa_methods`, when set, must include `totp` or `webauthn`. |
 | `default_required_actions` | list | `[]` | Actions that every new user must complete at the first sign-in: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`. Existing users do not change. |
 | `email_code.ttl` | duration | `"10m"` | How long a sign-in code sent by e-mail is valid. From `"1s"` to `"1h"`. |
 | `email_code.max_attempts` | integer | `5` | Wrong tries before an e-mail code stops working. From 1 to 10. |
 | `passkey_requires_mfa` | bool | `false` | Whether passkey (WebAuthn) login still requires a TOTP challenge. Passkeys are inherently multi-factor, but regulated environments (healthcare, finance) may require an additional TOTP step. When `true` and the user has TOTP enrolled, passkey login redirects to the MFA challenge page. When `true` but the user has no TOTP enrolled, login proceeds normally. |
-| `mfa_methods` | list | inherits `auth.mfa_methods` | Allowed MFA methods: `"totp"`, `"webauthn"`, `"email_otp"`. When set, only the listed methods may be **enrolled or presented**; a request to enrol or verify a method not in the list is refused with `HEARTH_MFA_METHOD_NOT_ALLOWED` (HTTP 403). This applies to factors users already hold: a dropped method no longer counts. A user who also holds an offered factor is asked for that one. If you drop `"totp"` and it was the user's only factor, one more authenticator or recovery code is accepted at sign-in, only to set up an offered method. When MFA is required, a passkey that you drop works the same way: Hearth asks for it once more before set-up. A user who cannot use the dropped factor any more needs an administrator to reset their second factors. Absent (here and globally) = all methods allowed. Unknown method names (including `"sms"`, removed in 3.0.0) are refused. When the realm requires MFA and the list is set (here or inherited), it must include `"totp"` or `"webauthn"`. A list with only `"email_otp"` is a validation error that stops startup. |
-| `allowed_auth_methods` | list | — | Allowed login methods: `"password"`, `"magic_link"`, `"passkey"`. This key, not `mfa_methods`, decides whether a passkey opens a sign-in, on the login page and at `POST /webauthn/auth/complete`. |
-| `webauthn_required` | bool | inherits `auth.webauthn_required` | Whether every user in this realm must hold a passkey **and** use it. When `true`, a user with no registered WebAuthn credential is intercepted by the `ENROLL_MFA` required action, which registers a user-verified passkey during login (the realm's `mfa_methods`, when set, must include `webauthn`), and `create_session` refuses any authentication whose second factor was not a user-verified WebAuthn assertion. A TOTP secret does **not** satisfy it, at enrolment or at use — the key names a passkey, and an operator setting it after a phishing incident is asking for a phishing-resistant factor specifically. |
+| `mfa_methods` | list | inherits `auth.mfa_methods` | Allowed MFA methods: `"totp"`, `"webauthn"`, `"email_otp"`. When set, only the listed methods may be **enrolled or presented**; a request to enrol or verify a method not in the list is refused with `HEARTH_MFA_METHOD_NOT_ALLOWED` (HTTP 403). This applies to factors users already hold: a dropped method no longer counts. A user who also holds an offered factor is asked for that one. If you drop `"totp"` and it was the user's only factor, one more authenticator or recovery code is accepted at sign-in, only to set up an offered method. When MFA is required, a passkey that you drop works the same way: Hearth asks for it once more before set-up. A user who cannot use the dropped factor any more needs an administrator to reset their second factors. Absent (here and globally) = all methods allowed. Unknown method names (including `"sms"`, removed in 3.0.0) are refused. When the realm requires MFA and the list is set (here or inherited), it must include `"totp"` or `"webauthn"`. A list with only `"email_otp"` is a validation error that stops startup. See [Requirements that nobody can meet](#requirements-that-nobody-can-meet). |
+| `allowed_auth_methods` | list | — | Allowed login methods: `"password"`, `"magic_link"`, `"passkey"`, `"federation"` (every provider of the realm, SAML included). This key, not `mfa_methods`, decides whether a passkey opens a sign-in, on the login page and at `POST /webauthn/auth/complete`. A realm with providers must have `"federation"` in its list, or the configuration is refused. Absent = all methods allowed. |
+| `webauthn_required` | bool | inherits `auth.webauthn_required` | Whether every user in this realm must hold a passkey **and** use it. When `true`, a user with no registered WebAuthn credential is intercepted by the `ENROLL_MFA` required action, which registers a user-verified passkey during login (the realm's `mfa_methods`, when set, must include `webauthn`; otherwise startup stops with a validation error), and `create_session` refuses any authentication whose second factor was not a user-verified WebAuthn assertion. A TOTP secret does **not** satisfy it, at enrolment or at use — the key names a passkey, and an operator setting it after a phishing incident is asking for a phishing-resistant factor specifically. |
 | `webauthn_resident_key` | string | inherits `auth.webauthn_resident_key` | `residentKey` preference sent in `authenticatorSelection` during registration: `"required"`, `"preferred"` or `"discouraged"`. An unrecognised value is refused at startup — the browser would silently ignore it and fall back to `"preferred"`. |
 | `webauthn_user_verification` | string | inherits `auth.webauthn_user_verification` | `userVerification` preference sent during registration and authentication: `"required"`, `"preferred"` or `"discouraged"`. Set `"required"` to make a passkey a genuine second factor; a ceremony that proves user *presence* only is possession alone. |
 | `password_policy` | object | — | Password complexity requirements (see below). |
 | `token` | object | — | Per-realm token TTL overrides. |
 | `rate_limit` | object | — | Per-realm rate limit overrides. |
+
+#### Requirements that nobody can meet
+
+E-mail codes do not satisfy MFA. Hearth refuses a requirement that no method in the effective
+`mfa_methods` of the realm can meet, at the moment when it is set:
+
+| Requirement | `mfa_methods` must include | Refused by |
+|---|---|---|
+| `mfa_required`, `mfa_required_roles`, `mfa_required` of an application in `hearth.yaml` | `totp` or `webauthn` | `hearth config validate`, start and reload |
+| `webauthn_required` | `webauthn` | `hearth config validate`, start and reload |
+| `mfa_required` of an organization, or of an application outside `hearth.yaml` | `totp` or `webauthn`; `webauthn` when `webauthn_required` is set | the admin API and the console, with `400` |
+
+If you make `mfa_methods` shorter later, an organization or application that already requires MFA
+keeps its setting, and its users cannot sign in. Hearth does not refuse to start then. It logs one
+warning per realm at startup with the names of these organizations and applications.
 
 #### `realms.<name>.auth.password_policy`
 
@@ -1473,6 +1491,10 @@ realms:
           - "corp.example.com"
 ```
 
+A registered account waits until the mailed link is opened. In the browser that registered, one click activates it. In any other browser the page asks for the password from the registration, or lets the person choose a new one. A new password removes the earlier password, second factors, passkeys, provider links and sessions, and ends every link mailed before (audited with the reason `registration_password_replaced`). A wrong password counts like a failed sign-in and does not use up the link. The link is valid for 24 hours.
+
+A password reset link or a magic link that is used also proves the address and activates a waiting account. If the address was never verified before, everything that was set up earlier is removed: the password, second factors, passkeys, provider links and sessions (audited with the reason `password_reset_link_used` or `magic_link_used`). After a magic link the account has no password until the user sets one; the account page says so and links to the page that mails a link to set one. An account that an administrator disabled stays disabled. An account that a magic link creates is active and its address is verified.
+
 > **Security note:** `open` registration is suitable for developer sandboxes or consumer apps. In B2B environments use `invite_only` (combined with SCIM provisioning) or `domain_restricted` to prevent account enumeration and unsanctioned sign-ups.
 
 #### `realms.<name>.auth.dcr`
@@ -1516,6 +1538,7 @@ Declarative OAuth 2.0 client definitions. Keyed by a **slug** (used to derive a 
 | `trust_level` | string | `third_party` | `third_party`: the user approves the application on the consent screen, its tokens carry only what the granted scopes allow, and every token request must name a scope. `first_party`: no consent screen; only for applications that you control. |
 | `require_consent` | bool | follows `trust_level` | Without `trust_level`, `false` means `first_party`. Next to `trust_level`, it must agree with it: `third_party` with `false`, or `first_party` with `true`, fails `hearth config validate` and startup. |
 | `declared_scopes` | list | `[]` | Scopes that the client may request, in addition to the OpenID Connect scopes. An empty list sets no limit. |
+| `token_exchange_clients` | list | `[]` | Clients that may exchange an access token of this application (token exchange, RFC 8693): the key of another application of the realm, or a `client_id`. An agent is listed by its agent ID. The application itself may always exchange its own tokens. |
 | `consent_spans_orgs` | bool | `false` | Whether one approval counts in every organization of the user. With `false`, the user approves once per organization. |
 | `slug` | string | the key | Short name of the application in the console and the API. It does not change the `client_id`. |
 | `client_logo_url` | string | — | Logo on the consent screen. |
@@ -1526,7 +1549,7 @@ Declarative OAuth 2.0 client definitions. Keyed by a **slug** (used to derive a 
 | `id_token_signed_response_alg` | string | `"EdDSA"` | Algorithm this client's **ID tokens** are signed with: `"EdDSA"` or `"RS256"` (case-sensitive; anything else fails `hearth config validate` and startup). `RS256` is for relying parties that only verify the OpenID Connect default; it creates the realm's RSA-3072 ID-token key on first use and publishes it in the realm JWKS. Access and refresh tokens are always EdDSA. Clients registered through Dynamic Client Registration default to `RS256` instead — see [openspec/specs/oidc-provider/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/oidc-provider/spec.md). |
 | `backchannel_logout_uri` | string | — | Where Hearth sends the logout token when a user's session ends (OIDC Back-Channel Logout). |
 | `frontchannel_logout_uri` | string | — | Page that the browser loads in a hidden frame at logout (OIDC Front-Channel Logout). |
-| `mfa_required` | bool | inherits the realm | `true` requires a second factor for a sign-in to this application. `false` does not free the application from a rule of the realm. |
+| `mfa_required` | bool | inherits the realm | `true` requires a second factor for a sign-in to this application. `false` does not free the application from a rule of the realm. A user who is signed in without a second factor signs in again for this application; the other applications of that sign-in stay signed in. With `true`, the effective `mfa_methods` of the realm, when set, must include `totp` or `webauthn`. |
 | `cors_origins` | list | `[]` | Origins whose pages may call Hearth for this client, written as a browser sends them, for example `https://app.example.com`: lower case, the port only if it is not the default, no path and no `*`. |
 
 Reconciliation:
@@ -1565,7 +1588,7 @@ realms:
 
 ### `realms.<name>.federation`
 
-Declarative external IdP connector configuration, applied at startup and on reload. A connector that leaves the file, or the whole `federation` block, is switched off: nobody can sign in with it. The links between it and your users stay, so they work again when the connector returns under the same key. A renamed key is a new connector without links; to change only the name that users see, change `display_name`.
+Declarative external IdP connector configuration, applied at startup and on reload. A connector that leaves the file, or the whole `federation` block, is switched off: nobody can sign in with it, and the sessions that began through it end. The links between it and your users stay, so they work again when the connector returns under the same key. A renamed key is a new connector without links; to change only the name that users see, change `display_name`.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1740,9 +1763,9 @@ Declarative role, permission, group, and scope setup for the realm's RBAC model.
 | `scopes[].display_name` | string | *required* | Shown on consent screens. |
 | `scopes[].description` | string | — | Shown on consent screens. |
 | `scopes[].permissions` | array of strings | *required* | Permission names this bundle expands to. All must be declared in the realm's `permissions` list. |
-| `claims` | object | *(defaults)* | OPTIONAL override of the realm's token claim profile. Absent → default profile emits `roles`, `groups`, `permissions`, `oid` with their standard shapes. Note: under the layered profile model in [`openspec/specs/custom-permissions/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/custom-permissions/spec.md), `roles`, `groups`, AND `permissions` are gated `first_party_only: true` by default — third-party clients receive none of these by default. |
+| `claims` | object | *(defaults)* | OPTIONAL override of the realm's token claim profile. Absent → default profile emits `roles`, `groups`, `permissions`, `oid` with their standard shapes. Note: under the layered profile model in [`openspec/specs/custom-permissions/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/custom-permissions/spec.md), `roles`, `groups`, AND `permissions` are gated `first_party_only: true` by default. The access token of a third-party client carries only the tool permissions of the scopes that the user agreed to. |
 | `claims.mappings` | array of mapping | `[]` | Ordered list of claim mappings appended after the built-in defaults and evaluated under the **layered gate-aware fallback model** per (claim-name, token-target) tuple. NOT last-wins replacement — when a YAML override's release gates fail for a given context, evaluation falls back to the default mapping for the same (claim, target) rather than suppressing the claim entirely. See `openspec/specs/custom-permissions/spec.md` §"Evaluation and merge model" for the authoritative rule. |
-| `claims.mappings[].claim` | string | *required* | Target JWT claim name. Tier 1 claims (JWT-registered, identity, authorization, tenant-routing, OIDC flow, token-binding, client-identity, proof-of-possession, delegation-attestation, and verification-attestation claims) rejected at config load. See `openspec/specs/custom-permissions/spec.md` §"Claim name tiers" for the full Tier 1 list. |
+| `claims.mappings[].claim` | string | *required* | Target JWT claim name. Tier 1 claims (JWT-registered, identity, authorization, tenant-routing, OIDC flow, token-binding, client-identity, proof-of-possession, delegation-attestation, and verification-attestation claims, and the token fields `token_type`, `fid` and `org_groups`) rejected at config load. See `openspec/specs/custom-permissions/spec.md` §"Claim name tiers" for the full Tier 1 list. |
 | `claims.mappings[].source` | mapping | *required* | Holds the key `source` and the keys of that kind, for example `source: { source: role_subset, prefix: "my-app." }`. For the claim `roles` only `roles_from_assignments`, `role_subset` and `omit` are allowed, for `groups` only `groups_from_memberships` and `omit`. One of: `roles_from_assignments`, `groups_from_memberships`, `effective_permissions`, `org_context`, `canonical_user_field` (with `field` — closed enum of OIDC standard fields), `user_attribute` (with `attribute` — `User.attributes` map lookup, **disjoint from canonical**), `role_subset` (with `prefix`), `constant` (with `value`), `omit`. |
 | `claims.mappings[].include_in_access_token` | bool | `true` | Whether this claim appears in access tokens. |
 | `claims.mappings[].include_in_id_token` | bool | `true` | Whether this claim appears in ID tokens. |
@@ -1831,7 +1854,7 @@ Resource quotas cap the number of entities that can exist in a realm at once. Ev
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_users` | integer | unlimited | Maximum number of user records in the realm. |
+| `max_users` | integer | unlimited | Maximum number of user records in the realm. Checked for the admin API, the console, SCIM, an outside provider, registration and invitations. Users created at the same moment can pass the limit by as many as run together; the next one is refused. |
 | `max_orgs` | integer | unlimited | Maximum number of organizations in the realm. |
 | `max_clients` | integer | unlimited | Maximum number of OAuth/OIDC clients registered in the realm. |
 | `max_agents` | integer | unlimited | Maximum number of agents registered in the realm. |
@@ -1993,6 +2016,8 @@ realms:
 
 With this config, an agent granted `toolgroup.email_suite.invoke` can call any of `search_emails`, `send_email`, or `get_email_thread`. An agent granted `toolgroup.email_suite.deny` is blocked from all three regardless of other `tool.*` grants (deny-wins evaluation).
 
+A new deny or a removed role counts at once in Hearth's own answers: the next call to `POST /v1/tools/invoke`, the decision endpoint and introspection. An API that reads the `permissions` claim itself sees the change only in the next token.
+
 **Related:** see [openspec/specs/tool-permissions/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/tool-permissions/spec.md) for the full `tool.*`/`toolgroup.*` permission grammar, approval lifecycle, and capability-token flow.
 
 ---
@@ -2132,6 +2157,7 @@ Every field's default value at a glance.
 | `operational` | `header_read_timeout_secs` | `10` |
 | `operational` | `tls_handshake_timeout_secs` | `10` |
 | `operational` | `http2_keepalive_interval_secs` | `30` |
+| `operational` | `max_restore_upload_mb` | `1024` |
 | `operational.user_create` | `max_in_flight` | `64` |
 | `operational.user_create` | `max_queue_wait_ms` | `250` |
 | `operational.user_create` | `retry_after_secs` | `1` |

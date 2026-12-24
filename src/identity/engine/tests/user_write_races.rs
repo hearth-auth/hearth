@@ -1,6 +1,8 @@
 use super::*;
 
 mod account_takeover;
+mod mailbox_proof;
+mod registration_mail;
 
 use super::bulk_import::import_context;
 use std::sync::atomic::{AtomicBool, Ordering};

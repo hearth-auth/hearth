@@ -58,20 +58,16 @@ async function fetchInboxHtml(mcauthCookie: string): Promise<string> {
 }
 
 /**
- * Extracts email IDs and subjects from the inbox page HTML.
- * The mailcatcher renders a list of `<a href="/dev/mail/{id}">` links.
+ * Extracts recipients, email IDs and subjects from the inbox page HTML: each
+ * row has a cell with the recipient, then one with `<a href="/dev/mail/{id}">`.
  */
-function parseInboxLinks(html: string): Array<{ id: string; subject: string }> {
-  const emails: Array<{ id: string; subject: string }> = [];
-  // Match: <a href="/dev/mail/{id}">...</a>  (possibly with inner text containing the subject)
-  const linkRe = /href="\/dev\/mail\/([a-zA-Z0-9_-]+)"[^>]*>([^<]*)<\/a>/g;
+function parseInboxLinks(html: string): Array<{ id: string; to: string; subject: string }> {
+  const emails: Array<{ id: string; to: string; subject: string }> = [];
+  const linkRe =
+    /<td[^>]*>([^<]*)<\/td>\s*<td[^>]*>\s*<a href="\/dev\/mail\/([a-zA-Z0-9_-]+)"[^>]*>([^<]*)<\/a>/g;
   let m: RegExpExecArray | null;
   while ((m = linkRe.exec(html)) !== null) {
-    const id = m[1];
-    const subject = m[2].trim();
-    if (id && id !== 'clear' && id !== 'login') {
-      emails.push({ id, subject });
-    }
+    emails.push({ to: m[1].trim(), id: m[2], subject: m[3].trim() });
   }
   return emails;
 }
@@ -117,7 +113,7 @@ export function extractFirstLink(body: string): string | undefined {
  */
 export async function waitForEmail(
   mcauthCookie: string,
-  predicate: (e: { id: string; subject: string }) => boolean,
+  predicate: (e: { id: string; to: string; subject: string }) => boolean,
   timeoutMs = 10_000,
 ): Promise<{ id: string; subject: string }> {
   const deadline = Date.now() + timeoutMs;

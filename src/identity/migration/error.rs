@@ -9,6 +9,7 @@ pub enum MigrationError {
     ParseError { reason: String },
     UnsupportedAlgorithm { algorithm: String },
     Roles { problems: Vec<String> },
+    RealmExists { name: String },
     Identity(IdentityError),
     Rbac(RbacError),
     Io(std::io::Error),
@@ -29,6 +30,11 @@ impl fmt::Display for MigrationError {
                  export and start again",
                 problems.join("; ")
             ),
+            Self::RealmExists { name } => write!(
+                f,
+                "the realm '{name}' already exists and is not an import that stopped half way; \
+                 nothing was written"
+            ),
             Self::Identity(e) => write!(f, "identity engine error: {e}"),
             Self::Rbac(e) => write!(f, "RBAC engine error: {e}"),
             Self::Io(e) => write!(f, "I/O error: {e}"),
@@ -42,9 +48,10 @@ impl std::error::Error for MigrationError {
             Self::Identity(e) => Some(e),
             Self::Rbac(e) => Some(e),
             Self::Io(e) => Some(e),
-            Self::ParseError { .. } | Self::UnsupportedAlgorithm { .. } | Self::Roles { .. } => {
-                None
-            }
+            Self::ParseError { .. }
+            | Self::UnsupportedAlgorithm { .. }
+            | Self::Roles { .. }
+            | Self::RealmExists { .. } => None,
         }
     }
 }

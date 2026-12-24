@@ -15,6 +15,7 @@ use crate::core::{RealmId, SessionId, Timestamp, UserId};
 use crate::identity::{IdentityError, IdentityFacade, Session};
 use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
+pub use super::first_factor::FirstFactor;
 use super::handlers_common::ForbiddenTemplate;
 use super::templates::render_status;
 use super::WebState;
@@ -68,84 +69,6 @@ pub(super) fn cookie_secret_bytes_32(secret: &CookieSecret) -> &[u8; 32] {
 impl std::fmt::Debug for CookieSecret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("CookieSecret(<redacted>)")
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FirstFactor {
-    Password,
-    Passkey,
-    Federated,
-    Inbox,
-    VerifiedPasskey,
-}
-
-impl FirstFactor {
-    #[must_use]
-    pub fn proof_after_email_otp(self) -> crate::identity::MfaProof {
-        match self {
-            Self::VerifiedPasskey => crate::identity::MfaProof::ProvedWebAuthn,
-            Self::Password | Self::Passkey | Self::Federated | Self::Inbox => {
-                crate::identity::MfaProof::EmailOtp
-            }
-        }
-    }
-
-    #[must_use]
-    pub fn allows_email_otp(self) -> bool {
-        self != Self::Inbox
-    }
-
-    #[must_use]
-    pub fn proof(self) -> crate::identity::MfaProof {
-        match self {
-            Self::VerifiedPasskey => crate::identity::MfaProof::ProvedWebAuthn,
-            Self::Passkey => crate::identity::MfaProof::PasskeyPossession,
-            Self::Password | Self::Federated | Self::Inbox => crate::identity::MfaProof::None,
-        }
-    }
-
-    #[must_use]
-    pub fn of_sign_in(method: crate::identity::SignInMethod) -> Self {
-        use crate::identity::SignInMethod;
-        match method {
-            SignInMethod::Unknown | SignInMethod::Password => Self::Password,
-            SignInMethod::Passkey => Self::Passkey,
-            SignInMethod::Inbox => Self::Inbox,
-            SignInMethod::Federated => Self::Federated,
-        }
-    }
-
-    #[must_use]
-    pub fn sign_in_method(self) -> crate::identity::SignInMethod {
-        use crate::identity::SignInMethod;
-        match self {
-            Self::Password => SignInMethod::Password,
-            Self::Passkey | Self::VerifiedPasskey => SignInMethod::Passkey,
-            Self::Federated => SignInMethod::Federated,
-            Self::Inbox => SignInMethod::Inbox,
-        }
-    }
-
-    fn wire(self) -> &'static str {
-        match self {
-            Self::Password => "p",
-            Self::Passkey => "k",
-            Self::Federated => "f",
-            Self::Inbox => "i",
-            Self::VerifiedPasskey => "v",
-        }
-    }
-
-    fn from_wire(s: &str) -> Option<Self> {
-        match s {
-            "p" => Some(Self::Password),
-            "k" => Some(Self::Passkey),
-            "f" => Some(Self::Federated),
-            "i" => Some(Self::Inbox),
-            "v" => Some(Self::VerifiedPasskey),
-            _ => None,
-        }
     }
 }
 
@@ -239,7 +162,7 @@ pub(super) fn mfa_pending_cookie(
         expires,
         &return_to_b64,
         nonce,
-        first,
+        &first,
         pending.access_generation,
     );
     let value = format!(
@@ -458,6 +381,18 @@ pub struct IssuedCookies {
     pub csrf_cookie: String,
 }
 
+impl IssuedCookies {
+    pub(super) fn append_to(&self, response: &mut Response, secure: bool) {
+        for cookie in [
+            &self.session_cookie,
+            &self.csrf_cookie,
+            &crate::identity::ra_token::clear_ra_session_cookie(secure),
+        ] {
+            super::handlers::append_cookie(response, cookie);
+        }
+    }
+}
+
 fn compute_mac(secret: &CookieSecret, session_id: &SessionId, realm_id: &RealmId) -> String {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes())
         .expect("HMAC-SHA256 accepts any 32-byte key");
@@ -666,16 +601,13 @@ pub fn parse_session_cookie(secret: &CookieSecret, value: &str) -> Option<(Sessi
     }
 }
 
-pub async fn revoke_prior_session_cookie(
-    engine: &crate::identity::IdentityFacade,
+#[must_use]
+pub fn session_in_cookie(
     headers: &axum::http::HeaderMap,
     secret: &CookieSecret,
-) {
-    if let Some(raw) = cookie_value_from_headers(headers, SESSION_COOKIE) {
-        if let Some((session_id, realm_id)) = parse_session_cookie(secret, raw) {
-            let _replaced_by_new_session = engine.revoke_session(&realm_id, &session_id).await;
-        }
-    }
+) -> Option<(SessionId, RealmId)> {
+    let raw = cookie_value_from_headers(headers, SESSION_COOKIE)?;
+    parse_session_cookie(secret, raw)
 }
 
 impl<S> FromRequestParts<S> for UiSession
@@ -705,6 +637,19 @@ where
                 return Err(redirect_to_login(parts));
             }
         };
+        if session.use_is_worth_recording(web_state.clock.now()) {
+            match web_state
+                .identity
+                .record_session_use(&realm_id, &session_id)
+                .await
+            {
+                Ok(()) => {}
+                Err(crate::identity::IdentityError::SessionNotFound) => {
+                    return Err(redirect_to_login(parts));
+                }
+                Err(e) => tracing::warn!(error = %e, "UiSession: session use not recorded"),
+            }
+        }
 
         let Ok(PeerAddr(peer)) = PeerAddr::from_request_parts(parts, state).await;
         let client_ip = readable_client_ip(&parts.headers, peer, &web_state.trusted_proxies);
@@ -1077,7 +1022,7 @@ fn url_encode(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{Clock, SystemClock};
+    use crate::core::{Clock, IdpId, SystemClock};
 
     fn pending_for_otp(nonce: &str) -> MfaPending {
         MfaPending {
@@ -1403,6 +1348,43 @@ mod tests {
         let parsed = parse_mfa_pending_cookie(&secret, pending_value(&full), SystemClock.now())
             .expect("valid");
         assert_eq!(parsed.first_factor, FirstFactor::Password);
+    }
+
+    #[test]
+    fn mfa_pending_cookie_keeps_the_provider_and_its_session_end() {
+        let secret = CookieSecret::from_bytes([10u8; 32]);
+        let (uid, tid) = (UserId::generate(), RealmId::generate());
+        let from = |until| {
+            Some(crate::identity::ProviderSignIn::new(
+                &IdpId::generate(),
+                until,
+            ))
+        };
+        let end = Timestamp::from_micros(1_900_000_000_000_000);
+        for provider in [None, from(None), from(Some(end))] {
+            let first = FirstFactor::Federated(provider);
+            let now = SystemClock.now();
+            let full = issue_mfa_pending_cookie_after(
+                &secret,
+                &tid,
+                &uid,
+                None,
+                first,
+                Uuid::nil(),
+                false,
+                now,
+            );
+            let parsed =
+                parse_mfa_pending_cookie(&secret, pending_value(&full), now).expect("valid");
+            assert_eq!(parsed.first_factor, first);
+            assert_eq!(
+                parsed.first_factor.sign_in_method(),
+                provider.map_or(
+                    crate::identity::SignInMethod::Federated,
+                    crate::identity::SignInMethod::FederatedBy
+                )
+            );
+        }
     }
 
     #[test]

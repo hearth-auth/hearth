@@ -49,6 +49,9 @@ pub const TIER1_CLAIMS: &[&str] = &[
     "actor",
     "email_verified",
     "phone_number_verified",
+    "token_type",
+    "fid",
+    "org_groups",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]

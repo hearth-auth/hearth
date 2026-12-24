@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use ureq::config::Config as UreqConfig;
 use ureq::http::Uri;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
-use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+use ureq::unversioned::transport::NextTimeout;
 
 use crate::core::IpRange;
 
@@ -138,11 +138,7 @@ impl<R: Resolver> Resolver for SsrfResolver<R> {
 }
 
 pub(crate) fn ssrf_agent(config: UreqConfig) -> ureq::Agent {
-    ureq::Agent::with_parts(
-        config,
-        DefaultConnector::new(),
-        SsrfResolver::<DefaultResolver>::default(),
-    )
+    super::outbound::agent_with_resolver(config, SsrfResolver::<DefaultResolver>::default())
 }
 
 fn extract_host_port(url: &str) -> Result<(String, u16), WebhookError> {
@@ -574,6 +570,9 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::mpsc;
     use std::thread;
+    use std::time::Duration;
+
+    use crate::webhook::outbound;
 
     fn spawn_redirect_to_internal() -> (String, mpsc::Receiver<()>) {
         let target = TcpListener::bind("127.0.0.1:0").expect("bind target");
@@ -608,11 +607,10 @@ mod tests {
     }
 
     fn assert_redirect_refused(egress_path: &str) {
-        let agent = ureq::config::Config::builder()
-            .max_redirects(MAX_WEBHOOK_REDIRECTS)
-            .timeout_global(Some(std::time::Duration::from_secs(5)))
-            .build()
-            .new_agent();
+        let limit = std::time::Duration::from_secs(5);
+        let agent = crate::webhook::outbound::agent_for_one_call(
+            crate::webhook::outbound::config(limit, limit).build(),
+        );
         let (redirect_url, hit_rx) = spawn_redirect_to_internal();
 
         let _ = agent.post(&redirect_url).send(b"{}");
@@ -628,11 +626,6 @@ mod tests {
     #[test]
     fn dispatcher_egress_refuses_redirect_to_internal() {
         assert_redirect_refused("webhook::dispatcher");
-    }
-
-    #[test]
-    fn approval_notifier_egress_refuses_redirect_to_internal() {
-        assert_redirect_refused("identity::approval_notifier");
     }
 
     #[test]
@@ -665,10 +658,17 @@ mod tests {
                 String::from_utf8_lossy(&request[..read]).to_ascii_lowercase()
             })
         });
-        let answer = || ureq::get(&url).call().expect("answer").into_body();
+        let limit = Duration::from_secs(5);
+        let config = outbound::config(limit, limit).proxy(None).build();
+        let agent = outbound::agent_for_one_call(config);
+        let answer = || agent.get(&url).call().expect("answer");
 
-        let bytes = answer().read_to_vec().expect("the body as it was sent");
-        let text = answer().read_to_string();
+        let mut bytes = Vec::new();
+        let mut reader = answer().into_body().into_reader();
+        reader
+            .read_to_end(&mut bytes)
+            .expect("the body as it was sent");
+        let text = outbound::text(answer());
 
         assert_eq!(bytes.len(), packed.len());
         let err = text.expect_err("packed bytes are no text");

@@ -25,7 +25,6 @@ impl RealmConfig {
     pub fn exceeded_limits(&self) -> Vec<ExceededRealmLimit> {
         let policy = self.password_policy.as_ref();
         let quotas = self.quotas.as_ref();
-        let webhook = self.approval_webhook.as_ref();
         [
             micros("session_ttl", self.session_ttl_micros),
             micros("auth.token.access_token_ttl", self.access_token_ttl_micros),
@@ -99,12 +98,6 @@ impl RealmConfig {
                 quotas.and_then(|q| q.max_disk_bytes),
                 MAX_DISK_BYTES,
                 "; leave the key out for no limit",
-            ),
-            over(
-                "approval_webhook.timeout_ms",
-                webhook.map(|w| w.timeout_ms),
-                MAX_WAIT_MS,
-                "",
             ),
             over(
                 "breach_check.timeout_ms",

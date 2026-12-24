@@ -372,8 +372,9 @@ async fn a_registration_waiting_for_a_kdf_permit_holds_no_user_create_permit() {
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         create_waits(),
-        1,
-        "the registration takes its create permit once it holds the KDF permit"
+        2,
+        "the registration takes its create permit once it holds the KDF permit, and takes it \
+         again after the breach lookup"
     );
     assert_eq!(
         hearth::identity::user_create_gate().available_permits(),

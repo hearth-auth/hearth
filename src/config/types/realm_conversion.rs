@@ -146,7 +146,6 @@ impl RealmYamlConfig {
             absolute_timeout_secs: settings.absolute_timeout_secs,
             cidr_policy: self.cidr_policy_domain(),
             quotas: self.quota_config(),
-            approval_webhook: None,
             mfa_required_roles: file.mfa_required_roles,
             audit_retention_days: self.audit.as_ref().and_then(|a| a.retention_days),
             tool_groups: self

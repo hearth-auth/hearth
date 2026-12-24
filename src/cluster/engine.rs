@@ -15,6 +15,7 @@ use crate::cluster::peer_identity::PeerStanding;
 use crate::cluster::peers_drift;
 use crate::cluster::read_gate::{ReadGate, Refusal};
 use crate::cluster::removal::{self, Removal};
+use crate::cluster::runtime::ClusterRuntime;
 use crate::cluster::server::{IncomingRpcDispatch, LeaderRpcAnswer};
 use crate::cluster::settings::{Comparison, Differences};
 use crate::cluster::state_machine::{HearthStateMachine, RetiredNodes};
@@ -83,7 +84,13 @@ pub enum ClusterError {
     )]
     ForwardOutcomeUnknown { leader_addr: String, reason: String },
 
-    #[error("the leader at {leader_addr} is at its forwarded-write limit; retry shortly")]
+    #[error(
+        "a new leader removed the write from this node's log before it committed; another node \
+         may still hold it, so its outcome is unknown"
+    )]
+    CutOffFromLog,
+
+    #[error("the leader at {leader_addr} is at its write limit; retry shortly")]
     LeaderBusy { leader_addr: String },
 
     #[error("the leader at {leader_addr} refused the forwarded write: {reason}")]
@@ -144,7 +151,9 @@ pub enum ClusterError {
 struct Forwarding {
     client: LeaderForwarder,
     permits: tokio::sync::Semaphore,
+    proposals: tokio::sync::Semaphore,
     stamps: LeaderStamps,
+    log_cuts: Arc<std::sync::atomic::AtomicU64>,
 }
 
 pub const MAX_CONCURRENT_FORWARDED_WRITES: usize = 256;
@@ -219,6 +228,7 @@ pub struct ClusterEngine {
     config_differs: std::sync::atomic::AtomicBool,
     pub(in crate::cluster) settings: Comparison,
     stepping_down: tokio::sync::watch::Sender<bool>,
+    runtime: Option<ClusterRuntime>,
 }
 
 impl ClusterEngine {
@@ -247,6 +257,7 @@ impl ClusterEngine {
             config_differs: false.into(),
             settings: Comparison::default(),
             stepping_down: tokio::sync::watch::Sender::new(false),
+            runtime: None,
         }
     }
 
@@ -287,7 +298,7 @@ impl ClusterEngine {
         config: &ClusterConfig,
         storage_config: &StorageConfig,
     ) -> Result<Self, ClusterBuildError> {
-        Self::build_clustered_inner(inner, config, storage_config, None).await
+        Self::build_on_its_runtime(inner, config, storage_config, None).await
     }
 
     pub async fn build_clustered_with_peer_faults(
@@ -296,7 +307,35 @@ impl ClusterEngine {
         storage_config: &StorageConfig,
         faults: Arc<PeerFaults>,
     ) -> Result<Self, ClusterBuildError> {
-        Self::build_clustered_inner(inner, config, storage_config, Some(faults)).await
+        Self::build_on_its_runtime(inner, config, storage_config, Some(faults)).await
+    }
+
+    async fn build_on_its_runtime(
+        inner: Arc<EmbeddedStorageEngine>,
+        config: &ClusterConfig,
+        storage_config: &StorageConfig,
+        faults: Option<Arc<PeerFaults>>,
+    ) -> Result<Self, ClusterBuildError> {
+        let runtime = ClusterRuntime::start()
+            .map_err(|e| ClusterBuildError::RaftInit(format!("cannot start its threads: {e}")))?;
+        let (config, storage_config) = (config.clone(), storage_config.clone());
+        let built = runtime
+            .handle()
+            .spawn(async move {
+                Self::build_clustered_inner(inner, &config, &storage_config, faults).await
+            })
+            .await
+            .map_err(|e| ClusterBuildError::RaftInit(e.to_string()))??;
+        Ok(Self {
+            runtime: Some(runtime),
+            ..built
+        })
+    }
+
+    pub fn runtime(&self) -> tokio::runtime::Handle {
+        self.runtime
+            .as_ref()
+            .map_or_else(tokio::runtime::Handle::current, ClusterRuntime::handle)
     }
 
     async fn build_clustered_inner(
@@ -337,11 +376,7 @@ impl ClusterEngine {
             network_factory.node_info_client(),
         ));
         let asks_when_silent = network_factory.node_info_client();
-        let forwarding = Forwarding {
-            client: network_factory.leader_forwarder(),
-            permits: tokio::sync::Semaphore::new(MAX_CONCURRENT_FORWARDED_WRITES),
-            stamps: LeaderStamps::default(),
-        };
+        let forwarding = new_forwarding(&network_factory, &log_store, threshold);
 
         let raft = new_raft(config.node_id, network_factory, log_store, state_machine).await?;
         removal::start(
@@ -410,6 +445,7 @@ impl ClusterEngine {
             config_differs: false.into(),
             settings: Comparison::default(),
             stepping_down: tokio::sync::watch::Sender::new(false),
+            runtime: None,
         })
     }
 
@@ -1146,6 +1182,20 @@ fn write_timeout_of(config: &ClusterConfig) -> Duration {
             .write_timeout_ms
             .unwrap_or(ClusterConfig::DEFAULT_WRITE_TIMEOUT_MS),
     )
+}
+
+fn new_forwarding(
+    network: &HearthNetworkFactory,
+    log_store: &HearthLogStore,
+    threshold: u64,
+) -> Forwarding {
+    Forwarding {
+        client: network.leader_forwarder(),
+        permits: tokio::sync::Semaphore::new(MAX_CONCURRENT_FORWARDED_WRITES),
+        proposals: tokio::sync::Semaphore::new(lag_monitor::writes_below_the_gate(threshold)),
+        stamps: LeaderStamps::default(),
+        log_cuts: log_store.cuts(),
+    }
 }
 
 fn initial_members_of(config: &ClusterConfig) -> BTreeMap<u64, HearthNode> {

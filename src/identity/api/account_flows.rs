@@ -63,6 +63,13 @@ pub trait AccountFlowEngine: Send + Sync {
         user_id: &UserId,
     ) -> Result<String, IdentityError>;
 
+    fn request_verification_link(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        asked: bool,
+    ) -> Result<Option<String>, IdentityError>;
+
     fn issue_provider_verification_token(
         &self,
         realm_id: &RealmId,
@@ -86,6 +93,26 @@ pub trait AccountFlowEngine: Send + Sync {
         realm_id: &RealmId,
         token: &str,
         origin: VerificationOrigin,
+    ) -> Result<UserId, IdentityError>;
+
+    fn verification_asks_for_password(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<bool, IdentityError>;
+
+    fn verify_email_with_password(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+        password: &CleartextPassword,
+    ) -> Result<UserId, IdentityError>;
+
+    fn verify_email_with_new_password(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+        password: &CleartextPassword,
     ) -> Result<UserId, IdentityError>;
 
     fn initiate_email_change(

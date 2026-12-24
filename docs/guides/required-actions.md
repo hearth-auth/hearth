@@ -26,7 +26,7 @@ Four action types are supported. Values are SCREAMING_SNAKE_CASE strings in the 
 | Wire value | When to use | Auto-injected? |
 |---|---|---|
 | `VERIFY_EMAIL` | User must click a verification link sent to their registered email address. | No — assign explicitly. |
-| `UPDATE_PASSWORD` | User must set a new password. Use after an admin-initiated credential reset or a forced rotation policy. | No — assign explicitly. |
+| `UPDATE_PASSWORD` | User must set a new password, or the first one if the user has none. Use after an admin-initiated credential reset or a forced rotation policy. | Yes, at a sign-in with a password older than the realm's `password_policy.max_age_days`. Otherwise assign explicitly. |
 | `ENROLL_MFA` | User must enroll a second factor: TOTP, or a passkey when the realm sets `webauthn_required` or does not offer TOTP. | Yes — injected when the realm, an organization of the user, the client or a role in `mfa_required_roles` requires MFA and the user has no passkey or TOTP. A user who signs in with a password and email OTP in such a realm also gets it: email OTP does not satisfy MFA. Also injected when the realm sets `webauthn_required` and the user has no passkey (see [Passkey enrolment during login](#passkey-enrolment-during-login)). |
 | `ENROLL_EMAIL_OTP` | User must enable email one-time codes as a second factor. | Yes — injected when the realm's `mfa_methods` includes `email_otp` and the user has not enabled it. A sign-in by magic link does not get it: a code sent to the same mailbox adds nothing. |
 
@@ -44,6 +44,8 @@ When a user has multiple pending actions, Hearth presents interstitials in a fix
 | 2 | `UPDATE_PASSWORD` |
 | 3 | `ENROLL_MFA` |
 | 4 (last) | `ENROLL_EMAIL_OTP` |
+
+The `VERIFY_EMAIL` page sends its mail when it is opened, at most once an hour. The button on the page sends another one, at most three mails an hour in total.
 
 ---
 

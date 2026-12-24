@@ -92,6 +92,8 @@ pub enum IdentityError {
     MagicLinkTokenInvalid,
     #[error("invalid or expired verification link")]
     VerificationTokenInvalid,
+    #[error("the verification link needs the password chosen at registration")]
+    RegistrationPasswordRequired,
     #[error("invalid or expired password reset link")]
     PasswordResetTokenInvalid,
     #[error("user email not verified")]
@@ -120,6 +122,8 @@ pub enum IdentityError {
     MemberLimitReached,
     #[error("invalid or expired invitation")]
     InvitationInvalid,
+    #[error("the invited address has an account; sign in to it to accept the invitation")]
+    InvitationRequiresSignIn,
     #[error("an invitation for this email already exists")]
     DuplicateInvitation,
     #[error("name or slug '{slug}' is reserved and cannot be used")]
@@ -225,6 +229,11 @@ pub enum IdentityError {
     AuthMethodNotAllowed { method: &'static str },
     #[error("MFA method '{method}' is not offered by this realm")]
     MfaMethodNotAllowed { method: &'static str },
+    #[error(
+        "MFA cannot be required here: no method in the mfa_methods of this realm satisfies it. \
+         Allow totp or webauthn first, or webauthn when webauthn_required is set"
+    )]
+    MfaCannotBeMet,
     #[error("webhook not found")]
     WebhookNotFound,
     #[error("password has appeared in a known data breach")]
@@ -269,10 +278,12 @@ pub enum IdentityError {
     AgentNotFound,
     #[error("agent has been permanently revoked")]
     AgentRevoked,
+    #[error("the owner of the agent is not active")]
+    AgentOwnerInactive,
     #[error("agent request rate limit exceeded; agent has been suspended")]
     AgentRateLimitExceeded,
-    #[error("agent credential not found")]
-    AgentCredentialNotFound,
+    #[error("the agent was reactivated a moment ago; retry in {} seconds", retry_after.as_secs())]
+    AgentNotReady { retry_after: std::time::Duration },
     #[error(transparent)]
     Saml(SamlError),
     #[error("protected resource not found")]
@@ -305,6 +316,11 @@ pub enum IdentityError {
     ApprovalRequestNotPending { current_status: String },
     #[error("approval request has expired")]
     ApprovalRequestExpired,
+
+    #[error("the administrators changed at the same moment; try again")]
+    OperatorTurnTaken,
+    #[error("the caller is no longer an administrator of this server; nothing was changed")]
+    NoLongerOperator,
 
     #[error("AAT derivation rejected: child scope exceeds parent")]
     AatScopeEscalation,

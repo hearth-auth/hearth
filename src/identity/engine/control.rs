@@ -11,7 +11,7 @@ use super::sharded_cache::ShardedEpochMap;
 use crate::core::{Clock, EpochCell, RealmId, SessionId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::types::{Realm, RealmStatus, Session};
+use crate::identity::types::{Realm, RealmStatus, Session, SessionLimits};
 use crate::storage::StorageEngine;
 
 const RELOAD_SETTLE: Duration = Duration::from_millis(5);
@@ -37,11 +37,13 @@ pub(super) enum ControlOp {
     UnblockJkt(String),
     SetRealmStatus(RealmId, RealmStatus),
     ForgetRealmStatus(RealmId),
+    SetSessionLimits(RealmId, SessionLimits),
 }
 
 #[derive(Clone)]
 pub(super) struct ControlCaches {
     pub(super) realm_status: Arc<EpochCell<HashMap<RealmId, RealmStatus>>>,
+    pub(super) session_limits: Arc<EpochCell<HashMap<RealmId, SessionLimits>>>,
     pub(super) revoked_jti: Arc<ShardedEpochMap<String, i64>>,
     pub(super) blocked_jkt: Arc<ShardedEpochMap<String, ()>>,
     pub(super) sessions: Arc<SessionCache>,
@@ -54,6 +56,7 @@ impl ControlCaches {
     pub(super) fn new(claims_cache_max: usize) -> Self {
         Self {
             realm_status: Arc::new(EpochCell::from_pointee(HashMap::new())),
+            session_limits: Arc::new(EpochCell::from_pointee(HashMap::new())),
             revoked_jti: Arc::new(ShardedEpochMap::new()),
             blocked_jkt: Arc::new(ShardedEpochMap::new()),
             sessions: Arc::new(EpochCell::from_pointee(HashMap::new())),
@@ -85,6 +88,7 @@ struct Journal {
 struct Scan {
     epoch: u64,
     realm_status: HashMap<RealmId, RealmStatus>,
+    session_limits: HashMap<RealmId, SessionLimits>,
     revoked_jti: HashMap<String, i64>,
     blocked_jkt: HashSet<String>,
 }
@@ -375,6 +379,18 @@ impl ControlPlane {
                     next.remove(realm);
                     next
                 });
+                self.caches.session_limits.rcu(|current| {
+                    let mut next = HashMap::clone(current);
+                    next.remove(realm);
+                    next
+                });
+            }
+            ControlOp::SetSessionLimits(realm, limits) => {
+                self.caches.session_limits.rcu(|current| {
+                    let mut next = HashMap::clone(current);
+                    next.insert(realm.clone(), *limits);
+                    next
+                });
             }
         }
     }
@@ -432,6 +448,7 @@ impl ControlPlane {
             .blocked_jkt
             .prepare(scan.blocked_jkt.into_iter().map(|jkt| (jkt, ())));
         let mut statuses = scan.realm_status;
+        let mut session_limits = scan.session_limits;
         {
             let mut journal = lock(&self.journal);
             for op in journal.ops.drain(..) {
@@ -461,6 +478,10 @@ impl ControlPlane {
                     }
                     ControlOp::ForgetRealmStatus(realm) => {
                         statuses.remove(&realm);
+                        session_limits.remove(&realm);
+                    }
+                    ControlOp::SetSessionLimits(realm, limits) => {
+                        session_limits.insert(realm, limits);
                     }
                 }
             }
@@ -468,6 +489,7 @@ impl ControlPlane {
             self.caches.revoked_jti.install(revoked);
             self.caches.blocked_jkt.install(blocked);
             self.caches.realm_status.store(Arc::new(statuses));
+            self.caches.session_limits.store(Arc::new(session_limits));
             if reset {
                 journal.local_epochs.clear();
                 self.applied.store(scan.epoch, Ordering::Release);
@@ -521,7 +543,9 @@ impl ControlPlane {
     fn scan(&self, storage: &dyn StorageEngine, epoch: u64) -> Result<Scan, IdentityError> {
         let realms = Self::scan_realms(storage)?;
         let mut realm_status = HashMap::new();
+        let mut session_limits = HashMap::new();
         for realm in &realms {
+            session_limits.insert(realm.id().clone(), SessionLimits::of(realm.config()));
             if !keys::is_system_realm(realm.id()) {
                 realm_status.insert(realm.id().clone(), realm.status());
             }
@@ -536,6 +560,7 @@ impl ControlPlane {
         Ok(Scan {
             epoch,
             realm_status,
+            session_limits,
             revoked_jti: self.scan_revoked_jtis(storage, &realm_ids)?,
             blocked_jkt: Self::scan_blocked_jkts(storage, &realm_ids)?,
         })
@@ -549,7 +574,7 @@ impl ControlPlane {
             .map_err(|e| IdentityError::Storage(Box::new(e)))
     }
 
-    fn scan_realms(storage: &dyn StorageEngine) -> Result<Vec<Realm>, IdentityError> {
+    pub(super) fn scan_realms(storage: &dyn StorageEngine) -> Result<Vec<Realm>, IdentityError> {
         let sys_realm = keys::system_realm_id();
         let prefix = keys::realm_id_scan_prefix();
         let end = keys::prefix_end(&prefix);

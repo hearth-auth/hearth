@@ -30,7 +30,7 @@ fn durable_engine() -> (
     (dir, engine, storage, audit)
 }
 
-fn import_request(email: &str) -> ImportUserRequest {
+pub(super) fn import_request(email: &str) -> ImportUserRequest {
     ImportUserRequest {
         id: None,
         email: email.to_string(),
@@ -404,16 +404,15 @@ fn an_imported_password_with_an_impossible_date_still_gets_too_old() {
     };
     let past = import("past@example.com", i64::MIN);
     let future = import("future@example.com", i64::MAX);
-    let sign_in = |user: &UserId| engine.verify_password(realm.id(), user, &password);
+    let expired = |user: &UserId| {
+        let right = engine.verify_password(realm.id(), user, &password);
+        assert!(right.expect("verify"));
+        let expired = engine.password_has_expired(realm.id(), user);
+        expired.expect("password age")
+    };
 
-    assert!(matches!(
-        sign_in(&past),
-        Err(IdentityError::PasswordExpired)
-    ));
-    assert!(matches!(sign_in(&future), Ok(true)));
+    assert!(expired(&past));
+    assert!(!expired(&future));
     clock.advance(2 * 86_400_000_000);
-    assert!(matches!(
-        sign_in(&future),
-        Err(IdentityError::PasswordExpired)
-    ));
+    assert!(expired(&future));
 }

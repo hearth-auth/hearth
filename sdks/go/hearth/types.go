@@ -357,9 +357,10 @@ type IntrospectResponse struct {
 type CheckPermissionRequest struct {
 	// Permission is the permission string to check. Required.
 	Permission string `json:"permission"`
-	// OrganizationID scopes the check to a specific organization. Empty means no
-	// scope: an app that needs one must check that it has the ID.
-	OrganizationID string `json:"organization_id,omitempty"`
+	// OrganizationID scopes the check to a specific organization. Leave it nil
+	// for an unscoped check; a non-nil pointer, even to "", is sent to the
+	// server, which denies an empty or unparseable organization (fail-closed).
+	OrganizationID *string `json:"organization_id,omitempty"`
 	// Resource is an optional RFC 8707 resource indicator.
 	Resource string `json:"resource,omitempty"`
 }

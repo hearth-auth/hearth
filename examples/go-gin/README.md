@@ -28,7 +28,8 @@ curl -X POST http://127.0.0.1:8420/admin/bootstrap
 # → { "realm_id": "…", "access_token": "…", "refresh_token": "…" }
 ```
 
-Save `realm_id` and `access_token`.
+Save `access_token`. The main client addresses the realm by its **name** (the
+one the realm was created with, e.g. `dev-realm`), not the `realm_id` UUID.
 
 ### 2. Configure the app
 
@@ -40,8 +41,8 @@ cp .env.example .env
 Edit `.env`:
 
 ```
-HEARTH_ISSUER=http://127.0.0.1:8420/realms/dev-realm
-HEARTH_REALM_ID=<realm_id>
+HEARTH_URL=http://127.0.0.1:8420
+HEARTH_REALM=dev-realm
 PORT=8080
 ```
 

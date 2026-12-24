@@ -728,7 +728,18 @@ fn introspection_reports_the_client_of_a_sessionless_client_token() {
     let (_dir, engine, _clock) = setup_engine();
     let realm_id = create_test_realm(&engine);
     let (base, _now_secs) = access_claims_now(&engine, &realm_id);
-    let client = ClientId::generate();
+    let client = engine
+        .register_client(
+            &realm_id,
+            &crate::identity::oidc::RegisterClientRequest {
+                client_name: "app".to_string(),
+                redirect_uris: vec!["https://app.example/cb".to_string()],
+                ..Default::default()
+            },
+        )
+        .expect("register the client")
+        .client_id()
+        .clone();
     let mut custom = base.custom.clone();
     custom.remove(tokens::CLIENT_ID_CLAIM);
     let claims = TokenClaims {

@@ -3,12 +3,11 @@ use std::collections::BTreeMap;
 use crate::core::RealmId;
 use crate::identity::migration::error::MigrationError;
 use crate::identity::migration::restrictions::imported_realm_config;
+use crate::identity::types::{RealmRestoreStart, RestoreRunId, IMPORT_MARK};
 use crate::identity::{
     CreateRealmRequest, IdentityEngine, IdentityError, RealmStatus, UpdateRealmRequest,
 };
 use crate::rbac::is_seed_role;
-
-pub(super) const UNFINISHED_SUFFIX: &str = "-unfinished-import";
 
 const MAX_ROLE_NAME: usize = 128;
 
@@ -18,11 +17,12 @@ pub(super) fn start_realm(
     id: Option<RealmId>,
 ) -> Result<RealmId, MigrationError> {
     crate::identity::validation::validate_realm_name(name)?;
-    if identity.get_realm_by_name(name)?.is_some() {
-        return Err(IdentityError::DuplicateRealmName.into());
-    }
-    let unfinished = format!("{name}{UNFINISHED_SUFFIX}");
-    if let Some(realm) = identity.get_realm_by_name(&unfinished)? {
+    if let Some(realm) = identity.get_realm_by_name(name)? {
+        if !realm.is_unfinished_import() {
+            return Err(MigrationError::RealmExists {
+                name: name.to_string(),
+            });
+        }
         if !matches!(
             realm.status(),
             RealmStatus::Archived | RealmStatus::DeletingInProgress
@@ -41,26 +41,34 @@ pub(super) fn start_realm(
         }
     }
     let request = CreateRealmRequest {
-        name: unfinished,
+        name: name.to_string(),
         config: Some(imported_realm_config()),
     };
-    Ok(identity
-        .import_realm(&request, id, None, None)?
-        .id()
-        .clone())
+    let import = import_run();
+    let realm = identity.import_realm(&request, id, None, Some(&import))?;
+    identity.stop_realm_restore(realm.id(), import.run)?;
+    Ok(realm.id().clone())
 }
 
 pub(super) fn finish_realm(
     identity: &dyn IdentityEngine,
     realm: &RealmId,
-    name: &str,
 ) -> Result<(), MigrationError> {
-    let rename = UpdateRealmRequest {
-        name: Some(name.to_string()),
-        ..UpdateRealmRequest::default()
-    };
-    identity.update_realm(realm, &rename)?;
-    Ok(())
+    let import = import_run();
+    identity.continue_realm_restore(realm, &import)?;
+    let finished = identity.finish_realm_restore(realm, import.run);
+    if finished.is_err() {
+        identity.stop_realm_restore(realm, import.run)?;
+    }
+    Ok(finished?)
+}
+
+fn import_run() -> RealmRestoreStart {
+    RealmRestoreStart {
+        run: RestoreRunId::generate(),
+        archive: IMPORT_MARK.to_string(),
+        status: RealmStatus::Active,
+    }
 }
 
 fn delete_all(identity: &dyn IdentityEngine, realm: &RealmId) -> Result<(), MigrationError> {

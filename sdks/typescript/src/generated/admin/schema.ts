@@ -641,6 +641,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/realms/{id}/replace-saml-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replace the realm's SAML signing key
+         * @description `publish` makes a new key and publishes its certificate in the SP metadata next to the old one, which goes on signing. `switch` signs with the new key and removes the old one. `now` does both at once, for a stolen key. The private key is never returned. Caller must be a system-realm admin, with `X-Realm-ID` set to the system realm.
+         */
+        post: operations["adminReplaceSamlKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/realms/{id}/rotate-signing-key": {
         parameters: {
             query?: never;
@@ -1610,6 +1630,10 @@ export interface components {
              *     Values: "VERIFY_EMAIL", "UPDATE_PASSWORD".
              */
             required_actions?: string[];
+            /** @description Custom attributes. Left out of the JSON when the user has none. */
+            attributes?: {
+                [key: string]: string;
+            };
         };
         /** @description A cursor-based page of users. */
         v1UserPage: {
@@ -3204,6 +3228,56 @@ export interface operations {
             };
         };
     };
+    adminReplaceSamlKey: {
+        parameters: {
+            query: {
+                step: "publish" | "switch" | "now";
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The step is done */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        action?: string;
+                        step?: string;
+                        /** @description SHA-256 fingerprint of the new certificate, in hex */
+                        new_certificate_sha256?: string;
+                    };
+                };
+            };
+            /** @description step is missing or unknown */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The caller is not a system-realm admin */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The step does not fit, and nothing changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     adminRotateRealmSigningKey: {
         parameters: {
             query?: {
@@ -3645,15 +3719,32 @@ export interface operations {
     };
     adminExportUsers: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description `ndjson` for one user per line; JSON without it */
+                format?: "ndjson";
+                /** @description Exact email match */
+                email?: string;
+                /** @description Part of the display name */
+                username?: string;
+                status?: "active" | "disabled" | "pending_verification";
+                /** @description An attribute as `key:value` */
+                attr?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Exported users */
+            /** @description Exported users that match all filters */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A filter is malformed, or a parameter is not known */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -35,6 +35,12 @@ pub trait SessionEngine: Send + Sync {
         session_id: &SessionId,
     ) -> Result<Vec<crate::identity::oidc::FrontchannelTarget>, IdentityError>;
 
+    fn require_new_sign_in(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<(), IdentityError>;
+
     fn revoke_session(
         &self,
         realm_id: &RealmId,
@@ -47,12 +53,20 @@ pub trait SessionEngine: Send + Sync {
         session_id: &SessionId,
     ) -> Result<Session, IdentityError>;
 
+    fn record_session_use(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<(), IdentityError>;
+
     fn list_sessions_by_user(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
         page: &PageRequest,
     ) -> Result<PagedResult<Session>, IdentityError>;
+
+    fn count_live_sessions(&self) -> Result<u64, IdentityError>;
 
     fn list_sessions_by_realm(
         &self,
