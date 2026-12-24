@@ -51,7 +51,7 @@ The `createHearthAuth` browser facade from `@hearth-auth/sdk` implements this pa
 ```ts
 import { HearthApiClient, createHearthAuth } from '@hearth-auth/sdk';
 
-const apiClient = new HearthApiClient({ baseUrl: 'https://auth.example.com', realmId: '<realm-id>' });
+const apiClient = new HearthApiClient({ baseUrl: 'https://auth.example.com', realmId: '<realm-name>' });
 
 const auth = createHearthAuth(apiClient, {
   clientId:    '<client-id>',

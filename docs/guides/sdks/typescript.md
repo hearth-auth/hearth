@@ -63,20 +63,21 @@ curl -X POST "http://127.0.0.1:8420/admin/realms/$REALM_ID/clients" \
 
 ## Initialize the client
 
-`HearthClient` takes the server base URL plus an optional `realmId` (the realm's **name**, e.g. `demo` — not its UUID) and OAuth client credentials:
+`HearthClient` takes the realm's address, which ends in the realm's **name** (e.g. `demo`, not its UUID), and OAuth client credentials:
 
 ```typescript
 import { HearthClient } from "@hearth-auth/sdk";
 
 const client = new HearthClient({
-  issuerUrl: "http://127.0.0.1:8420",  // server base URL — NOT a realm-scoped URL
-  realmId: "<realm-name>",               // optional — required for magic-link and decision mode
+  issuerUrl: "http://127.0.0.1:8420/realms/<realm-name>", // the realm's address
   clientId: "<client_id>",             // optional — required for flows needing a client identity
   clientSecret: "<client_secret>",     // optional — required for confidential client flows
 });
 ```
 
-All endpoint URLs are auto-discovered from `{issuerUrl}/.well-known/openid-configuration` on first use. The `realmId` names the realm in the request path (`{issuerUrl}/realms/{realmId}/…`); the client sends no `X-Realm-ID` header. For OAuth flows like `clientCredentials()` and `startDeviceFlow()`, the realm is resolved from `client_id` on the server side — no `realmId` needed.
+You can also give the server root as `issuerUrl` and the realm's name as `realmId`; the client then uses `{issuerUrl}/realms/{realmId}`. Always name the realm in one of the two ways. With the server root alone, `verifyToken()` refuses every token of a realm, and the server answers `clientCredentials()` and `startDeviceFlow()` with a 400.
+
+All endpoint URLs are auto-discovered from the realm's `/.well-known/openid-configuration` on first use.
 
 ## Authenticate with PKCE
 
@@ -285,7 +286,7 @@ verification without a network call beyond the initial JWKS fetch:
 import { HearthClient, TokenExpiredError, TokenInvalidError } from "@hearth-auth/sdk";
 
 const client = new HearthClient({
-  issuerUrl: "http://127.0.0.1:8420",
+  issuerUrl: "http://127.0.0.1:8420/realms/<realm-name>",
   // audience: "https://api.example.com", // default "hearth" — see Audience below
 });
 
@@ -334,7 +335,7 @@ set its resource URI:
 
 ```typescript
 const client = new HearthClient({
-  issuerUrl: "https://hearth.example.com",
+  issuerUrl: "https://hearth.example.com/realms/<realm-name>",
   audience: "https://api.example.com",
 });
 ```
@@ -346,7 +347,7 @@ ID (OIDC Core). An empty `audience` throws `ConfigurationError`. A token whose
 overrides it for one `verify()` call.
 
 :::note[`iss` validation and `issuerUrl`]
-`verifyToken()` checks that the token's `iss` claim exactly matches `issuerUrl`. System tokens (admin bootstrap) carry `iss = <baseUrl>`. User/client tokens issued by a realm carry `iss = <baseUrl>/realms/<realm-slug>`. Configure `issuerUrl` to match the issuer your tokens actually contain, or set `expectedMode: "introspection"` to skip local `iss` validation.
+`verifyToken()` checks that the token's `iss` claim exactly matches the realm's address. System tokens (admin bootstrap) carry `iss = <baseUrl>`. User/client tokens issued by a realm carry `iss = <baseUrl>/realms/<realm-slug>`. Configure `issuerUrl` to match the issuer your tokens actually contain, or set `expectedMode: "introspection"` to skip local `iss` validation.
 :::
 
 ## Machine-to-machine (client credentials)
@@ -355,7 +356,7 @@ For service-to-service calls where your server acts as its own principal:
 
 ```typescript
 const client = new HearthClient({
-  issuerUrl: "http://127.0.0.1:8420",
+  issuerUrl: "http://127.0.0.1:8420/realms/<realm-name>",
   clientId: "<service-client-id>",
   clientSecret: "<service-client-secret>",
 });
@@ -426,7 +427,7 @@ import { HearthClient } from "@hearth-auth/sdk";
 
 const app = express();
 const client = new HearthClient({
-  issuerUrl: "https://hearth.example.com",
+  issuerUrl: "https://hearth.example.com/realms/<realm-name>",
   clientId: process.env.HEARTH_CLIENT_ID,
   clientSecret: process.env.HEARTH_CLIENT_SECRET, // confidential clients only
 });
@@ -485,7 +486,7 @@ import express from "express";
 import { HearthClient, hearthMiddleware } from "@hearth-auth/sdk";
 
 const client = new HearthClient({
-  issuerUrl: "https://hearth.example.com",
+  issuerUrl: "https://hearth.example.com/realms/<realm-name>",
   audience: "https://api.example.com", // the `aud` this API accepts; default "hearth"
 });
 const app = express();
@@ -505,7 +506,7 @@ app.post("/docs", hearthMiddleware({ client, requiredPermission: "docs.write" })
 import Fastify from "fastify";
 import { HearthClient, hearthFastifyHook } from "@hearth-auth/sdk";
 
-const client = new HearthClient({ issuerUrl: "https://hearth.example.com" });
+const client = new HearthClient({ issuerUrl: "https://hearth.example.com/realms/<realm-name>" });
 const app = Fastify();
 
 app.addHook("onRequest", hearthFastifyHook({ client, requiredRole: "editor" }));
@@ -554,7 +555,7 @@ registered OAuth client. The SDK never picks the mode from whether the JWT has a
 |------|-------------|-------------|
 | `embedded` (default) | From the `permissions` claim of the verified JWT. No network call. | Most services |
 | `introspection` | From the live `permissions` returned by `POST /introspect`. Needs `clientId` and `clientSecret`. | You want live permissions without a per-permission decision call |
-| `decision` | `POST /oauth/authorize` decides; the JWT claim is ignored. Needs `realmId` and `requiredPermission`. Any failure is a denial. | Role changes must take effect at once |
+| `decision` | `POST /oauth/authorize` decides; the JWT claim is ignored. Needs a client that names a realm, and `requiredPermission`. Any failure is a denial. | Role changes must take effect at once |
 
 A client that cannot serve the chosen mode makes the middleware factory throw
 `ConfigurationError` at startup, not on the first request.
@@ -563,7 +564,7 @@ To introspect a token yourself:
 
 ```typescript
 const client = new HearthClient({
-  issuerUrl: "https://hearth.example.com",
+  issuerUrl: "https://hearth.example.com/realms/<realm-name>",
   clientId: "<resource-server-client-id>",
   clientSecret: "<secret>",
   expectedMode: "introspection", // throws AuthorizationModeMismatchError on another echoed mode
@@ -582,7 +583,7 @@ if (!result.active) {
 // OIDC claims released by the granted scopes (sub is always present)
 const info = await client.userinfo(accessToken);
 
-// Roles, groups and permissions as they are now on the server (needs realmId)
+// Roles, groups and permissions as they are now on the server
 const { roles, groups, permissions } = await client.mePermissions(accessToken);
 ```
 

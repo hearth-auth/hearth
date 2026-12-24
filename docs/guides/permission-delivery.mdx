@@ -115,6 +115,7 @@ A DPoP-bound token (one with a `cnf` claim) is also `active: true`, and the answ
 ```typescript
 import { HearthClient } from '@hearth-auth/sdk';
 
+// HEARTH_ISSUER_URL is the realm's address: https://<host>/realms/<realm>
 const client = new HearthClient({
   issuerUrl:    process.env.HEARTH_ISSUER_URL!,
   clientId:     '<resource-server-client-id>',
@@ -181,12 +182,11 @@ The JWT carries only identity claims. Resource servers call `POST /oauth/authori
 <TabItem value="ts" label="TypeScript" default>
 
 ```typescript
-// Use the middleware with mode: 'decision' (the client needs realmId)
+// Use the middleware with mode: 'decision' (the client must name a realm)
 import { HearthClient, hearthMiddleware } from '@hearth-auth/sdk';
 
 const client = new HearthClient({
-  issuerUrl: process.env.HEARTH_ISSUER_URL!,
-  realmId:   '<realm-id>',
+  issuerUrl: process.env.HEARTH_ISSUER_URL!, // the realm's address
 });
 
 app.get('/docs', hearthMiddleware({

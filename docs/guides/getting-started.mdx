@@ -123,7 +123,7 @@ import { HearthApiClient, createHearthAuth } from '@hearth-auth/sdk';
 
 const client = new HearthApiClient({
   baseUrl: 'http://localhost:8420/realms/dev-realm',
-  realmId: '<realm-id>',
+  realmId: 'dev-realm',
 });
 
 // createHearthAuth handles PKCE, stores tokens, and auto-refreshes.
@@ -165,7 +165,7 @@ import { Router } from 'express';
 
 const client = new HearthClient({
   issuerUrl: 'http://localhost:8420',
-  realmId:   '<realm-id>',
+  realmId:   '<realm-name>',
   clientId:  '<client-id>',
 });
 
@@ -209,7 +209,7 @@ import { HearthClient } from '@hearth-auth/sdk';
 
 export const client = new HearthClient({
   issuerUrl: process.env.HEARTH_URL!,
-  realmId:   process.env.HEARTH_REALM_ID!,
+  realmId:   process.env.HEARTH_REALM_ID!,   // the realm's name, not its UUID
   clientId:  process.env.HEARTH_CLIENT_ID!,
 });
 ```
@@ -287,7 +287,7 @@ import (
     "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
 )
 
-client := hearth.NewClient("http://localhost:8420", "<realm-id>",
+client := hearth.NewClient("http://localhost:8420", "<realm-name>",
     hearth.WithClientCredentials("<client-id>", ""),
 )
 
@@ -328,7 +328,7 @@ import (
     "github.com/gin-gonic/gin"
 )
 
-client := hearth.NewClient("http://localhost:8420", "<realm-id>",
+client := hearth.NewClient("http://localhost:8420", "<realm-name>",
     hearth.WithClientCredentials("<client-id>", ""),
 )
 r := gin.Default()
@@ -368,7 +368,7 @@ import (
     "github.com/labstack/echo/v5"
 )
 
-client := hearth.NewClient("http://localhost:8420", "<realm-id>",
+client := hearth.NewClient("http://localhost:8420", "<realm-name>",
     hearth.WithClientCredentials("<client-id>", ""),
 )
 e := echo.New()
@@ -424,7 +424,7 @@ app = Flask(__name__)
 app.secret_key = "<random-secret>"  # signs the session cookie
 client = HearthClient(
     base_url="http://localhost:8420",
-    realm_id="<realm-id>",
+    realm_id="<realm-name>",
     client_id="<client-id>",
 )
 
@@ -467,7 +467,7 @@ app = FastAPI()
 app.add_middleware(SessionMiddleware, secret_key="<random-secret>")
 client = HearthClient(
     base_url="http://localhost:8420",
-    realm_id="<realm-id>",
+    realm_id="<realm-name>",
     client_id="<client-id>",
 )
 
@@ -503,7 +503,7 @@ from hearth import HearthClient
 
 client = HearthClient(
     base_url="http://localhost:8420",
-    realm_id="<realm-id>",
+    realm_id="<realm-name>",
     client_id="<client-id>",
 )
 
@@ -604,7 +604,7 @@ import { HearthClient } from '@hearth-auth/sdk';
 
 const client = new HearthClient({
   issuerUrl: process.env.HEARTH_URL!,       // e.g. https://auth.example.com
-  realmId:   process.env.HEARTH_REALM_ID!,
+  realmId:   process.env.HEARTH_REALM_ID!,   // the realm's name, not its UUID
 });
 
 // In any Node.js handler — `bearer` is the token from the Authorization header:
@@ -621,7 +621,10 @@ if (!claims.hasPermission('hearth.admin')) {
 import { HearthClient, hearthMiddleware } from '@hearth-auth/sdk';
 import express from 'express';
 
-const client = new HearthClient({ issuerUrl: process.env.HEARTH_URL! });
+const client = new HearthClient({
+  issuerUrl: process.env.HEARTH_URL!,       // e.g. https://auth.example.com
+  realmId:   process.env.HEARTH_REALM_ID!,   // the realm's name, not its UUID
+});
 const app = express();
 
 // Require a permission on a route — 401 on missing token, 403 on denied
@@ -646,6 +649,7 @@ import { HearthClient } from '@hearth-auth/sdk';
 import { hearthEdgeMiddleware } from '@hearth-auth/sdk/nextjs/edge';
 
 const guard = hearthEdgeMiddleware({
+  // HEARTH_ISSUER_URL is the realm's address: https://<host>/realms/<realm>
   client: new HearthClient({ issuerUrl: process.env.HEARTH_ISSUER_URL! }),
   requiredPermission: 'hearth.admin',
 });
