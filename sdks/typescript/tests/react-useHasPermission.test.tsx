@@ -145,4 +145,25 @@ describe("react hooks", () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.getByTestId("perm").textContent).toBe("false");
   });
+
+  it("does not show the old client's answer when the provider gets another client", async () => {
+    function Dyn(): React.ReactElement {
+      return <span data-testid="perm">{String(useHasPermission("docs.edit"))}</span>;
+    }
+    const { rerender } = render(
+      <HearthProvider client={stubFacade({ permissions: ["docs.edit"] })}>
+        <Dyn />
+      </HearthProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("perm").textContent).toBe("true"));
+
+    rerender(
+      <HearthProvider client={stubFacade({})}>
+        <Dyn />
+      </HearthProvider>,
+    );
+    expect(screen.getByTestId("perm").textContent).toBe("false");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByTestId("perm").textContent).toBe("false");
+  });
 });
