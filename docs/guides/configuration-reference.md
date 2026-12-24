@@ -65,9 +65,9 @@ key:
 
 | Env var | Required? | Purpose |
 |---------|-----------|---------|
-| `HEARTH_MASTER_KEY` | Required in production | 32-byte host key that wraps every realm KEK on disk. It is not the backup passphrase. It is the only host-key source in production: when unset, startup fails, and a `{data_dir}/hearth.host_key` file is never read (only `--dev` generates and reads one). `hearth config validate` warns when it is unset. |
+| `HEARTH_MASTER_KEY` | Required in production | 32-byte host key that wraps the storage key in `hearth.keys`. It is not the backup passphrase. It is the only host-key source in production: when unset, startup fails, and a `{data_dir}/hearth.host_key` file is never read (only `--dev` generates and reads one). `hearth config validate` warns when it is unset. |
 | `HEARTH_BACKUP_PASSPHRASE` | For backups | The passphrase that wraps the data key of every backup archive: `hearth backup create` / `restore` and `POST /admin/backup` / `POST /admin/backup/restore`. Without it the HTTP routes refuse to run and the CLI asks for it. Keep it away from `HEARTH_MASTER_KEY` and from the hosts (see the [Backup guide](./backup.md#backup-passphrase)). |
-| `HEARTH_PREVIOUS_MASTER_KEY` | Only during a host-key rotation | Previous host key value. Set it when startup fails with `HostKeyMismatch` after rotating `HEARTH_MASTER_KEY`; remove it once every realm KEK has been re-wrapped. |
+| `HEARTH_PREVIOUS_MASTER_KEY` | Only during a host-key rotation | The old `HEARTH_MASTER_KEY` value. Hearth then makes a new storage key and writes its files again under it; remove the variable after that start. See [Master key rotation](./config-migration.md#host-key-master-key-rotation). |
 | `HEARTH_KEK` | One of this or `security.key_encryption_key` | Key-encryption key for the signing keys and other secrets in the store ([list](./config-migration.md#key-encryption-key-hearth_kek-rotation)). 64 lowercase hex characters (`openssl rand -hex 32`). |
 | `HEARTH_PREVIOUS_KEK` | Only during a KEK rotation | The old `HEARTH_KEK` value. At startup Hearth wraps every stored key again under `HEARTH_KEK`; remove it after that start. Single node only. See [Key-encryption-key rotation](./config-migration.md#key-encryption-key-hearth_kek-rotation). |
 | `HEARTH_TURNSTILE_SECRET_KEY` | Only when `security.captcha.provider: turnstile` | Cloudflare Turnstile secret. Preferred over writing `security.captcha.turnstile.secret_key` into the file. |
@@ -363,7 +363,7 @@ Prometheus metrics endpoint configuration.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | `true` | Expose the `GET /metrics` Prometheus scrape endpoint. Set to `false` when metrics are collected via a sidecar agent instead of a direct scrape. |
+| `enabled` | bool | `false` | Expose the `GET /metrics` Prometheus scrape endpoint. While it is `false`, the endpoint answers `404`. |
 | `bearer_token` | string | — | Bearer token required to access the `/metrics` scrape endpoint (A-26). Requests without a matching `Authorization: Bearer <token>` header receive HTTP 401. Comparison is constant-time. When absent, the endpoint is unauthenticated — firewall it at the network layer instead. |
 
 ```yaml
@@ -389,6 +389,7 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_storage_hot_tier_promotions_by_realm_total` | counter | `realm` | Hot-tier promotions admitted, by realm. Present only while `storage.hot_tier_per_realm_metrics` is `true` |
 | `hearth_storage_memtable_entries` | gauge | `state` | Entries in the storage memtable, tombstones included. `state="active"` is the map taking writes; `state="flushing"` is the map being written to an SST file (`0` between flushes). Both series are present from the first scrape (#450) |
 | `hearth_storage_disk_full` | gauge | — | `1` while the volume of the data directory is almost full and writes that store new data are refused ([Data disk almost full](./disaster-recovery.md#data-disk-almost-full)) |
+| `hearth_storage_old_keys` | gauge | — | Old storage keys that some file still needs after a rotation of `HEARTH_MASTER_KEY`. `0` means that the rotation is complete ([Master key rotation](./config-migration.md#host-key-master-key-rotation)) |
 | `hearth_storage_memtable_bytes` | gauge | `state` | The memtable's own size estimate in bytes (key + value + 16 per entry, the figure compared with `storage.memtable_flush_bytes`), by the same `state` values. Allocator overhead is not included, so this is a lower bound on the memory the memtable holds (#450) |
 | `hearth_storage_hot_tier_entries` | gauge | — | Live hot-tier entry count. Updated when a promotion (a cold read admitted into the tier), an invalidation or an eviction changes the tier; a hot-tier hit never touches it (#450) |
 | `hearth_storage_hot_tier_bytes` | gauge | — | Heap held by the hot tier's current shard maps: each map's table, plus the cached keys' and values' `Arc` allocations. It grows while the tier fills toward its capacity, and its tables grow in steps (each doubles). Updated with `hearth_storage_hot_tier_entries`; a map that a write just replaced is not counted (#445) |

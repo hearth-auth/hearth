@@ -336,7 +336,8 @@ log or SST files, Hearth refuses to start and changes nothing:
 ```
 
 Put `hearth.keys` back from a copy of **this** data directory; the file of
-another node or of another directory does not fit. Without such a copy the
+another node or of another directory does not fit, nor does a copy from before the last
+[rotation of the master key](./config-migration.md#host-key-master-key-rotation). Without such a copy the
 files cannot be read. Restore a backup into a new directory: an archive does
 not need `hearth.keys`.
 

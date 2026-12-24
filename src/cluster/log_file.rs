@@ -4,7 +4,7 @@ use std::path::Path;
 use redb::{Database, ReadableTable, ReadableTableMetadata, TableDefinition};
 use tracing::{info, warn};
 
-use crate::cluster::log_seal::{db_err, LogSeal};
+use crate::cluster::log_seal::{db_err, wrapped_key, LogSeal};
 use crate::storage::{SealedFiles, StorageError};
 
 pub(super) const LOG_TABLE: TableDefinition<u64, &[u8]> = TableDefinition::new("raft_log");
@@ -21,6 +21,45 @@ pub(super) struct LogFile {
 }
 
 pub(super) fn open(path: &Path, files: &SealedFiles) -> Result<LogFile, StorageError> {
+    let log = open_sealed(path, files)?;
+    match move_to_the_new_key(&log.db, files) {
+        Ok(()) => files.raft_log_is_under_the_new_key(),
+        Err(error) => warn!(
+            path = %path.display(),
+            %error,
+            "raft.db still needs the old storage key; the next start tries again"
+        ),
+    }
+    Ok(log)
+}
+
+fn move_to_the_new_key(db: &Database, files: &SealedFiles) -> Result<(), StorageError> {
+    let read = db.begin_read().map_err(db_err)?;
+    let Some(table) = existing(read.open_table(DATA_KEY_TABLE))? else {
+        return Ok(());
+    };
+    let mut moved = Vec::new();
+    for row in table.iter().map_err(db_err)? {
+        let (number, wrapped) = row.map_err(db_err)?;
+        let wrapped = wrapped_key(number.value(), wrapped.value())?;
+        if let Some(wrapped) = files.wrapped_by_the_new_key(&wrapped)? {
+            moved.push((number.value(), wrapped));
+        }
+    }
+    if moved.is_empty() {
+        return Ok(());
+    }
+    let write = db.begin_write().map_err(db_err)?;
+    {
+        let mut table = write.open_table(DATA_KEY_TABLE).map_err(db_err)?;
+        for (number, wrapped) in &moved {
+            table.insert(number, wrapped.as_slice()).map_err(db_err)?;
+        }
+    }
+    write.commit().map_err(db_err)
+}
+
+fn open_sealed(path: &Path, files: &SealedFiles) -> Result<LogFile, StorageError> {
     if !path.try_exists()? {
         create(path, files)?;
     }

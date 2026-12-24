@@ -17,10 +17,9 @@ type Poison = fn(&EmbeddedStorageEngine);
 
 #[test]
 fn a_panic_that_can_leave_a_write_half_done_refuses_every_later_write() {
-    let locks: [(&str, Poison); 3] = [
+    let locks: [(&str, Poison); 2] = [
         ("flush", |e| panic_under(&e.files.manifest)),
         ("memtable", |e| e.active_memtable.panic_under_its_lock()),
-        ("key file", |e| e.key_registry.panic_under_its_file_lock()),
     ];
     for (name, poison) in locks {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -64,7 +63,7 @@ fn a_panic_that_can_leave_a_write_half_done_refuses_every_later_write() {
 #[test]
 fn a_panic_that_leaves_whole_data_stops_nothing() {
     let locks: [(&str, Poison); 4] = [
-        ("realm keys", |e| e.key_registry.panic_under_its_keys()),
+        ("storage keys", |e| e.key_registry.panic_under_its_keys()),
         ("compaction", |e| panic_under(&e.compaction_lock)),
         ("put if absent", |e| panic_under(&e.put_if_absent_lock)),
         ("counter", |e| panic_under(&e.counter_lock)),

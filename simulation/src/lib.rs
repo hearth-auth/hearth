@@ -425,7 +425,8 @@ impl FsFile for FaultFsFile {
         if self.config.fail_next_sync.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other("injected sync fault"));
         }
-        if self.path.extension().is_some_and(|ext| ext == "wal")
+        let extension = self.path.extension();
+        if extension.is_some_and(|ext| ext == "wal" || ext == "wal-recovering")
             && self
                 .config
                 .fail_next_wal_header_sync

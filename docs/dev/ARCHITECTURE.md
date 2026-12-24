@@ -236,15 +236,12 @@ incompatible, startup MUST fail with a clear error directing the operator to re-
 ### 6.3 Encryption at Rest
 
 - Credentials and sensitive fields MUST be encrypted at rest.
-- **Blast radius (as implemented):** the key-encryption key is **not** per realm. `KeyRegistry`
-  is a realm-keyed map, but the storage engine only ever provisions and uses the **system
-  realm's** KEK (`RealmId::nil()`) to wrap every WAL-segment and SST data-encryption key
-  (`src/storage/engine/open.rs` — `ensure_kek_for_realm(&system_realm)` at open, and
-  `get_kek_for_realm(&self.system_realm)` on the flush in `src/storage/engine.rs` and on both
-  compaction paths in `src/storage/engine/compaction.rs`). Recovering
-  that one KEK unwraps every realm's on-disk data. Operators MUST size key-compromise blast
-  radius against a single KEK, not against one KEK per tenant. Per-realm KEK provisioning is a
-  future change; it is not shipped.
+- **Blast radius (as implemented):** the key-encryption key is **not** per realm. `hearth.keys` holds
+  one KEK that wraps the data key of every new WAL segment, SST file and Raft file, and, after a
+  change of the master key, the KEKs before it until no file needs them
+  (`src/storage/key_registry.rs`). Recovering that one KEK unwraps every realm's on-disk data.
+  Operators MUST size key-compromise blast radius against a single KEK, not against one KEK per
+  tenant.
 - Encryption keys MUST NOT appear in log output, error messages, or debug dumps.
 - The storage engine MUST support key rotation without downtime.
 
@@ -252,9 +249,9 @@ incompatible, startup MUST fail with a clear error directing the operator to re-
 
 **SST header encryption fields**: KEK identifier (16 bytes), encrypted DEK (32 bytes), nonce (12 bytes), authentication tag (16 bytes).
 
-**Key rotation**: Key rotation MUST re-wrap DEKs with the new KEK. Data sections MUST NOT be re-encrypted during rotation — only the wrapped DEK in each file header changes. This makes rotation O(number of files), not O(data size).
+**Key rotation**: A new master key MUST bring a new KEK, in the same atomic replacement of `hearth.keys`. Every file written later uses the new KEK. The WAL is written again at open, the SST files by one full compaction, and the wrapped keys in `raft.db` in one transaction. The old KEK MUST stay in `hearth.keys` until no file needs it, and MUST be removed then. A lack of disk space for the SST files MUST NOT stop a start.
 
-**WAL encryption**: The WAL MUST use the same envelope encryption pattern, with a per-segment DEK. Each WAL segment has its own random DEK, wrapped by the same single system-realm KEK described above (the WAL is a shared, cross-realm log — it has no single owning realm).
+**WAL encryption**: The WAL MUST use the same envelope encryption pattern, with a per-segment DEK. Each WAL segment has its own random DEK, wrapped by the same KEK as the SST files (the WAL is a shared, cross-realm log — it has no single owning realm).
 
 ### 6.4 Format Versioning
 

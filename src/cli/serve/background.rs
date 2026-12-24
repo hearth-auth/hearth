@@ -35,7 +35,7 @@ pub(super) fn start_background_tasks(
     spawn_search_merger(&engines.identity, shutdown);
 
     let wakes = compaction_wakes(&config.storage.compaction);
-    if wakes.periodic || wakes.partial {
+    if wakes.periodic || wakes.partial || node.inner.holds_old_storage_keys() {
         spawn_compaction(&node.inner, &config.storage.compaction, wakes);
     }
 
@@ -262,6 +262,16 @@ fn spawn_compaction(
             1
         }));
         interval.tick().await;
+        if storage_engine.holds_old_storage_keys() {
+            let engine = Arc::clone(&storage_engine);
+            match tokio::task::spawn_blocking(move || engine.compact_ssts(min_sst_count)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    warn!(error = %e, "the SST files are still under the old storage key");
+                }
+                Err(e) => warn!(error = %e, "compaction task panicked"),
+            }
+        }
         loop {
             #[derive(Clone, Copy)]
             enum Wake {
@@ -271,6 +281,7 @@ fn spawn_compaction(
             let wake = tokio::select! {
                 _ = interval.tick(), if periodic_enabled => Wake::Periodic,
                 () = compaction_notify.notified(), if partial_enabled => Wake::Partial,
+                else => return,
             };
             let engine = Arc::clone(&storage_engine);
             let result = match wake {

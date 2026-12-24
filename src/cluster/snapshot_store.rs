@@ -10,7 +10,7 @@ use crate::cluster::snapshot_file::remove_file_off_runtime;
 use crate::cluster::snapshot_stream::{self, Meta, StreamReader};
 use crate::storage::{SealedFiles, SEALED_CHUNK_LEN};
 
-pub const DIR_NAME: &str = "raft-snapshots";
+pub use crate::storage::RAFT_SNAPSHOT_DIR as DIR_NAME;
 
 const PART_SUFFIX: &str = ".part";
 const RECV_PREFIX: &str = "recv-";
@@ -150,7 +150,17 @@ impl SnapshotStore {
                 continue;
             }
             match self.verify(&path) {
-                Ok(summary) if summary.meta == meta => kept = Some(self.stored(meta, path)),
+                Ok(summary) if summary.meta == meta => {
+                    if let Err(error) = self.move_to_the_new_key(&path) {
+                        warn!(
+                            path = %path.display(),
+                            %error,
+                            "this snapshot could not be written again under the new storage key \
+                             and still needs the old one"
+                        );
+                    }
+                    kept = Some(self.stored(meta, path));
+                }
                 Ok(_) => {
                     warn!(path = %path.display(), "removing a snapshot file whose META changed");
                     self.discard(&path);
@@ -162,6 +172,31 @@ impl SnapshotStore {
             }
         }
         Ok(kept)
+    }
+
+    fn move_to_the_new_key(&self, path: &Path) -> io::Result<()> {
+        if !self
+            .files
+            .is_under_an_old_key(path)
+            .map_err(io::Error::other)?
+        {
+            return Ok(());
+        }
+        let part = self.new_part(Part::Build);
+        let copied = self.copy_sealed(path, &part);
+        if copied.is_err() {
+            self.discard(&part);
+        }
+        copied?;
+        self.files.fs().rename(&part, path)?;
+        self.files.fs().sync_dir(&self.dir)
+    }
+
+    fn copy_sealed(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let mut reader = self.files.open(from).map_err(io::Error::other)?;
+        let mut writer = self.files.create(to).map_err(io::Error::other)?;
+        io::copy(&mut reader, &mut writer)?;
+        writer.finish().map(drop)
     }
 
     pub(crate) fn find(

@@ -122,6 +122,8 @@ pub struct Metrics {
     pub storage_sst_reader_bytes: IntGauge,
     pub storage_disk_full: IntGauge,
 
+    pub storage_old_keys: IntGauge,
+
     pub storage_wal_fsync_duration_seconds: Histogram,
 
     pub storage_compactions_total: CounterVec,
@@ -289,6 +291,7 @@ impl Metrics {
             storage_sst_files: storage_files.sst_files,
             storage_sst_reader_bytes: storage_files.sst_reader_bytes,
             storage_disk_full: storage_files.disk_full,
+            storage_old_keys: storage_files.old_keys,
             storage_wal_fsync_duration_seconds: storage_files.wal_fsync_duration_seconds,
             storage_compactions_total: storage_files.compactions_total,
             storage_compaction_duration_seconds: storage_files.compaction_duration_seconds,

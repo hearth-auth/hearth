@@ -41,6 +41,7 @@ pub type RestoreFinisher<'a> = &'a dyn Fn(&EmbeddedStorageEngine, &str) -> Resul
 
 mod compaction;
 mod files;
+mod key_rotation;
 mod open;
 mod upgrade_copy;
 
@@ -197,7 +198,6 @@ pub struct EmbeddedStorageEngine {
     counter_lock: Mutex<()>,
     fs: Arc<dyn Fs>,
     key_registry: Arc<KeyRegistry>,
-    system_realm: RealmId,
     compaction: CompactionConfig,
     compaction_notify: Arc<tokio::sync::Notify>,
     compaction_records_written: Arc<std::sync::atomic::AtomicU64>,
@@ -252,30 +252,25 @@ impl EmbeddedStorageEngine {
         let torn = open::torn_restore(&marker_path, fs.as_ref(), finish)?;
 
         let store_format = super::format::check_or_init(&config.data_dir, fs.as_ref())?;
+        let mut key_registry =
+            KeyRegistry::load_with_fs(&config.data_dir, Arc::clone(&fs), config.dev_mode)?;
+        open::refuse_a_lost_key(&key_registry, &config, fs.as_ref())?;
         open::remove_orphaned_staging_files(fs.as_ref(), &config.data_dir)?;
-
-        let key_registry = Arc::new(KeyRegistry::load_with_fs(
-            &config.data_dir,
-            Arc::clone(&fs),
-            config.dev_mode,
-        )?);
-
-        let (system_realm, system_kek, system_kek_id) =
-            open::system_kek(&key_registry, &config, fs.as_ref())?;
 
         let manifest = Arc::new(Mutex::new(open::manifest(
             store_format,
             &config.data_dir,
             &fs,
         )?));
+        key_registry.write_what_the_load_found()?;
+        let key_registry = Arc::new(key_registry);
 
         let open_started = std::time::Instant::now();
         let mut wal = Wal::open_listed(
             &config.data_dir.join("hearth.wal"),
             config.wal_config.clone(),
             &*fs,
-            &system_kek,
-            system_kek_id,
+            &*key_registry,
             Some(Arc::clone(&manifest)),
         )?;
         let wal_read = open_started.elapsed();
@@ -285,7 +280,6 @@ impl EmbeddedStorageEngine {
             &config,
             Arc::clone(&fs),
             Arc::clone(&key_registry),
-            system_realm.clone(),
         )?);
         let ssts_opened = open_started.elapsed();
         let wal_records = open::replay_wal(&wal, &files)?;
@@ -318,7 +312,6 @@ impl EmbeddedStorageEngine {
             counter_lock: Mutex::new(()),
             fs,
             key_registry,
-            system_realm,
             compaction: config.compaction,
             compaction_notify: Arc::new(tokio::sync::Notify::new()),
             compaction_records_written: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -444,10 +437,6 @@ impl EmbeddedStorageEngine {
                 self.active_memtable.is_half_written(),
                 "panic_in_memtable_write",
             ),
-            (
-                self.key_registry.is_half_written(),
-                "panic_in_key_file_write",
-            ),
         ] {
             if half_written {
                 self.wal.engage_fence(reason);
@@ -494,11 +483,7 @@ impl EmbeddedStorageEngine {
 
     #[must_use]
     pub fn sealed_files(&self) -> crate::storage::SealedFiles {
-        crate::storage::SealedFiles::new(
-            Arc::clone(&self.fs),
-            Arc::clone(&self.key_registry),
-            self.system_realm.clone(),
-        )
+        crate::storage::SealedFiles::new(Arc::clone(&self.fs), Arc::clone(&self.key_registry))
     }
 
     pub(crate) fn refuse_if_disk_full(&self) -> Result<(), StorageError> {

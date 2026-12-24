@@ -164,27 +164,49 @@ HEARTH_MASTER_KEY
             └─ encrypts file data
 ```
 
-> `hearth.keys` is a realm-keyed map, but the storage engine provisions and uses only the
-> **system realm's** KEK. In a shipped deployment that map holds one entry, and that one KEK
-> wraps every file DEK for every realm. Rotation below iterates the map, so it is correct
-> either way — but do not read "per-realm KEKs" as a per-tenant blast-radius boundary.
+The KEK in `hearth.keys` is the storage key. One storage key covers every realm: it is not a
+boundary between tenants.
 
-To rotate the master key, restart Hearth once. On a single node, the restart is a short
-outage:
+A new master key also brings a new storage key. Hearth writes every file of the store again under it
+and then removes the old one from `hearth.keys`. After that, the old master key opens nothing that
+Hearth wrote later, also not together with an old copy of `hearth.keys`.
 
-1. Generate a new key (32-byte random, base64-encoded).
-2. Set environment variables before starting:
+The rotation needs one restart. Afterwards the server works as usual while it writes the files again in
+the background. This costs the time and the free disk space of one full compaction: as much free
+space as all SST files together. In a cluster, each node has its own `hearth.keys`. Rotate one node
+after the other: nodes with different master keys work together.
+
+1. Make a backup (see the [Backup guide](./backup.md)).
+2. Stop Hearth. Make a new key, and keep the old one as the previous key:
+   ```bash
+   export HEARTH_PREVIOUS_MASTER_KEY="$HEARTH_MASTER_KEY"
+   export HEARTH_MASTER_KEY="$(openssl rand -hex 32)"
    ```
-   HEARTH_MASTER_KEY=<new-key>
-   HEARTH_PREVIOUS_MASTER_KEY=<old-key>
+   These lines set the variables of one shell. Put both values where your service reads its
+   environment from, and the new key in your secrets manager. Without the new key, nobody can read
+   the store.
+3. Start Hearth. It logs `the master key changed`.
+4. Wait until it logs `every file is under the new storage key`. With `metrics.enabled`, you can also ask
+   for the number of old storage keys. It must be `0`:
+   ```bash
+   curl -s http://127.0.0.1:8420/metrics | grep '^hearth_storage_old_keys '
    ```
-3. Start Hearth. On boot it:
-   - Decrypts each realm KEK using `HEARTH_PREVIOUS_MASTER_KEY`
-   - Re-encrypts each KEK under `HEARTH_MASTER_KEY`
-   - Clears `HEARTH_PREVIOUS_MASTER_KEY` from in-process memory
-4. Once startup succeeds, **remove `HEARTH_PREVIOUS_MASTER_KEY` from the environment**. It is no longer needed.
+5. Remove the previous key from the environment. The next start does not need it, also when step 4
+   is not finished yet:
+   ```bash
+   unset HEARTH_PREVIOUS_MASTER_KEY
+   ```
+6. Destroy the old master key after you no longer need the old copies that it opens. A raw copy or
+   disk snapshot of the data directory from before the rotation stays readable with the old key. A
+   backup archive does not need the master key.
 
-The re-encryption is atomic per KEK (WAL-backed). A crash mid-rotation is safe: partially re-encrypted KEKs are replayed on the next boot with the same two-key environment.
+With a wrong `HEARTH_PREVIOUS_MASTER_KEY`, or without it, the start is refused and changes nothing on
+the disk. A crash at any step is safe: start again with the same two values.
+
+If step 4 does not finish, the log says why. With too little free disk space, Hearth
+keeps the old storage key and tries again at every periodic compaction and at every start. If
+`raft.db` or a file in `raft-snapshots` is named although this node no longer runs in a cluster, the old
+key stays until you move that file away.
 
 ---
 
@@ -223,7 +245,8 @@ refuses to start with `HEARTH_PREVIOUS_KEK` set.
    under the new KEK again, and it logs `key_encryption_key rotated` with the number of keys.
 7. Remove `HEARTH_PREVIOUS_KEK` from the environment. At the next start, Hearth logs a
    warning while it is still set.
-8. Destroy every copy of the old KEK after you no longer need the backups that it opens.
+8. Destroy every copy of the old KEK after you no longer need the raw copies or disk snapshots of the
+   data directory from before the rotation. Only these need it: a backup archive does not.
 
 Hearth decrypts every key before it writes one, so a wrong `HEARTH_PREVIOUS_KEK` makes startup
 fail and changes nothing. A crash during step 6 is safe: start again with the same two
@@ -232,9 +255,8 @@ values, and Hearth wraps the keys that are still under the old KEK.
 If you change `HEARTH_KEK` without `HEARTH_PREVIOUS_KEK`, startup fails before Hearth reads a
 key, and the error names `HEARTH_PREVIOUS_KEK`.
 
-A backup archive holds the stored keys wrapped under the KEK that was in use when you made
-it. After you restore an older archive, start Hearth with that KEK in `HEARTH_KEK`. Or start it
-with the new KEK in `HEARTH_KEK` and the old KEK in `HEARTH_PREVIOUS_KEK`, to rotate at once.
+A backup archive does not depend on the KEK: a restore wraps the keys under the `HEARTH_KEK` that is set
+where it runs.
 
 ---
 
