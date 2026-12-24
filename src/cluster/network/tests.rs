@@ -734,6 +734,45 @@ async fn a_follower_far_behind_a_slow_link_catches_up() {
 }
 
 #[tokio::test]
+async fn a_lost_send_shrinks_only_the_batch_of_its_peer_until_the_link_is_quick_again() {
+    use openraft::network::RaftNetworkFactory;
+    let backlog = || request((1..=24).map(|i| entry(i, 100 * 1024)).collect());
+    let option = || RPCOption::new(Duration::from_secs(30));
+
+    let (peer, mut factory, node, server) = serve_stamping_peer();
+    let pace = |bytes_per_ms| {
+        peer.bytes_per_ms
+            .store(bytes_per_ms, std::sync::atomic::Ordering::SeqCst);
+    };
+    let mut slow = factory.new_client(2, &node).await;
+    let mut other = factory.new_client(2, &node).await;
+    pace(1);
+    for _ in 0..7 {
+        let lost = tokio::time::timeout(
+            Duration::from_millis(500),
+            slow.append_entries(backlog(), option()),
+        );
+        assert!(lost.await.is_err(), "the peer does not answer in time");
+    }
+    pace(0);
+
+    slow.append_entries(backlog(), option()).await.unwrap();
+    other.append_entries(backlog(), option()).await.unwrap();
+    for i in 1..=40 {
+        let small = request(vec![entry(i, 10)]);
+        slow.append_entries(small, option()).await.unwrap();
+    }
+    slow.append_entries(backlog(), option()).await.unwrap();
+    server.abort();
+
+    let sizes: Vec<usize> = peer.entries.lock().unwrap().iter().map(Vec::len).collect();
+    let full = 20;
+    assert_eq!(sizes[0], 1, "an entry above the smallest limit goes whole");
+    assert_eq!(sizes[1], full, "the other peer still gets a full batch");
+    assert_eq!(sizes.last(), Some(&full), "the limit is back after answers");
+}
+
+#[tokio::test]
 async fn a_removed_answer_to_get_node_info_tells_the_removal() {
     let removal = Arc::new(Removal::new(false));
     let client = HearthNetworkFactory::new(
