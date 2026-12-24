@@ -204,7 +204,8 @@ With a wrong `HEARTH_PREVIOUS_MASTER_KEY`, or without it, the start is refused a
 the disk. A crash at any step is safe: start again with the same two values.
 
 If step 4 does not finish, the log says why. With too little free disk space
-(`SST files were not merged`), Hearth keeps the old storage key and tries again at every periodic compaction and at every start. If
+(`SST files were not merged`), Hearth keeps the old storage key and tries again at every periodic compaction and at every start.
+If the log then still names `hearth.wal` (`this file still needs the old storage key`), restart Hearth once. If
 `raft.db` or a file in `raft-snapshots` is named although this node no longer runs in a cluster, the old
 key stays until you move that file away.
 
