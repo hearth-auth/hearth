@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
+use zeroize::Zeroizing;
+
 use crate::core::{Clock, ImportOutcome, RealmId, WebhookDeliveryId, WebhookId};
+use crate::storage::kek::{unwrap_key, wrap_key};
 use crate::storage::StorageEngine;
 
 use super::error::WebhookError;
@@ -15,6 +18,7 @@ pub struct EmbeddedWebhookEngine {
     storage: Arc<dyn StorageEngine>,
     clock: Arc<dyn Clock>,
     known_realms_only: bool,
+    kek: Option<[u8; 32]>,
 }
 
 impl EmbeddedWebhookEngine {
@@ -23,6 +27,7 @@ impl EmbeddedWebhookEngine {
             storage,
             clock,
             known_realms_only: false,
+            kek: None,
         }
     }
 
@@ -30,6 +35,23 @@ impl EmbeddedWebhookEngine {
     pub fn with_known_realms_only(mut self) -> Self {
         self.known_realms_only = true;
         self
+    }
+
+    #[must_use]
+    pub fn with_kek(mut self, kek: Option<[u8; 32]>) -> Self {
+        self.kek = kek;
+        self
+    }
+
+    fn sealed(&self, sub: &WebhookSubscription) -> Result<Vec<u8>, WebhookError> {
+        Ok(wrap_key(&Zeroizing::new(encode(sub)?), self.kek.as_ref())?)
+    }
+
+    fn opened(&self, row: &[u8]) -> Result<WebhookSubscription, WebhookError> {
+        let json = unwrap_key(row, self.kek.as_ref())?;
+        serde_json::from_slice(&json).map_err(|e| WebhookError::Serialization {
+            reason: e.to_string(),
+        })
     }
 
     fn webhook_exists(&self, realm_id: &RealmId, id: &WebhookId) -> Result<bool, WebhookError> {
@@ -72,6 +94,7 @@ impl WebhookEngine for EmbeddedWebhookEngine {
             storage,
             clock: Arc::clone(&self.clock),
             known_realms_only: self.known_realms_only,
+            kek: self.kek,
         }))
     }
 
@@ -94,9 +117,7 @@ impl WebhookEngine for EmbeddedWebhookEngine {
         };
 
         let key = keys::sub_key(&sub.id);
-        let value = serde_json::to_vec(&sub).map_err(|e| WebhookError::Serialization {
-            reason: e.to_string(),
-        })?;
+        let value = self.sealed(&sub)?;
         self.storage.put(&req.realm_id, &key, &value)?;
         Ok(sub)
     }
@@ -104,11 +125,7 @@ impl WebhookEngine for EmbeddedWebhookEngine {
     fn get(&self, realm_id: &RealmId, id: &WebhookId) -> Result<WebhookSubscription, WebhookError> {
         let key = keys::sub_key(id);
         match self.storage.get(realm_id, &key)? {
-            Some(bytes) => {
-                serde_json::from_slice(&bytes).map_err(|e| WebhookError::Serialization {
-                    reason: e.to_string(),
-                })
-            }
+            Some(bytes) => self.opened(&bytes),
             None => Err(WebhookError::NotFound { id: id.clone() }),
         }
     }
@@ -140,9 +157,7 @@ impl WebhookEngine for EmbeddedWebhookEngine {
         sub.updated_at = self.clock.now();
 
         let key = keys::sub_key(id);
-        let value = serde_json::to_vec(&sub).map_err(|e| WebhookError::Serialization {
-            reason: e.to_string(),
-        })?;
+        let value = self.sealed(&sub)?;
         self.storage.put(realm_id, &key, &value)?;
         Ok(sub)
     }
@@ -161,7 +176,7 @@ impl WebhookEngine for EmbeddedWebhookEngine {
 
         let mut subs = Vec::with_capacity(entries.len());
         for entry in entries {
-            let sub: WebhookSubscription = match serde_json::from_slice(&entry.value) {
+            let sub: WebhookSubscription = match self.opened(&entry.value) {
                 Ok(sub) => sub,
                 Err(e) if query.enabled_only => {
                     tracing::error!(
@@ -171,11 +186,7 @@ impl WebhookEngine for EmbeddedWebhookEngine {
                     );
                     continue;
                 }
-                Err(e) => {
-                    return Err(WebhookError::Serialization {
-                        reason: e.to_string(),
-                    })
-                }
+                Err(e) => return Err(e),
             };
             if !query.enabled_only || sub.enabled {
                 subs.push(sub);
@@ -204,9 +215,7 @@ impl WebhookEngine for EmbeddedWebhookEngine {
             realm_id: realm_id.clone(),
             ..sub.clone()
         };
-        let value = serde_json::to_vec(&sub).map_err(|e| WebhookError::Serialization {
-            reason: e.to_string(),
-        })?;
+        let value = self.sealed(&sub)?;
         self.storage.put(realm_id, &key, &value)?;
         Ok(if exists {
             ImportOutcome::Overwritten

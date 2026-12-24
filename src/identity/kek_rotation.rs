@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::core::RealmId;
 use crate::identity::key_encryption::{is_enveloped, unwrap_key, wrap_key, StorageKek};
 use crate::identity::{keys, IdentityError};
-use crate::storage::{StorageEngine, StorageError};
+use crate::storage::{Precondition, StorageEngine, StorageError};
 
 pub const PREVIOUS_KEK_ENV: &str = "HEARTH_PREVIOUS_KEK";
 
@@ -65,6 +65,53 @@ pub(crate) fn stored_keys(storage: &dyn StorageEngine) -> Result<Vec<StoredKey>,
     Ok(found)
 }
 
+fn stored_records(storage: &dyn StorageEngine) -> Result<Vec<StoredKey>, StorageError> {
+    let mut found = Vec::new();
+    for realm in storage.list_realms()? {
+        for prefix in [
+            keys::fed_idp_scan_prefix(),
+            crate::webhook::keys::sub_scan_prefix(),
+        ] {
+            for entry in storage.scan(&realm, &prefix, &keys::prefix_end(&prefix))? {
+                found.push(StoredKey {
+                    realm: realm.clone(),
+                    key: entry.key,
+                    value: entry.value,
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+pub(crate) fn wrap_clear_records(
+    storage: &dyn StorageEngine,
+    kek: &[u8; 32],
+) -> Result<(), IdentityError> {
+    let storage_err = |e: StorageError| IdentityError::Storage(Box::new(e));
+    let mut wrapped = 0_usize;
+    for record in stored_records(storage).map_err(storage_err)? {
+        if is_enveloped(&record.value) {
+            continue;
+        }
+        let row = (record.key.clone(), wrap_key(&record.value, Some(kek))?);
+        let as_read = Precondition::unchanged(record.key, record.value);
+        if storage
+            .write_batch_if(&record.realm, &[as_read], &[row], &[])
+            .map_err(storage_err)?
+        {
+            wrapped += 1;
+        }
+    }
+    if wrapped > 0 {
+        tracing::info!(
+            wrapped,
+            "stored identity providers and webhooks are now wrapped under HEARTH_KEK"
+        );
+    }
+    Ok(())
+}
+
 pub fn rotate_key_encryption_key(
     storage: &Arc<dyn StorageEngine>,
     kek: &StorageKek,
@@ -72,7 +119,9 @@ pub fn rotate_key_encryption_key(
 ) -> Result<usize, IdentityError> {
     let storage_err = |e: StorageError| IdentityError::Storage(Box::new(e));
     let mut writes: Vec<(RealmId, Vec<u8>, Vec<u8>)> = Vec::new();
-    for stored in stored_keys(storage.as_ref()).map_err(storage_err)? {
+    let mut all = stored_keys(storage.as_ref()).map_err(storage_err)?;
+    all.extend(stored_records(storage.as_ref()).map_err(storage_err)?);
+    for stored in all {
         if !is_enveloped(&stored.value) || unwrap_key(&stored.value, Some(kek.as_bytes())).is_ok() {
             continue;
         }

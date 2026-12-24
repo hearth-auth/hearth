@@ -1,13 +1,18 @@
 use std::sync::Arc;
 
 use hearth::audit::EmbeddedAuditEngine;
-use hearth::core::{Clock, RealmId};
+use hearth::core::{Clock, IdpId, RealmId, Timestamp};
+use hearth::identity::federation::{AppleConfig, FederationSecret, IdpConfig, IdpKind};
 use hearth::identity::key_encryption::StorageKek;
 use hearth::identity::{
     CreateRealmRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth::webhook::{
+    CreateWebhookRequest, EmbeddedWebhookEngine, UpdateWebhookRequest, WebhookEngine, WebhookQuery,
+    WebhookSubscription,
+};
 
 fn test_kek() -> StorageKek {
     StorageKek::new([0x42_u8; 32])
@@ -407,4 +412,202 @@ async fn enrolled_store_refuses_a_plaintext_mfa_dek() {
         msg.contains("HKEY-envelope") || msg.contains("HKEY-enveloped"),
         "expected an envelope-downgrade refusal, got: {msg}"
     );
+}
+
+const RECORD_SECRETS: [&str; 4] = [
+    "upstream-client-secret",
+    "apple-private-key",
+    "webhook-signing-secret",
+    "another-webhook-secret",
+];
+
+fn webhook_engine(
+    storage: &Arc<dyn StorageEngine>,
+    kek: Option<&StorageKek>,
+) -> EmbeddedWebhookEngine {
+    let clock = Arc::new(hearth::core::SystemClock) as Arc<dyn Clock>;
+    EmbeddedWebhookEngine::new(Arc::clone(storage), clock).with_kek(kek.map(|k| *k.as_bytes()))
+}
+
+fn provider(realm: &RealmId) -> IdpConfig {
+    IdpConfig {
+        id: IdpId::generate(),
+        realm_id: realm.clone(),
+        name: "upstream".to_string(),
+        kind: IdpKind::Oidc,
+        display_name: "Upstream".to_string(),
+        issuer: "https://idp.example".to_string(),
+        authorization_endpoint: "https://idp.example/authorize".to_string(),
+        token_endpoint: "https://idp.example/token".to_string(),
+        userinfo_endpoint: None,
+        jwks_uri: None,
+        scopes: Vec::new(),
+        client_id: "client".to_string(),
+        client_secret: FederationSecret::new("upstream-client-secret".to_string()),
+        claim_mappings: std::collections::BTreeMap::new(),
+        leeway_seconds: 60,
+        sign_authn_requests: false,
+        portal_sign_in: false,
+        want_assertions_signed: false,
+        trust_asserted_email: false,
+        allow_new_users: false,
+        apple: Some(AppleConfig {
+            team_id: "team".to_string(),
+            key_id: "key".to_string(),
+            private_key_pem: FederationSecret::new("apple-private-key".to_string()),
+        }),
+        disabled: false,
+        created_at: Timestamp::from_micros(1),
+        updated_at: Timestamp::from_micros(1),
+    }
+}
+
+fn subscription(webhooks: &EmbeddedWebhookEngine, realm: &RealmId) -> WebhookSubscription {
+    let request = CreateWebhookRequest {
+        realm_id: realm.clone(),
+        url: "https://receiver.example/hook".to_string(),
+        secret: "webhook-signing-secret".to_string(),
+        enabled: true,
+        event_filters: Vec::new(),
+    };
+    webhooks.create(&request).expect("webhook")
+}
+
+fn rows_with_a_clear_secret(storage: &Arc<dyn StorageEngine>, realm: &RealmId) -> Vec<String> {
+    let rows = storage.scan(realm, &[], &[0xff; 8]).expect("scan");
+    rows.iter()
+        .filter(|row| {
+            let value = String::from_utf8_lossy(&row.value);
+            RECORD_SECRETS.iter().any(|secret| value.contains(secret))
+        })
+        .map(|row| String::from_utf8_lossy(&row.key).into_owned())
+        .collect()
+}
+
+fn new_realm(engine: &Arc<dyn IdentityEngine>, name: &str) -> RealmId {
+    let request = CreateRealmRequest {
+        name: name.to_string(),
+        config: None,
+    };
+    engine.create_realm(&request).expect("realm").id().clone()
+}
+
+fn dev_storage(dir: &tempfile::TempDir) -> Arc<dyn StorageEngine> {
+    let config = StorageConfig::dev(dir.path().to_path_buf());
+    Arc::new(EmbeddedStorageEngine::open(config).expect("storage"))
+}
+
+#[test]
+fn no_write_of_a_provider_or_webhook_leaves_its_secret_unwrapped() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = dev_storage(&dir);
+    let engine = make_engine(&storage, Some(test_kek()));
+    let webhooks = webhook_engine(&storage, Some(&test_kek()));
+    let realm = new_realm(&engine, "wrapped");
+    let unwrapped = || rows_with_a_clear_secret(&storage, &realm);
+
+    let (registered, imported) = (provider(&realm), provider(&realm));
+    engine.register_idp(&registered).expect("register");
+    engine
+        .import_identity_provider(&realm, &imported, false)
+        .expect("import");
+    let created = subscription(&webhooks, &realm);
+    let change = UpdateWebhookRequest {
+        url: None,
+        secret: Some("another-webhook-secret".to_string()),
+        enabled: None,
+        event_filters: None,
+    };
+    let updated = webhooks
+        .update(&realm, &created.id, &change)
+        .expect("update");
+    let copied = WebhookSubscription {
+        id: hearth::core::WebhookId::generate(),
+        ..updated.clone()
+    };
+    webhooks.import(&realm, &copied, false).expect("import");
+    assert_eq!(unwrapped(), Vec::<String>::new());
+
+    let read = engine.get_idp(&realm, &registered.id).expect("read");
+    assert_eq!(read.as_ref(), Some(&registered));
+    let exported = engine
+        .export_all_identity_providers(&realm)
+        .expect("export");
+    assert_eq!(exported.len(), 2);
+    let webhook = webhooks.get(&realm, &created.id).expect("read");
+    assert_eq!(webhook.secret, "another-webhook-secret");
+    let listed = webhooks.list(&WebhookQuery {
+        realm_id: realm.clone(),
+        enabled_only: true,
+    });
+    assert_eq!(listed.expect("list").len(), 2);
+
+    engine.disable_idp(&realm, &registered.id).expect("disable");
+    assert_eq!(unwrapped(), Vec::<String>::new());
+}
+
+#[test]
+fn a_start_with_a_kek_wraps_the_providers_and_webhooks_of_an_enrolled_store() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = dev_storage(&dir);
+    let engine = make_engine(&storage, Some(test_kek()));
+    let realm = new_realm(&engine, "older");
+    drop(engine);
+    let config = provider(&realm);
+    let provider_row = format!("fed:idp:{}", config.id.as_uuid()).into_bytes();
+    let clear = serde_json::to_vec(&config).expect("json");
+    storage
+        .put(&realm, &provider_row, &clear)
+        .expect("a row of an earlier version");
+    let created = subscription(&webhook_engine(&storage, None), &realm);
+    assert_eq!(rows_with_a_clear_secret(&storage, &realm).len(), 2);
+
+    let engine = make_engine(&storage, Some(test_kek()));
+
+    assert_eq!(
+        rows_with_a_clear_secret(&storage, &realm),
+        Vec::<String>::new()
+    );
+    let read = engine.get_idp(&realm, &config.id).expect("read");
+    assert_eq!(read, Some(config));
+    let webhooks = webhook_engine(&storage, Some(&test_kek()));
+    let webhook = webhooks.get(&realm, &created.id).expect("read");
+    assert_eq!(webhook.secret, created.secret);
+
+    let first = storage.get(&realm, &provider_row).expect("row");
+    drop(make_engine(&storage, Some(test_kek())));
+    let second = storage.get(&realm, &provider_row).expect("row");
+    assert_eq!(first, second, "a second start writes nothing");
+}
+
+#[test]
+fn the_secret_of_an_old_approval_webhook_leaves_the_realm_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let storage = dev_storage(&dir);
+    let engine = make_engine(&storage, None);
+    let realm = new_realm(&engine, "tool-users");
+    let row = storage
+        .scan(&system_realm_id(), &[], &[0xff; 8])
+        .expect("scan")
+        .into_iter()
+        .find(|row| {
+            row.value.starts_with(b"{")
+                && String::from_utf8_lossy(&row.value).contains("tool-users")
+        })
+        .expect("the realm row");
+    let current = String::from_utf8(row.value).expect("json");
+    let old = current.replacen(
+        r#""config":{"#,
+        r#""config":{"approval_webhook":{"url":"https://a.example","secret":"old-secret"},"#,
+        1,
+    );
+    assert_ne!(old, current, "the row has settings");
+    storage
+        .put(&system_realm_id(), &row.key, old.as_bytes())
+        .expect("a row of an earlier version");
+
+    engine.sweep_approval_requests(&realm).expect("sweep");
+
+    let after = storage.get(&system_realm_id(), &row.key).expect("row");
+    assert_eq!(after, Some(current.into_bytes()));
 }

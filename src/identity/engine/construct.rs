@@ -45,6 +45,9 @@ impl EmbeddedIdentityEngine {
             .as_ref()
             .map(crate::storage::kek::StorageKek::as_bytes);
         Self::enroll_store_in_key_encryption(&storage, kek)?;
+        if let Some(kek) = kek {
+            crate::identity::kek_rotation::wrap_clear_records(storage.as_ref(), kek)?;
+        }
         let signing_key = Arc::new(Self::load_or_persist_global_signing_key(&storage, kek)?);
         let mut engine =
             Self::assemble(storage, clock, config, rbac, audit, dummy_hash, signing_key);

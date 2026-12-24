@@ -41,9 +41,10 @@ pub(crate) fn run_backup_create(
     }
     let storage_config = cli_storage_config(data_dir);
     let storage = Arc::new(open_store(storage_config)?);
+    let kek = resolve_cli_kek(config_path)?;
     let (identity, audit, rbac) = build_all_engines(
         &(Arc::clone(&storage) as Arc<dyn StorageEngine>),
-        resolve_cli_kek(config_path)?,
+        kek.clone(),
     )?;
 
     let out_path = if let Some(p) = output {
@@ -62,7 +63,7 @@ pub(crate) fn run_backup_create(
         Arc::clone(&identity),
         Arc::clone(&audit),
         Arc::clone(&rbac),
-        cli_webhook_engine(&storage),
+        cli_webhook_engine(&storage, kek.as_ref()),
     )
     .snapshot()?;
     let dek = BackupExporter::generate_dek()?;
@@ -521,11 +522,12 @@ pub(crate) fn run_backup_restore(
     let storage = Arc::new(open_store(storage_config)?);
     let compaction = hearth::storage::CompactionWorker::start(Arc::clone(&storage))?;
     let (identity, audit, rbac) = restore_engines(&storage, config_path)?;
+    let webhooks = cli_webhook_engine(&storage, resolve_cli_kek(config_path)?.as_ref());
 
     let page = hearth::core::PageRequest::new(0, 1);
     let holds_no_realm = identity.list_realms(&page)?.total == 0;
 
-    let importer = BackupImporter::new(identity, rbac, audit, cli_webhook_engine(&storage));
+    let importer = BackupImporter::new(identity, rbac, audit, webhooks);
     importer.check_target(&checked, &opts)?;
     if !dry_run && !restore_marker::is_there(data_dir) && holds_no_realm {
         restore_marker::begin(data_dir, &slugs)?;

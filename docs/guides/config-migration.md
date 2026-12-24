@@ -206,11 +206,17 @@ The re-encryption is atomic per KEK (WAL-backed). A crash mid-rotation is safe: 
 
 - the global and realm signing keys, and the retiring keys,
 - the SAML signing keys and the RS256 ID-token keys,
-- per realm: the MFA data key, the DPoP nonce secret and the audit chain key.
+- per realm: the MFA data key, the DPoP nonce secret and the audit chain key,
+- per realm: each identity provider (with its client secret and Apple private key) and each webhook
+  (with its signing secret).
 
-One KEK covers every realm. A rotation wraps each of these keys again under the new KEK. The
-keys keep their values: tokens, the JWKS, SAML metadata, enrolled TOTP factors and the audit
-chain do not change. The rotation needs one restart. It is supported on a single node only:
+One KEK covers every realm. A rotation wraps each of these again under the new KEK. They
+keep their values: tokens, the JWKS, SAML metadata, enrolled TOTP factors, the audit
+chain, provider sign-ins and webhook signatures do not change.
+
+Earlier versions did not wrap identity providers and webhooks. The first start of this version with a
+KEK wraps the ones it finds and logs how many. Backups and copies of the data directory that were made
+before still hold them without this wrap (the store's own encryption covers them). The rotation needs one restart. It is supported on a single node only:
 in cluster mode Hearth refuses to start with `HEARTH_PREVIOUS_KEK` set.
 
 1. Make a backup (see the [Backup guide](./backup.md)).

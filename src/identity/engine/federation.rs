@@ -1,8 +1,11 @@
 use std::sync::Arc;
 
+use zeroize::Zeroizing;
+
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{IdpId, OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
+use crate::identity::key_encryption::{unwrap_key, wrap_key};
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::types::{ExternalIdChange, OrganizationRole, User};
@@ -52,16 +55,35 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
         entries
             .iter()
-            .map(|entry| Self::parse_idp(&entry.value))
+            .map(|entry| self.open_idp(&entry.value))
             .collect()
     }
 }
 
 impl EmbeddedIdentityEngine {
-    fn parse_idp(bytes: &[u8]) -> Result<crate::identity::federation::IdpConfig, IdentityError> {
-        serde_json::from_slice(bytes).map_err(|e| IdentityError::Serialization {
+    fn record_kek(&self) -> Option<&[u8; 32]> {
+        let kek = self.config.key_encryption_key.as_ref();
+        kek.map(crate::storage::kek::StorageKek::as_bytes)
+    }
+
+    fn open_idp(
+        &self,
+        bytes: &[u8],
+    ) -> Result<crate::identity::federation::IdpConfig, IdentityError> {
+        let json = unwrap_key(bytes, self.record_kek())?;
+        serde_json::from_slice(&json).map_err(|e| IdentityError::Serialization {
             reason: e.to_string(),
         })
+    }
+
+    pub(super) fn sealed_idp(
+        &self,
+        config: &crate::identity::federation::IdpConfig,
+    ) -> Result<Vec<u8>, IdentityError> {
+        let json = serde_json::to_vec(config).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        Ok(wrap_key(&Zeroizing::new(json), self.record_kek())?)
     }
 
     pub(super) fn record_link_made(
@@ -90,7 +112,7 @@ impl EmbeddedIdentityEngine {
         let connector = self.row_as_seen(realm_id, keys::encode_idp_key(idp_id))?;
         let held = connector.expected.as_deref();
         let held = held.ok_or(IdentityError::FederationInvalidState)?;
-        let connector_now = Self::parse_idp(held)?;
+        let connector_now = self.open_idp(held)?;
         if connector_now.disabled || connector_now.issuer != issuer {
             return Err(IdentityError::FederationInvalidState);
         }
@@ -205,7 +227,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
         let moved = match before {
             Some(bytes) => {
-                let before = Self::parse_idp(&bytes)?;
+                let before = self.open_idp(&bytes)?;
                 before.issuer != config.issuer || before.kind != config.kind
             }
             None => false,
@@ -218,9 +240,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
                 "the connector points at another issuer: its links to accounts were removed"
             );
         }
-        let bytes = serde_json::to_vec(config).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
+        let bytes = self.sealed_idp(config)?;
         self.record_audit(
             &config.realm_id,
             None,
@@ -250,7 +270,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         else {
             return Ok(None);
         };
-        Ok(Some(Self::parse_idp(&bytes)?).filter(|cfg| !cfg.disabled))
+        Ok(Some(self.open_idp(&bytes)?).filter(|cfg| !cfg.disabled))
     }
 
     fn get_idp_by_name(
@@ -282,9 +302,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         };
         self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Keep)?;
         config.disabled = true;
-        let bytes = serde_json::to_vec(&config).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
+        let bytes = self.sealed_idp(&config)?;
         self.record_audit(
             realm_id,
             None,

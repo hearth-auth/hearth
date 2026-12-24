@@ -471,6 +471,7 @@ impl DelegationEngine for EmbeddedIdentityEngine {
     }
 
     fn sweep_approval_requests(&self, realm_id: &RealmId) -> Result<u64, IdentityError> {
+        self.drop_old_approval_webhook(realm_id)?;
         let mut removed = 0;
         let outbox = keys::approval_webhook_outbox_scan_prefix();
         let pending = keys::approval_request_pending_scan_prefix();

@@ -141,21 +141,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
     ) -> Result<Vec<crate::identity::federation::IdpConfig>, IdentityError> {
-        let prefix = keys::fed_idp_scan_prefix();
-        let end = keys::prefix_end(&prefix);
-        let entries = self
-            .storage
-            .scan(realm_id, &prefix, &end)
-            .map_err(Self::storage_err)?;
-        let mut out = Vec::with_capacity(entries.len());
-        for entry in entries {
-            if let Ok(idp) =
-                serde_json::from_slice::<crate::identity::federation::IdpConfig>(&entry.value)
-            {
-                out.push(idp);
-            }
-        }
-        Ok(out)
+        self.stored_idps(realm_id)
     }
 
     fn import_identity_provider(
@@ -178,9 +164,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
         if exists && !overwrite {
             return Ok(ImportOutcome::Skipped);
         }
-        let bytes = serde_json::to_vec(idp).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
+        let bytes = self.sealed_idp(idp)?;
         self.storage
             .put(realm_id, &key, &bytes)
             .map_err(Self::storage_err)?;
