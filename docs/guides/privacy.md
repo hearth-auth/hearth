@@ -26,6 +26,7 @@ with the owning `RealmId`, except signing keys which live in the **system realm*
 | Search index forward entry | `usr:srch:fwd:{user_uuid_bytes}` | binary | The user's search document number and the set of lowercased 3-character windows (trigrams) of the email and display name. **Derived PII**: removed when the merger applies the user delete |
 | Search index posting block | `usr:srch:p:{trigram}{bucket}` | binary | The document numbers of the users whose email or display name holds the trigram. The key holds one trigram, the value holds no name and no UUID |
 | Search index document map | `usr:srch:doc:{doc_number}` | 16-byte user UUID | Maps a search document number to its user; removed with the forward entry |
+| Search index merge counter | `usr:srch:gen` | 8-byte number | Goes up with every write of the search index merger, so that two mergers cannot overwrite each other; holds no user data |
 
 ### 1.2 Credentials
 

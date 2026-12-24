@@ -196,6 +196,7 @@ const KEY_FAMILIES: &[(&str, Ends)] = &[
     ("usr:sort:", USER),
     ("usr:srch:doc:", USER),
     ("usr:srch:fwd:", USER),
+    ("usr:srch:gen", SETTING),
     ("usr:srch:ob:", Swept("merge_search_outbox")),
     ("usr:srch:p:", USER),
     ("usr:srch:seq", SETTING),

@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Fixed
+
+- A backup of an archived realm whose restore had not finished keeps that the realm was suspended. Before, the realm could come back active.
+- Cluster: a large import or restore no longer makes all nodes refuse requests when the link between the nodes is slow (seen at 100 Mbit/s). The user-search index is now sent between nodes in writes of at most 256 KiB.
+
 ## [4.18.7] — 2026-12-23
 
 ### Security
