@@ -692,6 +692,10 @@ identity_facade! {
             new_email: &str,
             access_generation: uuid::Uuid,
         ) -> Result<String, IdentityError>;
+        fn get_user_by_former_email(
+            realm_id: &RealmId,
+            email: &str,
+        ) -> Result<Option<User>, IdentityError>;
         fn pending_email_change(realm_id: &RealmId, token: &str) -> Result<types::PendingEmailChange, IdentityError>;
         fn confirm_email_change(realm_id: &RealmId, token: &str) -> Result<types::ChangedEmail, IdentityError>;
         fn check_silent_auth_probe(

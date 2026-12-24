@@ -7,6 +7,8 @@ use axum::Json;
 use serde::Deserialize;
 
 use crate::core::{FormSecret, UserId};
+#[cfg(feature = "dev-endpoints")]
+use crate::protocol::dev_accounts;
 
 #[cfg(feature = "dev-endpoints")]
 use super::super::extract_realm_id;
@@ -179,12 +181,7 @@ pub(in crate::protocol::http) struct DevSeedPasswordRequest {
 
 #[cfg(feature = "dev-endpoints")]
 pub(super) async fn dev_seed_system_admin(state: &AppState) -> Option<(String, String)> {
-    crate::protocol::dev_accounts::seed_system_admin(
-        &state.identity,
-        state.rbac.as_ref(),
-        state.clock.now(),
-    )
-    .await
+    dev_accounts::seed_system_admin(&state.identity, state.rbac.as_ref(), state.clock.now()).await
 }
 
 #[cfg(feature = "dev-endpoints")]
@@ -211,7 +208,13 @@ pub(super) async fn dev_system_admin_token(
     proof: crate::identity::MfaProof,
 ) -> Option<String> {
     let sys = crate::identity::keys::system_realm_id();
-    let admin = match state.identity.get_user_by_email(&sys, "admin@hearth.test") {
+    let admin = match dev_accounts::existing_account(
+        &state.identity,
+        &sys,
+        dev_accounts::SYSTEM_ADMIN_EMAIL,
+    )
+    .await
+    {
         Ok(Some(u)) => u,
         Ok(None) => {
             tracing::warn!("dev bootstrap: system admin missing; cannot mint system token");

@@ -480,9 +480,12 @@ async fn existing_dev_realm_admin(
     rid: &crate::core::RealmId,
 ) -> Result<(crate::core::UserId, String), axum::response::Response> {
     let mut totp_secret = String::new();
-    let admin = match state
-        .identity
-        .get_user_by_email(rid, crate::protocol::dev_accounts::DEV_REALM_ADMIN_EMAIL)
+    let admin = match crate::protocol::dev_accounts::existing_account(
+        &state.identity,
+        rid,
+        crate::protocol::dev_accounts::DEV_REALM_ADMIN_EMAIL,
+    )
+    .await
     {
         Ok(Some(u)) => u,
         Ok(None) => {
