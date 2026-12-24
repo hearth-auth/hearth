@@ -1,3 +1,12 @@
+experimental = ["setup-scripts"]
+
+[scripts.setup.without-network]
+command = "scripts/tests-without-network.sh"
+
+[[profile.default.scripts]]
+filter = "all()"
+setup = "without-network"
+
 [profile.default]
 retries = 0
 slow-timeout = { period = "30s", terminate-after = 2 }
@@ -56,10 +65,11 @@ test-group = 'three-node-cluster'
 # cluster-membership-changes 3.5 to 3.7 on real `hearth serve` processes: the
 # 3.5 test watches a joining node wait past the 120 s start-up deadline of a
 # cold cluster, the 3.6 test replaces a node and restarts another, and the 3.7
-# test replaces a node with the `hearth cluster members` CLI. They get 240 s
+# test replaces a node with the `hearth cluster members` CLI. The new-leader
+# tests restart two nodes that each wait 10 s for their turn. They get 240 s
 # (60 s x 4).
 [[profile.default.overrides]]
-filter = 'binary(cluster_serve_admin_status) & test(/joining_node|reports_drift|cli_replaces|burst_of_requests/)'
+filter = 'binary(cluster_serve_admin_status) & test(/joining_node|reports_drift|cli_replaces|burst_of_requests|a_new_leader/)'
 slow-timeout = { period = "60s", terminate-after = 4 }
 
 # The peer message-size tests write several MiB and, for the snapshot case,
@@ -70,8 +80,8 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 filter = 'binary(cluster_peer_message_size)'
 slow-timeout = { period = "30s", terminate-after = 5 }
 
-# The journey heap gate (#445) sends 36,000 journeys through the router in a
-# debug build: about 60 s alone on a 12-core host, about 100 s with five
+# The journey heap gate (#445) sends 48,000 journeys through the router in a
+# debug build: about 80 s alone on a 12-core host, about 135 s with five
 # copies in parallel. It gets 300 s (60 s x 5) for a 4-core runner that also
 # runs the rest of the suite. Its four worker threads stay busy for the whole
 # run, so it takes four of nextest's test slots.

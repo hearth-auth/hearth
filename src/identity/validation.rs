@@ -327,6 +327,13 @@ pub(crate) fn validate_redirect_uri(uri: &str) -> Result<(), IdentityError> {
         reason: "redirect URI must contain a scheme (e.g. https://)".to_string(),
     };
     let (scheme, rest) = uri.split_once(':').ok_or_else(no_scheme)?;
+    if !scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    {
+        return Err(no_scheme());
+    }
     let scheme = scheme.to_ascii_lowercase();
     let has_address =
         rest.starts_with("//") || (rest.starts_with('/') && is_reverse_dns_scheme(&scheme));

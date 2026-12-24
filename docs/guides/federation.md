@@ -433,6 +433,11 @@ Upgrade every node before you use this: an older one keeps the old key until it 
 > assertion that is not individually signed. A Response-level signature alone is not
 > sufficient when `want_assertions_signed: true` — the assertion element itself must carry
 > a valid signature from the configured IdP certificate.
+>
+> The SP metadata always says `WantAssertionsSigned="true"`, so that an IdP that reads it signs
+> each assertion. With `want_assertions_signed: false`, Hearth also accepts an assertion without a
+> signature of its own if the whole Response is signed. An answer without any signature is always
+> refused.
 
 ### Sign-in from the company portal
 
@@ -455,6 +460,24 @@ If the provider's answer says when its session ends (`SessionNotOnOrAfter`), the
 at that time too, or earlier if the realm's own limits say so. Using the session does not move that
 time. An answer whose session is already over is refused. OpenID Connect has no such value, so only
 the realm's limits apply there.
+
+This ends the user's session at Hearth. An app that holds a refresh token goes on working until that
+token's own end. To stop the app at once, unlink the account from the provider or sign the user out
+everywhere.
+
+### When a SAML sign-in fails
+
+The audit log has a `saml_login_failed` event with a `reason`, and the server log has a line with
+the details:
+
+| `reason` | Meaning |
+|---|---|
+| `provider_refused` | The IdP answered that it does not sign the user in. The log line has its status, such as `Requester, InvalidNameIDPolicy`. Look at the application's settings at the IdP. |
+| `parse` | Hearth cannot read the answer. The log line says why: for example, the assertion is encrypted. Turn encryption off at the IdP; TLS protects the answer. |
+| `signature` | The signature is missing or does not fit `idp_certificate_pem`. |
+| `algorithm` | The signature uses an algorithm that Hearth refuses, such as SHA-1. |
+| `issuer`, `audience`, `destination` | `entity_id`, the audience or the ACS URL differs between Hearth and the IdP. |
+| `expired` | The answer is too old, or the clocks differ by more than a minute. |
 
 ### When the provider's certificate expires
 

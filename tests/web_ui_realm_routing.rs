@@ -140,7 +140,7 @@ async fn confirm_with_link_token(
                     "application/x-www-form-urlencoded",
                 )
                 .body(Body::from(format!(
-                    "link_binding={binding}&password=correct-horse-battery-staple"
+                    "link_binding={binding}&password=quartz-lantern-4717-meadow-orbit"
                 )))
                 .expect("build POST request"),
         )
@@ -276,7 +276,7 @@ async fn login_does_not_walk_realms() {
                 email: "u@example.com".to_string(),
                 display_name: "U".to_string(),
                 password: CleartextPassword::from_string(
-                    "correct-horse-battery-staple".to_string(),
+                    "quartz-lantern-4717-meadow-orbit".to_string(),
                 ),
                 client_ip: None,
                 invitation_token: None,
@@ -288,7 +288,7 @@ async fn login_does_not_walk_realms() {
     rig.identity
         .verify_email_token_from(
             beta.id(),
-            &user.verification_token,
+            user.verification_token.as_deref().expect("token"),
             hearth::identity::VerificationOrigin::SameBrowser,
         )
         .expect("verify");
@@ -296,7 +296,7 @@ async fn login_does_not_walk_realms() {
     let status = post_form(
         &rig.app,
         "/ui/login",
-        "email=u%40example.com&password=correct-horse-battery-staple",
+        "email=u%40example.com&password=quartz-lantern-4717-meadow-orbit",
     )
     .await;
     assert_ne!(
@@ -324,7 +324,7 @@ async fn verify_email_respects_path_realm() {
                 email: "verify@example.com".to_string(),
                 display_name: "V".to_string(),
                 password: CleartextPassword::from_string(
-                    "correct-horse-battery-staple".to_string(),
+                    "quartz-lantern-4717-meadow-orbit".to_string(),
                 ),
                 client_ip: None,
                 invitation_token: None,
@@ -337,7 +337,7 @@ async fn verify_email_respects_path_realm() {
     let (status, _) = confirm_with_link_token(
         &rig.app,
         "/ui/realms/beta/verify-email",
-        &resp.verification_token,
+        resp.verification_token.as_deref().expect("token"),
     )
     .await;
     assert!(
@@ -348,7 +348,7 @@ async fn verify_email_respects_path_realm() {
     let (status, _) = confirm_with_link_token(
         &rig.app,
         "/ui/realms/alpha/verify-email",
-        &resp.verification_token,
+        resp.verification_token.as_deref().expect("token"),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "alpha verify should succeed");

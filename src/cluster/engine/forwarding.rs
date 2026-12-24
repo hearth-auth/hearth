@@ -5,13 +5,15 @@ use openraft::metrics::WaitError;
 use openraft::raft::ClientWriteResponse;
 use tracing::warn;
 
-use crate::cluster::network::ForwardFailure;
+use crate::cluster::network::{ForwardFailure, ForwardedCall};
 use crate::cluster::types::{
-    FollowerStamp, ForwardDeadline, ForwardedWriteOutcome, HearthLogResponse, HearthRaftConfig,
-    RaftCommand,
+    FollowerStamp, ForwardDeadline, ForwardedWrite, ForwardedWriteOutcome, HearthLogResponse,
+    HearthRaftConfig, RaftCommand,
 };
 use crate::cluster::wire::{self, MAX_COMMAND_BYTES};
+use crate::core::RealmId;
 use crate::metrics::ForwardedWriteOutcomeLabel;
+use crate::storage::{InTimeWrite, RowWrite, StorageError};
 
 use super::{ClusterEngine, ClusterError, Forwarding, FORWARD_GRACE};
 
@@ -38,13 +40,12 @@ enum ForwardAttempt {
     TooLate,
     Failed(ClusterError),
 }
-
 struct PlaceInFlight<'a> {
     _permit: Option<tokio::sync::SemaphorePermit<'a>>,
     deadline: tokio::time::Instant,
 }
 
-const MAX_ROUTING_ROUNDS: usize = 4;
+pub(super) const MAX_ROUTING_ROUNDS: usize = 4;
 impl ClusterEngine {
     pub(super) async fn propose(&self, cmd: RaftCommand) -> Result<(), ClusterError> {
         self.propose_with_response(cmd).await.map(|_| ())
@@ -58,6 +59,7 @@ impl ClusterEngine {
             ClusterError::Raft("propose called on single-node engine".to_string())
         })?;
         check_command_size(&cmd)?;
+        let ends_access = crate::storage::is_ending_access();
         let deadline = tokio::time::Instant::now() + self.write_timeout + FORWARD_GRACE;
         let mut forwards = 0_u8;
         let mut refused_by: Option<u64> = None;
@@ -71,7 +73,10 @@ impl ClusterEngine {
                 });
             }
             let place = self.place_in_flight().await?;
-            let hint = match self.propose_local(raft, cmd.clone(), place).await {
+            let hint = match self
+                .propose_local(raft, cmd.clone(), ends_access, place)
+                .await
+            {
                 Ok(resp) => return Ok(resp.data),
                 Err(LocalProposal::NotLeader(hint)) => hint,
                 Err(LocalProposal::Failed(e)) => return Err(e),
@@ -93,8 +98,12 @@ impl ClusterEngine {
                 continue;
             };
             let leader_addr = self.node_addr(leader);
+            let write = ForwardedWrite {
+                command: &cmd,
+                ends_access,
+            };
             match self
-                .forward_once(forwarding, (leader, stamp), &leader_addr, &cmd, deadline)
+                .forward_once(forwarding, (leader, stamp), &leader_addr, &write, deadline)
                 .await
             {
                 ForwardAttempt::Committed {
@@ -130,6 +139,41 @@ impl ClusterEngine {
         })
     }
 
+    pub(super) async fn write_batch_in_time(
+        &self,
+        realm_id: &RealmId,
+        rows: RowWrite<'_>,
+        in_time: &(dyn Fn() -> bool + Sync),
+    ) -> Result<InTimeWrite, ClusterError> {
+        let not_leader = || ClusterError::NotLeader {
+            leader_addr: self.current_leader_addr(),
+        };
+        let raft = self.raft.as_ref().ok_or_else(not_leader)?;
+        let ends_access = crate::storage::is_ending_access();
+        let mut cmd = RaftCommand::WriteBatchIf {
+            leader_timestamp: self.leader_timestamp_now(),
+            realm: realm_id.clone(),
+            conditions: rows.conditions.to_vec(),
+            puts: rows.puts.to_vec(),
+            deletes: rows.deletes.to_vec(),
+        };
+        check_command_size(&cmd)?;
+        if self.is_stepping_down() {
+            return Err(not_leader());
+        }
+        let place = self.place_in_flight().await?;
+        cmd = cmd.restamped(self.leader_timestamp_now());
+        if !in_time() {
+            return Ok(InTimeWrite::TooLate);
+        }
+        match self.propose_local(raft, cmd, ends_access, place).await {
+            Ok(resp) if resp.data.success => Ok(InTimeWrite::Written),
+            Ok(_) => Ok(InTimeWrite::ConditionUnmet),
+            Err(LocalProposal::NotLeader(_)) => Err(not_leader()),
+            Err(LocalProposal::Failed(e)) => Err(e),
+        }
+    }
+
     async fn place_in_flight(&self) -> Result<PlaceInFlight<'_>, ClusterError> {
         let deadline = tokio::time::Instant::now() + self.write_timeout;
         let permit = match self.forwarding.as_ref() {
@@ -155,8 +199,15 @@ impl ClusterEngine {
         &self,
         raft: &openraft::Raft<HearthRaftConfig>,
         cmd: RaftCommand,
+        ends_access: bool,
         place: PlaceInFlight<'_>,
     ) -> Result<ClientWriteResponse<HearthRaftConfig>, LocalProposal> {
+        let leads = raft.metrics().borrow().current_leader == self.self_node_id;
+        if leads && !ends_access && cmd.stores_data() {
+            self.inner
+                .refuse_if_disk_full()
+                .map_err(|e| LocalProposal::Failed(ClusterError::Storage(e)))?;
+        }
         let log_cuts = || {
             self.forwarding
                 .as_ref()
@@ -190,7 +241,7 @@ impl ClusterEngine {
         })
     }
 
-    async fn await_leader(
+    pub(super) async fn await_leader(
         &self,
         raft: &openraft::Raft<HearthRaftConfig>,
         exclude: Option<u64>,
@@ -212,7 +263,10 @@ impl ClusterEngine {
         }
     }
 
-    async fn await_cluster_id(&self, deadline: tokio::time::Instant) -> Result<(), ClusterError> {
+    pub(super) async fn await_cluster_id(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), ClusterError> {
         let Some(identity) = self.cluster_identity.as_ref() else {
             return Ok(());
         };
@@ -246,7 +300,7 @@ impl ClusterEngine {
         forwarding: &Forwarding,
         (leader, leader_stamp): (u64, FollowerStamp),
         leader_addr: &str,
-        cmd: &RaftCommand,
+        write: &ForwardedWrite<&RaftCommand>,
         deadline: tokio::time::Instant,
     ) -> ForwardAttempt {
         let (attempt, label) = self
@@ -254,7 +308,7 @@ impl ClusterEngine {
                 forwarding,
                 (leader, leader_stamp),
                 leader_addr,
-                cmd,
+                write,
                 deadline,
             )
             .await;
@@ -269,11 +323,11 @@ impl ClusterEngine {
         forwarding: &Forwarding,
         (leader, leader_stamp): (u64, FollowerStamp),
         leader_addr: &str,
-        cmd: &RaftCommand,
+        write: &ForwardedWrite<&RaftCommand>,
         deadline: tokio::time::Instant,
     ) -> (ForwardAttempt, Option<ForwardedWriteOutcomeLabel>) {
         use ForwardedWriteOutcomeLabel as L;
-        let payload = match wire::encode(cmd) {
+        let payload = match wire::encode(write) {
             Ok(p) => p,
             Err(e) => {
                 return (
@@ -294,6 +348,7 @@ impl ClusterEngine {
         let answer = match forwarding
             .client
             .forward(
+                ForwardedCall::Write,
                 leader,
                 leader_addr,
                 payload,
@@ -350,6 +405,10 @@ impl ClusterEngine {
                 }),
                 Some(L::Busy),
             ),
+            Ok(ForwardedWriteOutcome::DiskFull) => (
+                ForwardAttempt::Failed(ClusterError::Storage(StorageError::DiskFull)),
+                Some(L::Rejected),
+            ),
             Ok(ForwardedWriteOutcome::Rejected { reason }) => (
                 ForwardAttempt::Failed(ClusterError::ForwardRejected {
                     leader_addr: leader_addr.to_string(),
@@ -367,7 +426,7 @@ impl ClusterEngine {
         }
     }
 
-    async fn await_applied(
+    pub(super) async fn await_applied(
         &self,
         raft: &openraft::Raft<HearthRaftConfig>,
         log_index: u64,
@@ -406,14 +465,14 @@ impl ClusterEngine {
         let Ok(_permit) = forwarding.permits.try_acquire() else {
             return ForwardedWriteOutcome::Busy;
         };
-        let Ok(cmd) = wire::decode::<RaftCommand>(payload) else {
+        let Ok(write) = wire::decode::<ForwardedWrite<RaftCommand>>(payload) else {
             return ForwardedWriteOutcome::Rejected {
                 reason: "the forwarded command could not be decoded (are all nodes on the same \
                          Hearth build?)"
                     .to_string(),
             };
         };
-        if let Err(e) = check_command_size(&cmd) {
+        if let Err(e) = check_command_size(&write.command) {
             return ForwardedWriteOutcome::Rejected {
                 reason: e.to_string(),
             };
@@ -424,13 +483,16 @@ impl ClusterEngine {
         let Ok(place) = self.place_in_flight().await else {
             return ForwardedWriteOutcome::Busy;
         };
-        let cmd = cmd.restamped(self.leader_timestamp_now());
+        let cmd = write.command.restamped(self.leader_timestamp_now());
         if !gate.in_time(deadline) {
             warn!("a forwarded write arrived too late to be proposed; it was not written");
             crate::metrics::metrics().record_forwarded_write(ForwardedWriteOutcomeLabel::TooLate);
             return ForwardedWriteOutcome::TooLate;
         }
-        match self.propose_local(raft, cmd, place).await {
+        match self
+            .propose_local(raft, cmd, write.ends_access, place)
+            .await
+        {
             Ok(resp) => ForwardedWriteOutcome::Committed {
                 log_index: resp.log_id.index,
                 response: resp.data,
@@ -438,6 +500,9 @@ impl ClusterEngine {
             Err(LocalProposal::NotLeader(leader_id)) => ForwardedWriteOutcome::NotLeader {
                 leader_id: leader_id.filter(|l| Some(*l) != self.self_node_id),
             },
+            Err(LocalProposal::Failed(ClusterError::Storage(StorageError::DiskFull))) => {
+                ForwardedWriteOutcome::DiskFull
+            }
             Err(LocalProposal::Failed(e)) => ForwardedWriteOutcome::Unknown {
                 reason: e.to_string(),
             },

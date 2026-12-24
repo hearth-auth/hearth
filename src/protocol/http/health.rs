@@ -6,6 +6,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 
 use super::AppState;
+use crate::cluster::{CONFIG_DIFFERS_WAY_OUT, SETTINGS_DIFFER_WAY_OUT};
 
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::get;
@@ -33,12 +34,23 @@ async fn readyz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 
     if let Some(reason) = state.cluster.as_ref().and_then(|c| c.not_ready_reason()) {
         let storage = if healthy { "ok" } else { "unavailable" };
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({
-                "status": "not_ready", "storage": storage, "cluster": reason
-            })),
-        );
+        let mut answer = serde_json::json!({
+            "status": "not_ready", "storage": storage, "cluster": reason
+        });
+        if reason == "config_differs" {
+            let settings = state
+                .cluster
+                .as_ref()
+                .map(|c| c.settings_differ().not_ready);
+            let settings = settings.unwrap_or_default();
+            if settings.is_empty() {
+                answer["way_out"] = CONFIG_DIFFERS_WAY_OUT.into();
+            } else {
+                answer["way_out"] = SETTINGS_DIFFER_WAY_OUT.into();
+                answer["settings"] = serde_json::json!(settings);
+            }
+        }
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(answer));
     }
 
     if !healthy {
@@ -48,10 +60,13 @@ async fn readyz(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         );
     }
 
-    (
-        StatusCode::OK,
-        Json(serde_json::json!({"status": "ready", "storage": "ok"})),
-    )
+    let disk_full = state.identity.is_disk_full().await.unwrap_or(false);
+    let storage = if disk_full { "disk_full" } else { "ok" };
+    let mut answer = serde_json::json!({"status": "ready", "storage": storage});
+    if !state.config_status.is_applied() {
+        answer["config"] = "not_applied".into();
+    }
+    (StatusCode::OK, Json(answer))
 }
 
 async fn metrics_handler(

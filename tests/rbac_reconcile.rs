@@ -406,11 +406,20 @@ async fn a_role_that_left_the_file_and_was_changed_by_hand_is_not_taken_over() {
 }
 
 #[tokio::test]
-async fn the_file_may_extend_a_built_in_role_of_a_new_realm() {
+async fn the_file_cannot_change_a_built_in_role() {
     let h = common::TestHarness::in_process().await.unwrap();
     let realm = RealmId::generate();
     h.rbac().seed_realm(&realm).unwrap();
-    let mut member = cashier(&["till.open"], &[]);
-    member.name = "realm.member".to_string();
-    h.rbac().reconcile_roles(&realm, &[member]).unwrap();
+    for name in ["realm.admin", "realm.member", "org.owner"] {
+        let stored = || h.rbac().get_role_by_name(&realm, name).unwrap();
+        let before = stored();
+        let mut role = cashier(&["till.open"], &[]);
+        role.name = name.to_string();
+
+        let refused = h.rbac().reconcile_roles(&realm, &[role]);
+
+        let message = refused.expect_err("a built-in role").to_string();
+        assert!(message.contains(name), "{message}");
+        assert_eq!(stored(), before);
+    }
 }

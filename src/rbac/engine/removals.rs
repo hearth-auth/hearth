@@ -24,6 +24,7 @@ impl RemovalEngine for EmbeddedRbacEngine {
         removal: &AccessRemoval,
         turn: Option<&OperatorTurn>,
     ) -> Result<(), RbacError> {
+        let _ending = crate::storage::ending_access();
         let deletes = match removal {
             AccessRemoval::Assignment(id) => self.assignment_rows(realm_id, id)?,
             AccessRemoval::Permission(user, permission, scope) => {
@@ -98,7 +99,7 @@ impl EmbeddedRbacEngine {
         Ok(rows)
     }
 
-    fn user_permission_keys(
+    pub(super) fn user_permission_keys(
         realm_id: &RealmId,
         user_id: &UserId,
         permission: &Permission,

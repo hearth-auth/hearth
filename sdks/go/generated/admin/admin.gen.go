@@ -1074,6 +1074,23 @@ type IdentityAdminServiceListRealmsParams struct {
 	Limit  *int64  `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// AdminMoveRealmUsersJSONBody defines parameters for AdminMoveRealmUsers.
+type AdminMoveRealmUsersJSONBody struct {
+	// After `next` of the previous answer
+	After *openapi_types.UUID `json:"after,omitempty"`
+
+	// Copy Leave the users in the source realm
+	Copy *bool `json:"copy,omitempty"`
+
+	// Destination The realm that gets the users
+	Destination string `json:"destination"`
+	Limit       *int   `json:"limit,omitempty"`
+
+	// SkipExisting Go on without users whose address or ID exists in the destination realm, instead of refusing
+	SkipExisting         *bool `json:"skip_existing,omitempty"`
+	WithoutOrganizations *bool `json:"without_organizations,omitempty"`
+}
+
 // AdminReplaceSamlKeyParams defines parameters for AdminReplaceSamlKey.
 type AdminReplaceSamlKeyParams struct {
 	Step AdminReplaceSamlKeyParamsStep `form:"step" json:"step"`
@@ -1201,6 +1218,9 @@ type AdminUpdateOrganizationJSONRequestBody = AdminUpdateOrganizationRequest
 
 // AdminAddAdditionalRoleJSONRequestBody defines body for AdminAddAdditionalRole for application/json ContentType.
 type AdminAddAdditionalRoleJSONRequestBody = AdminAddAdditionalRoleRequest
+
+// AdminMoveRealmUsersJSONRequestBody defines body for AdminMoveRealmUsers for application/json ContentType.
+type AdminMoveRealmUsersJSONRequestBody AdminMoveRealmUsersJSONBody
 
 // AdminPatchUserRequiredActionsJSONRequestBody defines body for AdminPatchUserRequiredActions for application/json ContentType.
 type AdminPatchUserRequiredActionsJSONRequestBody = AdminPatchUserRequiredActionsJSONBody
@@ -1513,7 +1533,7 @@ type ClientInterface interface {
 
 	// AdminClusterStatus Raft cluster status
 	//
-	// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters.
+	// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters. config_not_applied lists the realms and parts of hearth.yaml that could not be applied; it is empty when the file is applied. config_differs is null, or says what to do when this node's file is not the one that the cluster applied. settings_not_ready names the settings that do not fit the other nodes and keep this node not ready. settings_differ names the other settings that differ from the leader's file. No value is shown.
 	//
 	// Corresponds with GET /admin/cluster/status (the `AdminClusterStatus` operationId).
 	AdminClusterStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1721,6 +1741,24 @@ type ClientInterface interface {
 	//
 	// Corresponds with GET /admin/realms/{id}/email-templates/{kind} (the `AdminGetRealmEmailTemplate` operationId).
 	AdminGetRealmEmailTemplate(ctx context.Context, id string, kind string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminMoveRealmUsersWithBody Move or copy users of a realm to another realm
+	//
+	// One round of at most 100 users; send `next` of the answer as `after` until it is null. A move needs a source realm that is suspended or archived, and deletes each user there once the account and its access are in the destination realm. Caller must be a system-realm admin (`hearth.realm.admin` or `hearth.admin`, with `X-Realm-ID` set to the system realm). A cluster refuses it.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /admin/realms/{id}/move-users (the `AdminMoveRealmUsers` operationId).
+	AdminMoveRealmUsersWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminMoveRealmUsers Move or copy users of a realm to another realm
+	//
+	// One round of at most 100 users; send `next` of the answer as `after` until it is null. A move needs a source realm that is suspended or archived, and deletes each user there once the account and its access are in the destination realm. Caller must be a system-realm admin (`hearth.realm.admin` or `hearth.admin`, with `X-Realm-ID` set to the system realm). A cluster refuses it.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /admin/realms/{id}/move-users (the `AdminMoveRealmUsers` operationId).
+	AdminMoveRealmUsers(ctx context.Context, id string, body AdminMoveRealmUsersJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminReplaceSamlKey Replace the realm's SAML signing key
 	//
@@ -2352,7 +2390,7 @@ func (c *Client) AdminClusterReplaceMember(ctx context.Context, nodeId int64, bo
 
 // AdminClusterStatus Raft cluster status
 //
-// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters.
+// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters. config_not_applied lists the realms and parts of hearth.yaml that could not be applied; it is empty when the file is applied. config_differs is null, or says what to do when this node's file is not the one that the cluster applied. settings_not_ready names the settings that do not fit the other nodes and keep this node not ready. settings_differ names the other settings that differ from the leader's file. No value is shown.
 //
 // Corresponds with GET /admin/cluster/status (the `AdminClusterStatus` operationId).
 func (c *Client) AdminClusterStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -2871,6 +2909,44 @@ func (c *Client) AdminListRealmEmailTemplates(ctx context.Context, id string, re
 // Corresponds with GET /admin/realms/{id}/email-templates/{kind} (the `AdminGetRealmEmailTemplate` operationId).
 func (c *Client) AdminGetRealmEmailTemplate(ctx context.Context, id string, kind string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAdminGetRealmEmailTemplateRequest(c.Server, id, kind)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminMoveRealmUsersWithBody Move or copy users of a realm to another realm
+//
+// One round of at most 100 users; send `next` of the answer as `after` until it is null. A move needs a source realm that is suspended or archived, and deletes each user there once the account and its access are in the destination realm. Caller must be a system-realm admin (`hearth.realm.admin` or `hearth.admin`, with `X-Realm-ID` set to the system realm). A cluster refuses it.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /admin/realms/{id}/move-users (the `AdminMoveRealmUsers` operationId).
+func (c *Client) AdminMoveRealmUsersWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminMoveRealmUsersRequestWithBody(c.Server, id, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminMoveRealmUsers Move or copy users of a realm to another realm
+//
+// One round of at most 100 users; send `next` of the answer as `after` until it is null. A move needs a source realm that is suspended or archived, and deletes each user there once the account and its access are in the destination realm. Caller must be a system-realm admin (`hearth.realm.admin` or `hearth.admin`, with `X-Realm-ID` set to the system realm). A cluster refuses it.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /admin/realms/{id}/move-users (the `AdminMoveRealmUsers` operationId).
+func (c *Client) AdminMoveRealmUsers(ctx context.Context, id string, body AdminMoveRealmUsersJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminMoveRealmUsersRequest(c.Server, id, body)
 	if err != nil {
 		return nil, err
 	}
@@ -5432,6 +5508,53 @@ func NewAdminGetRealmEmailTemplateRequest(server string, id string, kind string)
 	return req, nil
 }
 
+// NewAdminMoveRealmUsersRequest calls the generic AdminMoveRealmUsers builder with application/json body
+func NewAdminMoveRealmUsersRequest(server string, id string, body AdminMoveRealmUsersJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAdminMoveRealmUsersRequestWithBody(server, id, "application/json", bodyReader)
+}
+
+// NewAdminMoveRealmUsersRequestWithBody constructs an http.Request for the AdminMoveRealmUsers method, with any body, and a specified content type
+func NewAdminMoveRealmUsersRequestWithBody(server string, id string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/realms/%s/move-users", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewAdminReplaceSamlKeyRequest constructs an http.Request for the AdminReplaceSamlKey method
 func NewAdminReplaceSamlKeyRequest(server string, id string, params *AdminReplaceSamlKeyParams) (*http.Request, error) {
 	var err error
@@ -7290,7 +7413,7 @@ type ClientWithResponsesInterface interface {
 
 	// AdminClusterStatusWithResponse Raft cluster status
 	//
-	// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters.
+	// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters. config_not_applied lists the realms and parts of hearth.yaml that could not be applied; it is empty when the file is applied. config_differs is null, or says what to do when this node's file is not the one that the cluster applied. settings_not_ready names the settings that do not fit the other nodes and keep this node not ready. settings_differ names the other settings that differ from the leader's file. No value is shown.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -7538,6 +7661,24 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with GET /admin/realms/{id}/email-templates/{kind} (the `AdminGetRealmEmailTemplate` operationId).
 	AdminGetRealmEmailTemplateWithResponse(ctx context.Context, id string, kind string, reqEditors ...RequestEditorFn) (*AdminGetRealmEmailTemplateResponse, error)
+
+	// AdminMoveRealmUsersWithBodyWithResponse Move or copy users of a realm to another realm
+	//
+	// One round of at most 100 users; send `next` of the answer as `after` until it is null. A move needs a source realm that is suspended or archived, and deletes each user there once the account and its access are in the destination realm. Caller must be a system-realm admin (`hearth.realm.admin` or `hearth.admin`, with `X-Realm-ID` set to the system realm). A cluster refuses it.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/realms/{id}/move-users (the `AdminMoveRealmUsers` operationId).
+	AdminMoveRealmUsersWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminMoveRealmUsersResponse, error)
+
+	// AdminMoveRealmUsersWithResponse Move or copy users of a realm to another realm
+	//
+	// One round of at most 100 users; send `next` of the answer as `after` until it is null. A move needs a source realm that is suspended or archived, and deletes each user there once the account and its access are in the destination realm. Caller must be a system-realm admin (`hearth.realm.admin` or `hearth.admin`, with `X-Realm-ID` set to the system realm). A cluster refuses it.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/realms/{id}/move-users (the `AdminMoveRealmUsers` operationId).
+	AdminMoveRealmUsersWithResponse(ctx context.Context, id string, body AdminMoveRealmUsersJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminMoveRealmUsersResponse, error)
 
 	// AdminReplaceSamlKeyWithResponse Replace the realm's SAML signing key
 	//
@@ -9852,6 +9993,63 @@ func (r AdminGetRealmEmailTemplateResponse) ContentType() string {
 	return ""
 }
 
+type AdminMoveRealmUsersResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		Done int `json:"done"`
+
+		// Left Users who stay in the source realm, each with the reason
+		Left          []string            `json:"left"`
+		Next          *openapi_types.UUID `json:"next"`
+		NotCopied     []string            `json:"not_copied"`
+		Organizations []string            `json:"organizations"`
+	}
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminMoveRealmUsersResponse) GetJSON200() *struct {
+	Done int `json:"done"`
+
+	// Left Users who stay in the source realm, each with the reason
+	Left          []string            `json:"left"`
+	Next          *openapi_types.UUID `json:"next"`
+	NotCopied     []string            `json:"not_copied"`
+	Organizations []string            `json:"organizations"`
+} {
+	return r.JSON200
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminMoveRealmUsersResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminMoveRealmUsersResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminMoveRealmUsersResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminMoveRealmUsersResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type AdminReplaceSamlKeyResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -11503,7 +11701,7 @@ func (c *ClientWithResponses) AdminClusterReplaceMemberWithResponse(ctx context.
 
 // AdminClusterStatusWithResponse Raft cluster status
 //
-// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters.
+// This node's role, term, last applied index and peers. peers_drift is true when this node's cluster.peers names other voters than its Raft membership; update the file so a cold re-bootstrap uses the current voters. config_not_applied lists the realms and parts of hearth.yaml that could not be applied; it is empty when the file is applied. config_differs is null, or says what to do when this node's file is not the one that the cluster applied. settings_not_ready names the settings that do not fit the other nodes and keep this node not ready. settings_differ names the other settings that differ from the leader's file. No value is shown.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -11942,6 +12140,36 @@ func (c *ClientWithResponses) AdminGetRealmEmailTemplateWithResponse(ctx context
 		return nil, err
 	}
 	return ParseAdminGetRealmEmailTemplateResponse(rsp)
+}
+
+// AdminMoveRealmUsersWithBodyWithResponse Move or copy users of a realm to another realm
+//
+// One round of at most 100 users; send `next` of the answer as `after` until it is null. A move needs a source realm that is suspended or archived, and deletes each user there once the account and its access are in the destination realm. Caller must be a system-realm admin (`hearth.realm.admin` or `hearth.admin`, with `X-Realm-ID` set to the system realm). A cluster refuses it.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/realms/{id}/move-users (the `AdminMoveRealmUsers` operationId).
+func (c *ClientWithResponses) AdminMoveRealmUsersWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminMoveRealmUsersResponse, error) {
+	rsp, err := c.AdminMoveRealmUsersWithBody(ctx, id, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminMoveRealmUsersResponse(rsp)
+}
+
+// AdminMoveRealmUsersWithResponse Move or copy users of a realm to another realm
+//
+// One round of at most 100 users; send `next` of the answer as `after` until it is null. A move needs a source realm that is suspended or archived, and deletes each user there once the account and its access are in the destination realm. Caller must be a system-realm admin (`hearth.realm.admin` or `hearth.admin`, with `X-Realm-ID` set to the system realm). A cluster refuses it.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/realms/{id}/move-users (the `AdminMoveRealmUsers` operationId).
+func (c *ClientWithResponses) AdminMoveRealmUsersWithResponse(ctx context.Context, id string, body AdminMoveRealmUsersJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminMoveRealmUsersResponse, error) {
+	rsp, err := c.AdminMoveRealmUsers(ctx, id, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminMoveRealmUsersResponse(rsp)
 }
 
 // AdminReplaceSamlKeyWithResponse Replace the realm's SAML signing key
@@ -13842,6 +14070,49 @@ func ParseAdminGetRealmEmailTemplateResponse(rsp *http.Response) (*AdminGetRealm
 	response := &AdminGetRealmEmailTemplateResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseAdminMoveRealmUsersResponse parses an HTTP response from a AdminMoveRealmUsersWithResponse call
+func ParseAdminMoveRealmUsersResponse(rsp *http.Response) (*AdminMoveRealmUsersResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminMoveRealmUsersResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Done int `json:"done"`
+
+			// Left Users who stay in the source realm, each with the reason
+			Left          []string            `json:"left"`
+			Next          *openapi_types.UUID `json:"next"`
+			NotCopied     []string            `json:"not_copied"`
+			Organizations []string            `json:"organizations"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case rsp.StatusCode == 403:
+		break // No content-type
+
+	case rsp.StatusCode == 404:
+		break // No content-type
+
+	case rsp.StatusCode == 409:
+		break // No content-type
+
 	}
 
 	return response, nil

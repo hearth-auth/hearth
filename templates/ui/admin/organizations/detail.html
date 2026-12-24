@@ -63,7 +63,7 @@
     <li>
       <a href="/ui/admin/realms/{{ realm_name }}/organizations/{{ org.id().as_uuid() }}?tab=invitations"
          class="inline-flex items-center gap-1 rounded-t border-b-2 px-3 py-2 font-medium {% if active_subtab == "invitations" %}border-ht-content-brand text-ht-content-primary{% else %}border-transparent text-ht-content-muted hover:text-ht-content-primary{% endif %}">
-        Invitations <span class="ml-1 rounded-full bg-ht-surface-base px-1.5 py-0.5 text-xs text-ht-content-muted">{{ invitations.len() }}</span>
+        Invitations <span class="ml-1 rounded-full bg-ht-surface-base px-1.5 py-0.5 text-xs text-ht-content-muted">{{ invitation_count }}</span>
       </a>
     </li>
     <li>
@@ -182,6 +182,7 @@
     </tbody>
     {% endif %}
   </table>
+  {% include "ui/admin/_pagination.html" %}
 </div>
 
 {% endif %}
@@ -230,7 +231,7 @@
           {% if inv.status()|fmt("{:?}") == "Pending" %}
           <div class="flex items-center justify-end gap-2">
             <form method="post"
-                  action="/ui/admin/realms/{{ realm_name }}/organizations/{{ org.id().as_uuid() }}/invitations/{{ inv.id().as_uuid() }}/resend"
+                  action="/ui/admin/realms/{{ realm_name }}/organizations/{{ org.id().as_uuid() }}/invitations/{{ inv.id().as_uuid() }}/resend?page={{ pagination.current_page }}&amp;per_page={{ pagination.per_page }}"
                   class="inline">
               {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
               <button type="submit"
@@ -239,7 +240,7 @@
               </button>
             </form>
             <form method="post"
-                  action="/ui/admin/realms/{{ realm_name }}/organizations/{{ org.id().as_uuid() }}/invitations/{{ inv.id().as_uuid() }}/revoke"
+                  action="/ui/admin/realms/{{ realm_name }}/organizations/{{ org.id().as_uuid() }}/invitations/{{ inv.id().as_uuid() }}/revoke?page={{ pagination.current_page }}&amp;per_page={{ pagination.per_page }}"
                   class="inline">
               {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
               <button type="submit"
@@ -258,6 +259,7 @@
       {% endif %}
     </tbody>
   </table>
+  {% include "ui/admin/_pagination.html" %}
 
   {# Invite-by-email — always visible. Admins need to see the form without
      a disclosure hop when managing pending invites; hiding it behind a
@@ -266,7 +268,7 @@
     <h3 class="text-sm font-semibold text-ht-content-primary">Invite by email</h3>
     <p class="mt-1 text-xs text-ht-content-muted">Sends a link that creates an account on first sign-in if the email isn't registered yet.</p>
     <form method="post"
-          action="/ui/admin/realms/{{ realm_name }}/organizations/{{ org.id().as_uuid() }}/invite"
+          action="/ui/admin/realms/{{ realm_name }}/organizations/{{ org.id().as_uuid() }}/invite?page={{ pagination.current_page }}&amp;per_page={{ pagination.per_page }}"
           class="mt-3 flex flex-wrap items-end gap-3">
       {% match csrf %}
         {% when Some with (token) %}
@@ -306,7 +308,7 @@
   <p class="mt-1 text-sm text-ht-content-secondary">
     Deleting this organization permanently removes
     <strong class="text-ht-content-primary">{{ member_count }} member{% if member_count != 1 %}s{% endif %}</strong>,
-    <strong class="text-ht-content-primary">{{ invitations.len() }} invitation{% if invitations.len() != 1 %}s{% endif %}</strong>,
+    <strong class="text-ht-content-primary">{{ invitation_count }} invitation{% if invitation_count != 1 %}s{% endif %}</strong>,
     and all RBAC role assignments scoped to this org. The slug
     <code class="rounded-sm bg-ht-surface-base px-1 font-mono text-ht-content-primary">{{ org.slug() }}</code>
     becomes available for re-registration immediately.
@@ -323,7 +325,7 @@
     <p class="mt-2 text-sm text-ht-content-secondary">
       This will permanently delete <strong class="text-ht-content-primary">{{ org.name() }}</strong>,
       its <strong class="text-ht-content-primary">{{ member_count }} member{% if member_count != 1 %}s{% endif %}</strong>,
-      and <strong class="text-ht-content-primary">{{ invitations.len() }} invitation{% if invitations.len() != 1 %}s{% endif %}</strong>.
+      and <strong class="text-ht-content-primary">{{ invitation_count }} invitation{% if invitation_count != 1 %}s{% endif %}</strong>.
       This action cannot be undone.
     </p>
     <label class="mt-4 block text-xs font-medium text-ht-content-secondary">

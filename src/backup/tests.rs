@@ -338,3 +338,78 @@ fn private_copy_is_unaffected_by_later_changes_to_the_source() {
         Some(&b"{\"id\":\"original\"}\n"[..])
     );
 }
+
+fn write_tar(path: &std::path::Path, kind: tar::EntryType, name: &str, size: u64) {
+    let file = std::fs::File::create(path).expect("create");
+    let encoder = zstd::Encoder::new(file, 1).expect("encoder").auto_finish();
+    let mut builder = tar::Builder::new(encoder);
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(kind);
+    header.set_path(name).expect("path");
+    header.set_size(size);
+    header.set_cksum();
+    builder
+        .append(&header, std::io::Read::take(std::io::repeat(b' '), size))
+        .expect("append");
+    builder.finish().expect("finish");
+}
+
+#[test]
+fn a_member_that_expands_past_its_limit_is_refused_before_it_is_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("bomb.hearth-backup");
+    for (kind, name, size) in [
+        (tar::EntryType::Regular, "manifest.json", 17 << 20),
+        (tar::EntryType::GNULongName, "././@LongLink", 1 << 20),
+        (tar::EntryType::GNULongLink, "././@LongLink", 1 << 20),
+    ] {
+        write_tar(&path, kind, name, size);
+        let Err(err) = BackupArchive::open(&path) else {
+            panic!("{name} ({kind:?}) of {size} bytes was accepted");
+        };
+        assert!(
+            matches!(err, BackupError::MemberTooLarge { size: s, .. } if s == size),
+            "{kind:?}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn an_archive_with_a_pax_header_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("pax.hearth-backup");
+    for kind in [tar::EntryType::XHeader, tar::EntryType::XGlobalHeader] {
+        write_tar(&path, kind, "pax", 16);
+        let err = BackupArchive::open(&path).expect_err("a PAX header");
+        assert!(matches!(err, BackupError::PaxHeader), "{kind:?}: {err:?}");
+    }
+}
+
+#[test]
+fn an_archive_whose_manifest_could_not_be_restored_is_not_written() {
+    let writer =
+        BackupArchive::create_in(tempfile::tempfile().expect("file"), false).expect("create");
+    let mut manifest = BackupManifest::new(vec![], crate::core::Timestamp::from_micros(0));
+    manifest.hearth_version = "v".repeat(17 << 20);
+    let err = writer.finish(manifest).expect_err("too large");
+    assert!(matches!(err, BackupError::TooManyRealms { .. }), "{err:?}");
+}
+
+#[test]
+fn an_archive_that_asks_for_a_large_unpacking_buffer_is_refused() {
+    let open = |window_log| {
+        let mut encoder = zstd::Encoder::new(Vec::new(), 1).expect("encoder");
+        encoder.window_log(window_log).expect("window");
+        std::io::Write::write_all(&mut encoder, &[0; 1024]).expect("write");
+        let mut file = tempfile::tempfile().expect("file");
+        std::io::Write::write_all(&mut file, &encoder.finish().expect("finish")).expect("write");
+        BackupArchive::from_file(file).expect_err("no manifest")
+    };
+
+    assert!(matches!(open(23), BackupError::ManifestNotFound));
+    let err = open(24);
+    assert!(
+        matches!(&err, BackupError::Io(e) if e.to_string().contains("memory")),
+        "{err:?}"
+    );
+}

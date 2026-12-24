@@ -219,6 +219,7 @@ async fn json_post_to_the_authorization_endpoint_keeps_the_json_api() {
 async fn device_authorization_endpoint_is_served() {
     let h = common::TestHarness::server().await.expect("server harness");
     let base = h.base_url().expect("base_url");
+    let realm = new_realm(&h, "device");
 
     let doc = served_discovery(base).await;
     let endpoint = doc["device_authorization_endpoint"]
@@ -229,7 +230,7 @@ async fn device_authorization_endpoint_is_served() {
     let resp = reqwest::Client::new()
         .post(format!("{base}{path}"))
         .header("Content-Type", "application/x-www-form-urlencoded")
-        .header("X-Realm-ID", uuid::Uuid::new_v4().to_string())
+        .header("X-Realm-ID", realm.id().as_uuid().to_string())
         .body(format!("client_id={}&scope=openid", uuid::Uuid::new_v4()))
         .send()
         .await

@@ -48,6 +48,27 @@ struct MagicLinkText<'a> {
 }
 
 #[derive(Template)]
+#[template(path = "email/account_exists.html")]
+struct AccountExistsHtml<'a> {
+    login_url: &'a str,
+    product_name: &'a str,
+    logo_url: &'a Option<String>,
+    logo_svg_inline: &'a Option<String>,
+    accent_color: &'a str,
+    support_email: &'a Option<String>,
+    custom_footer_text: &'a Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "email/account_exists.txt")]
+struct AccountExistsText<'a> {
+    login_url: &'a str,
+    product_name: &'a str,
+    support_email: &'a Option<String>,
+    custom_footer_text: &'a Option<String>,
+}
+
+#[derive(Template)]
 #[template(path = "email/provider_link.html")]
 struct ProviderLinkHtml<'a> {
     link_url: &'a str,
@@ -325,6 +346,37 @@ pub(crate) fn render_magic_link(
         subject,
         text_body,
         html_body,
+    })
+}
+
+pub(crate) fn render_account_exists(
+    url: &str,
+    branding: &ResolvedBranding,
+) -> Result<EmailMessage, EmailError> {
+    let html = AccountExistsHtml {
+        login_url: url,
+        product_name: &branding.product_name,
+        logo_url: &branding.logo_url,
+        logo_svg_inline: &branding.logo_svg_inline,
+        accent_color: &branding.accent_color,
+        support_email: &branding.support_email,
+        custom_footer_text: &branding.custom_footer_text,
+    };
+    let text = AccountExistsText {
+        login_url: url,
+        product_name: &branding.product_name,
+        support_email: &branding.support_email,
+        custom_footer_text: &branding.custom_footer_text,
+    };
+    Ok(EmailMessage {
+        to: String::new(),
+        subject: format!("You already have a {} account", branding.product_name),
+        text_body: text.render().map_err(|e| EmailError::Template {
+            reason: format!("askama render account_exists.txt failed: {e}"),
+        })?,
+        html_body: html.render().map_err(|e| EmailError::Template {
+            reason: format!("askama render account_exists.html failed: {e}"),
+        })?,
     })
 }
 

@@ -1,20 +1,20 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use ring::rand::SecureRandom;
-use zeroize::Zeroize;
 
-use crate::audit::{AuditAction, AuditMetadata};
-use crate::core::{AgentCredentialId, AgentId, RealmId, UserId};
+use crate::audit::AuditAction;
+use crate::core::{AgentId, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::oidc::{GeneratedClientSecret, OAuthClient};
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    Agent, AgentCredential, AgentCredentialKind, AgentOwner, AgentStatus, CreateAgentApiKeyRequest,
-    CreateAgentApiKeyResponse, CreateAgentRequest, ListAgentsQuery, Page, PlaintextApiKey,
-    UpdateAgentRequest,
+    Agent, AgentLoginRequest, AgentNotServed, AgentStatus, CreateAgentRequest, CreatedAgent,
+    ListAgentsQuery, Page, UpdateAgentLoginRequest, UpdateAgentRequest,
 };
 
-use super::{audit_metadata, EmbeddedIdentityEngine};
+use super::agent_login::{encode_agent_row, encode_login_row, login_id, new_agent_login};
+use super::agent_owner::owner_index_key;
+use super::EmbeddedIdentityEngine;
 
 pub(super) fn validate_agent_capabilities(
     caps: &[String],
@@ -41,35 +41,53 @@ impl EmbeddedIdentityEngine {
         agent_id: &AgentId,
         audit_ctx: Option<&crate::audit::AuditContext>,
     ) -> Result<Agent, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let mut agent = self
-            .get_agent(realm_id, agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
+        self.set_agent_status(
+            realm_id,
+            agent_id,
+            AgentStatus::Suspended,
+            AuditAction::AgentSuspended,
+            audit_ctx,
+        )
+    }
 
-        if agent.status() == AgentStatus::Revoked {
-            return Err(IdentityError::AgentRevoked);
+    fn set_agent_status(
+        &self,
+        realm_id: &RealmId,
+        agent_id: &AgentId,
+        status: AgentStatus,
+        action: AuditAction,
+        audit_ctx: Option<&crate::audit::AuditContext>,
+    ) -> Result<Agent, IdentityError> {
+        let _ending = (status != AgentStatus::Active).then(crate::storage::ending_access);
+        let (rows, changed) = self.modify_agent(realm_id, agent_id, |rows| {
+            let already_revoked = rows.agent.status() == AgentStatus::Revoked;
+            if already_revoked && status != AgentStatus::Revoked {
+                return Err(IdentityError::AgentRevoked);
+            }
+            rows.agent.set_status(status);
+            if !already_revoked {
+                rows.agent.set_updated_at(self.clock.now());
+            }
+            Ok(!already_revoked)
+        })?;
+        if rows.login.is_some() && status != AgentStatus::Active {
+            self.revoke_client_grants(realm_id, &login_id(agent_id))?;
+        }
+        if status == AgentStatus::Active {
+            self.agent_rate_monitor.forget(realm_id, agent_id);
         }
 
-        agent.set_status(AgentStatus::Suspended);
-        agent.set_updated_at(self.clock.now());
+        if changed {
+            self.record_audit(
+                realm_id,
+                audit_ctx,
+                action,
+                "agent",
+                &agent_id.as_uuid().to_string(),
+            )?;
+        }
 
-        let key = keys::encode_agent_id(agent_id);
-        let bytes = serde_json::to_vec(&agent).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(realm_id, &key, &bytes)
-            .map_err(Self::storage_err)?;
-
-        self.record_audit(
-            realm_id,
-            audit_ctx,
-            AuditAction::AgentSuspended,
-            "agent",
-            &agent_id.as_uuid().to_string(),
-        )?;
-
-        Ok(agent)
+        Ok(rows.agent)
     }
 
     pub(super) fn resolve_agent_max_depth(
@@ -103,13 +121,15 @@ impl EmbeddedIdentityEngine {
         let raw = sub
             .strip_prefix("agent:agt_")
             .or_else(|| sub.strip_prefix("agt_"))
+            .or_else(|| sub.strip_prefix("client_"))
             .unwrap_or(sub);
         let Ok(uuid) = uuid::Uuid::parse_str(raw) else {
             return Ok(false);
         };
         let agent_id = crate::core::AgentId::new(uuid);
         match self.get_agent(realm_id, &agent_id)? {
-            Some(agent) => Ok(!matches!(agent.status(), AgentStatus::Active)),
+            Some(agent) => Ok(agent.status() != AgentStatus::Active
+                || self.owner_problem(realm_id, agent.owner())?.is_some()),
             None => Ok(explicit_agent),
         }
     }
@@ -138,6 +158,44 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
+    fn apply_agent_update(
+        &self,
+        agent: &mut Agent,
+        request: &UpdateAgentRequest,
+    ) -> Result<(), IdentityError> {
+        if let Some(name) = &request.display_name {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(IdentityError::InvalidInput {
+                    reason: "display_name must not be empty".to_string(),
+                });
+            }
+            if trimmed.len() > 256 {
+                return Err(IdentityError::InvalidInput {
+                    reason: "display_name must not exceed 256 characters".to_string(),
+                });
+            }
+            agent.set_display_name(trimmed.to_string());
+        }
+        if let Some(desc) = &request.description {
+            if desc.len() > 2048 {
+                return Err(IdentityError::InvalidInput {
+                    reason: "description must not exceed 2048 characters".to_string(),
+                });
+            }
+            agent.set_description(desc.clone());
+        }
+        if let Some(caps) = &request.capabilities {
+            validate_agent_capabilities(caps)?;
+            agent.set_capabilities(caps.clone());
+        }
+        if let Some(depth) = request.max_delegation_depth {
+            self.check_delegation_depth(depth)?;
+            agent.set_max_delegation_depth(depth);
+        }
+        Ok(())
+    }
+
     pub(super) fn chain_depth_ceiling(
         &self,
         realm_id: &RealmId,
@@ -157,12 +215,13 @@ impl EmbeddedIdentityEngine {
 }
 
 impl AgentEngine for EmbeddedIdentityEngine {
-    fn create_agent(
+    fn create_agent_with_login(
         &self,
         realm_id: &RealmId,
         request: &CreateAgentRequest,
+        login: &AgentLoginRequest,
         caller: Option<&crate::core::UserId>,
-    ) -> Result<Agent, IdentityError> {
+    ) -> Result<CreatedAgent, IdentityError> {
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "create_agent",
@@ -195,19 +254,9 @@ impl AgentEngine for EmbeddedIdentityEngine {
         validate_agent_capabilities(&request.capabilities)?;
         let endpoint_url = super::validation::agent_endpoint_url(request.endpoint_url.as_deref())?;
 
-        match &request.owner {
-            AgentOwner::User(uid) => {
-                if self.get_user(realm_id, uid)?.is_none() {
-                    return Err(IdentityError::UserNotFound);
-                }
-            }
-            AgentOwner::Organization(oid) => {
-                if self.get_organization(realm_id, oid)?.is_none() {
-                    return Err(IdentityError::OrganizationNotFound);
-                }
-            }
-        }
+        self.require_active_owner(realm_id, &request.owner)?;
 
+        self.check_client_registration_allowed(realm_id)?;
         if let Some(realm) = self.get_realm(realm_id)? {
             if let Some(quotas) = &realm.config().quotas {
                 if let Some(max) = quotas.max_agents {
@@ -235,36 +284,27 @@ impl AgentEngine for EmbeddedIdentityEngine {
             now,
         );
 
-        let id_key = keys::encode_agent_id(&agent_id);
-        let agent_bytes = serde_json::to_vec(&agent).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        let owner_index_key = keys::encode_agent_owner_index(
-            request.owner.storage_tag(),
-            &request.owner.uuid_str(),
-            &agent_id,
-        );
+        self.refuse_unknown_scopes(realm_id, &login.scopes)?;
+        let (login, client_secret) = new_agent_login(&agent, login, now)?;
 
         self.storage
             .put_batch(
                 realm_id,
-                &[(id_key, agent_bytes), (owner_index_key, vec![])],
+                &[
+                    encode_agent_row(&agent)?,
+                    (owner_index_key(&request.owner, &agent_id), vec![]),
+                    encode_login_row(&login)?,
+                ],
             )
             .map_err(Self::storage_err)?;
 
-        let audit_ctx = caller.map(|uid| crate::audit::AuditContext {
-            actor: crate::audit::Actor::User(uid.clone()),
-            metadata: None,
-        });
-        self.record_audit(
-            realm_id,
-            audit_ctx.as_ref(),
-            AuditAction::AgentCreated,
-            "agent",
-            &agent_id.as_uuid().to_string(),
-        )?;
+        self.audit_agent_change(realm_id, &agent_id, caller, AuditAction::AgentCreated, &[])?;
 
-        Ok(agent)
+        Ok(CreatedAgent {
+            agent,
+            login,
+            client_secret,
+        })
     }
 
     fn get_agent(
@@ -289,6 +329,17 @@ impl AgentEngine for EmbeddedIdentityEngine {
         }
     }
 
+    fn agents_not_served(
+        &self,
+        realm_id: &RealmId,
+        agents: &[Agent],
+    ) -> Result<Vec<Option<AgentNotServed>>, IdentityError> {
+        agents
+            .iter()
+            .map(|agent| self.owner_problem(realm_id, agent.owner()))
+            .collect()
+    }
+
     fn update_agent(
         &self,
         realm_id: &RealmId,
@@ -296,72 +347,35 @@ impl AgentEngine for EmbeddedIdentityEngine {
         request: &UpdateAgentRequest,
         caller: Option<&crate::core::UserId>,
     ) -> Result<Agent, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let key = keys::encode_agent_id(agent_id);
-        let mut agent = self
-            .get_agent(realm_id, agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-
-        if let Some(name) = &request.display_name {
-            let trimmed = name.trim();
-            if trimmed.is_empty() {
-                return Err(IdentityError::InvalidInput {
-                    reason: "display_name must not be empty".to_string(),
-                });
+        let endpoint_url = request
+            .endpoint_url
+            .as_deref()
+            .map(|url| super::validation::agent_endpoint_url(Some(url)))
+            .transpose()?;
+        let (rows, old_owner) = self.modify_agent(realm_id, agent_id, |rows| {
+            let old_owner = rows.agent.owner().clone();
+            if let Some(owner) = &request.owner {
+                if rows.agent.status() == AgentStatus::Revoked {
+                    return Err(IdentityError::AgentRevoked);
+                }
+                self.require_active_owner(realm_id, owner)?;
+                rows.agent.set_owner(owner.clone());
             }
-            if trimmed.len() > 256 {
-                return Err(IdentityError::InvalidInput {
-                    reason: "display_name must not exceed 256 characters".to_string(),
-                });
+            self.apply_agent_update(&mut rows.agent, request)?;
+            if let Some(url) = &endpoint_url {
+                rows.agent.set_endpoint_url(url.clone());
             }
-            agent.set_display_name(trimmed.to_string());
-        }
-
-        if let Some(desc) = &request.description {
-            if desc.len() > 2048 {
-                return Err(IdentityError::InvalidInput {
-                    reason: "description must not exceed 2048 characters".to_string(),
-                });
+            rows.agent.set_updated_at(self.clock.now());
+            if let Some(login) = &mut rows.login {
+                login.set_client_name(rows.agent.display_name().to_string());
             }
-            agent.set_description(desc.clone());
-        }
-
-        if let Some(caps) = &request.capabilities {
-            validate_agent_capabilities(caps)?;
-            agent.set_capabilities(caps.clone());
-        }
-
-        if let Some(depth) = request.max_delegation_depth {
-            self.check_delegation_depth(depth)?;
-            agent.set_max_delegation_depth(depth);
-        }
-
-        if let Some(url) = request.endpoint_url.as_deref() {
-            agent.set_endpoint_url(super::validation::agent_endpoint_url(Some(url))?);
-        }
-
-        agent.set_updated_at(self.clock.now());
-
-        let agent_bytes = serde_json::to_vec(&agent).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
+            Ok(old_owner)
         })?;
-        self.storage
-            .put(realm_id, &key, &agent_bytes)
-            .map_err(Self::storage_err)?;
-
-        let audit_ctx = caller.map(|uid| crate::audit::AuditContext {
-            actor: crate::audit::Actor::User(uid.clone()),
-            metadata: None,
-        });
-        self.record_audit(
-            realm_id,
-            audit_ctx.as_ref(),
-            AuditAction::AgentUpdated,
-            "agent",
-            &agent_id.as_uuid().to_string(),
-        )?;
-
-        Ok(agent)
+        if *rows.agent.owner() != old_owner {
+            self.cut_off_agent_of_stopped_owner(realm_id, &rows.agent)?;
+        }
+        self.audit_agent_update(realm_id, &rows.agent, &old_owner, caller)?;
+        Ok(rows.agent)
     }
 
     fn delete_agent(
@@ -370,56 +384,10 @@ impl AgentEngine for EmbeddedIdentityEngine {
         agent_id: &AgentId,
         caller: Option<&crate::core::UserId>,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
-        let agent = self
-            .get_agent(realm_id, agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-
-        let cred_prefix = keys::agent_credential_scan_prefix(agent_id);
-        let cred_end = keys::prefix_end(&cred_prefix);
-        let cred_entries = self
-            .storage
-            .scan(realm_id, &cred_prefix, &cred_end)
-            .map_err(Self::storage_err)?;
-        for entry in &cred_entries {
-            self.storage
-                .delete(realm_id, &entry.key)
-                .map_err(Self::storage_err)?;
-        }
-
-        let agent_subject_id = UserId::new(*agent_id.as_uuid());
-        self.rbac
-            .purge_user_from_realm(realm_id, &agent_subject_id)
-            .map_err(|e| IdentityError::Internal {
-                reason: format!("rbac cascade failed during delete_agent: {e}"),
-            })?;
-
-        let id_key = keys::encode_agent_id(agent_id);
-        let owner_index_key = keys::encode_agent_owner_index(
-            agent.owner().storage_tag(),
-            &agent.owner().uuid_str(),
-            agent_id,
-        );
-        self.storage
-            .delete(realm_id, &owner_index_key)
-            .map_err(Self::storage_err)?;
-        self.storage
-            .delete(realm_id, &id_key)
-            .map_err(Self::storage_err)?;
-
-        let audit_ctx = caller.map(|uid| crate::audit::AuditContext {
-            actor: crate::audit::Actor::User(uid.clone()),
-            metadata: None,
-        });
-        self.record_audit(
-            realm_id,
-            audit_ctx.as_ref(),
-            AuditAction::AgentDeleted,
-            "agent",
-            &agent_id.as_uuid().to_string(),
-        )?;
-
-        Ok(())
+        self.remove_agent_rows(realm_id, agent_id, None)?;
+        self.audit_agent_change(realm_id, agent_id, caller, AuditAction::AgentDeleted, &[])
     }
 
     fn list_agents(
@@ -480,8 +448,8 @@ impl AgentEngine for EmbeddedIdentityEngine {
                     }
                 })?;
                 match self.get_agent(realm_id, &AgentId::new(uuid))? {
-                    Some(a) => a,
-                    None => continue,
+                    Some(a) if Some(a.owner()) == query.owner_id.as_ref() => a,
+                    _ => continue,
                 }
             } else {
                 serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
@@ -533,39 +501,17 @@ impl AgentEngine for EmbeddedIdentityEngine {
         agent_id: &AgentId,
         caller: Option<&crate::core::UserId>,
     ) -> Result<Agent, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let mut agent = self
-            .get_agent(realm_id, agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-
-        if agent.status() == AgentStatus::Revoked {
-            return Err(IdentityError::AgentRevoked);
-        }
-
-        agent.set_status(AgentStatus::Active);
-        agent.set_updated_at(self.clock.now());
-
-        let key = keys::encode_agent_id(agent_id);
-        let bytes = serde_json::to_vec(&agent).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(realm_id, &key, &bytes)
-            .map_err(Self::storage_err)?;
-
         let audit_ctx = caller.map(|uid| crate::audit::AuditContext {
             actor: crate::audit::Actor::User(uid.clone()),
             metadata: None,
         });
-        self.record_audit(
+        self.set_agent_status(
             realm_id,
-            audit_ctx.as_ref(),
+            agent_id,
+            AgentStatus::Active,
             AuditAction::AgentReactivated,
-            "agent",
-            &agent_id.as_uuid().to_string(),
-        )?;
-
-        Ok(agent)
+            audit_ctx.as_ref(),
+        )
     }
 
     fn revoke_agent(
@@ -574,269 +520,43 @@ impl AgentEngine for EmbeddedIdentityEngine {
         agent_id: &AgentId,
         caller: Option<&crate::core::UserId>,
     ) -> Result<Agent, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let mut agent = self
-            .get_agent(realm_id, agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-
-        if agent.status() == AgentStatus::Revoked {
-            return Ok(agent);
-        }
-
-        agent.set_status(AgentStatus::Revoked);
-        agent.set_updated_at(self.clock.now());
-
-        let key = keys::encode_agent_id(agent_id);
-        let bytes = serde_json::to_vec(&agent).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(realm_id, &key, &bytes)
-            .map_err(Self::storage_err)?;
-
         let audit_ctx = caller.map(|uid| crate::audit::AuditContext {
             actor: crate::audit::Actor::User(uid.clone()),
             metadata: None,
         });
-        self.record_audit(
-            realm_id,
-            audit_ctx.as_ref(),
-            AuditAction::AgentRevoked,
-            "agent",
-            &agent_id.as_uuid().to_string(),
-        )?;
-
-        Ok(agent)
-    }
-
-    fn create_agent_api_key(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-        request: &CreateAgentApiKeyRequest,
-        caller: Option<&crate::core::UserId>,
-    ) -> Result<CreateAgentApiKeyResponse, IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let agent = self
-            .get_agent(realm_id, agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-        if agent.status() == AgentStatus::Revoked {
-            return Err(IdentityError::AgentRevoked);
-        }
-
-        let label = request.label.trim();
-        if label.is_empty() || label.len() > 256 {
-            return Err(IdentityError::InvalidInput {
-                reason: "credential label must be 1–256 characters".to_string(),
-            });
-        }
-
-        const MAX_CREDENTIALS_PER_AGENT: usize = 25;
-        let cred_prefix = keys::agent_credential_scan_prefix(agent_id);
-        let cred_end = keys::prefix_end(&cred_prefix);
-        let existing = self
-            .storage
-            .scan(realm_id, &cred_prefix, &cred_end)
-            .map_err(Self::storage_err)?;
-        let active_count = existing
-            .iter()
-            .filter(|e| {
-                serde_json::from_slice::<AgentCredential>(&e.value).is_ok_and(|c| !c.is_revoked())
-            })
-            .count();
-        if active_count >= MAX_CREDENTIALS_PER_AGENT {
-            return Err(IdentityError::QuotaExceeded {
-                resource: "agent_credentials",
-                limit: MAX_CREDENTIALS_PER_AGENT as u64,
-                current: active_count as u64,
-            });
-        }
-
-        let mut raw = [0u8; 32];
-        ring::rand::SystemRandom::new()
-            .fill(&mut raw)
-            .map_err(|_| IdentityError::SigningError {
-                reason: "RNG failure generating agent API key".to_string(),
-            })?;
-        let plaintext_hex = hex::encode(raw);
-
-        use sha2::{Digest, Sha256};
-        let hash_bytes = Sha256::digest(raw);
-        let hash_hex = hex::encode(hash_bytes);
-        raw.zeroize();
-
-        let cred_id = AgentCredentialId::generate();
-        let cred = AgentCredential::new(
-            cred_id,
-            agent_id.clone(),
-            AgentCredentialKind::ApiKey,
-            label.to_string(),
-            hash_hex,
-            self.clock.now(),
-        );
-
-        let cred_bytes = serde_json::to_vec(&cred).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        let cred_key = keys::encode_agent_credential(agent_id, cred.id());
-        self.storage
-            .put(realm_id, &cred_key, &cred_bytes)
-            .map_err(Self::storage_err)?;
-
-        let audit_ctx = caller.map(|uid| crate::audit::AuditContext {
-            actor: crate::audit::Actor::User(uid.clone()),
-            metadata: None,
-        });
-        self.record_audit(
-            realm_id,
-            audit_ctx.as_ref(),
-            AuditAction::AgentCredentialCreated,
-            "agent_credential",
-            &cred.id().as_uuid().to_string(),
-        )?;
-
-        Ok(CreateAgentApiKeyResponse {
-            credential: cred,
-            plaintext_key: PlaintextApiKey::new(plaintext_hex),
-        })
-    }
-
-    fn list_agent_credentials(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-    ) -> Result<Vec<AgentCredential>, IdentityError> {
-        let prefix = keys::agent_credential_scan_prefix(agent_id);
-        let end = keys::prefix_end(&prefix);
-        let entries = self
-            .storage
-            .scan(realm_id, &prefix, &end)
-            .map_err(Self::storage_err)?;
-
-        let mut creds = Vec::with_capacity(entries.len());
-        for entry in &entries {
-            let cred: AgentCredential =
-                serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            creds.push(cred);
-        }
-        Ok(creds)
-    }
-
-    fn revoke_agent_credential(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-        cred_id: &AgentCredentialId,
-        caller: Option<&crate::core::UserId>,
-    ) -> Result<(), IdentityError> {
-        self.require_active_realm(realm_id)?;
-        let cred_key = keys::encode_agent_credential(agent_id, cred_id);
-        let bytes = self
-            .storage
-            .get(realm_id, &cred_key)
-            .map_err(Self::storage_err)?
-            .ok_or(IdentityError::AgentCredentialNotFound)?;
-
-        let mut cred: AgentCredential =
-            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-
-        if cred.agent_id() != agent_id {
-            return Err(IdentityError::AgentCredentialNotFound);
-        }
-
-        if !cred.is_revoked() {
-            cred.revoke(self.clock.now());
-            let updated = serde_json::to_vec(&cred).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-            self.storage
-                .put(realm_id, &cred_key, &updated)
-                .map_err(Self::storage_err)?;
-        }
-
-        let audit_ctx = caller.map(|uid| crate::audit::AuditContext {
-            actor: crate::audit::Actor::User(uid.clone()),
-            metadata: None,
-        });
-        self.record_audit(
-            realm_id,
-            audit_ctx.as_ref(),
-            AuditAction::AgentCredentialRevoked,
-            "agent_credential",
-            &cred_id.as_uuid().to_string(),
-        )?;
-
-        Ok(())
-    }
-
-    fn verify_agent_api_key(
-        &self,
-        realm_id: &RealmId,
-        agent_id: &AgentId,
-        plaintext_key_hex: &str,
-    ) -> Result<bool, IdentityError> {
-        use crate::abuse::agent_monitor::RateDecision;
-        match self.agent_rate_monitor.check_and_record(
+        self.set_agent_status(
             realm_id,
             agent_id,
-            std::time::Instant::now(),
-        ) {
-            RateDecision::Deny {
-                triggered_suspension,
-            } => {
-                if triggered_suspension {
-                    let ctx = crate::audit::AuditContext {
-                        actor: crate::audit::Actor::System,
-                        metadata: Some(AuditMetadata::of(&audit_metadata::AbuseSignal {
-                            signal: "agent_rate_limit",
-                        })),
-                    };
-                    if let Err(e) = self.suspend_agent_audited(realm_id, agent_id, Some(&ctx)) {
-                        tracing::error!(
-                            error = %e,
-                            agent_id = %agent_id.as_uuid(),
-                            "rate-triggered agent suspension failed"
-                        );
-                    }
-                }
-                return Err(IdentityError::AgentRateLimitExceeded);
-            }
-            RateDecision::Allow => {}
-        }
+            AgentStatus::Revoked,
+            AuditAction::AgentRevoked,
+            audit_ctx.as_ref(),
+        )
+    }
 
-        let agent = self
-            .get_agent(realm_id, agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-        if agent.status() != AgentStatus::Active {
-            return Err(IdentityError::AgentRevoked);
-        }
+    fn serve_token_agent(
+        &self,
+        realm_id: &RealmId,
+        claims: &crate::identity::tokens::TokenClaims,
+    ) -> Result<(), IdentityError> {
+        self.serve_agent_of_token(realm_id, claims)
+    }
 
-        use sha2::{Digest, Sha256};
-        use subtle::ConstantTimeEq;
+    fn update_agent_login(
+        &self,
+        realm_id: &RealmId,
+        agent_id: &AgentId,
+        request: &UpdateAgentLoginRequest,
+        caller: Option<&crate::core::UserId>,
+    ) -> Result<OAuthClient, IdentityError> {
+        self.change_agent_login(realm_id, agent_id, request, caller)
+    }
 
-        let Ok(raw) = hex::decode(plaintext_key_hex) else {
-            return Ok(false);
-        };
-        let candidate_hash = hex::encode(Sha256::digest(&raw));
-
-        let creds = self.list_agent_credentials(realm_id, agent_id)?;
-        for cred in &creds {
-            if cred.is_revoked() {
-                continue;
-            }
-            if cred.kind() != AgentCredentialKind::ApiKey {
-                continue;
-            }
-            let stored = cred.credential_hash().as_bytes();
-            let candidate = candidate_hash.as_bytes();
-            if stored.len() == candidate.len() && stored.ct_eq(candidate).unwrap_u8() == 1 {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    fn issue_agent_secret(
+        &self,
+        realm_id: &RealmId,
+        agent_id: &AgentId,
+        caller: Option<&crate::core::UserId>,
+    ) -> Result<(OAuthClient, GeneratedClientSecret), IdentityError> {
+        self.replace_agent_secret(realm_id, agent_id, caller)
     }
 }

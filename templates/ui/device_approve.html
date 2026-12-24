@@ -2,7 +2,7 @@
 {% block title %}{{ product_name }} · Authorize Device{% endblock %}
 {% block body %}
 {% match pending %}
-{% when Some with (p) %}
+{% when Some with ((p, consent)) %}
 <div class="mx-auto max-w-lg">
   <div class="rounded-lg bg-ht-surface-elevated p-8 ring-1 ring-divider-subtle">
     <div class="mb-6 flex items-center gap-4">
@@ -22,7 +22,8 @@
         <p class="font-mono text-[11px] uppercase tracking-[0.14em] text-ht-content-muted">Device authorization</p>
         <h1 class="font-display text-xl font-medium text-ht-content-primary" data-testid="device-client-name"><bdi>{{ p.client_name }}</bdi></h1>
         <p class="text-sm text-ht-content-muted">wants to access your account from a device.</p>
-        {% if let Some(resource) = p.resource_name %}<p class="text-sm text-ht-content-secondary" data-testid="resource">for <bdi>{{ resource }}</bdi></p>{% endif %}
+        {% if let Some(resource) = consent.resource_name %}<p class="text-sm text-ht-content-secondary" data-testid="resource">for <bdi>{{ resource }}</bdi></p>{% endif %}
+        {% include "ui/oauth/_consent_organization.html" %}
       </div>
     </div>
 
@@ -39,7 +40,7 @@
       {% endmatch %}
       <input type="hidden" name="user_code" value="{{ p.user_code }}">
 
-      {% if p.scopes.is_empty() %}
+      {% if consent.scopes.is_empty() %}
       <div class="rounded-md bg-ht-surface-base p-4 text-sm text-ht-content-muted ring-1 ring-divider-subtle">
         This application is requesting no additional permissions beyond basic sign-in.
       </div>
@@ -47,14 +48,15 @@
       <div>
         <p class="mb-2 font-mono text-[11px] uppercase tracking-[0.12em] text-ht-content-muted">Permissions requested</p>
         <ul class="space-y-2" data-testid="device-scopes">
-          {% for scope in p.scopes %}
-          <li class="flex items-start gap-3 rounded-md bg-ht-surface-base p-3 ring-1 ring-divider-subtle">
-            <div class="min-w-0 break-words">{% include "ui/_scope.html" %}</div>
+          {% for (scope, permissions, previously_granted) in consent.scopes %}
+          <li class="flex items-start gap-3 rounded-md bg-ht-surface-base p-3 ring-1 ring-divider-subtle" data-scope="{{ scope.name }}">
+            <div class="min-w-0 break-words">{% include "ui/_scope.html" %}{% include "ui/oauth/_consent_permissions.html" %}</div>
           </li>
           {% endfor %}
         </ul>
       </div>
       {% endif %}
+      {% include "ui/oauth/_consent_claims.html" %}
 
       <div class="flex items-center justify-between gap-3 pt-2">
         <button type="submit" name="decision" value="deny"

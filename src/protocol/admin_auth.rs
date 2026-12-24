@@ -1047,7 +1047,6 @@ pub async fn admin_realm_scope(
     identity: &crate::identity::IdentityFacade,
     caller_realm: &RealmId,
     target_realm: &RealmId,
-    now_micros: i64,
 ) -> Result<AdminRealmScope, crate::identity::IdentityError> {
     if caller_realm == target_realm {
         return Ok(AdminRealmScope::Permitted);
@@ -1061,12 +1060,11 @@ pub async fn admin_realm_scope(
     {
         return Ok(AdminRealmScope::Permitted);
     }
-    let now = crate::core::Timestamp::from_micros(now_micros);
     let governed = identity
         .list_cross_realm_policies(target_realm)
         .await?
         .iter()
-        .any(|p| &p.source_realm_id == caller_realm && p.expires_at.is_none_or(|exp| now < exp));
+        .any(|p| &p.source_realm_id == caller_realm);
     if governed {
         tracing::warn!(
             source_realm = %caller_realm.as_uuid(),
@@ -1133,8 +1131,13 @@ pub(crate) async fn assign_role_to_user(
     user_id: &crate::core::UserId,
     req: &crate::rbac::AssignRoleRequest,
 ) -> Result<crate::rbac::RoleAssignment, crate::rbac::RbacError> {
-    require_member(identity, realm_id, user_id, &req.scope).await?;
-    assign_role(rbac, realm_id, req)
+    loop {
+        let still_member = still_member(identity, realm_id, user_id, &req.scope).await?;
+        refuse_admin_role_in_organization_scope(rbac, realm_id, req)?;
+        if let Some(assignment) = rbac.assign_role_while(realm_id, req, &still_member)? {
+            return Ok(assignment);
+        }
+    }
 }
 
 pub(crate) async fn grant_permission_to_user(
@@ -1143,24 +1146,28 @@ pub(crate) async fn grant_permission_to_user(
     realm_id: &RealmId,
     grant: &crate::rbac::UserPermissionGrant,
 ) -> Result<crate::rbac::UserPermissionGrant, crate::rbac::RbacError> {
-    require_member(identity, realm_id, &grant.user_id, &grant.scope).await?;
-    rbac.grant_user_permission(realm_id, grant)
+    loop {
+        let still_member = still_member(identity, realm_id, &grant.user_id, &grant.scope).await?;
+        if rbac.grant_user_permission_while(realm_id, grant, &still_member)? {
+            return Ok(grant.clone());
+        }
+    }
 }
 
-async fn require_member(
+async fn still_member(
     identity: &crate::identity::IdentityFacade,
     realm_id: &RealmId,
     user_id: &crate::core::UserId,
     scope: &crate::rbac::Scope,
-) -> Result<(), crate::rbac::RbacError> {
+) -> Result<Vec<crate::storage::Precondition>, crate::rbac::RbacError> {
     let crate::rbac::Scope::Org { org_id } = scope else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     identity
-        .get_membership(realm_id, org_id, user_id)
+        .membership_as_stored(realm_id, org_id, user_id)
         .await
         .map_err(|e| crate::rbac::RbacError::Storage(Box::new(e)))?
-        .map(|_| ())
+        .map(|row| vec![row])
         .ok_or(crate::rbac::RbacError::NotAMemberOfTheOrganization)
 }
 
@@ -1169,10 +1176,19 @@ pub(crate) fn assign_role(
     realm_id: &RealmId,
     req: &crate::rbac::AssignRoleRequest,
 ) -> Result<crate::rbac::RoleAssignment, crate::rbac::RbacError> {
+    refuse_admin_role_in_organization_scope(rbac, realm_id, req)?;
+    rbac.assign_role(realm_id, req)
+}
+
+fn refuse_admin_role_in_organization_scope(
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    req: &crate::rbac::AssignRoleRequest,
+) -> Result<(), crate::rbac::RbacError> {
     if matches!(req.scope, crate::rbac::Scope::Org { .. }) {
         refuse_admin_role_in_one_organization(rbac, realm_id, &req.role_id)?;
     }
-    rbac.assign_role(realm_id, req)
+    Ok(())
 }
 
 pub(crate) async fn token_client_may_administer(

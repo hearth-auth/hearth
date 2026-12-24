@@ -1,5 +1,6 @@
 use super::*;
-use crate::config::reconcile::{MigrationHistoryRecord, OrphanRecord};
+use crate::config::reconcile::OrphanRecord;
+use crate::identity::migration::MigrationHistoryRecord;
 
 fn format_rfc3339_human(s: &str) -> String {
     match (s.get(..4), s.get(5..7), s.get(8..10), s.get(11..16)) {
@@ -62,22 +63,16 @@ pub struct OrphanRow {
     pub detected_at_iso: String,
     pub user_count: u64,
     pub org_count: u64,
-    pub yaml_snippet: String,
 }
 
 impl OrphanRow {
     fn from_record(r: &OrphanRecord) -> Self {
-        let yaml_snippet = format!(
-            "# Add this block to an existing destination realm entry in hearth.yaml:\n  migrate_from: {}\n",
-            r.realm_slug
-        );
         Self {
             realm_slug: r.realm_slug.clone(),
             detected_at: format_rfc3339_human(&r.detected_at),
             detected_at_iso: r.detected_at.clone(),
             user_count: r.user_count,
             org_count: r.org_count,
-            yaml_snippet,
         }
     }
 }
@@ -104,11 +99,14 @@ pub async fn admin_migrations_list(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
 ) -> Response {
-    let migrations: Vec<MigrationRow> = state
-        .migration_records
-        .iter()
-        .map(MigrationRow::from_record)
-        .collect();
+    let history = match state.identity.realm_move_history().await {
+        Ok(history) => history,
+        Err(e) => {
+            tracing::warn!(error = %e, "the history of realm moves cannot be read");
+            return super::handlers_common::server_error();
+        }
+    };
+    let migrations: Vec<MigrationRow> = history.iter().map(MigrationRow::from_record).collect();
 
     let orphans: Vec<OrphanRow> = state
         .orphaned_realms
@@ -145,8 +143,7 @@ pub struct OrphanResolveForm {
 struct OrphanYamlTemplate {
     slug: String,
     destination: Option<String>,
-    yaml_migrate: String,
-    yaml_discard: String,
+    command: String,
 }
 
 pub async fn admin_migrations_orphan_resolve(
@@ -160,18 +157,15 @@ pub async fn admin_migrations_orphan_resolve(
 
     let destination = form.destination.filter(|d| !d.is_empty());
 
-    let yaml_migrate = if let Some(dest) = destination.as_deref() {
-        format!("realms:\n  {dest}:\n    migrate_from: {}\n", form.slug)
+    let command = if let Some(dest) = destination.as_deref() {
+        format!("hearth realm move-users {} --to {dest}", form.slug)
     } else {
         String::new()
     };
 
-    let yaml_discard = format!("realms:\n  {}:\n    archive_drop: true\n", form.slug);
-
     render(&OrphanYamlTemplate {
         slug: form.slug,
         destination,
-        yaml_migrate,
-        yaml_discard,
+        command,
     })
 }

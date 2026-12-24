@@ -1,6 +1,45 @@
 use serde::{Deserialize, Serialize};
 
-use crate::core::{IdpId, SessionId, Timestamp, UserId};
+use crate::core::{IdpId, RealmId, SessionId, Timestamp, UserId};
+use crate::identity::types::RealmConfig;
+
+const SECOND: i64 = 1_000_000;
+const USE_RECORDED_EVERY: i64 = 60 * SECOND;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionOrigin {
+    #[default]
+    SignIn,
+    App {
+        browser: Option<SessionId>,
+    },
+    OperatorToken,
+    SignInAgain {
+        browser: SessionId,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SessionLimits {
+    ttl: Option<i64>,
+    idle: Option<i64>,
+    absolute: Option<i64>,
+}
+
+impl SessionLimits {
+    pub(crate) fn of(config: &RealmConfig) -> Self {
+        let micros = |secs: Option<u32>| secs.map(|s| i64::from(s) * SECOND);
+        Self {
+            ttl: config.session_ttl_micros.filter(|ttl| *ttl > 0),
+            idle: micros(config.idle_timeout_secs),
+            absolute: micros(config.absolute_timeout_secs),
+        }
+    }
+
+    pub(crate) fn ttl_or(self, default: i64) -> i64 {
+        self.ttl.unwrap_or(default)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MfaProof {
@@ -111,6 +150,7 @@ pub struct SessionContext {
     pub device_label: Option<String>,
     pub mfa_proof: MfaProof,
     pub sign_in: SignInMethod,
+    pub replaces: Option<(SessionId, RealmId)>,
 }
 
 impl SessionContext {
@@ -152,6 +192,10 @@ pub struct Session {
     sign_in: SignInMethod,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     signed_in_at: Option<Timestamp>,
+    #[serde(default)]
+    origin: SessionOrigin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_used_at: Option<Timestamp>,
 }
 
 impl Session {
@@ -161,21 +205,13 @@ impl Session {
         created_at: Timestamp,
         expires_at: Timestamp,
         context: &SessionContext,
-        idle_timeout_secs: Option<u32>,
-        absolute_timeout_secs: Option<u32>,
+        limits: SessionLimits,
+        origin: SessionOrigin,
     ) -> Self {
-        let idle_deadline =
-            idle_timeout_secs.map(|s| created_at.add_micros(i64::from(s) * 1_000_000));
-        let absolute_deadline =
-            absolute_timeout_secs.map(|s| created_at.add_micros(i64::from(s) * 1_000_000));
-        let providers_end = match context.sign_in {
-            SignInMethod::FederatedBy(provider) => provider.until,
-            _ => None,
-        };
-        let absolute_deadline = [absolute_deadline, providers_end]
-            .into_iter()
-            .flatten()
-            .min();
+        let idle_deadline = limits.idle.map(|idle| created_at.add_micros(idle));
+        let absolute_deadline = limits
+            .absolute
+            .map(|absolute| created_at.add_micros(absolute));
         Self {
             id,
             user_id,
@@ -191,12 +227,56 @@ impl Session {
             mfa_proof: context.mfa_proof,
             sign_in: context.sign_in,
             signed_in_at: Some(created_at),
+            origin,
+            last_used_at: None,
         }
+    }
+
+    fn last_used_at(&self) -> Timestamp {
+        self.last_used_at.unwrap_or(self.last_refreshed_at)
+    }
+
+    pub(crate) fn is_app(&self) -> bool {
+        matches!(self.origin, SessionOrigin::App { .. })
+    }
+
+    pub(crate) fn is_sign_in(&self) -> bool {
+        matches!(
+            self.origin,
+            SessionOrigin::SignIn | SessionOrigin::SignInAgain { .. }
+        )
+    }
+
+    pub(crate) fn browser(&self) -> &SessionId {
+        match &self.origin {
+            SessionOrigin::App {
+                browser: Some(browser),
+                ..
+            }
+            | SessionOrigin::SignInAgain { browser } => browser,
+            _ => &self.id,
+        }
+    }
+
+    fn provider_ends_it_at(&self) -> Option<Timestamp> {
+        match self.sign_in {
+            SignInMethod::FederatedBy(provider) => provider.until,
+            _ => None,
+        }
+    }
+
+    fn limited_since(&self) -> Timestamp {
+        self.signed_in_at.unwrap_or(self.created_at)
     }
 
     #[must_use]
     pub(crate) fn with_sign_in_time(mut self, signed_in_at: Option<Timestamp>) -> Self {
+        let counted_from = self.limited_since();
         self.signed_in_at = signed_in_at;
+        let shift = self.limited_since().as_micros() - counted_from.as_micros();
+        self.absolute_deadline = self
+            .absolute_deadline
+            .map(|deadline| deadline.add_micros(shift));
         self
     }
 
@@ -228,11 +308,20 @@ impl Session {
         self.expires_at
     }
 
-    pub(crate) fn remaining_secs(&self, now: Timestamp) -> i64 {
-        let ends_at = [self.idle_deadline, self.absolute_deadline]
-            .into_iter()
-            .flatten()
-            .fold(self.expires_at, Timestamp::min);
+    pub(crate) fn remaining_secs(&self, now: Timestamp, limits: SessionLimits) -> i64 {
+        let absolute = limits
+            .absolute
+            .filter(|_| self.origin != SessionOrigin::OperatorToken)
+            .map(|limit| self.limited_since().add_micros(limit));
+        let ends_at = [
+            self.idle_deadline,
+            self.absolute_deadline,
+            absolute,
+            self.provider_ends_it_at(),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(self.expires_at, Timestamp::min);
         (ends_at.as_micros().saturating_sub(now.as_micros()) / 1_000_000).max(1)
     }
 
@@ -252,28 +341,63 @@ impl Session {
         self.revoked = true;
     }
 
-    pub(crate) fn refresh(&mut self, now: Timestamp, ttl_micros: i64) {
-        let new_idle = self.idle_deadline.map(|deadline| {
-            let window = deadline.as_micros() - self.last_refreshed_at.as_micros();
-            now.add_micros(window)
-        });
-        self.expires_at = now.add_micros(ttl_micros);
+    pub(crate) fn is_live(&self, now: Timestamp, limits: SessionLimits) -> bool {
+        self.is_valid(now)
+            && self.limit_reached(now, limits).is_none()
+            && !self.lifetime_was_lowered_past(now, limits)
+    }
+
+    fn lifetime_was_lowered_past(&self, now: Timestamp, limits: SessionLimits) -> bool {
+        self.origin != SessionOrigin::OperatorToken
+            && limits
+                .ttl
+                .is_some_and(|ttl| now >= self.last_refreshed_at.add_micros(ttl))
+    }
+
+    pub(crate) fn refresh(&mut self, now: Timestamp, limits: SessionLimits, default_ttl: i64) {
+        self.record_use(now, limits);
+        self.expires_at = now.add_micros(limits.ttl_or(default_ttl));
         self.last_refreshed_at = now;
-        if let Some(d) = new_idle {
-            self.idle_deadline = Some(d);
-        }
     }
 
-    pub(crate) fn is_policy_expired(&self, now: Timestamp) -> bool {
-        self.idle_deadline.is_some_and(|d| now >= d)
-            || self.absolute_deadline.is_some_and(|d| now >= d)
+    pub(crate) fn record_use(&mut self, now: Timestamp, limits: SessionLimits) {
+        let window = limits.idle.or_else(|| self.idle_window());
+        self.idle_deadline = window.map(|idle| now.add_micros(idle));
+        self.last_used_at = Some(now);
     }
 
-    pub(crate) fn policy_expiry_reason(&self, now: Timestamp) -> Option<&'static str> {
-        if self.idle_deadline.is_some_and(|d| now >= d) {
+    pub(crate) fn use_is_worth_recording(&self, now: Timestamp) -> bool {
+        let every = self
+            .idle_window()
+            .map_or(USE_RECORDED_EVERY, |idle| USE_RECORDED_EVERY.min(idle / 10));
+        now >= self.last_used_at().add_micros(every)
+    }
+
+    fn idle_window(&self) -> Option<i64> {
+        self.idle_deadline
+            .map(|deadline| deadline.as_micros() - self.last_used_at().as_micros())
+    }
+
+    pub(crate) fn limit_reached(
+        &self,
+        now: Timestamp,
+        limits: SessionLimits,
+    ) -> Option<&'static str> {
+        let past = |own: Option<Timestamp>, since: Timestamp, limit: Option<i64>| {
+            own.is_some_and(|deadline| now >= deadline)
+                || limit.is_some_and(|limit| {
+                    self.origin != SessionOrigin::OperatorToken && now >= since.add_micros(limit)
+                })
+        };
+        if past(self.idle_deadline, self.last_used_at(), limits.idle) {
             return Some("idle_timeout");
         }
-        if self.absolute_deadline.is_some_and(|d| now >= d) {
+        if past(
+            self.absolute_deadline,
+            self.limited_since(),
+            limits.absolute,
+        ) || self.provider_ends_it_at().is_some_and(|end| now >= end)
+        {
             return Some("absolute_timeout");
         }
         None
@@ -307,6 +431,8 @@ impl Session {
             mfa_proof: self.mfa_proof,
             sign_in: self.sign_in,
             signed_in_at: self.signed_in_at,
+            origin: self.origin.clone(),
+            last_used_at: self.last_used_at,
         }
     }
 
@@ -326,6 +452,8 @@ impl Session {
             mfa_proof: r.mfa_proof,
             sign_in: r.sign_in,
             signed_in_at: r.signed_in_at,
+            origin: r.origin,
+            last_used_at: r.last_used_at,
         }
     }
 }
@@ -346,6 +474,27 @@ pub(crate) struct SessionStorageRecord {
     pub(crate) mfa_proof: MfaProof,
     pub(crate) sign_in: SignInMethod,
     pub(crate) signed_in_at: Option<Timestamp>,
+    pub(crate) origin: SessionOrigin,
+    pub(crate) last_used_at: Option<Timestamp>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+struct PreOriginSessionStorageRecord {
+    id: SessionId,
+    user_id: UserId,
+    created_at: Timestamp,
+    expires_at: Timestamp,
+    last_refreshed_at: Timestamp,
+    revoked: bool,
+    ip_address: Option<String>,
+    user_agent_raw: Option<String>,
+    device_label: Option<String>,
+    idle_deadline: Option<Timestamp>,
+    absolute_deadline: Option<Timestamp>,
+    mfa_proof: MfaProof,
+    sign_in: SignInMethod,
+    signed_in_at: Option<Timestamp>,
 }
 
 #[derive(Deserialize)]
@@ -404,6 +553,26 @@ pub(crate) fn decode_session_record(bytes: &[u8]) -> Result<SessionStorageRecord
         Ok(record) => return Ok(record),
         Err(e) => e,
     };
+    if let Ok(r) = crate::codec::decode::<PreOriginSessionStorageRecord>(bytes) {
+        return Ok(SessionStorageRecord {
+            id: r.id,
+            user_id: r.user_id,
+            created_at: r.created_at,
+            expires_at: r.expires_at,
+            last_refreshed_at: r.last_refreshed_at,
+            revoked: r.revoked,
+            ip_address: r.ip_address,
+            user_agent_raw: r.user_agent_raw,
+            device_label: r.device_label,
+            idle_deadline: r.idle_deadline,
+            absolute_deadline: r.absolute_deadline,
+            mfa_proof: r.mfa_proof,
+            sign_in: r.sign_in,
+            signed_in_at: r.signed_in_at,
+            origin: SessionOrigin::SignIn,
+            last_used_at: None,
+        });
+    }
     if let Ok(r) = crate::codec::decode::<PreSignInTimeSessionStorageRecord>(bytes) {
         return Ok(SessionStorageRecord {
             id: r.id,
@@ -420,6 +589,8 @@ pub(crate) fn decode_session_record(bytes: &[u8]) -> Result<SessionStorageRecord
             mfa_proof: r.mfa_proof,
             sign_in: r.sign_in,
             signed_in_at: None,
+            origin: SessionOrigin::SignIn,
+            last_used_at: None,
         });
     }
     if let Ok(r) = crate::codec::decode::<PreSignInSessionStorageRecord>(bytes) {
@@ -438,6 +609,8 @@ pub(crate) fn decode_session_record(bytes: &[u8]) -> Result<SessionStorageRecord
             mfa_proof: r.mfa_proof,
             sign_in: SignInMethod::Unknown,
             signed_in_at: None,
+            origin: SessionOrigin::SignIn,
+            last_used_at: None,
         });
     }
     crate::codec::decode::<LegacySessionStorageRecord>(bytes)
@@ -456,6 +629,8 @@ pub(crate) fn decode_session_record(bytes: &[u8]) -> Result<SessionStorageRecord
             mfa_proof: MfaProof::None,
             sign_in: SignInMethod::Unknown,
             signed_in_at: None,
+            origin: SessionOrigin::SignIn,
+            last_used_at: None,
         })
         .map_err(|_| current_err)
 }
@@ -494,6 +669,16 @@ mod tests {
         ]
     }
 
+    fn arb_origin() -> impl Strategy<Value = SessionOrigin> {
+        prop_oneof![
+            Just(SessionOrigin::SignIn),
+            Just(SessionOrigin::OperatorToken),
+            proptest::option::of(arb_uuid()).prop_map(|browser| SessionOrigin::App {
+                browser: browser.map(SessionId::new),
+            }),
+        ]
+    }
+
     fn arb_session_storage_record() -> impl Strategy<Value = SessionStorageRecord> {
         (
             (
@@ -511,6 +696,8 @@ mod tests {
             ),
             arb_mfa_proof(),
             arb_sign_in(),
+            proptest::option::of(arb_timestamp()),
+            arb_origin(),
             proptest::option::of(arb_timestamp()),
         )
             .prop_map(
@@ -531,6 +718,8 @@ mod tests {
                     mfa_proof,
                     sign_in,
                     signed_in_at,
+                    origin,
+                    last_used_at,
                 )| SessionStorageRecord {
                     id: SessionId::new(session_uuid),
                     user_id: UserId::new(user_uuid),
@@ -546,6 +735,8 @@ mod tests {
                     mfa_proof,
                     sign_in,
                     signed_in_at,
+                    origin,
+                    last_used_at,
                 },
             )
     }
@@ -690,8 +881,8 @@ mod tests {
             Timestamp::from_micros(1),
             Timestamp::from_micros(2),
             &ctx,
-            None,
-            None,
+            SessionLimits::default(),
+            SessionOrigin::SignIn,
         );
         assert_eq!(session.mfa_proof(), MfaProof::ProvedWebAuthn);
         let round = Session::from_storage_record(
@@ -722,8 +913,12 @@ mod tests {
             Timestamp::from_micros(1_000_000_000),
             Timestamp::from_micros(2_000_000_000),
             &SessionContext::default(),
-            Some(100),
-            Some(500),
+            SessionLimits {
+                ttl: None,
+                idle: Some(100 * SECOND),
+                absolute: Some(500 * SECOND),
+            },
+            SessionOrigin::SignIn,
         )
     }
 
@@ -751,22 +946,114 @@ mod tests {
     fn policy_expiry_reason_names_the_deadline_reached() {
         let mut session = timed_session();
         assert_eq!(
-            session.policy_expiry_reason(Timestamp::from_micros(1_099_999_999)),
+            session.limit_reached(
+                Timestamp::from_micros(1_099_999_999),
+                SessionLimits::default()
+            ),
             None
         );
         assert_eq!(
-            session.policy_expiry_reason(Timestamp::from_micros(1_100_000_000)),
+            session.limit_reached(
+                Timestamp::from_micros(1_100_000_000),
+                SessionLimits::default()
+            ),
             Some("idle_timeout")
         );
 
-        session.refresh(Timestamp::from_micros(1_450_000_000), 1_000_000_000);
+        session.refresh(
+            Timestamp::from_micros(1_450_000_000),
+            SessionLimits::default(),
+            1_000_000_000,
+        );
         assert_eq!(
-            session.policy_expiry_reason(Timestamp::from_micros(1_499_999_999)),
+            session.limit_reached(
+                Timestamp::from_micros(1_499_999_999),
+                SessionLimits::default()
+            ),
             None
         );
         assert_eq!(
-            session.policy_expiry_reason(Timestamp::from_micros(1_500_000_000)),
+            session.limit_reached(
+                Timestamp::from_micros(1_500_000_000),
+                SessionLimits::default()
+            ),
             Some("absolute_timeout")
+        );
+    }
+
+    #[test]
+    fn an_operator_token_keeps_its_own_lifetime() {
+        let now = Timestamp::from_micros(SECOND);
+        let session = Session::new(
+            SessionId::new(Uuid::new_v4()),
+            UserId::new(Uuid::new_v4()),
+            now,
+            now.add_micros(100 * SECOND),
+            &SessionContext::default(),
+            SessionLimits::default(),
+            SessionOrigin::OperatorToken,
+        );
+        let limits = SessionLimits {
+            ttl: Some(SECOND),
+            idle: Some(SECOND),
+            absolute: Some(SECOND),
+        };
+        assert!(session.is_live(now.add_micros(99 * SECOND), limits));
+        assert!(!session.is_live(now.add_micros(100 * SECOND), limits));
+    }
+
+    #[test]
+    fn the_absolute_limit_of_an_app_counts_from_the_sign_in() {
+        let limits = SessionLimits {
+            absolute: Some(5 * SECOND),
+            ..SessionLimits::default()
+        };
+        let at = |second: i64| Timestamp::from_micros(second * SECOND);
+        let app = Session::new(
+            SessionId::new(Uuid::new_v4()),
+            UserId::new(Uuid::new_v4()),
+            at(10),
+            at(100),
+            &SessionContext::default(),
+            limits,
+            SessionOrigin::App { browser: None },
+        );
+        assert_eq!(app.absolute_deadline, Some(at(15)));
+        let app = app.with_sign_in_time(Some(at(7)));
+        for limits in [limits, SessionLimits::default()] {
+            assert!(app.is_live(at(11), limits));
+            assert!(!app.is_live(at(12), limits));
+        }
+        let unknown = app.with_sign_in_time(None);
+        assert_eq!(unknown.absolute_deadline, Some(at(15)));
+    }
+
+    #[test]
+    fn a_session_record_from_before_the_origin_counts_as_a_sign_in() {
+        let old = PreOriginSessionStorageRecord {
+            id: SessionId::new(Uuid::new_v4()),
+            user_id: UserId::new(Uuid::new_v4()),
+            created_at: Timestamp::from_micros(1),
+            expires_at: Timestamp::from_micros(9),
+            last_refreshed_at: Timestamp::from_micros(4),
+            revoked: false,
+            ip_address: None,
+            user_agent_raw: None,
+            device_label: None,
+            idle_deadline: Some(Timestamp::from_micros(7)),
+            absolute_deadline: None,
+            mfa_proof: MfaProof::Proved,
+            sign_in: SignInMethod::Passkey,
+            signed_in_at: Some(Timestamp::from_micros(1)),
+        };
+        let bytes = crate::codec::encode(&old).expect("encode");
+        let decoded = decode_session_record(&bytes).expect("an older record must decode");
+        assert_eq!(decoded.signed_in_at, Some(Timestamp::from_micros(1)));
+        assert_eq!(decoded.sign_in, SignInMethod::Passkey);
+        assert_eq!(decoded.origin, SessionOrigin::SignIn);
+        assert_eq!(
+            Session::from_storage_record(decoded).last_used_at(),
+            Timestamp::from_micros(4)
         );
     }
 }

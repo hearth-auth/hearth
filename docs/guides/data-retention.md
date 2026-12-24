@@ -246,13 +246,10 @@ When `DELETE /admin/realms/{realm_id}` is called, Hearth performs a cascading de
 **If you must retain audit records after deleting a realm** (e.g., for a compliance hold), export the audit log before issuing the deletion:
 
 ```bash
-# Export all events as NDJSON before deletion
-curl -s "https://auth.example.com/admin/realms/{realm}/audit/export?format=ndjson" \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -o "audit-{realm}-$(date +%F).ndjson"
-
-# Verify export is non-empty
-wc -l "audit-{realm}-$(date +%F).ndjson"
+# Copy all events, one JSON object per line. The script is in the Audit Log Guide,
+# "Compliance exports"; it ends with an error if it could not read every event.
+REALM_ID={realm_id} HEARTH_ADMIN_TOKEN="$ADMIN_TOKEN" \
+  ./hearth-audit-copy.sh "audit-{realm}-$(date -u +%F).ndjson" || exit 1
 
 # Then delete the realm, as an administrator of the system realm
 SYSTEM_REALM_ID=00000000-0000-0000-0000-000000000000
@@ -321,17 +318,16 @@ For frameworks requiring retention beyond what is practical to keep in the Heart
 ```bash
 #!/usr/bin/env bash
 # Example: nightly audit export for long-term archival
+set -euo pipefail
 REALM="production"
-DATE=$(date +%F)
+export REALM_ID HEARTH_ADMIN_TOKEN
+DATE=$(date -u +%F)
 ARCHIVE_DIR="/mnt/audit-archive/${REALM}"
 
 mkdir -p "$ARCHIVE_DIR"
 
-curl -sf "https://auth.example.com/admin/realms/${REALM}/audit/export" \
-  -H "Authorization: Bearer ${ADMIN_TOKEN}" \
-  --data-urlencode "start_date=${DATE}" \
-  --data-urlencode "end_date=${DATE}" \
-  -o "${ARCHIVE_DIR}/audit-${DATE}.ndjson"
+# The script is in the Audit Log Guide, "Compliance exports"
+./hearth-audit-copy.sh "${ARCHIVE_DIR}/audit-${DATE}.ndjson" "$(date -u -d yesterday +%F)"
 
 # Optionally ship to S3 / Azure Blob / GCS for long-term cold storage
 # aws s3 cp "${ARCHIVE_DIR}/audit-${DATE}.ndjson" s3://your-audit-bucket/hearth/${REALM}/

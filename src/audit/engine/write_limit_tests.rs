@@ -4,8 +4,8 @@ use std::sync::Arc;
 use super::*;
 use crate::core::FakeClock;
 use crate::storage::{
-    ClusterUnavailableCause, EmbeddedStorageEngine, StorageConfig, StorageDurabilityHandle,
-    StorageError,
+    ClusterUnavailableCause, EmbeddedStorageEngine, Precondition, StorageConfig,
+    StorageDurabilityHandle, StorageError,
 };
 
 struct LimitFullStorage {
@@ -69,9 +69,10 @@ impl StorageEngine for LimitFullStorage {
     fn enqueue_audit_batch(
         &self,
         realm_id: &RealmId,
+        head: &Precondition,
         entries: &[(Vec<u8>, Vec<u8>)],
-    ) -> Result<StorageDurabilityHandle, StorageError> {
-        self.inner.enqueue_batch(realm_id, entries)
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        self.inner.enqueue_audit_batch(realm_id, head, entries)
     }
     fn await_batch_durable(&self, handle: StorageDurabilityHandle) -> Result<(), StorageError> {
         self.inner.await_batch_durable(handle)

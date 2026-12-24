@@ -14,12 +14,13 @@ pub(crate) mod removal;
 pub(crate) mod rpc;
 mod runtime;
 pub mod server;
+pub mod settings;
 pub mod snapshot_file;
 pub(crate) mod snapshot_store;
 pub(crate) mod snapshot_stream;
 pub mod state_machine;
 #[cfg(test)]
-mod test_fs;
+pub(crate) mod test_fs;
 pub mod types;
 pub mod wire;
 
@@ -41,10 +42,14 @@ pub trait MembershipAuditor: Send + Sync {
     fn record(&self, change: &members::MembershipAudit);
 }
 
+pub trait AuditChainWriter: Send + Sync {
+    fn write(self: std::sync::Arc<Self>, write: AuditedWrite, in_time: InTime) -> ChainedWrite;
+}
+
 pub use config::{is_wildcard_address, ClusterConfig, PeerConfig};
 pub use engine::{
     is_not_leader, ClusterBuildError, ClusterEngine, ClusterError, ClusterStorageAdapter,
-    MembershipChange, StartUpReads, DEFAULT_MAX_WRITES_IN_FLIGHT,
+    MembershipChange, StartUpReads, CONFIG_DIFFERS_WAY_OUT, DEFAULT_MAX_WRITES_IN_FLIGHT,
 };
 pub use log_store::{ClusterIdentity, HearthLogReader, HearthLogStore};
 pub use network::{HearthNetworkFactory, PeerFaults};
@@ -53,10 +58,12 @@ pub use server::{
     serve, serve_with_shutdown, IncomingRpcDispatch, LeaderRpcAnswer, NoopDispatch, PeerServer,
     RaftRpcHandler,
 };
+pub use settings::{Differences, NodeSettings, SETTINGS_DIFFER_WAY_OUT};
 pub use state_machine::HearthStateMachine;
 pub use types::{
-    ClusterId, FollowerStamp, ForwardDeadline, ForwardedWriteOutcome, HearthLogData,
-    HearthLogResponse, HearthNode, HearthRaftConfig, RaftCommand,
+    AuditedWrite, ChainedAnswer, ChainedWrite, ClusterId, FollowerStamp, ForwardDeadline,
+    ForwardedAuditOutcome, ForwardedWriteOutcome, HearthLogData, HearthLogResponse, HearthNode,
+    HearthRaftConfig, InTime, RaftCommand, StoreDigest,
 };
 pub use wire::{
     APPEND_BATCH_BYTES, MAX_COMMAND_BYTES, MAX_PEER_MESSAGE_BYTES, SNAPSHOT_CHUNK_BYTES,

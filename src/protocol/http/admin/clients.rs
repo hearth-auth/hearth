@@ -1,21 +1,20 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 
-use crate::audit::CreateAuditEvent;
 use crate::core::ClientId;
 use crate::protocol::convert::oauth::client_page_to_proto;
 use crate::protocol::proto::identity::v1 as pb;
 
 use super::super::{
-    extract_admin_auth, identity_error_to_response, proto_to_rest_json, require_admin_permission,
-    require_app_admin, AdminAuth, AppState,
+    identity_error_to_response, proto_to_rest_json, require_app_admin, AdminAuth, AppState,
 };
 use super::common::PaginationParams;
+use super::gate::{Admin, ClientsAdmin};
 
 async fn require_admin_of_app(
     state: &AppState,
@@ -32,18 +31,10 @@ async fn require_admin_of_app(
 }
 
 pub(super) async fn admin_list_clients(
+    Admin { auth, .. }: Admin<ClientsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(params): Query<PaginationParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.clients.admin") {
-        return e.into_response();
-    }
-
     match state
         .identity
         .list_clients(&auth.realm_id, &params.as_page_request())
@@ -59,18 +50,10 @@ pub(super) async fn admin_list_clients(
 }
 
 pub(super) async fn admin_register_client(
+    Admin { auth, .. }: Admin<ClientsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.clients.admin") {
-        return e.into_response();
-    }
-
     let request = match super::oauth::admin_registration_request(body) {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -85,18 +68,11 @@ pub(super) async fn admin_register_client(
         .await
     {
         Ok(client) => {
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &CreateAuditEvent {
-                    realm_id: auth.realm_id.clone(),
-                    actor: auth.user_id.as_uuid().to_string(),
-                    action: crate::audit::AuditAction::ClientRegistered,
-                    resource_type: "client".to_string(),
-                    resource_id: client.client_id().as_uuid().to_string(),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({"via": "admin_api"}),
-                    )),
-                },
+            auth.record_change(
+                &state,
+                crate::audit::AuditAction::ClientRegistered,
+                ("client", client.client_id().as_uuid()),
+                &(),
             );
             (
                 StatusCode::CREATED,
@@ -109,17 +85,10 @@ pub(super) async fn admin_register_client(
 }
 
 pub(super) async fn admin_regenerate_client_secret(
+    Admin { auth, .. }: Admin<ClientsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.clients.admin") {
-        return e.into_response();
-    }
     let Ok(client_uuid) = id.parse::<uuid::Uuid>() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -135,9 +104,8 @@ pub(super) async fn admin_regenerate_client_secret(
         &state.identity,
         state.audit.as_ref(),
         &auth.realm_id,
-        &auth.user_id,
+        auth.as_admin(),
         &client_id,
-        "admin_api",
     )
     .await
     {
@@ -147,18 +115,10 @@ pub(super) async fn admin_regenerate_client_secret(
 }
 
 pub(super) async fn admin_get_client(
+    Admin { auth, .. }: Admin<ClientsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.clients.admin") {
-        return e.into_response();
-    }
-
     let client_uuid: uuid::Uuid = match id.parse() {
         Ok(u) => u,
         Err(_) => {
@@ -220,6 +180,7 @@ pub(super) struct AdminUpdateClientBody {
     #[serde(default, deserialize_with = "deserialize_nullable_string")]
     frontchannel_logout_uri: Option<Option<String>>,
     post_logout_redirect_uris: Option<Vec<String>>,
+    token_exchange_clients: Option<Vec<crate::core::ClientId>>,
     require_consent: Option<bool>,
     #[serde(default, deserialize_with = "deserialize_mode")]
     access_token_authorization: Option<crate::identity::AccessTokenAuthorization>,
@@ -236,7 +197,9 @@ pub(super) struct AdminUpdateClientBody {
     require_pkce: Option<bool>,
 }
 
-fn deserialize_nullable_jwks<'de, D>(d: D) -> Result<Option<Option<String>>, D::Error>
+pub(in crate::protocol::http) fn deserialize_nullable_jwks<'de, D>(
+    d: D,
+) -> Result<Option<Option<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -274,6 +237,7 @@ fn update_request(
         backchannel_logout_uri: body.backchannel_logout_uri,
         frontchannel_logout_uri: body.frontchannel_logout_uri,
         post_logout_redirect_uris: body.post_logout_redirect_uris,
+        token_exchange_clients: body.token_exchange_clients,
         require_consent: body.require_consent,
         access_token_authorization: body.access_token_authorization,
         trust_level,
@@ -289,19 +253,11 @@ fn update_request(
 }
 
 pub(super) async fn admin_update_client(
+    Admin { auth, .. }: Admin<ClientsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<AdminUpdateClientBody>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.clients.admin") {
-        return e.into_response();
-    }
-
     let client_uuid: uuid::Uuid = match id.parse() {
         Ok(u) => u,
         Err(_) => {
@@ -344,18 +300,11 @@ pub(super) async fn admin_update_client(
         )
             .into_response(),
         Ok(client) => {
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &CreateAuditEvent {
-                    realm_id: auth.realm_id.clone(),
-                    actor: auth.user_id.as_uuid().to_string(),
-                    action: crate::audit::AuditAction::ClientUpdated,
-                    resource_type: "client".to_string(),
-                    resource_id: client_uuid.to_string(),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({"via": "admin_api"}),
-                    )),
-                },
+            auth.record_change(
+                &state,
+                crate::audit::AuditAction::ClientUpdated,
+                ("client", &client_uuid),
+                &(),
             );
             (
                 StatusCode::OK,
@@ -368,18 +317,10 @@ pub(super) async fn admin_update_client(
 }
 
 pub(super) async fn admin_delete_client(
+    Admin { auth, .. }: Admin<ClientsAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.clients.admin") {
-        return e.into_response();
-    }
-
     let client_uuid: uuid::Uuid = match id.parse() {
         Ok(u) => u,
         Err(_) => {
@@ -402,18 +343,11 @@ pub(super) async fn admin_delete_client(
         .await
     {
         Ok(()) => {
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &CreateAuditEvent {
-                    realm_id: auth.realm_id.clone(),
-                    actor: auth.user_id.as_uuid().to_string(),
-                    action: crate::audit::AuditAction::ClientDeleted,
-                    resource_type: "client".to_string(),
-                    resource_id: client_uuid.to_string(),
-                    metadata: Some(crate::audit::AuditMetadata::of(
-                        &serde_json::json!({"via": "admin_api"}),
-                    )),
-                },
+            auth.record_change(
+                &state,
+                crate::audit::AuditAction::ClientDeleted,
+                ("client", &client_uuid),
+                &(),
             );
             StatusCode::NO_CONTENT.into_response()
         }

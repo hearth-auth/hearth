@@ -1,7 +1,7 @@
 use super::{
-    collect_realm_permissions, escape_json_for_script, format_ts, Arc, AvailableRole,
-    OrgMembershipRow, RealmId, User, UserPermissionGrantRow, UserSessionRow, WebAuthnCredRow,
-    WebState,
+    collect_realm_permissions, escape_json_for_script, format_ts, permission_names_after_denies,
+    Arc, AvailableRole, OrgMembershipRow, RealmId, User, UserPermissionGrantRow, UserSessionRow,
+    WebAuthnCredRow, WebState,
 };
 
 pub(super) async fn user_session_rows(
@@ -88,29 +88,6 @@ pub(super) async fn user_org_membership_rows(
     org_memberships
 }
 
-pub(super) fn user_detail_flash_message(flash: &str) -> String {
-    match flash {
-        "reset_sent" => "Password email sent.".to_string(),
-        "reset_send_failed" => "Password email could NOT be sent — check the email transport \
-                                configuration and the server log."
-            .to_string(),
-        "sign_in_removed" => "Saved. The sign-in methods set before the address was verified are \
-                              removed: send a password email, or set a password under Edit."
-            .to_string(),
-        "sign_in_replaced" => "Saved. The sign-in methods set before the address was verified are \
-                               removed, and the new password is set."
-            .to_string(),
-        "mfa_disabled" => "MFA has been disabled for this user.".to_string(),
-        "session_revoked" => "Session revoked.".to_string(),
-        "webauthn_revoked" => "WebAuthn credential revoked.".to_string(),
-        "role_assigned" => "Role assigned.".to_string(),
-        "role_unassigned" => "Role removed.".to_string(),
-        "permission_granted" => "Permission granted.".to_string(),
-        "permission_revoked" => "Permission revoked.".to_string(),
-        other => other.to_string(),
-    }
-}
-
 pub(super) fn available_role_rows(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {
     state
         .rbac
@@ -148,18 +125,13 @@ pub(super) fn role_perms_json(available_roles: &[AvailableRole]) -> String {
 
 pub(super) fn effective_permission_names(
     state: &Arc<WebState>,
-    realm_id: &RealmId,
+    realm: &crate::identity::Realm,
     uid: &crate::core::UserId,
 ) -> Vec<String> {
     state
         .rbac
-        .resolve_uncapped(uid, realm_id, None)
-        .map(|r| {
-            r.permissions
-                .into_iter()
-                .map(crate::rbac::Permission::into_string)
-                .collect()
-        })
+        .resolve_uncapped(uid, realm.id(), None)
+        .map(|r| permission_names_after_denies(realm, r.permissions))
         .unwrap_or_default()
 }
 

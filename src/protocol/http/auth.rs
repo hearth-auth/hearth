@@ -141,19 +141,16 @@ pub(crate) async fn enforce_admin_dpop(
     }
 }
 
-pub(crate) async fn extract_cluster_admin_auth(
-    headers: &HeaderMap,
-    state: &AppState,
-) -> Result<AdminAuth, (StatusCode, Json<serde_json::Value>)> {
-    let auth = extract_admin_auth(headers, state).await?;
+pub(crate) fn require_cluster_operator(
+    auth: &AdminAuth,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     if !auth.realm_id.as_uuid().is_nil() {
         return Err((
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error": "cluster admin requires system realm"})),
         ));
     }
-    require_superuser(&auth, "cluster operations")?;
-    Ok(auth)
+    require_superuser(auth, "cluster operations")
 }
 
 pub(crate) fn require_superuser(
@@ -204,7 +201,7 @@ fn export_rate_limit_response() -> (StatusCode, Json<serde_json::Value>) {
     )
 }
 
-fn check_admin_rate_limit(
+pub(super) fn check_admin_rate_limit(
     state: &AppState,
     user_id: &UserId,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
@@ -505,6 +502,11 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
             "a restore of this realm is running; wait until it ends, or two minutes after its \
              node stopped",
         ),
+        IdentityError::RealmImportUnfinished => (
+            StatusCode::CONFLICT,
+            "an import into this realm did not finish; run the same import again, or take the \
+             realm out of hearth.yaml, reload Hearth and delete the realm",
+        ),
         IdentityError::RealmNotArchived => (
             StatusCode::CONFLICT,
             "only archived realms can be permanently deleted",
@@ -591,6 +593,9 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
             (StatusCode::UNPROCESSABLE_ENTITY, "member limit reached")
         }
         IdentityError::InvitationInvalid => (StatusCode::BAD_REQUEST, "invalid invitation"),
+        IdentityError::InvitationRequiresSignIn => {
+            (StatusCode::CONFLICT, "sign in to accept the invitation")
+        }
         IdentityError::DuplicateInvitation => (StatusCode::CONFLICT, "duplicate invitation"),
         IdentityError::ReservedSlug { .. } => (StatusCode::CONFLICT, "slug_reserved"),
         IdentityError::SlugInCooldown { .. } => (StatusCode::CONFLICT, "slug_cooldown"),
@@ -674,9 +679,11 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         | IdentityError::Storage(_)
         | IdentityError::Serialization { .. }
         | IdentityError::Internal { .. }
-        | IdentityError::ConfigInvalid { .. } => {
+        | IdentityError::ConfigInvalid { .. }
+        | IdentityError::ConfigNotApplied { .. } => {
             (StatusCode::INTERNAL_SERVER_ERROR, "internal error")
         }
+        IdentityError::RealmMoveRefused { .. } => (StatusCode::CONFLICT, "realm move refused"),
         IdentityError::TokenTooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, "token too large"),
         IdentityError::InvalidAttribute { .. } => (StatusCode::BAD_REQUEST, "invalid attribute"),
         IdentityError::AuthMethodNotAllowed { .. } => {
@@ -735,11 +742,12 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         }
         IdentityError::AgentNotFound => (StatusCode::NOT_FOUND, "agent not found"),
         IdentityError::AgentRevoked => (StatusCode::FORBIDDEN, "agent revoked"),
+        IdentityError::AgentOwnerInactive => (StatusCode::FORBIDDEN, "agent_owner_inactive"),
         IdentityError::AgentRateLimitExceeded => {
             (StatusCode::TOO_MANY_REQUESTS, "agent_rate_limit_exceeded")
         }
-        IdentityError::AgentCredentialNotFound => {
-            (StatusCode::NOT_FOUND, "agent credential not found")
+        IdentityError::AgentNotReady { .. } => {
+            (StatusCode::SERVICE_UNAVAILABLE, "temporarily_unavailable")
         }
         IdentityError::ProtectedResourceNotFound => {
             (StatusCode::NOT_FOUND, "protected_resource_not_found")
@@ -794,12 +802,20 @@ pub(crate) fn credential_unavailable_response(
 pub(crate) fn cluster_unavailable_response(
     class: crate::storage::RetryClass,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    use crate::protocol::error_codes::{CLUSTER_UNAVAILABLE, CLUSTER_WRITE_OUTCOME_UNKNOWN};
+    use crate::protocol::error_codes::{
+        CLUSTER_UNAVAILABLE, CLUSTER_WRITE_OUTCOME_UNKNOWN, DISK_FULL,
+    };
     let (error, description, code) = match class {
         crate::storage::RetryClass::OutcomeUnknown => (
             "write_outcome_unknown",
             "The write may or may not have been applied. Re-read before retrying.",
             CLUSTER_WRITE_OUTCOME_UNKNOWN,
+        ),
+        crate::storage::RetryClass::DiskFull => (
+            "disk_full",
+            "The server is almost out of disk space, so nothing was written. \
+             Retry after an operator has freed space.",
+            DISK_FULL,
         ),
         _ => (
             "cluster_unavailable",
@@ -890,7 +906,6 @@ const PROTO_INT64_FIELDS: &[&str] = &[
     "iat",
     "interval",
     "last_refreshed_at",
-    "revoked_at",
     "session_ttl_micros",
     "start_time",
     "timestamp",

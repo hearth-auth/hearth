@@ -81,6 +81,10 @@ pub struct AgentRateMonitor {
     windows: Mutex<HashMap<String, RateWindow>>,
 }
 
+fn window_key(realm_id: &RealmId, agent_id: &AgentId) -> String {
+    format!("{}:{}", realm_id.as_uuid(), agent_id.as_uuid())
+}
+
 impl AgentRateMonitor {
     pub fn new(config: AgentRateConfig) -> Self {
         Self {
@@ -103,7 +107,7 @@ impl AgentRateMonitor {
         agent_id: &AgentId,
         now: Instant,
     ) -> RateDecision {
-        let key = format!("{}:{}", realm_id.as_uuid(), agent_id.as_uuid());
+        let key = window_key(realm_id, agent_id);
 
         let mut windows = self.windows.lock_unpoisoned();
 
@@ -122,6 +126,11 @@ impl AgentRateMonitor {
         }
 
         RateDecision::Allow
+    }
+
+    pub fn forget(&self, realm_id: &RealmId, agent_id: &AgentId) {
+        let mut windows = self.windows.lock_unpoisoned();
+        windows.remove(&window_key(realm_id, agent_id));
     }
 
     pub fn prune_idle(&self, now: Instant) {

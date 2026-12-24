@@ -1,5 +1,4 @@
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,15 +6,13 @@ use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
 use hearth::config::{Config, TlsMinVersionYaml};
-use hearth::identity::IdentityEngine;
 use hearth::protocol::http;
 use hearth::protocol::tls::{
     build_reloadable_server_config, ReloadableClientVerifier, ReloadableTlsConfig, TlsConfigParams,
 };
-use hearth::rbac::RbacEngine;
-use hearth::storage::StorageEngine;
 
-use crate::cli::serve::{reload_config, shutdown_requested};
+use crate::cli::config_cmd::Reloader;
+use crate::cli::serve::shutdown_requested;
 
 const CERTIFICATE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -48,9 +45,6 @@ pub(crate) struct TlsListenerParts {
     pub(crate) acceptor: tokio_rustls::TlsAcceptor,
 }
 
-pub(crate) type RegistrySwap =
-    Arc<hearth::core::SwapCell<hearth::rbac::registry::PermissionRegistry>>;
-
 #[cfg(unix)]
 async fn watch_certificate_files(certificate: &ReloadableTlsConfig) {
     let mut file_check = tokio::time::interval(CERTIFICATE_CHECK_INTERVAL);
@@ -69,12 +63,7 @@ pub(crate) async fn run_serve_tls(
     app_router: axum::Router,
     tls: TlsListenerParts,
     shutdown_signal: tokio::sync::watch::Receiver<Option<tokio::time::Instant>>,
-    identity_engine: Arc<dyn IdentityEngine>,
-    rbac_engine: Arc<dyn RbacEngine>,
-    storage: Arc<dyn StorageEngine>,
-    permission_registry: RegistrySwap,
-    reload_config_path: Option<PathBuf>,
-    dev: bool,
+    reloader: Arc<Reloader>,
     reload_notify: Arc<Notify>,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
@@ -110,10 +99,6 @@ pub(crate) async fn run_serve_tls(
     {
         let reloadable_clone = Arc::new(tls.reloadable);
         let client_verifier = tls.client_verifier;
-        let engine = identity_engine;
-        let rbac = rbac_engine;
-        let registry = permission_registry;
-        let cfg_path = reload_config_path;
         tokio::spawn(async move {
             let mut sig = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
                 .expect("failed to register SIGHUP handler");
@@ -143,7 +128,11 @@ pub(crate) async fn run_serve_tls(
                 if let Err(e) = reload.await {
                     error!(error = %e, "TLS certificate reload stopped before it finished");
                 }
-                reload_config(&engine, &rbac, &storage, cfg_path.clone(), dev, &registry).await;
+                let reloader = Arc::clone(&reloader);
+                let reload = tokio::task::spawn_blocking(move || reloader.run());
+                if let Err(e) = reload.await {
+                    error!(error = %e, "configuration reload stopped");
+                }
             }
         });
     }
@@ -172,7 +161,7 @@ pub(crate) async fn run_serve_tls(
 mod tests {
     use super::*;
 
-    fn write_new_pair(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    fn write_new_pair(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
         let key = rcgen::KeyPair::generate().expect("key");
         let certificate = rcgen::CertificateParams::new(vec!["localhost".to_string()])
             .expect("params")

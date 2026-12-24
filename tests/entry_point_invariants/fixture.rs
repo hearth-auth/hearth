@@ -53,6 +53,25 @@ pub struct Outbox {
 }
 
 impl Outbox {
+    pub async fn wait_for(&self, needle: &str) -> String {
+        let arrived = async {
+            loop {
+                if let Some(found) = self.with(needle) {
+                    return found;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), arrived)
+            .await
+            .unwrap_or_else(|_| panic!("no mail says {needle:?}"))
+    }
+
+    fn with(&self, needle: &str) -> Option<String> {
+        let mail = self.mail.lock().expect("outbox lock");
+        mail.iter().rfind(|m| m.contains(needle)).cloned()
+    }
+
     pub fn last(&self) -> String {
         self.mail
             .lock()
@@ -239,6 +258,7 @@ pub async fn fixture() -> Fx {
             h.clock_arc(),
         )
         .with_dev_mode(false)
+        .with_webhook(h.webhooks_arc())
         .with_federation_http(Arc::clone(&upstream) as Arc<dyn FederationHttpTransport>),
     );
     let rest = hearth::protocol::http::router(Arc::new(

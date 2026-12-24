@@ -1,5 +1,5 @@
 use crate::audit::AuditAction;
-use crate::core::RealmId;
+use crate::core::{RealmId, TokenSubject};
 use crate::identity::prelude::*;
 use crate::identity::tokens::verify_jwt_typed;
 use crate::identity::types::{
@@ -23,17 +23,10 @@ impl EmbeddedIdentityEngine {
 
         let used_key = keys::encode_txn_token_used(&request.txn_id);
 
-        let req_agent = self
-            .get_agent(realm_id, &request.requesting_agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-        if req_agent.status() != crate::identity::AgentStatus::Active {
-            return Err(IdentityError::AgentRevoked);
-        }
-        let tgt_agent = self
-            .get_agent(realm_id, &request.target_agent_id)?
-            .ok_or(IdentityError::AgentNotFound)?;
-        if tgt_agent.status() != crate::identity::AgentStatus::Active {
-            return Err(IdentityError::AgentRevoked);
+        self.serve_agent(realm_id, &request.requesting_agent_id)?;
+        self.require_active_agent(realm_id, &request.target_agent_id)?;
+        for party in [&request.requesting_agent_id, &request.target_agent_id] {
+            self.refuse_agent_not_ready(realm_id, party)?;
         }
 
         let now = self.clock.now();
@@ -111,6 +104,19 @@ impl EmbeddedIdentityEngine {
             .is_none()
         {
             return Err(IdentityError::InvalidToken);
+        }
+
+        for (party, counts) in [(&claims.sub, false), (&claims.aud, true)] {
+            let Some(TokenSubject::Agent(agent_id)) = TokenSubject::parse(party) else {
+                continue;
+            };
+            self.require_active_agent(realm_id, &agent_id)?;
+            if self.agent_token_is_cut_off(realm_id, &agent_id, claims.iat) {
+                return Err(IdentityError::InvalidToken);
+            }
+            if counts {
+                self.serve_agent(realm_id, &agent_id)?;
+            }
         }
 
         if !self.claim_single_use(

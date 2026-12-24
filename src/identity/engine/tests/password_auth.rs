@@ -225,6 +225,73 @@ fn dummy_hash_is_built_from_the_realms_argon2_parameters() {
 }
 
 #[test]
+fn the_dummy_hash_follows_a_change_of_the_realms_argon2_parameters() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = realm_with_argon2(&engine, 1024, 1);
+    engine.dummy_hash_for_realm(&realm);
+
+    engine
+        .update_realm(
+            &realm,
+            &UpdateRealmRequest {
+                config: Some(RealmConfig {
+                    password_memory_cost: Some(2048),
+                    password_time_cost: Some(3),
+                    ..RealmConfig::default()
+                }),
+                ..UpdateRealmRequest::default()
+            },
+        )
+        .expect("change the cost");
+
+    let (m, t, _p) = argon2_params_of(&engine.dummy_hash_for_realm(&realm));
+    assert_eq!((m, t), (2048, 3));
+}
+
+#[test]
+fn a_peppered_password_cannot_be_used_again() {
+    let (_dir, engine, _clock) = setup_engine_with(IdentityConfig {
+        credential: CredentialConfig::fast_for_testing_with_pepper(
+            1,
+            crate::identity::PepperKey::new(vec![0x11; 32]).expect("pepper"),
+        ),
+        ..IdentityConfig::default()
+    });
+    let realm = engine
+        .create_realm(&CreateRealmRequest {
+            name: "peppered".to_string(),
+            config: Some(RealmConfig {
+                password_policy: Some(crate::identity::PasswordPolicy {
+                    history_depth: Some(2),
+                    ..Default::default()
+                }),
+                ..RealmConfig::default()
+            }),
+        })
+        .expect("create realm")
+        .id()
+        .clone();
+    let user = create_test_user(&engine, &realm);
+    let set = |text: &str| {
+        engine.set_password(
+            &realm,
+            user.id(),
+            &CleartextPassword::from_string(text.to_string()),
+        )
+    };
+    set("first-long-password-1").expect("first");
+    assert!(matches!(
+        set("first-long-password-1"),
+        Err(IdentityError::PasswordReused)
+    ));
+    set("second-long-password-2").expect("second");
+    assert!(matches!(
+        set("first-long-password-1"),
+        Err(IdentityError::PasswordReused)
+    ));
+}
+
+#[test]
 fn two_realms_with_different_argon2_get_different_dummy_hashes() {
     let (_dir, engine, _clock) = setup_engine();
     let cheap = realm_with_argon2(&engine, 1024, 1);

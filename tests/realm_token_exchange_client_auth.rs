@@ -91,6 +91,7 @@ fn make_subject_token(
     h: &common::TestHarness,
     realm_id: &RealmId,
     user_id: &hearth::core::UserId,
+    client_id: &str,
 ) -> String {
     use std::collections::BTreeSet;
     let session = h
@@ -104,7 +105,7 @@ fn make_subject_token(
             session.id(),
             &TokenIssuanceContext {
                 amr: Vec::new(),
-                client_id: None,
+                client_id: Some(client_id.parse().expect("client id")),
                 granted_scopes: BTreeSet::from(["openid".to_string()]),
                 oid: None,
                 resource: None,
@@ -200,7 +201,7 @@ async fn post_realm_token(
 async fn f1_01_realm_token_exchange_without_client_auth_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_name, realm_id, client_id, _secret, _cid, user_id) = setup(&h);
-    let subject_token = make_subject_token(&h, &realm_id, &user_id);
+    let subject_token = make_subject_token(&h, &realm_id, &user_id, &client_id);
     let state = Arc::new(AppState::new(
         h.identity_arc(),
         h.rbac_arc(),
@@ -229,7 +230,7 @@ async fn f1_01_realm_token_exchange_without_client_auth_is_rejected() {
 async fn f1_02_realm_token_exchange_with_wrong_secret_is_rejected() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_name, realm_id, client_id, _secret, _cid, user_id) = setup(&h);
-    let subject_token = make_subject_token(&h, &realm_id, &user_id);
+    let subject_token = make_subject_token(&h, &realm_id, &user_id, &client_id);
     let state = Arc::new(AppState::new(
         h.identity_arc(),
         h.rbac_arc(),
@@ -251,7 +252,7 @@ async fn f1_02_realm_token_exchange_with_wrong_secret_is_rejected() {
 async fn f1_03_realm_token_exchange_with_correct_credentials_succeeds() {
     let h = common::TestHarness::in_process().await.unwrap();
     let (realm_name, realm_id, client_id, secret, _cid, user_id) = setup(&h);
-    let subject_token = make_subject_token(&h, &realm_id, &user_id);
+    let subject_token = make_subject_token(&h, &realm_id, &user_id, &client_id);
     let state = Arc::new(AppState::new(
         h.identity_arc(),
         h.rbac_arc(),

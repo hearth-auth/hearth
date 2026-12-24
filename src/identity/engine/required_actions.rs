@@ -1,7 +1,7 @@
 use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
-use crate::identity::prelude::*;
+use crate::storage::Precondition;
 
 use super::EmbeddedIdentityEngine;
 
@@ -11,13 +11,8 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<u64, IdentityError> {
-        let bytes = self
-            .storage
-            .get(realm_id, &keys::encode_ra_generation(user_id))
-            .map_err(Self::storage_err)?;
-        Ok(bytes
-            .and_then(|b| <[u8; 8]>::try_from(b.as_slice()).ok())
-            .map_or(0, u64::from_le_bytes))
+        let row = self.row_as_seen(realm_id, keys::encode_ra_generation(user_id))?;
+        Ok(generation_in(&row))
     }
 
     pub(crate) fn bump_ra_generation(
@@ -25,23 +20,18 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
-        let lock = self.token_redemption_lock(&format!(
-            "ra-gen:{}:{}",
-            realm_id.as_uuid(),
-            user_id.as_uuid()
-        ));
-        let _guard = lock.hold();
-        if self.get_user(realm_id, user_id)?.is_none() {
-            return Ok(());
+        loop {
+            let still_a_user = match self.user_still_exists(realm_id, user_id) {
+                Err(IdentityError::UserNotFound) => return Ok(()),
+                user => user?,
+            };
+            let current = self.row_as_seen(realm_id, keys::encode_ra_generation(user_id))?;
+            let next = generation_in(&current).wrapping_add(1);
+            let puts = [(current.key.clone(), next.to_le_bytes().to_vec())];
+            if self.write_if(realm_id, &[still_a_user, current], &puts, &[])? {
+                return Ok(());
+            }
         }
-        let next = self.ra_generation(realm_id, user_id)?.wrapping_add(1);
-        self.storage
-            .put(
-                realm_id,
-                &keys::encode_ra_generation(user_id),
-                &next.to_le_bytes(),
-            )
-            .map_err(Self::storage_err)
     }
 
     pub(super) fn delete_ra_generation(
@@ -49,12 +39,6 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<bool, IdentityError> {
-        let lock = self.token_redemption_lock(&format!(
-            "ra-gen:{}:{}",
-            realm_id.as_uuid(),
-            user_id.as_uuid()
-        ));
-        let _guard = lock.hold();
         let key = keys::encode_ra_generation(user_id);
         let existed = self
             .storage
@@ -68,4 +52,11 @@ impl EmbeddedIdentityEngine {
         }
         Ok(existed)
     }
+}
+
+fn generation_in(row: &Precondition) -> u64 {
+    let stored = row.expected.as_deref();
+    stored
+        .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
+        .map_or(0, u64::from_le_bytes)
 }

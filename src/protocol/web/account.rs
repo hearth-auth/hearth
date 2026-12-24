@@ -16,7 +16,7 @@ use crate::identity::{
     is_totp_code, AuthenticationOptions, CleartextPassword, FactorEnrolment, IdentityError,
     MfaProof, RegistrationOptions, RequiredAction, SessionContext, StepUpError,
 };
-use crate::protocol::client_info::{build_session_context, PeerAddr};
+use crate::protocol::client_info::PeerAddr;
 use crate::protocol::step_up::{step_up_error_response, StepUpProofBody};
 
 use super::auth::{verify_csrf_form_field, CsrfToken, FirstFactor, UiSession};
@@ -36,6 +36,7 @@ pub use sessions::{revoke_other_sessions, revoke_session, sessions_index, Revoke
 #[template(path = "ui/account/index.html")]
 struct AccountIndexTemplate {
     password_error: Option<String>,
+    set_password_url: Option<String>,
     mfa_enabled: bool,
     passkey_credentials: Vec<PasskeyRow>,
     chrome: bool,
@@ -72,6 +73,7 @@ impl AccountIndexTemplate {
     ) -> Self {
         Self {
             password_error,
+            set_password_url: None,
             mfa_enabled,
             passkey_credentials,
             chrome: true,
@@ -109,9 +111,27 @@ pub async fn account_index(State(state): State<Arc<WebState>>, session: UiSessio
         state.logo_url.clone(),
     );
     tmpl.step_up = step_up::StepUpView::load(&state, &session, "/ui/account").await;
+    tmpl.set_password_url = set_password_url(&state, &session).await;
     tmpl.realm_theme_url = state.realm_theme_url();
     tmpl.inline_theme_css = state.inline_theme_css();
     render(&tmpl)
+}
+
+async fn set_password_url(state: &Arc<WebState>, session: &UiSession) -> Option<String> {
+    let realm = state.identity.get_realm(&session.realm_id).await.ok()??;
+    let has_password = state
+        .identity
+        .has_password_credential(&session.realm_id, &session.user_id)
+        .await
+        .unwrap_or(true);
+    if has_password || !realm.config().allows_auth_method("password") {
+        return None;
+    }
+    let login = super::auth::login_url_for_realm(Some(realm.name()));
+    Some(format!(
+        "{}/forgot-password",
+        login.trim_end_matches("/login")
+    ))
 }
 
 #[derive(Deserialize)]
@@ -272,6 +292,7 @@ async fn render_with_password_error(
         state.logo_url.clone(),
     );
     tmpl.step_up = step_up::StepUpView::load(state, session, "/ui/account").await;
+    tmpl.set_password_url = set_password_url(state, session).await;
     tmpl.realm_theme_url = state.realm_theme_url();
     tmpl.inline_theme_css = state.inline_theme_css();
     render(&tmpl)
@@ -296,6 +317,7 @@ async fn render_with_flash(state: &Arc<WebState>, session: &UiSession, flash: Fl
         state.logo_url.clone(),
     );
     tmpl.step_up = step_up::StepUpView::load(state, session, "/ui/account").await;
+    tmpl.set_password_url = set_password_url(state, session).await;
     tmpl.realm_theme_url = state.realm_theme_url();
     tmpl.inline_theme_css = state.inline_theme_css();
     render(&tmpl)
@@ -702,6 +724,14 @@ async fn replace_totp(
         Ok(generation) => generation,
         Err(response) => return response,
     };
+    if let Err(e) = state
+        .identity
+        .require_new_sign_in(realm, &session.session_id)
+        .await
+    {
+        tracing::warn!(error = %e, "totp replacement: ending the open session failed");
+        return render_disable_error(state, session, "Unable to replace the app right now.");
+    }
     let first = FirstFactor::of_sign_in(session.sign_in);
     let ctx = SessionContext {
         mfa_proof: match session.mfa_proof {
@@ -709,7 +739,7 @@ async fn replace_totp(
             other => other,
         },
         sign_in: session.sign_in,
-        ..build_session_context(headers, peer_addr, &state.trusted_proxies)
+        ..super::required_action::client_context(state, headers, peer_addr)
     };
     super::required_action::start_browser_actions(
         state,

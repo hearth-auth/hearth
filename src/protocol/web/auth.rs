@@ -381,6 +381,18 @@ pub struct IssuedCookies {
     pub csrf_cookie: String,
 }
 
+impl IssuedCookies {
+    pub(super) fn append_to(&self, response: &mut Response, secure: bool) {
+        for cookie in [
+            &self.session_cookie,
+            &self.csrf_cookie,
+            &crate::identity::ra_token::clear_ra_session_cookie(secure),
+        ] {
+            super::handlers::append_cookie(response, cookie);
+        }
+    }
+}
+
 fn compute_mac(secret: &CookieSecret, session_id: &SessionId, realm_id: &RealmId) -> String {
     let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(secret.as_bytes())
         .expect("HMAC-SHA256 accepts any 32-byte key");
@@ -589,16 +601,13 @@ pub fn parse_session_cookie(secret: &CookieSecret, value: &str) -> Option<(Sessi
     }
 }
 
-pub async fn revoke_prior_session_cookie(
-    engine: &crate::identity::IdentityFacade,
+#[must_use]
+pub fn session_in_cookie(
     headers: &axum::http::HeaderMap,
     secret: &CookieSecret,
-) {
-    if let Some(raw) = cookie_value_from_headers(headers, SESSION_COOKIE) {
-        if let Some((session_id, realm_id)) = parse_session_cookie(secret, raw) {
-            let _replaced_by_new_session = engine.revoke_session(&realm_id, &session_id).await;
-        }
-    }
+) -> Option<(SessionId, RealmId)> {
+    let raw = cookie_value_from_headers(headers, SESSION_COOKIE)?;
+    parse_session_cookie(secret, raw)
 }
 
 impl<S> FromRequestParts<S> for UiSession
@@ -628,6 +637,19 @@ where
                 return Err(redirect_to_login(parts));
             }
         };
+        if session.use_is_worth_recording(web_state.clock.now()) {
+            match web_state
+                .identity
+                .record_session_use(&realm_id, &session_id)
+                .await
+            {
+                Ok(()) => {}
+                Err(crate::identity::IdentityError::SessionNotFound) => {
+                    return Err(redirect_to_login(parts));
+                }
+                Err(e) => tracing::warn!(error = %e, "UiSession: session use not recorded"),
+            }
+        }
 
         let Ok(PeerAddr(peer)) = PeerAddr::from_request_parts(parts, state).await;
         let client_ip = readable_client_ip(&parts.headers, peer, &web_state.trusted_proxies);
@@ -989,7 +1011,6 @@ fn url_encode(input: &str) -> String {
                 out.push(b as char);
             }
             _ => {
-                // INVARIANT: writing to `String` via `fmt::Write` is infallible.
                 let _ = write!(out, "%{b:02X}");
             }
         }

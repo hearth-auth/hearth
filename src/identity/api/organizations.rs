@@ -1,9 +1,11 @@
 use crate::core::{InvitationId, OrganizationId, PageRequest, PagedResult, RealmId, UserId};
 use crate::identity::{
-    CreateInvitationRequest, CreateOrganizationRequest, IdentityError, Organization,
-    OrganizationInvitation, OrganizationMembership, OrganizationRole, Page, ScimMembersStored,
-    UpdateOrganizationRequest, UpdateScimOrganizationRequest,
+    CreateInvitationRequest, CreateOrganizationRequest, IdentityError, InvitationAcceptor,
+    InvitationDetails, Organization, OrganizationInvitation, OrganizationMembership,
+    OrganizationRole, Page, ScimMembersStored, UpdateOrganizationRequest,
+    UpdateScimOrganizationRequest,
 };
+use crate::storage::Precondition;
 
 pub trait OrganizationEngine: Send + Sync {
     fn create_scim_organization(
@@ -95,6 +97,13 @@ pub trait OrganizationEngine: Send + Sync {
         user_id: &UserId,
     ) -> Result<Option<OrganizationMembership>, IdentityError>;
 
+    fn membership_as_stored(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+    ) -> Result<Option<Precondition>, IdentityError>;
+
     fn list_members(
         &self,
         realm_id: &RealmId,
@@ -121,7 +130,14 @@ pub trait OrganizationEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         token: &str,
+        acceptor: &InvitationAcceptor,
     ) -> Result<OrganizationMembership, IdentityError>;
+
+    fn invitation_details(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<InvitationDetails, IdentityError>;
 
     fn revoke_invitation(
         &self,

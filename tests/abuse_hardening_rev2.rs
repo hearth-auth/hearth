@@ -76,6 +76,7 @@ fn make_idp_config(leeway_seconds: u32) -> hearth::identity::federation::IdpConf
         portal_sign_in: false,
         want_assertions_signed: false,
         trust_asserted_email: false,
+        disabled: false,
         allow_new_users: false,
         apple: None,
         created_at: Timestamp::from_micros(0),
@@ -457,6 +458,34 @@ fn a36_agent_auth_capabilities_advanced_passes_with_identity() {
         issues.is_empty(),
         "capabilities.advanced=true with identity=true must produce NO validation error, got: {issues:?}"
     );
+}
+
+#[test]
+fn agent_capabilities_without_identity_are_refused() {
+    for name in ["approval", "advanced"] {
+        let yaml = format!("agent_auth:\n  capabilities:\n    {name}: true\n");
+        let cfg = Config::from_yaml_str_unchecked(&yaml).expect("parse");
+        let fields: Vec<_> = cfg.validate_all().into_iter().map(|i| i.field).collect();
+        assert!(
+            fields.contains(&format!("agent_auth.capabilities.{name}")),
+            "{name} without identity: {fields:?}"
+        );
+    }
+}
+
+#[test]
+fn dev_mode_keeps_an_explicit_agent_capability() {
+    let switches = |capabilities: &str, dev: bool| {
+        let yaml = format!("agent_auth:\n  capabilities: {capabilities}\n");
+        let cfg = Config::from_yaml_str_unchecked(&yaml).expect("parse");
+        let on = cfg.agent_auth.capabilities.switches(dev);
+        (on.identity, on.approval, on.advanced)
+    };
+    assert_eq!(switches("{}", true), (true, true, true));
+    assert_eq!(switches("{advanced: false}", true), (true, true, false));
+    assert_eq!(switches("{identity: false}", true), (false, false, false));
+    assert_eq!(switches("{}", false), (false, false, false));
+    assert_eq!(switches("{identity: true}", false), (true, false, false));
 }
 
 #[test]

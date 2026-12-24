@@ -7,6 +7,15 @@ use super::realm::RealmStatus;
 
 pub const RESTORE_LEASE_MICROS: i64 = 120_000_000;
 
+const HEX_DIGEST_LEN: usize = 64;
+
+pub(crate) const IMPORT_MARK: &str = "hearth migrate";
+
+const _: () = assert!(
+    IMPORT_MARK.len() != HEX_DIGEST_LEN,
+    "the `archive` of a backup is a hex digest, so no backup looks like an import"
+);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RestoreRunId(Uuid);
 

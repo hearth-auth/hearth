@@ -37,6 +37,8 @@ realms:
       # demo users sign in with a password alone, so the walkthrough and the
       # integration suite reach the dashboard without enrolling a factor.
       mfa_required: false
+      password_policy:
+        breach_check: false   # the demo passwords are public; never do this in production
 
     applications:
       hearth-hub:

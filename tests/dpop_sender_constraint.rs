@@ -400,7 +400,7 @@ impl Env {
         token
     }
 
-    fn plain_token(&self) -> String {
+    fn plain_token(&self, client: Option<&ClientId>) -> String {
         let session = self
             .id
             .create_session(&self.realm, &self.admin, &SessionContext::default())
@@ -412,7 +412,7 @@ impl Env {
                 session.id(),
                 &TokenIssuanceContext {
                     amr: Vec::new(),
-                    client_id: None,
+                    client_id: client.cloned(),
                     granted_scopes: BTreeSet::from(["openid".to_string()]),
                     oid: None,
                     resource: None,
@@ -448,7 +448,7 @@ async fn the_authorization_scheme_must_match_the_token() {
     let env = env();
     let key = Key::new();
     let bound = env.bound_token(&key).await;
-    let plain = env.plain_token();
+    let plain = env.plain_token(None);
     let realm_userinfo = format!("/realms/{}/userinfo", env.realm_name);
     for path in [
         "/userinfo",
@@ -521,7 +521,7 @@ async fn token_exchange_needs_a_proof_when_the_client_requires_dpop() {
     env.require_dpop(&env.backend, true);
     for path in env.paths("/token") {
         let mut body = env.backend_body(EXCHANGE);
-        body["subject_token"] = json!(env.plain_token());
+        body["subject_token"] = json!(env.plain_token(Some(&env.backend)));
         body["subject_token_type"] = json!(ACCESS_TYPE);
         let (status, refused) = env.post(&path, &body, None).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {refused}");
@@ -645,7 +645,10 @@ impl Env {
         let request = self
             .request("POST", "/authorize", None)
             .header("Content-Type", "application/json")
-            .header("Authorization", format!("Bearer {}", self.plain_token()))
+            .header(
+                "Authorization",
+                format!("Bearer {}", self.plain_token(None)),
+            )
             .body(Body::from(body.to_string()))
             .expect("request");
         let (status, _, json) = self.send(request).await;

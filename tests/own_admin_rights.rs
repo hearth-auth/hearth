@@ -3,12 +3,13 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
-use hearth::core::{PageRequest, RealmId, UserId};
+use hearth::core::{OrganizationId, PageRequest, RealmId, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, SessionContext,
-    UpdateUserRequest, UserStatus,
+    CreateOrganizationRequest, CreateUserRequest, EmbeddedIdentityEngine, ExternalIdChange,
+    IdentityConfig, IdentityEngine, OrganizationRole, SessionContext,
+    UpdateScimOrganizationRequest, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::http::AppState;
 use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -19,6 +20,7 @@ use hearth::rbac::{
     RoleStatus, Scope, Subject, UpdateRoleRequest, UserPermissionGrant,
 };
 use hearth::storage::StorageEngine;
+use hearth_test_support::browser::opened_field;
 use hearth_test_support::common;
 use hearth_test_support::hooked_storage::HookedStorage;
 use serde_json::json;
@@ -91,6 +93,23 @@ impl Fixture {
     }
 
     fn second_node(&self) -> (Self, Arc<HookedStorage>) {
+        let (identity, rbac, storage) = self.second_engines();
+        let node = Self::on(Arc::clone(&self.h), &self.tenant, Some((identity, rbac)));
+        (node, storage)
+    }
+
+    fn second_engine(&self) -> (Arc<dyn IdentityEngine>, Arc<HookedStorage>) {
+        let (identity, _, storage) = self.second_engines();
+        (identity, storage)
+    }
+
+    fn second_engines(
+        &self,
+    ) -> (
+        Arc<dyn IdentityEngine>,
+        Arc<dyn RbacEngine>,
+        Arc<HookedStorage>,
+    ) {
         let storage = Arc::new(HookedStorage::new(self.h.storage_arc()));
         let shared = || Arc::clone(&storage) as Arc<dyn StorageEngine>;
         let rbac = Arc::new(EmbeddedRbacEngine::new(shared(), self.h.clock_arc()));
@@ -101,9 +120,7 @@ impl Fixture {
             Arc::clone(&rbac) as Arc<dyn RbacEngine>,
             self.h.audit_arc(),
         );
-        let identity = Arc::new(identity.expect("identity engine"));
-        let node = Self::on(Arc::clone(&self.h), &self.tenant, Some((identity, rbac)));
-        (node, storage)
+        (Arc::new(identity.expect("identity engine")), rbac, storage)
     }
 
     fn operator(&self, name: &str) -> UserId {
@@ -231,14 +248,22 @@ impl Fixture {
     }
 
     fn form(&self, actor: &UserId, path: &str, form: &str, htmx: bool) -> Request<Body> {
-        let mut request = Request::post(format!("/ui/admin/realms/{path}"))
-            .header(header::COOKIE, self.cookie(actor))
+        let uri = format!("/ui/admin/realms/{path}");
+        let cookie = self.cookie(actor);
+        let opened = if path.ends_with("/edit") {
+            let (app, cookie, uri) = (self.ui.clone(), cookie.clone(), uri.clone());
+            apart(async move { opened_field(&app, &cookie, &uri).await })
+        } else {
+            String::new()
+        };
+        let mut request = Request::post(uri)
+            .header(header::COOKIE, cookie)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
         if htmx {
             request = request.header("HX-Request", "true");
         }
         request
-            .body(Body::from(format!("_csrf={CSRF}&{form}")))
+            .body(Body::from(format!("_csrf={CSRF}&{form}{opened}")))
             .expect("request")
     }
 
@@ -249,17 +274,28 @@ impl Fixture {
     }
 
     fn rest_request(&self, actor: &UserId, method: &str, uri: &str, body: &str) -> Request<Body> {
+        self.rest_request_in(&self.system, actor, method, uri, body)
+    }
+
+    fn rest_request_in(
+        &self,
+        realm: &RealmId,
+        actor: &UserId,
+        method: &str,
+        uri: &str,
+        body: &str,
+    ) -> Request<Body> {
         let identity = self.h.identity();
         let session = identity
-            .create_session(&self.system, actor, &SessionContext::default())
+            .create_session(realm, actor, &SessionContext::default())
             .expect("session");
         let tokens = identity
-            .issue_tokens(&self.system, actor, session.id())
+            .issue_tokens(realm, actor, session.id())
             .expect("tokens");
         Request::builder()
             .method(method)
             .uri(uri)
-            .header("X-Realm-ID", self.system.as_uuid().to_string())
+            .header("X-Realm-ID", realm.as_uuid().to_string())
             .header("Authorization", format!("Bearer {}", tokens.access_token()))
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_string()))
@@ -827,10 +863,13 @@ fn in_the_console() -> Vec<Removal> {
 }
 
 fn run_apart(app: axum::Router, request: Request<Body>) -> StatusCode {
+    apart(async move { app.oneshot(request).await.expect("answer").status() })
+}
+
+fn apart<T: Send + 'static>(work: impl std::future::Future<Output = T> + Send + 'static) -> T {
     let run = std::thread::spawn(move || {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
-        let answer = runtime.block_on(app.oneshot(request)).expect("answer");
-        answer.status()
+        runtime.block_on(work)
     });
     run.join().expect("the other request")
 }
@@ -979,5 +1018,181 @@ async fn the_check_before_a_role_change_sees_the_role_as_it_will_be_written() {
             stays_admin,
             "{what}: the store"
         );
+    }
+}
+
+const MEMBERSHIP: &str = "orgm:org:";
+
+struct InOrganization {
+    f: Fixture,
+    me: UserId,
+    member: UserId,
+    org: OrganizationId,
+    role: RoleId,
+}
+
+impl InOrganization {
+    async fn new() -> Self {
+        let f = Fixture::new().await;
+        let [me, member] = ["me", "member"].map(|name| {
+            let user = f.h.identity().create_user(&f.tenant, &user_request(name));
+            user.expect("user").id().clone()
+        });
+        f.grant_admin(&f.tenant, &me);
+        let org = CreateOrganizationRequest {
+            name: "Org".into(),
+            slug: "org".into(),
+            ..CreateOrganizationRequest::default()
+        };
+        let org = f.h.identity().create_organization(&f.tenant, &org);
+        let org = org.expect("organization").id().clone();
+        let role = CreateRoleRequest {
+            name: "editor".into(),
+            ..CreateRoleRequest::default()
+        };
+        let role = f.h.rbac().create_role(&f.tenant, &role).expect("role").id;
+        let joined = Self {
+            f,
+            me,
+            member,
+            org,
+            role,
+        };
+        joined.join();
+        joined
+    }
+
+    fn join(&self) {
+        self.f
+            .h
+            .identity()
+            .add_member(
+                &self.f.tenant,
+                &self.org,
+                &self.member,
+                OrganizationRole::Member,
+            )
+            .expect("join");
+    }
+
+    fn grants(&self) -> [(String, String); 2] {
+        let (user, org) = (self.member.as_uuid(), self.org.as_uuid());
+        let role = self.role.as_uuid();
+        [
+            (
+                format!("/admin/users/{user}/roles"),
+                json!({"role_id": role, "org_id": org}).to_string(),
+            ),
+            (
+                format!("/admin/users/{user}/permissions"),
+                json!({"permission": "billing.read", "org_id": org}).to_string(),
+            ),
+        ]
+    }
+
+    fn held(&self) -> (usize, usize) {
+        let rbac = EmbeddedRbacEngine::new(self.f.h.storage_arc(), self.f.h.clock_arc());
+        let roles = rbac.list_user_assignments(&self.f.tenant, &self.member);
+        let permissions = rbac.list_user_permissions(&self.f.tenant, &self.member);
+        (
+            roles.expect("roles").len(),
+            permissions.expect("permissions").len(),
+        )
+    }
+}
+
+fn leave(identity: &dyn IdentityEngine, o: &InOrganization, over_scim: bool) {
+    let (realm, org) = (&o.f.tenant, &o.org);
+    if over_scim {
+        let change = UpdateScimOrganizationRequest {
+            name: None,
+            external_id: ExternalIdChange::Keep,
+            expected_updated_at: None,
+            add_members: Vec::new(),
+            remove_members: vec![o.member.clone()],
+        };
+        let left = identity.update_scim_organization(realm, org, &change);
+        left.expect("leave");
+    } else {
+        identity
+            .remove_member(realm, org, &o.member)
+            .expect("leave");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_who_leaves_keeps_no_right_in_the_organization() {
+    for over_scim in [false, true] {
+        let o = InOrganization::new().await;
+        for (path, body) in o.grants() {
+            let request =
+                o.f.rest_request_in(&o.f.tenant, &o.me, "POST", &path, &body);
+            let answer = o.f.api.clone().oneshot(request).await.expect("answer");
+            assert_eq!(answer.status(), StatusCode::CREATED, "{path}");
+        }
+        assert_eq!(o.held(), (1, 1));
+
+        leave(o.f.h.identity(), &o, over_scim);
+        assert_eq!(o.held(), (0, 0), "over SCIM: {over_scim}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_in_an_organization_is_refused_when_the_member_leaves_first() {
+    for (which, written) in [(0, "rba:assign:"), (1, "rba:user_perm:")] {
+        let o = InOrganization::new().await;
+        let (here, storage) = o.f.second_node();
+        let (path, body) = &o.grants()[which];
+        let request = o.f.rest_request_in(&o.f.tenant, &o.me, "POST", path, body);
+        let there = o.f.h.identity_arc();
+        let (realm, org, member) = (o.f.tenant.clone(), o.org.clone(), o.member.clone());
+        storage.before_next_write(written, move || {
+            there.remove_member(&realm, &org, &member).expect("leave");
+        });
+
+        let answer = here.api.clone().oneshot(request).await.expect("answer");
+        storage.assert_hook_ran();
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(o.held(), (0, 0), "{path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rights_in_an_organization_go_in_the_same_write_as_the_membership() {
+    for over_scim in [false, true] {
+        let o = Arc::new(InOrganization::new().await);
+        for (path, body) in o.grants() {
+            let request =
+                o.f.rest_request_in(&o.f.tenant, &o.me, "POST", &path, &body);
+            let answer = o.f.api.clone().oneshot(request).await.expect("answer");
+            assert_eq!(answer.status(), StatusCode::CREATED, "{path}");
+        }
+        let (identity, storage) = o.f.second_engine();
+        let seen = Arc::clone(&o);
+        storage.after_next_write(MEMBERSHIP, move || {
+            assert_eq!(seen.held(), (0, 0), "over SCIM: {over_scim}");
+        });
+        leave(identity.as_ref(), &o, over_scim);
+        storage.assert_hook_ran();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_right_given_while_the_member_leaves_goes_too() {
+    for over_scim in [false, true] {
+        let o = InOrganization::new().await;
+        let (identity, storage) = o.f.second_engine();
+        for (path, body) in o.grants() {
+            let request =
+                o.f.rest_request_in(&o.f.tenant, &o.me, "POST", &path, &body);
+            let app = o.f.api.clone();
+            storage.before_next_write(MEMBERSHIP, move || {
+                assert_eq!(run_apart(app, request), StatusCode::CREATED);
+            });
+            leave(identity.as_ref(), &o, over_scim);
+            storage.assert_hook_ran();
+            assert_eq!(o.held(), (0, 0), "{path}, over SCIM: {over_scim}");
+            o.join();
+        }
     }
 }

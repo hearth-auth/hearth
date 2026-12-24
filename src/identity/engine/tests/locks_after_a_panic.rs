@@ -5,10 +5,8 @@ use crate::core::panic_under;
 fn a_panic_under_a_shared_lock_does_not_stop_later_requests() {
     let (_dir, engine, _clock) = setup_engine();
     panic_under(&engine.realm_ops_lock);
-    panic_under(&engine.org_write_lock);
     for trackers in [
         &engine.attempt_trackers,
-        &engine.mfa_attempt_trackers,
         &engine.magic_link_rate_trackers,
         &engine.password_reset_rate_trackers,
         &engine.registration_email_rate_trackers,
@@ -19,7 +17,6 @@ fn a_panic_under_a_shared_lock_does_not_stop_later_requests() {
     panic_under(&engine.ip_login_rate_trackers);
     for locks in [
         &engine.session_limit_locks,
-        &engine.jti_locks,
         &engine.token_redemption_locks,
         &engine.approval_locks,
         &engine.txn_locks,

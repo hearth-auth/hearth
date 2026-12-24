@@ -485,8 +485,8 @@ fn create(config: &Path, more: &[&str]) -> Run {
 }
 
 fn setup_link(e: &Engines, data_dir: &Path) -> Option<String> {
-    let identity = e.identity.as_ref();
-    ensure_setup_token(identity, data_dir, None, None, None, false).expect("setup token")
+    let (identity, rbac) = (e.identity.as_ref(), e.rbac.as_ref());
+    ensure_setup_token(identity, rbac, data_dir, None, None, None, false).expect("setup token")
 }
 
 fn holds_admin(e: &Engines, email: &str) -> bool {

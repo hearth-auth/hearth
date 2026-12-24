@@ -237,7 +237,7 @@ async fn assigning_a_role_to_a_user_writes_role_assigned() {
         &user.as_uuid().to_string(),
     );
     assert_eq!(meta(&event, "role"), Some(ROLE));
-    assert_eq!(meta(&event, "via"), Some("api"));
+    assert_eq!(meta(&event, "via"), Some("admin_api"));
 }
 
 #[tokio::test]
@@ -258,7 +258,7 @@ async fn removing_a_role_assignment_writes_role_revoked() {
         &user.as_uuid().to_string(),
     );
     assert_eq!(meta(&event, "role"), Some(ROLE));
-    assert_eq!(meta(&event, "via"), Some("api"));
+    assert_eq!(meta(&event, "via"), Some("admin_api"));
 }
 
 #[tokio::test]
@@ -293,7 +293,7 @@ async fn assigning_a_role_to_a_group_writes_role_assigned() {
         &group.id.as_uuid().to_string(),
     );
     assert_eq!(meta(&event, "role"), Some(ROLE));
-    assert_eq!(meta(&event, "via"), Some("api"));
+    assert_eq!(meta(&event, "via"), Some("admin_api"));
 }
 
 #[tokio::test]
@@ -328,7 +328,7 @@ async fn adding_and_removing_an_extra_org_role_write_audit_events() {
         let event = only_event(&f, &action.clone(), "user", &user.as_uuid().to_string());
         assert_eq!(meta(&event, "role"), Some(ORG_ROLE), "{action:?}");
         assert_eq!(meta(&event, "org_id"), Some(org_id.as_str()), "{action:?}");
-        assert_eq!(meta(&event, "via"), Some("api"), "{action:?}");
+        assert_eq!(meta(&event, "via"), Some("admin_api"), "{action:?}");
     }
 }
 
@@ -461,7 +461,7 @@ async fn every_change_of_a_group_role_webhook_or_password_mail_names_the_admin()
         let recorded = matches!(events.as_slice(), [event]
             if event.resource_type == kind
                 && event.resource_id == *target
-                && meta(event, "via") == Some("api"));
+                && meta(event, "via") == Some("admin_api"));
         if !recorded {
             missing.push((action, events));
         }
@@ -491,7 +491,7 @@ async fn an_import_names_the_admin_and_says_that_a_password_came_with_the_user()
             1,
             "one event by the admin for {id}: {events:?}"
         );
-        assert_eq!(meta(of_user[0], "via"), Some("api"));
+        assert_eq!(meta(of_user[0], "via"), Some("admin_api"));
         assert_eq!(meta(of_user[0], "password"), password);
     }
 }

@@ -18,6 +18,11 @@ pub enum IdentityError {
          deleted"
     )]
     RealmRestoreLost,
+    #[error(
+        "an import into this realm did not finish; run the same import again, or take the realm \
+         out of hearth.yaml, reload Hearth and delete the realm"
+    )]
+    RealmImportUnfinished,
     #[error("a realm with this name already exists")]
     DuplicateRealmName,
     #[error("user not found")]
@@ -122,6 +127,8 @@ pub enum IdentityError {
     MemberLimitReached,
     #[error("invalid or expired invitation")]
     InvitationInvalid,
+    #[error("the invited address has an account; sign in to it to accept the invitation")]
+    InvitationRequiresSignIn,
     #[error("an invitation for this email already exists")]
     DuplicateInvitation,
     #[error("name or slug '{slug}' is reserved and cannot be used")]
@@ -199,6 +206,10 @@ pub enum IdentityError {
         realm_name: String,
         errors: Vec<crate::rbac::RegistryError>,
     },
+    #[error("{}", .parts.join("; "))]
+    ConfigNotApplied { parts: Vec<String> },
+    #[error("{reason}")]
+    RealmMoveRefused { reason: String },
     #[error("storage error: {0}")]
     Storage(#[source] Box<dyn std::error::Error + Send + Sync>),
     #[error("serialization error: {reason}")]
@@ -272,10 +283,12 @@ pub enum IdentityError {
     AgentNotFound,
     #[error("agent has been permanently revoked")]
     AgentRevoked,
+    #[error("the owner of the agent is not active")]
+    AgentOwnerInactive,
     #[error("agent request rate limit exceeded; agent has been suspended")]
     AgentRateLimitExceeded,
-    #[error("agent credential not found")]
-    AgentCredentialNotFound,
+    #[error("the agent was reactivated a moment ago; retry in {} seconds", retry_after.as_secs())]
+    AgentNotReady { retry_after: std::time::Duration },
     #[error(transparent)]
     Saml(SamlError),
     #[error("protected resource not found")]

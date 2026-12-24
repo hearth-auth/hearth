@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
-use crate::core::{ImportOutcome, LockUnpoisoned, RealmId, Timestamp, UserId};
+use crate::core::{ImportOutcome, LockUnpoisoned, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -149,9 +149,13 @@ impl EmbeddedIdentityEngine {
         &self.signing_key
     }
 
-    pub(super) fn get_signing_key_or_default(&self, realm_id: &RealmId) -> Arc<SigningKey> {
-        self.get_or_load_realm_signing_key(realm_id)
-            .unwrap_or_else(|_| Arc::clone(&self.signing_key))
+    pub(super) fn issuing_key(&self, realm_id: &RealmId) -> Result<Arc<SigningKey>, IdentityError> {
+        match self.get_or_load_realm_signing_key(realm_id) {
+            Err(IdentityError::RealmNotFound) if *realm_id == keys::system_realm_id() => {
+                Ok(Arc::clone(&self.signing_key))
+            }
+            loaded => loaded,
+        }
     }
 
     pub(super) fn realm_key_epoch_bump_locked(
@@ -188,9 +192,13 @@ impl EmbeddedIdentityEngine {
         if let Some(keys) = self.realm_retiring_keys.get(realm_id) {
             return keys;
         }
+        let epoch_before = self.realm_key_epoch.get(realm_id).unwrap_or(0);
         let loaded = Arc::new(self.load_realm_retiring_keys(realm_id));
         self.realm_retiring_keys
             .insert(realm_id, Arc::clone(&loaded));
+        if self.realm_key_epoch.get(realm_id).unwrap_or(0) != epoch_before {
+            self.realm_retiring_keys.remove(realm_id);
+        }
         loaded
     }
 
@@ -542,6 +550,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
         sign_in: crate::identity::SignInMethod,
         access_generation: uuid::Uuid,
         old_factor_proved: bool,
+        replaces: Option<(SessionId, RealmId)>,
         flow: Option<&str>,
         now: Timestamp,
     ) -> Result<String, IdentityError> {
@@ -556,6 +565,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
             inbox_first_factor,
             sign_in,
             old_factor_proved,
+            replaces,
             flow.map_or_else(crate::identity::ra_token::new_flow_id, str::to_string),
             generation,
             access_generation,

@@ -50,8 +50,6 @@ pub struct SamlIdpConfig {
 
 pub const SAML_STATE_TTL_SECS: i64 = 600;
 
-pub const SAML_STATE_MAX_PER_REALM: usize = 10_000;
-
 pub const SAML_ASSERTION_SENTINEL_SKEW_SECS: i64 = 300;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

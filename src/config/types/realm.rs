@@ -4,7 +4,6 @@ use super::RealmWebYaml;
 use crate::core::ClaimValue;
 use crate::identity::claims_config::{CanonicalUserField, ClaimMapping, ClaimSource};
 use crate::identity::email::{branding_from_yaml, EmailBranding, EmailTemplateBody};
-use crate::identity::migration::MigrateConflictPolicy;
 use crate::identity::{AccessTokenAuthorization, ClientTrustLevel, RequiredAction};
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -273,6 +272,8 @@ pub struct ApplicationYamlConfig {
     #[serde(default)]
     pub post_logout_redirect_uris: Option<Vec<String>>,
     #[serde(default)]
+    pub token_exchange_clients: Option<Vec<String>>,
+    #[serde(default)]
     pub confidential: Option<bool>,
     #[serde(default)]
     pub client_secret: Option<crate::core::FormSecret>,
@@ -480,26 +481,18 @@ pub struct GroupYamlConfig {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RealmMigrateYaml {
-    #[serde(default = "default_true")]
-    pub orgs: bool,
-    #[serde(default)]
-    pub on_conflict: MigrateConflictPolicy,
-}
-
-impl Default for RealmMigrateYaml {
-    fn default() -> Self {
-        Self {
-            orgs: true,
-            on_conflict: MigrateConflictPolicy::default(),
-        }
+impl GroupYamlConfig {
+    pub(crate) fn slug(&self) -> String {
+        self.slug.clone().unwrap_or_else(|| {
+            let mut slug = self.name.to_lowercase().replace(' ', "-");
+            let mut end = slug.len().min(63);
+            while !slug.is_char_boundary(end) {
+                end -= 1;
+            }
+            slug.truncate(end);
+            slug
+        })
     }
-}
-
-fn default_true() -> bool {
-    true
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -635,17 +628,7 @@ pub struct RealmYamlConfig {
     #[serde(default)]
     pub groups: Option<Vec<GroupYamlConfig>>,
     #[serde(default)]
-    pub migrate_from: Option<String>,
-    #[serde(default)]
-    pub copy_from: Option<String>,
-    #[serde(default)]
-    pub migrate: Option<RealmMigrateYaml>,
-    #[serde(default)]
     pub attribute_definitions: Option<AttributeDefinitionsYaml>,
-    #[serde(default)]
-    pub archive_drop: Option<bool>,
-    #[serde(default)]
-    pub rotate_signing_key: Option<bool>,
     #[serde(default)]
     pub seed_users: Option<Vec<SeedUserYamlConfig>>,
     #[serde(default)]
@@ -788,11 +771,30 @@ impl FederationProviderYaml {
 #[serde(deny_unknown_fields)]
 pub struct AgentAuthCapabilities {
     #[serde(default)]
+    pub identity: Option<bool>,
+    #[serde(default)]
+    pub approval: Option<bool>,
+    #[serde(default)]
+    pub advanced: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentCapabilitySwitches {
     pub identity: bool,
-    #[serde(default)]
     pub approval: bool,
-    #[serde(default)]
     pub advanced: bool,
+}
+
+impl AgentAuthCapabilities {
+    pub fn switches(&self, dev_mode: bool) -> AgentCapabilitySwitches {
+        let identity = self.identity.unwrap_or(dev_mode);
+        let unnamed = dev_mode && identity;
+        AgentCapabilitySwitches {
+            identity,
+            approval: self.approval.unwrap_or(unnamed),
+            advanced: self.advanced.unwrap_or(unnamed),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]

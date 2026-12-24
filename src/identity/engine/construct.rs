@@ -9,9 +9,9 @@ use crate::core::{Clock, LockUnpoisoned};
 use crate::identity::credentials;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::prelude::*;
 use crate::identity::tokens::SigningKey;
 use crate::identity::types::{Realm, RealmStatus};
-use crate::identity::webauthn::WebAuthnChallengeStore;
 use crate::storage::{Precondition, StorageEngine};
 
 use super::{
@@ -50,6 +50,7 @@ impl EmbeddedIdentityEngine {
             Self::assemble(storage, clock, config, rbac, audit, dummy_hash, signing_key);
         engine.purge_legacy_oidc_rsa_keys();
         engine.seed_system_realm_if_absent()?;
+        engine.web_cookie_secret()?;
         engine.restore_attempt_trackers_from_wal()?;
         engine.control.reload()?;
         engine.control_worker = engine.control.start();
@@ -93,11 +94,10 @@ impl EmbeddedIdentityEngine {
                 .map(|_| AtomicI64::new(0))
                 .collect(),
             realm_status_cache: Arc::clone(&caches.realm_status),
+            session_limits_cache: Arc::clone(&caches.session_limits),
             // INVARIANT: guard released in scoped block before I/O in get_or_create_saml_signing_key.
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             attempt_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            mfa_attempt_trackers: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; no .await in scope.
             mfa_dek_cache: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
@@ -111,9 +111,7 @@ impl EmbeddedIdentityEngine {
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             ip_login_rate_trackers: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            webauthn_challenges: WebAuthnChallengeStore::new(),
             session_limit_locks: Mutex::new(HashMap::new()),
-            jti_locks: Mutex::new(HashMap::new()),
             token_redemption_locks: Mutex::new(HashMap::new()),
             approval_locks: Mutex::new(HashMap::new()),
             // INVARIANT: outer guard released in scoped block before inner per-txn lock is acquired.
@@ -124,17 +122,13 @@ impl EmbeddedIdentityEngine {
             grant_family_locks: Mutex::new(HashMap::new()),
             // INVARIANT: outer guard released inside otp_redemption_lock() before returning the inner Arc.
             otp_redemption_locks: Mutex::new(HashMap::new()),
-            // INVARIANT: guard held for entire sync realm lifecycle op; released when method returns.
             realm_ops_lock: Mutex::new(()),
+            realm_move_lock: Mutex::new(()),
             running_realm_deletes: Arc::default(),
             running_realm_restores: std::sync::Mutex::default(),
             // INVARIANT: guard held for entire sync org write op; released when method returns.
-            org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
-            approval_client: Arc::new(
-                crate::identity::approval_notifier::ApprovalWebhookClient::new(),
-            ),
             session_cache: Arc::clone(&caches.sessions),
             session_cache_gen: Arc::clone(&caches.session_gen),
             token_claims_cache: Arc::clone(&caches.claims),
@@ -142,7 +136,6 @@ impl EmbeddedIdentityEngine {
             dpop_nonce_cache: Mutex::new(HashMap::new()),
             blocked_dpop_jkt_cache: Arc::clone(&caches.blocked_jkt),
             revoked_jti_cache: Arc::clone(&caches.revoked_jti),
-            // INVARIANT: guard released before method returns; no .await in scope.
             agent_rate_monitor: crate::abuse::agent_monitor::AgentRateMonitor::new(
                 crate::abuse::agent_monitor::AgentRateConfig::default(),
             ),
@@ -186,11 +179,10 @@ impl EmbeddedIdentityEngine {
                 .map(|_| AtomicI64::new(0))
                 .collect(),
             realm_status_cache: Arc::clone(&caches.realm_status),
+            session_limits_cache: Arc::clone(&caches.session_limits),
             // INVARIANT: guard released in scoped block before I/O in get_or_create_saml_signing_key.
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             attempt_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            mfa_attempt_trackers: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; no .await in scope.
             mfa_dek_cache: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
@@ -204,9 +196,7 @@ impl EmbeddedIdentityEngine {
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             ip_login_rate_trackers: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            webauthn_challenges: WebAuthnChallengeStore::new(),
             session_limit_locks: Mutex::new(HashMap::new()),
-            jti_locks: Mutex::new(HashMap::new()),
             token_redemption_locks: Mutex::new(HashMap::new()),
             approval_locks: Mutex::new(HashMap::new()),
             // INVARIANT: outer guard released in scoped block before inner per-txn lock is acquired.
@@ -217,17 +207,13 @@ impl EmbeddedIdentityEngine {
             grant_family_locks: Mutex::new(HashMap::new()),
             // INVARIANT: outer guard released inside otp_redemption_lock() before returning the inner Arc.
             otp_redemption_locks: Mutex::new(HashMap::new()),
-            // INVARIANT: guard held for entire sync realm lifecycle op; released when method returns.
             realm_ops_lock: Mutex::new(()),
+            realm_move_lock: Mutex::new(()),
             running_realm_deletes: Arc::default(),
             running_realm_restores: std::sync::Mutex::default(),
             // INVARIANT: guard held for entire sync org write op; released when method returns.
-            org_write_lock: Mutex::new(()),
             search_merge_lock: Mutex::new(std::collections::HashMap::new()),
             hibp: Arc::new(crate::identity::hibp::HibpClient::new()),
-            approval_client: Arc::new(
-                crate::identity::approval_notifier::ApprovalWebhookClient::new(),
-            ),
             session_cache: Arc::clone(&caches.sessions),
             session_cache_gen: Arc::clone(&caches.session_gen),
             token_claims_cache: Arc::clone(&caches.claims),
@@ -235,7 +221,6 @@ impl EmbeddedIdentityEngine {
             dpop_nonce_cache: Mutex::new(HashMap::new()),
             blocked_dpop_jkt_cache: Arc::clone(&caches.blocked_jkt),
             revoked_jti_cache: Arc::clone(&caches.revoked_jti),
-            // INVARIANT: guard released before method returns; no .await in scope.
             agent_rate_monitor: crate::abuse::agent_monitor::AgentRateMonitor::new(
                 crate::abuse::agent_monitor::AgentRateConfig::default(),
             ),
@@ -261,17 +246,6 @@ impl EmbeddedIdentityEngine {
         transport: std::sync::Arc<dyn crate::identity::hibp::HibpTransport>,
     ) -> Self {
         self.hibp = Arc::new(crate::identity::hibp::HibpClient::with_transport(transport));
-        self
-    }
-
-    #[must_use]
-    pub fn with_approval_transport(
-        mut self,
-        transport: std::sync::Arc<dyn crate::identity::approval_notifier::ApprovalWebhookTransport>,
-    ) -> Self {
-        self.approval_client = Arc::new(
-            crate::identity::approval_notifier::ApprovalWebhookClient::with_transport(transport),
-        );
         self
     }
 

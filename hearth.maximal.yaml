@@ -99,15 +99,12 @@ email:
 oidc:
   issuer: "https://auth.example.com"
   authorization_code_ttl: "10m"
-  enforce_nonces: true
-  require_pkce_for_confidential_clients: true
 
 token:
   issuer: "https://auth.example.com"
   audience: "https://api.example.com"
   access_token_ttl: "15m"
   refresh_token_ttl: "7d"
-  signing_key_rotation_grace_period: "24h"
 
 # ============================================================================
 # SECURITY — every leaf key in the `security.*` liveness registry
@@ -257,7 +254,6 @@ realms:
     session_absolute_timeout_secs: 43200
     password_memory_cost: 65536
     password_time_cost: 3
-    rotate_signing_key: false               # set true once to rotate, auto-cleared
     email:
       branding:
         accent_color: "#2563EB"
@@ -652,8 +648,8 @@ realms:
         permissions: [gateway.invoke]
 
   # --------------------------------------------------------------------------
-  # 4) legacy-tenant — source realm being migrated out.
-  #    Pairs with `new-tenant` (below) which copies users out.
+  # 4) legacy-tenant — a realm whose users go to `new-tenant` (below) with
+  #    `hearth realm copy-users legacy-tenant --to new-tenant`.
   # --------------------------------------------------------------------------
   legacy-tenant:
     session_ttl: "24h"
@@ -662,22 +658,16 @@ realms:
       product_name: "Legacy Tenant"
     auth:
       registration: { mode: disabled }
-    # archive_drop: true                    # would DROP all data on archive — leave false
-    # To archive this realm permanently: remove this entry; it becomes soft-archived.
+    # Remove this entry to archive the realm. Its data stays until `hearth realm delete legacy-tenant`.
 
   # --------------------------------------------------------------------------
-  # 5) new-tenant — destination realm pulling from legacy-tenant via COPY.
-  #    Use `migrate_from:` instead of `copy_from:` to MOVE (and auto-archive source).
+  # 5) new-tenant — the realm that gets the users of legacy-tenant.
   # --------------------------------------------------------------------------
   new-tenant:
     session_ttl: "24h"
     web:
       theme: ocean
       product_name: "New Tenant"
-    copy_from: legacy-tenant                # `migrate_from: legacy-tenant` would MOVE instead
-    migrate:
-      orgs: true
-      on_conflict: skip                     # error | skip
     auth:
       registration: { mode: open }
 

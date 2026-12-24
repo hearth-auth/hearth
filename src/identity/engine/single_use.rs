@@ -51,21 +51,6 @@ impl EmbeddedIdentityEngine {
         Ok(None)
     }
 
-    pub(super) fn release_guess_slots(&self, realm_id: &RealmId, slot_prefix: &[u8]) {
-        let end = crate::identity::keys::prefix_end(slot_prefix);
-        let released = self
-            .storage
-            .scan(realm_id, slot_prefix, &end)
-            .and_then(|slots| {
-                slots
-                    .iter()
-                    .try_for_each(|slot| self.storage.delete(realm_id, &slot.key))
-            });
-        if let Err(e) = released {
-            tracing::warn!(error = %e, "guess slots not released after a correct guess");
-        }
-    }
-
     pub(super) fn otp_expiry(stored: &crate::identity::otp::StoredOtp) -> Timestamp {
         let secs = i64::try_from(stored.expiry_unix_ts).unwrap_or(i64::MAX / 1_000_000);
         Timestamp::from_micros(secs.saturating_mul(1_000_000))

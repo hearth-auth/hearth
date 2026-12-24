@@ -10,7 +10,7 @@ use axum::Json;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::RealmId;
-use crate::identity::IdentityFacade;
+use crate::identity::{keys::is_system_realm, IdentityFacade};
 use crate::protocol::admin_auth::{
     check_group_admin_ceiling, check_member_admin_ceiling, check_role_change_admin_ceiling,
     check_user_admin_ceiling, RoleChange, UserCeilingError,
@@ -18,20 +18,93 @@ use crate::protocol::admin_auth::{
 use crate::protocol::role_ceiling::{permission_beyond_caller, Grant, Recipient};
 
 use super::super::{
-    ceiling_refusal, extract_admin_auth, rbac_error_to_response, require_admin_permission,
-    AdminAuth, AppState,
+    ceiling_refusal, check_export_capability, extract_admin_auth, rbac_error_to_response,
+    require_admin_permission, require_any_admin_permission, require_cluster_operator, AdminAuth,
+    AppState,
 };
-use super::common::{parse_realm_id, reject_system_realm_write, scoped_realm};
+use super::common::{
+    parse_realm_id, reject_system_realm_write, require_restore_superuser,
+    require_system_backup_superuser, scoped_realm,
+};
+
+type PermissionRefusal = (StatusCode, Json<serde_json::Value>);
 
 pub(crate) trait AdminPermission: Send + Sync + 'static {
-    const NAME: &'static str;
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal>;
 }
 
 #[derive(Debug)]
 pub(crate) struct RealmAdmin;
 
 impl AdminPermission for RealmAdmin {
-    const NAME: &'static str = "hearth.realm.admin";
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        require_admin_permission(auth, "hearth.realm.admin")
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct UsersAdmin;
+
+impl AdminPermission for UsersAdmin {
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        require_admin_permission(auth, "hearth.users.admin")
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ClientsAdmin;
+
+impl AdminPermission for ClientsAdmin {
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        require_admin_permission(auth, "hearth.clients.admin")
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct AgentsAdmin;
+
+impl AdminPermission for AgentsAdmin {
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        require_admin_permission(auth, "hearth.agents.admin")
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct RealmOrUsersAdmin;
+
+impl AdminPermission for RealmOrUsersAdmin {
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        require_any_admin_permission(auth, &["hearth.realm.admin", "hearth.users.admin"])
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ClusterOperator;
+
+impl AdminPermission for ClusterOperator {
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        require_cluster_operator(auth)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct BackupCreator;
+
+impl AdminPermission for BackupCreator {
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        check_export_capability(auth)?;
+        require_system_backup_superuser(auth)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct BackupRestorer;
+
+impl AdminPermission for BackupRestorer {
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        check_export_capability(auth)?;
+        require_restore_superuser(auth)
+    }
 }
 
 pub(crate) trait RealmRule: Send + Sync + 'static {
@@ -70,11 +143,7 @@ impl RealmRule for PathRealm {
         state: &AppState,
         auth: &AdminAuth,
     ) -> Result<RealmId, Response> {
-        let params = RawPathParams::from_request_parts(parts, state)
-            .await
-            .map_err(IntoResponse::into_response)?;
-        let first = params.iter().next().map_or("", |(_, value)| value);
-        let requested = parse_realm_id(first)?;
+        let requested = realm_in_path(parts, state).await?;
         scoped_realm(state, auth, requested).await
     }
 }
@@ -88,11 +157,39 @@ impl RealmRule for OperatorPathRealm {
         state: &AppState,
         auth: &AdminAuth,
     ) -> Result<RealmId, Response> {
-        if !crate::identity::keys::is_system_realm(&auth.realm_id) {
+        if !is_system_realm(&auth.realm_id) {
             return Err(forbidden("only a system-realm admin may do this"));
         }
         PathRealm::target(parts, state, auth).await
     }
+}
+
+#[derive(Debug)]
+pub(crate) struct RecoveryRealm;
+
+impl RealmRule for RecoveryRealm {
+    async fn target(
+        parts: &mut Parts,
+        state: &AppState,
+        auth: &AdminAuth,
+    ) -> Result<RealmId, Response> {
+        let requested = realm_in_path(parts, state).await?;
+        if auth.realm_id == requested || is_system_realm(&auth.realm_id) {
+            return Ok(requested);
+        }
+        Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "forbidden"})),
+        )
+            .into_response())
+    }
+}
+
+async fn realm_in_path(parts: &mut Parts, state: &AppState) -> Result<RealmId, Response> {
+    let params = RawPathParams::from_request_parts(parts, state)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    parse_realm_id(params.iter().next().map_or("", |(_, value)| value))
 }
 
 #[derive(Debug)]
@@ -112,7 +209,7 @@ impl<P: AdminPermission, R: RealmRule> FromRequestParts<Arc<AppState>> for Admin
         let auth = extract_admin_auth(&parts.headers, state)
             .await
             .map_err(IntoResponse::into_response)?;
-        require_admin_permission(&auth, P::NAME).map_err(IntoResponse::into_response)?;
+        P::check(&auth).map_err(IntoResponse::into_response)?;
         let realm_id = R::target(parts, state, &auth).await?;
         Ok(Self {
             auth,
@@ -126,7 +223,9 @@ impl AdminAuth {
     pub(crate) fn as_admin(&self) -> AuditContext {
         AuditContext {
             actor: Actor::User(self.user_id.clone()),
-            metadata: Some(AuditMetadata::of(&serde_json::json!({ "via": "api" }))),
+            metadata: Some(AuditMetadata::of(
+                &serde_json::json!({ "via": "admin_api" }),
+            )),
         }
     }
 

@@ -33,11 +33,15 @@ const DEFAULT_MAX_CONNECTIONS_PER_IP: u32 = 64;
 
 const DEFAULT_HTTP2_KEEPALIVE_INTERVAL_SECS: u64 = 30;
 
+const DEFAULT_MAX_RESTORE_UPLOAD_BYTES: usize = 1024 * 1024 * 1024;
+
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 
 const LARGE_ANSWER_BYTES: u64 = 1024 * 1024;
 
 const TIMEOUT_EXEMPT_PREFIXES: &[&str] = &["/admin/backup"];
+
+const OPERATOR_PREFIXES: [&str; 2] = ["/admin/backup", "/admin/cluster"];
 
 #[derive(Debug, Clone)]
 pub struct ServerLimits {
@@ -51,6 +55,7 @@ pub struct ServerLimits {
     pub max_connections_per_ip: u32,
     pub per_ip_exempt: crate::core::TrustedProxies,
     pub http2_keepalive_interval: Option<Duration>,
+    pub max_restore_upload_bytes: usize,
     pub idle_timeout: Duration,
 }
 
@@ -69,6 +74,7 @@ impl Default for ServerLimits {
             http2_keepalive_interval: Some(Duration::from_secs(
                 DEFAULT_HTTP2_KEEPALIVE_INTERVAL_SECS,
             )),
+            max_restore_upload_bytes: DEFAULT_MAX_RESTORE_UPLOAD_BYTES,
             idle_timeout: IDLE_TIMEOUT,
         }
     }
@@ -107,6 +113,14 @@ fn installed() -> &'static Installed {
 
 pub(crate) fn server_limits() -> ServerLimits {
     installed().limits.clone()
+}
+
+pub(super) fn restore_upload_limit() -> usize {
+    INSTALLED
+        .get()
+        .map_or(DEFAULT_MAX_RESTORE_UPLOAD_BYTES, |installed| {
+            installed.limits.max_restore_upload_bytes
+        })
 }
 
 pub(super) fn request_timeout() -> Duration {
@@ -247,29 +261,32 @@ pub(super) async fn limit_write_requests(
         .parse::<IpAddr>()
         .unwrap_or_else(|_| peer.ip());
     let mut charged = WRITE_BYTES.guard(client);
-    let (parts, body) = req.into_parts();
-    let deadline = tokio::time::Instant::now() + request_timeout();
-    let mut rest = body.into_data_stream();
-    let mut buffered = Vec::<u8>::new();
-    loop {
-        if buffered.len() > super::BODY_LIMIT_DEFAULT {
-            break;
-        }
-        match tokio::time::timeout_at(deadline, rest.next()).await {
-            Ok(Some(Ok(part))) => {
-                if !charged.charge(part.len()) {
-                    return too_many_writes_response();
-                }
-                buffered.extend_from_slice(&part);
+    let for_the_operator = OPERATOR_PREFIXES.iter().any(|own| path.starts_with(own));
+    let (parts, mut body) = req.into_parts();
+    if !for_the_operator {
+        let deadline = tokio::time::Instant::now() + request_timeout();
+        let mut rest = body.into_data_stream();
+        let mut buffered = Vec::<u8>::new();
+        loop {
+            if buffered.len() > super::BODY_LIMIT_DEFAULT {
+                break;
             }
-            Ok(Some(Err(_))) => return StatusCode::BAD_REQUEST.into_response(),
-            _ => break,
+            match tokio::time::timeout_at(deadline, rest.next()).await {
+                Ok(Some(Ok(part))) => {
+                    if !charged.charge(part.len()) {
+                        return too_many_writes_response();
+                    }
+                    buffered.extend_from_slice(&part);
+                }
+                Ok(Some(Err(_))) => return StatusCode::BAD_REQUEST.into_response(),
+                _ => break,
+            }
         }
+        let prefix = axum::body::Bytes::from(buffered);
+        body = Body::from_stream(
+            tokio_stream::iter(std::iter::once(Ok::<_, axum::Error>(prefix))).chain(rest),
+        );
     }
-    let prefix = axum::body::Bytes::from(buffered);
-    let body = Body::from_stream(
-        tokio_stream::iter(std::iter::once(Ok::<_, axum::Error>(prefix))).chain(rest),
-    );
     let req = Request::from_parts(parts, body);
     let Ok(_admitted) = ADMITTED_WRITES.try_acquire() else {
         return too_many_writes_response();

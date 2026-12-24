@@ -1,5 +1,5 @@
 use super::AuditEvent;
-use crate::storage::{StorageDurabilityHandle, StorageError};
+use crate::storage::StorageDurabilityHandle;
 
 pub struct AuditPendingWrite {
     pub event: AuditEvent,
@@ -7,6 +7,3 @@ pub struct AuditPendingWrite {
     pub on_failure: Box<dyn FnOnce() + Send>,
     pub on_success: Box<dyn FnOnce() + Send>,
 }
-
-pub type AuditEnqueueFn<'a> =
-    Box<dyn FnOnce(&[(Vec<u8>, Vec<u8>)]) -> Result<StorageDurabilityHandle, StorageError> + 'a>;

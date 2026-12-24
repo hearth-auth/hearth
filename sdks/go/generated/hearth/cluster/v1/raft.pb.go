@@ -623,6 +623,108 @@ func (x *ForwardWriteResponse) GetPayload() []byte {
 	return nil
 }
 
+// ForwardAuditedWrite RPC request.
+// Payload is CBOR-encoded hearth::cluster::AuditedWrite.
+type ForwardAuditedWriteRequest struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Payload []byte                 `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`
+	// The leader refuses a write without a deadline, or past it, and does not
+	// propose it.
+	Deadline      *ForwardDeadline `protobuf:"bytes,2,opt,name=deadline,proto3" json:"deadline,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ForwardAuditedWriteRequest) Reset() {
+	*x = ForwardAuditedWriteRequest{}
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ForwardAuditedWriteRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ForwardAuditedWriteRequest) ProtoMessage() {}
+
+func (x *ForwardAuditedWriteRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ForwardAuditedWriteRequest.ProtoReflect.Descriptor instead.
+func (*ForwardAuditedWriteRequest) Descriptor() ([]byte, []int) {
+	return file_hearth_cluster_v1_raft_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *ForwardAuditedWriteRequest) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *ForwardAuditedWriteRequest) GetDeadline() *ForwardDeadline {
+	if x != nil {
+		return x.Deadline
+	}
+	return nil
+}
+
+// ForwardAuditedWrite RPC response.
+// Payload is CBOR-encoded hearth::cluster::ForwardedAuditOutcome.
+type ForwardAuditedWriteResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Payload       []byte                 `protobuf:"bytes,1,opt,name=payload,proto3" json:"payload,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ForwardAuditedWriteResponse) Reset() {
+	*x = ForwardAuditedWriteResponse{}
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ForwardAuditedWriteResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ForwardAuditedWriteResponse) ProtoMessage() {}
+
+func (x *ForwardAuditedWriteResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ForwardAuditedWriteResponse.ProtoReflect.Descriptor instead.
+func (*ForwardAuditedWriteResponse) Descriptor() ([]byte, []int) {
+	return file_hearth_cluster_v1_raft_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *ForwardAuditedWriteResponse) GetPayload() []byte {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
 // ForwardMembershipChange RPC request.
 // Payload is CBOR-encoded hearth::cluster::members::MembersCall.
 type ForwardMembershipChangeRequest struct {
@@ -637,7 +739,7 @@ type ForwardMembershipChangeRequest struct {
 
 func (x *ForwardMembershipChangeRequest) Reset() {
 	*x = ForwardMembershipChangeRequest{}
-	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[10]
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -649,7 +751,7 @@ func (x *ForwardMembershipChangeRequest) String() string {
 func (*ForwardMembershipChangeRequest) ProtoMessage() {}
 
 func (x *ForwardMembershipChangeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[10]
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -662,7 +764,7 @@ func (x *ForwardMembershipChangeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForwardMembershipChangeRequest.ProtoReflect.Descriptor instead.
 func (*ForwardMembershipChangeRequest) Descriptor() ([]byte, []int) {
-	return file_hearth_cluster_v1_raft_proto_rawDescGZIP(), []int{10}
+	return file_hearth_cluster_v1_raft_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ForwardMembershipChangeRequest) GetPayload() []byte {
@@ -690,7 +792,7 @@ type ForwardMembershipChangeResponse struct {
 
 func (x *ForwardMembershipChangeResponse) Reset() {
 	*x = ForwardMembershipChangeResponse{}
-	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[11]
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -702,7 +804,7 @@ func (x *ForwardMembershipChangeResponse) String() string {
 func (*ForwardMembershipChangeResponse) ProtoMessage() {}
 
 func (x *ForwardMembershipChangeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[11]
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -715,7 +817,7 @@ func (x *ForwardMembershipChangeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ForwardMembershipChangeResponse.ProtoReflect.Descriptor instead.
 func (*ForwardMembershipChangeResponse) Descriptor() ([]byte, []int) {
-	return file_hearth_cluster_v1_raft_proto_rawDescGZIP(), []int{11}
+	return file_hearth_cluster_v1_raft_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ForwardMembershipChangeResponse) GetPayload() []byte {
@@ -735,7 +837,7 @@ type GetNodeInfoRequest struct {
 
 func (x *GetNodeInfoRequest) Reset() {
 	*x = GetNodeInfoRequest{}
-	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[12]
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -747,7 +849,7 @@ func (x *GetNodeInfoRequest) String() string {
 func (*GetNodeInfoRequest) ProtoMessage() {}
 
 func (x *GetNodeInfoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[12]
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -760,7 +862,7 @@ func (x *GetNodeInfoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetNodeInfoRequest.ProtoReflect.Descriptor instead.
 func (*GetNodeInfoRequest) Descriptor() ([]byte, []int) {
-	return file_hearth_cluster_v1_raft_proto_rawDescGZIP(), []int{12}
+	return file_hearth_cluster_v1_raft_proto_rawDescGZIP(), []int{14}
 }
 
 // GetNodeInfo RPC response: what the node says about itself.
@@ -776,18 +878,25 @@ type GetNodeInfoResponse struct {
 	// Whether the node could unwrap the system realm's global signing key
 	// with its own key-encryption key.
 	SigningKeyCheck SigningKeyCheck `protobuf:"varint,4,opt,name=signing_key_check,json=signingKeyCheck,proto3,enum=hearth.cluster.v1.SigningKeyCheck" json:"signing_key_check,omitempty"`
-	// SHA-256 over the realm IDs in the node's store and the rows of its system
-	// realm, without the node-local rate limits, taken when the node started.
+	// SHA-256 over the rows of every realm in the node's store, without the
+	// node-local rate limits, taken when the node started.
 	// Set only while the node belongs to no cluster: the node that forms one
 	// compares it with its own.
-	StoreDigest   []byte `protobuf:"bytes,5,opt,name=store_digest,json=storeDigest,proto3,oneof" json:"store_digest,omitempty"`
+	StoreDigest []byte `protobuf:"bytes,5,opt,name=store_digest,json=storeDigest,proto3,oneof" json:"store_digest,omitempty"`
+	// Whether the node holds a Raft log or vote. A cluster that a release before
+	// 4.16.0 formed has no cluster ID; its members are known by this. Unset in
+	// the answer of an older build.
+	HoldsRaftLog *bool `protobuf:"varint,7,opt,name=holds_raft_log,json=holdsRaftLog,proto3,oneof" json:"holds_raft_log,omitempty"`
+	// Digests of the settings of the node's hearth.yaml. Unset while the node
+	// belongs to no cluster.
+	Settings      *NodeSettings `protobuf:"bytes,6,opt,name=settings,proto3" json:"settings,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GetNodeInfoResponse) Reset() {
 	*x = GetNodeInfoResponse{}
-	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[13]
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -799,7 +908,7 @@ func (x *GetNodeInfoResponse) String() string {
 func (*GetNodeInfoResponse) ProtoMessage() {}
 
 func (x *GetNodeInfoResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[13]
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -812,7 +921,7 @@ func (x *GetNodeInfoResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetNodeInfoResponse.ProtoReflect.Descriptor instead.
 func (*GetNodeInfoResponse) Descriptor() ([]byte, []int) {
-	return file_hearth_cluster_v1_raft_proto_rawDescGZIP(), []int{13}
+	return file_hearth_cluster_v1_raft_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *GetNodeInfoResponse) GetNodeId() uint64 {
@@ -850,6 +959,96 @@ func (x *GetNodeInfoResponse) GetStoreDigest() []byte {
 	return nil
 }
 
+func (x *GetNodeInfoResponse) GetHoldsRaftLog() bool {
+	if x != nil && x.HoldsRaftLog != nil {
+		return *x.HoldsRaftLog
+	}
+	return false
+}
+
+func (x *GetNodeInfoResponse) GetSettings() *NodeSettings {
+	if x != nil {
+		return x.Settings
+	}
+	return nil
+}
+
+// The settings of a node, for a comparison with the other nodes. Each value is
+// an HMAC-SHA256 with the cluster ID as the key (all zeros in a cluster that has
+// none), over the name and the SHA-256 of the setting. No value of a setting is
+// sent.
+type NodeSettings struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The settings that must be the same on every node, by name.
+	MustMatch map[string][]byte `protobuf:"bytes,1,rep,name=must_match,json=mustMatch,proto3" json:"must_match,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// The password pepper that this node hashes new passwords with.
+	PepperWritten []byte `protobuf:"bytes,2,opt,name=pepper_written,json=pepperWritten,proto3" json:"pepper_written,omitempty"`
+	// The password peppers whose hashes this node can verify, "none" included.
+	PepperRead [][]byte `protobuf:"bytes,3,rep,name=pepper_read,json=pepperRead,proto3" json:"pepper_read,omitempty"`
+	// The other settings that every node should share, by name.
+	Others        map[string][]byte `protobuf:"bytes,4,rep,name=others,proto3" json:"others,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *NodeSettings) Reset() {
+	*x = NodeSettings{}
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NodeSettings) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NodeSettings) ProtoMessage() {}
+
+func (x *NodeSettings) ProtoReflect() protoreflect.Message {
+	mi := &file_hearth_cluster_v1_raft_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NodeSettings.ProtoReflect.Descriptor instead.
+func (*NodeSettings) Descriptor() ([]byte, []int) {
+	return file_hearth_cluster_v1_raft_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *NodeSettings) GetMustMatch() map[string][]byte {
+	if x != nil {
+		return x.MustMatch
+	}
+	return nil
+}
+
+func (x *NodeSettings) GetPepperWritten() []byte {
+	if x != nil {
+		return x.PepperWritten
+	}
+	return nil
+}
+
+func (x *NodeSettings) GetPepperRead() [][]byte {
+	if x != nil {
+		return x.PepperRead
+	}
+	return nil
+}
+
+func (x *NodeSettings) GetOthers() map[string][]byte {
+	if x != nil {
+		return x.Others
+	}
+	return nil
+}
+
 var File_hearth_cluster_v1_raft_proto protoreflect.FileDescriptor
 
 const file_hearth_cluster_v1_raft_proto_rawDesc = "" +
@@ -882,32 +1081,54 @@ const file_hearth_cluster_v1_raft_proto_rawDesc = "" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12>\n" +
 	"\bdeadline\x18\x02 \x01(\v2\".hearth.cluster.v1.ForwardDeadlineR\bdeadline\"0\n" +
 	"\x14ForwardWriteResponse\x12\x18\n" +
+	"\apayload\x18\x01 \x01(\fR\apayload\"v\n" +
+	"\x1aForwardAuditedWriteRequest\x12\x18\n" +
+	"\apayload\x18\x01 \x01(\fR\apayload\x12>\n" +
+	"\bdeadline\x18\x02 \x01(\v2\".hearth.cluster.v1.ForwardDeadlineR\bdeadline\"7\n" +
+	"\x1bForwardAuditedWriteResponse\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\"z\n" +
 	"\x1eForwardMembershipChangeRequest\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\x12>\n" +
 	"\bdeadline\x18\x02 \x01(\v2\".hearth.cluster.v1.ForwardDeadlineR\bdeadline\";\n" +
 	"\x1fForwardMembershipChangeResponse\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\"\x14\n" +
-	"\x12GetNodeInfoRequest\"\x8f\x02\n" +
+	"\x12GetNodeInfoRequest\"\x8a\x03\n" +
 	"\x13GetNodeInfoResponse\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\x04R\x06nodeId\x12\"\n" +
 	"\n" +
 	"cluster_id\x18\x02 \x01(\tH\x00R\tclusterId\x88\x01\x01\x12#\n" +
 	"\rbuild_version\x18\x03 \x01(\tR\fbuildVersion\x12N\n" +
 	"\x11signing_key_check\x18\x04 \x01(\x0e2\".hearth.cluster.v1.SigningKeyCheckR\x0fsigningKeyCheck\x12&\n" +
-	"\fstore_digest\x18\x05 \x01(\fH\x01R\vstoreDigest\x88\x01\x01B\r\n" +
+	"\fstore_digest\x18\x05 \x01(\fH\x01R\vstoreDigest\x88\x01\x01\x12)\n" +
+	"\x0eholds_raft_log\x18\a \x01(\bH\x02R\fholdsRaftLog\x88\x01\x01\x12;\n" +
+	"\bsettings\x18\x06 \x01(\v2\x1f.hearth.cluster.v1.NodeSettingsR\bsettingsB\r\n" +
 	"\v_cluster_idB\x0f\n" +
-	"\r_store_digest*\x93\x01\n" +
+	"\r_store_digestB\x11\n" +
+	"\x0f_holds_raft_log\"\xe3\x02\n" +
+	"\fNodeSettings\x12M\n" +
+	"\n" +
+	"must_match\x18\x01 \x03(\v2..hearth.cluster.v1.NodeSettings.MustMatchEntryR\tmustMatch\x12%\n" +
+	"\x0epepper_written\x18\x02 \x01(\fR\rpepperWritten\x12\x1f\n" +
+	"\vpepper_read\x18\x03 \x03(\fR\n" +
+	"pepperRead\x12C\n" +
+	"\x06others\x18\x04 \x03(\v2+.hearth.cluster.v1.NodeSettings.OthersEntryR\x06others\x1a<\n" +
+	"\x0eMustMatchEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\x1a9\n" +
+	"\vOthersEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01*\x93\x01\n" +
 	"\x0fSigningKeyCheck\x12!\n" +
 	"\x1dSIGNING_KEY_CHECK_UNSPECIFIED\x10\x00\x12\x1e\n" +
 	"\x1aSIGNING_KEY_CHECK_NOT_HELD\x10\x01\x12\x1f\n" +
 	"\x1bSIGNING_KEY_CHECK_UNWRAPPED\x10\x02\x12\x1c\n" +
-	"\x18SIGNING_KEY_CHECK_FAILED\x10\x032\xe6\x04\n" +
+	"\x18SIGNING_KEY_CHECK_FAILED\x10\x032\xdc\x05\n" +
 	"\vRaftService\x12b\n" +
 	"\rAppendEntries\x12'.hearth.cluster.v1.AppendEntriesRequest\x1a(.hearth.cluster.v1.AppendEntriesResponse\x12G\n" +
 	"\x04Vote\x12\x1e.hearth.cluster.v1.VoteRequest\x1a\x1f.hearth.cluster.v1.VoteResponse\x12h\n" +
 	"\x0fInstallSnapshot\x12).hearth.cluster.v1.InstallSnapshotRequest\x1a*.hearth.cluster.v1.InstallSnapshotResponse\x12_\n" +
-	"\fForwardWrite\x12&.hearth.cluster.v1.ForwardWriteRequest\x1a'.hearth.cluster.v1.ForwardWriteResponse\x12\\\n" +
+	"\fForwardWrite\x12&.hearth.cluster.v1.ForwardWriteRequest\x1a'.hearth.cluster.v1.ForwardWriteResponse\x12t\n" +
+	"\x13ForwardAuditedWrite\x12-.hearth.cluster.v1.ForwardAuditedWriteRequest\x1a..hearth.cluster.v1.ForwardAuditedWriteResponse\x12\\\n" +
 	"\vGetNodeInfo\x12%.hearth.cluster.v1.GetNodeInfoRequest\x1a&.hearth.cluster.v1.GetNodeInfoResponse\x12\x80\x01\n" +
 	"\x17ForwardMembershipChange\x121.hearth.cluster.v1.ForwardMembershipChangeRequest\x1a2.hearth.cluster.v1.ForwardMembershipChangeResponseBCZAgithub.com/hearthdb/hearth/sdks/go/generated/cluster/v1;clusterv1b\x06proto3"
 
@@ -924,7 +1145,7 @@ func file_hearth_cluster_v1_raft_proto_rawDescGZIP() []byte {
 }
 
 var file_hearth_cluster_v1_raft_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_hearth_cluster_v1_raft_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_hearth_cluster_v1_raft_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_hearth_cluster_v1_raft_proto_goTypes = []any{
 	(SigningKeyCheck)(0),                    // 0: hearth.cluster.v1.SigningKeyCheck
 	(*AppendEntriesRequest)(nil),            // 1: hearth.cluster.v1.AppendEntriesRequest
@@ -937,10 +1158,15 @@ var file_hearth_cluster_v1_raft_proto_goTypes = []any{
 	(*InstallSnapshotResponse)(nil),         // 8: hearth.cluster.v1.InstallSnapshotResponse
 	(*ForwardWriteRequest)(nil),             // 9: hearth.cluster.v1.ForwardWriteRequest
 	(*ForwardWriteResponse)(nil),            // 10: hearth.cluster.v1.ForwardWriteResponse
-	(*ForwardMembershipChangeRequest)(nil),  // 11: hearth.cluster.v1.ForwardMembershipChangeRequest
-	(*ForwardMembershipChangeResponse)(nil), // 12: hearth.cluster.v1.ForwardMembershipChangeResponse
-	(*GetNodeInfoRequest)(nil),              // 13: hearth.cluster.v1.GetNodeInfoRequest
-	(*GetNodeInfoResponse)(nil),             // 14: hearth.cluster.v1.GetNodeInfoResponse
+	(*ForwardAuditedWriteRequest)(nil),      // 11: hearth.cluster.v1.ForwardAuditedWriteRequest
+	(*ForwardAuditedWriteResponse)(nil),     // 12: hearth.cluster.v1.ForwardAuditedWriteResponse
+	(*ForwardMembershipChangeRequest)(nil),  // 13: hearth.cluster.v1.ForwardMembershipChangeRequest
+	(*ForwardMembershipChangeResponse)(nil), // 14: hearth.cluster.v1.ForwardMembershipChangeResponse
+	(*GetNodeInfoRequest)(nil),              // 15: hearth.cluster.v1.GetNodeInfoRequest
+	(*GetNodeInfoResponse)(nil),             // 16: hearth.cluster.v1.GetNodeInfoResponse
+	(*NodeSettings)(nil),                    // 17: hearth.cluster.v1.NodeSettings
+	nil,                                     // 18: hearth.cluster.v1.NodeSettings.MustMatchEntry
+	nil,                                     // 19: hearth.cluster.v1.NodeSettings.OthersEntry
 }
 var file_hearth_cluster_v1_raft_proto_depIdxs = []int32{
 	3,  // 0: hearth.cluster.v1.AppendEntriesRequest.follower_stamp_echo:type_name -> hearth.cluster.v1.FollowerStamp
@@ -948,25 +1174,31 @@ var file_hearth_cluster_v1_raft_proto_depIdxs = []int32{
 	3,  // 2: hearth.cluster.v1.AppendEntriesResponse.follower_stamp:type_name -> hearth.cluster.v1.FollowerStamp
 	3,  // 3: hearth.cluster.v1.ForwardDeadline.leader_stamp:type_name -> hearth.cluster.v1.FollowerStamp
 	4,  // 4: hearth.cluster.v1.ForwardWriteRequest.deadline:type_name -> hearth.cluster.v1.ForwardDeadline
-	4,  // 5: hearth.cluster.v1.ForwardMembershipChangeRequest.deadline:type_name -> hearth.cluster.v1.ForwardDeadline
-	0,  // 6: hearth.cluster.v1.GetNodeInfoResponse.signing_key_check:type_name -> hearth.cluster.v1.SigningKeyCheck
-	1,  // 7: hearth.cluster.v1.RaftService.AppendEntries:input_type -> hearth.cluster.v1.AppendEntriesRequest
-	5,  // 8: hearth.cluster.v1.RaftService.Vote:input_type -> hearth.cluster.v1.VoteRequest
-	7,  // 9: hearth.cluster.v1.RaftService.InstallSnapshot:input_type -> hearth.cluster.v1.InstallSnapshotRequest
-	9,  // 10: hearth.cluster.v1.RaftService.ForwardWrite:input_type -> hearth.cluster.v1.ForwardWriteRequest
-	13, // 11: hearth.cluster.v1.RaftService.GetNodeInfo:input_type -> hearth.cluster.v1.GetNodeInfoRequest
-	11, // 12: hearth.cluster.v1.RaftService.ForwardMembershipChange:input_type -> hearth.cluster.v1.ForwardMembershipChangeRequest
-	2,  // 13: hearth.cluster.v1.RaftService.AppendEntries:output_type -> hearth.cluster.v1.AppendEntriesResponse
-	6,  // 14: hearth.cluster.v1.RaftService.Vote:output_type -> hearth.cluster.v1.VoteResponse
-	8,  // 15: hearth.cluster.v1.RaftService.InstallSnapshot:output_type -> hearth.cluster.v1.InstallSnapshotResponse
-	10, // 16: hearth.cluster.v1.RaftService.ForwardWrite:output_type -> hearth.cluster.v1.ForwardWriteResponse
-	14, // 17: hearth.cluster.v1.RaftService.GetNodeInfo:output_type -> hearth.cluster.v1.GetNodeInfoResponse
-	12, // 18: hearth.cluster.v1.RaftService.ForwardMembershipChange:output_type -> hearth.cluster.v1.ForwardMembershipChangeResponse
-	13, // [13:19] is the sub-list for method output_type
-	7,  // [7:13] is the sub-list for method input_type
-	7,  // [7:7] is the sub-list for extension type_name
-	7,  // [7:7] is the sub-list for extension extendee
-	0,  // [0:7] is the sub-list for field type_name
+	4,  // 5: hearth.cluster.v1.ForwardAuditedWriteRequest.deadline:type_name -> hearth.cluster.v1.ForwardDeadline
+	4,  // 6: hearth.cluster.v1.ForwardMembershipChangeRequest.deadline:type_name -> hearth.cluster.v1.ForwardDeadline
+	0,  // 7: hearth.cluster.v1.GetNodeInfoResponse.signing_key_check:type_name -> hearth.cluster.v1.SigningKeyCheck
+	17, // 8: hearth.cluster.v1.GetNodeInfoResponse.settings:type_name -> hearth.cluster.v1.NodeSettings
+	18, // 9: hearth.cluster.v1.NodeSettings.must_match:type_name -> hearth.cluster.v1.NodeSettings.MustMatchEntry
+	19, // 10: hearth.cluster.v1.NodeSettings.others:type_name -> hearth.cluster.v1.NodeSettings.OthersEntry
+	1,  // 11: hearth.cluster.v1.RaftService.AppendEntries:input_type -> hearth.cluster.v1.AppendEntriesRequest
+	5,  // 12: hearth.cluster.v1.RaftService.Vote:input_type -> hearth.cluster.v1.VoteRequest
+	7,  // 13: hearth.cluster.v1.RaftService.InstallSnapshot:input_type -> hearth.cluster.v1.InstallSnapshotRequest
+	9,  // 14: hearth.cluster.v1.RaftService.ForwardWrite:input_type -> hearth.cluster.v1.ForwardWriteRequest
+	11, // 15: hearth.cluster.v1.RaftService.ForwardAuditedWrite:input_type -> hearth.cluster.v1.ForwardAuditedWriteRequest
+	15, // 16: hearth.cluster.v1.RaftService.GetNodeInfo:input_type -> hearth.cluster.v1.GetNodeInfoRequest
+	13, // 17: hearth.cluster.v1.RaftService.ForwardMembershipChange:input_type -> hearth.cluster.v1.ForwardMembershipChangeRequest
+	2,  // 18: hearth.cluster.v1.RaftService.AppendEntries:output_type -> hearth.cluster.v1.AppendEntriesResponse
+	6,  // 19: hearth.cluster.v1.RaftService.Vote:output_type -> hearth.cluster.v1.VoteResponse
+	8,  // 20: hearth.cluster.v1.RaftService.InstallSnapshot:output_type -> hearth.cluster.v1.InstallSnapshotResponse
+	10, // 21: hearth.cluster.v1.RaftService.ForwardWrite:output_type -> hearth.cluster.v1.ForwardWriteResponse
+	12, // 22: hearth.cluster.v1.RaftService.ForwardAuditedWrite:output_type -> hearth.cluster.v1.ForwardAuditedWriteResponse
+	16, // 23: hearth.cluster.v1.RaftService.GetNodeInfo:output_type -> hearth.cluster.v1.GetNodeInfoResponse
+	14, // 24: hearth.cluster.v1.RaftService.ForwardMembershipChange:output_type -> hearth.cluster.v1.ForwardMembershipChangeResponse
+	18, // [18:25] is the sub-list for method output_type
+	11, // [11:18] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_hearth_cluster_v1_raft_proto_init() }
@@ -975,14 +1207,14 @@ func file_hearth_cluster_v1_raft_proto_init() {
 		return
 	}
 	file_hearth_cluster_v1_raft_proto_msgTypes[0].OneofWrappers = []any{}
-	file_hearth_cluster_v1_raft_proto_msgTypes[13].OneofWrappers = []any{}
+	file_hearth_cluster_v1_raft_proto_msgTypes[15].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_hearth_cluster_v1_raft_proto_rawDesc), len(file_hearth_cluster_v1_raft_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   14,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

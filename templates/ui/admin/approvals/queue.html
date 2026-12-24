@@ -19,12 +19,6 @@
   </div>
 </div>
 
-{% match flash %}
-  {% when Some with (f) %}
-    <div class="mb-4 rounded-lg px-4 py-3 text-sm font-medium {% if f.kind == "error" %}bg-danger/[0.12] text-danger-fg{% else %}bg-success/[0.12] text-success-fg{% endif %}" role="alert">{{ f.message }}</div>
-  {% when None %}
-{% endmatch %}
-
 {# Status filter tabs #}
 <div class="mb-4 flex border-b border-divider-subtle" role="tablist" aria-label="Filter by status">
   <a href="?status=pending"
@@ -76,7 +70,7 @@
         <tr class="border-b border-divider bg-ht-surface-elevated">
           <th scope="col" class="px-4 py-3 text-left font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Tool / Action</th>
           <th scope="col" class="hidden px-4 py-3 text-left font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted sm:table-cell">Agent</th>
-          <th scope="col" class="hidden px-4 py-3 text-left font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted lg:table-cell">Context</th>
+          <th scope="col" class="hidden px-4 py-3 text-left font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted lg:table-cell">For user</th>
           <th scope="col" class="px-4 py-3 text-left font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Requested</th>
           <th scope="col" class="px-4 py-3 text-left font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Status</th>
           <th scope="col" class="px-4 py-3" aria-label="Actions"></th>
@@ -98,10 +92,10 @@
             {% endif %}
           </td>
           <td class="hidden px-4 py-3 lg:table-cell">
-            <span class="font-mono text-xs text-ht-content-muted" title="{{ row.context_preview }}">{{ row.context_preview }}</span>
+            <span class="break-all font-mono text-xs text-ht-content-muted">{% if let Some(user_id) = row.user_id %}{{ user_id }}{% endif %}</span>
           </td>
           <td class="px-4 py-3">
-            <time datetime="{{ row.requested_iso }}" class="text-sm text-ht-content-secondary" title="{{ row.requested_display }} UTC">{{ row.requested_ago }}</time>
+            <time datetime="{{ row.requested_iso }}" class="text-sm text-ht-content-secondary" title="{{ row.requested_display }}">{{ row.requested_ago }}</time>
           </td>
           <td class="px-4 py-3">
             <span class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium {{ row.status_badge_class }}">{{ row.status }}</span>

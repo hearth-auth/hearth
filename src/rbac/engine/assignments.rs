@@ -10,13 +10,58 @@ use crate::rbac::types::{
     AccessRemoval, AssignRoleRequest, AssignmentId, GroupId, Page, RoleAssignment, RoleId,
     RoleStatus, RoleSubject, Subject,
 };
+use crate::storage::Precondition;
 
 impl AssignmentEngine for EmbeddedRbacEngine {
+    fn claim_first_administrator(
+        &self,
+        system_realm: &RealmId,
+        user_id: &UserId,
+    ) -> Result<UserId, RbacError> {
+        let mark = keys::FIRST_ADMINISTRATOR.to_vec();
+        let claim = Change {
+            conditions: vec![Precondition::absent(mark.clone())],
+            puts: vec![(mark, user_id.as_uuid().as_bytes().to_vec())],
+            ..Change::default()
+        };
+        if self.commit(system_realm, &claim)? {
+            return Ok(user_id.clone());
+        }
+        self.first_administrator(system_realm)?
+            .ok_or(RbacError::AssignmentNotFound)
+    }
+
+    fn first_administrator(&self, system_realm: &RealmId) -> Result<Option<UserId>, RbacError> {
+        let stored = self.store.get(system_realm, keys::FIRST_ADMINISTRATOR)?;
+        stored
+            .map(|id| {
+                uuid::Uuid::from_slice(&id)
+                    .map(UserId::new)
+                    .map_err(|e| RbacError::Serialization {
+                        reason: e.to_string(),
+                    })
+            })
+            .transpose()
+    }
+
     fn assign_role(
         &self,
         realm_id: &RealmId,
         req: &AssignRoleRequest,
     ) -> Result<RoleAssignment, RbacError> {
+        loop {
+            if let Some(assignment) = self.assign_role_while(realm_id, req, &[])? {
+                return Ok(assignment);
+            }
+        }
+    }
+
+    fn assign_role_while(
+        &self,
+        realm_id: &RealmId,
+        req: &AssignRoleRequest,
+        unchanged: &[Precondition],
+    ) -> Result<Option<RoleAssignment>, RbacError> {
         let mut assignment = RoleAssignment {
             id: Self::assignment_id(realm_id, req)?,
             realm_id: realm_id.clone(),
@@ -27,6 +72,9 @@ impl AssignmentEngine for EmbeddedRbacEngine {
             assigned_by: req.assigned_by.clone(),
         };
         loop {
+            if !self.rows_unchanged(realm_id, unchanged)? {
+                return Ok(None);
+            }
             let (role, role_unchanged) = self.load_role_row(realm_id, &req.role_id)?;
             if role.status != RoleStatus::Active {
                 return Err(RbacError::RoleArchived);
@@ -44,7 +92,7 @@ impl AssignmentEngine for EmbeddedRbacEngine {
             }
             let id = Self::ser(&assignment.id)?;
             let mut change = Change {
-                conditions: vec![role_unchanged, row],
+                conditions: [unchanged, &[role_unchanged, row]].concat(),
                 puts: vec![
                     (primary, Self::ser(&assignment)?),
                     (subject_idx, id.clone()),
@@ -62,10 +110,10 @@ impl AssignmentEngine for EmbeddedRbacEngine {
                 .into_iter()
                 .find(|a| a.role_id == req.role_id && a.scope == req.scope);
             if let Some(existing) = existing {
-                return Ok(existing);
+                return Ok(Some(existing));
             }
             if self.commit(realm_id, &change)? {
-                return Ok(assignment);
+                return Ok(Some(assignment));
             }
         }
     }

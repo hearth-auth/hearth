@@ -9,7 +9,7 @@
 <div class="space-y-6">
   {# ── Change password card ── #}
   <div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
-    <h2 class="mb-4 text-base font-semibold text-ht-content-primary">Change password</h2>
+    <h2 class="mb-4 text-base font-semibold text-ht-content-primary">{% if set_password_url.is_some() %}Password{% else %}Change password{% endif %}</h2>
 
     {% match password_error %}
       {% when Some with (msg) %}
@@ -17,6 +17,11 @@
       {% when None %}
     {% endmatch %}
 
+    {% match set_password_url %}
+    {% when Some with (url) %}
+    <p class="text-sm text-ht-content-secondary">No password is set for this account. To set one, ask for a link by email and choose a password on the page that it opens.</p>
+    <p class="mt-1"><a href="{{ url }}" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Set a password by email</a></p>
+    {% when None %}
     <form method="post" action="/ui/account/password" class="space-y-4">
       {% match csrf %}
         {% when Some with (token) %}
@@ -33,7 +38,7 @@
       {% match user_email %}
         {% when Some with (email) %}
           <input type="email" name="username" autocomplete="username"
-                 value="{{ email }}" readonly aria-hidden="true"
+                 value="{{ email }}" readonly tabindex="-1" aria-hidden="true" aria-label="Email"
                  class="absolute -left-[10000px] h-px w-px overflow-hidden opacity-0">
         {% when None %}
       {% endmatch %}
@@ -66,6 +71,7 @@
         </button>
       </div>
     </form>
+    {% endmatch %}
   </div>
 
   {# ── MFA status card ── #}
@@ -109,6 +115,7 @@
       <div>
         <p class="text-sm text-ht-content-muted">View and revoke agents authorized to act on your behalf.</p>
         <a href="/ui/consent/delegations" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Manage delegations</a>
+        <a href="/ui/account/approvals" class="ml-4 text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Review approvals</a>
       </div>
     </div>
   </div>

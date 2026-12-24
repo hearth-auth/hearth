@@ -22,6 +22,7 @@ pub enum ConfigError {
         removed_in: &'static str,
         replacement: Option<&'static str>,
     },
+    RemovedKeys(Vec<ConfigError>),
 }
 
 impl fmt::Display for ConfigError {
@@ -54,6 +55,10 @@ impl fmt::Display for ConfigError {
                 }
                 Ok(())
             }
+            Self::RemovedKeys(keys) => {
+                write!(f, "{} keys are no longer supported:", keys.len())?;
+                keys.iter().try_for_each(|key| write!(f, "\n  - {key}"))
+            }
         }
     }
 }
@@ -66,7 +71,8 @@ impl std::error::Error for ConfigError {
             | Self::MissingEnvVar { .. }
             | Self::DotenvParse { .. }
             | Self::ValidationError { .. }
-            | Self::RemovedKey { .. } => None,
+            | Self::RemovedKey { .. }
+            | Self::RemovedKeys(_) => None,
         }
     }
 }

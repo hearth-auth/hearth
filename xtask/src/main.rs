@@ -43,8 +43,9 @@ Delete each comment above. If the code is unclear without it, make the code clea
 rename, extract a function, add a type, or add a test.
 Do not move the text into a #[doc] attribute, a string, or a log message.
 A comment may stay only if it is a plain comment (// or /* */) that starts with
-  - SAFETY: (before unsafe), or
-  - INVARIANT: (before an allowed unwrap).
+  - SAFETY: and the next statement has unsafe, or
+  - INVARIANT: and the next statement can panic (unwrap, expect, assert), or has
+    a lock or an atomic step.
 To delete every banned comment under a path:
   cargo run -q -p xtask -- comments strip <path>
 strip does not remove #[doc = ...] attributes. Delete them by hand.";

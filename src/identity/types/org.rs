@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::core::{InvitationId, OrganizationId, Timestamp, UserId};
+use crate::identity::CleartextPassword;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -310,4 +311,23 @@ pub struct CreateInvitationRequest {
     pub email: String,
     pub role: OrganizationRole,
     pub invited_by: UserId,
+}
+
+pub enum InvitationAcceptor {
+    SignedIn(UserId),
+    NewMember(NewMember),
+}
+
+pub struct NewMember {
+    pub display_name: String,
+    pub first_name: String,
+    pub last_name: String,
+    pub password: CleartextPassword,
+}
+
+#[derive(Clone, Debug)]
+pub struct InvitationDetails {
+    pub org_name: String,
+    pub email: String,
+    pub has_account: bool,
 }

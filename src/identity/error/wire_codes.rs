@@ -65,6 +65,7 @@ impl IdentityError {
             Self::RealmRestoreRunning | Self::RealmRestoreLost => {
                 Some("HEARTH_REALM_RESTORE_RUNNING")
             }
+            Self::RealmImportUnfinished => Some("HEARTH_REALM_IMPORT_UNFINISHED"),
 
             Self::InvalidInput { .. } | Self::InvalidAttribute { .. } | Self::MfaCannotBeMet => {
                 Some("HEARTH_INVALID_INPUT")
@@ -84,6 +85,7 @@ impl IdentityError {
             Self::DuplicateOrgSlug => Some("HEARTH_ORG_DUPLICATE_SLUG"),
 
             Self::InvitationInvalid => Some("HEARTH_INVITATION_INVALID"),
+            Self::InvitationRequiresSignIn => Some("HEARTH_INVITATION_REQUIRES_SIGN_IN"),
             Self::DuplicateInvitation => Some("HEARTH_INVITATION_DUPLICATE"),
 
             Self::ReservedSlug { .. } => Some("HEARTH_RESERVED_SLUG"),
@@ -147,8 +149,9 @@ impl IdentityError {
 
             Self::AgentNotFound => Some("agent_not_found"),
             Self::AgentRevoked => Some("agent_revoked"),
+            Self::AgentOwnerInactive => Some("agent_owner_inactive"),
             Self::AgentRateLimitExceeded => Some("agent_rate_limit_exceeded"),
-            Self::AgentCredentialNotFound => Some("agent_credential_not_found"),
+            Self::AgentNotReady { .. } => Some("agent_not_ready"),
 
             Self::Saml(e) => e.wire_error_code(),
 
@@ -183,13 +186,16 @@ impl IdentityError {
                 Some(crate::storage::RetryClass::OutcomeUnknown) => {
                     Some("HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN")
                 }
-                _ => None,
+                Some(crate::storage::RetryClass::DiskFull) => Some("HEARTH_DISK_FULL"),
+                None => None,
             },
 
             Self::SigningError { .. }
             | Self::Serialization { .. }
             | Self::Internal { .. }
             | Self::ConfigInvalid { .. }
+            | Self::ConfigNotApplied { .. }
+            | Self::RealmMoveRefused { .. }
             | Self::AuditFailure { .. } => None,
         }
     }

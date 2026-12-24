@@ -29,6 +29,8 @@ pub struct AppState {
     pub backup_marker_dir: Option<std::path::PathBuf>,
     pub trusted_proxies: crate::core::TrustedProxies,
     pub cluster: Option<Arc<ClusterEngine>>,
+    pub is_cluster_store: bool,
+    pub config_status: Arc<crate::config::reconcile::ConfigStatus>,
     pub dpop: Arc<crate::identity::dpop::DPopProcessor>,
     pub jwks_rate_limiter: Arc<JwksRateLimiter>,
     pub agent_identity_enabled: bool,
@@ -73,6 +75,8 @@ impl AppState {
             backup_marker_dir: None,
             trusted_proxies: crate::core::TrustedProxies::default(),
             cluster: None,
+            is_cluster_store: false,
+            config_status: Arc::default(),
             dpop: Arc::new(crate::identity::dpop::DPopProcessor::new([0u8; 32])),
             jwks_rate_limiter: Arc::new(JwksRateLimiter::new()),
             agent_identity_enabled: false,
@@ -114,6 +118,8 @@ impl AppState {
             backup_marker_dir: None,
             trusted_proxies: crate::core::TrustedProxies::default(),
             cluster: None,
+            is_cluster_store: false,
+            config_status: Arc::default(),
             dpop: Arc::new(crate::identity::dpop::DPopProcessor::new([0u8; 32])),
             jwks_rate_limiter: Arc::new(JwksRateLimiter::with_rps_limit(u32::MAX)),
             agent_identity_enabled: false,
@@ -189,11 +195,26 @@ impl AppState {
     }
 
     #[must_use]
+    pub fn with_cluster_store(mut self, is_cluster_store: bool) -> Self {
+        self.is_cluster_store = is_cluster_store;
+        self
+    }
+
+    #[must_use]
     pub fn with_cluster(mut self, engine: Arc<ClusterEngine>) -> Self {
         engine.set_membership_auditor(Arc::new(
             crate::protocol::cluster_admin::ClusterMemberAudit::new(Arc::clone(&self.audit)),
         ));
         self.cluster = Some(engine);
+        self
+    }
+
+    #[must_use]
+    pub fn with_config_status(
+        mut self,
+        status: Arc<crate::config::reconcile::ConfigStatus>,
+    ) -> Self {
+        self.config_status = status;
         self
     }
 

@@ -402,6 +402,52 @@ storage.
 
 ---
 
+## Data disk almost full
+
+### Failure shape
+
+Hearth keeps a reserve on the volume of the data directory: the size of one WAL segment and one
+memtable (`storage.wal_max_size_bytes` + `storage.memtable_flush_bytes`, 320 MiB with the defaults),
+but at most a twentieth of the volume. When less than that is free, it refuses to store new data,
+so that a full disk does not fence the WAL.
+
+| Still works | Refused with `503` and `HEARTH_DISK_FULL` |
+|---|---|
+| Checking a token or a session, reading and listing | Signing in and refreshing a token, because both store a session or a token |
+| Signing out; revoking a session, a token, a consent, a key | Creating a user, a client, a role or any other record |
+| Disabling or deleting a user; suspending or deleting a realm | Other changes to a user, a realm or a setting, and a new password. If a password is known to somebody else, disable the account or end its sessions |
+| Suspending, revoking or deleting an agent; archiving a client | Granting a role or a permission |
+| Removing a role, a member, a passkey, a provider or a webhook; an update that only takes permissions, scopes or exchange clients away | |
+
+Flushing and compaction are never refused.
+
+### How to detect it
+
+| Signal | What you see |
+|--------|--------------|
+| `/readyz` | `200`, body `{"status":"ready","storage":"disk_full"}`. The node stays in the load balancer, because it still answers reads and sign-outs |
+| `/metrics` | `hearth_storage_disk_full 1` |
+| Logs | one `ERROR` line, `the volume of the data directory is almost full`, and one `INFO` line when there is space again |
+
+### Recovery
+
+Enlarge the volume, or delete files on it that do not belong to Hearth. **Do not delete a file in
+the data directory.** Hearth looks at the free space again within a second or so and takes new data
+without a restart.
+
+Deleting users or other records does not free space at once: the space comes back with the next
+compaction, and a compaction needs room for its output first. If the volume holds nothing but
+Hearth, enlarge it.
+
+Two limits:
+
+- **A WAL that is already fenced stays fenced** ([WAL write fence](#wal-write-fence)). A disk that
+  something else fills within a second can still get there. Free space, then restart.
+- **In a cluster, the leader decides by its own disk.** A follower whose disk is almost full reports
+  it in the same three places, but the cluster keeps writing to it. Watch the metric on every node.
+
+---
+
 ## Data directory already locked
 
 ### Failure shape
@@ -580,9 +626,9 @@ Known causes:
 
 1. **A node was started with an empty data directory under its old node
    ID.** The data directory holds `raft.db`, so the node has forgotten its
-   Raft vote, and if it has the lowest node ID it starts a cluster of its
-   own ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9). This is the most
-   likely cause, because older revisions of these guides told operators
+   Raft vote ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9). A node of this
+   release then ends with an error; a node of an earlier release goes on.
+   This is the most likely cause, because older revisions of these guides told operators
    to replace a node this way.
 2. **A node was restored from a backup on its own**, so its state comes
    from a different point than its peers.
@@ -731,17 +777,11 @@ tokens fail. Never use a window after a compromise.
    every 5 minutes. A value that is not a non-negative integer is
    rejected with `400`.
 
-   `token.signing_key_rotation_grace_period` in `hearth.yaml` sets the
-   window for the config-driven rotation (`rotate_signing_key: true` on a
-   realm, applied at startup). Left unset it defaults to the longest
-   refresh-token lifetime the config can issue, so a planned rotation does
-   not sign out sessions whose refresh tokens are still valid. It does
-   **not** change this endpoint, which revokes unless the request says
-   otherwise.
+   From the command line: `hearth realm rotate-signing-key <name>
+   --grace-period 1h --url https://auth.example.com --token-env ADMIN_TOKEN`.
 
-   Both paths write a `realm_updated` audit event carrying
-   `metadata.action = "rotate_signing_key"`; the config-driven one adds
-   `metadata.source = "config"` and an actor of `system`.
+   A rotation writes a `realm_updated` audit event with
+   `metadata.action = "rotate_signing_key"`.
 
    In a cluster, rotation is visible to every node: the rotation epoch is
    persisted alongside the key material and replicated, and each node drops

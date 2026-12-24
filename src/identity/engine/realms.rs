@@ -11,7 +11,8 @@ use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::tokens::SigningKey;
 use crate::identity::types::{
-    CreateRealmRequest, Realm, RealmRestoreStart, RealmStatus, RestoreRunId, UpdateRealmRequest,
+    CreateRealmRequest, Realm, RealmRestoreStart, RealmStatus, RestoreRunId, SessionLimits,
+    UpdateRealmRequest,
 };
 
 use super::failed_sign_ins::{Account, Step};
@@ -116,6 +117,19 @@ impl EmbeddedIdentityEngine {
         self.require_active_realm(realm_id)
     }
 
+    pub(super) fn require_active_or_importing_realm(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(), IdentityError> {
+        let realm = self.get_realm(realm_id)?;
+        if realm.is_some_and(|realm| {
+            realm.status() == RealmStatus::Suspended && realm.is_unfinished_import()
+        }) {
+            return Ok(());
+        }
+        self.require_active_realm(realm_id)
+    }
+
     pub(super) fn require_realm_to_configure(
         &self,
         realm_id: &RealmId,
@@ -174,6 +188,10 @@ impl EmbeddedIdentityEngine {
         audit_ctx: Option<&AuditContext>,
         precondition: impl Fn(&Realm) -> Result<(), IdentityError>,
     ) -> Result<(RealmStatus, Realm), IdentityError> {
+        let _ending = request
+            .status
+            .is_some_and(|status| status != RealmStatus::Active)
+            .then(crate::storage::ending_access);
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected { operation });
         }
@@ -192,10 +210,7 @@ impl EmbeddedIdentityEngine {
                 }
                 precondition(realm)?;
                 if let Some(ref config) = request.config {
-                    if let Some(ref wh) = config.approval_webhook {
-                        wh.validate()
-                            .map_err(|reason| IdentityError::InvalidInput { reason })?;
-                    }
+                    config.check_limits()?;
                     self.check_realm_argon2_floor(config)?;
                     realm.set_config(config.clone());
                 }
@@ -206,6 +221,9 @@ impl EmbeddedIdentityEngine {
                 if let Some(status) = request.status.filter(|_| realm.status() == from) {
                     if matches!(status, RealmStatus::Active | RealmStatus::Suspended) {
                         self.refuse_during_a_restore(realm)?;
+                    }
+                    if status == RealmStatus::Active && realm.is_unfinished_import() {
+                        return Err(IdentityError::RealmImportUnfinished);
                     }
                     realm.set_status(status);
                 }
@@ -220,6 +238,13 @@ impl EmbeddedIdentityEngine {
             let id = realm_id.clone();
             let status = realm.status();
             self.publish_control(Some(control::ControlOp::SetRealmStatus(id, status)));
+        }
+        let limits = SessionLimits::of(realm.config());
+        if limits != SessionLimits::of(before.config()) {
+            self.publish_control(Some(control::ControlOp::SetSessionLimits(
+                realm_id.clone(),
+                limits,
+            )));
         }
 
         let attributed = audit_ctx.map(|ctx| {
@@ -280,10 +305,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
         let realm_id = RealmId::generate();
         let config = request.config.clone().unwrap_or_default();
 
-        if let Some(ref wh) = config.approval_webhook {
-            wh.validate()
-                .map_err(|reason| IdentityError::InvalidInput { reason })?;
-        }
+        config.check_limits()?;
         self.check_realm_argon2_floor(&config)?;
 
         let realm_signing_key = SigningKey::generate()?;
@@ -311,6 +333,10 @@ impl RealmEngine for EmbeddedIdentityEngine {
 
         {
             let id = realm_id.clone();
+            self.publish_control(Some(control::ControlOp::SetSessionLimits(
+                id.clone(),
+                SessionLimits::of(realm.config()),
+            )));
             self.publish_control(Some(control::ControlOp::SetRealmStatus(
                 id,
                 RealmStatus::Active,
@@ -437,6 +463,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
     }
 
     fn delete_realm(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "delete_realm",
@@ -726,6 +753,10 @@ impl RealmEngine for EmbeddedIdentityEngine {
             let id = realm_id.clone();
             self.realm_signing_keys
                 .insert(&id, Arc::new(realm_signing_key));
+            self.publish_control(Some(control::ControlOp::SetSessionLimits(
+                id.clone(),
+                SessionLimits::of(realm.config()),
+            )));
             self.publish_control(Some(control::ControlOp::SetRealmStatus(id, realm.status())));
         }
 

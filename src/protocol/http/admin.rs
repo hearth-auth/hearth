@@ -15,7 +15,7 @@ use crate::protocol::proto::identity::v1 as pb;
 
 #[cfg(feature = "dev-endpoints")]
 use super::identity_error_to_response;
-use super::{advanced, oauth, run_user_create_admitted, AppState, BACKUP_RESTORE_BODY_LIMIT};
+use super::{advanced, oauth, run_user_create_admitted, AppState};
 
 use audit::{
     admin_get_user_effective_permissions, admin_list_audit, admin_list_user_consents,
@@ -26,9 +26,7 @@ use clients::{
     admin_delete_client, admin_get_client, admin_list_clients, admin_regenerate_client_secret,
     admin_register_client, admin_update_client,
 };
-use common::{
-    reject_system_realm_write, require_group_in_realm, require_user_in_realm, PaginationParams,
-};
+use common::{require_group_in_realm, require_user_in_realm, PaginationParams};
 use cross_realm::{
     admin_create_cross_realm_policy, admin_delete_cross_realm_policy,
     admin_list_cross_realm_policies,
@@ -43,6 +41,7 @@ use groups::{
 use realm_branding::{
     admin_get_realm_branding, admin_get_realm_email_template, admin_list_realm_email_templates,
 };
+use realm_move::admin_move_realm_users;
 use realms::{
     admin_create_realm, admin_delete_realm, admin_get_realm, admin_list_realms,
     admin_refuse_realm_setting, admin_replace_saml_key, admin_rotate_realm_signing_key,
@@ -64,6 +63,7 @@ use webhooks::{
     admin_list_webhooks, admin_update_webhook,
 };
 
+pub(super) use clients::deserialize_nullable_jwks;
 #[cfg(feature = "dev-endpoints")]
 pub(super) use dev::{dev_probe_user, dev_seed_password, dev_seed_session, dev_seed_token};
 
@@ -74,11 +74,13 @@ mod common;
 mod cross_realm;
 #[cfg(feature = "dev-endpoints")]
 mod dev;
-mod gate;
+pub(super) mod gate;
+pub(crate) use gate::{Admin, ClusterOperator};
 mod groups;
 mod orgs;
 mod rbac_extras;
 mod realm_branding;
+mod realm_move;
 mod realms;
 mod roles;
 mod sessions;
@@ -91,7 +93,7 @@ pub(super) fn admin_api_routes() -> axum::Router<Arc<AppState>> {
     let router = client_audit_role_and_org_routes(router);
     let router = role_group_and_webhook_routes(router);
     let router = backup_config_and_session_routes(router);
-    cluster_routes(router)
+    cluster_routes(router).route_layer(axum::middleware::from_fn(super::oauth::response_not_cached))
 }
 
 fn user_and_realm_routes(router: axum::Router<Arc<AppState>>) -> axum::Router<Arc<AppState>> {
@@ -127,6 +129,7 @@ fn user_and_realm_routes(router: axum::Router<Arc<AppState>>) -> axum::Router<Ar
             post(admin_replace_saml_key),
         )
         .route("/realms/{id}/suspend", post(admin_suspend_realm))
+        .route("/realms/{id}/move-users", post(admin_move_realm_users))
         .route("/realms/{id}/unsuspend", post(admin_unsuspend_realm))
         .route(
             "/realms/{id}/branding",
@@ -269,7 +272,7 @@ fn backup_config_and_session_routes(
         .route(
             "/backup/restore",
             post(admin_backup_restore)
-                .route_layer(DefaultBodyLimit::max(BACKUP_RESTORE_BODY_LIMIT)),
+                .route_layer(DefaultBodyLimit::max(super::limits::restore_upload_limit())),
         )
         .route(
             "/realms/{realm_id}/users/{user_id}/required-actions",

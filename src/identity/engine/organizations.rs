@@ -1,12 +1,13 @@
 use crate::audit::{AuditAction, AuditContext, AuditMetadata};
-use crate::core::{AgentId, InvitationId, OrganizationId, RealmId, UserId};
+use crate::core::{InvitationId, OrganizationId, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::mfa_policy::check_org_requirement;
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    AgentOwner, CreateInvitationRequest, CreateOrganizationRequest, ExternalIdChange, Organization,
-    OrganizationInvitation, OrganizationMembership, OrganizationRole, OrganizationStatus, Page,
-    ScimMembersStored, UpdateOrganizationRequest, UpdateScimOrganizationRequest,
+    AgentOwner, CreateInvitationRequest, CreateOrganizationRequest, ExternalIdChange,
+    InvitationAcceptor, InvitationDetails, Organization, OrganizationInvitation,
+    OrganizationMembership, OrganizationRole, OrganizationStatus, Page, ScimMembersStored,
+    UpdateOrganizationRequest, UpdateScimOrganizationRequest,
 };
 use crate::identity::{keys, validation};
 use crate::rbac::RbacError;
@@ -29,7 +30,7 @@ impl EmbeddedIdentityEngine {
                 operation: "create_organization",
             });
         }
-        self.require_active_realm(realm_id)?;
+        self.require_active_or_importing_realm(realm_id)?;
         if let Ok(Some(realm)) = self.get_realm(realm_id) {
             if let Some(quotas) = &realm.config().quotas {
                 if let Some(max) = quotas.max_orgs {
@@ -235,6 +236,9 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             "org",
             &org_id.as_uuid().to_string(),
         )?;
+        if org.status() != OrganizationStatus::Active {
+            self.cut_off_owned_agents(realm_id, &AgentOwner::Organization(org_id.clone()))?;
+        }
         let mfa = org.config().mfa_required;
         if mfa != previous_mfa {
             let ctx = AuditContext {
@@ -261,6 +265,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         org_id: &OrganizationId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         let org = self
             .get_organization(realm_id, org_id)?
@@ -268,7 +273,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
 
         self.delete_org_invitations(realm_id, org_id)?;
         self.release_org_slug(realm_id, &org)?;
-        self.delete_org_agents(realm_id, org_id);
+        self.delete_owned_agents(realm_id, &AgentOwner::Organization(org_id.clone()))?;
 
         self.rbac
             .purge_org_roles_for_org(realm_id, org_id)
@@ -368,7 +373,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 Ok(rows)
             },
         )?;
-        self.record_member_changes(realm_id, &step)?;
+        self.record_member_changes(realm_id, org_id, &step)?;
         self.record_audit(
             realm_id,
             None,
@@ -408,14 +413,10 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         role_name: &str,
     ) -> Result<bool, IdentityError> {
-        let membership = keys::encode_membership_by_org(org_id, user_id);
         loop {
-            let member = self
-                .storage
-                .get(realm_id, &membership)
-                .map_err(Self::storage_err)?
-                .ok_or(IdentityError::NotAMember)?;
-            let still_member = [Precondition::unchanged(membership.clone(), member)];
+            let still_member = [self
+                .membership_as_stored(realm_id, org_id, user_id)?
+                .ok_or(IdentityError::NotAMember)?];
             match self.rbac.add_additional_role_while(
                 realm_id,
                 org_id,
@@ -441,6 +442,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         org_id: &OrganizationId,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.delete_membership(realm_id, org_id, user_id)
     }
 
@@ -461,6 +463,20 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
     ) -> Result<Option<OrganizationMembership>, IdentityError> {
         self.load_membership(realm_id, org_id, user_id)
+    }
+
+    fn membership_as_stored(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+        user_id: &UserId,
+    ) -> Result<Option<Precondition>, IdentityError> {
+        let key = keys::encode_membership_by_org(org_id, user_id);
+        let stored = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?;
+        Ok(stored.map(|row| Precondition::unchanged(key, row)))
     }
 
     fn list_members(
@@ -495,8 +511,17 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         token: &str,
+        acceptor: &InvitationAcceptor,
     ) -> Result<OrganizationMembership, IdentityError> {
-        self.redeem_invitation(realm_id, token)
+        self.redeem_invitation(realm_id, token, acceptor)
+    }
+
+    fn invitation_details(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<InvitationDetails, IdentityError> {
+        self.invitation_details(realm_id, token)
     }
 
     fn revoke_invitation(
@@ -504,6 +529,7 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         invitation_id: &InvitationId,
     ) -> Result<(), IdentityError> {
+        let _ending = crate::storage::ending_access();
         self.cancel_invitation(realm_id, invitation_id)
     }
 
@@ -668,23 +694,5 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?;
         }
         Ok(())
-    }
-
-    fn delete_org_agents(&self, realm_id: &RealmId, org_id: &OrganizationId) {
-        let owner = AgentOwner::Organization(org_id.clone());
-        let prefix = keys::agent_owner_scan_prefix(owner.storage_tag(), &owner.uuid_str());
-        let end = keys::prefix_end(&prefix);
-        if let Ok(entries) = self.storage.scan(realm_id, &prefix, &end) {
-            for entry in &entries {
-                if let Ok(key_str) = std::str::from_utf8(&entry.key) {
-                    if let Some(uuid_str) = key_str.rsplit(':').next() {
-                        if let Ok(uuid) = uuid::Uuid::parse_str(uuid_str) {
-                            let aid = AgentId::new(uuid);
-                            let _ = self.delete_agent(realm_id, &aid, None);
-                        }
-                    }
-                }
-            }
-        }
     }
 }

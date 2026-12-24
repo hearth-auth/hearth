@@ -17,6 +17,7 @@ use hearth::identity::{
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth_test_support::browser::opened_field;
 use tower::ServiceExt;
 
 fn null_email_service() -> Arc<EmailService> {
@@ -593,6 +594,28 @@ async fn admin_create_user_succeeds() {
         location.starts_with("/ui/admin/realms/acme/users/"),
         "expected redirect to user detail, got: {location}"
     );
+}
+
+#[tokio::test]
+async fn a_refused_password_leaves_the_address_free_for_the_next_try() {
+    let rig = build_rig();
+    let csrf = "csrf-retry";
+    for (password, expected) in [
+        ("short", StatusCode::OK),
+        ("super-secret-password-12", StatusCode::SEE_OTHER),
+    ] {
+        let form =
+            format!("email=dora%40acme.test&display_name=Dora&password={password}&_csrf={csrf}");
+        let request = Request::builder()
+            .method("POST")
+            .uri("/ui/admin/realms/acme/users/new")
+            .header(header::COOKIE, admin_cookie(&rig, csrf))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form))
+            .expect("build request");
+        let response = rig.app.clone().oneshot(request).await.expect("oneshot");
+        assert_eq!(response.status(), expected, "{password}");
+    }
 }
 
 #[tokio::test]
@@ -1192,15 +1215,18 @@ async fn admin_edit_user_succeeds() {
     let cookie = admin_cookie(&rig, csrf);
 
     let uid = rig.non_admin_user_id.as_uuid();
-    let form =
-        format!("email=bob-new%40acme.test&display_name=Robert&status=Disabled&_csrf={csrf}");
+    let edit = format!("/ui/admin/realms/acme/users/{uid}/edit");
+    let opened = opened_field(&rig.app, &cookie, &edit).await;
+    let form = format!(
+        "email=bob-new%40acme.test&display_name=Robert&status=Disabled&_csrf={csrf}{opened}"
+    );
     let response = rig
         .app
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/ui/admin/realms/acme/users/{uid}/edit"))
+                .uri(edit)
                 .header(header::COOKIE, cookie)
                 .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Body::from(form))
@@ -1599,14 +1625,18 @@ async fn console_request(
     form: Option<&str>,
 ) -> (StatusCode, String, String) {
     let csrf = "csrf-id-token-alg";
-    let builder = Request::builder()
-        .uri(uri)
-        .header(header::COOKIE, admin_cookie(rig, csrf));
+    let cookie = admin_cookie(rig, csrf);
+    let opened = if form.is_some() && uri.ends_with("/edit") {
+        opened_field(&rig.app, &cookie, uri).await
+    } else {
+        String::new()
+    };
+    let builder = Request::builder().uri(uri).header(header::COOKIE, cookie);
     let request = match form {
         Some(form) => builder
             .method("POST")
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(Body::from(format!("{form}&_csrf={csrf}"))),
+            .body(Body::from(format!("{form}&_csrf={csrf}{opened}"))),
         None => builder.method("GET").body(Body::empty()),
     }
     .expect("build request");
@@ -2351,38 +2381,135 @@ async fn admin_sessions_list_pages_newest_first_with_a_cursor() {
     );
 }
 
+#[tokio::test]
+async fn console_edit_sets_the_clients_that_may_exchange_the_tokens_of_an_app() {
+    let rig = build_rig();
+    let client = register_rp(&rig, "EdDSA");
+    let service = register_rp(&rig, "EdDSA").client_id().clone();
+    let path = format!(
+        "/ui/admin/realms/acme/applications/{}",
+        client.client_id().as_uuid()
+    );
+    let edit = format!("{path}/edit");
+    let listed = || {
+        rig.identity
+            .get_client(&rig.realm_id, client.client_id())
+            .expect("get_client")
+            .expect("the client exists")
+            .token_exchange_clients()
+            .to_vec()
+    };
+    let form = |field: &str| format!("client_name=Console+RP&{RP_FORM}{field}");
+
+    let list = format!("&token_exchange_clients={}", service.as_uuid());
+    let (status, _, body) = console_request(&rig, &edit, Some(&form(&list))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{:?}", form_error(&body));
+    assert_eq!(listed(), std::slice::from_ref(&service));
+    for page in [&path, &edit] {
+        let (_, _, body) = console_request(&rig, page, None).await;
+        assert!(body.contains(&service.as_uuid().to_string()), "{page}");
+    }
+
+    let wrong = "&token_exchange_clients=not-an-id";
+    let (status, _, body) = console_request(&rig, &edit, Some(&form(wrong))).await;
+    assert_eq!(status, StatusCode::OK);
+    let error = form_error(&body).expect("the form shows an error");
+    assert!(error.contains("not-an-id"), "got: {error}");
+    assert!(
+        body.matches("not-an-id").count() > 1,
+        "the typed list is kept"
+    );
+    assert_eq!(listed(), std::slice::from_ref(&service));
+
+    let (status, _, _) = console_request(&rig, &edit, Some(&form(""))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        listed(),
+        [service],
+        "a form without the field changes nothing"
+    );
+
+    let empty = "&token_exchange_clients=";
+    let (status, _, _) = console_request(&rig, &edit, Some(&form(empty))).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(listed(), []);
+}
+
+fn shown_next(response: &axum::response::Response) -> String {
+    let cookies = response.headers().get_all(header::SET_COOKIE).iter();
+    let mut values =
+        cookies.filter_map(|line| line.to_str().ok()?.strip_prefix("hearth_ui_flash="));
+    let Some((text, rest)) = values.next().and_then(|value| value.split_once('.')) else {
+        return String::new();
+    };
+    let text = data_encoding::BASE64URL_NOPAD.decode(text.as_bytes());
+    let text = String::from_utf8(text.expect("base64")).expect("utf-8");
+    let kind = rest.split(';').next().unwrap_or_default();
+    format!("{kind}: {text}")
+}
+
+#[tokio::test]
+async fn a_failed_action_on_a_user_is_reported_as_a_failure() {
+    let rig = build_rig();
+    let user = rig.non_admin_user_id.as_uuid();
+    let nobody = uuid::Uuid::from_u128(7);
+    for (path, form, message) in [
+        (
+            format!("{user}/roles/assign"),
+            "role_id=x&scope=realm",
+            "error: Choose a role.",
+        ),
+        (
+            format!("{user}/reset-mfa-codes"),
+            "",
+            "error: This user has no MFA, so there are no recovery codes to reset.",
+        ),
+        (
+            format!("{user}/sessions/{nobody}/revoke"),
+            "",
+            "error: The session could not be revoked.",
+        ),
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/ui/admin/realms/acme/users/{path}"))
+            .header(header::COOKIE, admin_cookie(&rig, "csrf-act"))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(format!("{form}&_csrf=csrf-act&csrf=csrf-act")))
+            .expect("request");
+        let answer = rig.app.clone().oneshot(request).await.expect("answer");
+        assert_eq!(answer.status(), StatusCode::SEE_OTHER, "{path}");
+        assert_eq!(shown_next(&answer), message, "{path}");
+    }
+}
+
 async fn user_page(
     rig: &TestRig,
     user: &hearth::core::UserId,
     form: Option<&str>,
 ) -> (StatusCode, String, String) {
     let cookie = admin_cookie(rig, "csrf-edit");
+    let path = format!("/ui/admin/realms/acme/users/{}/edit", user.as_uuid());
+    let opened = opened_field(&rig.app, &cookie, &path).await;
     let request = Request::builder()
         .method(if form.is_some() { "POST" } else { "GET" })
-        .uri(format!(
-            "/ui/admin/realms/acme/users/{}/edit",
-            user.as_uuid()
-        ))
+        .uri(path)
         .header(header::COOKIE, cookie)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from(
-            form.map(|f| format!("{f}&_csrf=csrf-edit"))
+            form.map(|f| format!("{f}&_csrf=csrf-edit{opened}"))
                 .unwrap_or_default(),
         ))
         .expect("request");
     let response = rig.app.clone().oneshot(request).await.expect("response");
     let status = response.status();
-    let location = response
-        .headers()
-        .get(header::LOCATION)
-        .map(|v| v.to_str().expect("text").to_string())
-        .unwrap_or_default();
+    let message = shown_next(&response);
     let body = to_bytes(response.into_body(), 1024 * 1024)
         .await
         .expect("body");
     (
         status,
-        location,
+        message,
         String::from_utf8(body.to_vec()).expect("utf-8"),
     )
 }
@@ -2426,9 +2553,9 @@ async fn admin_edit_says_before_and_after_that_a_new_status_removes_unverified_s
     assert!(page.contains(notice), "the notice comes before the click");
 
     let activate = "email=reg%40acme.test&display_name=Registrant&status=Active";
-    let (status, location, _) = user_page(&rig, &user, Some(activate)).await;
+    let (status, message, _) = user_page(&rig, &user, Some(activate)).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    assert!(location.ends_with("?flash=sign_in_removed"), "{location}");
+    assert!(message.contains("send a password email"), "{message}");
     assert!(!rig
         .identity
         .has_password_credential(&rig.realm_id, &user)
@@ -2455,9 +2582,9 @@ async fn admin_edit_sets_a_password_for_a_user_who_has_none_and_replaces_nobody_
     assert!(page.contains("Choose another status"), "{page}");
 
     let activate = format!("{form}&status=Active&{password}");
-    let (status, location, _) = user_page(&rig, &user, Some(&activate)).await;
+    let (status, message, _) = user_page(&rig, &user, Some(&activate)).await;
     assert_eq!(status, StatusCode::SEE_OTHER);
-    assert!(location.ends_with("?flash=sign_in_replaced"), "{location}");
+    assert!(message.contains("the new password is set"), "{message}");
     let set = CleartextPassword::from_string("set-by-an-administrator-1".to_string());
     assert!(rig
         .identity

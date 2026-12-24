@@ -351,7 +351,7 @@ fn multiple_auth_methods_response() -> Response {
         .into_response()
 }
 
-pub(super) async fn token_response_not_cached(
+pub(in crate::protocol::http) async fn response_not_cached(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {

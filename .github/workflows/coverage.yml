@@ -103,6 +103,10 @@ jobs:
           # so dropping to line tables costs the report nothing. Unverified
           # locally: a full coverage run is not reproducible on this hardware,
           # and this job is report-only and outside the required-summary gate.
+          # Without this, each test process writes a file of its own: 20 MB for
+          # each of over 8,000 tests, more than the 109 GB of the runner. With
+          # it, the processes of one binary add their counts to four files.
+          LLVM_PROFILE_FILE_NAME: hearth-%4m.profraw
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
 

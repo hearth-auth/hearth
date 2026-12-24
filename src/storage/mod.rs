@@ -3,6 +3,7 @@ pub(crate) mod block_cache;
 mod compaction_worker;
 mod conditional;
 mod counter;
+mod disk_reserve;
 mod durability;
 pub mod encryption;
 mod engine;
@@ -31,8 +32,10 @@ mod write_trace;
 
 pub use compaction_worker::CompactionWorker;
 pub(crate) use conditional::existing_or_created;
-pub use conditional::Precondition;
+pub use conditional::{InTimeWrite, LeaderChain, Precondition, RowWrite};
 pub use counter::decode_u64_counter;
+pub use disk_reserve::{ending_access, DiskSpace, EndingAccess};
+pub(crate) use disk_reserve::{is_ending_access, takes_away, with_ending_access};
 pub use durability::StorageDurabilityHandle;
 pub(crate) use durability::StorageDurabilityHandleKind;
 pub use engine::{CompactionConfig, EmbeddedStorageEngine, RestoreFinisher, StorageConfig};
@@ -123,12 +126,23 @@ pub trait StorageEngine: Send + Sync {
         ))
     }
 
+    fn chain_on_leader(
+        &self,
+        realm_id: &RealmId,
+        event: &[u8],
+        rows: RowWrite<'_>,
+    ) -> Result<LeaderChain, StorageError> {
+        let _ = (realm_id, event, rows);
+        Ok(LeaderChain::NoCluster)
+    }
+
     fn enqueue_audit_batch(
         &self,
         realm_id: &RealmId,
+        head: &Precondition,
         entries: &[(Vec<u8>, Vec<u8>)],
-    ) -> Result<StorageDurabilityHandle, StorageError> {
-        self.enqueue_batch(realm_id, entries)
+    ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
+        self.enqueue_write_batch_if(realm_id, std::slice::from_ref(head), entries, &[])
     }
 
     fn await_batch_durable(&self, _handle: StorageDurabilityHandle) -> Result<(), StorageError> {
@@ -177,6 +191,23 @@ pub trait StorageEngine: Send + Sync {
         Ok(Some(StorageDurabilityHandle(
             StorageDurabilityHandleKind::Immediate,
         )))
+    }
+
+    fn write_batch_in_time(
+        &self,
+        realm_id: &RealmId,
+        rows: RowWrite<'_>,
+        in_time: &(dyn Fn() -> bool + Sync),
+    ) -> Result<InTimeWrite, StorageError> {
+        if !in_time() {
+            return Ok(InTimeWrite::TooLate);
+        }
+        let written = self.write_batch_if(realm_id, rows.conditions, rows.puts, rows.deletes)?;
+        Ok(if written {
+            InTimeWrite::Written
+        } else {
+            InTimeWrite::ConditionUnmet
+        })
     }
 
     fn write_batch_if(
@@ -282,6 +313,10 @@ pub trait StorageEngine: Send + Sync {
     }
 
     fn is_write_fenced(&self) -> bool {
+        false
+    }
+
+    fn is_disk_full(&self) -> bool {
         false
     }
 

@@ -32,6 +32,12 @@
     <div class="mb-4 rounded-lg bg-danger/[0.12] px-4 py-3 text-sm font-medium text-danger-fg" role="alert">{{ msg }}</div>
   {% when None %}
 {% endmatch %}
+{% if !problems.is_empty() %}
+<ul class="mb-4 space-y-1 text-sm text-ht-content-secondary">
+  {% for problem in problems %}<li>{{ problem }}</li>
+  {% endfor %}
+</ul>
+{% endif %}
 
 <div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
 
@@ -69,6 +75,7 @@
         <input id="csv-file-input"
                type="file"
                name="csv_file"
+               aria-label="CSV file"
                accept=".csv,text/csv"
                class="sr-only">
       </div>
@@ -89,7 +96,7 @@
       <div class="grid gap-4 sm:grid-cols-3">
         {# Email column — required #}
         <div>
-          <label class="block text-sm font-medium text-ht-content-secondary">
+          <label for="col-email" class="block text-sm font-medium text-ht-content-secondary">
             Email column <span class="text-danger-fg">*</span>
           </label>
           <select id="col-email" name="col_email" required class="mt-1 input">
@@ -100,7 +107,7 @@
 
         {# Name column — optional #}
         <div>
-          <label class="block text-sm font-medium text-ht-content-secondary">
+          <label for="col-name" class="block text-sm font-medium text-ht-content-secondary">
             Name column <span class="text-ht-content-muted">(optional)</span>
           </label>
           <select id="col-name" name="col_name" class="mt-1 input">
@@ -110,7 +117,7 @@
 
         {# Role column — optional #}
         <div>
-          <label class="block text-sm font-medium text-ht-content-secondary">
+          <label for="col-role" class="block text-sm font-medium text-ht-content-secondary">
             Role column <span class="text-ht-content-muted">(optional)</span>
           </label>
           <select id="col-role" name="col_role" class="mt-1 input">
@@ -122,8 +129,8 @@
       <div class="rounded-sm border border-divider-subtle bg-ht-surface-base px-4 py-3 text-xs text-ht-content-muted">
         <strong class="text-ht-content-secondary">Behaviour:</strong>
         Existing users matched by email will have their name updated if the name column is mapped.
-        New users will be created with a password-reset required flag and receive a welcome email if configured.
-        Role values must match an existing role slug in this realm.
+        New users have no password and get no email: select them in the user list and send the invites from there.
+        A role must be the name of a role in this realm. A row with another role is not imported.
       </div>
 
       <div class="flex items-center gap-3 pt-1">

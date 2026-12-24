@@ -9,15 +9,20 @@ pub struct TestEmailForm {
 pub async fn admin_test_email(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<TestEmailForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
     }
 
+    let back = |message: &str, kind: &str| {
+        let secure = state.is_secure_request(&headers);
+        super::templates::redirect_with_flash("/ui/admin/settings", message, kind, secure)
+    };
     let email = form.email.trim();
     if email.is_empty() {
-        return Redirect::to("/ui/admin/settings?flash=test_email_empty").into_response();
+        return back("Enter an address for the test email.", "error");
     }
 
     match &state.email {
@@ -32,7 +37,7 @@ pub async fn admin_test_email(
             match email_service.send_test_email(email, realm_branding.as_ref()) {
                 Ok(()) => {
                     tracing::info!(to = %crate::identity::email::mask_email_address(email), "admin test email sent");
-                    Redirect::to("/ui/admin/settings?flash=test_email_sent").into_response()
+                    back("Test email sent.", "success")
                 }
                 Err(e) => {
                     tracing::warn!(
@@ -40,11 +45,17 @@ pub async fn admin_test_email(
                         to = %crate::identity::email::mask_email_address(email),
                         "admin test email failed"
                     );
-                    Redirect::to("/ui/admin/settings?flash=test_email_failed").into_response()
+                    back(
+                        "The test email could not be sent. The server log says why.",
+                        "error",
+                    )
                 }
             }
         }
-        None => Redirect::to("/ui/admin/settings?flash=test_email_no_transport").into_response(),
+        None => back(
+            "No email transport is configured, so nothing was sent.",
+            "error",
+        ),
     }
 }
 
@@ -68,19 +79,21 @@ struct SystemInfoTemplate {
 pub async fn admin_system_info(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
+    headers: axum::http::HeaderMap,
 ) -> Response {
-    render(&SystemInfoTemplate {
+    let page = render(&SystemInfoTemplate {
         config: state.config.clone(),
         chrome: true,
         active: "settings",
         user_email: Some(session.user_email.clone()),
         is_admin: true,
-        flash: None,
+        flash: super::templates::take_flash_cookie(&headers),
         csrf: session.csrf.clone(),
         narrow: false,
         product_name: state.product_name.clone(),
         logo_url: state.logo_url.clone(),
         realm_theme_url: state.realm_theme_url(),
         inline_theme_css: state.inline_theme_css(),
-    })
+    });
+    super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
 }

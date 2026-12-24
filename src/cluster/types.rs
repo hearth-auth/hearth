@@ -2,12 +2,14 @@ use crate::cluster::rpc;
 use serde::{Deserialize, Serialize};
 
 use crate::core::RealmId;
-use crate::storage::Precondition;
+use crate::storage::{Precondition, RowWrite};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HearthNode {
     pub addr: String,
 }
+
+pub type StoreDigest = [u8; 32];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ClusterId(uuid::Uuid);
@@ -183,6 +185,17 @@ impl RaftCommand {
         self
     }
 
+    pub(crate) fn stores_data(&self) -> bool {
+        match self {
+            Self::Put { .. }
+            | Self::Batch { .. }
+            | Self::PutIfAbsent { .. }
+            | Self::IncrementU64 { .. } => true,
+            Self::WriteBatch { puts, .. } | Self::WriteBatchIf { puts, .. } => !puts.is_empty(),
+            Self::Delete { .. } | Self::RetireNode { .. } => false,
+        }
+    }
+
     #[must_use]
     pub fn wire_size_estimate(&self) -> usize {
         const ENVELOPE: usize = 128;
@@ -236,6 +249,75 @@ pub enum ForwardedWriteOutcome {
     Unknown {
         reason: String,
     },
+    DiskFull,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ForwardedWrite<C> {
+    pub(crate) command: C,
+    pub(crate) ends_access: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditedWrite {
+    pub realm: RealmId,
+    #[serde(with = "crate::cluster::wire::bytes")]
+    pub event: Vec<u8>,
+    #[serde(with = "crate::cluster::wire::preconditions")]
+    pub conditions: Vec<Precondition>,
+    #[serde(with = "crate::cluster::wire::byte_pairs")]
+    pub puts: Vec<(Vec<u8>, Vec<u8>)>,
+    #[serde(with = "crate::cluster::wire::byte_list")]
+    pub deletes: Vec<Vec<u8>>,
+    pub ends_access: bool,
+}
+
+impl AuditedWrite {
+    pub(crate) fn rows(&self) -> RowWrite<'_> {
+        RowWrite {
+            conditions: &self.conditions,
+            puts: &self.puts,
+            deletes: &self.deletes,
+        }
+    }
+}
+
+pub type ChainedWrite = std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = Result<ChainedAnswer, crate::storage::StorageError>>
+            + Send,
+    >,
+>;
+
+pub enum ChainedAnswer {
+    Written(Vec<u8>),
+    ConditionUnmet,
+    TooLate,
+}
+
+pub type InTime = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ForwardedAuditOutcome {
+    Written {
+        log_index: u64,
+        #[serde(with = "crate::cluster::wire::bytes")]
+        event: Vec<u8>,
+    },
+    ConditionUnmet {
+        log_index: u64,
+    },
+    NotLeader,
+    TooLate,
+    NotReady,
+    Busy,
+    Rejected {
+        reason: String,
+    },
+    Unknown {
+        reason: String,
+    },
+    DiskFull,
 }
 
 pub type HearthLogData = RaftCommand;

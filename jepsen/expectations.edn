@@ -9,7 +9,7 @@
  "revocation" :pass
  "revocation-isolated" :pass
  "staleness"  :pass
- "audit"      {:xfail "G4"}
+ "audit"      :pass
  "snapshot"   :pass
  "replace"    :pass
  "membership" :pass}

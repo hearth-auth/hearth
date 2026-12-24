@@ -83,7 +83,7 @@ impl EmbeddedIdentityEngine {
             oid.as_deref(),
         )?;
 
-        let signing_key = self.get_signing_key_or_default(realm_id);
+        let signing_key = self.issuing_key(realm_id)?;
         let id_token_signer =
             self.id_token_signer(realm_id, Some(&client), std::sync::Arc::clone(&signing_key))?;
 
@@ -96,9 +96,6 @@ impl EmbeddedIdentityEngine {
             stored_code.authorizing_session_id.as_ref(),
             stored_code.browser_address.clone(),
         )?;
-        if let Some(authorizing) = stored_code.authorizing_session_id.as_ref() {
-            self.link_token_session(realm_id, session.id(), authorizing)?;
-        }
 
         let family_id = uuid::Uuid::new_v4().to_string();
         let iat = now.as_micros() / 1_000_000;
@@ -421,7 +418,7 @@ impl EmbeddedIdentityEngine {
                 &granted_scopes,
                 oid,
                 ClaimTarget::AccessToken,
-            );
+            )?;
         validate_claim_payload(
             ClaimTarget::AccessToken,
             &access_roles,
@@ -436,7 +433,7 @@ impl EmbeddedIdentityEngine {
             &granted_scopes,
             oid,
             ClaimTarget::IdToken,
-        );
+        )?;
         validate_claim_payload(ClaimTarget::IdToken, &id_roles, &id_groups, &id_permissions)?;
         insert_auth_time(&mut id_custom, stored_code.auth_time);
 
@@ -658,6 +655,7 @@ impl EmbeddedIdentityEngine {
         code_hash: &str,
         code: &StoredAuthorizationCode,
     ) {
+        let _ending = crate::storage::ending_access();
         let issued = if let Some(session_id) = code.issued_session_id.clone() {
             Some(session_id)
         } else {
@@ -749,6 +747,8 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidClientSecret);
         }
 
+        self.admit_agent_login(realm_id, &client)?;
+
         if !client
             .grant_types()
             .contains(&"client_credentials".to_string())
@@ -763,19 +763,24 @@ impl EmbeddedIdentityEngine {
             .map(|r| self.resolve_authorization_resource(realm_id, r))
             .transpose()?;
         let requested_scopes = super::scope_grant::scope_list(request.scope.as_deref());
-        let granted = self.grant_scopes(
-            realm_id,
-            &super::scope_grant::ScopeGrant {
-                user_id: None,
-                client: Some(&client),
-                requested: &requested_scopes,
-                resource: cc_resource.as_ref(),
-                org_id: None,
-                mode: crate::rbac::ScopeMode::Request,
-                narrowed: false,
-                issuing: true,
-            },
-        )?;
+        let granted_scopes = if client.is_agent() && requested_scopes.is_empty() {
+            Vec::new()
+        } else {
+            self.grant_scopes(
+                realm_id,
+                &super::scope_grant::ScopeGrant {
+                    user_id: None,
+                    client: Some(&client),
+                    requested: &requested_scopes,
+                    resource: cc_resource.as_ref(),
+                    org_id: None,
+                    mode: crate::rbac::ScopeMode::Request,
+                    narrowed: false,
+                    issuing: true,
+                },
+            )?
+            .granted_scopes
+        };
 
         Self::require_dpop_for_bound_client(Some(&client), request.dpop_jkt.as_deref())?;
 
@@ -783,10 +788,7 @@ impl EmbeddedIdentityEngine {
         let iat = now.as_micros() / 1_000_000;
         let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
 
-        let scope = request
-            .scope
-            .as_ref()
-            .map(|_| granted.granted_scopes.join(" "));
+        let scope = request.scope.as_ref().map(|_| granted_scopes.join(" "));
         let access_claims = self.client_access_claims(
             realm_id,
             &request.client_id,

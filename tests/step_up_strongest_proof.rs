@@ -5,7 +5,9 @@ use axum::http::{header, Request, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::audit::{AuditAction, AuditQuery};
-use hearth::core::{ClientId, Clock as _, FakeClock, IdpId, RealmId, SystemClock, UserId};
+use hearth::core::{
+    ClientId, Clock as _, FakeClock, IdpId, RealmId, SessionId, SystemClock, UserId,
+};
 use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
 use hearth::identity::federation::{
     compute_confirm_ticket_mac, ConfirmLinkTicket, ExternalIdentity, FederationSecret, IdpConfig,
@@ -683,6 +685,7 @@ fn provider(realm: &RealmId, idp: &IdpId) -> IdpConfig {
         updated_at: SystemClock.now(),
         portal_sign_in: false,
         sign_authn_requests: false,
+        disabled: false,
     }
 }
 
@@ -1454,6 +1457,39 @@ async fn redeem_pushed_after_set_up(
 }
 
 #[tokio::test]
+async fn an_app_approved_from_a_session_without_a_sign_in_time_has_none() {
+    let rig = rig().await;
+    let id = rig.h.identity();
+    let app = rig.app_with_mfa(DEVICE_GRANT);
+    let request = DeviceAuthorizationRequest {
+        client_id: app.clone(),
+        scope: Some("openid".to_string()),
+        resource: None,
+    };
+    let mut approver = None;
+    for _ in 0..2 {
+        let started = id.device_authorize(&rig.realm, &request).expect("start");
+        match &approver {
+            None => id.approve_device(&rig.realm, &started.user_code, &rig.user),
+            Some(session) => {
+                id.approve_device_from_session(&rig.realm, &started.user_code, session, None)
+            }
+        }
+        .expect("approve");
+        let tokens = id
+            .poll_device_token(&rig.realm, &started.device_code, &app, None, None)
+            .expect("device token");
+        let claims = claims(tokens.id_token());
+        assert_eq!(claims.get("auth_time"), None, "{claims}");
+        let sid = claims["sid"].as_str().expect("sid");
+        let session = SessionId::new(sid.trim_start_matches("session_").parse().expect("UUID"));
+        let opened = id.get_session(&rig.realm, &session).expect("read");
+        assert_eq!(opened.expect("live").signed_in_at(), None);
+        approver = Some(session);
+    }
+}
+
+#[tokio::test]
 async fn a_device_keeps_its_resource_when_the_user_first_sets_up_a_factor() {
     let rig = rig().await;
     rig.set_password();
@@ -1727,4 +1763,60 @@ async fn too_many_wrong_codes_lock_the_link_page_too() {
     assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(resp.headers().contains_key(header::RETRY_AFTER));
     assert_eq!(rig.links(), 0);
+}
+
+#[tokio::test]
+async fn setting_up_a_factor_for_a_device_leaves_no_old_sign_in_behind() {
+    let rig = rig().await;
+    rig.set_password();
+    let id = rig.h.identity();
+    let app = rig.app_with_mfa(DEVICE_GRANT);
+    let request = DeviceAuthorizationRequest {
+        client_id: app.clone(),
+        scope: Some("openid".to_string()),
+        resource: None,
+    };
+    let held = |browser: &Browser| {
+        let cookie = browser.cookie("hearth_ui_session").expect("signed in");
+        web::auth::parse_session_cookie(&CookieSecret::from_bytes(COOKIE_SECRET), &cookie)
+            .expect("a session")
+            .0
+    };
+    let live = |session: &hearth::core::SessionId| {
+        id.get_session(&rig.realm, session).expect("read").is_some()
+    };
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let old = held(&browser);
+    let first = id.device_authorize(&rig.realm, &request).expect("start");
+    id.approve_device_from_session(&rig.realm, &first.user_code, &old, None)
+        .expect("an app opened from the sign-in");
+    let tokens = id
+        .poll_device_token(&rig.realm, &first.device_code, &app, None, None)
+        .expect("tokens");
+    let sid = claims(tokens.id_token())["sid"]
+        .as_str()
+        .expect("sid")
+        .to_owned();
+    let opened =
+        hearth::core::SessionId::new(sid.trim_start_matches("session_").parse().expect("UUID"));
+
+    let second = id.device_authorize(&rig.realm, &request).expect("start");
+    let fields = [
+        ("user_code", second.user_code.as_str()),
+        ("decision", "approve"),
+    ];
+    let to = submit(&mut browser, "/ui/device", "csrf_token", &fields).await;
+    assert_eq!(location(&to).as_deref(), Some(ENROL_MFA));
+    rig.set_up_totp(&mut browser).await;
+    let new = held(&browser);
+    assert_ne!(new, old);
+    assert!(
+        !live(&old),
+        "the new sign-in takes the place of the old one"
+    );
+    id.sign_out(&rig.realm, &new).expect("sign out");
+    assert!(
+        !live(&new) && !live(&opened),
+        "signing out ends the app too"
+    );
 }

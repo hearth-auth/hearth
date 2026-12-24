@@ -572,6 +572,7 @@ fn reload_in(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
     Command::new(hearth_bin())
         .args(["config", "reload"])
         .args(args)
+        .env("PATH", "")
         .current_dir(dir)
         .output()
         .expect("run hearth config reload")
@@ -580,8 +581,6 @@ fn reload_in(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
 #[cfg(unix)]
 #[test]
 fn reload_finds_the_server_through_the_configured_data_dir() {
-    use std::os::unix::process::ExitStatusExt;
-
     let dir = tempfile::tempdir().expect("tempdir");
     let store = dir.path().join("store");
     std::fs::create_dir(&store).expect("store");
@@ -593,9 +592,29 @@ fn reload_finds_the_server_through_the_configured_data_dir() {
     let message = String::from_utf8_lossy(&missing.stderr);
     assert!(message.contains("store/hearth.pid"), "{message}");
 
-    let mut server = Command::new("sleep").arg("60").spawn().expect("stand-in");
+    let answers = "trap 'cp answer store/hearth.reload; exit 0' HUP; while :; do sleep 0.1; done";
+    let mut server = Command::new("sh")
+        .args(["-c", answers])
+        .current_dir(dir.path())
+        .spawn()
+        .expect("stand-in");
+    let answer = |started_us: i64, applied: bool, message: &str| {
+        serde_json::json!({ "started_us": started_us, "applied": applied, "message": message })
+            .to_string()
+    };
+    let earlier = answer(1, true, "an earlier answer");
+    std::fs::write(store.join("hearth.reload"), earlier).expect("an earlier answer");
+    let failed = answer(i64::MAX, false, "realm 'acme', roles.clerk: taken");
+    std::fs::write(dir.path().join("answer"), failed).expect("the answer to this reload");
     std::fs::write(store.join("hearth.pid"), server.id().to_string()).expect("pid file");
     let lock = std::fs::File::create(store.join("LOCK")).expect("lock file");
+
+    std::fs::write(dir.path().join("copy.pid"), server.id().to_string()).expect("pid file");
+    let unknown = ["--config", "custom.yaml", "--pid-file", "copy.pid"];
+    let unknown = reload_in(dir.path(), &unknown);
+    assert_eq!(unknown.status.code(), Some(1));
+    let message = String::from_utf8_lossy(&unknown.stderr);
+    assert!(message.contains("no `LOCK`"), "{message}");
 
     let stale = reload_in(dir.path(), &["--config", "custom.yaml"]);
     assert_eq!(stale.status.code(), Some(1));
@@ -608,10 +627,12 @@ fn reload_finds_the_server_through_the_configured_data_dir() {
 
     fs2::FileExt::lock_exclusive(&lock).expect("hold the lock as a server does");
     let sent = reload_in(dir.path(), &["--config", "custom.yaml"]);
-    assert_eq!(sent.status.code(), Some(0), "{sent:?}");
+    assert_eq!(sent.status.code(), Some(1), "{sent:?}");
     let message = String::from_utf8_lossy(&sent.stdout);
     assert!(message.contains("to reload"), "{message}");
-    assert_eq!(server.wait().expect("signalled").signal(), Some(1));
+    let message = String::from_utf8_lossy(&sent.stderr);
+    assert!(message.contains("roles.clerk: taken"), "{message}");
+    assert!(server.wait().expect("signalled").success());
 }
 
 #[cfg(unix)]
@@ -641,5 +662,68 @@ fn reload_looks_for_a_dev_server_where_a_dev_server_keeps_its_data() {
         assert_eq!(missing.status.code(), Some(1));
         let message = String::from_utf8_lossy(&missing.stderr);
         assert!(message.contains(expected), "{variable}: {message}");
+    }
+}
+
+#[track_caller]
+fn assert_refused_with(realms: &str, expected: &[&str]) {
+    let out = run_validate(&format!("{VALID_CONFIG}realms:\n{realms}"));
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    for part in expected {
+        assert!(text.contains(part), "no {part:?} in: {text}");
+    }
+}
+
+#[test]
+fn validate_names_every_removed_key_at_once() {
+    let realms = "  aa: { organizations: [] }\n  bb: { organizations: [], fapi_profile: x }\n";
+    assert_refused_with(
+        realms,
+        &[
+            "'realms.aa.organizations'",
+            "'realms.bb.organizations'",
+            "'realms.bb.fapi_profile'",
+        ],
+    );
+}
+
+#[test]
+fn validate_says_that_a_permission_was_removed() {
+    let realms = "  aa: { roles: [{ name: r, permissions: [hearth.sv_feed] }] }\n";
+    assert_refused_with(realms, &["hearth.sv_feed", "was removed in Hearth 5.0.0"]);
+}
+
+#[test]
+fn validate_names_both_ways_out_for_a_reserved_realm_name() {
+    for name in ["login", "users"] {
+        assert_refused_with(
+            &format!("  {name}: {{}}\n"),
+            &[
+                "reserved",
+                "security.reserved_slugs",
+                "hearth realm move-users",
+            ],
+        );
+    }
+}
+
+#[test]
+fn validate_names_the_command_for_a_one_time_action() {
+    for (key, value, command) in [
+        ("archive_drop", "true", "hearth realm delete"),
+        (
+            "rotate_signing_key",
+            "true",
+            "hearth realm rotate-signing-key",
+        ),
+        ("migrate_from", "old", "hearth realm move-users"),
+        ("copy_from", "old", "hearth realm copy-users"),
+        ("migrate", "{ orgs: false }", "--without-organizations"),
+    ] {
+        assert_refused_with(
+            &format!("  aa: {{ {key}: {value} }}\n"),
+            &[key, "was removed in Hearth 5.0.0", command],
+        );
     }
 }

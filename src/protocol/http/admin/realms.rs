@@ -1,38 +1,26 @@
 use std::sync::Arc;
 
 use axum::extract::rejection::QueryRejection;
-use axum::extract::{Path, Query, RawQuery, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{Query, RawQuery, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use sha2::{Digest, Sha256};
 
-use crate::audit::{Actor, AuditAction, AuditContext, CreateAuditEvent};
-use crate::core::RealmId;
+use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::identity::SamlKeyStep;
 use crate::protocol::convert::identity::realm_page_to_proto;
 use crate::protocol::proto::identity::v1 as pb;
 
-use super::super::{
-    extract_admin_auth, identity_error_to_response, proto_to_rest_json, require_admin_permission,
-    AppState,
-};
-use super::common::{parse_realm_id, require_realm, scoped_realm, PaginationParams};
+use super::super::{identity_error_to_response, proto_to_rest_json, AppState};
+use super::common::{require_realm, PaginationParams};
 use super::gate::{Admin, OperatorPathRealm, PathRealm, RealmAdmin};
 
 pub(super) async fn admin_list_realms(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(params): Query<PaginationParams>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-
     if crate::identity::keys::is_system_realm(&auth.realm_id) {
         match state.identity.list_realms(&params.as_page_request()).await {
             Ok(page) => (
@@ -60,57 +48,18 @@ pub(super) async fn admin_list_realms(
     }
 }
 
-async fn realm_route_disabled(state: &AppState, headers: &HeaderMap) -> Response {
-    let auth = match extract_admin_auth(headers, state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    crate::protocol::admin_auth::realms_are_yaml_managed()
-}
-
 pub(super) async fn admin_refuse_realm_setting(_admin: Admin<RealmAdmin, PathRealm>) -> Response {
     crate::protocol::admin_auth::realms_are_yaml_managed()
 }
 
-pub(super) async fn admin_create_realm(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> impl IntoResponse {
-    realm_route_disabled(&state, &headers).await
+pub(super) async fn admin_create_realm(_admin: Admin<RealmAdmin>) -> Response {
+    crate::protocol::admin_auth::realms_are_yaml_managed()
 }
 
 pub(super) async fn admin_get_realm(
+    Admin { realm_id, .. }: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-
-    let realm_uuid: uuid::Uuid = match id.parse() {
-        Ok(u) => u,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid realm ID"})),
-            )
-                .into_response()
-        }
-    };
-
-    let realm_id = match scoped_realm(&state, &auth, RealmId::new(realm_uuid)).await {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-
     match state.identity.get_realm(&realm_id).await {
         Ok(Some(realm)) => (
             StatusCode::OK,
@@ -126,64 +75,30 @@ pub(super) async fn admin_get_realm(
     }
 }
 
-pub(super) async fn admin_update_realm(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(_id): Path<String>,
-) -> impl IntoResponse {
-    realm_route_disabled(&state, &headers).await
+pub(super) async fn admin_update_realm(_admin: Admin<RealmAdmin>) -> Response {
+    crate::protocol::admin_auth::realms_are_yaml_managed()
 }
 
 pub(super) async fn admin_delete_realm(
+    Admin { auth, realm_id, .. }: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-
-    let realm_uuid: uuid::Uuid = match id.parse() {
-        Ok(u) => u,
-        Err(_) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid realm ID"})),
-            )
-                .into_response()
+    match state.identity.delete_realm(&realm_id).await {
+        Ok(()) => {
+            crate::protocol::audit_log::record(
+                state.audit.as_ref(),
+                &CreateAuditEvent {
+                    realm_id: crate::identity::keys::system_realm_id(),
+                    actor: auth.user_id.as_uuid().to_string(),
+                    action: crate::audit::AuditAction::RealmDeleted,
+                    resource_type: "realm".to_string(),
+                    resource_id: realm_id.as_uuid().to_string(),
+                    metadata: auth.as_admin().metadata,
+                },
+            );
+            StatusCode::NO_CONTENT.into_response()
         }
-    };
-
-    let tid = match scoped_realm(&state, &auth, RealmId::new(realm_uuid)).await {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-
-    match state.identity.get_realm(&tid).await {
-        Ok(Some(_)) => match state.identity.delete_realm(&tid).await {
-            Ok(()) => {
-                crate::protocol::audit_log::record(
-                    state.audit.as_ref(),
-                    &CreateAuditEvent {
-                        realm_id: crate::identity::keys::system_realm_id(),
-                        actor: auth.user_id.as_uuid().to_string(),
-                        action: crate::audit::AuditAction::RealmDeleted,
-                        resource_type: "realm".to_string(),
-                        resource_id: realm_uuid.to_string(),
-                        metadata: Some(crate::audit::AuditMetadata::of(
-                            &serde_json::json!({"via": "admin_api"}),
-                        )),
-                    },
-                );
-                StatusCode::NO_CONTENT.into_response()
-            }
-            Err(e) => identity_error_to_response(&e).into_response(),
-        },
-        Ok(None) => (
+        Err(crate::identity::IdentityError::RealmNotFound) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "not found"})),
         )
@@ -193,34 +108,24 @@ pub(super) async fn admin_delete_realm(
 }
 
 pub(super) async fn admin_suspend_realm(
+    admin: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
 ) -> Response {
-    admin_set_realm_suspended(&state, &headers, &id, true).await
+    admin_set_realm_suspended(&state, admin, true).await
 }
 
 pub(super) async fn admin_unsuspend_realm(
+    admin: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
 ) -> Response {
-    admin_set_realm_suspended(&state, &headers, &id, false).await
+    admin_set_realm_suspended(&state, admin, false).await
 }
 
 async fn admin_set_realm_suspended(
     state: &AppState,
-    headers: &HeaderMap,
-    id: &str,
+    Admin { auth, realm_id, .. }: Admin<RealmAdmin, PathRealm>,
     suspended: bool,
 ) -> Response {
-    let auth = match extract_admin_auth(headers, state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
     if !crate::identity::keys::is_system_realm(&auth.realm_id) {
         return (
             StatusCode::FORBIDDEN,
@@ -231,24 +136,14 @@ async fn admin_set_realm_suspended(
         )
             .into_response();
     }
-    let target = match parse_realm_id(id) {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
-    let target = match scoped_realm(state, &auth, target).await {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
-    let audit_ctx = AuditContext {
-        actor: Actor::User(auth.user_id.clone()),
-        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-            "via": "admin_api",
-            "operation": if suspended { "suspend" } else { "unsuspend" },
-        }))),
-    };
+    let mut audit_ctx = auth.as_admin();
+    let operation = if suspended { "suspend" } else { "unsuspend" };
+    audit_ctx.metadata = audit_ctx
+        .metadata
+        .map(|m| m.with(&serde_json::json!({ "operation": operation })));
     match state
         .identity
-        .set_realm_suspended(&target, suspended, &audit_ctx)
+        .set_realm_suspended(&realm_id, suspended, &audit_ctx)
         .await
     {
         Ok((_, realm)) => (
@@ -282,29 +177,10 @@ fn parse_grace_period_secs(query: Option<&str>) -> Result<u64, Response> {
 }
 
 pub(super) async fn admin_rotate_realm_signing_key(
+    Admin { auth, realm_id, .. }: Admin<RealmAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
     RawQuery(query): RawQuery,
 ) -> impl IntoResponse {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-
-    let realm_id = match parse_realm_id(&id) {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-
-    let realm_id = match scoped_realm(&state, &auth, realm_id).await {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-
     let _ = match require_realm(&state, &realm_id).await {
         Ok(r) => r,
         Err(e) => return e,

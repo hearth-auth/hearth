@@ -33,6 +33,7 @@ impl ClusterOutage {
 
 const FIRST_DEVICE_READ_WORKS: u8 = 5;
 const DEVICE_READS_FAIL: u8 = 6;
+const GRANT_LISTS_FAIL: u8 = 7;
 
 impl ClusterOutage {
     fn fail_device_read(&self) -> Result<(), crate::storage::StorageError> {
@@ -96,6 +97,13 @@ impl StorageEngine for ClusterOutage {
         b: &[u8],
     ) -> Result<Vec<crate::storage::ScanEntry>, crate::storage::StorageError> {
         self.fail_read()?;
+        let lists_fail = self.mode.load(std::sync::atomic::Ordering::SeqCst) == GRANT_LISTS_FAIL;
+        if lists_fail && (a.starts_with(b"oauth:consent:") || a.starts_with(b"dgrant:")) {
+            return Err(crate::storage::StorageError::ClusterUnavailable {
+                cause: crate::storage::ClusterUnavailableCause::NoLeader,
+                reason: "no leader reachable at 10.9.9.9:8421".to_string(),
+            });
+        }
         self.inner.scan(r, a, b)
     }
     fn put_batch(
@@ -670,6 +678,10 @@ async fn a_client_with_valid_credentials_gets_503_not_401_in_an_outage() {
     }
 }
 
+fn cookie_pair(cookie: &str) -> String {
+    cookie.split(';').next().unwrap_or_default().to_string()
+}
+
 struct DeviceSignIn {
     fixture: OutageFixture,
     realm: RealmId,
@@ -740,15 +752,28 @@ impl DeviceSignIn {
     }
 
     fn submit(&self, decision: &str) -> axum::http::Request<axum::body::Body> {
-        let pair = |cookie: &str| cookie.split(';').next().unwrap_or_default().to_string();
-        let csrf = pair(&self.cookies.csrf_cookie);
-        let token = csrf.split_once('=').expect("csrf cookie").1;
         let code = &self.user_code;
-        let mut request = form(
+        let token = self.csrf_token();
+        self.signed_in(form(
             "/ui/device",
             format!("user_code={code}&csrf_token={token}{decision}"),
+        ))
+    }
+
+    fn csrf_token(&self) -> String {
+        let csrf = cookie_pair(&self.cookies.csrf_cookie);
+        csrf.split_once('=').expect("csrf cookie").1.to_string()
+    }
+
+    fn signed_in(
+        &self,
+        mut request: axum::http::Request<axum::body::Body>,
+    ) -> axum::http::Request<axum::body::Body> {
+        let cookie = format!(
+            "{}; {}",
+            cookie_pair(&self.cookies.session_cookie),
+            cookie_pair(&self.cookies.csrf_cookie)
         );
-        let cookie = format!("{}; {csrf}", pair(&self.cookies.session_cookie));
         request
             .headers_mut()
             .insert("cookie", cookie.parse().expect("cookie"));
@@ -793,4 +818,61 @@ async fn a_device_code_that_was_approved_twice_is_invalid_not_an_error() {
     let approve = "&decision=approve";
     assert_eq!(device.landing(approve).await, "/ui/device?flash=approved");
     assert_eq!(device.landing(approve).await, "/ui/device?flash=invalid");
+}
+
+#[tokio::test]
+async fn a_list_of_apps_that_cannot_be_read_is_not_shown_as_empty() {
+    let device = DeviceSignIn::new();
+    let lists = [
+        "/ui/account/applications",
+        "/ui/account/consents",
+        "/ui/consent/delegations",
+    ];
+    for uri in lists {
+        let answer = device.fixture.web().oneshot(device.signed_in(page(uri)));
+        assert_eq!(answer.await.expect("answer").status(), StatusCode::OK);
+    }
+    device.fixture.outage(GRANT_LISTS_FAIL);
+    for uri in lists {
+        assert_unavailable(device.fixture.web(), device.signed_in(page(uri)), None).await;
+    }
+}
+
+#[tokio::test]
+async fn revoking_all_apps_says_so_when_one_stays() {
+    let device = DeviceSignIn::new();
+    let approved = device.landing("&decision=approve").await;
+    assert_eq!(approved, "/ui/device?flash=approved");
+    let revoke_all = || {
+        let body = format!("_csrf={}", device.csrf_token());
+        device.signed_in(form("/ui/account/consents/revoke-all", body))
+    };
+    device.fixture.outage(1);
+    let answer = device.fixture.web().oneshot(revoke_all()).await;
+    assert_eq!(
+        answer.expect("answer").status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    device.fixture.outage(0);
+    let answer = device.fixture.web().oneshot(revoke_all()).await;
+    assert_eq!(answer.expect("answer").status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn answers_of_the_admin_api_are_not_cached() {
+    let fixture = OutageFixture::new();
+    for request in [
+        page("/admin/users"),
+        page("/admin/applications"),
+        form("/clients", String::new()),
+    ] {
+        let uri = request.uri().clone();
+        let answer = fixture.api().oneshot(request).await.expect("answer");
+        let cache = answer.headers().get(axum::http::header::CACHE_CONTROL);
+        assert_eq!(
+            cache.map(axum::http::HeaderValue::as_bytes),
+            Some(&b"no-store"[..]),
+            "{uri}"
+        );
+    }
 }

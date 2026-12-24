@@ -454,20 +454,23 @@ async fn password_expiry_enforced() {
         )
         .expect("verify within window");
     assert!(ok, "correct password should verify before expiry");
+    assert!(!engine
+        .password_has_expired(realm.id(), user.id())
+        .expect("password age"));
 
     clock.advance(31_i64 * 24 * 60 * 60 * 1_000_000);
 
-    let err = engine
+    let known = engine
         .verify_password(
             realm.id(),
             user.id(),
             &CleartextPassword::from_string("not-yet-expired".to_string()),
         )
-        .expect_err("should fail after expiry");
-    assert!(
-        matches!(err, IdentityError::PasswordExpired),
-        "expected PasswordExpired, got: {err}"
-    );
+        .expect("verify after expiry");
+    assert!(known, "an expired password still proves who the user is");
+    assert!(engine
+        .password_has_expired(realm.id(), user.id())
+        .expect("password age"));
 }
 
 #[tokio::test]
@@ -476,18 +479,19 @@ async fn a_very_long_password_age_does_not_stop_the_sign_in() {
 
     let harness = common::TestHarness::in_process().await.expect("harness");
     let engine = harness.identity();
-    let realm = engine
-        .create_realm(&CreateRealmRequest {
-            name: "acme".to_string(),
-            config: Some(RealmConfig {
-                password_policy: Some(PasswordPolicy {
-                    max_age_days: Some(u32::MAX),
-                    ..PasswordPolicy::default()
-                }),
-                ..RealmConfig::default()
+    let request = CreateRealmRequest {
+        name: "acme".to_string(),
+        config: Some(RealmConfig {
+            password_policy: Some(PasswordPolicy {
+                max_age_days: Some(u32::MAX),
+                ..PasswordPolicy::default()
             }),
-        })
-        .expect("create realm");
+            ..RealmConfig::default()
+        }),
+    };
+    let realm = engine
+        .import_realm(&request, None, None, None)
+        .expect("a realm of an earlier version");
     let user = engine
         .create_user(
             realm.id(),

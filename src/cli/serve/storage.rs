@@ -4,7 +4,8 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 
 use hearth::cluster::{ClusterEngine, ClusterStorageAdapter, StartUpReads};
-use hearth::config::{ClusterConfig, Config, StorageSection};
+use hearth::config::reconcile::ConfigStatus;
+use hearth::config::{ClusterConfig, Config, RestartSettings, StorageSection};
 use hearth::core::{Clock, SystemClock};
 use hearth::storage::{CompactionConfig, EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tokio::task::JoinHandle;
@@ -24,10 +25,12 @@ pub(super) struct NodeStorage {
     pub(super) raft_server: Option<JoinHandle<()>>,
     pub(super) start_up_reads: StartUpReads,
     pub(super) storage: Arc<dyn StorageEngine>,
+    pub(super) config_status: Arc<ConfigStatus>,
 }
 
 pub(super) async fn open_storage(
     config: &Config,
+    running: &RestartSettings,
     shutdown: &ShutdownSignal,
 ) -> Result<NodeStorage, Box<dyn std::error::Error>> {
     let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
@@ -73,6 +76,7 @@ pub(super) async fn open_storage(
         {
             Ok(engine) => {
                 let engine = Arc::new(engine);
+                engine.compare_settings(running.of_node(config)?);
                 let handle =
                     spawn_peer_server(cluster_cfg, Arc::clone(&engine), shutdown.clone()).await?;
                 raft_server = Some(handle);
@@ -114,6 +118,7 @@ pub(super) async fn open_storage(
         raft_server,
         start_up_reads,
         storage,
+        config_status: Arc::default(),
     })
 }
 

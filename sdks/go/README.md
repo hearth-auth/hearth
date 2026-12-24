@@ -614,27 +614,39 @@ func post(ctx context.Context, path string, body any) (map[string]any, error) {
 }
 ```
 
-### Agent CRUD + API keys
+### Agent CRUD + sign-in
+
+The answer carries the agent's login once; the agent then signs in at the token endpoint as any
+confidential client does.
 
 ```go
-// Create an agent
 agentBody := map[string]interface{}{
     "display_name": "my-agent",
     "owner_type":   "user",
     "owner_id":     ownerUserID,
-    "capabilities": []string{"urn:hearth:capability:docs:read"},
+    "scopes":       []string{"docs:read"},
 }
-// POST /v1/agents with admin bearer token
 agent, err := post(ctx, "/v1/agents", agentBody)
 if err != nil {
     return err
 }
+login := agent["login"].(map[string]any)
 
-// Issue an API key
-key, err := post(ctx, fmt.Sprintf("/v1/agents/%s/credentials/keys", agent["id"]),
-    map[string]string{"label": "prod key"})
-// key["key"] is the long-lived bearer credential
+resp, err := http.PostForm(baseURL+"/realms/"+realmName+"/token", url.Values{
+    "grant_type":    {"client_credentials"},
+    "scope":         {"docs:read"},
+    "client_id":     {login["client_id"].(string)},
+    "client_secret": {login["client_secret"].(string)},
+})
+if err != nil {
+    return err
+}
+defer resp.Body.Close()
 ```
+
+The realm must declare each scope (`docs:read` here, under `scopes` in `hearth.yaml`); an unknown
+scope is refused. On its own, an agent gets only the scopes that its login lists. `POST /v1/agents/{id}/login/secret`
+issues a new secret and ends the old one.
 
 ### DPoP-bound tokens (RFC 9449)
 
@@ -675,27 +687,29 @@ func makeDPopProof(priv *ecdsa.PrivateKey, htm, htu, nonce string) string { ... 
 
 ### RFC 8693 Token Exchange
 
+The application that the subject token was issued to must list the agent ID in
+`token_exchange_clients`. The new token holds the user's tool permissions for its scopes, nothing else.
+
 ```go
 vals := url.Values{
     "grant_type":            {"urn:ietf:params:oauth:grant-type:token-exchange"},
     "subject_token":         {subjectToken},
     "subject_token_type":    {"urn:ietf:params:oauth:token-type:access_token"},
     "requested_token_type":  {"urn:ietf:params:oauth:token-type:access_token"},
-    "scope":                 {"openid"},
+    "scope":                 {"docs:read"}, // at most the subject token's scope
+    "client_id":             {login["client_id"].(string)},
+    "client_secret":         {login["client_secret"].(string)},
 }
-resp, _ := http.PostForm(baseURL+"/token", vals)
+resp, _ := http.PostForm(baseURL+"/realms/"+realmName+"/token", vals)
 // Exchanged token contains: act.sub = actorClientID (RFC 8693 §4.1)
 ```
 
 ### AATs and Transaction Tokens (Phase D)
 
 ```go
-// These routes take the bare UUID of an agent.
-agentUUID := strings.TrimPrefix(agent["id"].(string), "agt_")
-
 // Issue root AAT
 rootAat, _ := post(ctx, "/v1/aats", map[string]interface{}{
-    "agent_id": agentUUID,
+    "agent_id": agent["id"],
     "tools":    []map[string]interface{}{{"tool": "read_docs", "actions": []string{"read"}}},
     "scope":    []string{},
     "expires_in_secs": 3600,
@@ -711,8 +725,8 @@ childAat, _ := post(ctx, "/v1/aats/derive", map[string]interface{}{
 
 // Issue transaction token (agent-a → agent-b, single-use, 60s TTL)
 txn, _ := post(ctx, "/v1/transaction-tokens", map[string]interface{}{
-    "requesting_agent_id": agentUUID,
-    "target_agent_id":     targetAgentUUID,
+    "requesting_agent_id": agent["id"],
+    "target_agent_id":     targetAgent["id"],
     "txn_id":              "txn-" + uuid.New().String(),
 })
 

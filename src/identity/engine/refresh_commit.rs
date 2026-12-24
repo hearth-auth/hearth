@@ -1,10 +1,8 @@
-use std::cell::{Cell, RefCell};
-
 use crate::audit::{AuditAction, AuditError, CreateAuditEvent};
 use crate::core::{RealmId, SessionId, Timestamp};
 use crate::identity::error::IdentityError;
 use crate::identity::types::Session;
-use crate::storage::{Precondition, StorageError};
+use crate::storage::{Precondition, RowWrite};
 
 use super::single_use::single_use_marker;
 use super::EmbeddedIdentityEngine;
@@ -20,16 +18,20 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<(Session, Precondition), IdentityError> {
+        let limits = self.session_limits(realm_id);
         while let Some((session, unchanged)) = self.load_session_row(realm_id, session_id)? {
             let now = self.clock.now();
-            if !session.is_valid(now) {
-                break;
-            }
-            if !session.is_policy_expired(now) {
+            if session.is_live(now, limits) {
                 return Ok((session, unchanged));
             }
+            let Some(reason) = session
+                .limit_reached(now, limits)
+                .filter(|_| session.is_valid(now))
+            else {
+                break;
+            };
             if !matches!(
-                self.evict_session_by_policy(realm_id, &session, unchanged, now),
+                self.evict_session_by_policy(realm_id, &session, unchanged, reason),
                 Ok(false)
             ) {
                 break;
@@ -60,7 +62,11 @@ impl EmbeddedIdentityEngine {
             if refused.as_ref() == Some(&unchanged) {
                 return Ok(RotationCommit::AlreadyClaimed);
             }
-            session.refresh(self.clock.now(), self.config.session.ttl_micros);
+            session.refresh(
+                self.clock.now(),
+                self.session_limits(realm_id),
+                self.config.session.ttl_micros,
+            );
             let mut rows = Self::slid_session_rows(&session)?;
             rows.extend([marker.clone(), family_row.clone()]);
             let conditions = [Precondition::absent(claim_key.to_vec()), unchanged];
@@ -92,32 +98,12 @@ impl EmbeddedIdentityEngine {
             metadata: None,
         };
 
-        let conflict = Cell::new(false);
-        let refused: RefCell<Option<StorageError>> = RefCell::new(None);
-        let merged = self.audit.with_pending_append(
-            &event,
-            Box::new(|audit_rows| {
-                let mut batch = rows.to_vec();
-                batch.extend_from_slice(audit_rows);
-                match self
-                    .storage
-                    .enqueue_write_batch_if(realm_id, conditions, &batch, &[])
-                {
-                    Ok(Some(handle)) => Ok(handle),
-                    Ok(None) => {
-                        conflict.set(true);
-                        Err(StorageError::Io(std::io::Error::other(
-                            "the refresh token was spent or its session changed",
-                        )))
-                    }
-                    Err(e) => {
-                        let message = e.to_string();
-                        *refused.borrow_mut() = Some(e);
-                        Err(StorageError::Io(std::io::Error::other(message)))
-                    }
-                }
-            }),
-        );
+        let write = RowWrite {
+            conditions,
+            puts: rows,
+            deletes: &[],
+        };
+        let merged = self.audit.with_pending_append(&event, write);
         match merged {
             Ok(pending) => {
                 let durable = self.storage.await_batch_durable(pending.handle);
@@ -128,11 +114,9 @@ impl EmbeddedIdentityEngine {
                 }
                 durable.map_err(Self::storage_err)?;
             }
-            Err(_) if conflict.get() => return Ok(false),
+            Err(AuditError::WriteRefused) => return Ok(false),
+            Err(e @ AuditError::Storage(_)) => return Err(Self::storage_err(e.into_storage())),
             Err(e) => {
-                if let Some(refusal) = refused.take() {
-                    return Err(Self::storage_err(refusal));
-                }
                 if !matches!(e, AuditError::MergedAppendNotSupported) {
                     tracing::warn!(
                         error = %e,

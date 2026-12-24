@@ -7,22 +7,6 @@ fn revoking_a_delegation_revokes_the_delegations_exchanged_from_it() {
     let (_dir, engine, clock) = setup_engine();
     let realm_id = create_test_realm(&engine);
     let user = create_test_user(&engine, &realm_id);
-    let session = engine
-        .create_session(&realm_id, user.id(), &SessionContext::default())
-        .expect("session");
-    let subject_token = engine
-        .issue_tokens_with_context(
-            &realm_id,
-            user.id(),
-            session.id(),
-            &TokenIssuanceContext {
-                granted_scopes: BTreeSet::from(["openid".to_string()]),
-                ..TokenIssuanceContext::default()
-            },
-        )
-        .expect("issue subject token")
-        .access_token()
-        .to_string();
     let client_id = engine
         .register_client(
             &realm_id,
@@ -38,6 +22,23 @@ fn revoking_a_delegation_revokes_the_delegations_exchanged_from_it() {
         .expect("register exchange client")
         .client_id()
         .clone();
+    let session = engine
+        .create_session(&realm_id, user.id(), &SessionContext::default())
+        .expect("session");
+    let subject_token = engine
+        .issue_tokens_with_context(
+            &realm_id,
+            user.id(),
+            session.id(),
+            &TokenIssuanceContext {
+                client_id: Some(client_id.clone()),
+                granted_scopes: BTreeSet::from(["openid".to_string()]),
+                ..TokenIssuanceContext::default()
+            },
+        )
+        .expect("issue subject token")
+        .access_token()
+        .to_string();
     let exchange = |subject_token: String| {
         engine
             .rfc8693_token_exchange(
@@ -326,7 +327,8 @@ fn token_exchange_rejects_revoked_agent_in_act_chain() {
         act: None,
     });
     let subject_token = engine
-        .get_signing_key_or_default(&realm)
+        .issuing_key(&realm)
+        .expect("signing key")
         .issue_token(&claims)
         .expect("re-sign subject token with act chain");
 
@@ -359,6 +361,17 @@ fn token_exchange_rejects_revoked_agent_in_act_chain() {
         dpop_jti: None,
     };
 
+    engine
+        .update_agent_login(
+            &realm,
+            agent_a.id(),
+            &crate::identity::UpdateAgentLoginRequest {
+                token_exchange_clients: Some(vec![client_id.clone()]),
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("the agent lets the client exchange");
     let before = engine.rfc8693_token_exchange(&realm, &make_req());
     assert!(
         before.is_ok(),
@@ -373,7 +386,7 @@ fn token_exchange_rejects_revoked_agent_in_act_chain() {
         matches!(
             after,
             Err(IdentityError::TokenExchangeRejected { ref reason, .. })
-                if reason.contains("not active")
+                if reason == "invalid or expired subject_token"
         ),
         "a revoked agent in the act chain must reject the exchange, got: {after:?}"
     );
@@ -398,7 +411,7 @@ fn decide_denies_a_delegated_token_after_its_delegation_is_revoked() {
             &CreateRoleRequest {
                 name: "tools.user".to_string(),
                 description: None,
-                permissions: vec![Permission::new("tools.invoke").expect("perm")],
+                permissions: vec![Permission::new("tool.search.invoke").expect("perm")],
                 parent_roles: vec![],
                 ..Default::default()
             },
@@ -422,11 +435,27 @@ fn decide_denies_a_delegated_token_after_its_delegation_is_revoked() {
             &realm,
             &[crate::rbac::ScopeSpec {
                 name: "mcp:tools:invoke".to_string(),
-                permissions: Some(vec!["tools.invoke".to_string()]),
+                permissions: Some(vec!["tool.search.invoke".to_string()]),
             }],
         )
         .expect("bundle tools.invoke under the MCP scope");
 
+    let client_id = engine
+        .register_client(
+            &realm,
+            &crate::identity::RegisterClientRequest {
+                client_name: "decide-revocation-exchanger".to_string(),
+                redirect_uris: vec!["https://client.example.com/cb".to_string()],
+                client_secret: Some("decide-revocation-secret!".to_string()),
+                grant_types: vec!["urn:ietf:params:oauth:grant-type:token-exchange".to_string()],
+                require_consent: false,
+                trust_level: crate::identity::ClientTrustLevel::FirstParty,
+                ..Default::default()
+            },
+        )
+        .expect("register exchange client")
+        .client_id()
+        .clone();
     let session = engine
         .create_session(&realm, user.id(), &SessionContext::default())
         .expect("create session");
@@ -437,7 +466,7 @@ fn decide_denies_a_delegated_token_after_its_delegation_is_revoked() {
             session.id(),
             &TokenIssuanceContext {
                 amr: Vec::new(),
-                client_id: None,
+                client_id: Some(client_id.clone()),
                 granted_scopes: BTreeSet::from(["mcp:tools:invoke".to_string()]),
                 oid: None,
                 resource: None,
@@ -447,21 +476,6 @@ fn decide_denies_a_delegated_token_after_its_delegation_is_revoked() {
         .expect("issue subject token")
         .access_token()
         .to_string();
-    let client_id = engine
-        .register_client(
-            &realm,
-            &crate::identity::RegisterClientRequest {
-                client_name: "decide-revocation-exchanger".to_string(),
-                redirect_uris: vec!["https://client.example.com/cb".to_string()],
-                client_secret: Some("decide-revocation-secret!".to_string()),
-                grant_types: vec!["urn:ietf:params:oauth:grant-type:token-exchange".to_string()],
-                require_consent: false,
-                ..Default::default()
-            },
-        )
-        .expect("register exchange client")
-        .client_id()
-        .clone();
     let delegated = engine
         .rfc8693_token_exchange(
             &realm,
@@ -484,9 +498,10 @@ fn decide_denies_a_delegated_token_after_its_delegation_is_revoked() {
 
     let mut claims = decode_claims_unverified(&delegated).expect("decode delegated claims");
     assert!(claims.act.is_some(), "the exchanged token is delegated");
-    claims.permissions = vec!["tools.invoke".to_string()];
+    claims.permissions = vec!["tool.search.invoke".to_string()];
     let with_permission = engine
-        .get_signing_key_or_default(&realm)
+        .issuing_key(&realm)
+        .expect("signing key")
         .issue_token(&claims)
         .expect("re-sign delegated token");
     let decide = |token: &str| {
@@ -495,7 +510,7 @@ fn decide_denies_a_delegated_token_after_its_delegation_is_revoked() {
                 &realm,
                 &DecidePermissionRequest {
                     token: token.to_string(),
-                    permission: "tools.invoke".to_string(),
+                    permission: "tool.search.invoke".to_string(),
                     organization_id: None,
                     resource: None,
                 },

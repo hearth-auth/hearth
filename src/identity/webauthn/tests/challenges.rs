@@ -1,223 +1,82 @@
 use super::*;
 
-#[test]
-fn challenge_generation_produces_32_bytes() {
-    let challenge = generate_challenge().expect("generate");
-    assert_eq!(challenge.len(), CHALLENGE_SIZE);
-}
+const SECRET: [u8; 32] = [7; 32];
 
-#[test]
-fn challenge_store_insert_and_remove() {
-    let store = WebAuthnChallengeStore::new();
-    let challenge = generate_challenge().expect("generate");
-    let pending = PendingWebAuthnChallenge {
-        challenge: challenge.clone(),
-        rp_id: "example.com".to_string(),
-        user_id: Some(UserId::generate()),
-        realm_id: test_realm(),
-        ceremony_type: CeremonyType::Registration,
-        created_at: 1_000_000,
-    };
-
-    let key = store.insert(pending);
-    assert!(store
-        .redeem(&key, &test_realm(), CeremonyType::Registration)
-        .is_ok());
-    assert!(matches!(
-        store.redeem(&key, &test_realm(), CeremonyType::Registration),
-        Err(ChallengeRedemptionError::NotFound)
-    ));
-}
-
-#[test]
-fn challenge_store_refuses_a_foreign_realm_without_consuming_the_entry() {
-    let store = WebAuthnChallengeStore::new();
-    let realm_a = RealmId::generate();
-    let realm_b = RealmId::generate();
-    let key = store.insert(PendingWebAuthnChallenge {
-        challenge: generate_challenge().expect("generate"),
-        rp_id: "example.com".to_string(),
-        user_id: Some(UserId::generate()),
-        realm_id: realm_a.clone(),
-        ceremony_type: CeremonyType::Registration,
-        created_at: 1_000_000,
-    });
-
-    assert!(matches!(
-        store.redeem(&key, &realm_b, CeremonyType::Registration),
-        Err(ChallengeRedemptionError::RealmMismatch)
-    ));
-    assert!(
-        store
-            .redeem(&key, &realm_a, CeremonyType::Registration)
-            .is_ok(),
-        "the minting realm must still be able to redeem its own challenge"
-    );
-}
-
-#[test]
-fn challenge_store_refuses_the_other_ceremony() {
-    let store = WebAuthnChallengeStore::new();
-    let realm = RealmId::generate();
-    let reg_key = store.insert(PendingWebAuthnChallenge {
-        challenge: generate_challenge().expect("generate"),
-        rp_id: "example.com".to_string(),
-        user_id: Some(UserId::generate()),
-        realm_id: realm.clone(),
-        ceremony_type: CeremonyType::Registration,
-        created_at: 1_000_000,
-    });
-    let auth_key = store.insert(PendingWebAuthnChallenge {
-        challenge: generate_challenge().expect("generate"),
-        rp_id: "example.com".to_string(),
-        user_id: None,
-        realm_id: realm.clone(),
-        ceremony_type: CeremonyType::Authentication,
-        created_at: 1_000_000,
-    });
-
-    assert!(matches!(
-        store.redeem(&reg_key, &realm, CeremonyType::Authentication),
-        Err(ChallengeRedemptionError::CeremonyMismatch)
-    ));
-    assert!(matches!(
-        store.redeem(&auth_key, &realm, CeremonyType::Registration),
-        Err(ChallengeRedemptionError::CeremonyMismatch)
-    ));
-    assert!(store
-        .redeem(&reg_key, &realm, CeremonyType::Registration)
-        .is_ok());
-    assert!(store
-        .redeem(&auth_key, &realm, CeremonyType::Authentication)
-        .is_ok());
-}
-
-#[test]
-fn challenge_store_cleanup_expired() {
-    let store = WebAuthnChallengeStore::new();
-    let challenge = generate_challenge().expect("generate");
-    let key = URL_SAFE_NO_PAD.encode(&challenge);
-    let pending = PendingWebAuthnChallenge {
-        challenge,
-        rp_id: "example.com".to_string(),
-        user_id: None,
-        realm_id: test_realm(),
-        ceremony_type: CeremonyType::Authentication,
-        created_at: 1_000_000,
-    };
-
-    store.insert(pending);
-    store.cleanup_expired(1_000_000 + CHALLENGE_EXPIRY_MICROS + 1);
-    assert!(matches!(
-        store.redeem(&key, &test_realm(), CeremonyType::Authentication),
-        Err(ChallengeRedemptionError::NotFound)
-    ));
-}
-
-fn pending_at(created_at: i64) -> PendingWebAuthnChallenge {
+fn pending(ceremony_type: CeremonyType, user_id: Option<UserId>) -> PendingWebAuthnChallenge {
     PendingWebAuthnChallenge {
-        challenge: generate_challenge().expect("generate"),
+        challenge: Vec::new(),
         rp_id: "example.com".to_string(),
-        user_id: None,
+        user_id,
         realm_id: test_realm(),
-        ceremony_type: CeremonyType::Authentication,
-        created_at,
+        ceremony_type,
+        created_at: 1_000_000,
     }
 }
 
 #[test]
-fn a_sweep_examines_only_the_expired_challenges() {
-    let store = WebAuthnChallengeStore::new();
-    let expired = store.insert(pending_at(1_000_000));
-    let live: Vec<String> = (0..1_000)
-        .map(|_| store.insert(pending_at(2_000_000)))
-        .collect();
+fn a_challenge_carries_what_the_answer_is_checked_against() {
+    let user = UserId::generate();
+    let sent = seal_challenge(
+        &SECRET,
+        &pending(CeremonyType::Registration, Some(user.clone())),
+    )
+    .expect("seal");
+    let encoded = URL_SAFE_NO_PAD.encode(&sent);
 
-    store.cleanup_expired(1_000_000 + CHALLENGE_EXPIRY_MICROS);
+    let opened =
+        open_challenge(&SECRET, &encoded, &test_realm(), CeremonyType::Registration).expect("open");
+    assert_eq!(opened.challenge, sent);
+    assert_eq!(opened.rp_id, "example.com");
+    assert_eq!(opened.user_id, Some(user.clone()));
+    assert_eq!(opened.created_at, 1_000_000);
 
-    let examined = store.examined.load(std::sync::atomic::Ordering::Relaxed);
+    let id = user.as_uuid().to_string();
     assert!(
-        examined <= 2,
-        "the sweep examined {examined} of 1,001 challenges; one had expired"
+        !sent.windows(id.len()).any(|bytes| bytes == id.as_bytes()),
+        "the browser can not read the user out of the challenge"
     );
-    assert!(matches!(
-        store.redeem(&expired, &test_realm(), CeremonyType::Authentication),
-        Err(ChallengeRedemptionError::NotFound)
-    ));
-    for key in &live {
-        store
-            .redeem(key, &test_realm(), CeremonyType::Authentication)
-            .expect("a live challenge stays");
-    }
 }
 
 #[test]
-fn a_sweep_keeps_a_newer_challenge_under_an_expired_key() {
-    let store = WebAuthnChallengeStore::new();
-    let old = pending_at(1_000_000);
-    let newer = PendingWebAuthnChallenge {
-        created_at: 2_000_000,
-        ..old.clone()
+fn two_challenges_for_the_same_request_differ() {
+    let request = pending(CeremonyType::Authentication, None);
+    assert_ne!(
+        seal_challenge(&SECRET, &request).expect("seal"),
+        seal_challenge(&SECRET, &request).expect("seal")
+    );
+}
+
+#[test]
+fn a_challenge_of_another_realm_ceremony_or_server_is_refused() {
+    let sent = seal_challenge(&SECRET, &pending(CeremonyType::Authentication, None)).expect("seal");
+    let encoded = URL_SAFE_NO_PAD.encode(&sent);
+    let open = |secret: &[u8; 32], text: &str, realm: &RealmId, ceremony| {
+        open_challenge(secret, text, realm, ceremony).map(|opened| opened.created_at)
     };
-    let key = store.insert(old);
-    store.insert(newer);
-
-    store.cleanup_expired(1_000_000 + CHALLENGE_EXPIRY_MICROS);
-
-    let kept = store
-        .redeem(&key, &test_realm(), CeremonyType::Authentication)
-        .expect("the newer challenge stays");
-    assert_eq!(kept.created_at, 2_000_000);
-}
-
-#[test]
-fn a_full_store_keeps_the_challenges_of_a_quiet_realm() {
-    let store = WebAuthnChallengeStore::new();
-    let quiet = PendingWebAuthnChallenge {
-        realm_id: RealmId::generate(),
-        ..pending_at(1_000_000)
-    };
-    let quiet_realm = quiet.realm_id.clone();
-    let key = store.insert(quiet);
-    let oldest_of_the_busy_realm = store.insert(pending_at(1_000_001));
-    for _ in 1..MAX_PENDING_CHALLENGES {
-        store.insert(pending_at(1_000_002));
-    }
-
-    store
-        .redeem(&key, &quiet_realm, CeremonyType::Authentication)
-        .expect("another realm's flood leaves it alone");
-    assert!(matches!(
-        store.redeem(
-            &oldest_of_the_busy_realm,
-            &test_realm(),
-            CeremonyType::Authentication
-        ),
-        Err(ChallengeRedemptionError::NotFound)
-    ));
-}
-
-#[test]
-fn a_full_store_drops_the_oldest_challenge_for_a_new_one() {
-    let store = WebAuthnChallengeStore::new();
-    let oldest = store.insert(pending_at(1_000_000));
-    let second = store.insert(pending_at(1_000_001));
-    for _ in 2..MAX_PENDING_CHALLENGES {
-        store.insert(pending_at(1_000_002));
-    }
-    let newest = store.insert(pending_at(1_000_003));
 
     assert_eq!(
-        store.challenges.lock().expect("lock").by_key.len(),
-        MAX_PENDING_CHALLENGES
+        open(
+            &SECRET,
+            &encoded,
+            &RealmId::generate(),
+            CeremonyType::Authentication
+        ),
+        Err(ChallengeRedemptionError::RealmMismatch)
     );
-    assert!(matches!(
-        store.redeem(&oldest, &test_realm(), CeremonyType::Authentication),
-        Err(ChallengeRedemptionError::NotFound)
-    ));
-    for kept in [second, newest] {
-        store
-            .redeem(&kept, &test_realm(), CeremonyType::Authentication)
-            .expect("a newer challenge stays");
+    assert_eq!(
+        open(&SECRET, &encoded, &test_realm(), CeremonyType::Registration),
+        Err(ChallengeRedemptionError::CeremonyMismatch)
+    );
+    let made_up = URL_SAFE_NO_PAD.encode([9u8; 32]);
+    for (secret, text) in [
+        (&[8; 32], encoded.as_str()),
+        (&SECRET, made_up.as_str()),
+        (&SECRET, "not base64!"),
+        (&SECRET, ""),
+    ] {
+        assert_eq!(
+            open(secret, text, &test_realm(), CeremonyType::Authentication),
+            Err(ChallengeRedemptionError::NotFound)
+        );
     }
 }

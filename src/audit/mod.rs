@@ -18,13 +18,14 @@ pub use context::{Actor, AuditContext, AuditMetadata};
 pub use engine::{first_broken_link, ChainVerifier, EmbeddedAuditEngine};
 pub use error::AuditError;
 pub use import::AuditImportOutcome;
-pub use pending::{AuditEnqueueFn, AuditPendingWrite};
+pub use pending::AuditPendingWrite;
 pub(crate) use types::retention_cutoff;
 pub use types::{
     AuditAction, AuditEvent, AuditFailurePolicy, AuditQuery, AuditRetentionConfig, CreateAuditEvent,
 };
 
 use crate::core::{RealmId, Timestamp};
+use crate::storage::RowWrite;
 
 pub trait AuditEngine: Send + Sync {
     fn read_view(
@@ -101,9 +102,9 @@ pub trait AuditEngine: Send + Sync {
     fn with_pending_append(
         &self,
         request: &CreateAuditEvent,
-        enqueue_fn: AuditEnqueueFn<'_>,
+        rows: RowWrite<'_>,
     ) -> Result<AuditPendingWrite, AuditError> {
-        let _ = (request, enqueue_fn);
+        let _ = (request, rows);
         Err(AuditError::MergedAppendNotSupported)
     }
 }

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
 use serde::Deserialize;
@@ -9,11 +9,9 @@ use serde::Deserialize;
 use crate::audit::AuditAction;
 use crate::rbac::{CreateGroupRequest, Group, GroupId, GroupMember, UpdateGroupRequest};
 
-use super::super::{
-    ceiling_refusal, extract_admin_auth, rbac_error_to_response, require_admin_permission,
-    require_any_admin_permission, AdminAuth, AppState,
-};
-use super::common::{reject_system_realm_write, require_group_in_realm, PaginationParams};
+use super::super::{ceiling_refusal, rbac_error_to_response, AdminAuth, AppState};
+use super::common::{require_group_in_realm, PaginationParams};
+use super::gate::{Admin, CallerTenantRealm, RealmAdmin, RealmOrUsersAdmin};
 use super::roles::parse_user_id_path;
 use crate::protocol::role_ceiling::{Grant, Recipient};
 
@@ -78,17 +76,10 @@ fn record_member(
 }
 
 pub(super) async fn admin_list_groups(
+    Admin { auth, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(pagination): Query<PaginationParams>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
     match state
         .rbac
         .list_groups(&auth.realm_id, &pagination.as_page_request())
@@ -115,20 +106,10 @@ pub(super) async fn admin_list_groups(
 }
 
 pub(super) async fn admin_create_group(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Json(body): Json<CreateGroupBody>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    if let Err(e) = reject_system_realm_write(&auth) {
-        return e;
-    }
     match state.rbac.create_group(
         &auth.realm_id,
         &CreateGroupRequest {
@@ -146,19 +127,10 @@ pub(super) async fn admin_create_group(
 }
 
 pub(super) async fn admin_get_group(
+    Admin { auth, .. }: Admin<RealmOrUsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) =
-        require_any_admin_permission(&auth, &["hearth.realm.admin", "hearth.users.admin"])
-    {
-        return e.into_response();
-    }
     let group_id = match parse_group_id(&id) {
         Ok(g) => g,
         Err(e) => return e.into_response(),
@@ -175,21 +147,11 @@ pub(super) async fn admin_get_group(
 }
 
 pub(super) async fn admin_update_group(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<UpdateGroupBody>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    if let Err(e) = reject_system_realm_write(&auth) {
-        return e;
-    }
     let group_id = match parse_group_id(&id) {
         Ok(g) => g,
         Err(e) => return e.into_response(),
@@ -224,20 +186,10 @@ pub(super) async fn admin_update_group(
 }
 
 pub(super) async fn admin_delete_group(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    if let Err(e) = reject_system_realm_write(&auth) {
-        return e;
-    }
     let group_id = match parse_group_id(&id) {
         Ok(g) => g,
         Err(e) => return e.into_response(),
@@ -264,20 +216,11 @@ pub(super) async fn admin_delete_group(
 }
 
 pub(super) async fn admin_list_group_members(
+    Admin { auth, .. }: Admin<RealmOrUsersAdmin>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Query(pagination): Query<PaginationParams>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) =
-        require_any_admin_permission(&auth, &["hearth.realm.admin", "hearth.users.admin"])
-    {
-        return e.into_response();
-    }
     let group_id = match parse_group_id(&id) {
         Ok(g) => g,
         Err(e) => return e.into_response(),
@@ -304,21 +247,11 @@ pub(super) async fn admin_list_group_members(
 }
 
 pub(super) async fn admin_add_group_member(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(id): Path<String>,
     Json(body): Json<AddGroupMemberBody>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    if let Err(e) = reject_system_realm_write(&auth) {
-        return e;
-    }
     let group_id = match parse_group_id(&id) {
         Ok(g) => g,
         Err(e) => return e.into_response(),
@@ -365,21 +298,11 @@ pub(super) async fn admin_add_group_member(
 }
 
 pub(super) async fn admin_remove_group_member(
+    Admin { auth, .. }: Admin<RealmAdmin, CallerTenantRealm>,
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path((id, member_id)): Path<(String, String)>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response {
-    let auth = match extract_admin_auth(&headers, &state).await {
-        Ok(a) => a,
-        Err(e) => return e.into_response(),
-    };
-    if let Err(e) = require_admin_permission(&auth, "hearth.realm.admin") {
-        return e.into_response();
-    }
-    if let Err(e) = reject_system_realm_write(&auth) {
-        return e;
-    }
     let group_id = match parse_group_id(&id) {
         Ok(g) => g,
         Err(e) => return e.into_response(),

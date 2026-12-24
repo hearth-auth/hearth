@@ -163,11 +163,11 @@
   /* Danger button — muted coral */
   .btn-danger {
     background-color: #e05d5d;
-    color: #f5f1e8;
+    color: #0e0e12;
     transition: background-color 180ms ease;
   }
   .btn-danger:hover {
-    background-color: #c94e4e;
+    background-color: #ec8080;
   }
   .btn-danger:focus-visible {
     outline: none;
@@ -186,10 +186,12 @@
   }
 
   /* Borders — divider at various opacities */
-  .border-divider-faint {
+  .border-divider-faint,
+  .divide-divider-faint > :not([hidden]) ~ :not([hidden]) {
     border-color: color-mix(in srgb, var(--ht-divider) 4%, transparent);
   }
-  .border-divider-subtle {
+  .border-divider-subtle,
+  .divide-divider-subtle > :not([hidden]) ~ :not([hidden]) {
     border-color: color-mix(in srgb, var(--ht-divider) 6%, transparent);
   }
   .border-divider {

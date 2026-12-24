@@ -27,6 +27,35 @@ impl Precondition {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RowWrite<'a> {
+    pub conditions: &'a [Precondition],
+    pub puts: &'a [(Vec<u8>, Vec<u8>)],
+    pub deletes: &'a [Vec<u8>],
+}
+
+impl RowWrite<'_> {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.conditions.is_empty() && self.puts.is_empty() && self.deletes.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InTimeWrite {
+    Written,
+    ConditionUnmet,
+    TooLate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeaderChain {
+    NoCluster,
+    ThisNode,
+    Written(Vec<u8>),
+    ConditionUnmet,
+}
+
 pub(crate) fn existing_or_created<T, E>(
     find: impl Fn() -> Result<Option<T>, E>,
     create: impl FnOnce() -> Result<T, E>,
