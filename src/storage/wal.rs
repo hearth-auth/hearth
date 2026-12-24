@@ -761,7 +761,8 @@ impl Wal {
             reason,
             path = %self.path.display(),
             "WAL write fence engaged — every subsequent write is refused for the \
-             life of this process; restart to clear it. /readyz reports not-ready."
+             life of this process; restart to clear it, and free space first if the disk is \
+             full. /readyz reports not-ready."
         );
         crate::metrics::metrics().mark_wal_write_fenced(reason);
     }
