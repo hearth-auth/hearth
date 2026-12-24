@@ -1912,6 +1912,8 @@ Declarative user accounts created at startup if they do not already exist. Recon
 
 A user of the file whose address was changed is not created again under the old address: the start logs `a seed user has a new address; nothing is created`. A backup does not hold this link between the two addresses. Before a start on a restored, empty data directory, write the new address into the file or remove the user from it.
 
+A suspended realm gets no new users. Hearth logs a warning, applies the rest of the file, and creates the user at the first reload or start after the realm is unsuspended.
+
 Each entry in the list is a `SeedUserYamlConfig`:
 
 | Field | Type | Default | Description |

@@ -511,6 +511,17 @@ fn a_source_that_cannot_be_listed_is_a_failed_move_that_runs_again() {
 }
 
 #[test]
+fn a_move_out_of_an_archived_realm_keeps_that_it_was_suspended() {
+    let portal = Portal::new();
+    portal.set_source(RealmStatus::Suspended);
+    portal.set_source(RealmStatus::Archived);
+    let report = portal.round(&portal.destination, true, None);
+    assert_eq!(report.expect("move").migrated, 1);
+    let source = portal.engine.get_realm(&portal.source).expect("get");
+    assert!(source.expect("realm").suspended_before_archive());
+}
+
+#[test]
 fn a_move_waits_for_a_restore_that_is_not_finished() {
     for half_source in [true, false] {
         let mut portal = Portal::new();

@@ -336,6 +336,15 @@ fn reconcile_seed_user(
             if !may_be_written {
                 take_seed_roles_back(rbac, realm_id, started);
             }
+            if matches!(e, IdentityError::RealmSuspended) {
+                warn!(
+                    realm = realm_name,
+                    %email,
+                    "a seed user is not created, because the realm is suspended; the first reload \
+                     or start after the realm is unsuspended creates it"
+                );
+                return Ok(());
+            }
             let why = match e {
                 IdentityError::EmailReserved => {
                     "a user with this address was deleted, and the address stays reserved for a \
