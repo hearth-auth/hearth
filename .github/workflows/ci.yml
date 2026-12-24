@@ -45,7 +45,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # By PR number: a merged PR has the ref of `main`, so an edit of its text
+  # cancelled the run of `main` (2026-12-24).
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   # Cancel superseded PR runs to save minutes, but always finish runs
   # on main so we never leave a "last-known-good" gap on the trunk.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
