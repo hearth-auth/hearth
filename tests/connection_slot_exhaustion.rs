@@ -293,10 +293,10 @@ async fn the_per_address_cap_refuses_extra_connections_but_exempts_trusted_proxi
     drop(proxied);
 }
 
-async fn idle_connections(addr: SocketAddr, count: u32) -> Vec<TcpStream> {
+async fn idle_connections(from: Ipv4Addr, addr: SocketAddr, count: u32) -> Vec<TcpStream> {
     let mut idle = Vec::new();
     for i in 0..count {
-        let mut sock = connect_from(ATTACKER, addr).await;
+        let mut sock = connect_from(from, addr).await;
         let status = get_health(&mut sock).await;
         assert!(
             status.starts_with("HTTP/1.1 200"),
@@ -307,11 +307,22 @@ async fn idle_connections(addr: SocketAddr, count: u32) -> Vec<TcpStream> {
     idle
 }
 
+fn address_of_round(round: u8) -> Ipv4Addr {
+    Ipv4Addr::new(127, 0, 2, round)
+}
+
+async fn close_and_wait_for_the_server(connections: Vec<TcpStream>) {
+    for mut sock in connections {
+        let _ = sock.shutdown().await;
+        let _ = sock.read_to_end(&mut Vec::new()).await;
+    }
+}
+
 #[tokio::test]
 async fn a_new_connection_replaces_the_longest_idle_one_of_its_address() {
     install_limits();
     let (addr, _shutdown) = spawn_plaintext().await;
-    let mut idle = idle_connections(addr, PER_IP_CAP).await;
+    let mut idle = idle_connections(ATTACKER, addr, PER_IP_CAP).await;
     let status = get_health(&mut idle[0]).await;
     assert!(status.starts_with("HTTP/1.1 200"), "{status:?}");
 
@@ -346,7 +357,7 @@ async fn an_http2_connection_that_makes_room_is_asked_to_go_first() {
     let (answer, _) = client.send_request(request, true).expect("send");
     assert_eq!(answer.await.expect("answer").status(), 200);
 
-    let _idle = idle_connections(addr, PER_IP_CAP).await;
+    let _idle = idle_connections(ATTACKER, addr, PER_IP_CAP).await;
     tokio::time::timeout(HEADER_READ_TIMEOUT / 2, connection)
         .await
         .expect("the HTTP/2 connection must make room")
@@ -360,7 +371,7 @@ async fn an_http2_connection_that_makes_room_gets_a_goaway() {
     install_limits();
     let (addr, _shutdown) = spawn_plaintext().await;
     let mut silent = silent_http2_connections(ATTACKER, addr, 1).await;
-    let _idle = idle_connections(addr, PER_IP_CAP).await;
+    let _idle = idle_connections(ATTACKER, addr, PER_IP_CAP).await;
 
     let mut received = Vec::new();
     let told = async {
@@ -445,12 +456,13 @@ async fn connections_that_make_room_still_count_against_the_total_limit() {
 #[tokio::test]
 async fn a_request_that_arrives_with_the_new_connection_is_answered() {
     install_limits();
+    let (addr, _shutdown) = spawn_plaintext().await;
     for round in 0..50 {
-        let (addr, _shutdown) = spawn_plaintext().await;
-        let mut idle = idle_connections(addr, PER_IP_CAP).await;
+        let from = address_of_round(round);
+        let mut idle = idle_connections(from, addr, PER_IP_CAP).await;
         let mut longest_idle = idle.remove(0);
-        let (_newcomer, sent) = tokio::join!(
-            connect_from(ATTACKER, addr),
+        let (newcomer, sent) = tokio::join!(
+            connect_from(from, addr),
             longest_idle.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")
         );
         sent.expect("send");
@@ -459,25 +471,30 @@ async fn a_request_that_arrives_with_the_new_connection_is_answered() {
             status.starts_with("HTTP/1.1 200"),
             "round {round}: the request was there before the connection had to go; got {status:?}"
         );
+        idle.extend([longest_idle, newcomer]);
+        close_and_wait_for_the_server(idle).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_request_that_has_begun_is_answered_although_its_connection_must_go() {
-    const ROUNDS: usize = 300;
     install_limits();
+    let (addr, _shutdown) = spawn_plaintext().await;
     let mut answered = 0;
-    for _ in 0..ROUNDS {
-        let (addr, _shutdown) = spawn_plaintext().await;
-        let mut idle = idle_connections(addr, PER_IP_CAP).await;
+    for round in 0..=u8::MAX {
+        let from = address_of_round(round);
+        let mut idle = idle_connections(from, addr, PER_IP_CAP).await;
         let mut longest_idle = idle.remove(0);
         let request = is_served(&mut longest_idle, "/counted");
         let newcomer = async {
-            let mut sock = connect_from(ATTACKER, addr).await;
-            is_served(&mut sock, "/health").await
+            let mut sock = connect_from(from, addr).await;
+            is_served(&mut sock, "/health").await;
+            sock
         };
-        let (served, _) = tokio::join!(request, newcomer);
+        let (served, newcomer) = tokio::join!(request, newcomer);
         answered += usize::from(served);
+        idle.extend([longest_idle, newcomer]);
+        close_and_wait_for_the_server(idle).await;
     }
     let begun = COUNTED.load(Ordering::SeqCst);
     assert_eq!(
