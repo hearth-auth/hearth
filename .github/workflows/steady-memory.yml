@@ -113,6 +113,10 @@ jobs:
           export LOAD_MIN="${LOAD_MIN:-300}"
           bash loadtest/live/steady-memory.sh target/release/hearth "$RUNNER_TEMP/steady-memory"
 
+      - name: Every series, 10-minute means
+        if: always()
+        run: python3 loadtest/live/bins.py "$RUNNER_TEMP/steady-memory"
+
       - name: Summary
         if: always()
         run: |
