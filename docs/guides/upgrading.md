@@ -522,8 +522,8 @@ helm rollback hearth -n hearth
 ## Known upgrade notes
 
 Read the `CHANGELOG.md` entries between your version and the target version before you upgrade.
-A change that needs operator action is marked `**Breaking:**`, under `### Changed` or
-`### Removed`.
+A change that needs operator action is marked **Breaking**, under `### Changed`, `### Removed` or
+`### Security`.
 
 Every config struct uses `deny_unknown_fields`, so an unknown or misspelled key stops startup.
 A key of a feature that Hearth removed stops startup with an error that names the feature
@@ -560,7 +560,7 @@ The check alone cannot tell a split from tampering. So for each realm:
 
 ### Callback addresses of sign-in providers
 
-The callback address of each OIDC, Google, GitHub, Microsoft or Apple provider now ends in its key:
+The callback address of each OIDC, Google, GitHub or Apple provider now ends in its key:
 `/ui/realms/{realm}/federation/callback/{provider key}`. The older addresses answer `404`. SAML
 providers are not affected.
 

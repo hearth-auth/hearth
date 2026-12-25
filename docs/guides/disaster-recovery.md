@@ -369,7 +369,7 @@ ERROR storage: WAL write fence engaged — every subsequent write is refused
 `reason` names the fault that engaged it: `group_commit_write_fault`,
 `rotation_write_fault`, `write_rollback_failed`,
 `record_counter_unreleasable`, `panic_in_log_write`, `panic_in_memtable_write`,
-`panic_in_flush`, or `panic_in_key_file_write`.
+or `panic_in_flush`.
 
 ### How to detect it
 
