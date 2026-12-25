@@ -1,8 +1,8 @@
 #![cfg(unix)]
 
 use hearth_test_support::poll;
+use hearth_test_support::ports::free_port;
 
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -11,14 +11,6 @@ const MARKER: &str = ".hearth-production";
 
 fn hearth_bin() -> PathBuf {
     std::path::PathBuf::from(env!("CARGO_BIN_EXE_hearth"))
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("bind")
-        .local_addr()
-        .expect("addr")
-        .port()
 }
 
 fn production_config(dir: &Path, data_dir: &Path, port: u16) -> PathBuf {

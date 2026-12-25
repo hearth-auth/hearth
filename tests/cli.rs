@@ -1,4 +1,5 @@
 use hearth_test_support::poll;
+use hearth_test_support::ports::free_port;
 
 use hearth::core::{Clock, SystemClock};
 use std::net::TcpListener;
@@ -6,11 +7,6 @@ use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::Arc;
 use std::time::Duration;
-
-fn find_available_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind to port 0");
-    listener.local_addr().expect("local addr").port()
-}
 
 struct ServerGuard {
     child: Child,
@@ -89,7 +85,7 @@ fn wait_for_server(port: u16, timeout: Duration) {
 
 #[tokio::test]
 async fn serve_dev_starts_and_accepts_connections() {
-    let port = find_available_port();
+    let port = free_port();
     let _guard = start_server_dev(port);
 
     wait_for_server(port, Duration::from_secs(10));
@@ -107,7 +103,7 @@ async fn serve_dev_starts_and_accepts_connections() {
 
 #[tokio::test]
 async fn serve_dev_exposes_oidc_discovery() {
-    let port = find_available_port();
+    let port = free_port();
     let _guard = start_server_dev(port);
 
     wait_for_server(port, Duration::from_secs(10));
@@ -133,7 +129,7 @@ async fn serve_dev_exposes_oidc_discovery() {
 
 #[tokio::test]
 async fn serve_dev_exposes_jwks() {
-    let port = find_available_port();
+    let port = free_port();
     let _guard = start_server_dev(port);
 
     wait_for_server(port, Duration::from_secs(10));
@@ -163,7 +159,7 @@ async fn serve_dev_exports_the_allocator_memory_on_metrics() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = dir.path().join("hearth.yaml");
     std::fs::write(&config, "metrics:\n  enabled: true\n").expect("write config");
-    let port = find_available_port();
+    let port = free_port();
     let child = Command::new(hearth_bin())
         .args(["serve", "--dev", "--port", &port.to_string(), "--config"])
         .arg(&config)
@@ -341,8 +337,8 @@ fn serve_exits_when_the_peer_server_cannot_bind() {
              - id: 2\n      address: \"127.0.0.1:{peer_port}\"\n  \
              tls_cert_path: \"{tls}/node.crt\"\n  tls_key_path: \"{tls}/node.key\"\n  \
              tls_ca_cert_path: \"{tls}/ca.crt\"\n",
-            http_port = find_available_port(),
-            peer_port = find_available_port(),
+            http_port = free_port(),
+            peer_port = free_port(),
         ),
     )
     .expect("write config");
@@ -393,9 +389,9 @@ fn serve_refuses_cluster_mode_without_the_experimental_opt_in() {
              - id: 2\n      address: \"127.0.0.1:{peer_port}\"\n  \
              tls_cert_path: \"{tls}/node.crt\"\n  tls_key_path: \"{tls}/node.key\"\n  \
              tls_ca_cert_path: \"{tls}/ca.crt\"\n",
-            http_port = find_available_port(),
-            own_port = find_available_port(),
-            peer_port = find_available_port(),
+            http_port = free_port(),
+            own_port = free_port(),
+            peer_port = free_port(),
         ),
     )
     .expect("write config");
@@ -457,7 +453,7 @@ fn cli_realm_create_generates_uuid() {
 #[cfg(not(feature = "dev-endpoints"))]
 #[test]
 fn serve_dev_without_dev_endpoints_feature_says_bootstrap_is_unavailable() {
-    let port = find_available_port();
+    let port = free_port();
     let mut server = ServerGuard {
         child: Command::new(hearth_bin())
             .args(["serve", "--dev", "--port", &port.to_string()])
@@ -479,7 +475,7 @@ fn serve_dev_without_dev_endpoints_feature_says_bootstrap_is_unavailable() {
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
 async fn cli_app_create_against_running_server() {
-    let port = find_available_port();
+    let port = free_port();
     let _guard = start_server_dev(port);
 
     wait_for_server(port, Duration::from_secs(10));
@@ -730,7 +726,7 @@ fn backup_create_lock_failure_reports_the_reason() {
 #[test]
 fn configured_backup_verify_key_reaches_the_server() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let port = find_available_port();
+    let port = free_port();
     let config_path = dir.path().join("hearth.yaml");
     let data_dir = dir.path().join("data");
     std::fs::write(

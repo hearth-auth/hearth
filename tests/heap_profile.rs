@@ -4,8 +4,8 @@
 ))]
 
 use hearth_test_support::poll;
+use hearth_test_support::ports::free_port;
 
-use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -32,11 +32,7 @@ fn heap_profiles(dir: &Path) -> Vec<PathBuf> {
 #[test]
 fn a_profiling_server_writes_a_heap_profile_each_interval() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let port = TcpListener::bind("127.0.0.1:0")
-        .expect("bind to port 0")
-        .local_addr()
-        .expect("local addr")
-        .port();
+    let port = free_port();
     let config = dir.path().join("hearth.yaml");
     std::fs::write(
         &config,

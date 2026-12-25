@@ -1,8 +1,9 @@
 #![cfg(unix)]
 
 use hearth_test_support::poll;
+use hearth_test_support::ports::free_port;
 
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -38,10 +39,7 @@ impl Drop for Running {
 
 impl Site {
     fn new() -> Self {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .expect("free port")
-            .port();
+        let port = free_port();
         let dir = tempfile::tempdir().expect("tempdir");
         Self { dir, port }
     }

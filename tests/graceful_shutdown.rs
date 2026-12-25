@@ -9,20 +9,15 @@ mod sigterm {
     use super::poll;
     #[cfg(feature = "dev-endpoints")]
     use super::server_output::ServerOutput;
+    use hearth_test_support::ports::free_port;
     #[cfg(feature = "dev-endpoints")]
     use std::io::{Read, Write};
-    use std::net::TcpListener;
     #[cfg(feature = "dev-endpoints")]
     use std::net::TcpStream;
     use std::process::{Child, Command};
     #[cfg(feature = "dev-endpoints")]
     use std::sync::mpsc::Receiver;
     use std::time::Duration;
-
-    fn find_available_port() -> u16 {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind to port 0");
-        listener.local_addr().expect("local addr").port()
-    }
 
     fn hearth_bin() -> std::path::PathBuf {
         std::path::PathBuf::from(env!("CARGO_BIN_EXE_hearth"))
@@ -100,7 +95,7 @@ mod sigterm {
 
     #[tokio::test]
     async fn sigterm_exits_zero() {
-        let port = find_available_port();
+        let port = free_port();
         let mut child = start_server_dev(port);
 
         wait_for_server(port, Duration::from_secs(20));
@@ -120,7 +115,7 @@ mod sigterm {
     #[cfg(feature = "dev-endpoints")]
     #[test]
     fn sigterm_does_not_abort_inflight_http_request() {
-        let port = find_available_port();
+        let port = free_port();
         let mut child = start_server_dev_traced(port);
         let output = ServerOutput::default();
         let request_started = watch_for_request_start(&mut child, &output);

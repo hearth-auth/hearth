@@ -1,9 +1,10 @@
 #![cfg(unix)]
 
 use hearth_test_support::poll;
+use hearth_test_support::ports::free_port;
 
 use std::io::{Read as _, Write as _};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -93,13 +94,6 @@ impl Running {
             TcpStream::connect(("127.0.0.1", port)).map(drop)
         });
     }
-}
-
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .expect("free port")
-        .port()
 }
 
 impl Site {
