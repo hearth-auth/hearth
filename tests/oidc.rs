@@ -155,13 +155,10 @@ async fn oidc_authorization_code_flow_roundtrip() {
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn oidc_authorization_code_flow_via_http() {
-    use std::net::TcpListener;
     use std::process::Command;
     use std::time::Duration;
 
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind to port 0");
-    let port = listener.local_addr().expect("local addr").port();
-    drop(listener);
+    let port = hearth_test_support::ports::free_port();
 
     let hearth_bin = std::path::PathBuf::from(env!("CARGO_BIN_EXE_hearth"));
 

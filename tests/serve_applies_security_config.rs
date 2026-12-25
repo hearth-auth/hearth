@@ -1,10 +1,10 @@
 use std::fs::File;
-use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use hearth_test_support::poll;
+use hearth_test_support::ports::free_port_pair;
 
 const METRICS_TOKEN: &str = "metrics-scrape-token-0123456789abcdef";
 const KEK_HEX: &str = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -84,7 +84,7 @@ security:
     )
     .expect("write config");
     let log = File::create(dir.join("serve.log")).expect("create log");
-    let child = Command::new(env!("CARGO_BIN_EXE_hearth"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hearth"))
         .args(["serve", "-c"])
         .arg(&config)
         .env_remove("HEARTH_KEK")
@@ -95,6 +95,9 @@ security:
         .spawn()
         .expect("spawn hearth serve");
     poll::blocking::eventually(Duration::from_secs(60), || {
+        let ended = child.try_wait().expect("server state");
+        let log = std::fs::read_to_string(dir.join("serve.log")).expect("read log");
+        assert!(ended.is_none(), "the server stopped: {ended:?}\n{log}");
         std::net::TcpStream::connect(("127.0.0.1", port)).map(drop)
     });
     Server(child)
@@ -120,10 +123,7 @@ async fn status(request: reqwest::RequestBuilder) -> u16 {
 async fn hearth_serve_applies_the_configured_access_controls() {
     let dir = tempfile::tempdir().expect("tempdir");
     let certificates = write_certificates(dir.path());
-    let port = TcpListener::bind("127.0.0.1:0")
-        .and_then(|listener| listener.local_addr())
-        .expect("free port")
-        .port();
+    let port = free_port_pair();
     let _server = start_production_server(dir.path(), port);
     let url = |path: &str| format!("https://localhost:{port}{path}");
 

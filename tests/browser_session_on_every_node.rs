@@ -1,12 +1,13 @@
 #![cfg(all(unix, feature = "dev-endpoints"))]
 
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use hearth_test_support::poll;
+use hearth_test_support::ports::free_port;
 
 struct Server {
     child: Child,
@@ -22,9 +23,7 @@ impl Drop for Server {
 
 impl Server {
     fn start(config: &Path) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("free port");
-        let port = listener.local_addr().expect("address").port();
-        drop(listener);
+        let port = free_port();
         let child = Command::new(env!("CARGO_BIN_EXE_hearth"))
             .args(["serve", "--dev", "--port", &port.to_string(), "--config"])
             .arg(config)

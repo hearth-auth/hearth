@@ -1,10 +1,10 @@
 use std::io::{BufRead, BufReader};
-use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use hearth_test_support::poll;
+use hearth_test_support::ports::free_port;
 
 const OLD_KEY: &str = "5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e";
 
@@ -75,10 +75,7 @@ fn the_commands_of_the_guide_rotate_the_master_key() {
         "metrics:\n  enabled: true\n",
     )
     .expect("write config");
-    let port = {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        listener.local_addr().expect("address").port()
-    };
+    let port = free_port();
     let check = check.replace(":8420/", &format!(":{port}/"));
     let keys = || std::fs::read(dir.path().join("data/hearth.keys")).expect("hearth.keys");
 

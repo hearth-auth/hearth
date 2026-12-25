@@ -1,5 +1,6 @@
 use hearth_test_support::common;
 use hearth_test_support::poll;
+use hearth_test_support::ports::free_port;
 use std::collections::BTreeMap;
 
 use hearth::config::{AuthConfig, RealmAuthYaml, RealmYamlConfig};
@@ -651,11 +652,7 @@ fn serve_warns_at_startup_about_a_realm_with_mfa_off() {
     use std::time::Duration;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind to port 0")
-        .local_addr()
-        .expect("local addr")
-        .port();
+    let port = free_port();
     let config = dir.path().join("hearth.yaml");
     std::fs::write(
         &config,
@@ -714,11 +711,7 @@ async fn a_reload_warns_about_a_requirement_that_the_shorter_list_cannot_meet() 
     use std::time::Duration;
 
     let dir = tempfile::tempdir().expect("tempdir");
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind to port 0")
-        .local_addr()
-        .expect("local addr")
-        .port();
+    let port = free_port();
     let config = dir.path().join("hearth.yaml");
     let offer = |method: &str| {
         let file = format!(
