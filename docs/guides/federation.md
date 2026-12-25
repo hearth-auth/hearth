@@ -626,6 +626,12 @@ A signed-in user lists and unlinks their external identities at
 `/ui/account/linked-accounts`. Unlinking an identity signs the user out on all devices, the browser
 in hand included, as deleting a passkey does.
 
+**The user gets a mail when an identity is linked, and when the user unlinks one.** It goes to the
+address of the Hearth account and names no provider. Every link to an existing account sends it, with `auto` as with
+`confirm`, for SAML as for the other providers. An account that the sign-in creates gets no such mail,
+and neither does one that still waits for its first verification mail. When the mail cannot be sent,
+the change stays and the audit log holds `sign_in_notice_failed`.
+
 **A disabled account stays closed.** If the address that the provider sends belongs to a disabled
 account, the sign-in is refused in every mode, also with `disabled`: Hearth makes no second account
 for it. A disabled account and a suspended realm end on the sign-in page with a message.

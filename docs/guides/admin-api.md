@@ -4,6 +4,8 @@ The Admin REST API is a bearer-token-authenticated HTTP API served at the root `
 
 **Authentication:** All admin endpoints require an `Authorization: Bearer <token>` header. The token must belong to a user with the `hearth.admin` permission in the target realm. Pass the realm in the `X-Realm-ID` header (UUID or slug).
 
+**When a role change takes effect:** Each call counts only the permissions that the token carries and that the user still holds in the whole realm. An administrator who loses an admin permission gets `403` from the next call on, also with a token issued before; the user stays signed in to other apps. In a cluster this holds on each node as soon as it has applied the change. A permission the user gets later counts from the next token on. When Hearth cannot read the user's permissions, it answers `503`. The same rules apply to SCIM and to `POST /register` with an admin token.
+
 ---
 
 ## Users
@@ -667,7 +669,7 @@ declared in `hearth.yaml` answers `409` and does not change: edit the file inste
 | `grant_types` | Replacement grant-type list. An empty list is refused with `400`. |
 | `backchannel_logout_uri` | Back-channel logout URI; `null` clears it. The client gets a signed logout token there each time one of its sessions ends: a sign-out, an administrator revoking it, or the user being disabled or deleted. When a sign-in ends, every app that the user opened from it is signed out and gets its token. Suspending a realm sends none |
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
-| `post_logout_redirect_uris` | Replacement post-logout redirect list |
+| `post_logout_redirect_uris` | Replacement post-logout redirect list. Each entry is validated by the same rules as `redirect_uris` (absolute; `https`, or `http` for loopback; native custom schemes; no fragment; no wildcard); an invalid entry is refused with `400`. |
 | `token_exchange_clients` | Replacement list of the `client_id` values that may exchange a token of this client. Empty by default; the client itself may always do so. An agent is listed by its agent ID |
 | `require_consent` | Whether to show the OAuth consent screen |
 | `access_token_authorization` | `"EMBEDDED"`, `"INTROSPECTION"`, or `"DECISION"` (lower case works too). Any other value is refused with `422`. |

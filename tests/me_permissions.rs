@@ -208,6 +208,57 @@ impl OrgFixture {
             .to_string()
     }
 
+    fn another_org_the_user_belongs_to(&self) -> OrganizationId {
+        let org = self
+            .h
+            .identity()
+            .create_organization(
+                &self.realm,
+                &CreateOrganizationRequest {
+                    name: "Beta".into(),
+                    slug: format!("beta-{}", uuid::Uuid::new_v4().simple()),
+                    description: None,
+                    config: None,
+                    attributes: BTreeMap::new(),
+                },
+            )
+            .expect("create org")
+            .id()
+            .clone();
+        self.h
+            .identity()
+            .add_member(&self.realm, &org, &self.user, OrganizationRole::Member)
+            .expect("add member");
+        let role = self
+            .h
+            .rbac()
+            .create_role(
+                &self.realm,
+                &CreateRoleRequest {
+                    name: "reports.viewer.beta".into(),
+                    permissions: vec![Permission::new("reports.view").expect("valid")],
+                    scope_kind: RoleScopeKind::Organization,
+                    ..Default::default()
+                },
+            )
+            .expect("role");
+        self.h
+            .rbac()
+            .assign_role(
+                &self.realm,
+                &AssignRoleRequest {
+                    subject: Subject::User(self.user.clone()),
+                    role_id: role.id,
+                    scope: Scope::Org {
+                        org_id: org.clone(),
+                    },
+                    assigned_by: None,
+                },
+            )
+            .expect("org-scoped assignment");
+        org
+    }
+
     async fn get(&self, uri: &str, token: &str) -> (StatusCode, serde_json::Value) {
         let resp = build_router(&self.h)
             .oneshot(
@@ -249,12 +300,30 @@ async fn the_organization_comes_from_the_token() {
     assert!(!has_permission(&body, "reports.view"), "no oid: {body}");
 
     let uri = format!("/v1/me/permissions?org_id={}", f.org.as_uuid());
-    let (status, body) = f.get(&uri, &f.token(None)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = f.get(&uri, &f.token(Some(&f.org))).await;
+    assert_eq!(status, StatusCode::OK, "restate own oid: {body}");
     assert!(
         has_permission(&body, "reports.view"),
-        "member, org_id: {body}"
+        "restate own oid: {body}"
     );
+}
+
+#[tokio::test]
+async fn an_organization_other_than_the_tokens_is_refused() {
+    let f = OrgFixture::new(true).await;
+    let other = f.another_org_the_user_belongs_to();
+
+    let uri = format!("/v1/me/permissions?org_id={}", other.as_uuid());
+    let (status, body) = f.get(&uri, &f.token(Some(&f.org))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "another members org: {body}");
+    assert!(
+        !has_permission(&body, "reports.view"),
+        "another org: {body}"
+    );
+
+    let uri = format!("/v1/me/permissions?org_id={}", f.org.as_uuid());
+    let (status, body) = f.get(&uri, &f.token(None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "no oid names an org: {body}");
 }
 
 #[tokio::test]

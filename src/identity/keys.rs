@@ -1338,6 +1338,10 @@ pub(crate) fn encode_txn_token_used(txn_id: &str) -> Vec<u8> {
     format!("{TXN_TOKEN_USED_PREFIX}{txn_id}").into_bytes()
 }
 
+pub(crate) fn txn_token_used_scan_prefix() -> Vec<u8> {
+    TXN_TOKEN_USED_PREFIX.as_bytes().to_vec()
+}
+
 const CROSS_REALM_POLICY_PREFIX: &str = "xrealm:pol:";
 
 const CROSS_REALM_FROM_INDEX_PREFIX: &str = "xrealm:from:";

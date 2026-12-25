@@ -824,3 +824,25 @@ async fn an_outside_app_does_not_decide_for_the_user() {
         StatusCode::FORBIDDEN
     );
 }
+
+#[tokio::test]
+async fn an_administrator_who_lost_the_role_decides_nothing_for_others() {
+    let f = fixture().await;
+    let delegated = f.delegated(&f.agent, &f.user).await;
+    let id = f.asked(&delegated, MAIL).await;
+    let (status, body) = f.read(&f.admin.token, &id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    for assignment in
+        f.h.rbac()
+            .list_user_assignments(&f.realm, &f.admin.id)
+            .unwrap()
+    {
+        f.h.rbac().unassign_role(&f.realm, &assignment.id).unwrap();
+    }
+
+    let (status, body) = f.decide(&f.admin.token, &id, "approve").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (status, body) = f.decide(&f.user.token, &id, "approve").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

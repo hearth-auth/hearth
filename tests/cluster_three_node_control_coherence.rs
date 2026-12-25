@@ -1057,6 +1057,102 @@ async fn an_rbac_grant_revoked_on_the_leader_stops_resolving_on_both_followers()
     cluster.shutdown();
 }
 
+async fn list_users(node: &Node, clock: &Arc<FakeClock>, realm: &RealmId, token: &str) -> u16 {
+    use tower::ServiceExt as _;
+    let state = hearth::protocol::http::AppState::new(
+        Arc::clone(&node.identity) as Arc<dyn IdentityEngine>,
+        Arc::clone(&node.rbac) as Arc<dyn RbacEngine>,
+        Arc::clone(&node.audit),
+        Arc::clone(clock) as Arc<dyn Clock>,
+    );
+    let request = axum::http::Request::builder()
+        .uri("/admin/users")
+        .header("x-realm-id", realm.as_uuid().to_string())
+        .header("authorization", format!("Bearer {token}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    hearth::protocol::http::router(Arc::new(state))
+        .oneshot(request)
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_admin_role_removed_on_the_leader_ends_admin_access_on_every_node() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
+        1_700_000_000_000_000,
+    )));
+    let cluster = ThreeNodeCluster::build(&clock).await;
+    let leader = cluster.leader();
+    let realm = leader
+        .identity
+        .create_realm(&CreateRealmRequest {
+            name: "three-node-admin".to_string(),
+            config: Some(RealmConfig::default()),
+        })
+        .unwrap()
+        .id()
+        .clone();
+    let user = leader
+        .identity
+        .create_user(
+            &realm,
+            &CreateUserRequest {
+                email: "admin@cluster.test".to_string(),
+                display_name: "Admin".to_string(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id()
+        .clone();
+    leader.rbac.seed_realm(&realm).unwrap();
+    let role_id = leader
+        .rbac
+        .get_role_by_name(&realm, "realm.admin")
+        .unwrap()
+        .expect("realm.admin seeded")
+        .id;
+    let assignment = leader
+        .rbac
+        .assign_role(
+            &realm,
+            &AssignRoleRequest {
+                subject: Subject::User(user.clone()),
+                role_id,
+                scope: Scope::Realm,
+                assigned_by: None,
+            },
+        )
+        .unwrap();
+    let session = leader
+        .identity
+        .create_session(&realm, &user, &SessionContext::default())
+        .unwrap();
+    let tokens = leader
+        .identity
+        .issue_tokens(&realm, &user, session.id())
+        .unwrap();
+    cluster.converge().await;
+    for node in &cluster.nodes {
+        let status = list_users(node, &clock, &realm, tokens.access_token()).await;
+        assert_eq!(status, 200, "node {}", node.id());
+    }
+
+    leader.rbac.unassign_role(&realm, &assignment.id).unwrap();
+    cluster.converge().await;
+
+    for node in &cluster.nodes {
+        let status = list_users(node, &clock, &realm, tokens.access_token()).await;
+        assert_eq!(status, 403, "node {}", node.id());
+    }
+
+    cluster.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_follower_persists_and_clears_its_own_rate_limit_tracker_rows() {
     let _ = rustls::crypto::ring::default_provider().install_default();

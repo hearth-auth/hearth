@@ -60,6 +60,14 @@ fn validate_app_uris(prefix: &str, app: &ApplicationYamlConfig, issues: &mut Vec
             });
         }
     }
+    for uri in app.post_logout_redirect_uris.iter().flatten() {
+        if let Err(e) = crate::identity::validate_redirect_uri(uri) {
+            issues.push(ValidationIssue {
+                field: format!("{prefix}.post_logout_redirect_uris"),
+                reason: e.to_string(),
+            });
+        }
+    }
     for origin in app.cors_origins.iter().flatten() {
         if let Err(e) = crate::identity::validate_cors_origin(origin) {
             issues.push(ValidationIssue {

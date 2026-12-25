@@ -1089,9 +1089,6 @@ pub(crate) fn realm_wide_permissions(
     realm_id: &RealmId,
     claims: &crate::identity::TokenClaims,
 ) -> Result<Vec<String>, crate::rbac::RbacError> {
-    if claims.oid.is_none() {
-        return Ok(claims.permissions.clone());
-    }
     let subject = claims.sub.strip_prefix("user_").unwrap_or(&claims.sub);
     let Ok(user) = subject.parse::<uuid::Uuid>() else {
         return Ok(Vec::new());

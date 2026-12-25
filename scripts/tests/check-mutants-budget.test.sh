@@ -227,6 +227,21 @@ expect_mode fails "--check-config refuses a files glob that matches nothing" \
 expect_mode fails "--check-config refuses a test binary that does not exist" \
     '[modules.alpha]\nfiles = ["src/rbac/**"]\ntests = ["no_such_test"]\nshards = 1\n' \
     "tests/no_such_test.rs does not exist" --check-config
+expect_mode fails "--check-config refuses one dead files glob beside a live one" \
+    '[modules.alpha]\nfiles = ["src/rbac/**", "src/no-such-dir/**"]\nshards = 1\n' \
+    "\`files\` entry src/no-such-dir/** matches no file" --check-config
+expect_mode fails "--check-config refuses a function name that is no longer in the files" \
+    '[modules.alpha]\nfiles = ["src/rbac/resolve.rs"]\nre = [":.*(no_such_function)( |$)"]\nshards = 1\n' \
+    "\`re\` names no_such_function, which is not a function in its files" --check-config
+expect_mode fails "--check-config refuses a source file next to the scope that nobody accounts for" \
+    '[modules.alpha]\nfiles = ["src/rbac/resolve.rs"]\nshards = 1\n' \
+    "src/rbac/resolve/walk.rs is in no module and not in \`outside\`" --check-config
+expect_mode fails "--check-config refuses an outside entry that matches nothing" \
+    'outside = ["src/no_such.rs"]\n[modules.alpha]\nfiles = ["src/rbac/**"]\nshards = 1\n' \
+    "\`outside\` entry src/no_such.rs matches no file" --check-config
+expect_mode fails "--check-config refuses a trait implementation that was renamed" \
+    '[modules.alpha]\nfiles = ["src/rbac/**"]\nre = [":.*<impl NoSuchTrait for EmbeddedRbacEngine>::"]\nshards = 1\n' \
+    "\`re\` names \`impl NoSuchTrait for EmbeddedRbacEngine\`, which is not in its files" --check-config
 expect_mode fails "a re that does not compile fails" \
     '[modules.alpha]\nfiles = ["src/rbac/**"]\nre = ["("]\nshards = 1\n' "does not compile" --check-config
 expect_mode fails "a module with no shards fails" \
@@ -237,6 +252,29 @@ expect_mode passes "--matrix gives one entry for each shard" \
     '[modules.alpha]\nfiles = ["src/a/**"]\nshards = 2\n[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\n' \
     '{"include":[{"module":"alpha","shard":0,"shards":2},{"module":"alpha","shard":1,"shards":2},{"module":"beta","shard":0,"shards":1}]}' \
     --matrix
+SETS='[modules.alpha]\nfiles = ["src/a/**"]\nshards = 1\nsurvivors = 0\n[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\nsurvivors = 0\nnight = "saturday-a"\n'
+expect_mode passes "--set gives a module without a night in every run" "$SETS" \
+    '{"include":[{"module":"alpha","shard":0,"shards":1}]}' --matrix --set weekday-a
+expect_mode passes "--set adds the modules of that night" "$SETS" \
+    '{"include":[{"module":"alpha","shard":0,"shards":1},{"module":"beta","shard":0,"shards":1}]}' --matrix --set saturday-a
+expect_mode fails "a day with no modules fails" \
+    '[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\nnight = "saturday-a"\n' "no module runs on weekday-a" \
+    --matrix --set weekday-a
+expect_mode fails "a night that is not a run fails" \
+    '[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\nnight = "monday"\n' "must be one of weekday-a" --check-config
+
+d="$(case_dir)"; printf '%b' "$SETS" > "$d/b.toml"
+shard "$d/r" alpha 0 1 CaughtMutant:src/a/x.rs
+expect fails "without --set, a run of one day lacks the other days' shards" "$d/b.toml" "$d/r" \
+    "beta: no shard reported a result"
+out="$(python3 -I "$CHECK" --budget "$d/b.toml" --set weekday-a "$d/r" 2>&1)" \
+    && pass "--set weekday does not ask for a weekend module" \
+    || fail "--set weekday refuses a complete weekday result: ${out}"
+
+expect_mode passes "--mutants-args runs the module's own lib tests and the crash simulation" \
+    '[modules.alpha]\nfiles = ["src/a.rs"]\nlib_tests = ["storage"]\ntest_packages = ["hearth-simulation"]\nshards = 1\n' \
+    "$(printf -- '--file\nsrc/a.rs\n--test-package\nhearth\n--test-package\nhearth-simulation\n--cargo-arg=--lib\n--\n-E\npackage(hearth-simulation) or not kind(lib) or test(/^(storage)::/)')" \
+    --mutants-args alpha
 expect_mode passes "--mutants-args gives the files, the re and the test binaries" \
     '[modules.alpha]\nfiles = ["src/a.rs"]\nre = ["^src/a"]\ntests = ["t1"]\nshards = 1\n' \
     "$(printf -- '--file\nsrc/a.rs\n--re\n^src/a\n--cargo-arg=--lib\n--cargo-arg=--test\n--cargo-arg=t1\n--\n-E\nnot (kind(lib) and (test(/^(storage|cluster)::/) or test(=identity::engine::tests::verify_nonexistent_user_takes_comparable_time)))')" \
@@ -244,6 +282,25 @@ expect_mode passes "--mutants-args gives the files, the re and the test binaries
 expect_mode fails "--mutants-args refuses a module that is not in the budget file" \
     '[modules.alpha]\nfiles = ["src/a.rs"]\nshards = 1\n' "module gamma is not in the budget file" \
     --mutants-args gamma
+
+# --set-of: the day of a run decides which modules it has.
+for case in 2026-12-25=weekday-b 2026-12-26=saturday-a 2026-12-27=sunday-a 2026-12-28=weekday-a \
+    2026-12-29=weekday-b 2027-01-02=saturday-b 2027-01-03=sunday-b 2027-01-09=saturday-a; do
+    out="$(python3 -I "$CHECK" --set-of "${case%=*}" 2>&1)"
+    [[ "$out" == "${case#*=}" ]] && pass "--set-of ${case%=*} is ${case#*=}" \
+        || fail "--set-of ${case%=*} gives ${out}, not ${case#*=}"
+done
+
+# At most 5 machines at a time, and a run may be late, but not by a whole day:
+# GitHub keeps one waiting run and drops the others.
+WORKFLOW="$(dirname "$0")/../../.github/workflows/mutants-nightly.yml"
+grep -qE '^      max-parallel: 5$' "$WORKFLOW" && pass "the workflow uses at most 5 machines" \
+    || fail "the workflow must have max-parallel: 5"
+for set in weekday-a weekday-b saturday-a sunday-a saturday-b sunday-b; do
+    shards="$(python3 -I "$CHECK" --matrix --set "$set" | grep -o '"module"' | wc -l)"
+    [[ $shards -ge 1 && $shards -le 22 ]] && pass "${set} has ${shards} shards" \
+        || fail "${set} has ${shards} shards; it must have 1 to 22 to end in about a day on 5 machines"
+done
 
 echo
 if [[ $failures -ne 0 ]]; then

@@ -1,18 +1,22 @@
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use hyper::body::{Buf, Frame, SizeHint};
+use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::conn_guard::LastAnswer;
 
 pub(super) struct Activity {
     opened: Instant,
-    last_ms: AtomicU64,
+    last_nanos: AtomicU64,
+    ready: AtomicBool,
+    receiving_head: AtomicBool,
+    make_room: Notify,
     begun: AtomicUsize,
     unfinished: AtomicUsize,
     at_work: AtomicUsize,
@@ -22,7 +26,10 @@ impl Default for Activity {
     fn default() -> Self {
         Self {
             opened: Instant::now(),
-            last_ms: AtomicU64::new(0),
+            last_nanos: AtomicU64::new(0),
+            ready: AtomicBool::new(false),
+            receiving_head: AtomicBool::new(false),
+            make_room: Notify::new(),
             begun: AtomicUsize::new(0),
             unfinished: AtomicUsize::new(0),
             at_work: AtomicUsize::new(0),
@@ -32,7 +39,34 @@ impl Default for Activity {
 
 impl Activity {
     pub(super) fn touch(&self) {
-        self.last_ms.store(self.now_ms(), Ordering::SeqCst);
+        self.last_nanos.store(self.now_nanos(), Ordering::SeqCst);
+    }
+
+    pub(super) fn set_ready(&self) {
+        self.ready.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn set_receiving_head(&self, receiving: bool) {
+        self.receiving_head.store(receiving, Ordering::SeqCst);
+    }
+
+    pub(super) fn idle_since(&self) -> Option<Instant> {
+        let idle = self.ready.load(Ordering::SeqCst)
+            && !self.receiving_head.load(Ordering::SeqCst)
+            && !self.has_unfinished();
+        idle.then(|| self.last())
+    }
+
+    pub(super) fn ask_to_make_room(&self) {
+        self.make_room.notify_one();
+    }
+
+    pub(super) async fn asked_to_make_room(&self) {
+        self.make_room.notified().await;
+    }
+
+    fn last(&self) -> Instant {
+        self.opened + Duration::from_nanos(self.last_nanos.load(Ordering::SeqCst))
     }
 
     pub(super) fn begun(&self) -> usize {
@@ -43,16 +77,15 @@ impl Activity {
         self.unfinished.load(Ordering::SeqCst) > 0
     }
 
-    fn now_ms(&self) -> u64 {
-        u64::try_from(self.opened.elapsed().as_millis()).unwrap_or(u64::MAX)
+    fn now_nanos(&self) -> u64 {
+        u64::try_from(self.opened.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }
 
     fn quiet_for(&self) -> Duration {
         if self.at_work.load(Ordering::SeqCst) > 0 {
             return Duration::ZERO;
         }
-        let last = self.last_ms.load(Ordering::SeqCst);
-        Duration::from_millis(self.now_ms().saturating_sub(last))
+        self.last().elapsed()
     }
 }
 
@@ -123,6 +156,7 @@ impl Request {
     pub(super) fn begin(answer: &Arc<LastAnswer>) -> Self {
         answer.activity.begun.fetch_add(1, Ordering::SeqCst);
         answer.activity.unfinished.fetch_add(1, Ordering::SeqCst);
+        answer.activity.set_receiving_head(false);
         let mut at_work = AtWork {
             request: Arc::new(Unfinished(Arc::clone(answer))),
             ours: false,

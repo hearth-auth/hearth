@@ -50,7 +50,7 @@ Request arrives at your API
 
 ### The tradeoff
 
-Because permissions are baked into the token, revoking a role does not immediately invalidate existing access tokens — it takes effect when the current token expires and the user fetches a new one. The default access token TTL is 15 minutes. For immediate revocation, revoke the user's refresh token via `POST /revoke`, authenticating as the client the token was issued to; this terminates the session and forces re-authentication. A client can revoke only its own tokens (RFC 7009 §2.1) — a token issued to another client is silently left alone.
+Because permissions are baked into the token, an API that reads the token by itself keeps accepting the old permissions after you revoke a role, until the token expires and the user gets a new one. The default access token TTL is 15 minutes. Hearth's own admin access is the exception: every admin call also checks what the caller holds at that moment, so an administrator who loses an admin role is refused at the next call. For immediate revocation, revoke the user's refresh token via `POST /revoke`, authenticating as the client the token was issued to; this terminates the session and forces re-authentication. A client can revoke only its own tokens (RFC 7009 §2.1) — a token issued to another client is silently left alone.
 
 ### How roles, groups, and permissions compose
 

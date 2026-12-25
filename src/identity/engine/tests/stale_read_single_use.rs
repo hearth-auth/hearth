@@ -482,6 +482,29 @@ fn a_transaction_token_is_consumed_once_despite_a_stale_read() {
     );
 }
 
+#[test]
+fn a_transaction_id_that_is_free_again_gets_one_token_despite_a_stale_read() {
+    let f = fixture();
+    let request = crate::identity::types::CreateTransactionTokenRequest {
+        requesting_agent_id: make_agent(&f),
+        target_agent_id: make_agent(&f),
+        txn_id: "txn-1".to_string(),
+        delegation_context: None,
+    };
+    let issue = || f.engine.issue_transaction_token(&f.realm, &request);
+    issue().expect("first token");
+    let key = keys::encode_txn_token_used("txn-1");
+    let old = f.storage.get(&f.realm, &key).expect("get").expect("mark");
+    f.clock.advance((86_400 + 60) * 1_000_000);
+    issue().expect("free after 24 hours");
+    f.storage.answer_next_read(ScanEntry { key, value: old });
+    let again = issue();
+    assert!(
+        matches!(again, Err(IdentityError::TransactionTokenReplayed)),
+        "a stale read of the old mark gave a second token: {again:?}"
+    );
+}
+
 struct CapturingEmail(Mutex<Vec<String>>);
 
 impl crate::identity::EmailSender for CapturingEmail {

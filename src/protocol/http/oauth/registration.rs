@@ -373,7 +373,7 @@ async fn require_dcr_initial_access(
 ) -> Result<(), Response> {
     let permissions =
         crate::protocol::admin_auth::realm_wide_permissions(state.rbac.as_ref(), realm_id, claims)
-            .map_err(|e| super::auth::rbac_error_to_response(&e).into_response())?;
+            .map_err(|e| super::auth::unread_rights_response(&e).into_response())?;
     if permissions
         .iter()
         .any(|p| p == "hearth.admin" || p == DCR_INITIAL_ACCESS_PERMISSION)

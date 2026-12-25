@@ -30,5 +30,5 @@ None.
 ## Impact
 
 - `src/identity/cleanup/`, `src/identity/realm_rounds.rs`, `src/identity/engine/{memberships,user_write,retired_keys}.rs`, `src/webhook/engine.rs`.
-- The marks of used transaction tokens stay without a time limit, as the specification asks.
+- The IDs of agent transactions are not part of this change. The change `transaction-ids-end` gives them a limit.
 - The times are fixed, with one exception: `security.system_realm_audit_retention_days`, because the daily prune now covers the operators' audit log (90 days by default).

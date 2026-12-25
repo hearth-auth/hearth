@@ -1,5 +1,6 @@
 use crate::audit::AuditAction;
 use crate::core::{RealmId, TokenSubject};
+use crate::identity::cleanup::transaction_id_is_free;
 use crate::identity::prelude::*;
 use crate::identity::tokens::verify_jwt_typed;
 use crate::identity::types::{
@@ -55,9 +56,18 @@ impl EmbeddedIdentityEngine {
         let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
         let token = signing_key.sign_jwt(&claims, TXN_TYP)?;
 
+        let as_read = self.row_as_seen(realm_id, used_key.clone())?;
+        if as_read
+            .expected
+            .as_deref()
+            .is_some_and(|mark| !transaction_id_is_free(mark, now_secs))
+        {
+            return Err(IdentityError::TransactionTokenReplayed);
+        }
+        let mark = (used_key, exp.to_string().into_bytes());
         let written = self
             .storage
-            .put_if_absent(realm_id, &used_key, exp.to_string().as_bytes())
+            .write_batch_if(realm_id, &[as_read], &[mark], &[])
             .map_err(Self::storage_err)?;
         if !written {
             return Err(IdentityError::TransactionTokenReplayed);

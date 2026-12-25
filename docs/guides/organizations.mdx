@@ -121,14 +121,14 @@ Admin roles work in the whole realm only. A role that grants a `hearth.*` permis
 
 ### Inspect org-scoped permissions for a user
 
-The `GET /v1/me/permissions` endpoint resolves the bearer token's effective roles, groups, and permissions. The organization context is the token's `oid` claim, so a token issued for an organization includes that organization's assignments. An `org_id` query parameter may name the organization explicitly. The caller must be a member of it, or the request is refused with `403`:
+The `GET /v1/me/permissions` endpoint resolves the bearer token's effective roles, groups, and permissions. The organization context is the token's `oid` claim, so a token issued for an organization includes that organization's assignments. To inspect a different organization, obtain a token for it first (request the authorization in that organization's context) and call the endpoint with that token. An `org_id` query parameter may only restate the token's own organization; naming any other organization, or any organization for a token issued without `oid`, is refused with `403`:
 
 <Tabs groupId="lang">
 <TabItem value="curl" label="curl" default>
 
 ```bash
-curl "http://127.0.0.1:8420/v1/me/permissions?org_id=<org-uuid>" \
-  -H "Authorization: Bearer <access-token>" \
+curl "http://127.0.0.1:8420/v1/me/permissions" \
+  -H "Authorization: Bearer <org-scoped-access-token>" \
   -H "$REALM"
 ```
 
@@ -142,59 +142,44 @@ curl "http://127.0.0.1:8420/admin/users/<user-id>/effective-permissions?org_id=<
 </TabItem>
 <TabItem value="ts" label="TypeScript">
 
-`client.mePermissions(accessToken)` takes no org parameter. To include org-scoped
-assignments, call the endpoint with `org_id`:
+`client.mePermissions(accessToken)` resolves the organization carried in the
+token. Pass a token issued for the organization you want to inspect:
 
 ```typescript
-const res = await fetch(
-  'https://hearth.example.com/v1/me/permissions?org_id=<org-uuid>',
-  { headers: { Authorization: `Bearer ${accessToken}`, 'X-Realm-ID': '<realm-id>' } },
-);
-const perms = await res.json();
-// perms.roles, perms.groups, perms.permissions — includes org-scoped entries
+const perms = await client.mePermissions(accessToken);
+// perms.roles, perms.groups, perms.permissions — org-scoped entries for the token's organization
 ```
 
 </TabItem>
 <TabItem value="go" label="Go">
 
-`client.Permissions(ctx, accessToken)` takes no org parameter either:
+`client.Permissions(ctx, accessToken)` resolves the organization carried in the
+token. Pass a token issued for the organization you want to inspect:
 
 ```go
-req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-    "https://hearth.example.com/v1/me/permissions?org_id=<org-uuid>", nil)
+perms, err := client.Permissions(ctx, accessToken)
 if err != nil {
     return err
 }
-req.Header.Set("Authorization", "Bearer "+accessToken)
-req.Header.Set("X-Realm-ID", "<realm-id>")
-resp, err := http.DefaultClient.Do(req)
-if err != nil {
-    return err
-}
-defer resp.Body.Close()
-var perms hearth.MePermissionsResponse
-if err := json.NewDecoder(resp.Body).Decode(&perms); err != nil {
-    return err
-}
-// perms.Roles, perms.Groups, perms.Permissions — includes org-scoped entries
+// perms.Roles, perms.Groups, perms.Permissions — org-scoped entries for the token's organization
 ```
 
 </TabItem>
 <TabItem value="python" label="Python">
 
-`client.permissions(access_token)` takes no org parameter either:
+`client.permissions(access_token)` resolves the organization carried in the
+token. Pass a token issued for the organization you want to inspect:
 
 ```python
 import httpx
 
 resp = httpx.get(
     "https://hearth.example.com/v1/me/permissions",
-    params={"org_id": "<org-uuid>"},
     headers={"Authorization": f"Bearer {access_token}", "X-Realm-ID": "<realm-id>"},
 )
 resp.raise_for_status()
 perms = resp.json()
-# perms["roles"], perms["groups"], perms["permissions"] — includes org-scoped entries
+# perms["roles"], perms["groups"], perms["permissions"] — org-scoped entries for the token's organization
 ```
 
 </TabItem>

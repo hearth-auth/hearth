@@ -4972,7 +4972,7 @@
             "name": "org_id",
             "in": "query",
             "required": false,
-            "description": "Resolve this organization instead of the token's `oid`. The user must be a member of it; otherwise the request is refused with 403.",
+            "description": "May only restate the token's own `oid`. The organization context is always the token's `oid`; naming any other organization, or naming any organization for a token minted without `oid`, is refused with 403.",
             "schema": {
               "type": "string"
             }
@@ -4998,7 +4998,7 @@
             "description": "Missing, invalid or expired token, or not a user's token"
           },
           "403": {
-            "description": "The user is not a member of the organization named by `org_id`"
+            "description": "`org_id` names an organization other than the token's own `oid`"
           }
         }
       }

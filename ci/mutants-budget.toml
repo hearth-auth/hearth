@@ -5,8 +5,14 @@
 # sessions, the RBAC resolver, and the permission check of the admin API). The full three
 # directories have about 8,800 mutants, which do not fit in one night.
 #
+# In December 2026 the scope grew. The modules of the core code now hold every
+# function of their files that is not a trait method, so a function that is split
+# off or added is in scope without an edit here. Storage, the audit log, the
+# settings and the cluster code came in too. All together have about 8,950
+# mutants, too many for one night, so each module has its own `night`.
+#
 # .github/workflows/mutants-nightly.yml runs cargo-mutants on each module
-# below, in `shards` parallel jobs. Each mutant runs the lib tests and the
+# below, in `shards` jobs, on its `night`. Each mutant runs the lib tests and the
 # `tests` integration binaries of its module. A survivor is a mutant that no
 # test catches. scripts/check-mutants-budget.py adds the survivors of all
 # shards of a module and FAILS when the sum is more than `survivors`.
@@ -16,13 +22,16 @@
 #   new survivor, or an exclusion with a reason in .cargo/mutants.toml.
 # - Fewer survivors: the run passes and tells you to lower the budget here.
 # - No `survivors` key: the run fails. The first run gives the count to record
-#   (design Open Question 3: the budget starts at the first-run count).
+#   (design Open Question 3: the budget starts at the first-run count). A module
+#   whose scope grows loses its key, because the old count is for the old scope.
 #
 # Budgets: the counts of the first run, 2026-11-10 (run 42741969394, report
 # in reports/mutants-first-run-2026-11-10.md). After the triage of #641
 # (tests, unreachable code removed, more integration binaries), the run of
 # 2026-11-11 (run 42988291937, main d801de75) lowered token-issuance to 103
-# and sessions to 25. Issue #824 tracks the survivors that remain.
+# and sessions to 25; rbac-resolver had 131 and permission-check 96. Issue #824
+# tracks the survivors that remain. The scopes of the first three have grown
+# since, so their first complete run gives a new count.
 #
 # Shards: in the first run, the mean time of one mutant was 77 s to 121 s
 # on a GitHub-hosted runner (about 80 % of it is the build). With 6 shards,
@@ -30,16 +39,216 @@
 # limit. With 8 shards (run 42826584242), each shard took at most 244
 # minutes. The 13 binaries added to token-issuance (#641) make the build of
 # each mutant about 30 % longer, so token-issuance now has 10 shards. In run
-# 42988291937, the longest shard took 270 minutes. The 17 shards run at the same time, in the US
-# Eastern night, and leave 3 of the 20 runners of the GitHub Free plan to
-# PR CI.
+# 42988291937, the longest shard took 270 minutes. In December 2026 one mutant
+# took up to 3.8 minutes, the shards of rbac-resolver (156 mutants) reached the
+# 330-minute limit, and the runs failed.
+#
+# The numbers below are safe at 3.8 minutes for one mutant (measured on GitHub),
+# 330 minutes for a job and 5 shards at a time (`max-parallel` in the workflow, so
+# that 15 of the 20 runners of the GitHub Free plan stay free): a shard has at
+# most 78 mutants, about 5 hours, and a run at most 22 shards, about a day. The
+# build for a mutant is now incremental, 150 s instead of 338 s on a machine
+# outside GitHub. If a run on GitHub confirms that, the core code can have fewer
+# shards and run every night again: remove its `night` keys.
 #
 # Keys: `files` are cargo-mutants `--file` globs. `re` (optional) are
 # cargo-mutants `--re` regexes on the mutant name; they select functions in a
-# file that also holds other code. `tests` are binaries in tests/. The modules
+# file that also holds other code. `tests` are binaries in tests/. `lib_tests`
+# (optional) are the modules of src/ whose lib tests run, `test_packages`
+# (optional) other packages whose lib tests run, and `night` (optional) is the run
+# that the module is in: `weekday-a` and `weekday-b` alternate from Monday to
+# Friday; `saturday-a`, `sunday-a`, `saturday-b` and `sunday-b` are the days of
+# alternating weekends. Without `night`, it is in every run. The modules
 # must not share a mutant: the check fails on a mutant in two modules.
 
+# Source files next to the scoped ones that are out of the scope on purpose. The
+# pull request check fails on a file that is in no module and not here, so code
+# that moves to a new file does not leave the scope without a decision. A
+# `/**` entry covers a whole directory: a new file in it needs no entry.
+outside = [
+    "src/*/mod.rs",
+    "src/cluster/generated/**",
+    "src/identity/api/**",
+    "src/identity/cleanup/**",
+    "src/identity/email/**",
+    "src/identity/error/**",
+    "src/identity/facade/**",
+    "src/identity/federation/**",
+    "src/identity/migration/**",
+    "src/identity/webauthn/**",
+    "src/protocol/convert/**",
+    "src/protocol/http/admin/**",
+    "src/protocol/http/oauth/**",
+    "src/protocol/scim/**",
+    "src/protocol/web/**",
+    "src/rbac/api/**",
+    "src/cluster/test_fs.rs",
+    "src/identity/argon2_pool.rs",
+    "src/identity/audit_prune.rs",
+    "src/identity/backchannel_logout.rs",
+    "src/identity/claims_config.rs",
+    "src/identity/cleanup.rs",
+    "src/identity/client_auth.rs",
+    "src/identity/client_metadata.rs",
+    "src/identity/clock_guard.rs",
+    "src/identity/credentials.rs",
+    "src/identity/dpop.rs",
+    "src/identity/engine/aat.rs",
+    "src/identity/engine/account_email.rs",
+    "src/identity/engine/address_proof.rs",
+    "src/identity/engine/advisory_lock.rs",
+    "src/identity/engine/agent_login.rs",
+    "src/identity/engine/agent_owner.rs",
+    "src/identity/engine/agent_rows.rs",
+    "src/identity/engine/agents.rs",
+    "src/identity/engine/audit_emit.rs",
+    "src/identity/engine/audit_metadata.rs",
+    "src/identity/engine/audit_record.rs",
+    "src/identity/engine/bulk_import.rs",
+    "src/identity/engine/client_jwks.rs",
+    "src/identity/engine/client_metadata.rs",
+    "src/identity/engine/config.rs",
+    "src/identity/engine/consent.rs",
+    "src/identity/engine/construct.rs",
+    "src/identity/engine/control.rs",
+    "src/identity/engine/cross_realm.rs",
+    "src/identity/engine/discovery.rs",
+    "src/identity/engine/dpop.rs",
+    "src/identity/engine/email_otp.rs",
+    "src/identity/engine/encoding.rs",
+    "src/identity/engine/epochs.rs",
+    "src/identity/engine/failed_sign_ins.rs",
+    "src/identity/engine/federation.rs",
+    "src/identity/engine/id_token_keys.rs",
+    "src/identity/engine/joining.rs",
+    "src/identity/engine/lock_keys.rs",
+    "src/identity/engine/magic_links.rs",
+    "src/identity/engine/memberships.rs",
+    "src/identity/engine/mfa.rs",
+    "src/identity/engine/mfa_single_use.rs",
+    "src/identity/engine/operator_token.rs",
+    "src/identity/engine/org_write.rs",
+    "src/identity/engine/organizations.rs",
+    "src/identity/engine/orphan_audit.rs",
+    "src/identity/engine/passkey_rows.rs",
+    "src/identity/engine/passkeys.rs",
+    "src/identity/engine/password_reset.rs",
+    "src/identity/engine/passwords.rs",
+    "src/identity/engine/prompt_none.rs",
+    "src/identity/engine/protected_resources.rs",
+    "src/identity/engine/rate_limit.rs",
+    "src/identity/engine/realm_cascade.rs",
+    "src/identity/engine/realm_restore.rs",
+    "src/identity/engine/realm_write.rs",
+    "src/identity/engine/realms.rs",
+    "src/identity/engine/record_export.rs",
+    "src/identity/engine/registration.rs",
+    "src/identity/engine/required_actions.rs",
+    "src/identity/engine/restore_records.rs",
+    "src/identity/engine/retired_keys.rs",
+    "src/identity/engine/saml.rs",
+    "src/identity/engine/scim_ids.rs",
+    "src/identity/engine/scim_paging.rs",
+    "src/identity/engine/scope_grant.rs",
+    "src/identity/engine/search_merge.rs",
+    "src/identity/engine/sharded_cache.rs",
+    "src/identity/engine/sign_in_ways.rs",
+    "src/identity/engine/signing_keys.rs",
+    "src/identity/engine/single_use.rs",
+    "src/identity/engine/start_up_window.rs",
+    "src/identity/engine/state.rs",
+    "src/identity/engine/store.rs",
+    "src/identity/engine/txn.rs",
+    "src/identity/engine/unproven_sign_in.rs",
+    "src/identity/engine/user_search.rs",
+    "src/identity/engine/user_walk.rs",
+    "src/identity/engine/webhooks.rs",
+    "src/identity/engine/write_if.rs",
+    "src/identity/facade.rs",
+    "src/identity/hibp.rs",
+    "src/identity/host_operator.rs",
+    "src/identity/kdf_gate.rs",
+    "src/identity/kek_rotation.rs",
+    "src/identity/keys.rs",
+    "src/identity/keys/families.rs",
+    "src/identity/keys/short_lived.rs",
+    "src/identity/magic_link.rs",
+    "src/identity/mcp.rs",
+    "src/identity/mfa_policy.rs",
+    "src/identity/oidc.rs",
+    "src/identity/oidc/logout.rs",
+    "src/identity/onboarding.rs",
+    "src/identity/operator_token.rs",
+    "src/identity/otp.rs",
+    "src/identity/paging.rs",
+    "src/identity/prelude.rs",
+    "src/identity/ra_token.rs",
+    "src/identity/realm_limits.rs",
+    "src/identity/realm_rounds.rs",
+    "src/identity/search.rs",
+    "src/identity/search_index.rs",
+    "src/identity/second_factors.rs",
+    "src/identity/signing_key_probe.rs",
+    "src/identity/step_up.rs",
+    "src/identity/totp.rs",
+    "src/identity/types/approval.rs",
+    "src/identity/types/call_parameters.rs",
+    "src/identity/types/credential.rs",
+    "src/identity/types/org.rs",
+    "src/identity/types/realm.rs",
+    "src/identity/types/realm_restore.rs",
+    "src/identity/types/restore.rs",
+    "src/identity/types/scim.rs",
+    "src/identity/types/token.rs",
+    "src/identity/types/user.rs",
+    "src/identity/user_code.rs",
+    "src/identity/user_create_gate.rs",
+    "src/identity/user_index.rs",
+    "src/identity/validation.rs",
+    "src/identity/webauthn.rs",
+    "src/protocol/abuse_challenge.rs",
+    "src/protocol/audit_log.rs",
+    "src/protocol/client_admin.rs",
+    "src/protocol/client_info.rs",
+    "src/protocol/cluster_admin.rs",
+    "src/protocol/dev_accounts.rs",
+    "src/protocol/error_codes.rs",
+    "src/protocol/http.rs",
+    "src/protocol/http/activity.rs",
+    "src/protocol/http/admin.rs",
+    "src/protocol/http/advanced.rs",
+    "src/protocol/http/agents.rs",
+    "src/protocol/http/approval.rs",
+    "src/protocol/http/conn_guard.rs",
+    "src/protocol/http/health.rs",
+    "src/protocol/http/limits.rs",
+    "src/protocol/http/mfa.rs",
+    "src/protocol/http/oauth.rs",
+    "src/protocol/http/serve.rs",
+    "src/protocol/http/session.rs",
+    "src/protocol/http/state.rs",
+    "src/protocol/http/tool_invocation.rs",
+    "src/protocol/http/users.rs",
+    "src/protocol/operator_turn.rs",
+    "src/protocol/password_email.rs",
+    "src/protocol/proto.rs",
+    "src/protocol/redact.rs",
+    "src/protocol/role_ceiling.rs",
+    "src/protocol/sign_in_change_mail.rs",
+    "src/protocol/step_up.rs",
+    "src/protocol/tls.rs",
+    "src/rbac/error.rs",
+    "src/rbac/keys.rs",
+    "src/rbac/prelude.rs",
+    "src/rbac/registry.rs",
+    "src/rbac/seed.rs",
+    "src/rbac/store.rs",
+    "src/rbac/types.rs",
+    "src/storage/kani_support.rs",
+]
+
 [modules.token-issuance]
+night = "weekday-a"
 files = [
     "src/identity/tokens.rs",
     "src/identity/engine/oauth.rs",
@@ -50,6 +259,9 @@ files = [
     "src/identity/engine/oauth_token.rs",
     "src/identity/engine/token_claims.rs",
     "src/identity/engine/grant_family.rs",
+    "src/identity/engine/grant_family_revocation.rs",
+    "src/identity/engine/oauth_codes.rs",
+    "src/identity/engine/refresh_commit.rs",
     "src/identity/engine/token_validation.rs",
     "src/identity/engine/token_issue.rs",
     "src/identity/engine/token_exchange.rs",
@@ -57,16 +269,17 @@ files = [
 ]
 re = [
     '^src/identity/tokens\.rs:',
-    # The OAuth files, apart from trait methods (`<impl ... for ...>::`): the
-    # trait methods that moved there from the IdentityEngine impl in the
-    # trait split (#1017) stay out of the module, as they were. The
-    # regexes below name the trait methods whose bodies were already here.
-    '^src/identity/engine/oauth(_authorize|_clients|_device|_endpoints|_token)?\.rs:([^>]|>[^:])*>?$',
+    # Every function of these files, apart from trait methods
+    # (`<impl ... for ...>::`): the trait methods that moved there from the
+    # IdentityEngine impl in the trait split (#1017) stay out of the module, as
+    # they were. The regexes below name the trait methods that are in it.
+    '^src/identity/engine/(oauth(_authorize|_clients|_codes|_device|_endpoints|_token)?|token_claims|grant_family(_revocation)?|token_validation|token_issue|token_exchange|refresh_commit)\.rs:([^>]|>[^:])*>?$',
+    '^src/identity/engine/approval\.rs:',
     '^src/identity/engine/oauth_clients\.rs:.*<impl ClientEngine for EmbeddedIdentityEngine>::(list_clients|get_client|authenticate_client|authenticate_confidential_client|regenerate_client_secret|verify_client_assertion)( |$)',
     '^src/identity/engine/oauth_authorize\.rs:.*<impl AuthorizeEngine for EmbeddedIdentityEngine>::(active_org_context|verify_jar|push_authorization_request|consume_par|put_pending_authorization|get_pending_authorization|take_pending_authorization|issue_authorization_code)( |$)',
     '^src/identity/engine/oauth_device\.rs:.*<impl DeviceFlowEngine for EmbeddedIdentityEngine>::(device_authorize|pending_device_authorization|deny_device|poll_device_token)( |$)',
     '^src/identity/engine/oauth_endpoints\.rs:.*<impl OidcEndpointEngine for EmbeddedIdentityEngine>::(oidc_discovery|realm_oidc_discovery|live_token_authority|userinfo|initiate_logout)( |$)',
-    '^src/identity/engine/(token_claims|grant_family|token_validation|token_issue|token_exchange|approval)\.rs:.*[: ](issue_tokens_with_context|refresh_tokens_for_resource|rotate_grant_family|revoke_replayed_family|rfc8693_token_exchange|exchange_rfc8693_token|effective_token_ttl_secs|apply_claim_profile|claim_profile_overrides|validate_claim_payload|validate_token|verify_token_signature_for_realm|verify_token_signature_for_realm_detailed|refresh_token_matches_hash|is_token_jti_revoked|verify_client_credentials_token)( |$)',
+    '^src/identity/engine/token_issue\.rs:.*<impl TokenEngine for EmbeddedIdentityEngine>::(issue_tokens_with_context|refresh_tokens_for_resource|validate_token)( |$)',
 ]
 tests = [
     "tokens",
@@ -91,21 +304,27 @@ tests = [
     "token_client_id_claims",
     "token_exchange_yaml_protected_resources",
     "userinfo_client_claim_gates",
+    "approval_lifecycle",
+    "delegation_permission_attenuation",
 ]
-shards = 10
-survivors = 103
+shards = 16
 
 [modules.sessions]
+night = "weekday-b"
 files = [
     "src/identity/sessions.rs",
     "src/identity/types/session.rs",
     "src/identity/engine/users.rs",
     "src/identity/engine/sessions.rs",
-    "src/identity/engine/token_validation.rs",
+    "src/identity/engine/access_cut.rs",
+    "src/identity/engine/browser_sessions.rs",
+    "src/identity/engine/user_write.rs",
 ]
 re = [
     '^src/identity/(sessions|types/session)\.rs:',
-    '^src/identity/engine/(users|sessions|token_validation)\.rs:.*[: ](create_session_gated|create_derived_session|refresh_session|get_session|get_session_arc|revoke_session|revoke_all_user_sessions|bulk_revoke_sessions|sweep_expired_sessions|cascade_user_sessions_and_memberships|persist_session|persist_session_with|serialize_session|deserialize_session|load_session_raw|session_cache_insert|session_cache_fill|session_cache_evict|session_cache_invalidate|evict_session_by_policy|parse_session_id_claim)( |$)',
+    '^src/identity/engine/(sessions|access_cut|browser_sessions)\.rs:',
+    # The functions that are not trait methods.
+    '^src/identity/engine/(users|user_write)\.rs:([^>]|>[^:])*>?$',
 ]
 tests = [
     "sessions",
@@ -115,13 +334,17 @@ tests = [
     "token_session_mfa_proof",
     # Catches 4 survivors of the first run (#641).
     "entry_point_invariants",
+    "users",
+    "user_attributes",
+    "search_users",
 ]
-shards = 2
-survivors = 25
+shards = 7
 
 [modules.rbac-resolver]
+night = "weekday-b"
 files = [
     "src/rbac/resolve.rs",
+    "src/rbac/resolve/walk.rs",
     "src/rbac/resolution_cache.rs",
     "src/rbac/engine.rs",
     "src/rbac/engine/assignments.rs",
@@ -135,6 +358,14 @@ files = [
     "src/rbac/engine/roles.rs",
     "src/rbac/engine/staging.rs",
     "src/rbac/engine/user_grants.rs",
+    "src/rbac/chain.rs",
+    "src/rbac/operator_turn.rs",
+    "src/rbac/tool_permissions.rs",
+    "src/rbac/resolve/sources.rs",
+    "src/rbac/engine/conditional.rs",
+    "src/rbac/engine/holders.rs",
+    "src/rbac/engine/removals.rs",
+    "src/rbac/engine/without.rs",
 ]
 tests = [
     "rbac_engine",
@@ -144,10 +375,10 @@ tests = [
     "rbac_check_gate",
     "me_permissions",
 ]
-shards = 3
-survivors = 131
+shards = 9
 
 [modules.permission-check]
+night = "weekday-b"
 files = [
     "src/protocol/admin_auth.rs",
     "src/protocol/http/auth.rs",
@@ -160,5 +391,212 @@ tests = [
     "access_token_authorization",
     "third_party_client_permissions",
 ]
-shards = 2
+shards = 4
 survivors = 96
+
+[modules.storage-log]
+night = "sunday-a"
+files = [
+    "src/storage/counter.rs",
+    "src/storage/durability.rs",
+    "src/storage/error.rs",
+    "src/storage/format.rs",
+    "src/storage/fs.rs",
+    "src/storage/heap.rs",
+    "src/storage/migrations.rs",
+    "src/storage/mod.rs",
+    "src/storage/scan.rs",
+    "src/storage/sealed_file.rs",
+    "src/storage/snapshot.rs",
+    "src/storage/wal.rs",
+    "src/storage/wal/**",
+    "src/storage/write_pipeline.rs",
+    "src/storage/disk_reserve.rs",
+    "src/storage/manifest.rs",
+    "src/storage/write_trace.rs",
+]
+lib_tests = ["storage"]
+test_packages = ["hearth-simulation"]
+tests = [
+    "block_cache_memory",
+    "kek_rotation",
+    "key_encryption_at_rest",
+    "security_storage_boundary",
+    "store_format_fixture",
+]
+shards = 12
+
+[modules.storage-tables]
+night = "sunday-a"
+files = [
+    "src/storage/block_cache.rs",
+    "src/storage/compaction_worker.rs",
+    "src/storage/key_merge.rs",
+    "src/storage/paging.rs",
+    "src/storage/sst.rs",
+    "src/storage/sst/**",
+]
+lib_tests = ["storage"]
+test_packages = ["hearth-simulation"]
+tests = [
+    "block_cache_memory",
+    "kek_rotation",
+    "key_encryption_at_rest",
+    "security_storage_boundary",
+    "store_format_fixture",
+]
+shards = 9
+
+[modules.storage-engine]
+night = "saturday-b"
+files = [
+    "src/storage/auto_size.rs",
+    "src/storage/encryption.rs",
+    "src/storage/engine.rs",
+    "src/storage/engine/**",
+    "src/storage/kek.rs",
+    "src/storage/key_count.rs",
+    "src/storage/key_registry.rs",
+    "src/storage/memtable.rs",
+    "src/storage/tiered.rs",
+    "src/storage/conditional.rs",
+]
+lib_tests = ["storage"]
+test_packages = ["hearth-simulation"]
+tests = [
+    "block_cache_memory",
+    "kek_rotation",
+    "key_encryption_at_rest",
+    "security_storage_boundary",
+    "store_format_fixture",
+]
+shards = 11
+
+[modules.cluster-log]
+night = "saturday-b"
+files = [
+    "src/cluster/error.rs",
+    "src/cluster/log_store.rs",
+    "src/cluster/node_info.rs",
+    "src/cluster/read_gate.rs",
+    "src/cluster/server.rs",
+    "src/cluster/snapshot_file.rs",
+    "src/cluster/snapshot_store.rs",
+    "src/cluster/snapshot_stream.rs",
+    "src/cluster/state_machine.rs",
+    "src/cluster/state_machine_install_fence.rs",
+    "src/cluster/types.rs",
+    "src/cluster/wire.rs",
+    "src/cluster/log_file.rs",
+    "src/cluster/log_seal.rs",
+]
+lib_tests = ["cluster"]
+test_packages = ["hearth-simulation"]
+tests = [
+    "cluster_follower_write_forwarding",
+    "cluster_grpc_loopback",
+    "cluster_membership",
+    "cluster_membership_preflight",
+    "cluster_peer_message_size",
+    "cluster_three_node_control_coherence",
+]
+shards = 11
+
+[modules.cluster-engine]
+night = "saturday-a"
+files = [
+    "src/cluster/config.rs",
+    "src/cluster/engine.rs",
+    "src/cluster/engine/**",
+    "src/cluster/engine_member_calls.rs",
+    "src/cluster/engine_membership.rs",
+    "src/cluster/engine_preflight.rs",
+    "src/cluster/members.rs",
+    "src/cluster/membership_plan.rs",
+    "src/cluster/network.rs",
+    "src/cluster/peer_identity.rs",
+    "src/cluster/peers_drift.rs",
+    "src/cluster/removal.rs",
+    "src/cluster/rpc.rs",
+    "src/cluster/leader_stamps.rs",
+    "src/cluster/runtime.rs",
+    "src/cluster/settings.rs",
+]
+lib_tests = ["cluster"]
+test_packages = ["hearth-simulation"]
+tests = [
+    "cluster_follower_write_forwarding",
+    "cluster_grpc_loopback",
+    "cluster_membership",
+    "cluster_membership_preflight",
+    "cluster_peer_message_size",
+    "cluster_three_node_control_coherence",
+]
+shards = 15
+
+[modules.audit]
+night = "sunday-b"
+files = [
+    "src/audit/**",
+]
+lib_tests = ["audit"]
+tests = [
+    "audit",
+    "audit_chain_coalescing",
+    "audit_count_events_keys",
+    "audit_engine_coverage",
+    "audit_integrity",
+    "audit_prune_batches",
+    "audit_reversed_window",
+    "audit_row_quota",
+]
+shards = 8
+
+[modules.config-reconcile]
+night = "saturday-a"
+files = [
+    "src/config/abuse.rs",
+    "src/config/custom_css.rs",
+    "src/config/error.rs",
+    "src/config/reconcile.rs",
+    "src/config/reconcile/**",
+    "src/config/removed.rs",
+]
+lib_tests = ["config"]
+tests = [
+    "config_fail_closed",
+    "config_maximal_coverage",
+    "config_snapshot",
+    "config_unknown_fields",
+    "realm_reconciliation",
+    "rbac_reconcile",
+    "reconcile_seed_users",
+]
+shards = 5
+
+[modules.config-settings]
+night = "sunday-b"
+files = [
+    "src/config/diff.rs",
+    "src/config/env.rs",
+    "src/config/security_keys.rs",
+    "src/config/types.rs",
+    "src/config/types/**",
+    "src/config/validate.rs",
+    "src/config/validate/**",
+    "src/config/durations.rs",
+    "src/config/editor.rs",
+    "src/config/logo.rs",
+    "src/config/restart.rs",
+]
+lib_tests = ["config"]
+tests = [
+    "config_fail_closed",
+    "config_maximal_coverage",
+    "config_snapshot",
+    "config_unknown_fields",
+    "realm_reconciliation",
+    "rbac_reconcile",
+    "reconcile_seed_users",
+]
+shards = 14

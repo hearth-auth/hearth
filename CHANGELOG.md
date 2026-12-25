@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Added
+
+- Hearth mails the user when an outside sign-in, for example Google or a SAML provider, is linked to an existing account, as it does when one is unlinked.
+- Metric `hearth_connections_refused_per_ip_total`: connections refused because their address was at `operational.max_connections_per_ip` and none of its connections was idle.
+
+### Changed
+
+- **Breaking:** `post_logout_redirect_uris` are checked when they are set, by the same rules as `redirect_uris`: absolute; `https`, or `http` for a loopback host; native custom schemes; no fragment; no wildcard. The admin API refuses an invalid value with `400`. A `hearth.yaml` with an invalid value no longer starts. A stored value, or one restored from a backup, stays until the field is set again.
+- **Breaking:** `GET /v1/me/permissions` answers only for the organization in the caller's token (`oid`). `org_id` may repeat that organization; any other one, or any `org_id` with a token without `oid`, is refused with `403`. To read the permissions in another organization, get a token for it.
+- When a client address has reached `operational.max_connections_per_ip` (default 64), a new connection replaces the connection of that address that has been idle longest. Before, the new connection was closed. A connection with a running request is never closed for another; an HTTP/2 client gets a `GOAWAY` and 5 seconds to move. If no connection is idle, the new one is still closed; this is now logged as a warning, at most once a minute for each address.
+- Hearth remembers the ID of an agent transaction (`txn_id`) until 24 hours after its transaction token expired, instead of for ever. Until then, a second token for the same ID is refused as before; after that, the ID can be used again. The background cleanup deletes the old records, those of earlier releases included.
+
+### Security
+
+- An administrator who loses an admin permission is refused at the next admin call, not when the access token ends (15 minutes by default, 60 at most). This holds for the admin API, SCIM and `POST /register` with an admin token, the approval decisions of an agent administrator, and tokens from `hearth admin token`. The person stays signed in to other apps. When Hearth cannot read the caller's permissions, these calls answer `503`.
+
 ### Fixed
 
 - A backup of an archived realm whose restore had not finished keeps that the realm was suspended. Before, the realm could come back active.

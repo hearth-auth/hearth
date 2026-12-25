@@ -1,0 +1,3 @@
+# Model-checker proofs. `cargo test` does not compile them, so no test can catch
+# a mutant there.
+exclude_globs = ["src/storage/kani_support.rs", "src/**/proofs.rs"]
