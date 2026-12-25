@@ -5,16 +5,14 @@
 # sessions, the RBAC resolver, and the permission check of the admin API). The full three
 # directories have about 8,800 mutants, which do not fit in one night.
 #
-# On 2026-12-23 the scope grew. The nightly modules now hold every function of
-# their files that is not a trait method, so a function that is split off or
-# added is in scope without an edit here. Storage, the audit log, the settings
-# and the cluster code came in too. Together they have about 6,200 mutants, too
-# many for each night, so each of their modules runs on one night of every second
-# weekend.
+# In December 2026 the scope grew. The modules of the core code now hold every
+# function of their files that is not a trait method, so a function that is split
+# off or added is in scope without an edit here. Storage, the audit log, the
+# settings and the cluster code came in too. All together have about 8,950
+# mutants, too many for one night, so each module has its own `night`.
 #
 # .github/workflows/mutants-nightly.yml runs cargo-mutants on each module
-# below, in `shards` jobs: every night, or only on the weekend night that its
-# `night` key names. Each mutant runs the lib tests and the
+# below, in `shards` jobs, on its `night`. Each mutant runs the lib tests and the
 # `tests` integration binaries of its module. A survivor is a mutant that no
 # test catches. scripts/check-mutants-budget.py adds the survivors of all
 # shards of a module and FAILS when the sum is more than `survivors`.
@@ -42,21 +40,25 @@
 # minutes. The 13 binaries added to token-issuance (#641) make the build of
 # each mutant about 30 % longer, so token-issuance now has 10 shards. In run
 # 42988291937, the longest shard took 270 minutes. In December 2026 one mutant
-# took 2.3 to 3.6 minutes, the shards of rbac-resolver (156 mutants) reached the
-# 330-minute limit, and the runs failed. The build for a mutant is now
-# incremental and takes less than half the time (measured outside GitHub). A shard
-# holds at most about 105 mutants: about 3 hours if GitHub gains as much. At most
-# 5 shards run at the same time (`max-parallel` in the workflow), so 15 of the 20
-# runners of the GitHub Free plan stay free. A run has at most 50 shards: more
-# would not end in about a day.
+# took up to 3.8 minutes, the shards of rbac-resolver (156 mutants) reached the
+# 330-minute limit, and the runs failed.
+#
+# The numbers below are safe at 3.8 minutes for one mutant (measured on GitHub),
+# 330 minutes for a job and 5 shards at a time (`max-parallel` in the workflow, so
+# that 15 of the 20 runners of the GitHub Free plan stay free): a shard has at
+# most 78 mutants, about 5 hours, and a run at most 22 shards, about a day. The
+# build for a mutant is now incremental, 150 s instead of 338 s on a machine
+# outside GitHub. If a run on GitHub confirms that, the core code can have fewer
+# shards and run every night again: remove its `night` keys.
 #
 # Keys: `files` are cargo-mutants `--file` globs. `re` (optional) are
 # cargo-mutants `--re` regexes on the mutant name; they select functions in a
 # file that also holds other code. `tests` are binaries in tests/. `lib_tests`
 # (optional) are the modules of src/ whose lib tests run, `test_packages`
-# (optional) other packages whose lib tests run, and `night` (optional) is the one
-# night on which the module runs: `saturday-a`, `sunday-a`, `saturday-b` or
-# `sunday-b`. Weekends A and B alternate. The modules
+# (optional) other packages whose lib tests run, and `night` (optional) is the run
+# that the module is in: `weekday-a` and `weekday-b` alternate from Monday to
+# Friday; `saturday-a`, `sunday-a`, `saturday-b` and `sunday-b` are the days of
+# alternating weekends. Without `night`, it is in every run. The modules
 # must not share a mutant: the check fails on a mutant in two modules.
 
 # Source files next to the scoped ones that are out of the scope on purpose. The
@@ -246,6 +248,7 @@ outside = [
 ]
 
 [modules.token-issuance]
+night = "weekday-a"
 files = [
     "src/identity/tokens.rs",
     "src/identity/engine/oauth.rs",
@@ -304,9 +307,10 @@ tests = [
     "approval_lifecycle",
     "delegation_permission_attenuation",
 ]
-shards = 13
+shards = 16
 
 [modules.sessions]
+night = "weekday-b"
 files = [
     "src/identity/sessions.rs",
     "src/identity/types/session.rs",
@@ -334,9 +338,10 @@ tests = [
     "user_attributes",
     "search_users",
 ]
-shards = 5
+shards = 7
 
 [modules.rbac-resolver]
+night = "weekday-b"
 files = [
     "src/rbac/resolve.rs",
     "src/rbac/resolve/walk.rs",
@@ -370,9 +375,10 @@ tests = [
     "rbac_check_gate",
     "me_permissions",
 ]
-shards = 7
+shards = 9
 
 [modules.permission-check]
+night = "weekday-b"
 files = [
     "src/protocol/admin_auth.rs",
     "src/protocol/http/auth.rs",
@@ -385,11 +391,11 @@ tests = [
     "access_token_authorization",
     "third_party_client_permissions",
 ]
-shards = 3
+shards = 4
 survivors = 96
 
 [modules.storage-log]
-night = "saturday-b"
+night = "sunday-a"
 files = [
     "src/storage/counter.rs",
     "src/storage/durability.rs",
@@ -418,10 +424,10 @@ tests = [
     "security_storage_boundary",
     "store_format_fixture",
 ]
-shards = 9
+shards = 12
 
 [modules.storage-tables]
-night = "sunday-b"
+night = "sunday-a"
 files = [
     "src/storage/block_cache.rs",
     "src/storage/compaction_worker.rs",
@@ -439,7 +445,7 @@ tests = [
     "security_storage_boundary",
     "store_format_fixture",
 ]
-shards = 7
+shards = 9
 
 [modules.storage-engine]
 night = "saturday-b"
@@ -464,10 +470,10 @@ tests = [
     "security_storage_boundary",
     "store_format_fixture",
 ]
-shards = 9
+shards = 11
 
 [modules.cluster-log]
-night = "sunday-a"
+night = "saturday-b"
 files = [
     "src/cluster/error.rs",
     "src/cluster/log_store.rs",
@@ -494,7 +500,7 @@ tests = [
     "cluster_peer_message_size",
     "cluster_three_node_control_coherence",
 ]
-shards = 10
+shards = 11
 
 [modules.cluster-engine]
 night = "saturday-a"
@@ -526,10 +532,10 @@ tests = [
     "cluster_peer_message_size",
     "cluster_three_node_control_coherence",
 ]
-shards = 13
+shards = 15
 
 [modules.audit]
-night = "sunday-a"
+night = "sunday-b"
 files = [
     "src/audit/**",
 ]
@@ -544,10 +550,10 @@ tests = [
     "audit_reversed_window",
     "audit_row_quota",
 ]
-shards = 6
+shards = 8
 
 [modules.config-reconcile]
-night = "sunday-b"
+night = "saturday-a"
 files = [
     "src/config/abuse.rs",
     "src/config/custom_css.rs",
@@ -566,7 +572,7 @@ tests = [
     "rbac_reconcile",
     "reconcile_seed_users",
 ]
-shards = 3
+shards = 5
 
 [modules.config-settings]
 night = "sunday-b"
@@ -593,4 +599,4 @@ tests = [
     "rbac_reconcile",
     "reconcile_seed_users",
 ]
-shards = 10
+shards = 14

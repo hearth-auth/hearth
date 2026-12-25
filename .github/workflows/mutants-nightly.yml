@@ -6,14 +6,14 @@ name: Mutants Nightly
 # function body to `Ok(())`) and runs the tests. A mutant that no test catches
 # is a survivor: the tests pass while the behaviour they name is broken.
 #
-# Scope: every night the core high-risk code (token issuance, sessions, the RBAC
-# resolver and the permission check), and each module of storage, the audit log,
-# the settings and the cluster code on one night of every second weekend, its
-# `night`. The modules, their files, the tests that each mutant runs, the shard
-# counts and the survivor budgets are all in ci/mutants-budget.toml. The full
-# scope of src/identity/, src/rbac/ and src/protocol/http/ has about 8,800
-# mutants, about 150 to 200 runner-hours for each run, which does not fit in one
-# night (measurement in #641).
+# Scope: from Monday to Friday the core high-risk code (token issuance, sessions,
+# the RBAC resolver and the permission check), one half each night; on weekend
+# days storage, the audit log, the settings and the cluster code, each module
+# every second weekend. The modules, their files and `night`, the tests that each
+# mutant runs, the shard counts and the survivor budgets are all in
+# ci/mutants-budget.toml. The full scope of src/identity/, src/rbac/ and
+# src/protocol/http/ has about 8,800 mutants, about 150 to 200 runner-hours for
+# each run, which does not fit in one night (measurement in #641).
 #
 # Each mutant runs the lib tests that can reach its module and the integration
 # binaries of its module. Not the full suite: tests/ has more than 400 binaries.
@@ -36,16 +36,16 @@ on:
     # 05:30 UTC daily = 00:30 EST (01:30 EDT): in the US Eastern night, after
     # ui-nightly (02:00 UTC), sdk-smoke (03:00), jepsen and the mutation
     # spot-check (03:30) have started. `max-parallel` below leaves 15 of the 20
-    # runners to pull requests and releases. Expected on 5 machines, not measured
-    # yet: about 17 hours on a weekday and 26 on a weekend day. A run that is
-    # still busy lets the next one wait, and Monday's run makes up for it.
+    # runners to pull requests and releases. A run takes up to about a day at 3.8
+    # minutes for one mutant (measured on GitHub in December 2026, before the
+    # incremental build). If one is late, the next one waits for it.
     - cron: "30 5 * * *"
   workflow_dispatch:
     inputs:
       set:
         description: The modules to run (default, the ones of today in UTC)
         type: choice
-        options: [today, weekday, saturday-a, sunday-a, saturday-b, sunday-b]
+        options: [today, weekday-a, weekday-b, saturday-a, sunday-a, saturday-b, sunday-b]
         default: today
 
 permissions:
@@ -90,7 +90,7 @@ jobs:
     name: mutants ${{ matrix.module }} ${{ matrix.shard }}/${{ matrix.shards }}
     needs: plan
     runs-on: ubuntu-latest
-    # A shard should take about 3 hours (ci/mutants-budget.toml). The limit
+    # A shard takes at most about 5 hours (ci/mutants-budget.toml). The limit
     # gives room for a slow runner and stays under the 6-hour job limit of
     # GitHub-hosted runners. A shard that times out has no result, and the
     # budget job then fails.
@@ -147,8 +147,9 @@ jobs:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
           # The cache action switches incremental compilation off. With it, the
-          # build for one mutant takes less than half the time (measured: 338 s
-          # and 150 s), because only the changed part of the library is rebuilt.
+          # build for one mutant takes less than half the time (338 s and 150 s,
+          # measured on 4 cores outside GitHub), because only the changed part of
+          # the library is rebuilt.
           CARGO_INCREMENTAL: "1"
         run: |
           args=()

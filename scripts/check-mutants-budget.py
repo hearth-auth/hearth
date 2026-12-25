@@ -44,9 +44,10 @@ A module in the budget file has these keys:
   storage and cluster ones.
 - `test_packages` (optional): other packages whose lib tests also run, for
   example the crash simulation.
-- `night` (optional): one of `saturday-a`, `sunday-a`, `saturday-b` and
-  `sunday-b`. The module then runs on that day only; weekends A and B alternate.
-  Without it, the module runs every night.
+- `night` (optional): the run that the module is in. `weekday-a` and `weekday-b`
+  alternate from Monday to Friday; `saturday-a`, `sunday-a`, `saturday-b` and
+  `sunday-b` are the days of alternating weekends. Without it, the module is in
+  every run.
 - `shards`: the number of parallel jobs for the module.
 - `survivors`: the budget. Absent until the first run.
 
@@ -65,9 +66,8 @@ run. It fails when:
 It does not report a function that moves to a file that is already `outside`,
 or to a directory that holds no scoped file.
 
-`--set SET` limits `--matrix` and the budget check to the modules of one run: the
-nightly ones and the ones whose `night` is SET. The set `weekday` has the nightly
-ones only. Without it, all modules count. `--set-of DATE` prints the set of a day
+`--set SET` limits `--matrix` and the budget check to the modules of one run:
+the ones whose `night` is SET or absent. Without it, all modules count. `--set-of DATE` prints the set of a day
 (YYYY-MM-DD).
 
 `--matrix` prints the GitHub Actions matrix (`{"include": [...]}`, one entry
@@ -94,8 +94,7 @@ import re
 import sys
 import tomllib
 
-NIGHTS = ("saturday-a", "sunday-a", "saturday-b", "sunday-b")
-SETS = ("weekday", *NIGHTS)
+NIGHTS = ("weekday-a", "weekday-b", "saturday-a", "sunday-a", "saturday-b", "sunday-b")
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_BUDGET = os.path.join(REPO_ROOT, "ci", "mutants-budget.toml")
 # A nextest filterset: the tests that each mutant runs.
@@ -145,7 +144,7 @@ def load_budget(path):
         except re.error as exc:
             sys.exit(f"FAIL: module {name}: a `re` does not compile: {exc}")
         if cfg.get("night", NIGHTS[0]) not in NIGHTS:
-            sys.exit(f"FAIL: module {name}: `night` must be a weekend night: {', '.join(NIGHTS)}")
+            sys.exit(f"FAIL: module {name}: `night` must be one of {', '.join(NIGHTS)}")
         shards = cfg.get("shards")
         if not isinstance(shards, int) or isinstance(shards, bool) or shards < 1:
             sys.exit(f"FAIL: module {name}: `shards` must be a positive integer")
@@ -247,9 +246,9 @@ def check_config(modules, outside):
 
 
 def set_of(day):
-    """The set of modules that runs on `day`. Weekends A and B alternate."""
+    """The set of modules that runs on `day`. Weekdays and weekends alternate."""
     if day.weekday() < 5:
-        return "weekday"
+        return f"weekday-{'ab'[day.toordinal() % 2]}"
     name = "saturday" if day.weekday() == 5 else "sunday"
     saturday = day.toordinal() - (day.weekday() - 5)
     return f"{name}-{'ab'[saturday // 7 % 2]}"
@@ -318,7 +317,7 @@ def main():
     parser.add_argument("--check-config", action="store_true", help="check the budget file only")
     parser.add_argument("--matrix", action="store_true", help="print the shard matrix")
     parser.add_argument("--mutants-args", metavar="MODULE", help="print cargo-mutants arguments")
-    parser.add_argument("--set", choices=SETS, help="use only the modules of this run")
+    parser.add_argument("--set", choices=NIGHTS, help="use only the modules of this run")
     parser.add_argument("--set-of", metavar="DATE", help="print the set that runs on this day")
     parser.add_argument("results_dir", nargs="?")
     args = parser.parse_args()
