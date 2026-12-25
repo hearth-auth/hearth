@@ -73,8 +73,10 @@ confidence tool at the start of this change (2026-10-02):
    on the GitHub Free plan. The smaller scope with a fixed list of integration binaries per
    module does.
    Extended on 2026-12-24: storage, the audit log, the settings and the cluster code are in
-   scope too, in modules that each run on one night of every second weekend, next to the nightly
-   ones, with at most 5 machines at a time (owner decision of 2026-12-24). The
+   scope too, in modules that each run on one day of every second weekend, with at most 5 machines
+   at a time (owner decision of 2026-12-24). On 5 machines the core code does not fit in
+   one night at the measured 3.8 minutes for one mutant, so it runs in two halves on
+   alternating weekdays. The
    crash simulation runs for each storage and cluster mutant. Inside the engine files the scope
    is every function that is not a trait method, not a list of names: a list lost the helpers
    that were split off a listed function, and nothing reported it.

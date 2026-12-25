@@ -253,21 +253,21 @@ expect_mode passes "--matrix gives one entry for each shard" \
     '{"include":[{"module":"alpha","shard":0,"shards":2},{"module":"alpha","shard":1,"shards":2},{"module":"beta","shard":0,"shards":1}]}' \
     --matrix
 SETS='[modules.alpha]\nfiles = ["src/a/**"]\nshards = 1\nsurvivors = 0\n[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\nsurvivors = 0\nnight = "saturday-a"\n'
-expect_mode passes "--set gives the nightly modules on a weekday" "$SETS" \
-    '{"include":[{"module":"alpha","shard":0,"shards":1}]}' --matrix --set weekday
+expect_mode passes "--set gives a module without a night in every run" "$SETS" \
+    '{"include":[{"module":"alpha","shard":0,"shards":1}]}' --matrix --set weekday-a
 expect_mode passes "--set adds the modules of that night" "$SETS" \
     '{"include":[{"module":"alpha","shard":0,"shards":1},{"module":"beta","shard":0,"shards":1}]}' --matrix --set saturday-a
 expect_mode fails "a day with no modules fails" \
-    '[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\nnight = "saturday-a"\n' "no module runs on weekday" \
-    --matrix --set weekday
-expect_mode fails "a night on a weekday fails" \
-    '[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\nnight = "monday"\n' "must be a weekend night" --check-config
+    '[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\nnight = "saturday-a"\n' "no module runs on weekday-a" \
+    --matrix --set weekday-a
+expect_mode fails "a night that is not a run fails" \
+    '[modules.beta]\nfiles = ["src/b/**"]\nshards = 1\nnight = "monday"\n' "must be one of weekday-a" --check-config
 
 d="$(case_dir)"; printf '%b' "$SETS" > "$d/b.toml"
 shard "$d/r" alpha 0 1 CaughtMutant:src/a/x.rs
 expect fails "without --set, a run of one day lacks the other days' shards" "$d/b.toml" "$d/r" \
     "beta: no shard reported a result"
-out="$(python3 -I "$CHECK" --budget "$d/b.toml" --set weekday "$d/r" 2>&1)" \
+out="$(python3 -I "$CHECK" --budget "$d/b.toml" --set weekday-a "$d/r" 2>&1)" \
     && pass "--set weekday does not ask for a weekend module" \
     || fail "--set weekday refuses a complete weekday result: ${out}"
 
@@ -284,8 +284,8 @@ expect_mode fails "--mutants-args refuses a module that is not in the budget fil
     --mutants-args gamma
 
 # --set-of: the day of a run decides which modules it has.
-for case in 2026-12-25=weekday 2026-12-26=saturday-a 2026-12-27=sunday-a 2026-12-28=weekday \
-    2027-01-02=saturday-b 2027-01-03=sunday-b 2027-01-09=saturday-a; do
+for case in 2026-12-25=weekday-b 2026-12-26=saturday-a 2026-12-27=sunday-a 2026-12-28=weekday-a \
+    2026-12-29=weekday-b 2027-01-02=saturday-b 2027-01-03=sunday-b 2027-01-09=saturday-a; do
     out="$(python3 -I "$CHECK" --set-of "${case%=*}" 2>&1)"
     [[ "$out" == "${case#*=}" ]] && pass "--set-of ${case%=*} is ${case#*=}" \
         || fail "--set-of ${case%=*} gives ${out}, not ${case#*=}"
@@ -296,10 +296,10 @@ done
 WORKFLOW="$(dirname "$0")/../../.github/workflows/mutants-nightly.yml"
 grep -qE '^      max-parallel: 5$' "$WORKFLOW" && pass "the workflow uses at most 5 machines" \
     || fail "the workflow must have max-parallel: 5"
-for set in weekday saturday-a sunday-a saturday-b sunday-b; do
+for set in weekday-a weekday-b saturday-a sunday-a saturday-b sunday-b; do
     shards="$(python3 -I "$CHECK" --matrix --set "$set" | grep -o '"module"' | wc -l)"
-    [[ $shards -ge 1 && $shards -le 50 ]] && pass "${set} has ${shards} shards" \
-        || fail "${set} has ${shards} shards; it must have 1 to 50 to end in about a day on 5 machines"
+    [[ $shards -ge 1 && $shards -le 22 ]] && pass "${set} has ${shards} shards" \
+        || fail "${set} has ${shards} shards; it must have 1 to 22 to end in about a day on 5 machines"
 done
 
 echo
