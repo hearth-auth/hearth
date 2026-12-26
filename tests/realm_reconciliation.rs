@@ -1370,7 +1370,10 @@ async fn an_application_past_the_first_page_that_left_the_file_is_archived() {
         let clients = page.items.into_iter();
         active.extend(clients.filter(|c| c.status() == ApplicationStatus::Active));
     }
-    let names: Vec<_> = active.iter().map(|c| c.client_name()).collect();
+    let names: Vec<_> = active
+        .iter()
+        .map(hearth::identity::OAuthClient::client_name)
+        .collect();
     assert_eq!(names, ["A0"]);
 }
 

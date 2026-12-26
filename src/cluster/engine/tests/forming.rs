@@ -5,7 +5,6 @@ use hearth_test_support::ports::free_port;
 
 use crate::cluster::engine::forming::HeldData;
 use crate::cluster::peer_identity::test_pki::TestCa;
-use crate::cluster::server::IncomingRpcDispatch as _;
 use crate::cluster::{serve_with_shutdown, PeerConfig};
 use crate::storage::StorageEngine;
 
@@ -215,8 +214,9 @@ async fn an_empty_node_forms_no_cluster_with_a_peer_that_holds_data_or_has_a_clu
 
 #[test]
 fn two_stores_hold_the_same_only_when_each_realm_has_the_same_rows() {
-    const ROW: (&[u8], &[u8]) = (b"note:x", b"the only row of its realm");
-    let held = |rows: &[(u128, (&[u8], &[u8]))]| {
+    type Row<'a> = (&'a [u8], &'a [u8]);
+    const ROW: Row<'_> = (b"note:x", b"the only row of its realm");
+    let held = |rows: &[(u128, Row<'_>)]| {
         let dir = tempdir().unwrap();
         let store = open_engine(dir.path());
         for (realm, (key, value)) in rows {
@@ -231,7 +231,7 @@ fn two_stores_hold_the_same_only_when_each_realm_has_the_same_rows() {
     let one = held(&[(7, ROW)]);
     assert!(one.is_some());
     assert_ne!(one, held(&[(8, ROW)]), "the row of another realm");
-    let local: (&[u8], &[u8]) = (b"rl:ip-login:192.0.2.1", b"{}");
+    let local: Row<'_> = (b"rl:ip-login:192.0.2.1", b"{}");
     assert_eq!(held(&[(8, local)]), None);
     assert_eq!(one, held(&[(7, ROW), (8, local)]), "a row of one node");
 }
