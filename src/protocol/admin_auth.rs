@@ -39,7 +39,7 @@ fn count_request(
             window_start_micros: now_micros,
         },
         |tracker| {
-            if now_micros - tracker.window_start_micros > window_micros {
+            if now_micros - tracker.window_start_micros >= window_micros {
                 tracker.count = 0;
                 tracker.window_start_micros = now_micros;
             }
@@ -179,7 +179,7 @@ impl Default for TokenRateLimiter {
 fn exceeded(window_start_micros: i64, now_micros: i64) -> TokenRateLimitOutcome {
     let remaining_micros = TOKEN_RATE_WINDOW_MICROS - (now_micros - window_start_micros);
     TokenRateLimitOutcome::Exceeded {
-        retry_after_secs: u32::try_from((remaining_micros / 1_000_000).max(1)).unwrap_or(60),
+        retry_after_secs: u32::try_from((remaining_micros + 999_999) / 1_000_000).unwrap_or(60),
     }
 }
 
@@ -766,11 +766,7 @@ pub async fn check_role_change_admin_ceiling(
             }
         }
         let extra = rbac
-            .list_additional_role_holders(
-                realm_id,
-                &[name.as_str()],
-                MAX_CEILING_AFFECTED_USERS + 1,
-            )
+            .list_additional_role_holders(realm_id, &[name.as_str()], usize::MAX)
             .map_err(|e| ceiling_unresolved(realm_id, "the role's org holders", &e))?;
         for user in &extra {
             walk.user(user).await?;

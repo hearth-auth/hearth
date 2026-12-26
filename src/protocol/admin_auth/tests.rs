@@ -602,7 +602,7 @@ fn an_admin_who_hit_the_limit_waits_the_whole_minute() {
     let limiter = AdminRateLimiter::with_limit(1);
     let u = user();
     assert_eq!(limiter.check(&u, START), RateLimitOutcome::Allowed);
-    for later in [59 * SECOND, 60 * SECOND] {
+    for later in [59 * SECOND, 60 * SECOND - 1] {
         assert_eq!(
             limiter.check(&u, START + later),
             RateLimitOutcome::Exceeded,
@@ -610,7 +610,7 @@ fn an_admin_who_hit_the_limit_waits_the_whole_minute() {
         );
     }
     assert_eq!(
-        limiter.check(&u, START + 60 * SECOND + 1),
+        limiter.check(&u, START + 60 * SECOND),
         RateLimitOutcome::Allowed
     );
 }
@@ -635,11 +635,24 @@ fn a_refused_token_request_learns_the_seconds_left_in_the_minute() {
     let limiter = TokenRateLimiter::with_limit(1);
     let (r, c) = (realm(), client());
     assert_eq!(limiter.check(&r, &c, START), TokenRateLimitOutcome::Allowed);
+    let mut now = START;
+    for (later, retry_after_secs) in [
+        (0, 60),
+        (15 * SECOND, 45),
+        (15 * SECOND + SECOND / 2, 45),
+        (60 * SECOND - 1, 1),
+    ] {
+        now = START + later;
+        assert_eq!(
+            limiter.check(&r, &c, now),
+            TokenRateLimitOutcome::Exceeded { retry_after_secs },
+            "{later} micros into the minute"
+        );
+    }
     assert_eq!(
-        limiter.check(&r, &c, START + 15 * SECOND),
-        TokenRateLimitOutcome::Exceeded {
-            retry_after_secs: 45
-        }
+        limiter.check(&r, &c, now + SECOND),
+        TokenRateLimitOutcome::Allowed,
+        "a request after the time that was given"
     );
 }
 

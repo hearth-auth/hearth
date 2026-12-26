@@ -282,6 +282,8 @@ Version 5.0.0 changes many defaults and refuses more mistakes. Before you upgrad
 
 ### Fixed
 
+- `PATCH /admin/roles/{id}` answers `403` when it would take a holder who outranks the caller over a token limit, also when more than 100,000 users hold the role as an extra organization role.
+- A token request that the rate limit refused is let in after the time in `Retry-After`. The time was up to one second too short.
 - **Python SDK, breaking:** `introspect()` raises `IntrospectionError` when the endpoint cannot be reached or its answer is not valid. Code that caught `httpx`, JSON or `pydantic` errors there must catch `IntrospectionError`; the first error is in `.cause`. (#1212)
 - **Go SDK:** concurrent calls share one discovery or JWKS fetch, and a call returns when its context ends. (#1139)
 - An application can change to the device code grant without redirect URIs, in `hearth.yaml` and through the admin API. An update that leaves an application without a redirect URI is refused, unless it also has the device code, client credentials or JWT bearer grant. In `hearth.yaml` every application with the authorization code grant needs one. (#1144)

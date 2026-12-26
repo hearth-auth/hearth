@@ -1021,7 +1021,10 @@ async fn a_token_from_a_node_that_runs_ahead_stays_dead_after_a_reactivation() {
     let (status, body) = f.token(&wrong).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
 
-    clock.advance(51 * SECOND);
+    clock.advance(50 * SECOND);
+    let (status, body) = f.token(&sign_in).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    clock.advance(SECOND);
     let (status, own) = f.sign_in(&login, Some("docs:read")).await;
     assert_eq!(status, StatusCode::OK, "{own}");
     let (status, delegated) = f.exchange(&login, &subject).await;
