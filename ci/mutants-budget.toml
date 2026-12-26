@@ -314,6 +314,7 @@ tests = [
     "embedded_scope_narrowing",
 ]
 shards = 16
+survivors = 214
 
 [modules.sessions]
 night = "weekday-b"
@@ -347,6 +348,7 @@ tests = [
     "session_lifetimes",
 ]
 shards = 7
+survivors = 98
 
 [modules.rbac-resolver]
 night = "weekday-b"
@@ -388,6 +390,7 @@ tests = [
     "ga3_demotion_ceiling",
 ]
 shards = 9
+survivors = 211
 
 [modules.permission-check]
 night = "weekday-b"
@@ -553,7 +556,8 @@ tests = [
     "cluster_peer_message_size",
     "cluster_three_node_control_coherence",
 ]
-shards = 30
+shards = 22
+survivors = 228
 
 [modules.audit]
 night = "sunday-b"
@@ -574,9 +578,10 @@ tests = [
     "store_format_fixture",
 ]
 shards = 8
+survivors = 130
 
 [modules.config-reconcile]
-night = "saturday-a"
+night = "weekday-a"
 files = [
     "src/config/abuse.rs",
     "src/config/custom_css.rs",
@@ -603,6 +608,7 @@ tests = [
     "yaml_managed_client_credentials",
 ]
 shards = 5
+survivors = 143
 
 [modules.config-settings]
 night = "sunday-b"
@@ -633,3 +639,4 @@ tests = [
     "reconcile_seed_users",
 ]
 shards = 14
+survivors = 368
