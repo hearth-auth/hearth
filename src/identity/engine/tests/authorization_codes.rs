@@ -582,3 +582,27 @@ fn a_request_without_any_csrf_protection_is_refused() {
         "a request with no state, nonce or PKCE must be refused, got: {result:?}"
     );
 }
+
+#[test]
+fn a_code_ends_when_its_app_gives_up_the_address_it_was_sent_to() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    let client = register_test_client(&engine, &realm);
+    let user = create_test_user(&engine, &realm);
+    let code = mint_test_code(&engine, &realm, &client, &user);
+    engine
+        .update_client(
+            &realm,
+            client.client_id(),
+            &crate::identity::UpdateClientRequest {
+                redirect_uris: Some(vec!["https://new.example.com/callback".to_string()]),
+                ..crate::identity::UpdateClientRequest::default()
+            },
+        )
+        .expect("move the app");
+    let exchanged = engine.exchange_authorization_code(&realm, &test_code_exchange(&client, &code));
+    assert!(
+        matches!(exchanged, Err(IdentityError::InvalidAuthorizationCode)),
+        "{exchanged:?}"
+    );
+}

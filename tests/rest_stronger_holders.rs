@@ -281,6 +281,31 @@ async fn a_role_edit_never_takes_a_stronger_holder_over_a_token_limit() {
 }
 
 #[tokio::test]
+async fn one_permission_added_to_a_role_never_locks_a_stronger_holder_out() {
+    let f = Fixture::new().await;
+    let rbac = f.h.rbac();
+    let resolved = || rbac.resolve_permissions(&f.stronger, &f.realm, None, None);
+    let held = resolved().expect("resolve").permissions.len();
+    f.assign(&f.stronger, &f.role("wide", 100 - held));
+    assert_eq!(resolved().expect("at the limit").permissions.len(), 100);
+    let edited = f.role("edited", 0);
+    f.assign(&f.stronger, &edited);
+    let ordinary = f.role("ordinary", 0);
+    f.assign(&f.plain, &ordinary);
+
+    let body = json!({"permissions": ["docs.p0"]});
+    for (role, expected) in [
+        (&edited, StatusCode::FORBIDDEN),
+        (&ordinary, StatusCode::OK),
+    ] {
+        let uri = format!("/admin/roles/{}", role.as_uuid());
+        let (status, answer) = f.call("PATCH", &uri, &f.sub, &body).await;
+        assert_eq!(status, expected, "{uri}: {answer}");
+    }
+    resolved().expect("the stronger admin still gets tokens");
+}
+
+#[tokio::test]
 async fn a_sub_admin_can_take_roles_from_an_ordinary_user_who_has_too_many() {
     let f = Fixture::new().await;
     let roles: Vec<RoleId> = (0..51).map(|n| f.role(&format!("r-{n:02}"), 0)).collect();

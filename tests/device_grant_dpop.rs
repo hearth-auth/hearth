@@ -145,6 +145,30 @@ async fn device_poll_with_dpop_binds_the_token_pair() {
 }
 
 #[tokio::test]
+async fn the_id_token_of_a_device_is_for_its_app_and_opens_nothing() {
+    let fx = fixture(common::TestHarness::in_process().await.unwrap());
+    let client = fx.device_client(false);
+    let code = fx.approved_device_code(&client);
+    let identity = fx.h.identity();
+    let resp = identity
+        .poll_device_token(&fx.realm, &code, &client, Some(JKT), None)
+        .expect("poll");
+    let id_token = decode_claims(resp.id_token());
+    let app = identity
+        .get_client(&fx.realm, &client)
+        .expect("lookup")
+        .expect("client");
+    assert_eq!(id_token["aud"], app.issued_client_id());
+    assert_eq!(id_token["token_type"], "id_token");
+    assert_eq!(id_token["cnf"], serde_json::Value::Null);
+    let opened = identity.validate_token(&fx.realm, resp.id_token());
+    assert!(
+        matches!(opened, Err(hearth::identity::IdentityError::InvalidToken)),
+        "{opened:?}"
+    );
+}
+
+#[tokio::test]
 async fn device_bound_refresh_token_rotates_only_with_the_same_key() {
     let fx = fixture(common::TestHarness::in_process().await.unwrap());
     let client = fx.device_client(false);

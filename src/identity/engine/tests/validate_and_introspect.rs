@@ -975,3 +975,58 @@ fn decide_refuses_a_not_yet_valid_token() {
         "a token whose nbf has not arrived must not authorize"
     );
 }
+
+#[test]
+fn a_token_for_a_removed_resource_stays_dead_when_the_resource_returns() {
+    let (_dir, engine, clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    let user = create_test_user(&engine, &realm);
+    let session = engine
+        .create_session(&realm, user.id(), &SessionContext::default())
+        .expect("session");
+    let register = |address: &str| {
+        engine
+            .register_protected_resource(
+                &realm,
+                &crate::identity::RegisterProtectedResourceRequest {
+                    resource_uri: address.to_string(),
+                    display_name: "API".to_string(),
+                    scopes: vec![],
+                    required_claims: vec![],
+                    introspection_client_id: None,
+                },
+            )
+            .expect("resource")
+            .id
+    };
+    let token = |address: &str| {
+        let ctx = TokenIssuanceContext {
+            resource: Some(crate::core::Uri::try_from(address.to_string()).expect("uri")),
+            ..TokenIssuanceContext::default()
+        };
+        engine
+            .issue_tokens_with_context(&realm, user.id(), session.id(), &ctx)
+            .expect("tokens")
+            .access_token()
+            .to_string()
+    };
+    let works = |token: &str| match engine.validate_resource_token(&realm, token) {
+        Ok(_) => true,
+        Err(IdentityError::InvalidToken) => false,
+        Err(other) => panic!("{other:?}"),
+    };
+    let (api, other) = ("https://api.example.com", "https://files.example.com");
+    let resource = register(api);
+    register(other);
+    let (old, of_other) = (token(api), token(other));
+    assert!(works(&old) && works(&of_other), "before the removal");
+
+    engine
+        .delete_protected_resource(&realm, &resource)
+        .expect("remove");
+    register(api);
+    clock.advance(1_000_000);
+    assert!(!works(&old), "the token of before the removal");
+    assert!(works(&of_other), "the token of the other resource");
+    assert!(works(&token(api)), "a token of after the return");
+}

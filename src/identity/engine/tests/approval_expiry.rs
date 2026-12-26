@@ -107,3 +107,48 @@ fn an_approval_from_before_a_suspension_authorizes_no_call() {
         assert_eq!(called.is_ok(), !suspended, "{called:?}");
     }
 }
+
+#[test]
+fn an_approval_opens_the_tool_until_its_last_second_only() {
+    for (seconds_later, usable) in [(299, true), (300, false), (301, false)] {
+        let (_dir, engine, clock) = setup_engine();
+        clock.advance(1_000_000_000);
+        let realm = create_test_realm(&engine);
+        let user = deployer(&engine, &realm);
+        let agent = agent_of(&engine, &realm, &user);
+        let delegated = || {
+            let now = clock.now().as_micros() / 1_000_000;
+            delegated_claims(&realm, &user, &agent, now)
+        };
+        let input = crate::identity::CreateApprovalRequestInput {
+            call: deploy_call(),
+            context: None,
+            expires_in_secs: None,
+        };
+        let id = engine
+            .create_approval_request(&realm, &delegated(), &input)
+            .unwrap()
+            .request_id;
+        engine
+            .approve_approval_request(&realm, &id, &some_agent_admin(), Some(300))
+            .unwrap();
+        let capability = || {
+            engine
+                .get_approval_request_of_agent(&realm, &agent, &id)
+                .unwrap()
+                .1
+        };
+        let token = capability().expect("a capability token").token;
+
+        clock.advance(seconds_later * 1_000_000);
+        assert_eq!(capability().is_some(), usable, "after {seconds_later} s");
+        let called = engine.authorize_approved_call(&realm, &delegated(), &token, &deploy_call());
+        match called {
+            Ok(by) => assert!(usable && by == agent, "after {seconds_later} s"),
+            Err(IdentityError::ToolApprovalRequired { .. }) => {
+                assert!(!usable, "after {seconds_later} s");
+            }
+            Err(other) => panic!("after {seconds_later} s: {other:?}"),
+        }
+    }
+}

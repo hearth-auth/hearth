@@ -593,3 +593,73 @@ fn grants_admin_permission_requires_superuser_or_the_named_permission() {
     ));
     assert!(!grants_admin_permission(&[], "hearth.users.admin"));
 }
+
+const SECOND: i64 = 1_000_000;
+const START: i64 = 1_700_000_000 * SECOND;
+
+#[test]
+fn an_admin_who_hit_the_limit_waits_the_whole_minute() {
+    let limiter = AdminRateLimiter::with_limit(1);
+    let u = user();
+    assert_eq!(limiter.check(&u, START), RateLimitOutcome::Allowed);
+    for later in [59 * SECOND, 60 * SECOND] {
+        assert_eq!(
+            limiter.check(&u, START + later),
+            RateLimitOutcome::Exceeded,
+            "{later} micros into the window"
+        );
+    }
+    assert_eq!(
+        limiter.check(&u, START + 60 * SECOND + 1),
+        RateLimitOutcome::Allowed
+    );
+}
+
+#[test]
+fn an_exporter_who_hit_the_limit_waits_the_whole_hour() {
+    let limiter = ExportRateLimiter::with_limit(1);
+    let u = user();
+    assert_eq!(limiter.check(&u, START), ExportRateLimitOutcome::Allowed);
+    assert_eq!(
+        limiter.check(&u, START + 3_599 * SECOND),
+        ExportRateLimitOutcome::Exceeded
+    );
+    assert_eq!(
+        limiter.check(&u, START + 3_600 * SECOND + 1),
+        ExportRateLimitOutcome::Allowed
+    );
+}
+
+#[test]
+fn a_refused_token_request_learns_the_seconds_left_in_the_minute() {
+    let limiter = TokenRateLimiter::with_limit(1);
+    let (r, c) = (realm(), client());
+    assert_eq!(limiter.check(&r, &c, START), TokenRateLimitOutcome::Allowed);
+    assert_eq!(
+        limiter.check(&r, &c, START + 15 * SECOND),
+        TokenRateLimitOutcome::Exceeded {
+            retry_after_secs: 45
+        }
+    );
+}
+
+#[test]
+fn a_token_request_given_back_is_not_counted() {
+    let limiter = TokenRateLimiter::with_limit(1);
+    let r = realm();
+    assert_eq!(
+        limiter.check_bucket(&r, "app", START),
+        TokenRateLimitOutcome::Allowed
+    );
+    limiter.give_back(&r, "app");
+    assert_eq!(
+        limiter.check_bucket(&r, "app", START),
+        TokenRateLimitOutcome::Allowed
+    );
+    assert_eq!(
+        limiter.check_bucket(&r, "app", START),
+        TokenRateLimitOutcome::Exceeded {
+            retry_after_secs: 60
+        }
+    );
+}
