@@ -10,7 +10,7 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
 #[export_name = "_rjem_malloc_conf"]
-pub static MALLOC_CONF: &[u8] = b"tcache_max:4096\0";
+pub static MALLOC_CONF: &[u8] = b"tcache_max:4096,narenas_ratio:1\0";
 
 #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
 pub(crate) fn jemalloc_stats() -> Option<hearth::metrics::AllocatorStats> {
@@ -214,6 +214,32 @@ mod tests {
 
     #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
     #[test]
+    fn jemalloc_has_one_arena_per_core() {
+        let mut arenas: libc::c_uint = 0;
+        let mut len = std::mem::size_of::<libc::c_uint>();
+        // SAFETY: `opt.narenas` is an `unsigned` control. `arenas` and `len` are
+        // live and writable, and `len` holds the size of `arenas`. No new value
+        // is written (null pointer, length 0).
+        let read = unsafe {
+            tikv_jemalloc_sys::mallctl(
+                c"opt.narenas".as_ptr(),
+                (&raw mut arenas).cast(),
+                &raw mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(read, 0, "jemalloc refused to give opt.narenas");
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        assert_eq!(
+            usize::try_from(arenas),
+            Ok(cores),
+            "each arena keeps address space and records that it never gives back"
+        );
+    }
+
+    #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
+    #[test]
     fn jemalloc_stats_follow_a_live_allocation() {
         const BLOCK: u64 = 64 << 20;
         const SLACK: u64 = 1 << 20;
@@ -327,10 +353,32 @@ mod tests {
         heaps
     }
 
+    #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
+    fn stop_jemalloc_background_threads() {
+        let mut on = false;
+        // SAFETY: `background_thread` is a `bool` control and the new value points
+        // at a live `bool` of that size. No old value is read (null pointers).
+        let stopped = unsafe {
+            tikv_jemalloc_sys::mallctl(
+                c"background_thread".as_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                (&raw mut on).cast(),
+                std::mem::size_of::<bool>(),
+            )
+        };
+        assert_eq!(
+            stopped, 0,
+            "jemalloc refused to stop its background threads"
+        );
+    }
+
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     #[test]
     fn capped_malloc_arenas_bound_the_heaps_threads_allocate_from() {
         const THREADS: usize = 8;
+        #[cfg(not(any(target_env = "msvc", hearth_system_allocator)))]
+        stop_jemalloc_background_threads();
         assert!(
             limit_malloc_arenas(2),
             "mallopt(M_ARENA_MAX) refused the cap"

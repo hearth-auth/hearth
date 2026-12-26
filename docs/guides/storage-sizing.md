@@ -130,6 +130,12 @@ background thread returns freed pages to the system a few seconds after they
 are freed. So resident memory follows the live data more closely, also after
 a load peak.
 
+jemalloc shares its memory between arenas. Each arena keeps the address space
+that it has used once, and its own records and free pages. Hearth uses one arena
+per core, not jemalloc's default of four, so that this part stays small and stops
+growing sooner. To choose another number, set `_RJEM_MALLOC_CONF`, for example
+`_RJEM_MALLOC_CONF=narenas_ratio:4`.
+
 ### glibc arenas (Linux)
 
 glibc still serves the C libraries that Hearth links, such as zstd. glibc keeps
