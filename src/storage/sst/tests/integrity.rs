@@ -431,3 +431,93 @@ fn a_footer_cut_at_any_length_is_a_clean_error() {
         );
     }
 }
+
+#[test]
+fn a_v2_file_cut_inside_its_filter_is_a_clean_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("v2.sst");
+    let (dek, enc) = test_encryption_context();
+    let open = |plaintext: &[u8]| {
+        write_v2_plaintext(&path, plaintext, 0, 1, &dek, &enc);
+        SstReader::open(&path, 1, &dek)
+    };
+    let filter = [&8u32.to_le_bytes()[..], &[3], &[0xAA; 8]].concat();
+    for whole in [&[0; 4][..], &filter] {
+        let reader = open(whole).expect("a file without rows");
+        assert_eq!(reader.iter_all().expect("rows"), []);
+    }
+    for len in 0..filter.len() {
+        let cut = open(&filter[..len]);
+        assert!(
+            matches!(cut, Err(StorageError::InvalidSstFormat { .. })),
+            "{len} bytes: {cut:?}"
+        );
+    }
+}
+
+#[test]
+fn a_footer_that_points_outside_the_file_is_refused_at_the_start() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("footer.sst");
+    let (dek, enc) = test_encryption_context();
+    let entries = fixed_entries(&RealmId::generate(), 3);
+    SstWriter::write_sst(&path, &entries, 1, &dek, &enc).expect("write");
+    let raw = std::fs::read(&path).expect("read");
+    let trailer = raw.len() - TRAILER_SIZE;
+    let footer_at = u64::from_le_bytes(raw[trailer..trailer + 8].try_into().expect("offset"));
+    let blocks_end = at(footer_at);
+    let refused = |bytes: &[u8], what: &str| {
+        std::fs::write(&path, bytes).expect("rewrite");
+        let opened = SstReader::open(&path, 1, &dek);
+        assert!(
+            matches!(opened, Err(StorageError::InvalidSstFormat { .. })),
+            "{what}: {opened:?}"
+        );
+    };
+
+    let mut long = raw.clone();
+    let to_the_end = u32::try_from(raw.len() - blocks_end).expect("length");
+    for more in [0, 1] {
+        long[trailer + 8..].copy_from_slice(&(to_the_end + more).to_le_bytes());
+        refused(&long, "a footer over the trailer");
+    }
+
+    let nonce = block_nonce(1, SST_FOOTER_BLOCK_INDEX);
+    let footer = encryption::decrypt_section(&raw[blocks_end..trailer], &dek, &nonce, &nonce)
+        .expect("decrypt");
+    let (_, handle_at) = read_footer_key(&footer, 12).expect("the first key");
+    let handle = BlockHandle::read(&footer, handle_at).expect("the first handle");
+    for (what, wrong) in [
+        (
+            "in the header",
+            BlockHandle {
+                file_offset: 0,
+                ..handle
+            },
+        ),
+        (
+            "past the blocks",
+            BlockHandle {
+                file_offset: footer_at,
+                ..handle
+            },
+        ),
+        (
+            "with the nonce of the footer",
+            BlockHandle {
+                ordinal: SST_FOOTER_BLOCK_INDEX,
+                ..handle
+            },
+        ),
+    ] {
+        let mut written = Vec::new();
+        wrong.write(&mut written);
+        let mut footer = footer.clone();
+        footer[handle_at..handle_at + HANDLE_BYTES].copy_from_slice(&written);
+        let sealed = encryption::encrypt_section(&footer, &dek, &nonce, &nonce).expect("encrypt");
+        let mut bytes = raw.clone();
+        bytes[blocks_end..trailer].copy_from_slice(&sealed);
+        bytes[8..12].copy_from_slice(&crc32fast::hash(&sealed).to_le_bytes());
+        refused(&bytes, what);
+    }
+}

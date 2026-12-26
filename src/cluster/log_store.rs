@@ -703,11 +703,14 @@ mod tests {
             &mut store,
             &[make_entry(1, 1), make_entry(1, 2), make_entry(1, 3)],
         );
+        let cuts = store.cuts();
 
         store
             .truncate(LogId::new(openraft::CommittedLeaderId::new(1, 0), 2))
             .await
             .unwrap();
+
+        assert_eq!(cuts.load(Ordering::SeqCst), 1);
 
         let got = store.try_get_log_entries(1u64..=3u64).await.unwrap();
         assert_eq!(got.len(), 1, "only index 1 should remain");

@@ -527,6 +527,15 @@ fn size_tracking_accounts_for_updates() {
         size_after_small < size_after_large,
         "size should decrease on smaller update: {size_after_small} vs {size_after_large}"
     );
+
+    for len in [10, 50] {
+        mt.put(&realm, b"key1", &vec![0; len]).expect("overwrite");
+        let written_once = Memtable::new(MemtableConfig::default());
+        written_once
+            .put(&realm, b"key1", &vec![0; len])
+            .expect("put");
+        assert_eq!(mt.approximate_size(), written_once.approximate_size());
+    }
 }
 
 #[test]
@@ -571,6 +580,20 @@ fn iter_realm_range_returns_only_the_window() {
             (b"c".to_vec(), MemtableValue::Data(b"v".to_vec())),
         ]
     );
+    let keys = vec![
+        (b"b".to_vec(), true),
+        (b"ba".to_vec(), false),
+        (b"c".to_vec(), true),
+    ];
+    assert_eq!(mt.iter_realm_range_keys(&realm, b"b", b"d"), keys);
+    let maps = mt.maps();
+    let mut cursor = MemtableKeyCursor::new(&maps.active, &realm, b"b", b"d");
+    let mut walked = Vec::new();
+    while let Some((key, alive)) = cursor.current() {
+        walked.push((key.to_vec(), alive));
+        cursor.advance().expect("advance");
+    }
+    assert_eq!(walked, keys);
     assert_eq!(mt.iter_realm_range(&realm, b"b", b"b"), vec![]);
     assert_eq!(mt.iter_realm_range(&realm, b"x", b"z"), vec![]);
 }

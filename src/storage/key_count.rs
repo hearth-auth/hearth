@@ -589,6 +589,16 @@ mod tests {
         assert_eq!(deleted.expect("read"), None, "a deleted user came back");
         assert_eq!(count(), 1);
 
+        let row = |operation| BatchEntry {
+            operation,
+            key: b"not counted".to_vec(),
+            value: b"v".to_vec(),
+        };
+        let payload = encode_batch_payload(&[row(WalOperation::Put), row(WalOperation::Delete)]);
+        replay(WalOperation::Batch, Vec::new(), payload.expect("encode"));
+        let deleted = current_value(&memtable, &ssts, &realm, b"not counted");
+        assert_eq!(deleted.expect("read"), None, "a deleted row came back");
+
         let counter = counter_key(USER_RECORD_KEY_PREFIX);
         replay(
             WalOperation::Put,

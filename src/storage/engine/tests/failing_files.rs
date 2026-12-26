@@ -28,6 +28,7 @@ fn a_file_that_cannot_be_read_is_not_a_missing_file() {
         ("FORMAT", None),
         ("MANIFEST", None),
         ("hearth.wal", None),
+        ("000001.sst", None),
         ("MANIFEST", Some("hearth-store-format 6\n")),
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
