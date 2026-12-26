@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use hearth::core::RealmId;
-use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine, StorageError};
 
 fn open_engine(dir: &std::path::Path) -> Arc<dyn StorageEngine> {
     Arc::new(
@@ -149,4 +149,63 @@ fn encrypted_data_survives_crash_recovery() {
             "deletion must also survive recovery (tombstone replayed)"
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+fn refuse_every_sync_of_this_thread() {
+    use libc::{sock_filter, SECCOMP_RET_ALLOW, SECCOMP_RET_ERRNO};
+
+    let step = |code: u32, jt: u8, jf: u8, k: u32| sock_filter {
+        code: u16::try_from(code).expect("a BPF code"),
+        jt,
+        jf,
+        k,
+    };
+    let number = |call: libc::c_long| u32::try_from(call).expect("a system call number");
+    let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+    let is_equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    let answer = libc::BPF_RET | libc::BPF_K;
+    let eio = u32::try_from(libc::EIO).expect("an error number");
+    let mut filter = [
+        step(load, 0, 0, 0),
+        step(is_equal, 1, 0, number(libc::SYS_fsync)),
+        step(is_equal, 0, 1, number(libc::SYS_fdatasync)),
+        step(answer, 0, 0, SECCOMP_RET_ERRNO | eio),
+        step(answer, 0, 0, SECCOMP_RET_ALLOW),
+    ];
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).expect("five steps"),
+        filter: filter.as_mut_ptr(),
+    };
+    // SAFETY: `program` points at `filter`, which lives until the call returns, and the
+    // kernel copies it. The filter holds for this thread only and changes no memory.
+    let installed = unsafe {
+        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+            && libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program) == 0
+    };
+    assert!(installed, "{}", std::io::Error::last_os_error());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_is_acknowledged_only_after_the_kernel_has_synced_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut config = StorageConfig::production(dir.path().to_path_buf(), 1 << 20, 1 << 20, 100);
+    config.dev_mode = true;
+    let engine = EmbeddedStorageEngine::open(config).expect("open");
+    let realm = RealmId::generate();
+    engine.put(&realm, b"synced", b"v").expect("put");
+
+    let refused = std::thread::scope(|scope| {
+        let write = scope.spawn(|| {
+            refuse_every_sync_of_this_thread();
+            engine.put(&realm, b"not synced", b"v")
+        });
+        write.join().expect("the writer")
+    });
+
+    assert!(
+        matches!(&refused, Err(StorageError::Io(e)) if e.to_string().contains("os error 5")),
+        "{refused:?}"
+    );
 }

@@ -471,4 +471,27 @@ mod tests {
              security.key_encryption_key in hearth.yaml or the HEARTH_KEK environment variable"
         );
     }
+
+    #[test]
+    fn an_envelope_cut_at_any_length_is_too_short_or_plain_bytes() {
+        let kek = fixed_kek();
+        let empty = wrap_key(b"", Some(&kek)).expect("wrap");
+        assert_eq!(
+            unwrap_key(&empty, Some(&kek))
+                .expect("the shortest envelope")
+                .len(),
+            0
+        );
+        for len in 0..empty.len() {
+            let opened = unwrap_key(&empty[..len], Some(&kek));
+            if len < MAGIC.len() {
+                assert_eq!(opened.expect("no envelope").as_slice(), &empty[..len]);
+            } else {
+                assert!(
+                    matches!(opened, Err(KeyEnvelopeError::TooShort)),
+                    "{len} bytes: {opened:?}"
+                );
+            }
+        }
+    }
 }

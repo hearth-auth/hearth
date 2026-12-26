@@ -218,6 +218,7 @@ fn production_config_always_fsyncs() {
         SyncMode::EveryWrite,
         "production() must always use SyncMode::EveryWrite"
     );
+    assert_eq!(cfg.tiered_config.hot_tier_capacity, 1000);
 }
 
 #[test]

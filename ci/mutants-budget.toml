@@ -488,6 +488,7 @@ lib_tests = ["storage"]
 test_packages = ["hearth-simulation"]
 tests = [
     "block_cache_memory",
+    "hot_tier_observability",
     "kek_rotation",
     "key_encryption_at_rest",
     "security_storage_boundary",

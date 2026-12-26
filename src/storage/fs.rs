@@ -239,4 +239,24 @@ mod tests {
         names.sort();
         assert_eq!(names, ["a", "b", "c"].map(|n| dir.path().join(n)));
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn every_sync_asks_the_kernel_and_returns_its_answer() {
+        let cannot_sync = Path::new("/dev/null");
+        let appended = RealFs.open_append(cannot_sync).expect("open");
+        let created = RealFs.create(cannot_sync).expect("create");
+        for (name, answer) in [
+            ("sync_all", appended.sync_all()),
+            ("sync_data", appended.sync_data()),
+            ("sync_all of a new file", created.sync_all()),
+            ("sync_dir", RealFs.sync_dir(cannot_sync)),
+        ] {
+            assert_eq!(
+                answer.map_err(|e| e.raw_os_error()),
+                Err(Some(libc::EINVAL)),
+                "{name}: the kernel refuses to sync this device, so an Ok was never asked for"
+            );
+        }
+    }
 }

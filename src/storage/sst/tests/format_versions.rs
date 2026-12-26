@@ -218,6 +218,15 @@ fn v1_and_v2_legacy_files_still_read() {
             3,
             "{name}: iter_all"
         );
+        let expected: Vec<_> = entries
+            .iter()
+            .map(|(key, value)| (key.key().to_vec(), value.clone()))
+            .collect();
+        assert_eq!(
+            reader.range_scan(&realm, b"a", b"z").expect("range_scan"),
+            expected,
+            "{name}: range_scan"
+        );
     }
 }
 

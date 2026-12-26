@@ -187,7 +187,10 @@ fn write_v2_manual(
         SstWriter::serialize_entry(&mut payload, k, v).expect("serialize");
     }
     let mut plaintext = Vec::new();
-    plaintext.extend_from_slice(&0u32.to_le_bytes());
+    let filter = BloomFilter::build(entries);
+    let filter_len = u32::try_from(filter.bits.len()).expect("filter length fits u32");
+    plaintext.extend_from_slice(&filter_len.to_le_bytes());
+    plaintext.extend_from_slice(&filter.encode());
     plaintext.extend_from_slice(&payload);
     let crc = crc32fast::hash(&plaintext);
     let nonce = counter_nonce(sst_number);

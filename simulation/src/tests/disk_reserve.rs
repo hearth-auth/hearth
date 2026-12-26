@@ -105,6 +105,7 @@ fn a_full_volume_takes_deletes_and_flushes_and_opens_again_without_a_restart() {
     volume.a_second_passes();
     let refused = volume.store.put(&realm, b"new", b"row");
     assert!(matches!(refused, Err(StorageError::DiskFull)));
+    assert!(volume.engine.is_disk_full());
 
     volume.engine.flush_memtable().expect("flush");
     volume.engine.compact_ssts(1).expect("compaction");

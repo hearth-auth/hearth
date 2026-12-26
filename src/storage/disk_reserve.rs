@@ -201,7 +201,61 @@ mod tests {
         let outer = ending_access();
         drop(ending_access());
         assert!(is_ending_access());
+        assert!(!with_ending_access(false, is_ending_access));
+        assert!(is_ending_access());
         drop(outer);
         assert!(!is_ending_access());
+    }
+
+    #[test]
+    fn what_ends_access_keeps_three_quarters_of_the_reserve() {
+        let fs = crate::cluster::test_fs::TestFs::new();
+        let clock = crate::core::FakeClock::new(crate::core::Timestamp::from_micros(0));
+        let reserve = DiskReserve::new(400);
+        let dir = Path::new("/");
+        let metric = || crate::metrics::metrics().storage_disk_full.get();
+        for (available, full, quarter_used) in [
+            (400, false, false),
+            (399, true, false),
+            (300, true, false),
+            (299, true, true),
+            (400, false, false),
+        ] {
+            fs.set_space(available);
+            clock.advance(1_000_000);
+            assert_eq!(
+                (
+                    reserve.is_full(&*fs, dir, &clock),
+                    reserve.is_a_quarter_used(&*fs, dir, &clock),
+                    metric(),
+                ),
+                (full, quarter_used, i64::from(full)),
+                "{available} bytes free"
+            );
+        }
+
+        fs.set_space(0);
+        clock.advance(999_999);
+        assert!(!reserve.is_full(&*fs, dir, &clock), "one look a second");
+        clock.advance(1);
+        assert!(reserve.is_full(&*fs, dir, &clock));
+    }
+
+    #[test]
+    fn only_a_shorter_list_without_new_entries_takes_away() {
+        for (new, held, expected) in [
+            (Some(vec![1]), vec![1, 2], true),
+            (Some(vec![]), vec![1], true),
+            (Some(vec![3]), vec![1, 2], false),
+            (Some(vec![1, 2]), vec![1, 2], false),
+            (Some(vec![1, 2, 2]), vec![1, 2], false),
+            (None, vec![1, 2], false),
+        ] {
+            assert_eq!(
+                takes_away(new.as_ref(), &held),
+                expected,
+                "{new:?} over {held:?}"
+            );
+        }
     }
 }

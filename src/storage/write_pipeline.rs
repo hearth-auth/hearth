@@ -212,4 +212,24 @@ mod tests {
         let (key, value) = row(9);
         assert_eq!(store.get(&realm, &key).expect("get"), Some(value));
     }
+
+    #[test]
+    fn a_full_pipeline_says_so_and_a_dropped_one_has_synced_its_records() {
+        let (_dir, store) = durable_store();
+        let realm = RealmId::generate();
+        let before = store.wal_sync_count();
+        {
+            let mut pipeline: WritePipeline<'_, usize, StorageError> =
+                WritePipeline::new(&store, &realm, |e| e);
+            for i in 0..WRITE_PIPELINE_DEPTH {
+                assert!(!pipeline.is_full(), "full after {i} records");
+                pipeline.push_rows(&[row(0)], i);
+            }
+            assert!(pipeline.is_full());
+        }
+        assert!(
+            store.wal_sync_count() > before,
+            "records of a dropped pipeline are not on the disk"
+        );
+    }
 }

@@ -356,3 +356,78 @@ fn truncated_v3_and_v4_files_are_clean_errors() {
 fn at(offset: u64) -> usize {
     usize::try_from(offset).expect("offset fits usize")
 }
+
+#[test]
+fn a_cut_header_another_kind_or_a_block_outside_the_data_is_a_clean_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("cut.sst");
+    let (dek, enc) = test_encryption_context();
+    let entries = fixed_entries(&RealmId::generate(), 3);
+    SstWriter::write_sst(&path, &entries, 1, &dek, &enc).expect("write");
+    let mut raw = std::fs::read(&path).expect("read");
+    let invalid = |bytes: &[u8], what: &str| {
+        std::fs::write(&path, bytes).expect("rewrite");
+        let opened = SstReader::open(&path, 1, &dek).map(|_| ());
+        let header = read_encryption_header(&path, &RealFs).map(|_| ());
+        for result in [opened, header] {
+            assert!(
+                matches!(result, Err(StorageError::InvalidSstFormat { .. })),
+                "{what}: {result:?}"
+            );
+        }
+    };
+    for len in 0..TOTAL_HEADER_SIZE {
+        invalid(&raw[..len], &format!("{len} bytes"));
+    }
+    raw[..4].copy_from_slice(b"HSS9");
+    invalid(&raw, "another magic");
+
+    SstWriter::write_sst(&path, &entries, 1, &dek, &enc).expect("write");
+    let reader = SstReader::open(&path, 1, &dek).expect("open");
+    let SstBody::Blocked(body) = &reader.body else {
+        panic!("expected a block-structured SST");
+    };
+    let blocks_end = u64::try_from(body.blocks_end).expect("offset");
+    for (file_offset, ciphertext_len) in [(0, 50), (blocks_end - 10, 100_000), (u64::MAX, 1)] {
+        let handle = BlockHandle {
+            file_offset,
+            ciphertext_len,
+            plaintext_len: 1,
+            ordinal: 77,
+        };
+        let loaded = body.load(handle, BlockKind::Data, 1, CacheUse::Bypass);
+        assert!(
+            matches!(loaded.map(drop), Err(StorageError::InvalidSstFormat { .. })),
+            "a block of {ciphertext_len} bytes at {file_offset}"
+        );
+    }
+}
+
+#[test]
+fn a_footer_cut_at_any_length_is_a_clean_error() {
+    for key in [&b"key"[..], b""] {
+        let key = CompositeKey::new(RealmId::generate(), key.to_vec());
+        let mut bytes = vec![0xEE];
+        write_footer_key(&mut bytes, &key).expect("write");
+        let read = read_footer_key(&bytes, 1).expect("the whole key");
+        assert_eq!(read, (key, bytes.len()));
+        for len in 1..bytes.len() {
+            read_footer_key(&bytes[..len], 1).expect_err("a cut key");
+        }
+    }
+
+    let footer = |filter: &[u8]| [&[0; 5][..], filter].concat();
+    let (_, _, none) = SstReader::parse_v3_footer(&footer(&[0; 4])).expect("no filter");
+    assert!(none.is_none());
+    let whole = footer(&[2, 0, 0, 0, 7, 0xAA, 0xBB]);
+    let (_, _, filter) = SstReader::parse_v3_footer(&whole).expect("a filter");
+    let filter = filter.expect("a filter");
+    assert_eq!((filter.k, filter.bits), (7, vec![0xAA, 0xBB]));
+    for len in 0..whole.len() {
+        let cut = SstReader::parse_v3_footer(&whole[..len]);
+        assert!(
+            matches!(cut, Err(StorageError::InvalidSstFormat { .. })),
+            "{len} bytes"
+        );
+    }
+}

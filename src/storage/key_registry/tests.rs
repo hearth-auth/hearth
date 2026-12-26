@@ -484,3 +484,12 @@ fn dev_mode_still_reuses_its_host_key_file() {
     let again = ready(KeyRegistry::load(dir.path(), true).expect("reload"));
     assert_eq!(newest(&again), first);
 }
+
+#[test]
+fn a_host_key_reads_the_same_in_capitals() {
+    let bytes: [u8; 32] = std::array::from_fn(|i| u8::try_from(i * 8 + 3).expect("a byte"));
+    let text = hex::encode(bytes);
+    assert_eq!(decode_hex(&text), Ok(bytes));
+    assert_eq!(decode_hex(&text.to_uppercase()), Ok(bytes));
+    assert_eq!(decode_hex(&text.replace('b', "g")), Err(()));
+}

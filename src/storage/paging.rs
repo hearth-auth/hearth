@@ -293,4 +293,133 @@ mod tests {
         assert_eq!(store.keys_walked.load(Ordering::SeqCst), 10);
         assert_eq!(store.count_prefix(&realm, b"", 0).expect("count"), 0);
     }
+
+    #[derive(Default)]
+    struct OnlyWhatIsRequired(std::sync::Mutex<BTreeMap<Vec<u8>, Vec<u8>>>);
+
+    impl StorageEngine for OnlyWhatIsRequired {
+        fn get(&self, _: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+            Ok(self.0.lock().expect("rows").get(key).cloned())
+        }
+
+        fn put(&self, _: &RealmId, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+            let mut rows = self.0.lock().expect("rows");
+            rows.insert(key.to_vec(), value.to_vec());
+            Ok(())
+        }
+
+        fn delete(&self, _: &RealmId, key: &[u8]) -> Result<(), StorageError> {
+            self.0.lock().expect("rows").remove(key);
+            Ok(())
+        }
+
+        fn scan(
+            &self,
+            _: &RealmId,
+            start: &[u8],
+            end: &[u8],
+        ) -> Result<Vec<ScanEntry>, StorageError> {
+            let rows = self.0.lock().expect("rows");
+            let window = rows.range(start.to_vec()..end.to_vec());
+            Ok(window
+                .map(|(key, value)| ScanEntry {
+                    key: key.clone(),
+                    value: value.clone(),
+                })
+                .collect())
+        }
+
+        fn list_realms(&self) -> Result<Vec<RealmId>, StorageError> {
+            Ok(Vec::new())
+        }
+
+        fn begin_snapshot_restore(&self, _: &str) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn complete_snapshot_restore(&self) -> Result<(), StorageError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_engine_with_only_the_required_methods_does_every_other_one() {
+        use crate::storage::{InTimeWrite, Precondition, RowWrite};
+
+        let store = OnlyWhatIsRequired::default();
+        let realm = RealmId::generate();
+        let row = |key: &str, value: &str| (key.as_bytes().to_vec(), value.as_bytes().to_vec());
+        let get = |key: &str| store.get_uncached(&realm, key.as_bytes()).expect("get");
+        let is = |value: &str| Some(value.as_bytes().to_vec());
+
+        store.put_node_local(&realm, b"a", b"1").expect("put");
+        store.put_batch(&realm, &[row("b", "2")]).expect("batch");
+        store
+            .write_batch(&realm, &[row("c", "3")], &[b"b".to_vec()])
+            .expect("write batch");
+        assert_eq!([get("a"), get("b"), get("c")], [is("1"), None, is("3")]);
+
+        let keys = store.scan_keys(&realm, b"a", b"z").expect("keys");
+        assert_eq!(keys, [b"a", b"c"]);
+        let mut walked = Vec::new();
+        store
+            .visit_keys(&realm, b"a", b"z", &mut |key| {
+                walked.push(key.to_vec());
+                ControlFlow::Continue(())
+            })
+            .expect("visit keys");
+        assert_eq!(walked, keys);
+        let mut values = Vec::new();
+        store
+            .visit_entries(&realm, b"a", b"z", &mut |_, value| {
+                values.push(value.to_vec());
+                ControlFlow::Continue(())
+            })
+            .expect("visit entries");
+        assert_eq!(values, [b"1", b"3"]);
+
+        store.delete_node_local(&realm, b"a").expect("delete");
+        let claim = |value| store.put_if_absent(&realm, b"a", value).expect("claim");
+        assert_eq!([claim(b"4"), claim(b"5")], [true, false]);
+        assert_eq!(get("a"), is("4"));
+        let guarded = |guard: &[u8]| {
+            let rows = [row("d", "6")];
+            let handle = store.enqueue_batch_if_absent(&realm, guard, b"g", &rows);
+            handle.expect("enqueue").is_some()
+        };
+        assert!(!guarded(b"a"));
+        assert_eq!(get("d"), None);
+        assert!(guarded(b"guard"));
+        assert_eq!([get("guard"), get("d")], [is("g"), is("6")]);
+
+        let head = |value: &str| Precondition::unchanged(b"a".to_vec(), value.as_bytes().to_vec());
+        let chained = |expected| {
+            let handle = store.enqueue_audit_batch(&realm, &head(expected), &[row("e", "7")]);
+            handle.expect("enqueue").is_some()
+        };
+        assert!(!chained("other"));
+        assert_eq!(get("e"), None);
+        assert!(chained("4"));
+        assert_eq!(get("e"), is("7"));
+
+        let puts = [row("f", "8")];
+        let rows = RowWrite {
+            puts: &puts,
+            ..RowWrite::default()
+        };
+        assert!(RowWrite::default().is_empty());
+        assert!(!rows.is_empty(), "a write without rows is skipped");
+        let in_time = |answer: bool| {
+            let written = store.write_batch_in_time(&realm, rows, &move || answer);
+            written.expect("write")
+        };
+        assert_eq!((in_time(false), get("f")), (InTimeWrite::TooLate, None));
+        assert_eq!((in_time(true), get("f")), (InTimeWrite::Written, is("8")));
+
+        let count = || store.increment_u64(&realm, b"n").expect("increment");
+        assert_eq!([count(), count(), count()], [1, 2, 3]);
+        assert!(!store.is_write_fenced());
+        assert!(!store.is_disk_full());
+        assert!(!store.is_a_quarter_of_the_disk_reserve_used());
+    }
 }
