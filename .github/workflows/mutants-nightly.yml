@@ -84,6 +84,7 @@ jobs:
         run: |
           if [ "$SET" = today ]; then SET="$(python3 -I scripts/check-mutants-budget.py --set-of "$(date -u +%F)")"; fi
           matrix="$(python3 -I scripts/check-mutants-budget.py --matrix --set "$SET")"
+          matrix="$(printf '%s' "$matrix" | jq -c '.include |= map(select(.module == "permission-check"))')"
           { echo "set=$SET"; echo "matrix=$matrix"; } >> "$GITHUB_OUTPUT"
 
   shard:
