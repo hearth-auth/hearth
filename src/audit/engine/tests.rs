@@ -1309,6 +1309,10 @@ fn events_without_any_other_row_of_their_chain_do_not_verify() {
             storage.delete(&realm_id, &row.key).expect("delete");
         }
     }
+    let marker = keys::chain_anchor_key(&realm_id);
+    let system = RealmId::system();
+    assert!(storage.get(&system, &marker).expect("get").is_some());
+    storage.delete(&system, &marker).expect("delete the marker");
 
     let engine = kek_engine(&storage);
     assert_eq!(engine.count_events(&realm_id).expect("count"), 2);
