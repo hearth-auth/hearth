@@ -337,3 +337,89 @@ fn a_realm_with_no_audit_chain_exports_no_material() {
         .expect("export chain material")
         .is_none());
 }
+
+#[tokio::test]
+async fn the_audit_page_gets_what_the_audit_log_holds() {
+    use hearth::audit::off_thread;
+
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let (engine, storage, _dir) = make_engine(Arc::clone(&clock) as Arc<dyn Clock>);
+    let engine = engine as Arc<dyn AuditEngine>;
+    let realm = RealmId::generate();
+    for n in 0..4 {
+        append(
+            &*engine,
+            &realm,
+            "alice",
+            AuditAction::UserCreated,
+            &n.to_string(),
+        );
+        clock.advance(1_000_000);
+    }
+    let intact = || off_thread::verify_integrity(&engine, realm.clone());
+
+    let found = off_thread::query(&engine, AuditQuery::for_realm(realm.clone())).await;
+    assert_eq!(found.expect("query").len(), 4);
+    let counted = off_thread::count_events(&engine, realm.clone()).await;
+    assert_eq!(counted.expect("count"), 4);
+    let cutoff = Timestamp::from_micros(3_000_000);
+    let pruned = off_thread::prune_before(&engine, realm.clone(), cutoff).await;
+    assert_eq!(pruned.expect("prune"), 2);
+    assert!(intact().await.expect("verify"));
+
+    let rows = storage
+        .scan(&realm, b"audit:evt:", b"audit:evt;")
+        .expect("scan");
+    let last = rows.last().expect("two events are left");
+    storage.delete(&realm, &last.key).expect("delete");
+    assert!(!intact().await.expect("verify after a deletion"));
+}
+
+#[test]
+fn every_changed_event_of_an_exported_log_is_counted_and_the_first_are_named() {
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let (engine, _storage, _dir) = make_engine(clock as Arc<dyn Clock>);
+    let realm = RealmId::generate();
+    for n in 0..204 {
+        append(
+            &*engine,
+            &realm,
+            "alice",
+            AuditAction::UserCreated,
+            &n.to_string(),
+        );
+    }
+    let mut events = Vec::new();
+    let exported = engine.export_events(&realm, &mut |event| {
+        events.push(event);
+        std::ops::ControlFlow::Continue(())
+    });
+    exported.expect("export");
+    let material = engine.export_chain_material(&realm).expect("material");
+    let material = material.expect("a chain");
+    let breaks_of = |events: &[hearth::audit::AuditEvent]| {
+        let mut verifier = material.verifier().expect("verifier");
+        let mut breaks = hearth::audit::ChainBreaks::default();
+        for event in events {
+            breaks.observe(&mut verifier, event);
+        }
+        breaks
+    };
+    let intact = breaks_of(&events);
+    assert!(intact.is_empty());
+    assert_eq!(intact.count(), 0);
+
+    for event in events.iter_mut().skip(1).step_by(2) {
+        event.actor = "mallory".to_string();
+    }
+    let breaks = breaks_of(&events);
+    assert!(!breaks.is_empty());
+    assert_eq!(breaks.count(), 102);
+    assert_eq!(breaks.listed().len(), 100);
+    let second = format!("event 2 ({})", events[1].id.as_uuid());
+    assert_eq!(breaks.listed()[0], second);
+    let shown = breaks.to_string();
+    assert!(shown.starts_with(&second) && shown.ends_with(" and 2 more"));
+    let one = breaks_of(&events[..2]);
+    assert_eq!(one.to_string(), second);
+}

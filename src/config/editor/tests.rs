@@ -181,3 +181,19 @@ fn a_url_with_a_hidden_user_is_checked_with_the_value_on_disk() {
     let message = issue.expect("the user part is not known").to_string();
     assert!(message.contains("observability.otlp.endpoint"), "{message}");
 }
+
+#[test]
+fn a_placeholder_inside_a_list_is_never_taken_as_a_value() {
+    let yaml = |secret: &str| {
+        format!(
+            "realms:\n  acme:\n    seed_users:\n      - email: a@example.com\n        \
+             display_name: Ann\n        password: '{secret}'\n"
+        )
+    };
+    let refused = Config::from_yaml_str_unchecked(&yaml(HIDDEN_SECRET));
+    let Err(ConfigError::ValidationError { field, .. }) = refused else {
+        panic!("the placeholder is not a password");
+    };
+    assert_eq!(field, "realms.acme.seed_users.0.password");
+    Config::from_yaml_str_unchecked(&yaml("long enough 1")).expect("a real password");
+}

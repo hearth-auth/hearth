@@ -483,6 +483,58 @@ mod tests {
     }
 
     #[test]
+    fn two_nodes_agree_only_when_every_strict_setting_and_the_pepper_fit() {
+        let agree = |a: &NodeSettings, b: &NodeSettings| {
+            let (a, b) = (a.keyed(CLUSTER), b.keyed(CLUSTER));
+            assert_eq!(a.agrees_with(&b), b.agrees_with(&a));
+            a.agrees_with(&b)
+        };
+        assert!(agree(&issuer(1), &issuer(1)));
+        assert!(!agree(&issuer(1), &issuer(2)), "another issuer");
+        let other_pepper = NodeSettings {
+            must_match: issuer(1).must_match,
+            ..pepper(2, &[2])
+        };
+        assert!(!agree(&issuer(1), &other_pepper), "an unreadable pepper");
+    }
+
+    #[test]
+    fn a_cluster_of_five_needs_three_that_agree() {
+        let nodes = [1, 2, 3, 4, 5].map(|id| (id, issuer(if id <= 2 { 2 } else { 1 })));
+        assert_eq!(not_ready(&nodes, &[1, 2, 3, 4, 5], Some(1)), [1, 2]);
+        let voters = Voters {
+            ids: BTreeSet::from([1, 2, 3, 4, 5]),
+            leader: None,
+        };
+        assert!(!voters.enough_answered(1, &BTreeSet::from([1, 2])));
+        assert!(voters.enough_answered(1, &BTreeSet::from([1, 2, 3])));
+    }
+
+    #[test]
+    fn a_node_is_ready_only_after_a_comparison_that_found_no_strict_difference() {
+        let comparison = Comparison::default();
+        assert_eq!(comparison.not_ready_reason(), None, "nothing to compare");
+        assert!(comparison.mine.set(issuer(1)).is_ok());
+        assert!(comparison.never_compared());
+        assert_eq!(comparison.not_ready_reason(), Some("config_not_compared"));
+        for (not_ready, named, reason) in [
+            (vec!["oidc.issuer"], vec![], Some("config_differs")),
+            (vec![], vec!["email.from"], None),
+            (vec![], vec![], None),
+        ] {
+            let set = |names: Vec<&str>| names.into_iter().map(str::to_string).collect();
+            let found = Differences {
+                not_ready: set(not_ready),
+                named: set(named),
+            };
+            comparison.set(found.clone());
+            assert!(!comparison.never_compared());
+            assert_eq!(comparison.found(), found);
+            assert_eq!(comparison.not_ready_reason(), reason, "{found:?}");
+        }
+    }
+
+    #[test]
     fn silence_is_no_agreement() {
         let voters = |leader| Voters {
             ids: BTreeSet::from([1, 2, 3]),

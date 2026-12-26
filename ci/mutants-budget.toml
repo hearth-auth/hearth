@@ -545,6 +545,7 @@ files = [
 lib_tests = ["cluster"]
 test_packages = ["hearth-simulation"]
 tests = [
+    "cluster_disk_reserve",
     "cluster_follower_write_forwarding",
     "cluster_grpc_loopback",
     "cluster_membership",
@@ -561,6 +562,7 @@ files = [
 ]
 lib_tests = ["audit"]
 tests = [
+    "admin_audit_ui",
     "audit",
     "audit_chain_coalescing",
     "audit_count_events_keys",
@@ -569,6 +571,7 @@ tests = [
     "audit_prune_batches",
     "audit_reversed_window",
     "audit_row_quota",
+    "store_format_fixture",
 ]
 shards = 8
 
@@ -584,13 +587,20 @@ files = [
 ]
 lib_tests = ["config"]
 tests = [
+    "abuse_backoff",
+    "config_absent_means_off",
+    "config_check_matches_apply",
     "config_fail_closed",
     "config_maximal_coverage",
     "config_snapshot",
     "config_unknown_fields",
+    "consent_binding",
     "realm_reconciliation",
     "rbac_reconcile",
     "reconcile_seed_users",
+    "seed_user_outage",
+    "serve_applies_every_realm",
+    "yaml_managed_client_credentials",
 ]
 shards = 5
 
@@ -611,9 +621,12 @@ files = [
 ]
 lib_tests = ["config"]
 tests = [
+    "cli_config",
     "config_fail_closed",
     "config_maximal_coverage",
+    "config_settings_home",
     "config_snapshot",
+    "config_strict_check",
     "config_unknown_fields",
     "realm_reconciliation",
     "rbac_reconcile",
