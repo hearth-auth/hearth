@@ -102,7 +102,9 @@ impl IncomingRpcDispatch for FakeDispatch {
         FirstStart::Over
     }
 
-    fn lost_its_store(&self, _: u64) {}
+    fn lost_its_store(&self, peer: u64) {
+        panic!("a refusal of node {peer} for another reason ends this node");
+    }
 
     async fn adopt_cluster_id(
         &self,

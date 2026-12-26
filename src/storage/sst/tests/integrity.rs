@@ -433,21 +433,32 @@ fn a_footer_cut_at_any_length_is_a_clean_error() {
 }
 
 #[test]
-fn a_v2_file_cut_inside_its_filter_is_a_clean_error() {
+fn a_v2_file_reads_without_a_filter_and_not_with_a_cut_one() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("v2.sst");
     let (dek, enc) = test_encryption_context();
-    let open = |plaintext: &[u8]| {
-        write_v2_plaintext(&path, plaintext, 0, 1, &dek, &enc);
+    let open = |plaintext: &[u8], count| {
+        write_v2_plaintext(&path, plaintext, count, 1, &dek, &enc);
         SstReader::open(&path, 1, &dek)
     };
     let filter = [&8u32.to_le_bytes()[..], &[3], &[0xAA; 8]].concat();
     for whole in [&[0; 4][..], &filter] {
-        let reader = open(whole).expect("a file without rows");
+        let reader = open(whole, 0).expect("a file without rows");
         assert_eq!(reader.iter_all().expect("rows"), []);
     }
+    let rows = fixed_entries(&RealmId::generate(), 3);
+    let mut without_a_filter = vec![0; 4];
+    for (key, value) in &rows {
+        SstWriter::serialize_entry(&mut without_a_filter, key, value).expect("serialize");
+    }
+    let reader = open(&without_a_filter, 3).expect("a file without a filter");
+    assert!(reader.bloom_filter.is_none());
+    for (key, value) in &rows {
+        let found = reader.get(key.realm_id(), key.key()).expect("get");
+        assert_eq!(found.as_ref(), Some(value));
+    }
     for len in 0..filter.len() {
-        let cut = open(&filter[..len]);
+        let cut = open(&filter[..len], 0);
         assert!(
             matches!(cut, Err(StorageError::InvalidSstFormat { .. })),
             "{len} bytes: {cut:?}"

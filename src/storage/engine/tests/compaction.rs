@@ -722,10 +722,9 @@ fn a_merge_looks_for_room_after_each_mebibyte_and_stops_without_it() {
     config.memtable_config.flush_threshold_bytes = usize::MAX;
     let engine = EmbeddedStorageEngine::open(config).expect("open");
     let realm = RealmId::generate();
+    let value = vec![7; 64 * 1024];
     for n in 0u32..48 {
-        engine
-            .put(&realm, &n.to_be_bytes(), &[7; 64 * 1024])
-            .expect("put");
+        engine.put(&realm, &n.to_be_bytes(), &value).expect("put");
     }
     engine.flush_memtable().expect("flush");
     let run = engine.sst_readers.load_full().to_vec();

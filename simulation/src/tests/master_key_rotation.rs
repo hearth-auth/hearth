@@ -364,17 +364,15 @@ async fn a_start_that_does_not_open_the_raft_files_keeps_the_key_that_they_need(
     let dir = node_of_the_old_key().await;
     let old_key = keys_in(dir.path()).remove(0);
     start_with(NEW, Some(OLD));
-    let log = dir.path().join("raft.db");
     let aside = dir.path().join("aside");
-    for snapshots_alone in [false, true] {
-        if snapshots_alone {
-            std::fs::rename(&log, &aside).expect("move aside");
-        }
+    for missing in ["raft-snapshots", "raft.db"] {
+        let missing = dir.path().join(missing);
+        std::fs::rename(&missing, &aside).expect("move aside");
         let engine = open(dir.path(), Arc::new(RealFs)).expect("open");
         engine.compact_ssts(100).expect("compact");
-        assert!(engine.holds_old_storage_keys(), "{snapshots_alone}");
+        assert!(engine.holds_old_storage_keys(), "{}", missing.display());
+        std::fs::rename(&aside, &missing).expect("move back");
     }
-    std::fs::rename(&aside, &log).expect("move back");
 
     rotate(dir.path(), Arc::new(RealFs)).await.expect("rotate");
     start_with(NEW, None);
