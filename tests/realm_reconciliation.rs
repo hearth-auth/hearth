@@ -1400,8 +1400,7 @@ async fn a_realm_past_the_first_page_that_left_the_file_is_archived() {
 
 #[test]
 fn the_leeway_of_a_connector_has_a_default_and_a_ceiling() {
-    let default = hearth::identity::federation::IdpConfig::default_leeway_seconds();
-    assert_eq!(cap_federation_leeway(None), default);
+    assert_eq!(cap_federation_leeway(None), 60);
     for (asked, given) in [(0, 0), (300, 300), (301, 300), (u32::MAX, 300)] {
         assert_eq!(cap_federation_leeway(Some(asked)), given, "{asked}");
     }
