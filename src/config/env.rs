@@ -245,30 +245,9 @@ impl YamlLex {
         if self.in_comment || self.in_block_line {
             return;
         }
-        match self.quote {
-            Some(SpliceContext::DoubleQuoted) => {
-                if self.escape_next {
-                    self.escape_next = false;
-                } else if ch == '\\' {
-                    self.escape_next = true;
-                } else if ch == '"' {
-                    self.close_quote();
-                }
-                return;
-            }
-            Some(_) => {
-                if ch == '\'' {
-                    if self.single_escape {
-                        self.single_escape = false;
-                    } else if next == Some('\'') {
-                        self.single_escape = true;
-                    } else {
-                        self.close_quote();
-                    }
-                }
-                return;
-            }
-            None => {}
+        if let Some(quote) = self.quote {
+            self.step_quoted(quote, ch, next);
+            return;
         }
         if ch == '#' && self.prev_was_space {
             self.in_comment = true;
@@ -334,6 +313,26 @@ impl YamlLex {
                 self.in_plain = true;
             }
             _ => {}
+        }
+    }
+
+    fn step_quoted(&mut self, quote: SpliceContext, ch: char, next: Option<char>) {
+        if quote == SpliceContext::DoubleQuoted {
+            if self.escape_next {
+                self.escape_next = false;
+            } else if ch == '\\' {
+                self.escape_next = true;
+            } else if ch == '"' {
+                self.close_quote();
+            }
+        } else if ch == '\'' {
+            if self.single_escape {
+                self.single_escape = false;
+            } else if next == Some('\'') {
+                self.single_escape = true;
+            } else {
+                self.close_quote();
+            }
         }
     }
 
