@@ -388,6 +388,14 @@ async fn an_audited_write_that_waits_past_its_deadline_for_a_place_is_not_writte
 
     in_time.store(true, Ordering::SeqCst);
     assert_eq!(write(in_time).await.unwrap(), InTimeWrite::Written);
+
+    let absent = [crate::storage::Precondition::absent(b"late".to_vec())];
+    let only_when_absent = crate::storage::RowWrite {
+        conditions: &absent,
+        ..rows
+    };
+    let again = engine.write_batch_in_time(&realm, only_when_absent, &|| true);
+    assert_eq!(again.await.unwrap(), InTimeWrite::ConditionUnmet);
 }
 
 #[test]
@@ -426,4 +434,75 @@ fn a_write_over_the_limit_after_one_that_was_made_has_an_unknown_outcome() {
     }
     drop(parked_writes);
     parked.join().unwrap().expect("a parked write completes");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_whose_log_was_cut_while_it_waited_has_an_unknown_outcome() {
+    let dir = tempdir().unwrap();
+    let engine = super::bootstrap::clustered_node(dir.path(), 1, &[]).await;
+    let raft = engine.raft.clone().unwrap();
+    let (is_held, held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let core = tokio::spawn(async move {
+        raft.with_raft_state(move |_| {
+            is_held.send(()).unwrap();
+            let _ = released.recv();
+        })
+        .await
+    });
+    tokio::task::block_in_place(|| held.recv()).unwrap();
+
+    let row = [(b"key".to_vec(), b"v".to_vec())];
+    let rows = crate::storage::RowWrite {
+        puts: &row,
+        ..Default::default()
+    };
+    let realm = make_realm();
+    let mut write = Box::pin(engine.write_batch_in_time(&realm, rows, &|| true));
+    let early = tokio::time::timeout(Duration::from_millis(50), &mut write).await;
+    assert!(early.is_err(), "the write waits for the Raft core");
+    let cuts = &engine.forwarding.as_ref().unwrap().log_cuts;
+    cuts.fetch_add(1, Ordering::SeqCst);
+    release.send(()).unwrap();
+    let outcome = write.await;
+    assert!(
+        matches!(outcome, Err(ClusterError::CutOffFromLog)),
+        "{outcome:?}"
+    );
+    core.await.unwrap().unwrap();
+
+    let not_cut = engine.write_batch_in_time(&realm, rows, &|| true).await;
+    assert!(
+        matches!(not_cut, Err(ClusterError::NotLeader { .. })),
+        "{not_cut:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_may_reach_the_size_limit_and_one_byte_more_is_refused() {
+    use crate::cluster::test_fs::eventually;
+
+    let dir = tempdir().unwrap();
+    let engine = super::bootstrap::clustered_node(dir.path(), 1, &[]).await;
+    let members = engine.initial_members().cloned().unwrap();
+    engine.initialize_cluster(members).await.unwrap();
+    assert!(eventually(|| engine.reads_ok()).await, "a leader serves");
+
+    let realm = make_realm();
+    let put = |bytes: usize| RaftCommand::Put {
+        leader_timestamp: 0,
+        realm: realm.clone(),
+        key: b"key".to_vec(),
+        value: vec![7; bytes],
+    };
+    let largest = wire::MAX_COMMAND_BYTES - put(0).wire_size_estimate();
+    let refused = engine.propose(put(largest + 1)).await;
+    assert!(
+        matches!(refused, Err(ClusterError::CommandTooLarge { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(engine.get(&realm, b"key").await.unwrap(), None);
+    engine.propose(put(largest)).await.unwrap();
+    let stored = engine.get(&realm, b"key").await.unwrap();
+    assert_eq!(stored.map(|v| v.len()), Some(largest));
 }

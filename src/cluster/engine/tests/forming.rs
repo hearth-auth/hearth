@@ -3,7 +3,9 @@ use super::*;
 use hearth_test_support::poll;
 use hearth_test_support::ports::free_port;
 
+use crate::cluster::engine::forming::HeldData;
 use crate::cluster::peer_identity::test_pki::TestCa;
+use crate::cluster::server::IncomingRpcDispatch as _;
 use crate::cluster::{serve_with_shutdown, PeerConfig};
 use crate::storage::StorageEngine;
 
@@ -111,6 +113,7 @@ async fn a_node_with_data_forms_a_cluster_only_when_its_peer_holds_the_same() {
     let ports = [free_port(), free_port()];
     let first = start(&ca, 1, ports, &[SEED]).await;
     assert!(refusal(&first).await.starts_with("no answer"));
+    assert!(first.engine.unshared_data().is_some());
 
     let empty = start(&ca, 2, ports, &[]).await;
     poll::eventually(Duration::from_secs(10), async || {
@@ -177,4 +180,58 @@ async fn nodes_with_the_same_realms_and_another_user_form_no_cluster() {
     .await;
     copied.stop().await;
     first.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_node_forms_no_cluster_with_a_peer_that_holds_data_or_has_a_cluster() {
+    let ca = TestCa::new();
+    let ports = [free_port(), free_port()];
+    let first = start(&ca, 1, ports, &[]).await;
+    assert_eq!(first.engine.unshared_data(), None);
+    let with_data = start(&ca, 2, ports, &[SEED]).await;
+    poll::eventually(Duration::from_secs(10), async || {
+        let why = refusal(&first).await;
+        (why == "it holds data, and this node holds none")
+            .then_some(())
+            .ok_or(why)
+    })
+    .await;
+    with_data.stop().await;
+    first.stop().await;
+
+    let ports = [free_port(), free_port()];
+    let has_a_cluster = start(&ca, 2, ports, &[]).await;
+    let members = has_a_cluster.engine.initial_members().cloned().unwrap();
+    let raft = has_a_cluster.engine.raft.as_ref().unwrap();
+    raft.initialize(members).await.unwrap();
+    let forming = has_a_cluster.engine.forming.as_ref().unwrap();
+    forming.every_peer_has_answered();
+    let late = start(&ca, 1, ports, &[]).await;
+    assert_eq!(refusal(&late).await, "it already belongs to a cluster");
+    assert_eq!(late.engine.cluster_id(), None);
+    late.stop().await;
+    has_a_cluster.stop().await;
+}
+
+#[test]
+fn two_stores_hold_the_same_only_when_each_realm_has_the_same_rows() {
+    const ROW: (&[u8], &[u8]) = (b"note:x", b"the only row of its realm");
+    let held = |rows: &[(u128, (&[u8], &[u8]))]| {
+        let dir = tempdir().unwrap();
+        let store = open_engine(dir.path());
+        for (realm, (key, value)) in rows {
+            let realm = RealmId::new(Uuid::from_u128(*realm));
+            store.put(&realm, key, value).unwrap();
+        }
+        let identity = ClusterIdentity::in_memory(None);
+        HeldData::of(&*store).unwrap().tell(&identity);
+        identity.unshared_data()
+    };
+    assert_eq!(held(&[]), None);
+    let one = held(&[(7, ROW)]);
+    assert!(one.is_some());
+    assert_ne!(one, held(&[(8, ROW)]), "the row of another realm");
+    let local: (&[u8], &[u8]) = (b"rl:ip-login:192.0.2.1", b"{}");
+    assert_eq!(held(&[(8, local)]), None);
+    assert_eq!(one, held(&[(7, ROW), (8, local)]), "a row of one node");
 }

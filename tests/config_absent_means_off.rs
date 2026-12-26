@@ -166,6 +166,7 @@ async fn a_role_may_stand_before_its_parent() {
     roles:
       - { name: docs.editor, permissions: [docs.edit], parents: [docs.reader] }
       - { name: docs.reader, permissions: [docs.read], scope_kind: organization }
+      - { name: docs.auditor, permissions: [docs.read], scope_kind: any }
 "#,
     )
     .unwrap();
@@ -177,6 +178,8 @@ async fn a_role_may_stand_before_its_parent() {
     };
     assert_eq!(get("docs.editor").parent_roles, [get("docs.reader").id]);
     assert_eq!(get("docs.reader").scope_kind, RoleScopeKind::Organization);
+    assert_eq!(get("docs.auditor").scope_kind, RoleScopeKind::Any);
+    assert_eq!(get("docs.editor").scope_kind, RoleScopeKind::Realm);
 }
 
 #[test]

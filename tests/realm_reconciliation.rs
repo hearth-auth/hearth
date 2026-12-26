@@ -2,10 +2,12 @@ use hearth_test_support::common;
 
 use std::collections::HashMap;
 
-use hearth::config::reconcile::reconcile_realms;
+use hearth::config::reconcile::{cap_federation_leeway, reconcile_realms, AppReconcileAction};
 use hearth::config::{AuthConfig, Config, RealmYamlConfig};
+use hearth::core::{PageRequest, MAX_PAGE_LIMIT};
 use hearth::identity::{
-    CreateOrganizationRequest, CreateRealmRequest, OrganizationStatus, RealmConfig, RealmStatus,
+    AccessTokenAuthorization, ApplicationStatus, ClientTrustLevel, CreateOrganizationRequest,
+    CreateRealmRequest, OrganizationStatus, RealmConfig, RealmStatus,
 };
 
 fn config_with_realms(realms: Option<HashMap<String, RealmYamlConfig>>) -> Config {
@@ -39,6 +41,20 @@ async fn creates_default_realm_when_no_yaml_and_no_storage() {
         .expect("get_role_by_name")
         .expect("seed role must be installed on the default realm");
     assert_eq!(role.name, "realm.admin");
+}
+
+#[tokio::test]
+async fn the_default_realm_follows_the_auth_block_of_a_file_without_realms() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let mut config = config_with_realms(None);
+    config.auth.mfa_required = Some(true);
+    config.auth.session_ttl = Some("12h".to_string());
+    reconcile_realms(harness.identity(), harness.authz(), &config).expect("reconcile");
+
+    let realm = harness.identity().get_realm_by_name("default").unwrap();
+    let stored = realm.expect("the default realm").config().clone();
+    assert_eq!(stored.mfa_required, Some(true).into());
+    assert_eq!(stored.session_ttl_micros, Some(43_200_000_000));
 }
 
 #[tokio::test]
@@ -116,6 +132,7 @@ async fn updates_realm_config_from_yaml() {
     let report = reconcile_realms(identity, harness.authz(), &config).expect("reconcile");
 
     assert_eq!(report.updated, vec!["portal"]);
+    assert_eq!(report.unarchived, [] as [std::string::String; 0]);
     assert_eq!(report.created, [] as [std::string::String; 0]);
 
     let realm = identity
@@ -1250,4 +1267,139 @@ async fn a_suspended_realm_that_left_the_file_can_be_deleted() {
     let identity = frozen.harness.identity();
     identity.delete_realm(&frozen.realm).expect("delete");
     assert!(identity.get_realm(&frozen.realm).expect("get").is_none());
+}
+
+const EVERY_SETTING: &str = r#"
+        name: App
+        slug: the-app
+        redirect_uris: ["https://app.example.com/cb"]
+        trust_level: first_party
+        declared_scopes: [openid, email]
+        consent_spans_orgs: true
+        client_logo_url: "https://app.example.com/logo.png"
+        access_token_authorization: introspection
+        token_exchange_clients: [service]
+        backchannel_logout_uri: "https://app.example.com/back"
+        frontchannel_logout_uri: "https://app.example.com/front"
+        mfa_required: true
+        cors_origins: ["https://spa.example.com"]
+"#;
+
+fn file_with_apps(apps: &str) -> Config {
+    let yaml = format!("shop:\n    applications:\n{apps}");
+    config_with_realms(Some(serde_norway::from_str(&yaml).expect("realms")))
+}
+
+#[tokio::test]
+async fn an_application_has_every_setting_of_the_file_from_its_first_start() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let service =
+        "      service: { name: Service, redirect_uris: [\"https://s.example.com/cb\"] }\n";
+    let both = file_with_apps(&format!("      app:{EVERY_SETTING}{service}"));
+    let only_service = file_with_apps(service);
+    let apply = |config: &Config| {
+        let report = reconcile_realms(h.identity(), h.authz(), config).expect("reconcile");
+        let actions = report.applications.into_iter();
+        actions.map(|a| (a.app_key, a.action)).collect::<Vec<_>>()
+    };
+    let id = |key: &str| hearth::config::reconcile::deterministic_client_id("shop", key);
+    let app = || {
+        let realm = h.identity().get_realm_by_name("shop").unwrap().unwrap();
+        let app = h.identity().get_client(realm.id(), &id("app")).unwrap();
+        app.expect("the application")
+    };
+
+    assert_eq!(apply(&both).len(), 2);
+    let first = app();
+    assert_eq!(first.slug(), "the-app");
+    assert_eq!(first.trust_level(), ClientTrustLevel::FirstParty);
+    assert!(!first.require_consent());
+    assert_eq!(first.declared_scopes(), ["openid", "email"]);
+    assert!(first.consent_spans_orgs());
+    assert_eq!(
+        first.client_logo_url(),
+        Some("https://app.example.com/logo.png")
+    );
+    assert_eq!(
+        first.access_token_authorization(),
+        AccessTokenAuthorization::Introspection
+    );
+    assert_eq!(first.token_exchange_clients(), [id("service")]);
+    assert_eq!(
+        first.backchannel_logout_uri(),
+        Some("https://app.example.com/back")
+    );
+    assert_eq!(
+        first.frontchannel_logout_uri(),
+        Some("https://app.example.com/front")
+    );
+    assert_eq!(first.mfa_required(), Some(true).into());
+    assert_eq!(first.cors_origins(), ["https://spa.example.com"]);
+    assert!(first.is_yaml_managed());
+
+    assert_eq!(apply(&both), [], "the second start changes nothing");
+    assert_eq!(
+        apply(&only_service),
+        [("App".to_string(), AppReconcileAction::Archived)]
+    );
+    assert_eq!(app().status(), ApplicationStatus::Archived);
+    assert_eq!(
+        apply(&both),
+        [("app".to_string(), AppReconcileAction::Restored)]
+    );
+    assert_eq!(app().status(), ApplicationStatus::Active);
+}
+
+#[tokio::test]
+async fn an_application_past_the_first_page_that_left_the_file_is_archived() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let app = |i| {
+        format!("      a{i}: {{ name: A{i}, redirect_uris: [\"https://a.example.com/cb\"] }}\n")
+    };
+    let count = u64::from(MAX_PAGE_LIMIT) + 1;
+    let all: String = (0..count).map(app).collect();
+    reconcile_realms(h.identity(), h.authz(), &file_with_apps(&all)).expect("first");
+    reconcile_realms(h.identity(), h.authz(), &file_with_apps(&app(0))).expect("reload");
+
+    let realm = h.identity().get_realm_by_name("shop").unwrap().unwrap();
+    let mut active = Vec::new();
+    for offset in [0, count - 1] {
+        let page = PageRequest::new(offset, MAX_PAGE_LIMIT);
+        let page = h.identity().list_clients(realm.id(), &page).unwrap();
+        assert_eq!(page.total, count);
+        let clients = page.items.into_iter();
+        active.extend(clients.filter(|c| c.status() == ApplicationStatus::Active));
+    }
+    let names: Vec<_> = active.iter().map(|c| c.client_name()).collect();
+    assert_eq!(names, ["A0"]);
+}
+
+#[tokio::test]
+async fn a_realm_past_the_first_page_that_left_the_file_is_archived() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let count = u64::from(MAX_PAGE_LIMIT) + 1;
+    for i in 0..count {
+        let request = CreateRealmRequest {
+            name: format!("r{i}"),
+            config: None,
+        };
+        h.identity().create_realm(&request).expect("create");
+    }
+    let before = h.identity().list_realms(&PageRequest::new(0, 1)).unwrap();
+    let report = reconcile_realms(h.identity(), h.authz(), &file_with(&["r0"])).expect("reload");
+    assert_eq!(u64::try_from(report.archived.len()).unwrap(), count - 1);
+    assert_eq!(before.total, count);
+    for i in 1..count {
+        let realm = h.identity().get_realm_by_name(&format!("r{i}")).unwrap();
+        assert_eq!(realm.unwrap().status(), RealmStatus::Archived, "r{i}");
+    }
+}
+
+#[test]
+fn the_leeway_of_a_connector_has_a_default_and_a_ceiling() {
+    let default = hearth::identity::federation::IdpConfig::default_leeway_seconds();
+    assert_eq!(cap_federation_leeway(None), default);
+    for (asked, given) in [(0, 0), (300, 300), (301, 300), (u32::MAX, 300)] {
+        assert_eq!(cap_federation_leeway(Some(asked)), given, "{asked}");
+    }
 }

@@ -851,6 +851,8 @@ mod tests {
         assert_eq!(certificate_node_id(&ca.leaf_with_uris(&spiffe).der), None);
         let two = [format!("{NODE_URI_PREFIX}1"), format!("{NODE_URI_PREFIX}2")];
         assert_eq!(certificate_node_id(&ca.leaf_with_uris(&two).der), None);
+        let twice = [format!("{NODE_URI_PREFIX}7"), format!("{NODE_URI_PREFIX}7")];
+        assert_eq!(certificate_node_id(&ca.leaf_with_uris(&twice).der), Some(7));
         let bad = [format!("{NODE_URI_PREFIX}x")];
         assert_eq!(certificate_node_id(&ca.leaf_with_uris(&bad).der), None);
         assert_eq!(certificate_node_id(b"not a certificate"), None);
