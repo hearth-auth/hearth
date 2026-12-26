@@ -282,6 +282,8 @@ Version 5.0.0 changes many defaults and refuses more mistakes. Before you upgrad
 
 ### Fixed
 
+- `hearth.yaml`: a value from an environment variable that starts with `#` and follows a space in an unquoted value is refused with a warning. It was cut off without one. A reference that follows an empty reference takes any value unchanged.
+- An empty `email.mailtrap.api_key` is refused at startup also when another mail transport is in use, as for the other mail services.
 - A token request that the rate limit refused is let in after the time in `Retry-After`. The time was up to one second too short.
 - A sub-admin who edits or deletes a role that many other roles inherit from gets the answer quickly also in a realm with many extra organization roles. The check read all of them again for each inheriting role.
 - **Python SDK, breaking:** `introspect()` raises `IntrospectionError` when the endpoint cannot be reached or its answer is not valid. Code that caught `httpx`, JSON or `pydantic` errors there must catch `IntrospectionError`; the first error is in `.cause`. (#1212)
