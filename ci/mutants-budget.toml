@@ -306,6 +306,12 @@ tests = [
     "userinfo_client_claim_gates",
     "approval_lifecycle",
     "delegation_permission_attenuation",
+    "oauth_non_interactive_authorize",
+    "agent_login",
+    "dpop_sender_constraint",
+    "device_grant_dpop",
+    "resource_token_audience",
+    "embedded_scope_narrowing",
 ]
 shards = 16
 
@@ -337,6 +343,8 @@ tests = [
     "users",
     "user_attributes",
     "search_users",
+    "sign_out_ends_apps",
+    "session_lifetimes",
 ]
 shards = 7
 
@@ -374,6 +382,10 @@ tests = [
     "live_rbac_token_authority",
     "rbac_check_gate",
     "me_permissions",
+    "own_admin_rights",
+    "role_write_races",
+    "rbac_reconcile",
+    "ga3_demotion_ceiling",
 ]
 shards = 9
 
@@ -390,6 +402,14 @@ tests = [
     "admin_assignments_rbac",
     "access_token_authorization",
     "third_party_client_permissions",
+    "rest_stronger_holders",
+    "ga4_ceiling_org_role",
+    "own_admin_rights",
+    "abuse_export_hardening",
+    "dpop_sender_constraint",
+    "hea_2031_dpop_userinfo_bypass",
+    "account_endpoints_first_party",
+    "ga3_demotion_ceiling",
 ]
 shards = 4
 survivors = 96
