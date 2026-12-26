@@ -162,7 +162,7 @@ impl Fixture {
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
         let answer = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        if status == StatusCode::FORBIDDEN {
+        if [StatusCode::FORBIDDEN, StatusCode::SERVICE_UNAVAILABLE].contains(&status) {
             assert_eq!(events(), before, "{method} {uri}: a refusal is no change");
         } else if method != "GET" {
             assert!(events() > before, "{method} {uri}: a change is recorded");
@@ -306,25 +306,35 @@ async fn one_permission_added_to_a_role_never_locks_a_stronger_holder_out() {
 }
 
 #[tokio::test]
-async fn a_stronger_holder_is_found_behind_a_hundred_thousand_ordinary_ones() {
+async fn a_role_edit_is_checked_for_every_holder_or_refused() {
     let f = Fixture::new().await;
     let rbac = f.h.rbac();
-    let extra = f.role("extra", 0);
     let resolved = || rbac.resolve_permissions(&f.stronger, &f.realm, Some(&f.org), None);
     let held = resolved().expect("resolve").permissions.len();
     f.assign(&f.stronger, &f.role("wide", 100 - held));
-    for n in 1..=100_001 {
-        let ordinary = UserId::new(uuid::Uuid::from_u128(n));
-        rbac.add_additional_role(&f.realm, &f.org, &ordinary, "extra", None)
+    let edited = f.role("edited", 0);
+    let child = CreateRoleRequest {
+        name: "child".into(),
+        parent_roles: vec![edited.clone()],
+        ..CreateRoleRequest::default()
+    };
+    rbac.create_role(&f.realm, &child).expect("child role");
+    let give = |user: &UserId, role: &str| {
+        rbac.add_additional_role(&f.realm, &f.org, user, role, None)
             .expect("extra role");
-    }
-    rbac.add_additional_role(&f.realm, &f.org, &f.stronger, "extra", None)
-        .expect("extra role");
+    };
+    give(&f.stronger, "child");
 
-    let uri = format!("/admin/roles/{}", extra.as_uuid());
+    let uri = format!("/admin/roles/{}", edited.as_uuid());
     let body = json!({"permissions": ["docs.p0"]});
     let (status, answer) = f.call("PATCH", &uri, &f.sub, &body).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+
+    for n in 1..=100_001 {
+        give(&UserId::new(uuid::Uuid::from_u128(n)), "edited");
+    }
+    let (status, answer) = f.call("PATCH", &uri, &f.sub, &body).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
     resolved().expect("the stronger admin still gets tokens");
 }
 

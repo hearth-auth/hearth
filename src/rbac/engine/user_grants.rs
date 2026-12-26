@@ -190,19 +190,18 @@ impl UserGrantEngine for EmbeddedRbacEngine {
     ) -> Result<Vec<UserId>, RbacError> {
         let prefix = keys::org_extra_role_realm_scan_prefix(realm_id);
         let end = keys::prefix_end(&prefix);
+        let names: HashSet<&str> = role_names.iter().copied().collect();
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for key in self.store.scan_keys(realm_id, &prefix, &end)? {
             if out.len() >= limit {
                 break;
             }
-            let holder = role_names
-                .iter()
-                .find_map(|name| Self::org_role_key_holder(&key, name));
-            if let Some(user) = holder {
-                if seen.insert(user.clone()) {
-                    out.push(user);
-                }
+            let Some((_org, user, role)) = Self::org_role_key_parts(&key) else {
+                continue;
+            };
+            if names.contains(role) && seen.insert(user.clone()) {
+                out.push(user);
             }
         }
         Ok(out)
