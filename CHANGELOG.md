@@ -283,6 +283,7 @@ Version 5.0.0 changes many defaults and refuses more mistakes. Before you upgrad
 ### Fixed
 
 - A token request that the rate limit refused is let in after the time in `Retry-After`. The time was up to one second too short.
+- A sub-admin who edits or deletes a role that many other roles inherit from gets the answer quickly also in a realm with many extra organization roles. The check read all of them again for each inheriting role.
 - **Python SDK, breaking:** `introspect()` raises `IntrospectionError` when the endpoint cannot be reached or its answer is not valid. Code that caught `httpx`, JSON or `pydantic` errors there must catch `IntrospectionError`; the first error is in `.cause`. (#1212)
 - **Go SDK:** concurrent calls share one discovery or JWKS fetch, and a call returns when its context ends. (#1139)
 - An application can change to the device code grant without redirect URIs, in `hearth.yaml` and through the admin API. An update that leaves an application without a redirect URI is refused, unless it also has the device code, client credentials or JWT bearer grant. In `hearth.yaml` every application with the authorization code grant needs one. (#1144)
