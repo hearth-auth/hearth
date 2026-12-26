@@ -236,3 +236,29 @@ fn a_tampered_imported_event_is_detected() {
         "an edited imported event must fail verification"
     );
 }
+
+#[test]
+fn an_import_chunk_reaches_the_leader_with_every_event() {
+    let mut events = archived_events(&RealmId::generate(), 1_000, 3);
+    for event in &mut events {
+        event.integrity_hash = "ab".repeat(32);
+    }
+    let chunk = import_stream::ImportChunk {
+        events: events.clone(),
+        restamp: true,
+        our_seq: Some(7),
+    };
+
+    let sent = append::encode(&chunk).expect("encode");
+    let received: import_stream::ImportChunk = crate::codec::decode(&sent).expect("decode");
+
+    let fields = |events: &[AuditEvent]| -> Vec<_> {
+        let rows = events
+            .iter()
+            .map(|e| serde_json::to_string(e).expect("JSON"));
+        rows.collect()
+    };
+    assert_eq!(fields(&received.events), fields(&events));
+    assert!(received.restamp);
+    assert_eq!(received.our_seq, Some(7));
+}
