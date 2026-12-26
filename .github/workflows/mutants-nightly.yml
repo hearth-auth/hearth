@@ -157,7 +157,10 @@ jobs:
             < <(python3 -I scripts/check-mutants-budget.py --mutants-args "$MODULE")
           mkdir -p "${RUNNER_TEMP}/mutants/mutants.out"
           set +e
-          cargo mutants --in-place --no-shuffle --test-tool nextest \
+          sudo --preserve-env systemd-run --scope --quiet --uid="$(id -u)" --gid="$(id -g)" \
+            -p MemoryMax=12G -p MemorySwapMax=0 -p OOMPolicy=continue \
+            env PATH="$PATH" HOME="$HOME" \
+            cargo mutants --in-place --no-shuffle --test-tool nextest \
             --features hearth/dev-endpoints \
             --shard "${SHARD}/${SHARDS}" \
             --output "${RUNNER_TEMP}/mutants" \

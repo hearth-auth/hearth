@@ -282,7 +282,8 @@ Version 5.0.0 changes many defaults and refuses more mistakes. Before you upgrad
 
 ### Fixed
 
-- `hearth.yaml`: a value from an environment variable that starts with `#` and follows a space in an unquoted value is refused with a warning. It was cut off without one. A reference that follows an empty reference takes any value unchanged.
+- `hearth.yaml`: a value from an environment variable is never cut off at a `#` without a warning. That happened in an unquoted value after other text and a space, and in a list entry after a `|` or `>` text. In the first case the start is now refused (`--dev` warns): put the whole value in double quotes. In the second case the value arrives unchanged.
+- `hearth.yaml`: an empty reference before another one no longer changes how that value is read.
 - An empty `email.mailtrap.api_key` is refused at startup also when another mail transport is in use, as for the other mail services.
 - A token request that the rate limit refused is let in after the time in `Retry-After`. The time was up to one second too short.
 - A sub-admin who edits or deletes a role that many other roles inherit from gets the answer quickly also in a realm with many extra organization roles. The check read all of them again for each inheriting role.

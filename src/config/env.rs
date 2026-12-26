@@ -43,9 +43,10 @@ pub(crate) fn substitute_with(
 
     while let Some(ch) = chars.next() {
         if ch == '$' && chars.peek() == Some(&'{') && lex.substitutes_here() {
-            lex.note_non_space();
-            let context = lex.context();
-            let at_scalar_start = lex.at_scalar_start();
+            let mut here = lex.clone();
+            here.note_non_space();
+            let context = here.context();
+            let at_scalar_start = here.at_scalar_start();
             let whole_scalar = at_scalar_start && reference_ends_scalar(&chars, lex.flow_depth);
             chars.next();
 
@@ -95,11 +96,12 @@ pub(crate) fn substitute_with(
                 }),
             };
             if let Some(value) = value {
-                match splice(&value, context, at_scalar_start, whole_scalar, &lex) {
+                match splice(&value, context, at_scalar_start, whole_scalar, &here) {
                     Some(spelled) if spelled.is_empty() => {}
                     Some(spelled) => {
                         result.push_str(&spelled);
-                        lex.after_substitution(context);
+                        here.after_substitution(context);
+                        lex = here;
                     }
                     None => warnings.push(EnvVarWarning {
                         var_name: var_name.to_string(),
@@ -125,6 +127,7 @@ enum SpliceContext {
     Block,
 }
 
+#[derive(Clone)]
 struct YamlLex {
     quote: Option<SpliceContext>,
     in_comment: bool,
@@ -135,6 +138,8 @@ struct YamlLex {
     escape_next: bool,
     single_escape: bool,
     leading_spaces: Option<usize>,
+    column: usize,
+    scalar_column: usize,
     line_indent: usize,
     block_pending: bool,
     block_parent: Option<usize>,
@@ -153,6 +158,8 @@ impl YamlLex {
             escape_next: false,
             single_escape: false,
             leading_spaces: Some(0),
+            column: 0,
+            scalar_column: 0,
             line_indent: 0,
             block_pending: false,
             block_parent: None,
@@ -178,6 +185,9 @@ impl YamlLex {
 
     fn after_substitution(&mut self, context: SpliceContext) {
         if context == SpliceContext::Plain {
+            if self.scalar_start && !self.in_plain {
+                self.scalar_column = self.column;
+            }
             self.scalar_start = false;
             self.in_plain = true;
             self.prev_was_space = false;
@@ -199,6 +209,7 @@ impl YamlLex {
     }
 
     fn newline(&mut self) {
+        self.column = 0;
         self.in_comment = false;
         self.prev_was_space = true;
         if self.quote.is_none() {
@@ -218,6 +229,11 @@ impl YamlLex {
             self.newline();
             return;
         }
+        if ch == '\r' && next == Some('\n') {
+            return;
+        }
+        let column = self.column;
+        self.column += 1;
         if let Some(spaces) = self.leading_spaces.as_mut() {
             if ch == ' ' {
                 *spaces += 1;
@@ -265,6 +281,7 @@ impl YamlLex {
         let next_is_space = next.is_none_or(char::is_whitespace);
 
         if self.scalar_start && !self.in_plain {
+            self.scalar_column = column;
             match ch {
                 '\'' => {
                     self.quote = Some(SpliceContext::SingleQuoted);
@@ -280,7 +297,12 @@ impl YamlLex {
                     self.flow_depth += 1;
                     return;
                 }
-                '-' | '?' if next_is_space => return,
+                '-' | '?' if next_is_space => {
+                    if self.flow_depth == 0 {
+                        self.line_indent = column;
+                    }
+                    return;
+                }
                 '|' | '>' if self.flow_depth == 0 => {
                     self.block_pending = true;
                     self.scalar_start = false;
@@ -295,6 +317,9 @@ impl YamlLex {
         }
         match ch {
             ':' if next_is_space => {
+                if self.flow_depth == 0 {
+                    self.line_indent = self.scalar_column;
+                }
                 self.scalar_start = true;
                 self.in_plain = false;
             }
@@ -1022,6 +1047,13 @@ mod safe_splice_tests {
         let cases = cases.chain(part.map(|text| (text, "x", true)));
         let cases = cases.chain(after_space.map(|text| (text, "x ", true)));
         let cases = cases.chain(after_nothing.map(|text| (text, "", false)));
+        let after_block = [
+            "- j: |\n    a\n  k: ${V}",
+            "- - \"j\": |\n      a\n    k: ${V}",
+            "- j: |\r\n\r\n    a\r\n  k: ${V}",
+            "- |\n a\n- ${V}",
+        ];
+        let cases = cases.chain(after_block.map(|text| (text, "", false)));
         let cases = cases.chain([("k: '${V}'", "", true)]);
         for (text, before, may_refuse) in cases {
             for value in VALUES.into_iter().chain(CONTROL) {
@@ -1047,6 +1079,25 @@ mod safe_splice_tests {
         for text in ["k: x${V}", "k: '${V}'"] {
             let (_, warnings) = substitute_with(text, |_| Some("plain".to_string()));
             assert!(warnings.is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_in_a_block_scalar_stays_text() {
+        for text in [
+            "j: |\n  ${V}\n",
+            "- j: |\n    a\n    ${V}\n",
+            "- |\n ${V}\n",
+            "j: |\n${E:-}  ${V}\n",
+            "j: |\r\n  a\r\n\r\n  ${V}\r\n",
+        ] {
+            for value in ["[a", "'a'", "a #b", "#a", "a: b"] {
+                let (yaml, warnings) =
+                    substitute_with(text, |name| (name == "V").then(|| value.to_string()));
+                assert!(warnings.is_empty(), "{text:?} refuses {value:?}");
+                let same = text.replace("${E:-}", "").replace("${V}", value);
+                assert_eq!(yaml, same);
+            }
         }
     }
 
