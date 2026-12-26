@@ -210,6 +210,7 @@ impl YamlLex {
 
     fn newline(&mut self) {
         self.column = 0;
+        self.escape_next = false;
         self.in_comment = false;
         self.prev_was_space = true;
         if self.quote.is_none() {
@@ -1052,6 +1053,10 @@ mod safe_splice_tests {
             "- - \"j\": |\n      a\n    k: ${V}",
             "- j: |\r\n\r\n    a\r\n  k: ${V}",
             "- |\n a\n- ${V}",
+            "- - |\n    a\n  - ${V}",
+            "- ${K:-j}: |\n    a\n  k: ${V}",
+            "j: \"a \\\n  \"\nk: ${V}",
+            "j: \"a \\\r\n  \"\r\nk: ${V}",
         ];
         let cases = cases.chain(after_block.map(|text| (text, "", false)));
         let cases = cases.chain([("k: '${V}'", "", true)]);
@@ -1067,7 +1072,8 @@ mod safe_splice_tests {
                     continue;
                 }
                 let tree = serde_norway::from_str::<serde_norway::Value>(&yaml);
-                let same = text.replace("${E:-}", "").replace("${V}", "PLACE");
+                let same = text.replace("${E:-}", "").replace("${K:-j}", "j");
+                let same = same.replace("${V}", "PLACE");
                 let same = serde_norway::from_str(&same).expect("YAML");
                 let expected = replaced(same, &format!("{before}{value}"));
                 if tree.as_ref().ok() != Some(&expected) {

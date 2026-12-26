@@ -282,7 +282,7 @@ Version 5.0.0 changes many defaults and refuses more mistakes. Before you upgrad
 
 ### Fixed
 
-- `hearth.yaml`: a value from an environment variable is never cut off at a `#` without a warning. That happened in an unquoted value after other text and a space, and in a list entry after a `|` or `>` text. In the first case the start is now refused (`--dev` warns): put the whole value in double quotes. In the second case the value arrives unchanged.
+- `hearth.yaml`: a value from an environment variable is no longer cut off at a ` #` without a warning in three cases. In an unquoted value after other text and a space, the start is now refused (`--dev` warns): put the whole value in double quotes. In a list entry after a `|` or `>` text, and after a double-quoted value with a `\` at the end of a line, the value arrives unchanged.
 - `hearth.yaml`: an empty reference before another one no longer changes how that value is read.
 - An empty `email.mailtrap.api_key` is refused at startup also when another mail transport is in use, as for the other mail services.
 - A token request that the rate limit refused is let in after the time in `Retry-After`. The time was up to one second too short.
