@@ -411,7 +411,7 @@ tests = [
     "account_endpoints_first_party",
     "ga3_demotion_ceiling",
 ]
-shards = 4
+shards = 6
 survivors = 96
 
 [modules.storage-log]
@@ -552,7 +552,7 @@ tests = [
     "cluster_peer_message_size",
     "cluster_three_node_control_coherence",
 ]
-shards = 15
+shards = 30
 
 [modules.audit]
 night = "sunday-b"
