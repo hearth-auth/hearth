@@ -1,6 +1,6 @@
 use super::*;
 use crate::audit::{Actor, AuditContext};
-use crate::identity::engine::bulk_import::IMPORT_PIPELINE_DEPTH;
+use crate::identity::engine::bulk_import::{ImportSlot, IMPORT_PIPELINE_DEPTH};
 
 fn durable_engine() -> (
     tempfile::TempDir,
@@ -359,6 +359,47 @@ fn a_bulk_import_imports_one_by_one_the_users_without_a_merged_write() {
         n,
         "one UserCreated event per imported user"
     );
+}
+
+#[test]
+fn an_import_that_leads_from_a_later_record_settles_every_record() {
+    let (_dir, engine, storage, audit) = durable_engine();
+    let realm = create_test_realm(&engine);
+    let request = import_request("queued@example.com");
+    let user = engine
+        .import_users(&realm, &[request], &import_context())
+        .remove(0)
+        .expect("import");
+    let queue = || {
+        let event = crate::audit::CreateAuditEvent {
+            realm_id: realm.clone(),
+            actor: Actor::System.label(),
+            action: AuditAction::UserCreated,
+            resource_type: "user".to_string(),
+            resource_id: user.id().as_uuid().to_string(),
+            metadata: None,
+        };
+        let pending = audit
+            .with_pending_append(&event, crate::storage::RowWrite::default())
+            .expect("pending");
+        ImportSlot::Pending(user.clone(), Box::new(pending))
+    };
+    let first = storage
+        .enqueue_batch(&realm, &[(b"first".to_vec(), b"1".to_vec())])
+        .expect("first");
+    assert!(first.leads_commit());
+    let mut slots = vec![queue()];
+    drop(first);
+    slots.push(queue());
+    let leads: Vec<bool> = slots.iter().map(ImportSlot::leads_commit).collect();
+    assert_eq!(leads, [false, true]);
+
+    let settled = engine.settle_imports(slots);
+
+    assert_eq!(settled.len(), 2);
+    assert!(settled
+        .iter()
+        .all(|r| r.as_ref().is_ok_and(|u| u.id() == user.id())));
 }
 
 pub(super) fn import_context() -> AuditContext {
