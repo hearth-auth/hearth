@@ -95,21 +95,18 @@ pub(crate) fn substitute_with(
                 }),
             };
             if let Some(value) = value {
-                match splice(
-                    &value,
-                    context,
-                    at_scalar_start,
-                    whole_scalar,
-                    lex.flow_depth > 0,
-                ) {
-                    Some(spelled) => result.push_str(&spelled),
+                match splice(&value, context, at_scalar_start, whole_scalar, &lex) {
+                    Some(spelled) if spelled.is_empty() => {}
+                    Some(spelled) => {
+                        result.push_str(&spelled);
+                        lex.after_substitution(context);
+                    }
                     None => warnings.push(EnvVarWarning {
                         var_name: var_name.to_string(),
                         kind: EnvVarWarningKind::Unrepresentable,
                     }),
                 }
             }
-            lex.after_substitution(context);
             continue;
         }
 
@@ -348,7 +345,7 @@ fn splice(
     context: SpliceContext,
     at_scalar_start: bool,
     whole_scalar: bool,
-    in_flow: bool,
+    lex: &YamlLex,
 ) -> Option<String> {
     match context {
         SpliceContext::DoubleQuoted => Some(escape_double_quoted(value)),
@@ -357,7 +354,8 @@ fn splice(
         }
         SpliceContext::Block => (!value.contains(['\n', '\r'])).then(|| value.to_string()),
         SpliceContext::Plain => {
-            if plain_safe(value, at_scalar_start, in_flow) {
+            let starts_comment = lex.prev_was_space && value.starts_with('#');
+            if !starts_comment && plain_safe(value, at_scalar_start, lex.flow_depth > 0) {
                 Some(value.to_string())
             } else if whole_scalar {
                 Some(format!("\"{}\"", escape_double_quoted(value)))
@@ -1018,12 +1016,17 @@ mod safe_splice_tests {
             "- - ${V}",
         ];
         let part = ["k: x${V}", "j: [x${V}, z]", "j: {k: x${V}}"];
+        let after_space = ["k: x ${V}", "j: [x ${V}, z]", "j: {k: x ${V}}"];
+        let after_nothing = ["k: ${E:-}${V}", "j: [${E:-}${V}, z]"];
         let cases = whole.map(|text| (text, "", false)).into_iter();
         let cases = cases.chain(part.map(|text| (text, "x", true)));
+        let cases = cases.chain(after_space.map(|text| (text, "x ", true)));
+        let cases = cases.chain(after_nothing.map(|text| (text, "", false)));
         let cases = cases.chain([("k: '${V}'", "", true)]);
         for (text, before, may_refuse) in cases {
             for value in VALUES.into_iter().chain(CONTROL) {
-                let (yaml, warnings) = substitute_with(text, |_| Some(value.to_string()));
+                let (yaml, warnings) =
+                    substitute_with(text, |name| (name == "V").then(|| value.to_string()));
                 if let [warning] = warnings.as_slice() {
                     if !may_refuse {
                         wrong.push(format!("{text:?} refuses {value:?}"));
@@ -1032,7 +1035,8 @@ mod safe_splice_tests {
                     continue;
                 }
                 let tree = serde_norway::from_str::<serde_norway::Value>(&yaml);
-                let same = serde_norway::from_str(&text.replace("${V}", "PLACE")).expect("YAML");
+                let same = text.replace("${E:-}", "").replace("${V}", "PLACE");
+                let same = serde_norway::from_str(&same).expect("YAML");
                 let expected = replaced(same, &format!("{before}{value}"));
                 if tree.as_ref().ok() != Some(&expected) {
                     wrong.push(format!("{text:?} with {value:?}: {yaml:?} is {tree:?}"));
