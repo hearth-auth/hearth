@@ -520,6 +520,8 @@ files = [
 lib_tests = ["cluster"]
 test_packages = ["hearth-simulation"]
 tests = [
+    "cluster_audit_chain",
+    "cluster_disk_reserve",
     "cluster_follower_write_forwarding",
     "cluster_grpc_loopback",
     "cluster_membership",
@@ -528,6 +530,7 @@ tests = [
     "cluster_three_node_control_coherence",
 ]
 shards = 11
+survivors = 101
 
 [modules.cluster-engine]
 night = "saturday-a"
