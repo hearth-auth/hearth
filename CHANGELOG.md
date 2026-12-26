@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+## [5.0.0] — 2026-12-26
+
 Version 5.0.0 changes many defaults and refuses more mistakes. Before you upgrade:
 
 1. Read the entries marked **Breaking**, and [the upgrade guide](docs/guides/upgrading.md).
