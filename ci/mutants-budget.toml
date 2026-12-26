@@ -448,6 +448,7 @@ tests = [
     "store_format_fixture",
 ]
 shards = 12
+survivors = 157
 
 [modules.storage-tables]
 night = "sunday-a"
@@ -469,6 +470,7 @@ tests = [
     "store_format_fixture",
 ]
 shards = 9
+survivors = 101
 
 [modules.storage-engine]
 night = "saturday-b"
@@ -495,6 +497,7 @@ tests = [
     "store_format_fixture",
 ]
 shards = 11
+survivors = 86
 
 [modules.cluster-log]
 night = "saturday-b"

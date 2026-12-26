@@ -429,6 +429,15 @@ mod tests {
     }
 
     #[test]
+    fn a_length_over_the_limit_is_refused_before_its_bytes_are_read() {
+        let read = |len: u32| read_len(&mut &len.to_le_bytes()[..], &mut Sha256::new(), 5);
+        assert_eq!(read(5).unwrap(), 5);
+        for over in [6, u32::MAX] {
+            assert_eq!(read(over).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
     fn a_stream_must_start_with_meta() {
         let mut p = vec![TAG_REALM];
         p.extend([0u8; 16]);
