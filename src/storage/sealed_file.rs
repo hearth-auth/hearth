@@ -498,6 +498,7 @@ mod tests {
             write_file(&files, &path, &data, 10_000);
             let reader = files.open(&path).unwrap();
             assert_eq!(reader.len(), len as u64, "length of a {len}-byte file");
+            assert_eq!(reader.is_empty(), len == 0, "{len}-byte file");
             assert_eq!(read_all(&files, &path).unwrap(), data, "{len}-byte file");
         }
     }
@@ -587,6 +588,12 @@ mod tests {
             std::fs::write(&path, &bad).unwrap();
             assert_refused(&files, &path, &format!("a flipped byte at {at}"));
         }
+
+        write_file(&files, &path, &[], 1);
+        let mut empty = std::fs::read(&path).unwrap();
+        *empty.last_mut().unwrap() ^= 0x01;
+        std::fs::write(&path, &empty).unwrap();
+        assert_refused(&files, &path, "a flipped byte of a file without data");
     }
 
     #[test]
@@ -669,5 +676,98 @@ mod tests {
             files.open(&path),
             Err(StorageError::DeserializationFailed { .. })
         ));
+    }
+
+    #[test]
+    fn a_sealed_file_keeps_its_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = files_in(dir.path());
+        let path = dir.path().join("f");
+        let (data, raw) = three_chunks(&files, &path);
+        let wrapped = raw[8..].first_chunk().unwrap();
+        let key = files.data_key(wrapped).unwrap();
+        let header_len = 8 + ENCRYPTION_HEADER_SIZE;
+        let on_disk = 12 + 65_536 + 16;
+        assert_eq!(raw.len(), header_len + 2 * on_disk + 12 + 100 + 16);
+
+        let second = &raw[header_len + on_disk..header_len + 2 * on_disk];
+        let mut aad = raw[..header_len].to_vec();
+        aad.extend_from_slice(&1u64.to_be_bytes());
+        aad.push(0);
+        let mut body = second[12..].to_vec();
+        let plain = key
+            .open_in_place(
+                Nonce::try_assume_unique_for_key(&second[..12]).unwrap(),
+                Aad::from(aad),
+                &mut body,
+            )
+            .expect("files that older versions wrote must stay readable");
+        assert_eq!(plain, &data[65_536..2 * 65_536]);
+    }
+
+    struct Answers(std::collections::VecDeque<io::Result<u8>>);
+
+    impl FsFile for Answers {
+        fn write_all(&mut self, _: &[u8]) -> io::Result<()> {
+            unreachable!("only read")
+        }
+        fn read_to_end(&mut self, _: &mut Vec<u8>) -> io::Result<usize> {
+            unreachable!("only read")
+        }
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let answer = self.0.pop_front().expect("no read after an error");
+            buf[0] = answer?;
+            Ok(1)
+        }
+        fn sync_all(&self) -> io::Result<()> {
+            unreachable!("only read")
+        }
+        fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+            unreachable!("only read")
+        }
+        fn set_len(&self, _: u64) -> io::Result<()> {
+            unreachable!("only read")
+        }
+    }
+
+    #[test]
+    fn a_read_goes_on_after_a_signal_and_stops_at_an_error() {
+        let failure = |kind: io::ErrorKind| Err(io::Error::from(kind));
+        let mut file = Answers(
+            [
+                Ok(1),
+                failure(io::ErrorKind::Interrupted),
+                Ok(2),
+                Ok(3),
+                failure(io::ErrorKind::PermissionDenied),
+            ]
+            .into(),
+        );
+        let mut buf = [0u8; 2];
+        read_exact(&mut file, &mut buf).expect("a signal is no error");
+        assert_eq!(buf, [1, 2]);
+        let err = read_exact(&mut file, &mut buf).expect_err("the disk answers with an error");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn a_file_is_under_an_old_key_only_when_its_header_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let fs = crate::cluster::test_fs::TestFs::new();
+        let files = SealedFiles::for_tests_with(dir.path(), fs.clone());
+        let path = dir.path().join("f");
+        let is_old = || files.is_under_an_old_key(&path);
+        assert!(!is_old().expect("no file"), "a missing file has no key");
+        write_file(&files, &path, b"data", 4);
+        assert!(!is_old().expect("read"), "a new file has the new key");
+        let mut raw = std::fs::read(&path).unwrap();
+        let key_id_at = MAGIC.len();
+        let theirs = files_in(tempfile::tempdir().unwrap().path());
+        let (other, _) = theirs.new_data_key().unwrap();
+        raw[key_id_at..HEADER_LEN].copy_from_slice(&other);
+        std::fs::write(&path, &raw).unwrap();
+        assert!(is_old().expect("read"), "the header names another key");
+        fs.break_path(&path);
+        is_old().expect_err("a file that cannot be read is not a missing file");
     }
 }

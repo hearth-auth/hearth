@@ -162,7 +162,7 @@ impl Fixture {
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
         let answer = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        if status == StatusCode::FORBIDDEN {
+        if [StatusCode::FORBIDDEN, StatusCode::SERVICE_UNAVAILABLE].contains(&status) {
             assert_eq!(events(), before, "{method} {uri}: a refusal is no change");
         } else if method != "GET" {
             assert!(events() > before, "{method} {uri}: a change is recorded");
@@ -278,6 +278,64 @@ async fn a_role_edit_never_takes_a_stronger_holder_over_a_token_limit() {
             .resolve_permissions(&f.stronger, &f.realm, org, None)
             .expect("the stronger admin still gets tokens");
     }
+}
+
+#[tokio::test]
+async fn one_permission_added_to_a_role_never_locks_a_stronger_holder_out() {
+    let f = Fixture::new().await;
+    let rbac = f.h.rbac();
+    let resolved = || rbac.resolve_permissions(&f.stronger, &f.realm, None, None);
+    let held = resolved().expect("resolve").permissions.len();
+    f.assign(&f.stronger, &f.role("wide", 100 - held));
+    assert_eq!(resolved().expect("at the limit").permissions.len(), 100);
+    let edited = f.role("edited", 0);
+    f.assign(&f.stronger, &edited);
+    let ordinary = f.role("ordinary", 0);
+    f.assign(&f.plain, &ordinary);
+
+    let body = json!({"permissions": ["docs.p0"]});
+    for (role, expected) in [
+        (&edited, StatusCode::FORBIDDEN),
+        (&ordinary, StatusCode::OK),
+    ] {
+        let uri = format!("/admin/roles/{}", role.as_uuid());
+        let (status, answer) = f.call("PATCH", &uri, &f.sub, &body).await;
+        assert_eq!(status, expected, "{uri}: {answer}");
+    }
+    resolved().expect("the stronger admin still gets tokens");
+}
+
+#[tokio::test]
+async fn a_role_edit_is_checked_for_every_holder_or_refused() {
+    let f = Fixture::new().await;
+    let rbac = f.h.rbac();
+    let resolved = || rbac.resolve_permissions(&f.stronger, &f.realm, Some(&f.org), None);
+    let held = resolved().expect("resolve").permissions.len();
+    f.assign(&f.stronger, &f.role("wide", 100 - held));
+    let edited = f.role("edited", 0);
+    let child = CreateRoleRequest {
+        name: "child".into(),
+        parent_roles: vec![edited.clone()],
+        ..CreateRoleRequest::default()
+    };
+    rbac.create_role(&f.realm, &child).expect("child role");
+    let give = |user: &UserId, role: &str| {
+        rbac.add_additional_role(&f.realm, &f.org, user, role, None)
+            .expect("extra role");
+    };
+    give(&f.stronger, "child");
+
+    let uri = format!("/admin/roles/{}", edited.as_uuid());
+    let body = json!({"permissions": ["docs.p0"]});
+    let (status, answer) = f.call("PATCH", &uri, &f.sub, &body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+
+    for n in 1..=100_001 {
+        give(&UserId::new(uuid::Uuid::from_u128(n)), "edited");
+    }
+    let (status, answer) = f.call("PATCH", &uri, &f.sub, &body).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    resolved().expect("the stronger admin still gets tokens");
 }
 
 #[tokio::test]

@@ -12,6 +12,7 @@ use tower::ServiceExt as _;
 
 #[cfg(feature = "dev-endpoints")]
 mod admin_route_gating;
+mod auth_checks;
 mod bootstrap_and_seed;
 mod client_auth_hashing;
 mod client_registration;

@@ -6,6 +6,8 @@ use proptest::prelude::*;
 use std::io::Write;
 use std::time::Duration;
 
+mod limits;
+
 fn test_kek() -> (encryption::KeyEncryptionKey, KekId) {
     let mut kek_bytes = [0u8; 32];
     for (byte, i) in kek_bytes.iter_mut().zip(0u8..) {
@@ -1155,25 +1157,19 @@ fn leader_guard_drop_on_poisoned_group_mutex_releases_in_flight() {
 
 #[test]
 fn earlier_tickets_keep_their_ack_when_a_later_batch_fails() {
-    let signal = test_signal();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let wal = open_test_wal(&dir.path().join("test.wal"), WalConfig::default());
     {
-        let mut sig = signal.0.lock().expect("fresh mutex");
+        let mut sig = wal.commit_signal.0.lock().expect("fresh mutex");
         sig.completed = 10;
         sig.failed_from = Some((6, "write fault".to_string()));
     }
-    let sig = signal.0.lock().expect("mutex");
-    for t in 1..=5u64 {
-        let failed = matches!(&sig.failed_from, Some((from, _)) if t >= *from);
-        assert!(
-            !failed,
-            "ticket {t} committed before the fault must stay OK"
-        );
-    }
-    for t in 6..=10u64 {
-        let failed = matches!(&sig.failed_from, Some((from, _)) if t >= *from);
-        assert!(
-            failed,
-            "ticket {t} at or after the fault must report failure"
+    for ticket in 1..=10u64 {
+        let answer = wal.await_ticket_or_lead(ticket, &mut Some(|| Ok(())));
+        assert_eq!(
+            answer.map_err(|e| e.to_string().contains("write fault")),
+            if ticket < 6 { Ok(()) } else { Err(true) },
+            "ticket {ticket}"
         );
     }
 }

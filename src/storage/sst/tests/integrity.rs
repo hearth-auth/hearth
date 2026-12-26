@@ -356,3 +356,179 @@ fn truncated_v3_and_v4_files_are_clean_errors() {
 fn at(offset: u64) -> usize {
     usize::try_from(offset).expect("offset fits usize")
 }
+
+#[test]
+fn a_cut_header_another_kind_or_a_block_outside_the_data_is_a_clean_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("cut.sst");
+    let (dek, enc) = test_encryption_context();
+    let entries = fixed_entries(&RealmId::generate(), 3);
+    SstWriter::write_sst(&path, &entries, 1, &dek, &enc).expect("write");
+    let mut raw = std::fs::read(&path).expect("read");
+    let invalid = |bytes: &[u8], what: &str| {
+        std::fs::write(&path, bytes).expect("rewrite");
+        let opened = SstReader::open(&path, 1, &dek).map(|_| ());
+        let header = read_encryption_header(&path, &RealFs).map(|_| ());
+        for result in [opened, header] {
+            assert!(
+                matches!(result, Err(StorageError::InvalidSstFormat { .. })),
+                "{what}: {result:?}"
+            );
+        }
+    };
+    for len in 0..TOTAL_HEADER_SIZE {
+        invalid(&raw[..len], &format!("{len} bytes"));
+    }
+    raw[..4].copy_from_slice(b"HSS9");
+    invalid(&raw, "another magic");
+
+    SstWriter::write_sst(&path, &entries, 1, &dek, &enc).expect("write");
+    let reader = SstReader::open(&path, 1, &dek).expect("open");
+    let SstBody::Blocked(body) = &reader.body else {
+        panic!("expected a block-structured SST");
+    };
+    let blocks_end = u64::try_from(body.blocks_end).expect("offset");
+    for (file_offset, ciphertext_len) in [(0, 50), (blocks_end - 10, 100_000), (u64::MAX, 1)] {
+        let handle = BlockHandle {
+            file_offset,
+            ciphertext_len,
+            plaintext_len: 1,
+            ordinal: 77,
+        };
+        let loaded = body.load(handle, BlockKind::Data, 1, CacheUse::Bypass);
+        assert!(
+            matches!(loaded.map(drop), Err(StorageError::InvalidSstFormat { .. })),
+            "a block of {ciphertext_len} bytes at {file_offset}"
+        );
+    }
+}
+
+#[test]
+fn a_footer_cut_at_any_length_is_a_clean_error() {
+    for key in [&b"key"[..], b""] {
+        let key = CompositeKey::new(RealmId::generate(), key.to_vec());
+        let mut bytes = vec![0xEE];
+        write_footer_key(&mut bytes, &key).expect("write");
+        let read = read_footer_key(&bytes, 1).expect("the whole key");
+        assert_eq!(read, (key, bytes.len()));
+        for len in 1..bytes.len() {
+            read_footer_key(&bytes[..len], 1).expect_err("a cut key");
+        }
+    }
+
+    let footer = |filter: &[u8]| [&[0; 5][..], filter].concat();
+    let (_, _, none) = SstReader::parse_v3_footer(&footer(&[0; 4])).expect("no filter");
+    assert!(none.is_none());
+    let whole = footer(&[2, 0, 0, 0, 7, 0xAA, 0xBB]);
+    let (_, _, filter) = SstReader::parse_v3_footer(&whole).expect("a filter");
+    let filter = filter.expect("a filter");
+    assert_eq!((filter.k, filter.bits), (7, vec![0xAA, 0xBB]));
+    for len in 0..whole.len() {
+        let cut = SstReader::parse_v3_footer(&whole[..len]);
+        assert!(
+            matches!(cut, Err(StorageError::InvalidSstFormat { .. })),
+            "{len} bytes"
+        );
+    }
+}
+
+#[test]
+fn a_v2_file_reads_without_a_filter_and_not_with_a_cut_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("v2.sst");
+    let (dek, enc) = test_encryption_context();
+    let open = |plaintext: &[u8], count| {
+        write_v2_plaintext(&path, plaintext, count, 1, &dek, &enc);
+        SstReader::open(&path, 1, &dek)
+    };
+    let filter = [&8u32.to_le_bytes()[..], &[3], &[0xAA; 8]].concat();
+    for whole in [&[0; 4][..], &filter] {
+        let reader = open(whole, 0).expect("a file without rows");
+        assert_eq!(reader.iter_all().expect("rows"), []);
+    }
+    let rows = fixed_entries(&RealmId::generate(), 3);
+    let mut without_a_filter = vec![0; 4];
+    for (key, value) in &rows {
+        SstWriter::serialize_entry(&mut without_a_filter, key, value).expect("serialize");
+    }
+    let reader = open(&without_a_filter, 3).expect("a file without a filter");
+    assert!(reader.bloom_filter.is_none());
+    for (key, value) in &rows {
+        let found = reader.get(key.realm_id(), key.key()).expect("get");
+        assert_eq!(found.as_ref(), Some(value));
+    }
+    for len in 0..filter.len() {
+        let cut = open(&filter[..len], 0);
+        assert!(
+            matches!(cut, Err(StorageError::InvalidSstFormat { .. })),
+            "{len} bytes: {cut:?}"
+        );
+    }
+}
+
+#[test]
+fn a_footer_that_points_outside_the_file_is_refused_at_the_start() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("footer.sst");
+    let (dek, enc) = test_encryption_context();
+    let entries = fixed_entries(&RealmId::generate(), 3);
+    SstWriter::write_sst(&path, &entries, 1, &dek, &enc).expect("write");
+    let raw = std::fs::read(&path).expect("read");
+    let trailer = raw.len() - TRAILER_SIZE;
+    let footer_at = u64::from_le_bytes(raw[trailer..trailer + 8].try_into().expect("offset"));
+    let blocks_end = at(footer_at);
+    let refused = |bytes: &[u8], what: &str| {
+        std::fs::write(&path, bytes).expect("rewrite");
+        let opened = SstReader::open(&path, 1, &dek);
+        assert!(
+            matches!(opened, Err(StorageError::InvalidSstFormat { .. })),
+            "{what}: {opened:?}"
+        );
+    };
+
+    let mut long = raw.clone();
+    let to_the_end = u32::try_from(raw.len() - blocks_end).expect("length");
+    for more in [0, 1] {
+        long[trailer + 8..].copy_from_slice(&(to_the_end + more).to_le_bytes());
+        refused(&long, "a footer over the trailer");
+    }
+
+    let nonce = block_nonce(1, SST_FOOTER_BLOCK_INDEX);
+    let footer = encryption::decrypt_section(&raw[blocks_end..trailer], &dek, &nonce, &nonce)
+        .expect("decrypt");
+    let (_, handle_at) = read_footer_key(&footer, 12).expect("the first key");
+    let handle = BlockHandle::read(&footer, handle_at).expect("the first handle");
+    for (what, wrong) in [
+        (
+            "in the header",
+            BlockHandle {
+                file_offset: 0,
+                ..handle
+            },
+        ),
+        (
+            "past the blocks",
+            BlockHandle {
+                file_offset: footer_at,
+                ..handle
+            },
+        ),
+        (
+            "with the nonce of the footer",
+            BlockHandle {
+                ordinal: SST_FOOTER_BLOCK_INDEX,
+                ..handle
+            },
+        ),
+    ] {
+        let mut written = Vec::new();
+        wrong.write(&mut written);
+        let mut footer = footer.clone();
+        footer[handle_at..handle_at + HANDLE_BYTES].copy_from_slice(&written);
+        let sealed = encryption::encrypt_section(&footer, &dek, &nonce, &nonce).expect("encrypt");
+        let mut bytes = raw.clone();
+        bytes[blocks_end..trailer].copy_from_slice(&sealed);
+        bytes[8..12].copy_from_slice(&crc32fast::hash(&sealed).to_le_bytes());
+        refused(&bytes, what);
+    }
+}

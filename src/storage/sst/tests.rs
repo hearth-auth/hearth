@@ -186,20 +186,31 @@ fn write_v2_manual(
     for (k, v) in entries {
         SstWriter::serialize_entry(&mut payload, k, v).expect("serialize");
     }
+    let count = u32::try_from(entries.len()).expect("entry count fits u32");
     let mut plaintext = Vec::new();
-    plaintext.extend_from_slice(&0u32.to_le_bytes());
+    let filter = BloomFilter::build(entries);
+    let filter_len = u32::try_from(filter.bits.len()).expect("filter length fits u32");
+    plaintext.extend_from_slice(&filter_len.to_le_bytes());
+    plaintext.extend_from_slice(&filter.encode());
     plaintext.extend_from_slice(&payload);
-    let crc = crc32fast::hash(&plaintext);
+    write_v2_plaintext(path, &plaintext, count, sst_number, dek, enc_header);
+}
+
+fn write_v2_plaintext(
+    path: &Path,
+    plaintext: &[u8],
+    count: u32,
+    sst_number: u64,
+    dek: &DataEncryptionKey,
+    enc_header: &EncryptionHeader,
+) {
+    let crc = crc32fast::hash(plaintext);
     let nonce = counter_nonce(sst_number);
     let aad = sst_number.to_le_bytes();
-    let ct = encryption::encrypt_section(&plaintext, dek, &nonce, &aad).expect("encrypt");
+    let ct = encryption::encrypt_section(plaintext, dek, &nonce, &aad).expect("encrypt");
     let mut out = Vec::new();
     out.extend_from_slice(SST_MAGIC_V2);
-    out.extend_from_slice(
-        &u32::try_from(entries.len())
-            .expect("entry count fits u32")
-            .to_le_bytes(),
-    );
+    out.extend_from_slice(&count.to_le_bytes());
     out.extend_from_slice(&crc.to_le_bytes());
     out.extend_from_slice(&enc_header.to_bytes());
     out.extend_from_slice(&ct);

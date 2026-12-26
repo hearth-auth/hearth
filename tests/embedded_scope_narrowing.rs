@@ -369,3 +369,26 @@ async fn a_tool_deny_added_later_reaches_a_narrowed_grant_at_refresh() {
             .expect("refresh");
     assert_eq!(f.invoke_send_email(rotated.access_token()).await, 403);
 }
+
+#[tokio::test]
+async fn a_refresh_for_fewer_scopes_gives_only_the_rights_of_those() {
+    let f = setup().await;
+    f.grant(&["tool.send_email.invoke"]);
+    let (_, refresh) = f.code_flow("openid docs:read mail:send");
+    let refreshed = |token: &str, scope: Option<&str>| {
+        f.h.identity()
+            .refresh_tokens_for_resource(&f.realm, token, None, None, None, scope)
+            .expect("refresh")
+    };
+    let narrow = refreshed(&refresh, Some("docs:read"));
+    let claims = decode_claims_unverified(narrow.access_token()).expect("decode");
+    assert_eq!(claims.scope.as_deref(), Some("docs:read"));
+    assert_eq!(permissions(narrow.access_token()), ["docs.view"]);
+
+    let whole = refreshed(narrow.refresh_token(), None);
+    assert_eq!(
+        permissions(whole.access_token()),
+        ["docs.view", "tool.send_email.invoke"],
+        "the grant itself keeps its scopes"
+    );
+}

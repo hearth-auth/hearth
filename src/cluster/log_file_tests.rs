@@ -152,6 +152,24 @@ async fn a_log_of_the_last_release_is_written_again_encrypted_at_the_start() {
         assert!(!node.holds_clear_text(), "{start} start");
         assert!(!node.copy().exists(), "{start} start");
     }
+
+    let node = Node::new();
+    let entries: Vec<_> = (2..200).map(put).collect();
+    node.write_like_the_last_release(&entries);
+    let db = Database::open(node.path()).unwrap();
+    let write = db.begin_write().unwrap();
+    write
+        .open_table(LOG_TABLE)
+        .unwrap()
+        .retain(|_, _| false)
+        .unwrap();
+    write.commit().unwrap();
+    drop(db);
+    assert!(node.holds_clear_text(), "the premise: a purge leaves bytes");
+    let mut store = node.open();
+    assert_eq!(store.read_vote().await.unwrap(), Some(Vote::new(5, 42)));
+    drop(store);
+    assert!(!node.holds_clear_text(), "a purged log");
 }
 
 #[tokio::test]

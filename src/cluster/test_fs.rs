@@ -11,6 +11,7 @@ pub(crate) struct TestFs {
     full: Arc<AtomicU64>,
     pub(crate) removed: Mutex<Vec<(PathBuf, ThreadId)>>,
     pub(crate) synced_dirs: Mutex<Vec<PathBuf>>,
+    broken: Mutex<Option<PathBuf>>,
 }
 
 impl TestFs {
@@ -20,11 +21,27 @@ impl TestFs {
             full: Arc::new(AtomicU64::new(0)),
             removed: Mutex::new(Vec::new()),
             synced_dirs: Mutex::new(Vec::new()),
+            broken: Mutex::new(None),
         })
     }
 
     pub(crate) fn set_space(&self, bytes: u64) {
         self.space.store(bytes, Ordering::SeqCst);
+    }
+
+    pub(crate) fn break_path(&self, path: &Path) {
+        *self.broken.lock().unwrap() = Some(path.to_path_buf());
+    }
+
+    pub(crate) fn mend(&self) {
+        *self.broken.lock().unwrap() = None;
+    }
+
+    fn refuse_if_broken(&self, path: &Path) -> io::Result<()> {
+        if self.broken.lock().unwrap().as_deref() == Some(path) {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        Ok(())
     }
 
     pub(crate) fn refused_writes(&self) -> u64 {
@@ -122,6 +139,7 @@ impl Fs for TestFs {
     }
 
     fn create(&self, path: &Path) -> io::Result<Box<dyn FsFile>> {
+        self.refuse_if_broken(path)?;
         Ok(self.wrap(RealFs.create(path)?))
     }
 
@@ -130,6 +148,7 @@ impl Fs for TestFs {
     }
 
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        self.refuse_if_broken(path)?;
         RealFs.read(path)
     }
 

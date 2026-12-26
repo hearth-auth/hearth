@@ -39,7 +39,7 @@ fn count_request(
             window_start_micros: now_micros,
         },
         |tracker| {
-            if now_micros - tracker.window_start_micros > window_micros {
+            if now_micros - tracker.window_start_micros >= window_micros {
                 tracker.count = 0;
                 tracker.window_start_micros = now_micros;
             }
@@ -179,7 +179,7 @@ impl Default for TokenRateLimiter {
 fn exceeded(window_start_micros: i64, now_micros: i64) -> TokenRateLimitOutcome {
     let remaining_micros = TOKEN_RATE_WINDOW_MICROS - (now_micros - window_start_micros);
     TokenRateLimitOutcome::Exceeded {
-        retry_after_secs: u32::try_from((remaining_micros / 1_000_000).max(1)).unwrap_or(60),
+        retry_after_secs: u32::try_from((remaining_micros + 999_999) / 1_000_000).unwrap_or(60),
     }
 }
 
@@ -594,16 +594,14 @@ impl<'a> CeilingWalk<'a> {
     }
 
     async fn user(&mut self, user: &UserId) -> Result<(), UserCeilingError> {
-        if self.addition.is_some() && self.holds_nothing_admin(user)? {
-            return Ok(());
-        }
         if !self.users.insert(user.clone()) {
             return Ok(());
         }
         if self.users.len() > MAX_CEILING_AFFECTED_USERS {
             return Err(ceiling_too_large(self.realm_id, "the affected users"));
         }
-        if self.users.len() > CEILING_DIRECT_CHECKS && self.holds_nothing_admin(user)? {
+        let look_up_first = self.addition.is_some() || self.users.len() > CEILING_DIRECT_CHECKS;
+        if look_up_first && self.holds_nothing_admin(user)? {
             return Ok(());
         }
         user_ceiling(
@@ -748,11 +746,12 @@ pub async fn check_role_change_admin_ceiling(
             return Ok(());
         }
     }
-    for (id, name) in roles_inheriting_from(rbac, realm_id, &role)? {
+    let roles = roles_inheriting_from(rbac, realm_id, &role)?;
+    for (id, _) in &roles {
         let mut cursor: Option<String> = None;
         loop {
             let page = rbac
-                .list_role_members(realm_id, &id, cursor.as_deref(), CEILING_PAGE)
+                .list_role_members(realm_id, id, cursor.as_deref(), CEILING_PAGE)
                 .map_err(|e| ceiling_unresolved(realm_id, "the role's holders", &e))?;
             for subject in page.items {
                 match subject {
@@ -765,16 +764,13 @@ pub async fn check_role_change_admin_ceiling(
                 None => break,
             }
         }
-        let extra = rbac
-            .list_additional_role_holders(
-                realm_id,
-                &[name.as_str()],
-                MAX_CEILING_AFFECTED_USERS + 1,
-            )
-            .map_err(|e| ceiling_unresolved(realm_id, "the role's org holders", &e))?;
-        for user in &extra {
-            walk.user(user).await?;
-        }
+    }
+    let names: Vec<&str> = roles.iter().map(|(_, name)| name.as_str()).collect();
+    let extra = rbac
+        .list_additional_role_holders(realm_id, &names, MAX_CEILING_AFFECTED_USERS + 1)
+        .map_err(|e| ceiling_unresolved(realm_id, "the role's org holders", &e))?;
+    for user in &extra {
+        walk.user(user).await?;
     }
     Ok(())
 }

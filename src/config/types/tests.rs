@@ -361,3 +361,125 @@ fn the_public_base_url_names_a_reachable_host_and_the_listener_scheme() {
     config.onboarding.base_url = Some("https://id.example.com".to_string());
     assert_eq!(config.public_base_url(), "https://id.example.com");
 }
+
+fn converted(realm: &str) -> Result<crate::identity::RealmConfig, String> {
+    let realm: RealmYamlConfig = serde_norway::from_str(realm).expect("YAML");
+    let global = AuthConfig::default();
+    realm
+        .to_realm_config("acme", &global, None)
+        .map_err(|errors| {
+            let errors: Vec<_> = errors.iter().map(ToString::to_string).collect();
+            errors.join("\n")
+        })
+}
+
+#[test]
+fn a_realm_links_accounts_only_as_the_file_says() {
+    use crate::identity::federation::LinkMode;
+    for (word, mode) in [
+        ("disabled", LinkMode::Disabled),
+        ("confirm", LinkMode::Confirm),
+        ("auto", LinkMode::Auto),
+    ] {
+        let realm = converted(&format!("federation: {{ link_existing_accounts: {word} }}"));
+        assert_eq!(realm.expect(word).federation_link_mode, Some(mode));
+    }
+}
+
+#[test]
+fn the_lifetime_of_a_mailed_or_device_code_has_a_ceiling() {
+    for (key, longest, too_long) in [
+        ("password_reset_token_ttl", "1h", "3601s"),
+        ("set_password_token_ttl", "7d", "604801s"),
+        ("magic_link_ttl", "30m", "1801s"),
+        ("device_code_ttl", "30m", "1801s"),
+    ] {
+        let with = |ttl: &str, more: &str| {
+            converted(&format!("auth: {{ token: {{ {key}: {ttl}{more} }} }}"))
+        };
+        for ttl in ["1m", longest] {
+            assert_eq!(with(ttl, "").err(), None, "{key}: {ttl}");
+        }
+        let refused = with(too_long, "").expect_err(key);
+        assert!(refused.contains(key), "{refused}");
+        let allowed = with(too_long, ", allow_unsafe_ttl: true");
+        assert_eq!(allowed.err(), None, "{key}");
+    }
+    let realm = converted("auth: { token: { device_code_ttl: 10m } }").expect("a good realm");
+    assert_eq!(realm.device_code_ttl_secs, Some(600));
+    let realm = converted("auth: { email_code: { ttl: 5m } }").expect("a good realm");
+    assert_eq!(realm.email_otp_expiry_seconds, Some(300));
+}
+
+#[test]
+fn the_limits_that_guard_the_server_have_their_documented_defaults() {
+    let security: SecurityYaml = serde_norway::from_str(
+        "{ request_shaper: {}, captcha: { provider: turnstile }, distributed_attack_detector: {}, \
+         outbound_volume_shield: {}, cross_realm_aggregation_cap: {}, adaptive_backoff: {}, \
+         http2: {} }",
+    )
+    .expect("YAML");
+    assert_eq!(security.max_act_chain_depth, 3);
+    let requests = security.request_shaper.expect("request limits");
+    assert_eq!((requests.ip_rps, requests.realm_rps), (100, 1_000));
+    let captcha = security.captcha.expect("captcha");
+    let captcha = (captcha.window_secs, captcha.challenge_ttl_secs);
+    assert_eq!(captcha, (60, 1_800));
+    for security in [&security.http2, &SecurityYaml::default().http2] {
+        assert_eq!(security.max_concurrent_streams, 100);
+        assert_eq!(security.max_pending_reset_streams, 10);
+    }
+    let attack = &security.distributed_attack_detector;
+    assert_eq!(attack.username_per_ip_threshold, 20);
+    assert_eq!(attack.ip_per_username_threshold, 20);
+    let mails = &security.outbound_volume_shield;
+    assert_eq!((mails.email_soft_cap, mails.email_hard_cap), (1_000, 5_000));
+    let realms = &security.cross_realm_aggregation_cap;
+    assert_eq!(realms.alert_threshold, 3);
+    assert_eq!(realms.email_realm_soft_cap, 5);
+    assert_eq!(realms.email_realm_hard_cap, 10);
+    let lockouts = &security.adaptive_backoff.durations;
+    assert_eq!(*lockouts, ["1m", "5m", "30m", "24h"]);
+}
+
+#[test]
+fn the_key_that_checks_a_backup_is_the_one_of_the_file() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let of = |key: Option<String>| {
+        let backup = BackupSecurityYaml {
+            verify_key: key,
+            ..BackupSecurityYaml::default()
+        };
+        backup.verify_key_bytes()
+    };
+    assert_eq!(of(None), Ok(None));
+    let key = [7_u8; 32];
+    assert_eq!(of(Some(URL_SAFE_NO_PAD.encode(key))), Ok(Some(key)));
+    of(Some(URL_SAFE_NO_PAD.encode([7_u8; 31]))).expect_err("31 bytes");
+}
+
+#[test]
+fn the_allowed_hosts_are_those_of_the_file_or_the_host_of_the_issuer() {
+    let hosts = |yaml: &str| {
+        let config = Config::from_yaml_str_unchecked(yaml).expect("YAML");
+        config.effective_allowed_hosts()
+    };
+    let issuer = "oidc: { issuer: 'https://auth.example.com' }\n";
+    assert_eq!(hosts(issuer), ["auth.example.com"]);
+    let own = format!("{issuer}security: {{ allowed_hosts: [a.example.com, b.example.com] }}\n");
+    assert_eq!(hosts(&own), ["a.example.com", "b.example.com"]);
+    assert_eq!(hosts("{}"), ["localhost"]);
+}
+
+#[test]
+fn an_agent_capability_that_no_file_names_is_off_in_production() {
+    let switches = |yaml: &str, dev: bool| {
+        let named: AgentAuthCapabilities = serde_norway::from_str(yaml).expect("YAML");
+        let on = named.switches(dev);
+        [on.identity, on.approval, on.advanced]
+    };
+    assert_eq!(switches("{}", false), [false; 3]);
+    assert_eq!(switches("{ identity: true }", false), [true, false, false]);
+    assert_eq!(switches("{ identity: false }", true), [false; 3]);
+    assert_eq!(switches("{}", true), [true; 3]);
+}

@@ -771,3 +771,29 @@ fn par_malformed_uri_prefix_rejected() {
         "malformed request_uri must return InvalidPushedAuthorizationRequest"
     );
 }
+
+#[test]
+fn an_outside_app_asks_for_bundles_and_never_for_a_bare_permission() {
+    let client = |trust_level| {
+        let mut client = OAuthClient::new(
+            ClientId::generate(),
+            "App".to_string(),
+            Vec::new(),
+            crate::core::Timestamp::from_micros(0),
+        );
+        client.set_trust_level(trust_level);
+        client
+    };
+    let outside = client(crate::identity::ClientTrustLevel::ThirdParty);
+    let own = client(crate::identity::ClientTrustLevel::FirstParty);
+    let check = |client: &OAuthClient, scope: &str| {
+        EmbeddedIdentityEngine::validate_client_scope_request(client, scope)
+    };
+    let refused = check(&outside, "openid docs.delete");
+    assert!(
+        matches!(&refused, Err(IdentityError::InvalidScope { reason }) if reason.contains("raw")),
+        "{refused:?}"
+    );
+    check(&outside, "openid docs:read").expect("a bundle is for outside apps");
+    check(&own, "openid docs.delete").expect("an own app may name a permission");
+}

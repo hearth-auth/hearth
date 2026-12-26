@@ -81,6 +81,17 @@ fn a_write_whose_time_runs_out_before_the_proposal_is_not_in_the_entry() {
     let answers = engine.write_together(&realm, &batch);
     assert!(matches!(answers[..], [Answer::TooLate, Answer::Written(_)]));
 
+    let passed = Waiting {
+        in_time: Some(in_time_for(0)),
+        ..claiming(&realm, "a", "late")
+    };
+    let early = Waiting {
+        in_time: Some(in_time_for(usize::MAX)),
+        ..claiming(&realm, "c", "early")
+    };
+    let answers = engine.write_together(&realm, &[passed, early]);
+    assert!(matches!(answers[..], [Answer::TooLate, Answer::Written(_)]));
+
     let alone = Waiting {
         in_time: Some(in_time_for(0)),
         ..claiming(&realm, "a", "late")
@@ -89,7 +100,7 @@ fn a_write_whose_time_runs_out_before_the_proposal_is_not_in_the_entry() {
     assert!(matches!(answers[..], [Answer::TooLate]));
 
     assert_eq!(engine.storage.get(&realm, b"a").expect("row"), None);
-    assert_eq!(engine.count_events(&realm).expect("count"), 1);
+    assert_eq!(engine.count_events(&realm).expect("count"), 2);
     assert!(engine.verify_integrity(&realm, None, None).expect("verify"));
 }
 
@@ -408,7 +419,18 @@ fn a_full_disk_takes_only_the_removals_that_share_an_entry() {
                 Err(e) => panic!("{name}: {e}"),
             }
         }
-        assert_eq!(engine.count_events(&realm).expect("count"), 2);
+        let of = |action| CreateAuditEvent {
+            action,
+            ..first.request.clone()
+        };
+        let removal = engine.append(&of(AuditAction::SessionRevoked));
+        removal.expect("a removal fits");
+        let refused = engine.append(&of(AuditAction::UserCreated));
+        assert!(matches!(
+            refused.map_err(AuditError::into_storage),
+            Err(StorageError::DiskFull)
+        ));
+        assert_eq!(engine.count_events(&realm).expect("count"), 3);
         assert!(engine.verify_integrity(&realm, None, None).expect("verify"));
     }
 }

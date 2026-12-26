@@ -547,4 +547,66 @@ mod tests {
             assert!(is_counted_prefix(prefix));
         }
     }
+
+    #[test]
+    fn a_replay_applies_a_batch_in_order_and_counts_for_itself() {
+        use crate::core::Timestamp;
+        use crate::storage::memtable::MemtableConfig;
+        use crate::storage::wal::{encode_batch_payload, BatchEntry};
+
+        let realm = RealmId::generate();
+        let memtable = Memtable::new(MemtableConfig::default());
+        let ssts = || Arc::new(Vec::new());
+        let replay = |operation, key: Vec<u8>, value: Vec<u8>| {
+            let entry = WalEntry {
+                timestamp: Timestamp::from_micros(1),
+                realm_id: realm.clone(),
+                operation,
+                key,
+                value,
+            };
+            replay_counted(&memtable, &ssts, &entry).expect("replay");
+        };
+        let count = || {
+            let counter = counter_key(USER_RECORD_KEY_PREFIX);
+            let stored = current_value(&memtable, &ssts, &realm, &counter).expect("read");
+            decode_count(stored.as_deref()).expect("decode")
+        };
+        let sub = |operation, name| BatchEntry {
+            operation,
+            key: user_key(name),
+            value: b"v".to_vec(),
+        };
+
+        let batch = [
+            sub(WalOperation::Put, "kept"),
+            sub(WalOperation::Put, "deleted"),
+            sub(WalOperation::Delete, "deleted"),
+        ];
+        let payload = encode_batch_payload(&batch).expect("encode");
+        replay(WalOperation::Batch, Vec::new(), payload);
+        let deleted = current_value(&memtable, &ssts, &realm, &user_key("deleted"));
+        assert_eq!(deleted.expect("read"), None, "a deleted user came back");
+        assert_eq!(count(), 1);
+
+        let row = |operation| BatchEntry {
+            operation,
+            key: b"not counted".to_vec(),
+            value: b"v".to_vec(),
+        };
+        let payload = encode_batch_payload(&[row(WalOperation::Put), row(WalOperation::Delete)]);
+        replay(WalOperation::Batch, Vec::new(), payload.expect("encode"));
+        let deleted = current_value(&memtable, &ssts, &realm, b"not counted");
+        assert_eq!(deleted.expect("read"), None, "a deleted row came back");
+
+        let counter = counter_key(USER_RECORD_KEY_PREFIX);
+        replay(
+            WalOperation::Put,
+            counter.clone(),
+            99u64.to_le_bytes().to_vec(),
+        );
+        assert_eq!(count(), 1, "a stored count in the log is not used");
+        replay(WalOperation::Delete, counter, Vec::new());
+        assert_eq!(count(), 1, "nor is its removal");
+    }
 }

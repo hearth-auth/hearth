@@ -107,6 +107,16 @@ fn a_snapshot_refuses_every_write() {
         snapshot.write_batch(&realm, &[(b"k".to_vec(), b"w".to_vec())], &[]),
         Err(StorageError::ReadOnlySnapshot)
     ));
+    assert!(matches!(
+        snapshot.begin_snapshot_restore("s1"),
+        Err(StorageError::ReadOnlySnapshot)
+    ));
+    assert!(matches!(
+        snapshot.complete_snapshot_restore(),
+        Err(StorageError::ReadOnlySnapshot)
+    ));
+    let again = snapshot.read_snapshot().expect("snapshot").expect("some");
+    assert_eq!(again.get(&realm, b"k").expect("get"), Some(b"v".to_vec()));
     assert!(!snapshot.accepts_writes());
     assert_eq!(
         snapshot.get(&realm, b"k").expect("get"),
@@ -196,4 +206,17 @@ fn a_snapshot_never_holds_half_a_write_batch() {
     stop.store(true, Ordering::SeqCst);
     let batches = writer.join().expect("writer");
     assert!(batches > 0, "the writer ran");
+}
+
+#[test]
+fn an_empty_range_is_empty_and_a_reversed_one_is_refused() {
+    let (_dir, engine) = setup_engine();
+    let realm = RealmId::generate();
+    engine.put(&realm, b"k", b"v").expect("put");
+    let snapshot = engine.read_snapshot().expect("snapshot").expect("some");
+    for store in [&engine as &dyn StorageEngine, &*snapshot] {
+        assert_eq!(read_all_four_ways(store, &realm, b"k", b"k"), []);
+        let reversed = store.visit_keys(&realm, b"l", b"k", &mut |_| unreachable!("no key"));
+        assert!(matches!(reversed, Err(StorageError::InvalidRange)));
+    }
 }

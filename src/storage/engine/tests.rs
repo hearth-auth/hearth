@@ -8,6 +8,7 @@ mod basics;
 mod compaction;
 mod compaction_races;
 mod conditional_writes;
+mod failing_files;
 mod flush;
 mod hot_tier;
 mod keys_and_config;

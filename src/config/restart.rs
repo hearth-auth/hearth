@@ -289,6 +289,32 @@ realms: { acme: { session_ttl: 1h, web: { product_name: One } } }
     }
 
     #[test]
+    fn a_token_issuer_of_its_own_must_be_the_same_on_each_node() {
+        let names = |token: &str| {
+            let yaml = format!("oidc: {{ issuer: 'https://a.example' }}\ntoken: {{ {token} }}\n");
+            let config = Config::from_yaml_str_unchecked(&yaml).expect("config");
+            let node = RestartSettings::of(&yaml).of_node(&config).expect("node");
+            node.must_match.into_keys().collect::<Vec<_>>()
+        };
+        assert_eq!(names("issuer: 'https://a.example'"), ["oidc.issuer"]);
+        let own = names("issuer: 'https://b.example'");
+        assert_eq!(own, ["oidc.issuer", "token.issuer"]);
+    }
+
+    #[test]
+    fn the_digest_of_a_file_follows_the_text_of_the_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("hearth.yaml");
+        let of = |text: &str| {
+            std::fs::write(&path, text).expect("write");
+            super::shared_digest(&path).expect("digest")
+        };
+        assert_eq!(of(RUNNING), digest_of(RUNNING));
+        let changed = RUNNING.replace("session_ttl: 1h", "session_ttl: 2h");
+        assert_eq!(of(&changed), digest_of(&changed));
+    }
+
+    #[test]
     fn a_setting_that_a_reload_applies_is_not_named() {
         for (from, to) in [
             ("1h", "2h"),

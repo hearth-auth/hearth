@@ -598,6 +598,12 @@ mod tests {
         assert!(!gate.allows_at(1_000));
         gate.note_applied(10);
         assert!(!gate.allows_at(1_000), "the waiting contact is gone");
+
+        gate.record_contact_once_applied(1_000, Some(12));
+        gate.begin_install();
+        gate.end_install();
+        gate.note_applied(12);
+        assert!(!gate.allows_at(1_000), "applied after the install");
     }
 
     #[test]

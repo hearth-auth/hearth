@@ -1,6 +1,6 @@
 use hearth_test_support::common;
 
-use hearth::config::reconcile::{apply_diff, load_snapshot, save_snapshot};
+use hearth::config::reconcile::{apply_diff, load_snapshot, save_snapshot, AppliedFiles};
 use hearth::config::{
     compute_diff, ConfigDiff, ConfigSnapshot, EmailTransport, GroupYamlConfig, RealmAuthYaml,
     RealmTokenYaml, RealmWebYaml, RealmYamlConfig, RoleYamlConfig,
@@ -663,4 +663,22 @@ async fn apply_diff_group_added_creates_group_in_storage() {
         groups.items.iter().any(|g| g.name == "power-users"),
         "group should exist after apply_diff"
     );
+}
+
+#[tokio::test]
+async fn a_file_that_a_newer_one_replaced_is_known_and_is_not_the_last() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let storage = harness.storage();
+    let mut applied = AppliedFiles::load(storage).expect("load");
+    assert_eq!(applied, AppliedFiles::default());
+    assert!(!applied.is_last("old"));
+
+    for file in ["old", "new", "old", "new"] {
+        applied.put_last(file);
+        applied.save(storage).expect("save");
+        assert_eq!(AppliedFiles::load(storage).expect("load"), applied);
+        assert!(applied.is_last(file));
+    }
+    assert_eq!(applied.files, ["old", "new"]);
+    assert!(!applied.is_last("old"));
 }

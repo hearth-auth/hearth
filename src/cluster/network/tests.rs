@@ -873,6 +873,28 @@ async fn the_last_part_of_a_snapshot_ends_soon_when_the_connection_dies_silently
 }
 
 #[tokio::test]
+async fn an_rpc_tells_its_target_whether_that_node_votes() {
+    let factory =
+        HearthNetworkFactory::new(1, ClusterIdentity::in_memory(None), vec![], vec![], vec![]);
+    let says = |target| {
+        let request = factory.local.request(target, ());
+        PeerClaim::read(request.metadata()).unwrap().target_votes
+    };
+    assert!(!says(2), "no membership is known yet");
+
+    let node = HearthNode {
+        addr: "127.0.0.1:8421".to_string(),
+    };
+    let nodes = BTreeMap::from([(1, node.clone()), (2, node.clone()), (3, node)]);
+    let members = openraft::Membership::new(vec![BTreeSet::from([1, 2])], nodes);
+    let mut metrics = RaftMetrics::new_initial(1);
+    metrics.membership_config = Arc::new(openraft::StoredMembership::new(None, members));
+    let (_raft, seen) = watch::channel(metrics);
+    assert!(factory.seen_members().set(seen).is_ok());
+    assert_eq!([1, 2, 3, 4].map(says), [true, true, false, false]);
+}
+
+#[tokio::test]
 async fn factory_creates_peer_with_correct_addr() {
     let mut factory = HearthNetworkFactory::new(
         1,

@@ -212,4 +212,45 @@ mod tests {
         let (key, value) = row(9);
         assert_eq!(store.get(&realm, &key).expect("get"), Some(value));
     }
+
+    #[test]
+    fn a_full_pipeline_says_so_and_a_dropped_one_has_synced_its_records() {
+        let (_dir, store) = durable_store();
+        let realm = RealmId::generate();
+        let before = store.wal_sync_count();
+        {
+            let mut pipeline: WritePipeline<'_, usize, StorageError> =
+                WritePipeline::new(&store, &realm, |e| e);
+            for i in 0..WRITE_PIPELINE_DEPTH {
+                assert!(!pipeline.is_full(), "full after {i} records");
+                pipeline.push_rows(&[row(0)], i);
+            }
+            assert!(pipeline.is_full());
+        }
+        assert!(
+            store.wal_sync_count() > before,
+            "records of a dropped pipeline are not on the disk"
+        );
+    }
+
+    #[test]
+    fn a_pipeline_that_leads_from_a_later_record_settles_every_record() {
+        let (_dir, store) = durable_store();
+        let realm = RealmId::generate();
+        let first = store.enqueue_batch(&realm, &[row(1)]).expect("first");
+        assert!(first.leads_commit());
+        let mut pipeline: WritePipeline<'_, u32, StorageError> =
+            WritePipeline::new(&store, &realm, |e| e);
+        pipeline.push_rows(&[row(2)], 2);
+        drop(first);
+        pipeline.push_rows(&[row(3)], 3);
+        let leads: Vec<bool> = pipeline.slots.iter().map(Slot::leads_commit).collect();
+        assert_eq!(leads, [false, true]);
+        let settled: Vec<u32> = pipeline
+            .finish()
+            .into_iter()
+            .map(|r| r.expect("ok"))
+            .collect();
+        assert_eq!(settled, [2, 3]);
+    }
 }

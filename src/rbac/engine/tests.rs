@@ -1,5 +1,6 @@
 mod built_in_roles;
 mod chains;
+mod removed_rights;
 
 use super::*;
 use crate::core::{FakeClock, OrganizationId, RealmId, Timestamp, UserId};

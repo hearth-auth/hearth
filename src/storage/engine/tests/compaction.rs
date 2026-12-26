@@ -714,3 +714,32 @@ fn a_compaction_whose_rename_fails_leaves_no_temporary_file() {
         Some(b"two".to_vec())
     );
 }
+
+#[test]
+fn a_merge_looks_for_room_after_each_mebibyte_and_stops_without_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut config = StorageConfig::test_config(dir.path().to_path_buf());
+    config.memtable_config.flush_threshold_bytes = usize::MAX;
+    let engine = EmbeddedStorageEngine::open(config).expect("open");
+    let realm = RealmId::generate();
+    let value = vec![7; 64 * 1024];
+    for n in 0u32..48 {
+        engine.put(&realm, &n.to_be_bytes(), &value).expect("put");
+    }
+    engine.flush_memtable().expect("flush");
+    let run = engine.sst_readers.load_full().to_vec();
+    assert_eq!(run.len(), 1);
+
+    let refused = engine
+        .files
+        .merge(&run, false, &|| Err(StorageError::DiskFull));
+    assert!(matches!(refused, Err(StorageError::DiskFull)));
+
+    let looks = std::cell::Cell::new(0);
+    let merged = engine.files.merge(&run, false, &|| {
+        looks.set(looks.get() + 1);
+        Ok(())
+    });
+    assert_eq!(merged.expect("merge"), 48);
+    assert_eq!(looks.get(), 3, "looks while 3 MiB are merged");
+}

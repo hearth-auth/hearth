@@ -903,6 +903,13 @@ fn a_realm_with_no_audit_events_verifies_clean() {
         valid,
         "a realm with no audit chain has nothing to contradict"
     );
+
+    append_n(&engine, &RealmId::generate(), 1);
+    let beside_a_chain = engine.verify_integrity(&RealmId::generate(), None, None);
+    assert!(
+        beside_a_chain.expect("verify"),
+        "the chain of another realm"
+    );
 }
 
 #[test]
@@ -1261,4 +1268,166 @@ fn the_configured_retention_of_the_system_realm_applies_only_there() {
     assert_eq!(days(None), [90, 90]);
     assert_eq!(days(Some(365)), [365, 90]);
     assert_eq!(days(Some(0)), [0, 90]);
+}
+
+#[test]
+fn a_chain_head_that_was_moved_back_with_its_events_is_rejected() {
+    let (_dir, storage, realm_id) = kek_storage();
+    let engine = kek_engine(&storage);
+    append_n(&engine, &realm_id, 3);
+    let query = AuditQuery::for_realm(realm_id.clone());
+    let kept = engine.query(&query).expect("query").remove(1);
+    let events = keys::event_scan_prefix();
+    let last = storage
+        .scan(&realm_id, &events, &keys::prefix_end(&events))
+        .expect("scan")
+        .pop()
+        .expect("last event");
+    storage.delete(&realm_id, &last.key).expect("delete event");
+    let head_key = keys::chain_head_key();
+    let head = storage.get(&realm_id, &head_key).expect("get");
+    let mut head: ChainHead = serde_json::from_slice(&head.expect("head")).expect("decode");
+    head.seq -= 1;
+    head.count -= 1;
+    head.last_hash = kept.integrity_hash;
+    let moved = serde_json::to_vec(&head).expect("encode");
+    storage
+        .put(&realm_id, &head_key, &moved)
+        .expect("write head");
+
+    let intact = kek_engine(&storage).verify_integrity(&realm_id, None, None);
+    assert!(!intact.expect("verify"));
+}
+
+#[test]
+fn events_without_any_other_row_of_their_chain_do_not_verify() {
+    let (_dir, storage, realm_id) = kek_storage();
+    append_n(&kek_engine(&storage), &realm_id, 2);
+    let events = keys::event_scan_prefix();
+    for row in storage.scan(&realm_id, &[], &[0xff; 8]).expect("scan") {
+        if !row.key.starts_with(&events) {
+            storage.delete(&realm_id, &row.key).expect("delete");
+        }
+    }
+    let marker = keys::chain_anchor_key(&realm_id);
+    let system = RealmId::system();
+    assert!(storage.get(&system, &marker).expect("get").is_some());
+    storage.delete(&system, &marker).expect("delete the marker");
+
+    let engine = kek_engine(&storage);
+    assert_eq!(engine.count_events(&realm_id).expect("count"), 2);
+    let intact = engine.verify_integrity(&realm_id, None, None);
+    assert!(!intact.expect("verify"));
+}
+
+#[test]
+fn a_view_of_a_store_opens_the_chain_key_of_its_engine() {
+    let (_dir, storage, realm_id) = kek_storage();
+    let engine = kek_engine(&storage);
+    append_n(&engine, &realm_id, 2);
+
+    let view = engine.read_view(Arc::clone(&storage) as _).expect("view");
+
+    let intact = view.verify_integrity(&realm_id, None, None);
+    assert!(intact.expect("verify"));
+    let key_of = |engine: &dyn AuditEngine| {
+        let material = engine.export_chain_material(&realm_id).expect("material");
+        material.expect("a chain").chain_key_b64
+    };
+    assert_eq!(key_of(&*view), key_of(&engine));
+}
+
+#[test]
+fn a_realm_that_comes_back_after_it_was_forgotten_starts_a_new_chain() {
+    let (_dir, storage, realm_id) = kek_storage();
+    let engine = kek_engine(&storage);
+    append_n(&engine, &realm_id, 2);
+    for row in storage.scan(&realm_id, &[], &[0xff; 8]).expect("scan") {
+        storage.delete(&realm_id, &row.key).expect("delete");
+    }
+    engine.forget_realm(&realm_id);
+
+    append_n(&engine, &realm_id, 1);
+
+    let after_restart = kek_engine(&storage);
+    assert_eq!(after_restart.count_events(&realm_id).expect("count"), 1);
+    let intact = after_restart.verify_integrity(&realm_id, None, None);
+    assert!(intact.expect("verify"));
+}
+
+#[test]
+fn every_filter_finds_each_matching_event_in_both_directions() {
+    const DAY: i64 = 86_400_000_000;
+    let (engine, realm_id, clock) = setup_with_clock();
+    let began = clock.now();
+    for n in 0..200_i64 {
+        let event = CreateAuditEvent {
+            realm_id: realm_id.clone(),
+            actor: format!("actor-{}", n % 2),
+            action: [AuditAction::UserCreated, AuditAction::UserDeleted][usize::from(n % 3 == 0)]
+                .clone(),
+            resource_type: "user".to_string(),
+            resource_id: n.to_string(),
+            metadata: (n % 5 != 0).then(|| {
+                crate::audit::AuditMetadata::of(&serde_json::json!({
+                    "agent_id": format!("agent-{}", n % 4),
+                    "tool": format!("tool-{}", n % 7),
+                }))
+            }),
+        };
+        engine.append(&event).expect("append");
+        clock.advance(3 * DAY);
+    }
+    let all = AuditQuery::for_realm(realm_id);
+    let stored = engine.query(&all).expect("query");
+    assert_eq!(stored.len(), 200);
+    let text = |event: &AuditEvent, key: &str| {
+        let metadata = event.metadata.as_ref()?;
+        metadata.get(key)?.as_str().map(str::to_string)
+    };
+
+    let day = |n: i64| Some(began.add_micros(n * DAY));
+    let times = [
+        (None, None),
+        (day(300), None),
+        (None, day(300)),
+        (day(290), day(310)),
+        (day(300), day(300)),
+    ];
+    for (start_time, end_time) in times {
+        for filters in 0..16_u8 {
+            let on = |bit: u8, value: &str| (filters & bit != 0).then(|| value.to_string());
+            let query = AuditQuery {
+                start_time,
+                end_time,
+                actor: on(1, "actor-1"),
+                action: (filters & 2 != 0).then_some(AuditAction::UserCreated),
+                agent_id: on(4, "agent-1"),
+                tool: on(8, "tool-3"),
+                ..all.clone()
+            };
+            let mut expected = stored.clone();
+            expected.retain(|event| {
+                start_time.is_none_or(|start| event.timestamp >= start)
+                    && end_time.is_none_or(|end| event.timestamp < end)
+                    && query.actor.as_ref().is_none_or(|a| *a == event.actor)
+                    && query.action.as_ref().is_none_or(|a| *a == event.action)
+                    && (query.agent_id.is_none() || query.agent_id == text(event, "agent_id"))
+                    && (query.tool.is_none() || query.tool == text(event, "tool"))
+            });
+            let ids = |events: &[AuditEvent]| -> Vec<_> {
+                events.iter().map(|event| event.id.clone()).collect()
+            };
+            let mut expected = ids(&expected);
+            assert_eq!(ids(&engine.query(&query).expect("query")), expected);
+            expected.reverse();
+            assert_eq!(ids(&engine.recent(&query).expect("recent")), expected);
+            let query = AuditQuery {
+                limit: Some(3),
+                ..query
+            };
+            expected.truncate(3);
+            assert_eq!(ids(&engine.recent(&query).expect("newest 3")), expected);
+        }
+    }
 }

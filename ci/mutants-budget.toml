@@ -306,8 +306,15 @@ tests = [
     "userinfo_client_claim_gates",
     "approval_lifecycle",
     "delegation_permission_attenuation",
+    "oauth_non_interactive_authorize",
+    "agent_login",
+    "dpop_sender_constraint",
+    "device_grant_dpop",
+    "resource_token_audience",
+    "embedded_scope_narrowing",
 ]
 shards = 16
+survivors = 214
 
 [modules.sessions]
 night = "weekday-b"
@@ -337,8 +344,11 @@ tests = [
     "users",
     "user_attributes",
     "search_users",
+    "sign_out_ends_apps",
+    "session_lifetimes",
 ]
 shards = 7
+survivors = 98
 
 [modules.rbac-resolver]
 night = "weekday-b"
@@ -374,8 +384,13 @@ tests = [
     "live_rbac_token_authority",
     "rbac_check_gate",
     "me_permissions",
+    "own_admin_rights",
+    "role_write_races",
+    "rbac_reconcile",
+    "ga3_demotion_ceiling",
 ]
 shards = 9
+survivors = 211
 
 [modules.permission-check]
 night = "weekday-b"
@@ -390,8 +405,16 @@ tests = [
     "admin_assignments_rbac",
     "access_token_authorization",
     "third_party_client_permissions",
+    "rest_stronger_holders",
+    "ga4_ceiling_org_role",
+    "own_admin_rights",
+    "abuse_export_hardening",
+    "dpop_sender_constraint",
+    "hea_2031_dpop_userinfo_bypass",
+    "account_endpoints_first_party",
+    "ga3_demotion_ceiling",
 ]
-shards = 4
+shards = 6
 survivors = 96
 
 [modules.storage-log]
@@ -425,6 +448,7 @@ tests = [
     "store_format_fixture",
 ]
 shards = 12
+survivors = 157
 
 [modules.storage-tables]
 night = "sunday-a"
@@ -446,6 +470,7 @@ tests = [
     "store_format_fixture",
 ]
 shards = 9
+survivors = 101
 
 [modules.storage-engine]
 night = "saturday-b"
@@ -465,12 +490,14 @@ lib_tests = ["storage"]
 test_packages = ["hearth-simulation"]
 tests = [
     "block_cache_memory",
+    "hot_tier_observability",
     "kek_rotation",
     "key_encryption_at_rest",
     "security_storage_boundary",
     "store_format_fixture",
 ]
 shards = 11
+survivors = 86
 
 [modules.cluster-log]
 night = "saturday-b"
@@ -525,6 +552,7 @@ files = [
 lib_tests = ["cluster"]
 test_packages = ["hearth-simulation"]
 tests = [
+    "cluster_disk_reserve",
     "cluster_follower_write_forwarding",
     "cluster_grpc_loopback",
     "cluster_membership",
@@ -532,7 +560,8 @@ tests = [
     "cluster_peer_message_size",
     "cluster_three_node_control_coherence",
 ]
-shards = 15
+shards = 22
+survivors = 228
 
 [modules.audit]
 night = "sunday-b"
@@ -541,6 +570,7 @@ files = [
 ]
 lib_tests = ["audit"]
 tests = [
+    "admin_audit_ui",
     "audit",
     "audit_chain_coalescing",
     "audit_count_events_keys",
@@ -549,11 +579,13 @@ tests = [
     "audit_prune_batches",
     "audit_reversed_window",
     "audit_row_quota",
+    "store_format_fixture",
 ]
 shards = 8
+survivors = 130
 
 [modules.config-reconcile]
-night = "saturday-a"
+night = "weekday-a"
 files = [
     "src/config/abuse.rs",
     "src/config/custom_css.rs",
@@ -564,15 +596,23 @@ files = [
 ]
 lib_tests = ["config"]
 tests = [
+    "abuse_backoff",
+    "config_absent_means_off",
+    "config_check_matches_apply",
     "config_fail_closed",
     "config_maximal_coverage",
     "config_snapshot",
     "config_unknown_fields",
+    "consent_binding",
     "realm_reconciliation",
     "rbac_reconcile",
     "reconcile_seed_users",
+    "seed_user_outage",
+    "serve_applies_every_realm",
+    "yaml_managed_client_credentials",
 ]
 shards = 5
+survivors = 143
 
 [modules.config-settings]
 night = "sunday-b"
@@ -591,12 +631,16 @@ files = [
 ]
 lib_tests = ["config"]
 tests = [
+    "cli_config",
     "config_fail_closed",
     "config_maximal_coverage",
+    "config_settings_home",
     "config_snapshot",
+    "config_strict_check",
     "config_unknown_fields",
     "realm_reconciliation",
     "rbac_reconcile",
     "reconcile_seed_users",
 ]
 shards = 14
+survivors = 368

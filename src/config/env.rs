@@ -43,9 +43,10 @@ pub(crate) fn substitute_with(
 
     while let Some(ch) = chars.next() {
         if ch == '$' && chars.peek() == Some(&'{') && lex.substitutes_here() {
-            lex.note_non_space();
-            let context = lex.context();
-            let at_scalar_start = lex.at_scalar_start();
+            let mut here = lex.clone();
+            here.note_non_space();
+            let context = here.context();
+            let at_scalar_start = here.at_scalar_start();
             let whole_scalar = at_scalar_start && reference_ends_scalar(&chars, lex.flow_depth);
             chars.next();
 
@@ -95,21 +96,19 @@ pub(crate) fn substitute_with(
                 }),
             };
             if let Some(value) = value {
-                match splice(
-                    &value,
-                    context,
-                    at_scalar_start,
-                    whole_scalar,
-                    lex.flow_depth > 0,
-                ) {
-                    Some(spelled) => result.push_str(&spelled),
+                match splice(&value, context, at_scalar_start, whole_scalar, &here) {
+                    Some(spelled) if spelled.is_empty() => {}
+                    Some(spelled) => {
+                        result.push_str(&spelled);
+                        here.after_substitution(context);
+                        lex = here;
+                    }
                     None => warnings.push(EnvVarWarning {
                         var_name: var_name.to_string(),
                         kind: EnvVarWarningKind::Unrepresentable,
                     }),
                 }
             }
-            lex.after_substitution(context);
             continue;
         }
 
@@ -128,6 +127,7 @@ enum SpliceContext {
     Block,
 }
 
+#[derive(Clone)]
 struct YamlLex {
     quote: Option<SpliceContext>,
     in_comment: bool,
@@ -138,6 +138,8 @@ struct YamlLex {
     escape_next: bool,
     single_escape: bool,
     leading_spaces: Option<usize>,
+    column: usize,
+    scalar_column: usize,
     line_indent: usize,
     block_pending: bool,
     block_parent: Option<usize>,
@@ -156,6 +158,8 @@ impl YamlLex {
             escape_next: false,
             single_escape: false,
             leading_spaces: Some(0),
+            column: 0,
+            scalar_column: 0,
             line_indent: 0,
             block_pending: false,
             block_parent: None,
@@ -181,6 +185,9 @@ impl YamlLex {
 
     fn after_substitution(&mut self, context: SpliceContext) {
         if context == SpliceContext::Plain {
+            if self.scalar_start && !self.in_plain {
+                self.scalar_column = self.column;
+            }
             self.scalar_start = false;
             self.in_plain = true;
             self.prev_was_space = false;
@@ -202,6 +209,8 @@ impl YamlLex {
     }
 
     fn newline(&mut self) {
+        self.column = 0;
+        self.escape_next = false;
         self.in_comment = false;
         self.prev_was_space = true;
         if self.quote.is_none() {
@@ -221,6 +230,11 @@ impl YamlLex {
             self.newline();
             return;
         }
+        if ch == '\r' && next == Some('\n') {
+            return;
+        }
+        let column = self.column;
+        self.column += 1;
         if let Some(spaces) = self.leading_spaces.as_mut() {
             if ch == ' ' {
                 *spaces += 1;
@@ -231,30 +245,9 @@ impl YamlLex {
         if self.in_comment || self.in_block_line {
             return;
         }
-        match self.quote {
-            Some(SpliceContext::DoubleQuoted) => {
-                if self.escape_next {
-                    self.escape_next = false;
-                } else if ch == '\\' {
-                    self.escape_next = true;
-                } else if ch == '"' {
-                    self.close_quote();
-                }
-                return;
-            }
-            Some(_) => {
-                if ch == '\'' {
-                    if self.single_escape {
-                        self.single_escape = false;
-                    } else if next == Some('\'') {
-                        self.single_escape = true;
-                    } else {
-                        self.close_quote();
-                    }
-                }
-                return;
-            }
-            None => {}
+        if let Some(quote) = self.quote {
+            self.step_quoted(quote, ch, next);
+            return;
         }
         if ch == '#' && self.prev_was_space {
             self.in_comment = true;
@@ -268,6 +261,7 @@ impl YamlLex {
         let next_is_space = next.is_none_or(char::is_whitespace);
 
         if self.scalar_start && !self.in_plain {
+            self.scalar_column = column;
             match ch {
                 '\'' => {
                     self.quote = Some(SpliceContext::SingleQuoted);
@@ -283,7 +277,12 @@ impl YamlLex {
                     self.flow_depth += 1;
                     return;
                 }
-                '-' | '?' if next_is_space => return,
+                '-' | '?' if next_is_space => {
+                    if self.flow_depth == 0 {
+                        self.line_indent = column;
+                    }
+                    return;
+                }
                 '|' | '>' if self.flow_depth == 0 => {
                     self.block_pending = true;
                     self.scalar_start = false;
@@ -298,6 +297,9 @@ impl YamlLex {
         }
         match ch {
             ':' if next_is_space => {
+                if self.flow_depth == 0 {
+                    self.line_indent = self.scalar_column;
+                }
                 self.scalar_start = true;
                 self.in_plain = false;
             }
@@ -311,6 +313,26 @@ impl YamlLex {
                 self.in_plain = true;
             }
             _ => {}
+        }
+    }
+
+    fn step_quoted(&mut self, quote: SpliceContext, ch: char, next: Option<char>) {
+        if quote == SpliceContext::DoubleQuoted {
+            if self.escape_next {
+                self.escape_next = false;
+            } else if ch == '\\' {
+                self.escape_next = true;
+            } else if ch == '"' {
+                self.close_quote();
+            }
+        } else if ch == '\'' {
+            if self.single_escape {
+                self.single_escape = false;
+            } else if next == Some('\'') {
+                self.single_escape = true;
+            } else {
+                self.close_quote();
+            }
         }
     }
 
@@ -348,7 +370,7 @@ fn splice(
     context: SpliceContext,
     at_scalar_start: bool,
     whole_scalar: bool,
-    in_flow: bool,
+    lex: &YamlLex,
 ) -> Option<String> {
     match context {
         SpliceContext::DoubleQuoted => Some(escape_double_quoted(value)),
@@ -357,7 +379,8 @@ fn splice(
         }
         SpliceContext::Block => (!value.contains(['\n', '\r'])).then(|| value.to_string()),
         SpliceContext::Plain => {
-            if plain_safe(value, at_scalar_start, in_flow) {
+            let starts_comment = lex.prev_was_space && value.starts_with('#');
+            if !starts_comment && plain_safe(value, at_scalar_start, lex.flow_depth > 0) {
                 Some(value.to_string())
             } else if whole_scalar {
                 Some(format!("\"{}\"", escape_double_quoted(value)))
@@ -987,5 +1010,112 @@ mod safe_splice_tests {
         let list = get(&v, "list").as_sequence().expect("sequence");
         assert_eq!(list.len(), 2, "got {list:?}");
         assert_eq!(list[0].as_str(), Some("x,y"));
+    }
+    #[test]
+    fn a_value_arrives_unchanged_or_is_refused() {
+        const VALUES: [&str; 32] = [
+            "plain", "a: b", "a #b", "a:", ":a", "a,b", "a]", "a}", "[a", "]a", "{a", "}a", "- a",
+            "-", "-a", "#a", "&a", "*a", "!a", "|", "|a", ">a", "?a", "? a", "'a'", "\"a\"", "%a",
+            "@a", "`a", " a", "a ", "C:\\a",
+        ];
+        const CONTROL: [&str; 3] = ["a\nj: b", "a\tb", "a\u{1}b"];
+        let mut wrong = Vec::new();
+        let whole = [
+            "k: ${V}",
+            "k: ${V} # note",
+            "k: ${V}\t\nj: 1",
+            "# it's\nk: ${V}",
+            "j: 'it''s'\nk: ${V}",
+            "j: \"\\\"\"\nk: ${V}",
+            "j: [a, {b: c}]\nk: ${V}",
+            "j: |\n  [\nk: ${V}",
+            "j: a|b\nk: ${V}",
+            "k: \"${V}\"",
+            "j: [z, ${V}]",
+            "j: [${V}, z]",
+            "j: ['z',${V}]",
+            "j: [[z], ${V}]",
+            "j: {k: ${V}}",
+            "j: {z: 1, k: ${V} }",
+            "- ${V}",
+            "- - ${V}",
+        ];
+        let part = ["k: x${V}", "j: [x${V}, z]", "j: {k: x${V}}"];
+        let after_space = ["k: x ${V}", "j: [x ${V}, z]", "j: {k: x ${V}}"];
+        let after_nothing = ["k: ${E:-}${V}", "j: [${E:-}${V}, z]"];
+        let cases = whole.map(|text| (text, "", false)).into_iter();
+        let cases = cases.chain(part.map(|text| (text, "x", true)));
+        let cases = cases.chain(after_space.map(|text| (text, "x ", true)));
+        let cases = cases.chain(after_nothing.map(|text| (text, "", false)));
+        let after_block = [
+            "- j: |\n    a\n  k: ${V}",
+            "- - \"j\": |\n      a\n    k: ${V}",
+            "- j: |\r\n\r\n    a\r\n  k: ${V}",
+            "- |\n a\n- ${V}",
+            "- - |\n    a\n  - ${V}",
+            "- ${K:-j}: |\n    a\n  k: ${V}",
+            "j: \"a \\\n  \"\nk: ${V}",
+            "j: \"a \\\r\n  \"\r\nk: ${V}",
+        ];
+        let cases = cases.chain(after_block.map(|text| (text, "", false)));
+        let cases = cases.chain([("k: '${V}'", "", true)]);
+        for (text, before, may_refuse) in cases {
+            for value in VALUES.into_iter().chain(CONTROL) {
+                let (yaml, warnings) =
+                    substitute_with(text, |name| (name == "V").then(|| value.to_string()));
+                if let [warning] = warnings.as_slice() {
+                    if !may_refuse {
+                        wrong.push(format!("{text:?} refuses {value:?}"));
+                    }
+                    assert_eq!(warning.kind, EnvVarWarningKind::Unrepresentable);
+                    continue;
+                }
+                let tree = serde_norway::from_str::<serde_norway::Value>(&yaml);
+                let same = text.replace("${E:-}", "").replace("${K:-j}", "j");
+                let same = same.replace("${V}", "PLACE");
+                let same = serde_norway::from_str(&same).expect("YAML");
+                let expected = replaced(same, &format!("{before}{value}"));
+                if tree.as_ref().ok() != Some(&expected) {
+                    wrong.push(format!("{text:?} with {value:?}: {yaml:?} is {tree:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        for text in ["k: x${V}", "k: '${V}'"] {
+            let (_, warnings) = substitute_with(text, |_| Some("plain".to_string()));
+            assert!(warnings.is_empty(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_in_a_block_scalar_stays_text() {
+        for text in [
+            "j: |\n  ${V}\n",
+            "- j: |\n    a\n    ${V}\n",
+            "- |\n ${V}\n",
+            "j: |\n${E:-}  ${V}\n",
+            "j: |\r\n  a\r\n\r\n  ${V}\r\n",
+        ] {
+            for value in ["[a", "'a'", "a #b", "#a", "a: b"] {
+                let (yaml, warnings) =
+                    substitute_with(text, |name| (name == "V").then(|| value.to_string()));
+                assert!(warnings.is_empty(), "{text:?} refuses {value:?}");
+                let same = text.replace("${E:-}", "").replace("${V}", value);
+                assert_eq!(yaml, same);
+            }
+        }
+    }
+
+    fn replaced(tree: serde_norway::Value, with: &str) -> serde_norway::Value {
+        use serde_norway::Value;
+        match tree {
+            Value::String(text) if text.contains("PLACE") => Value::String(with.to_string()),
+            Value::Sequence(items) => items.into_iter().map(|v| replaced(v, with)).collect(),
+            Value::Mapping(map) => {
+                let pairs = map.into_iter().map(|(k, v)| (k, replaced(v, with)));
+                Value::Mapping(pairs.collect())
+            }
+            other => other,
+        }
     }
 }

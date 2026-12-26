@@ -465,4 +465,27 @@ mod tests {
             assert!(matches!(error, StorageError::Io(e) if e.kind() == kind));
         }
     }
+
+    #[test]
+    fn a_caller_can_tell_what_to_do_with_a_refused_write() {
+        let reason = || "x".to_string();
+        let unavailable = StorageError::ClusterUnavailable {
+            cause: ClusterUnavailableCause::NoLeader,
+            reason: reason(),
+        };
+        let unknown = StorageError::ClusterWriteOutcomeUnknown { reason: reason() };
+        let crypto = StorageError::Crypto { reason: reason() };
+        for (err, class) in [
+            (unavailable, Some(RetryClass::Unavailable)),
+            (unknown, Some(RetryClass::OutcomeUnknown)),
+            (StorageError::DiskFull, Some(RetryClass::DiskFull)),
+            (crypto, None),
+        ] {
+            assert_eq!(StorageError::retry_class_of(&err), class, "{err}");
+        }
+
+        let io = StorageError::Io(std::io::Error::other("the cause"));
+        let source = std::error::Error::source(&io).expect("an I/O error has a source");
+        assert_eq!(source.to_string(), "the cause");
+    }
 }

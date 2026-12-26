@@ -706,4 +706,39 @@ mod tests {
             prop_assert!(result.is_err(), "wrong key must fail decryption");
         }
     }
+
+    #[test]
+    fn each_wrap_of_a_key_uses_a_new_nonce() {
+        let host_key = generate_host_key().expect("host key");
+        let kek = generate_kek().expect("kek");
+        let id = [7u8; KEK_ID_SIZE];
+        let nonce_of = || encrypt_kek(&kek, &host_key, id).expect("wrap")[..NONCE_SIZE].to_vec();
+        assert_ne!(nonce_of(), nonce_of());
+    }
+
+    #[test]
+    fn a_wrapped_key_of_another_length_is_an_error() {
+        let host_key = generate_host_key().expect("host key");
+        let id = [7u8; KEK_ID_SIZE];
+        let whole = encrypt_kek(&generate_kek().expect("kek"), &host_key, id).expect("wrap");
+        decrypt_kek(&whole, &host_key, id).expect("the whole key opens");
+        for len in 0..whole.len() {
+            let opened = decrypt_kek(&whole[..len], &host_key, id).map(drop);
+            opened.expect_err("a cut key");
+        }
+
+        let key = LessSafeKey::new(
+            UnboundKey::new(&AES_256_GCM, host_key.as_bytes()).expect("host key bytes"),
+        );
+        let nonce = [3u8; NONCE_SIZE];
+        let mut half = vec![5u8; KEY_SIZE / 2];
+        key.seal_in_place_append_tag(
+            Nonce::assume_unique_for_key(nonce),
+            Aad::from(&id),
+            &mut half,
+        )
+        .expect("seal");
+        let opened = decrypt_kek(&[&nonce[..], &half].concat(), &host_key, id).map(drop);
+        opened.expect_err("a key of 16 bytes that is sealed correctly");
+    }
 }

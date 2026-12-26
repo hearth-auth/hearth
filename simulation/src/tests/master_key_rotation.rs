@@ -364,19 +364,63 @@ async fn a_start_that_does_not_open_the_raft_files_keeps_the_key_that_they_need(
     let dir = node_of_the_old_key().await;
     let old_key = keys_in(dir.path()).remove(0);
     start_with(NEW, Some(OLD));
-    let log = dir.path().join("raft.db");
     let aside = dir.path().join("aside");
-    for snapshots_alone in [false, true] {
-        if snapshots_alone {
-            std::fs::rename(&log, &aside).expect("move aside");
-        }
+    for missing in ["raft-snapshots", "raft.db"] {
+        let missing = dir.path().join(missing);
+        std::fs::rename(&missing, &aside).expect("move aside");
         let engine = open(dir.path(), Arc::new(RealFs)).expect("open");
         engine.compact_ssts(100).expect("compact");
-        assert!(engine.holds_old_storage_keys(), "{snapshots_alone}");
+        assert!(engine.holds_old_storage_keys(), "{}", missing.display());
+        std::fs::rename(&aside, &missing).expect("move back");
     }
-    std::fs::rename(&aside, &log).expect("move back");
 
     rotate(dir.path(), Arc::new(RealFs)).await.expect("rotate");
     start_with(NEW, None);
     assert_rotated(dir.path(), &old_key, "after a start without raft.db").await;
+}
+
+#[test]
+fn a_key_that_a_file_needs_stays_when_another_file_cannot_be_read() {
+    const NEWEST: &str = "dd";
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let start = |master_key, previous| {
+        start_with(master_key, previous);
+        open(dir.path(), Arc::new(RealFs)).expect("open")
+    };
+    let engine = start(OLD, None);
+    for name in ["deleted", "kept"] {
+        engine.put(&realm(), name.as_bytes(), b"1").expect("put");
+    }
+    engine.flush_memtable().expect("flush");
+    drop(engine);
+    let engine = start(NEW, Some(OLD));
+    engine.delete(&realm(), b"deleted").expect("delete");
+    engine.put(&realm(), b"later", b"2").expect("put");
+    engine.flush_memtable().expect("flush");
+    let expected = rows(&engine);
+    drop(engine);
+    drop(start(NEWEST, Some(NEW)));
+
+    let key_file = dir.path().join("hearth.keys");
+    let whole = std::fs::read(&key_file).expect("read");
+    let [first, second, _] = &keys_in(dir.path())[..] else {
+        panic!("three master keys make three storage keys");
+    };
+    let mut without_the_first = whole.clone();
+    without_the_first.drain(2..2 + 84);
+    std::fs::write(&key_file, without_the_first).expect("lose the first key");
+
+    start_with(NEWEST, None);
+    let mut config = StorageConfig::dev(dir.path().to_path_buf());
+    config.allow_missing_keks = true;
+    let engine = EmbeddedStorageEngine::open(config).expect("open without the first file");
+    assert_eq!(engine.get(&realm(), b"kept").expect("get"), None);
+    assert_eq!(engine.compact_ssts(1).expect("compact"), 0);
+    drop(engine);
+    let kept = keys_in(dir.path());
+    assert!(kept.contains(second) && !kept.contains(first));
+
+    std::fs::write(&key_file, whole).expect("find the first key");
+    assert_eq!(rows(&start(NEWEST, None)), expected);
 }

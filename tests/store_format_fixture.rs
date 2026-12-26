@@ -88,6 +88,21 @@ fn a_store_of_the_previous_format_with_many_files_keeps_every_row() {
     assert!(expected.values().any(Option::is_none));
 
     let (_tmp, dir) = copy_of(FORMAT_6_MANY_FILES_DIR);
+    let before = files_of(&dir);
+    let looked =
+        EmbeddedStorageEngine::look_before_upgrade(&StorageConfig::dev(dir.clone()), |copy| {
+            for (key, value) in &expected {
+                let row = copy.get(&realm, key.as_bytes()).expect("get");
+                assert_eq!(&row, value, "the copy: {key}");
+            }
+            copy.put(&realm, b"in the copy", b"v").expect("put");
+        });
+    assert_eq!(looked.expect("look"), Some(()));
+    assert_eq!(
+        files_of(&dir),
+        before,
+        "a write to the copy reached the store"
+    );
     for start in 1..=3 {
         let mut config = StorageConfig::dev(dir.clone());
         config.compaction.merge_min = 2;
@@ -425,7 +440,10 @@ fn a_failed_look_names_the_data_directory_and_not_the_copy() {
     std::fs::write(dir.join("upgrade-check"), "mine").expect("a file of that name");
     let message = failure(&dir);
     assert!(message.contains(&*dir.to_string_lossy()), "{message}");
-    assert!(message.contains("upgrade-check"), "{message}");
+    assert!(
+        message.contains("could not remove 'upgrade-check'"),
+        "{message}"
+    );
 }
 
 #[test]

@@ -162,4 +162,11 @@ mod tests {
         let worker = CompactionWorker::start(open(dir.path())).expect("start");
         assert_eq!(worker.stop().expect("stop"), 0);
     }
+
+    #[test]
+    fn a_dropped_worker_lets_the_store_open_again() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        drop(CompactionWorker::start(open(dir.path())).expect("start"));
+        open(dir.path());
+    }
 }

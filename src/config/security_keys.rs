@@ -261,7 +261,7 @@ pub(crate) const SECRET_KEYS_OUTSIDE_SECURITY: &[&str] = &[
     "email.sendgrid.api_key",
     "email.mailgun.api_key",
     "email.postmark.server_token",
-    "email.mailtrap.api_token",
+    "email.mailtrap.api_key",
     "realms.*.scim.bearer_token",
     "realms.*.applications.*.client_secret",
     "realms.*.oauth_clients.*.client_secret",
@@ -669,6 +669,22 @@ mod tests {
             empty_secret_issues("server:\n  bind_address: \"\"\n").is_empty(),
             "a non-secret empty value is not this check's business"
         );
+    }
+
+    #[test]
+    fn an_empty_key_of_any_mail_service_is_refused() {
+        for key in [
+            "smtp.password",
+            "sendgrid.api_key",
+            "mailgun.api_key",
+            "postmark.server_token",
+            "mailtrap.api_key",
+        ] {
+            let (service, name) = key.split_once('.').expect("service");
+            let issues = empty_secret_issues(&format!("email: {{ {service}: {{ {name}: '' }} }}"));
+            let fields: Vec<_> = issues.into_iter().map(|issue| issue.field).collect();
+            assert_eq!(fields, [format!("email.{key}")]);
+        }
     }
 
     #[test]

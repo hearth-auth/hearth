@@ -313,6 +313,147 @@ async fn a_joining_node_never_initialises_a_cluster() {
     );
 }
 
+#[tokio::test]
+async fn a_node_skips_the_question_to_its_peers_only_when_it_has_a_past_or_no_peers() {
+    use crate::cluster::peer_identity::FirstStart::{AsksItsPeers, JoinsOnly, Over};
+
+    let ca = TestCa::new();
+    let first_start = |node: &ClusterEngine| node.forming.as_ref().unwrap().first_start();
+    for (peers, joins, starts) in [
+        (&[2, 3][..], false, AsksItsPeers),
+        (&[2, 3], true, JoinsOnly),
+        (&[], false, Over),
+    ] {
+        let dir = tempdir().unwrap();
+        let node = clustered_node_with(&ca, dir.path(), 1, peers, joins).await;
+        assert_eq!(first_start(&node), starts, "{peers:?} {joins}");
+    }
+
+    for asked_its_peers in [true, false] {
+        let dir = tempdir().unwrap();
+        let node = clustered_node_of(&ca, dir.path(), 1, &[2, 3]).await;
+        if asked_its_peers {
+            let identity = node.cluster_identity.as_ref().unwrap();
+            identity.note_no_cluster().await.unwrap();
+        } else {
+            form_without_asking(&node).await;
+        }
+        node.shutdown().await;
+        drop(node);
+        let again = hearth_test_support::poll::eventually(Duration::from_secs(5), async || {
+            try_clustered_node(&ca, dir.path(), 1, &[2, 3], false).await
+        })
+        .await;
+        assert_eq!(first_start(&again), Over, "asked: {asked_its_peers}");
+    }
+}
+
+#[tokio::test]
+async fn a_joining_node_that_the_cluster_counts_as_a_voter_ends() {
+    use crate::cluster::peer_identity::PeerClaim;
+    use crate::cluster::rpc::AppendEntriesRequest as WireAppendEntries;
+    use crate::cluster::server::RaftRpcHandler;
+    use tokio_rustls::rustls::pki_types::CertificateDer;
+    use tonic::metadata::MetadataMap;
+
+    let ca = TestCa::new();
+    let dir = tempdir().unwrap();
+    let node = Arc::new(clustered_node_with(&ca, dir.path(), 2, &[], true).await);
+    assert_eq!(node.end_reason(), None);
+    let handler = RaftRpcHandler::new(2, Arc::clone(&node));
+    let mut md = MetadataMap::new();
+    PeerClaim {
+        cluster_id: Some(ClusterId::new(Uuid::from_u128(0xA))),
+        source: 1,
+        target: 2,
+        store: None,
+        target_votes: true,
+    }
+    .stamp(&mut md);
+    let certs = vec![CertificateDer::from(ca.leaf_for_node(1).der)];
+    let refused = handler
+        .serve_append_entries(&md, Some(&certs), WireAppendEntries::default())
+        .await;
+    assert!(refused.is_err(), "{refused:?}");
+    let lost = ClusterError::LostItsStore {
+        node_id: 2,
+        peer: 1,
+    };
+    assert_eq!(node.end_reason(), Some(lost.to_string()));
+    let ends = tokio::time::timeout(Duration::from_secs(5), node.must_end());
+    assert_eq!(ends.await.unwrap(), lost.to_string());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_follower_names_its_leader_and_takes_no_write_in_its_place() {
+    use crate::cluster::types::{
+        AuditedWrite, ForwardedAuditOutcome, ForwardedWrite, ForwardedWriteOutcome,
+    };
+
+    let dir = tempdir().unwrap();
+    let node = Arc::new(clustered_node(dir.path(), 2, &[1, 3]).await);
+    let members = node.initial_members().cloned().unwrap();
+    let voters = vec![members.keys().copied().collect()];
+    let membership = openraft::Entry {
+        log_id: log_id(0),
+        payload: EntryPayload::Membership(openraft::Membership::new(voters, members)),
+    };
+    let from_the_leader = openraft::raft::AppendEntriesRequest {
+        vote: Vote::new_committed(1, 1),
+        prev_log_id: None,
+        entries: vec![membership],
+        leader_commit: Some(log_id(0)),
+    };
+    let raft = node.raft.as_ref().unwrap();
+    assert!(raft
+        .append_entries(from_the_leader)
+        .await
+        .unwrap()
+        .is_success());
+    assert!(eventually(|| node.leader_id() == Some(1)).await);
+
+    let adapter = ClusterStorageAdapter::new(Arc::clone(&node));
+    assert!(!node.accepts_writes());
+    assert!(!adapter.accepts_writes());
+
+    let deadline = Some(crate::cluster::types::ForwardDeadline::after(
+        node.read_gate.as_ref().unwrap().stamp(),
+        Duration::from_secs(60),
+    ));
+    let write = wire::encode(&ForwardedWrite {
+        command: RaftCommand::Put {
+            leader_timestamp: 0,
+            realm: make_realm(),
+            key: b"key".to_vec(),
+            value: b"v".to_vec(),
+        },
+        ends_access: false,
+    })
+    .unwrap();
+    let outcome = node.serve_forwarded_write(&write, deadline).await;
+    assert!(
+        matches!(
+            outcome,
+            ForwardedWriteOutcome::NotLeader { leader_id: Some(1) }
+        ),
+        "{outcome:?}"
+    );
+    let audited = wire::encode(&AuditedWrite {
+        realm: make_realm(),
+        event: Vec::new(),
+        conditions: Vec::new(),
+        puts: Vec::new(),
+        deletes: Vec::new(),
+        ends_access: false,
+    })
+    .unwrap();
+    let outcome = node.serve_audited_write(&audited, deadline).await;
+    assert!(
+        matches!(outcome, ForwardedAuditOutcome::NotLeader),
+        "{outcome:?}"
+    );
+}
+
 async fn accepted_heartbeat(
     handler: &crate::cluster::server::RaftRpcHandler<ClusterEngine>,
     ca: &TestCa,
