@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use tracing::{debug, error, info, warn};
 
-use hearth::audit::AuditEngine;
+use hearth::audit::{run_owed_audit_payer, AuditEngine};
 use hearth::config::{CompactionSection, Config};
 use hearth::identity::clock_guard::{ClockGuard, LOOK_EVERY};
 use hearth::identity::realm_rounds::{sweep_all_realms, visit_realms};
@@ -47,6 +47,12 @@ pub(super) fn start_background_tasks(
     }
 
     spawn_search_merger(&engines.identity, shutdown);
+
+    let stopping = shutdown.clone();
+    tokio::spawn(run_owed_audit_payer(
+        Arc::clone(&engines.audit),
+        move || stopping.borrow().is_some(),
+    ));
 
     let wakes = compaction_wakes(&config.storage.compaction);
     if wakes.periodic || wakes.partial || node.inner.holds_old_storage_keys() {
@@ -328,8 +334,10 @@ fn merge_search_backlog<E: std::fmt::Display>(
 
 #[cfg(test)]
 mod tests {
-    use hearth::audit::{AuditAction, CreateAuditEvent};
+    use hearth::audit::{AuditAction, CreateAuditEvent, EmbeddedAuditEngine, Recorded};
     use hearth::config::Config;
+    use hearth::storage::RetryClass;
+    use hearth_test_support::hooked_storage::HookedStorage;
 
     use super::*;
 
@@ -416,6 +424,55 @@ mod tests {
             ],
             "webhooks see what the engine writes and what the handlers write"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_started_server_writes_the_audit_event_it_still_owes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut config = Config {
+            dev_mode: true,
+            ..Config::default()
+        };
+        config.storage.data_dir = dir.path().join("data").display().to_string();
+        let (_stop, shutdown) = tokio::sync::watch::channel(None);
+        let settings = hearth::config::RestartSettings::default();
+        let node = super::super::storage::open_storage(&config, &settings, &shutdown)
+            .await
+            .expect("storage");
+        let (engines, webhook_rx) =
+            super::super::identity::load_identity(&config, &node, &|| true, None)
+                .await
+                .expect("engines");
+        let storage = Arc::new(HookedStorage::new(
+            Arc::clone(&node.storage) as Arc<dyn StorageEngine>
+        ));
+        let before = EmbeddedAuditEngine::new(
+            Arc::clone(&storage) as Arc<dyn StorageEngine>,
+            Arc::clone(&node.clock),
+        );
+        storage.cut_off_writes_of("audit:", RetryClass::Unavailable);
+        let recorded = before.append_after_change(&CreateAuditEvent {
+            realm_id: hearth::core::RealmId::system(),
+            actor: "admin".to_string(),
+            action: AuditAction::RoleAssigned,
+            resource_type: "user".to_string(),
+            resource_id: "owed".to_string(),
+            metadata: None,
+        });
+        assert!(matches!(recorded, Ok(Recorded::Owed(_))), "{recorded:?}");
+
+        let mut chain = start_background_tasks(&config, &node, &engines, webhook_rx, &shutdown);
+        let heard = async {
+            loop {
+                let event = chain.webhook_rx.recv().await.expect("an audit event");
+                if event.resource_id == "owed" {
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), heard)
+            .await
+            .expect("webhooks hear of the owed event");
     }
 
     mod search_merge_run {

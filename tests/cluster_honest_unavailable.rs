@@ -1,7 +1,9 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
+use hearth::audit::{AuditAction, AuditEngine, AuditQuery, EmbeddedAuditEngine, OwedPayment};
+use hearth::cluster::AuditChainWriter;
 use hearth::core::{Clock, RealmId, SystemClock, UserId};
 use hearth::identity::{
     CleartextPassword, CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest,
@@ -10,7 +12,7 @@ use hearth::identity::{
 };
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{RetryClass, StorageEngine, StorageError};
-use hearth_test_support::cluster_fixture::{Node, ThreeNodes};
+use hearth_test_support::cluster_fixture::{blocking, Node, ThreeNodes};
 use hearth_test_support::hooked_storage::HookedStorage;
 use hearth_test_support::poll;
 
@@ -174,6 +176,41 @@ impl CutOff {
         classes
     }
 
+    async fn assert_the_owed_event_arrives(&self, action: &AuditAction) {
+        let on_every_node = self.cluster.nodes.iter().map(|node| {
+            let audit = Arc::new(EmbeddedAuditEngine::new(
+                Arc::clone(&node.storage),
+                Arc::new(SystemClock),
+            ));
+            node.cluster
+                .set_audit_chain_writer(&(Arc::clone(&audit) as Arc<dyn AuditChainWriter>));
+            (node.id, audit)
+        });
+        let audits: BTreeMap<_, _> = on_every_node.collect();
+        let audit = Arc::clone(&audits[&self.cluster.leader_id]);
+        let count = async || {
+            let (audit, realm) = (Arc::clone(&audit), self.realm.clone());
+            let events = blocking(move || audit.query(&AuditQuery::for_realm(realm))).await;
+            let events = events.expect("the events of the realm");
+            events.iter().filter(|e| e.action == *action).count()
+        };
+        assert_eq!(
+            count().await,
+            0,
+            "the event was not written with the change"
+        );
+        poll::eventually(Duration::from_secs(20), async || {
+            let audit = Arc::clone(&audit);
+            let payment = blocking(move || audit.pay_owed(&|| false, &mut |_| ())).await;
+            match payment {
+                Ok(OwedPayment { paid: 1, left: 0 }) => Ok(()),
+                other => Err(format!("{other:?}")),
+            }
+        })
+        .await;
+        assert_eq!(count().await, 1);
+    }
+
     async fn assert_only_a_later_change_arrives(&self, refused: &UserId, control: &UserId) {
         poll::eventually(Duration::from_secs(20), async || {
             call("disable the user", &self.identity, &self.realm, control).await
@@ -230,8 +267,10 @@ async fn a_call_that_wrote_nothing_is_unavailable_and_one_that_is_done_succeeds(
     assert_eq!(
         test.class_of_answers(&["create an organization"]).await,
         [None],
-        "only the audit event is missing"
+        "only the audit event is late"
     );
+    test.assert_the_owed_event_arrives(&AuditAction::OrgCreated)
+        .await;
     let user = new_user(&test.identity, &test.realm, "last@example.com").await;
     let control = new_user(&test.identity, &test.realm, "control@example.com").await;
     cut_off_after_the_next_write(&test.cluster, test.cluster.leader(), &test.storage);

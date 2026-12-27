@@ -5,14 +5,14 @@ use tokio::sync::oneshot;
 
 use crate::audit::error::AuditError;
 use crate::audit::keys;
-use crate::audit::types::{AuditEvent, CreateAuditEvent};
+use crate::audit::types::AuditEvent;
 use crate::cluster::{AuditedWrite, InTime};
 use crate::core::{LockUnpoisoned, RealmId};
 use crate::storage::{
     is_ending_access, with_ending_access, Precondition, RowWrite, StorageError, WriteTrace,
 };
 
-use super::append::{ForwardedEvent, Row, MAX_HEAD_CHANGES};
+use super::append::{ForwardedEvent, NewEvent, Row, MAX_HEAD_CHANGES};
 use super::{lock_off_worker, ChainHead, EmbeddedAuditEngine};
 
 const MAX_EVENTS_PER_ENTRY: usize = 512;
@@ -42,7 +42,7 @@ enum Message {
 
 struct Waiting {
     bytes: usize,
-    request: CreateAuditEvent,
+    new: NewEvent,
     conditions: Vec<Precondition>,
     puts: Vec<Row>,
     deletes: Vec<Vec<u8>>,
@@ -85,7 +85,7 @@ fn entry_bytes(write: &Waiting) -> usize {
     let deletes = write.deletes.iter().map(Vec::len);
     let read = write.conditions.iter();
     let read = read.map(|c| c.key.len() + c.expected.as_ref().map_or(0, Vec::len));
-    let event = ForwardedEvent::of(&write.request).map_or(0, |event| event.bytes());
+    let event = ForwardedEvent::of(&write.new).map_or(0, |event| event.bytes());
     EVENT_OVERHEAD
         + event
         + puts
@@ -167,32 +167,28 @@ impl Drop for Turn {
 impl EmbeddedAuditEngine {
     pub(super) fn append_together(
         &self,
-        request: &CreateAuditEvent,
+        new: &NewEvent,
         rows: RowWrite<'_>,
     ) -> Result<AuditEvent, AuditError> {
-        let waiting = self.wait_for_turn(request, rows, is_ending_access(), None);
+        let waiting = self.wait_for_turn(new, rows, is_ending_access(), None);
         let answer = match tokio::task::block_in_place(|| waiting.blocking_recv()) {
             Ok(Message::Answered(answer)) => answer,
             Ok(Message::YourTurn(turn)) => {
-                WriteTrace::default().during(|| self.write_waiting(turn, &request.realm_id))
+                WriteTrace::default().during(|| self.write_waiting(turn, &new.request.realm_id))
             }
             Err(_) => Answer::Failed(writer_stopped()),
         };
-        self.finish(seen_by_its_caller(answer), request, rows, None)
+        self.finish(seen_by_its_caller(answer), new, rows, None)
     }
 
     pub(super) async fn append_together_async(
         self: Arc<Self>,
-        request: CreateAuditEvent,
+        new: NewEvent,
         write: AuditedWrite,
         in_time: InTime,
     ) -> Result<AuditEvent, AuditError> {
-        let waiting = self.wait_for_turn(
-            &request,
-            write.rows(),
-            write.ends_access,
-            Some(in_time.clone()),
-        );
+        let waiting =
+            self.wait_for_turn(&new, write.rows(), write.ends_access, Some(in_time.clone()));
         let message = match waiting.await {
             Ok(Message::Answered(Answer::Written(event))) => return Ok(event),
             Ok(Message::Answered(Answer::Refused)) => return Err(AuditError::WriteRefused),
@@ -207,10 +203,10 @@ impl EmbeddedAuditEngine {
         tokio::task::spawn_blocking(move || {
             let answer = match message {
                 Message::Answered(answer) => answer,
-                Message::YourTurn(turn) => engine.write_waiting(turn, &request.realm_id),
+                Message::YourTurn(turn) => engine.write_waiting(turn, &new.request.realm_id),
             };
             with_ending_access(write.ends_access, || {
-                engine.finish(answer, &request, write.rows(), Some(&in_time))
+                engine.finish(answer, &new, write.rows(), Some(&in_time))
             })
         })
         .await
@@ -219,7 +215,7 @@ impl EmbeddedAuditEngine {
 
     fn wait_for_turn(
         &self,
-        request: &CreateAuditEvent,
+        new: &NewEvent,
         rows: RowWrite<'_>,
         ends_access: bool,
         in_time: Option<InTime>,
@@ -227,11 +223,11 @@ impl EmbeddedAuditEngine {
         let queue = {
             let mut queues = self.chain_queues.lock_unpoisoned();
             queues.retain(|_, queue| Arc::strong_count(queue) > 1);
-            Arc::clone(queues.entry(request.realm_id.clone()).or_default())
+            Arc::clone(queues.entry(new.request.realm_id.clone()).or_default())
         };
         queue.join(Waiting {
             bytes: 0,
-            request: request.clone(),
+            new: new.clone(),
             conditions: rows.conditions.to_vec(),
             puts: rows.puts.to_vec(),
             deletes: rows.deletes.to_vec(),
@@ -244,7 +240,7 @@ impl EmbeddedAuditEngine {
     fn finish(
         &self,
         answer: Answer,
-        request: &CreateAuditEvent,
+        new: &NewEvent,
         rows: RowWrite<'_>,
         in_time: Option<&InTime>,
     ) -> Result<AuditEvent, AuditError> {
@@ -254,7 +250,7 @@ impl EmbeddedAuditEngine {
             Answer::TooLate => Err(AuditError::TooLate),
             Answer::NoRealm => Err(AuditError::UnknownRealm),
             Answer::Failed(e) => Err(AuditError::from(e)),
-            Answer::Alone => self.settle(self.append_here(request, rows, in_time)?),
+            Answer::Alone => self.settle(self.append_here(new, rows, in_time)?),
         }
     }
 
@@ -285,7 +281,7 @@ impl EmbeddedAuditEngine {
         }
         if let [only] = batch {
             let written = self
-                .append_here(&only.request, only.rows(), only.in_time.as_ref())
+                .append_here(&only.new, only.rows(), only.in_time.as_ref())
                 .and_then(|pending| self.settle(pending));
             return match written {
                 Ok(event) => vec![Answer::Written(event)],
@@ -340,7 +336,7 @@ impl EmbeddedAuditEngine {
                     answers.push(Answer::Alone);
                     continue;
                 }
-                let staged = self.stage(&write.request, &hmac_key, &head)?;
+                let staged = self.stage(&write.new, &hmac_key, &head)?;
                 head = staged.head;
                 conditions.extend_from_slice(&write.conditions);
                 puts.extend_from_slice(&write.puts);

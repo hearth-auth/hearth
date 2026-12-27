@@ -511,7 +511,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
 
         if cascade_count > background_threshold {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                self.record_realm_deleted(realm_id)?;
+                self.record_realm_deletion_ahead(realm_id)?;
                 self.spawn_realm_cascade(
                     &handle,
                     realm_id,

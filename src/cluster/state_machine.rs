@@ -21,7 +21,7 @@ use crate::cluster::snapshot_store::{Part, SnapshotStore, StoredSnapshot};
 use crate::cluster::snapshot_stream::{Record, StreamReader, StreamWriter};
 use crate::cluster::types::{HearthLogResponse, HearthNode, HearthRaftConfig, RaftCommand};
 use crate::cluster::ReplicatedWriteObserver;
-use crate::core::{RealmId, SwapCell};
+use crate::core::{RealmId, SwapCell, OWED_AUDIT_KEY_PREFIX};
 use crate::storage::{EmbeddedStorageEngine, Precondition, StorageEngine, SEALED_CHUNK_LEN};
 
 fn io_write_err(e: impl std::error::Error + Send + Sync + 'static) -> StorageError<u64> {
@@ -165,7 +165,7 @@ fn write_snapshot(
             let mut started = false;
             let mut failed = None;
             view.visit_entries(&realm, &[], &[0xFF; 256], &mut |key, value| {
-                if is_state_machine_meta_key(key) {
+                if is_state_machine_meta_key(key) || key.starts_with(OWED_AUDIT_KEY_PREFIX) {
                     return ControlFlow::Continue(());
                 }
                 let row = if started {
@@ -892,6 +892,9 @@ fn clear_realm(engine: &dyn StorageEngine, realm: &RealmId) -> Result<(), Storag
         let mut bytes = 0;
         engine
             .visit_keys(realm, &start, &[0xFF; 256], &mut |key| {
+                if key.starts_with(OWED_AUDIT_KEY_PREFIX) {
+                    return ControlFlow::Continue(());
+                }
                 bytes += key.len();
                 keys.push(key.to_vec());
                 if keys.len() >= RESTORE_BATCH_ROWS || bytes >= RESTORE_BATCH_BYTES {

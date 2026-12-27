@@ -282,6 +282,8 @@ Version 5.0.0 changes many defaults and refuses more mistakes. Before you upgrad
 
 ### Fixed
 
+- **Cluster:** a change that was made keeps its audit event when the leader goes away in between. The node keeps the event on its disk and writes it once when a leader answers again, also after a restart. A late event holds the time of the change in `metadata.changed_at_micros`, and webhooks get it when it is written. **Breaking:** a rolling upgrade is not possible. Stop all nodes of the cluster, then start them all on this version.
+- **Cluster:** a write that waits while the leader stops answers `503` with `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN`. It answered `500`.
 - `hearth.yaml`: a value from an environment variable is no longer cut off at a ` #` without a warning in three cases. In an unquoted value after other text and a space, the start is now refused (`--dev` warns): put the whole value in double quotes. In a list entry after a `|` or `>` text, and after a double-quoted value with a `\` at the end of a line, the value arrives unchanged. (#1223)
 - `hearth.yaml`: an empty reference before another one no longer changes how that value is read. (#1223)
 - An empty `email.mailtrap.api_key` is refused at startup also when another mail transport is in use, as for the other mail services. (#1223)

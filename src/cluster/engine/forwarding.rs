@@ -237,7 +237,11 @@ impl ClusterEngine {
             RaftError::APIError(ClientWriteError::ForwardToLeader(fwd)) => {
                 LocalProposal::NotLeader(fwd.leader_id)
             }
-            other => LocalProposal::Failed(ClusterError::Raft(other.to_string())),
+            RaftError::Fatal(e) => {
+                let reason = e.to_string();
+                LocalProposal::Failed(ClusterError::StoppedDuringWrite { reason })
+            }
+            RaftError::APIError(e) => LocalProposal::Failed(ClusterError::Raft(e.to_string())),
         })
     }
 

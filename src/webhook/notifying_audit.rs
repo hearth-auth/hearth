@@ -13,6 +13,12 @@ impl NotifyingAuditEngine {
     ) -> Self {
         Self { inner, sender }
     }
+
+    fn notify(&self, event: &crate::audit::AuditEvent) {
+        if let Err(e) = self.sender.send(event.clone()) {
+            tracing::debug!("webhook broadcast send failed (no receivers?): {e}");
+        }
+    }
 }
 
 impl crate::audit::AuditEngine for NotifyingAuditEngine {
@@ -35,10 +41,30 @@ impl crate::audit::AuditEngine for NotifyingAuditEngine {
         event: &crate::audit::CreateAuditEvent,
     ) -> Result<crate::audit::AuditEvent, crate::audit::AuditError> {
         let result = self.inner.append(event)?;
-        if let Err(e) = self.sender.send(result.clone()) {
-            tracing::debug!("webhook broadcast send failed (no receivers?): {e}");
-        }
+        self.notify(&result);
         Ok(result)
+    }
+
+    fn append_after_change(
+        &self,
+        event: &crate::audit::CreateAuditEvent,
+    ) -> Result<crate::audit::Recorded, crate::audit::AuditError> {
+        let recorded = self.inner.append_after_change(event)?;
+        if let crate::audit::Recorded::Written(written) = &recorded {
+            self.notify(written);
+        }
+        Ok(recorded)
+    }
+
+    fn pay_owed(
+        &self,
+        stopping: &dyn Fn() -> bool,
+        paid: &mut dyn FnMut(&crate::audit::AuditEvent),
+    ) -> Result<crate::audit::OwedPayment, crate::audit::AuditError> {
+        self.inner.pay_owed(stopping, &mut |event| {
+            self.notify(event);
+            paid(event);
+        })
     }
 
     fn export_chain_material(

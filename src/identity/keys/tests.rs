@@ -33,6 +33,7 @@ fn every_rate_limit_row_has_the_prefix_of_a_node_local_row() {
             "{prefix}"
         );
     }
+    assert!(crate::core::OWED_AUDIT_KEY_PREFIX.starts_with(crate::core::NODE_LOCAL_KEY_PREFIX));
 }
 
 #[test]

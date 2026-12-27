@@ -27,7 +27,7 @@ Every significant identity operation emits an audit event:
 
 Each event carries: `id`, `timestamp` (microseconds UTC), `action`, `actor` (user ID, "system", or "anonymous" for a caller who has not signed in; for a change made in the admin console or through the admin API, the admin's user ID, with the affected user in `metadata.subject`), `resource_type`, `resource_id`, and an optional `metadata` object.
 
-A sign-in, a token refresh and an import store the change and its event in one write. Other admin changes store the event right after the change, so a server that is killed at that moment can leave a change without an event. An event that cannot be stored for another reason is reported in the server log.
+A sign-in, a token refresh and an import store the change and its event in one write. Other admin changes store the event right after the change, so a server that is killed at that moment can leave a change without an event. In a cluster, an event that no leader could take is kept on the node and written later. It then holds the time of the change in `metadata.changed_at_micros` (microseconds UTC), and `timestamp` is the time at which it was written. An event that cannot be stored for another reason is reported in the server log.
 
 ### Failed sign-ins
 

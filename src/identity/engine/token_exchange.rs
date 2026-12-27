@@ -441,7 +441,7 @@ impl EmbeddedIdentityEngine {
                 dpop_jkt: request.dpop_jkt.as_deref(),
             })),
         };
-        self.record_audit(
+        self.record_audit_before_change(
             realm_id,
             Some(&audit_ctx),
             AuditAction::AgentDelegation,

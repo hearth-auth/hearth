@@ -1,4 +1,7 @@
-use crate::audit::{AuditAction, AuditContext, AuditError, AuditFailurePolicy, CreateAuditEvent};
+use crate::audit::record::note_owed;
+use crate::audit::{
+    AuditAction, AuditContext, AuditError, AuditFailurePolicy, CreateAuditEvent, Recorded,
+};
 use crate::core::RealmId;
 use crate::identity::error::IdentityError;
 use crate::storage::StorageError;
@@ -40,42 +43,75 @@ impl EmbeddedIdentityEngine {
         resource_type: &str,
         resource_id: &str,
     ) -> Result<(), AuditGap> {
-        let policy = action.failure_policy();
-        let actor = ctx.map_or_else(|| "system".to_string(), |c| c.actor.label());
-        let event = CreateAuditEvent {
-            realm_id: realm_id.clone(),
-            actor,
-            action,
-            resource_type: resource_type.to_string(),
-            resource_id: resource_id.to_string(),
-            metadata: ctx.and_then(|c| c.metadata.clone()),
-        };
-        match self.audit.append(&event) {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                if policy == AuditFailurePolicy::FailOperation {
-                    tracing::error!(
-                        error = %e,
-                        action = %event.action.as_str(),
-                        resource_id = %resource_id,
-                        "Audit append failed for destructive operation"
-                    );
-                    Err(AuditGap {
+        let event = event_of(realm_id, ctx, action, (resource_type, resource_id));
+        match self.audit.append_after_change(&event) {
+            Ok(Recorded::Written(_)) => Ok(()),
+            Ok(Recorded::Owed(error)) => {
+                note_owed(&event, &error);
+                match event.action.failure_policy() {
+                    AuditFailurePolicy::FailOperation => Err(AuditGap {
                         action: event.action,
-                        error: e,
-                    })
-                } else {
-                    tracing::error!(
-                        error = %e,
-                        action = %event.action.as_str(),
-                        resource_id = %resource_id,
-                        "The change was made, but its audit event could not be written"
-                    );
-                    Ok(())
+                        error,
+                    }),
+                    AuditFailurePolicy::LogOnly => Ok(()),
                 }
             }
+            Err(e) => not_recorded(event, e),
         }
     }
+
+    pub(super) fn record_audit_before_change(
+        &self,
+        realm_id: &RealmId,
+        ctx: Option<&AuditContext>,
+        action: AuditAction,
+        resource_type: &str,
+        resource_id: &str,
+    ) -> Result<(), AuditGap> {
+        let event = event_of(realm_id, ctx, action, (resource_type, resource_id));
+        match self.audit.append(&event) {
+            Ok(_) => Ok(()),
+            Err(e) => not_recorded(event, e),
+        }
+    }
+}
+
+fn event_of(
+    realm_id: &RealmId,
+    ctx: Option<&AuditContext>,
+    action: AuditAction,
+    (resource_type, resource_id): (&str, &str),
+) -> CreateAuditEvent {
+    CreateAuditEvent {
+        realm_id: realm_id.clone(),
+        actor: ctx.map_or_else(|| "system".to_string(), |c| c.actor.label()),
+        action,
+        resource_type: resource_type.to_string(),
+        resource_id: resource_id.to_string(),
+        metadata: ctx.and_then(|c| c.metadata.clone()),
+    }
+}
+
+fn not_recorded(event: CreateAuditEvent, error: AuditError) -> Result<(), AuditGap> {
+    if event.action.failure_policy() == AuditFailurePolicy::FailOperation {
+        tracing::error!(
+            error = %error,
+            action = %event.action.as_str(),
+            resource_id = %event.resource_id,
+            "Audit append failed for destructive operation"
+        );
+        return Err(AuditGap {
+            action: event.action,
+            error,
+        });
+    }
+    tracing::error!(
+        error = %error,
+        action = %event.action.as_str(),
+        resource_id = %event.resource_id,
+        "The change was made, but its audit event could not be written"
+    );
+    Ok(())
 }
 
 #[cfg(test)]

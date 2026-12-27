@@ -165,7 +165,7 @@ async fn a_write_for_another_node_keeps_the_event_and_checks_the_condition() {
     request.metadata = Some(crate::audit::AuditMetadata::of(&"note"));
     let write = AuditedWrite {
         realm: nodes.realm.clone(),
-        event: append::ForwardedEvent::of(&request)
+        event: append::ForwardedEvent::of(&NewEvent::of(&request))
             .and_then(|event| append::encode(&append::LeaderWork::Event(event)))
             .expect("encode"),
         conditions: vec![Precondition::absent(b"claimed".to_vec())],

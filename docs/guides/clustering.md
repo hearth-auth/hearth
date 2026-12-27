@@ -279,9 +279,23 @@ cluster the server refuses to start with a timeout that is not more than 3 s lon
 `cluster.write_timeout_ms`, so the smallest value with the default write bound is 14.
 
 Most changes write an audit event after the change itself. If the node loses the cluster between
-the two, the change is there and its event is missing. The node logs a line at `ERROR`, "The
-change was made, but its audit event could not be written", with the action and the ID of the
-target.
+the two, it keeps the event on its own disk, also over a restart, and logs a line at `WARN`, "the
+cluster could not take an audit event; this node keeps it and writes it later". As soon as a leader
+answers, the node sends it the events, oldest first, and each one is in the audit log once. A late
+event holds the time of the change in `metadata.changed_at_micros`; its `timestamp` is the time at
+which it was written. Webhooks get it then. The request itself still answers as described above, so
+a client can read "unknown outcome" for a change whose event follows.
+
+An event can still be missing in these cases:
+
+- The node dies between the change and its event. The client got no answer then.
+- The node never comes back, or its disk is lost, while it keeps events. Before you
+  [replace a voter](#replace-a-dead-voter) that still starts, let it run in the cluster for a minute.
+- The node keeps 10,000 events already, its disk is full, or the event is refused for a reason that
+  waiting does not change. The node logs a line at `ERROR` with the action.
+
+The kept events hold what the audit log holds, also personal data. They are neither replicated nor
+part of a backup, and the events of a realm that was deleted meanwhile are dropped.
 
 Neither body carries peer addresses or other internals; those are logged at `WARN` on the node.
 Earlier builds answered all of these with a generic `500`.

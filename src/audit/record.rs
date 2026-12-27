@@ -1,4 +1,4 @@
-use super::{AuditAction, AuditEngine, AuditError, AuditFailurePolicy, CreateAuditEvent};
+use super::{AuditAction, AuditEngine, AuditError, AuditFailurePolicy, CreateAuditEvent, Recorded};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LossSeverity {
@@ -13,9 +13,25 @@ pub(crate) fn loss_severity(action: &AuditAction) -> LossSeverity {
     }
 }
 
+pub(crate) fn note_owed(event: &CreateAuditEvent, e: &AuditError) {
+    tracing::warn!(
+        realm_id = %event.realm_id,
+        action = %event.action,
+        resource_type = %event.resource_type,
+        resource_id = %event.resource_id,
+        error = %e,
+        "the cluster could not take an audit event; this node keeps it and writes it later"
+    );
+}
+
 pub(crate) fn record(audit: &dyn AuditEngine, event: &CreateAuditEvent) {
-    let Err(e) = audit.append(event) else {
-        return;
+    let e = match audit.append_after_change(event) {
+        Ok(Recorded::Written(_)) => return,
+        Ok(Recorded::Owed(e)) => {
+            note_owed(event, &e);
+            return;
+        }
+        Err(e) => e,
     };
     if matches!(e, AuditError::UnknownRealm) {
         tracing::debug!(

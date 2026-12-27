@@ -1,8 +1,10 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hearth::core::RealmId;
 use hearth::storage::{
-    Precondition, ScanEntry, StorageDurabilityHandle, StorageEngine, StorageError,
+    ClusterUnavailableCause, Precondition, RetryClass, ScanEntry, StorageDurabilityHandle,
+    StorageEngine, StorageError,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -25,6 +27,13 @@ pub struct HookedStorage {
     outage: Mutex<std::ops::Range<usize>>,
     refuse_writes: Mutex<Vec<Vec<u8>>>,
     refuse_read: Mutex<Option<(usize, Vec<u8>)>>,
+    cut_off_from: Mutex<Option<CutOff>>,
+    node_local_puts: AtomicUsize,
+}
+
+struct CutOff {
+    prefix: Vec<u8>,
+    outcome: RetryClass,
 }
 
 impl HookedStorage {
@@ -37,6 +46,8 @@ impl HookedStorage {
             outage: Mutex::new(0..0),
             refuse_writes: Mutex::new(Vec::new()),
             refuse_read: Mutex::new(None),
+            cut_off_from: Mutex::new(None),
+            node_local_puts: AtomicUsize::new(0),
         }
     }
 
@@ -86,6 +97,44 @@ impl HookedStorage {
             .push(prefix.as_bytes().to_vec());
     }
 
+    pub fn cut_off_writes_of(&self, prefix: &str, outcome: RetryClass) {
+        *self.cut_off_from.lock().expect("cut_off_from") = Some(CutOff {
+            prefix: prefix.as_bytes().to_vec(),
+            outcome,
+        });
+    }
+
+    pub fn reconnect(&self) {
+        *self.cut_off_from.lock().expect("cut_off_from") = None;
+    }
+
+    #[must_use]
+    pub fn node_local_puts(&self) -> usize {
+        self.node_local_puts.load(Ordering::SeqCst)
+    }
+
+    fn reach_the_cluster<'k>(
+        &self,
+        mut keys: impl Iterator<Item = &'k [u8]>,
+    ) -> Result<(), StorageError> {
+        let cut_off = self.cut_off_from.lock().expect("cut_off_from");
+        let Some(cut_off) = cut_off
+            .as_ref()
+            .filter(|cut_off| keys.any(|key| key.starts_with(&cut_off.prefix)))
+        else {
+            return Ok(());
+        };
+        let reason = "test: this node is cut off".to_string();
+        Err(match cut_off.outcome {
+            RetryClass::Unavailable => StorageError::ClusterUnavailable {
+                cause: ClusterUnavailableCause::NoLeader,
+                reason,
+            },
+            RetryClass::OutcomeUnknown => StorageError::ClusterWriteOutcomeUnknown { reason },
+            _ => StorageError::DiskFull,
+        })
+    }
+
     pub fn refuse_read(&self, after: usize, prefix: &str) {
         let refusal = (after, prefix.as_bytes().to_vec());
         *self.refuse_read.lock().expect("refuse_read") = Some(refusal);
@@ -122,6 +171,7 @@ impl HookedStorage {
         &self,
         keys: &(impl Iterator<Item = &'k [u8]> + Clone),
     ) -> Result<(), StorageError> {
+        self.reach_the_cluster(keys.clone())?;
         for key in keys.clone() {
             self.run_hook(Moment::BeforeWrite, key);
         }
@@ -192,6 +242,21 @@ impl StorageEngine for HookedStorage {
             self.run_hook(Moment::AfterWrite, key);
         }
         done
+    }
+
+    fn put_node_local(
+        &self,
+        realm_id: &RealmId,
+        key: &[u8],
+        value: &[u8],
+    ) -> Result<(), StorageError> {
+        self.node_local_puts.fetch_add(1, Ordering::SeqCst);
+        self.run_hook(Moment::BeforeWrite, key);
+        self.inner.put_node_local(realm_id, key, value)
+    }
+
+    fn delete_node_local(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), StorageError> {
+        self.inner.delete_node_local(realm_id, key)
     }
 
     fn scan(

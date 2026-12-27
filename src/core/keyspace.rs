@@ -8,6 +8,8 @@ pub const COUNTED_KEY_PREFIXES: &[&[u8]] = &[USER_RECORD_KEY_PREFIX, LIVE_SESSIO
 
 pub const NODE_LOCAL_KEY_PREFIX: &[u8] = b"rl:";
 
+pub const OWED_AUDIT_KEY_PREFIX: &[u8] = b"rl:audit_owed:";
+
 pub const REALM_ID_PREFIX: &str = "realm:id:";
 
 #[must_use]

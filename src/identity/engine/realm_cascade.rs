@@ -102,6 +102,20 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
+    pub(super) fn record_realm_deletion_ahead(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(), IdentityError> {
+        self.record_audit_before_change(
+            &keys::system_realm_id(),
+            None,
+            crate::audit::AuditAction::RealmDeleted,
+            "realm",
+            &realm_id.as_uuid().to_string(),
+        )?;
+        Ok(())
+    }
+
     pub(super) fn estimate_cascade_count(&self, realm_id: &RealmId) -> usize {
         let enough = self.config.cascade_background_threshold.saturating_add(1);
         let mut count = 0;

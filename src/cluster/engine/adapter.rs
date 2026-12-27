@@ -156,6 +156,7 @@ pub(crate) fn cluster_to_storage_err(e: ClusterError) -> crate::storage::Storage
         | ClusterError::ForwardOutcomeUnknown { .. }
         | ClusterError::NotAppliedLocally { .. }
         | ClusterError::CutOffFromLog
+        | ClusterError::StoppedDuringWrite { .. }
         | ClusterError::MembershipOutcomeUnknown { .. } => {
             WriteTrace::note_write();
             StorageError::ClusterWriteOutcomeUnknown {

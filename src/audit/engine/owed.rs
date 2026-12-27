@@ -1,0 +1,303 @@
+use std::borrow::Cow;
+use std::ops::ControlFlow;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use crate::audit::error::AuditError;
+use crate::audit::keys;
+use crate::audit::types::{AuditEvent, CreateAuditEvent};
+use crate::audit::{AuditMetadata, OwedPayment, Recorded};
+use crate::core::{AuditEventId, LockUnpoisoned, RealmId, Timestamp, OWED_AUDIT_KEY_PREFIX};
+use crate::storage::{RetryClass, StorageError};
+
+use super::append::{decode, encode, ForwardedEvent, LeaderWork, NewEvent, MAX_HEAD_CHANGES};
+use super::{decode_event, lock_off_worker, EmbeddedAuditEngine, StoredAuditEvent};
+
+const MAX_OWED_ROWS: usize = 10_000;
+
+const CLOCK_MARGIN_MICROS: i64 = 60 * 60 * 1_000_000;
+
+#[derive(Default)]
+pub(super) struct OwedRows {
+    count: Mutex<usize>,
+    none: AtomicBool,
+}
+
+impl OwedRows {
+    fn add_one(&self) -> bool {
+        let mut count = self.count.lock_unpoisoned();
+        let room = *count < MAX_OWED_ROWS;
+        *count += usize::from(room);
+        room
+    }
+
+    fn remove_one(&self) {
+        let mut count = self.count.lock_unpoisoned();
+        *count = count.saturating_sub(1);
+    }
+
+    fn found(&self, rows: usize) {
+        let mut count = self.count.lock_unpoisoned();
+        *count = rows.max(*count);
+    }
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct OwedEvent {
+    event: ForwardedEvent,
+    changed_at: Timestamp,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct OwedRow {
+    realm: RealmId,
+    owed: OwedEvent,
+}
+
+struct Window<'a> {
+    actor: &'a str,
+    since: Timestamp,
+    id: &'a AuditEventId,
+}
+
+#[derive(serde::Serialize)]
+struct ChangedAt {
+    changed_at_micros: i64,
+}
+
+impl EmbeddedAuditEngine {
+    pub(super) fn append_or_owe(&self, request: &CreateAuditEvent) -> Result<Recorded, AuditError> {
+        let changed_at = self.clock.now();
+        let new = NewEvent::of(request);
+        let error = match self.append_new(&new) {
+            Ok(event) => return Ok(Recorded::Written(event)),
+            Err(error) => error,
+        };
+        if !may_be_written_later(&error) {
+            return Err(error);
+        }
+        match self.owe(&new, changed_at) {
+            Ok(()) => Ok(Recorded::Owed(error)),
+            Err(e) => {
+                tracing::error!(
+                    realm_id = %request.realm_id,
+                    action = %request.action,
+                    error = %e,
+                    "the audit event of a change could not be kept on this node to be written later"
+                );
+                Err(error)
+            }
+        }
+    }
+
+    fn owe(&self, new: &NewEvent, changed_at: Timestamp) -> Result<(), AuditError> {
+        let row = encode(&OwedRow {
+            realm: new.request.realm_id.clone(),
+            owed: OwedEvent {
+                event: ForwardedEvent::of(new)?,
+                changed_at,
+            },
+        })?;
+        if !self.owed.add_one() {
+            return Err(AuditError::from(StorageError::Io(std::io::Error::other(
+                format!("this node already keeps {MAX_OWED_ROWS} events that are not written"),
+            ))));
+        }
+        let key = keys::owed_event_key(changed_at, &new.id);
+        let kept = self.storage.put_node_local(&RealmId::system(), &key, &row);
+        self.owed.none.store(false, Ordering::SeqCst);
+        if kept.is_err() {
+            self.owed.remove_one();
+        }
+        Ok(kept?)
+    }
+
+    pub(super) fn pay_owed_rows(
+        &self,
+        stopping: &dyn Fn() -> bool,
+        paid: &mut dyn FnMut(&AuditEvent),
+    ) -> Result<OwedPayment, AuditError> {
+        let mut payment = OwedPayment::default();
+        if self.owed.none.swap(true, Ordering::SeqCst) {
+            return Ok(payment);
+        }
+        let system = RealmId::system();
+        let end = keys::prefix_end(OWED_AUDIT_KEY_PREFIX);
+        let rows = self.storage.scan(&system, OWED_AUDIT_KEY_PREFIX, &end);
+        if !rows.as_ref().is_ok_and(Vec::is_empty) {
+            self.owed.none.store(false, Ordering::SeqCst);
+        }
+        let rows = rows?;
+        self.owed.found(rows.len());
+        payment.left = rows.len();
+        for row in rows {
+            if stopping() || self.storage.serves_reads().is_err() {
+                break;
+            }
+            let written = catch_unwind(AssertUnwindSafe(|| self.pay(&row.value)));
+            let written = written.unwrap_or_else(|_| {
+                Err(AuditError::from(StorageError::Io(std::io::Error::other(
+                    "the write of the event panicked",
+                ))))
+            });
+            let removed = written.and_then(|event| {
+                self.storage.delete_node_local(&system, &row.key)?;
+                Ok(event)
+            });
+            match removed {
+                Ok(event) => {
+                    self.owed.remove_one();
+                    payment.left -= 1;
+                    if let Some(event) = event {
+                        payment.paid += 1;
+                        paid(&event);
+                    }
+                }
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    "an audit event that this node keeps is still not written; it stays on the \
+                     node and is tried again"
+                ),
+            }
+        }
+        Ok(payment)
+    }
+
+    fn pay(&self, row: &[u8]) -> Result<Option<AuditEvent>, AuditError> {
+        let OwedRow { realm, owed } = decode(row)?;
+        let on_leader: Option<Option<StoredAuditEvent>> =
+            self.on_leader(&realm, &LeaderWork::Owed(Cow::Borrowed(&owed)))?;
+        let written = match on_leader {
+            Some(answer) => answer.map(StoredAuditEvent::into_event).transpose()?,
+            None => self.write_owed_here(&realm, owed)?,
+        };
+        if written.is_none() {
+            tracing::info!(realm_id = %realm, "dropped a late audit event of a deleted realm");
+        }
+        Ok(written)
+    }
+
+    pub(super) fn write_owed_here(
+        &self,
+        realm: &RealmId,
+        owed: OwedEvent,
+    ) -> Result<Option<AuditEvent>, AuditError> {
+        let OwedEvent { event, changed_at } = owed;
+        let mut new = event.into_event(realm.clone())?;
+        let _ending = new
+            .request
+            .action
+            .is_a_removal()
+            .then(crate::storage::ending_access);
+        let changed_at_micros = changed_at.as_micros();
+        let late = ChangedAt { changed_at_micros };
+        new.request.metadata = Some(match new.request.metadata.take() {
+            Some(metadata) => metadata.with(&late),
+            None => AuditMetadata::of(&late),
+        });
+        if !self.takes_events_of(realm)? {
+            return Ok(None);
+        }
+        let since = changed_at.sub_micros(CLOCK_MARGIN_MICROS);
+        let whole = Window {
+            actor: &new.request.actor,
+            since,
+            id: &new.id,
+        };
+        let hmac_key = self.get_realm_hmac_key(realm)?;
+        let looked_up_to = self.head_to_extend(realm, &hmac_key, None)?.0.seq;
+        let looked_at = self.clock.now();
+        if let Some(event) = self.written_in(realm, &whole)? {
+            return Ok(Some(event));
+        }
+        let chain_lock = self.realm_chain_lock(realm);
+        let mut cached = lock_off_worker(&chain_lock);
+        *cached = None;
+        for _ in 0..MAX_HEAD_CHANGES {
+            if !self.takes_events_of(realm)? {
+                return Ok(None);
+            }
+            let hmac_key = self.get_realm_hmac_key(realm)?;
+            let (head, unchanged) = self.head_to_extend(realm, &hmac_key, None)?;
+            let newer = (looked_up_to, head.seq);
+            if !self.is_absent_from(realm, newer, looked_at, &new.id)? {
+                if let Some(event) = self.written_in(realm, &whole)? {
+                    return Ok(Some(event));
+                }
+            }
+            let staged = self.stage(&new, &hmac_key, &head)?;
+            let head_row = (keys::chain_head_key(), Self::head_bytes(&staged.head)?);
+            let rows = [staged.event_rows.as_slice(), &[head_row]].concat();
+            let enqueued = self.storage.enqueue_audit_batch(realm, &unchanged, &rows)?;
+            if let Some(handle) = enqueued {
+                self.storage.await_batch_durable(handle)?;
+                *cached = Some(staged.head);
+                Self::record_chain_anchor(self.storage.as_ref(), realm);
+                return Ok(Some(staged.event));
+            }
+        }
+        Err(AuditError::chain_busy())
+    }
+
+    fn is_absent_from(
+        &self,
+        realm: &RealmId,
+        (after, up_to): (u64, u64),
+        since: Timestamp,
+        id: &AuditEventId,
+    ) -> Result<bool, AuditError> {
+        let mut others = 0;
+        let mut absent = true;
+        let (start, end) = (
+            keys::event_scan_start(since),
+            keys::prefix_end(&keys::event_scan_prefix()),
+        );
+        self.storage.visit_keys(realm, &start, &end, &mut |key| {
+            let newer = keys::decode_event_key(key).filter(|event| event.number > after);
+            if let Some(event) = newer {
+                absent &= event.id != *id.as_uuid();
+                others += 1;
+            }
+            ControlFlow::Continue(())
+        })?;
+        Ok(absent && up_to.checked_sub(after) == Some(others))
+    }
+
+    fn written_in(
+        &self,
+        realm: &RealmId,
+        window: &Window<'_>,
+    ) -> Result<Option<AuditEvent>, AuditError> {
+        let Window { actor, since, id } = *window;
+        let by_actor = keys::actor_scan_prefix(actor);
+        let (start, end) = (
+            keys::time_bound(&by_actor, since),
+            keys::prefix_end(&by_actor),
+        );
+        let mut found = None;
+        self.storage.visit_keys(realm, &start, &end, &mut |key| {
+            if key.ends_with(id.as_uuid().as_bytes()) {
+                found = Some(key.to_vec());
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        })?;
+        let Some(index) = found else { return Ok(None) };
+        let Some(address) = self.storage.get(realm, &index)? else {
+            return Ok(None);
+        };
+        let event = self.storage.get(realm, &address)?;
+        event.as_deref().map(decode_event).transpose()
+    }
+}
+
+fn may_be_written_later(error: &AuditError) -> bool {
+    let AuditError::Storage(e) = error else {
+        return false;
+    };
+    matches!(
+        StorageError::retry_class_of(&**e),
+        Some(RetryClass::Unavailable | RetryClass::OutcomeUnknown)
+    )
+}

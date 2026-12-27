@@ -30,7 +30,7 @@ impl EmbeddedIdentityEngine {
                 reason,
             })),
         };
-        self.record_audit(
+        self.record_audit_before_change(
             realm_id,
             Some(&ctx),
             AuditAction::FederationAccountUnlinked,
@@ -260,13 +260,6 @@ impl FederationEngine for EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let key = keys::encode_idp_key(&config.id);
         let bytes = self.sealed_idp(&config.realm_id, &key, config)?;
-        self.record_audit(
-            &config.realm_id,
-            None,
-            AuditAction::FederationAccountLinked,
-            "idp",
-            &config.id.as_uuid().to_string(),
-        )?;
         let mut moved = false;
         loop {
             let unchanged = self.row_as_seen(&config.realm_id, key.clone())?;
@@ -287,6 +280,13 @@ impl FederationEngine for EmbeddedIdentityEngine {
                 break;
             }
         }
+        self.record_audit(
+            &config.realm_id,
+            None,
+            AuditAction::FederationAccountLinked,
+            "idp",
+            &config.id.as_uuid().to_string(),
+        )?;
         if moved {
             self.remove_idp_links(&config.realm_id, &config.id)?;
         }
@@ -337,7 +337,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
             return Ok(());
         }
         self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Keep)?;
-        self.record_audit(
+        self.record_audit_before_change(
             realm_id,
             None,
             AuditAction::FederationAccountUnlinked,
