@@ -109,7 +109,7 @@ fn not_recorded(event: CreateAuditEvent, error: AuditError) -> Result<(), AuditG
         error = %error,
         action = %event.action.as_str(),
         resource_id = %event.resource_id,
-        "The change was made, but its audit event could not be written"
+        "An audit event could not be written; it is missing from the audit log"
     );
     Ok(())
 }

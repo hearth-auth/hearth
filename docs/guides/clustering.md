@@ -280,8 +280,10 @@ cluster the server refuses to start with a timeout that is not more than 3 s lon
 
 Most changes write an audit event after the change itself. If the node loses the cluster between
 the two, it keeps the event on its own disk, also over a restart, and logs a line at `WARN`, "the
-cluster could not take an audit event; this node keeps it and writes it later". As soon as a leader
-answers, the node sends it the events, oldest first, and each one is in the audit log once. A late
+cluster could not take an audit event; this node keeps it and writes it later". The node
+waits until the first attempt can no longer arrive, 18 seconds with the default `write_timeout_ms`.
+Then it sends the events to the leader, oldest first, and each one is in the audit log once, as a
+rule within half a minute after a leader answers again. A late
 event holds the time of the change in `metadata.changed_at_micros`; its `timestamp` is the time at
 which it was written. Webhooks get it then. The request itself still answers as described above, so
 a client can read "unknown outcome" for a change whose event follows.
@@ -289,8 +291,13 @@ a client can read "unknown outcome" for a change whose event follows.
 An event can still be missing in these cases:
 
 - The node dies between the change and its event. The client got no answer then.
+- The write of the change itself had an unknown outcome. The client reads
+  `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` and the node cannot tell whether there is a change to
+  record. If the change is there after all, it has no event.
 - The node never comes back, or its disk is lost, while it keeps events. Before you
   [replace a voter](#replace-a-dead-voter) that still starts, let it run in the cluster for a minute.
+- The node cannot read an event that it kept, for example after a downgrade. The event stays on the
+  disk, and each start of the node logs a line at `ERROR` with its key.
 - The node keeps 10,000 events already, its disk is full, or the event is refused for a reason that
   waiting does not change. The node logs a line at `ERROR` with the action.
 

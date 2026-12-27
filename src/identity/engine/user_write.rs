@@ -8,7 +8,7 @@ use crate::identity::validation;
 use crate::rbac::OperatorTurn;
 use crate::storage::Precondition;
 
-use super::access_cut::{Ending, RowChange};
+use super::access_cut::{Ending, Made, RowChange};
 use super::{EmbeddedIdentityEngine, StoredEmailReservation};
 
 pub(super) type Row = (Vec<u8>, Vec<u8>);
@@ -163,7 +163,7 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         change: impl Fn(&mut User) -> Result<(), IdentityError>,
         linked: impl Fn(&User, &User) -> Result<RowChange, IdentityError>,
-    ) -> Result<Option<(User, User)>, IdentityError> {
+    ) -> Result<Option<Made<(User, User)>>, IdentityError> {
         loop {
             let Some((before, unchanged)) = self.load_user_row(realm_id, user_id)? else {
                 return Ok(None);
@@ -176,7 +176,7 @@ impl EmbeddedIdentityEngine {
                     .is_empty();
             let linked = linked(&before, &user)?;
             if user == before && !left_open && linked.changes_nothing() {
-                return Ok(Some((before, user)));
+                return Ok(Some(Made::new((before, user))));
             }
 
             let ends_access = linked.ends_access
@@ -219,12 +219,13 @@ impl EmbeddedIdentityEngine {
             }
             let written = if ends_access {
                 self.write_and_end_access(realm_id, user_id, Ending::All, &write)?
-                    .is_some()
+                    .map(|ended| ended.map(drop))
             } else {
                 self.write_if(realm_id, &write.conditions, &write.puts, &write.deletes)?
+                    .then(|| Made::new(()))
             };
-            if written {
-                return Ok(Some((before, user)));
+            if let Some(written) = written {
+                return Ok(Some(written.map(|()| (before, user))));
             }
         }
     }
@@ -281,12 +282,17 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-    ) -> Result<bool, IdentityError> {
+    ) -> Result<Option<Made<()>>, IdentityError> {
+        let mut removed = Made::new(());
         loop {
             let Some((user, unchanged)) = self.load_user_row(realm_id, user_id)? else {
-                return Ok(false);
+                return Ok(None);
             };
-            self.cascade_user_rows(realm_id, user_id)?;
+            removed = removed.and(
+                self.cascade_user_rows(realm_id, user_id)?
+                    .finish()
+                    .map(drop),
+            );
             self.withdraw_invitations_to(realm_id, user.email())?;
             self.delete_links_to(realm_id, &user)?;
 
@@ -310,11 +316,13 @@ impl EmbeddedIdentityEngine {
             puts.extend(former.puts);
             deletes.extend(former.deletes);
             if self.write_if(realm_id, &conditions, &puts, &deletes)? {
-                self.cascade_user_rows(realm_id, user_id)?;
-                self.withdraw_invitations_to(realm_id, user.email())?;
-                self.delete_links_to(realm_id, &user)?;
-                self.delete_second_factors(realm_id, user_id)?;
-                return Ok(true);
+                let cleaned = self
+                    .cascade_user_rows(realm_id, user_id)
+                    .and_then(Made::finish)
+                    .and_then(|_| self.withdraw_invitations_to(realm_id, user.email()))
+                    .and_then(|()| self.delete_links_to(realm_id, &user))
+                    .and_then(|()| self.delete_second_factors(realm_id, user_id));
+                return Ok(Some(removed.and(cleaned.map(drop))));
             }
         }
     }

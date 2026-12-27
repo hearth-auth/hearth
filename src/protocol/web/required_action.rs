@@ -1051,13 +1051,13 @@ async fn clear_persisted_action(
     realm: &RealmId,
     user_id: &UserId,
     action: RequiredAction,
-) {
+) -> bool {
     let Ok(Some(user)) = state.identity.get_user(realm, user_id) else {
         tracing::warn!("clear_persisted_action: user lookup failed");
-        return;
+        return false;
     };
     if !user.required_actions().contains(&action) {
-        return;
+        return true;
     }
     if let Err(e) = state
         .identity
@@ -1072,7 +1072,9 @@ async fn clear_persisted_action(
         .await
     {
         tracing::warn!(error = %e, "clear_persisted_action: update_user failed");
+        return false;
     }
+    true
 }
 
 async fn skip_satisfied_action(
@@ -1086,21 +1088,22 @@ async fn skip_satisfied_action(
     secure: bool,
     now: Timestamp,
 ) -> Response {
-    clear_persisted_action(state, realm, user_id, action).await;
-    crate::protocol::audit_log::record(
-        state.audit.as_ref(),
-        &CreateAuditEvent {
-            realm_id: realm.clone(),
-            actor: user_id.as_uuid().to_string(),
-            action: AuditAction::RequiredActionAutoCleared,
-            resource_type: "user".to_string(),
-            resource_id: user_id.as_uuid().to_string(),
-            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                "action_type": crate::protocol::convert::identity::required_action_to_wire(action),
-                "reason": reason,
-            }))),
-        },
-    );
+    if clear_persisted_action(state, realm, user_id, action).await {
+        crate::protocol::audit_log::record(
+            state.audit.as_ref(),
+            &CreateAuditEvent {
+                realm_id: realm.clone(),
+                actor: user_id.as_uuid().to_string(),
+                action: AuditAction::RequiredActionAutoCleared,
+                resource_type: "user".to_string(),
+                resource_id: user_id.as_uuid().to_string(),
+                metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
+                    "action_type": crate::protocol::convert::identity::required_action_to_wire(action),
+                    "reason": reason,
+                }))),
+            },
+        );
+    }
     advance_flow(state, realm, claims, action, client, secure, now).await
 }
 

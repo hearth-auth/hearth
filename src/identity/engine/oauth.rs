@@ -15,6 +15,7 @@ use crate::identity::types::{
 };
 use crate::rbac::{ScopeMode, ScopeRequest};
 
+use super::access_cut::Made;
 use super::AuditGap;
 use super::EmbeddedIdentityEngine;
 use super::{audience_cutoff_hash_hex, AUDIENCE_CUTOFF_HASH_HEX_LEN, AUDIENCE_TOKEN_CUTOFF_PREFIX};
@@ -314,7 +315,7 @@ impl EmbeddedIdentityEngine {
         self.drop_unused_codes(realm_id, user_id, client_id)?;
 
         let prefix = keys::grant_family_scan_prefix();
-        let mut ended = 0usize;
+        let mut ended = Made::new(0usize);
         for entry in self
             .storage
             .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
@@ -334,13 +335,13 @@ impl EmbeddedIdentityEngine {
                 }
             }
             if self.revoke_family(realm_id, &family.family_id)? {
-                ended += 1;
+                ended.change += 1;
             }
             if session.is_some_and(|s| !s.is_revoked()) {
-                self.revoke_session(realm_id, &family.session_id)?;
+                ended = ended.and(self.revoke_session(realm_id, &family.session_id));
             }
         }
-        Ok(ended)
+        ended.finish()
     }
 
     fn drop_unused_codes(
@@ -441,13 +442,15 @@ impl EmbeddedIdentityEngine {
             };
             results.push(result);
         }
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::BulkUsersCreated,
-            "user",
-            &count.to_string(),
-        )?;
+        if results.iter().any(|one| one.result.is_ok()) {
+            self.record_audit(
+                realm_id,
+                None,
+                AuditAction::BulkUsersCreated,
+                "user",
+                &count.to_string(),
+            )?;
+        }
         Ok(results)
     }
 
@@ -479,13 +482,15 @@ impl EmbeddedIdentityEngine {
             };
             results.push(result);
         }
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::BulkUsersDisabled,
-            "user",
-            &count.to_string(),
-        )?;
+        if results.iter().any(|one| one.result.is_ok()) {
+            self.record_audit(
+                realm_id,
+                None,
+                AuditAction::BulkUsersDisabled,
+                "user",
+                &count.to_string(),
+            )?;
+        }
         Ok(results)
     }
 

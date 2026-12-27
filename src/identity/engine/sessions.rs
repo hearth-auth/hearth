@@ -695,7 +695,7 @@ impl EmbeddedIdentityEngine {
                 if let Some(old_sign_in) = old_sign_in {
                     let old_sign_in = [old_sign_in];
                     self.forget_cached_sessions(realm_id, &old_sign_in);
-                    self.after_sessions_ended(realm_id, &old_sign_in)?;
+                    self.after_sessions_ended(realm_id, &old_sign_in).finish()?;
                 } else {
                     self.end_sign_in_of_another_user(realm_id, user_id, context.replaces.as_ref())?;
                 }
@@ -1033,8 +1033,10 @@ impl EmbeddedIdentityEngine {
             metadata: session_audit_ctx.metadata.clone(),
         };
 
+        let mut conditions = change.conditions.clone();
+        conditions.push(Precondition::absent(keys::encode_session_id(session_id)));
         let rows = RowWrite {
-            conditions: &change.conditions,
+            conditions: &conditions,
             puts: &session_kvs,
             deletes: &change.deletes,
         };
@@ -1304,6 +1306,7 @@ impl SessionEngine for EmbeddedIdentityEngine {
             user_id,
             keep.map_or(Ending::All, Ending::AllBut),
             || Ok(RowChange::default()),
-        )
+        )?
+        .finish()
     }
 }

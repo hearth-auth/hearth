@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A change that was made gets its audit event
-When a change was made and the cluster cannot take its audit event, the node SHALL keep the event on its own disk and SHALL write it when a leader answers again, also after a restart of the node. The event SHALL be in the audit chain exactly once, also when the first attempt had an unknown outcome. A late event SHALL hold the time of the change in its metadata, and its timestamp SHALL be the time of the leader. Webhooks SHALL get it when it is written. A node SHALL limit the number of events that it keeps, and SHALL log at `error` an event that it cannot keep.
+When a change was made and the cluster cannot take its audit event, the node SHALL keep the event on its own disk and SHALL write it when a leader answers again, also after a restart of the node. The event SHALL be in the audit chain exactly once, also when the first attempt had an unknown outcome: the node SHALL NOT send the event again while the first attempt can still land. A change that records several events SHALL be done in full, with every event recorded or kept, also when one of them fails. A late event SHALL hold the time of the change in its metadata, and its timestamp SHALL be the time of the leader. Webhooks SHALL get it when it is written. A node SHALL limit the number of events that it keeps, and SHALL log at `error` an event that it cannot keep.
 
 This does not cover a node that stops between the change and the event, or that never comes back.
 
@@ -13,6 +13,14 @@ This does not cover a node that stops between the change and the event, or that 
 #### Scenario: The answer of the leader is lost
 - **WHEN** the leader writes an audit event and its answer does not reach the node that made the change
 - **THEN** every node holds one event for the change
+
+#### Scenario: The first attempt is still under way
+- **WHEN** the leader is still about to write an audit event that the node counts as failed
+- **THEN** every node holds one event for the change
+
+#### Scenario: A change with several events
+- **WHEN** three members leave an organization in one request and the leader is lost before their events are written
+- **THEN** there is one event for each member
 
 #### Scenario: The node starts again
 - **WHEN** a node that keeps an audit event restarts and catches up from a snapshot

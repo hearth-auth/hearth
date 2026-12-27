@@ -396,7 +396,7 @@ impl EmbeddedIdentityEngine {
             })?;
         let user_id = UserId::new(uuid);
         let mut claimed = false;
-        loop {
+        let changed = loop {
             let seen = self.password_rows(realm_id, &user_id, None)?;
             let expires_at = self.check_password_link_usable(realm_id, &user_id, &stored, &key)?;
             let history_depth = self.vet_new_password(realm_id, &user_id, new_password)?;
@@ -414,31 +414,35 @@ impl EmbeddedIdentityEngine {
                 .waiting_account_rows(realm_id, &user_id, RESET_LINK_USED)?
                 .unwrap_or_default();
             let password = (new_password, history_depth);
-            if self
-                .store_vetted_password(realm_id, &user_id, password, seen, proof)?
-                .is_some()
+            if let Some(changed) =
+                self.store_vetted_password(realm_id, &user_id, password, seen, proof)?
             {
-                self.record_removed_sign_in(realm_id, &user_id)?;
-                break;
+                break changed;
             }
-        }
+        };
 
         stored.used = true;
-        let updated_bytes =
-            serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
+        let marked = serde_json::to_vec(&stored)
+            .map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
-            })?;
-        self.storage
-            .put(realm_id, &key, &updated_bytes)
-            .map_err(Self::storage_err)?;
+            })
+            .and_then(|used| {
+                self.storage
+                    .put(realm_id, &key, &used)
+                    .map_err(Self::storage_err)
+            });
 
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::CredentialChanged,
-            "credential",
-            &user_id.as_uuid().to_string(),
-        )?;
+        changed
+            .and(self.record_removed_sign_in(realm_id, &user_id))
+            .and(marked)
+            .and(self.record_audit(
+                realm_id,
+                None,
+                AuditAction::CredentialChanged,
+                "credential",
+                &user_id.as_uuid().to_string(),
+            ))
+            .finish()?;
 
         Ok(user_id)
     }

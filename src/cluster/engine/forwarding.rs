@@ -445,10 +445,10 @@ impl ClusterEngine {
                 log_index,
                 timeout_ms: u64::try_from(self.write_timeout.as_millis()).unwrap_or(u64::MAX),
             }),
-            Err(WaitError::ShuttingDown) => Err(ClusterError::Raft(
-                "this node's Raft core stopped while a forwarded write was being applied"
+            Err(WaitError::ShuttingDown) => Err(ClusterError::StoppedDuringWrite {
+                reason: "this node's Raft core stopped before it applied a write of the leader"
                     .to_string(),
-            )),
+            }),
         }
     }
 

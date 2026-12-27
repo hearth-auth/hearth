@@ -15,7 +15,7 @@ use crate::identity::webauthn::{
 };
 use crate::storage::Precondition;
 
-use super::access_cut::{Ending, RowChange};
+use super::access_cut::{Ending, Made, RowChange};
 use super::failed_sign_ins::{Account, Step};
 use super::EmbeddedIdentityEngine;
 
@@ -165,14 +165,14 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         proved: uuid::Uuid,
         mut rows: RowChange,
-    ) -> Result<Option<uuid::Uuid>, IdentityError> {
+    ) -> Result<Option<Made<uuid::Uuid>>, IdentityError> {
         let (generation, access) = self.access_generation_rows(realm_id, user_id)?;
         if generation != proved {
             return Err(IdentityError::InvalidToken);
         }
         rows.conditions.extend(access);
         let ended = self.write_and_end_access(realm_id, user_id, Ending::All, &rows)?;
-        Ok(ended.map(|ended| ended.access_generation))
+        Ok(ended.map(|ended| ended.map(|ended| ended.access_generation)))
     }
 
     fn modify_mfa_state(
@@ -399,7 +399,7 @@ impl EmbeddedIdentityEngine {
             };
             let started_under = state.started_under;
             let current = (seen, state);
-            let access_generation = if let Some(proved) = replacing {
+            let enabled = if let Some(proved) = replacing {
                 self.modify_mfa_state_with(realm_id, user_id, current, change, |rows| {
                     self.end_access_proved_under(realm_id, user_id, proved, rows)
                 })?
@@ -409,11 +409,11 @@ impl EmbeddedIdentityEngine {
                     rows.conditions
                         .extend(access.ok_or(IdentityError::MfaNotEnabled)?);
                     self.write_if(realm_id, &rows.conditions, &rows.puts, &rows.deletes)
-                        .map(|written| written.then_some(started_under))
+                        .map(|written| written.then(|| Made::new(started_under)))
                 })?
             };
             self.forget_mfa_guesses(realm_id, user_id);
-            self.record_audit(
+            let audited = self.record_audit(
                 realm_id,
                 Some(&AuditContext {
                     actor: Actor::User(user_id.clone()),
@@ -422,8 +422,8 @@ impl EmbeddedIdentityEngine {
                 AuditAction::MfaEnabled,
                 "credential",
                 &user_id.as_uuid().to_string(),
-            )?;
-            Ok(access_generation)
+            );
+            enabled.and(audited).finish()
         } else {
             self.emit_mfa_failed_audit(realm_id, user_id, "totp_enrollment");
             Err(IdentityError::InvalidMfaCode)
@@ -617,7 +617,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         match state {
             Some(s) if s.enabled => {
                 let key = keys::encode_mfa_totp_key(user_id);
-                self.end_access_with(realm_id, user_id, Ending::All, || {
+                let disabled = self.end_access_with(realm_id, user_id, Ending::All, || {
                     let state = self.row_as_seen(realm_id, key.clone())?;
                     if state.expected.is_none() {
                         return Err(IdentityError::MfaNotEnabled);
@@ -629,7 +629,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
                     })
                 })?;
                 self.forget_mfa_guesses(realm_id, user_id);
-                self.record_audit(
+                let audited = self.record_audit(
                     realm_id,
                     Some(&AuditContext {
                         actor: Actor::User(user_id.clone()),
@@ -638,8 +638,8 @@ impl MfaEngine for EmbeddedIdentityEngine {
                     AuditAction::MfaDisabled,
                     "credential",
                     &user_id.as_uuid().to_string(),
-                )?;
-                Ok(())
+                );
+                disabled.and(audited).finish().map(drop)
             }
             _ => Err(IdentityError::MfaNotEnabled),
         }

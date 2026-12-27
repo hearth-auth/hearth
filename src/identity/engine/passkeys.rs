@@ -361,8 +361,10 @@ impl EmbeddedIdentityEngine {
 
         self.end_access_with(realm_id, user_id, Ending::All, || {
             self.passkey_removal(realm_id, user_id, &cred_id_b64)
-        })?;
-        self.audit_passkey_removal(realm_id, user_id)
+        })?
+        .and(self.audit_passkey_removal(realm_id, user_id))
+        .finish()
+        .map(drop)
     }
 
     pub(super) fn remove_passkey_but_not_the_last_way_in(
@@ -379,8 +381,10 @@ impl EmbeddedIdentityEngine {
             let other = self.another_way_in(realm_id, user_id, &row)?;
             removal.conditions.extend(other);
             Ok(removal)
-        })?;
-        self.audit_passkey_removal(realm_id, user_id)
+        })?
+        .and(self.audit_passkey_removal(realm_id, user_id))
+        .finish()
+        .map(drop)
     }
 
     fn audit_passkey_removal(

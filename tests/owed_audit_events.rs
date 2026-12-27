@@ -1,25 +1,41 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use hearth::audit::{
     acting_as, Actor, AuditAction, AuditContext, AuditEngine, AuditError, AuditEvent,
     AuditMetadata, AuditQuery, CreateAuditEvent, EmbeddedAuditEngine, OwedPayment, Recorded,
 };
-use hearth::core::{encode_realm_id, Clock, FakeClock, IdpId, RealmId, Timestamp, UserId};
+use hearth::cluster::{AuditChainWriter, AuditedWrite, ChainedAnswer};
+use hearth::core::{
+    encode_realm_id, AgentId, ClientId, Clock, FakeClock, IdpId, OrganizationId, RealmId,
+    SessionId, Timestamp, UserId,
+};
 use hearth::identity::federation::{FederationSecret, IdpConfig, IdpKind};
+use hearth::identity::oidc::TokenRevocationRequest;
 use hearth::identity::prelude::*;
 use hearth::identity::{
-    CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityError, OperatorTokenIssuer,
+    AgentLoginRequest, AgentOwner, ApplicationStatus, CleartextPassword, ClientExtensionResults,
+    ConsentGrant, ConsentKey, ConsentSurface, CreateAgentRequest, CreateOrganizationRequest,
+    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
+    IdentityConfig, IdentityError, MfaProof, OperatorTokenIssuer, OrganizationConfig,
+    OrganizationRole, RealmConfig, RealmStatus, RegisterClientRequest, RegisterUserRequest,
+    RegistrationOptions, RegistrationPolicy, SessionContext, UpdateClientRequest,
+    UpdateOrganizationRequest, UpdateRealmRequest, UpdateScimOrganizationRequest,
+    UpdateUserRequest, UserStatus,
 };
 use hearth::rbac::prelude::*;
 use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, Scope, Subject};
 use hearth::storage::{
-    EmbeddedStorageEngine, RetryClass, ScanEntry, StorageConfig, StorageEngine, StorageError,
+    EmbeddedStorageEngine, LeaderChain, RetryClass, ScanEntry, StorageConfig, StorageEngine,
+    StorageError,
 };
 use hearth::webhook::dispatcher::audit_event_channel;
 use hearth::webhook::NotifyingAuditEngine;
 use hearth_test_support::hooked_storage::HookedStorage;
+use hearth_test_support::poll;
+use hearth_test_support::webauthn_helper::TestAuthenticator;
 
 const CHANGED_AT: i64 = 1_700_000_000_000_000;
 const OWED_ROWS: &[u8] = b"rl:audit_owed:";
@@ -272,6 +288,19 @@ fn an_event_written_during_the_look_for_it_is_not_written_again() {
     }
 }
 
+struct LogLines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogLines {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log").extend_from_slice(line);
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[test]
 fn a_row_that_fails_does_not_stop_the_rows_after_it() {
     let store = Store::new();
@@ -293,8 +322,19 @@ fn a_row_that_fails_does_not_stop_the_rows_after_it() {
         .storage
         .before_next_write("audit:evt:", || panic!("test: the write panics"));
     let left = |left| OwedPayment { paid: 1, left };
-    assert_eq!(store.pay(&audit).0, left(2));
-    assert_eq!(store.pay(&audit).0, left(1));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let logged = Arc::clone(&log);
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || LogLines(Arc::clone(&logged)))
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        assert_eq!(store.pay(&audit).0, left(2));
+        assert_eq!(store.pay(&audit).0, left(1));
+    });
+    let log = String::from_utf8(log.lock().expect("log").clone()).expect("UTF-8");
+    let unreadable = log.lines().filter(|line| line.contains("cannot read"));
+    let levels: Vec<_> = unreadable.map(|line| line.contains("ERROR")).collect();
+    assert_eq!(levels, [true], "one line for each start: {log}");
     let events = store.recorded(&realm, &AuditAction::UserCreated);
     let written: Vec<_> = events.iter().map(|e| e.resource_id.as_str()).collect();
     assert_eq!(written, ["follows", "panics"]);
@@ -321,6 +361,13 @@ fn a_node_owes_a_limited_number_of_events() {
     let store = Store::new();
     let (audit, realm) = (store.audit(), RealmId::generate());
     store.cut_off();
+    store.storage.refuse_next_write("rl:audit_owed:");
+    let not_kept = audit.append_after_change(&event(&realm, "a write that fails takes no room"));
+    assert!(
+        matches!(not_kept, Err(AuditError::Storage(_))),
+        "{not_kept:?}"
+    );
+    store.storage.assert_hook_ran();
     for n in 0..MOST_OWED_ROWS {
         owe(&audit, &event(&realm, &n.to_string()));
     }
@@ -329,7 +376,7 @@ fn a_node_owes_a_limited_number_of_events() {
         matches!(refused, Err(AuditError::Storage(_))),
         "{refused:?}"
     );
-    assert_eq!(store.storage.node_local_puts(), MOST_OWED_ROWS);
+    assert_eq!(store.owed().len(), MOST_OWED_ROWS);
     store.storage.reconnect();
     let asked = std::cell::Cell::new(0);
     let stopping = || asked.replace(asked.get() + 1) >= 2;
@@ -340,6 +387,14 @@ fn a_node_owes_a_limited_number_of_events() {
         owe(&audit, &event(&realm, &format!("there is room again {n}")));
     }
     let refused = audit.append_after_change(&event(&realm, "one too many"));
+    assert!(
+        matches!(refused, Err(AuditError::Storage(_))),
+        "{refused:?}"
+    );
+    let restarted = store.audit();
+    let payment = restarted.pay_owed(&|| true, &mut |_| ()).expect("pay");
+    assert_eq!(payment.left, MOST_OWED_ROWS);
+    let refused = restarted.append_after_change(&event(&realm, "one too many"));
     assert!(
         matches!(refused, Err(AuditError::Storage(_))),
         "{refused:?}"
@@ -364,6 +419,42 @@ fn an_event_that_is_kept_while_the_node_writes_the_others_is_not_forgotten() {
     store.storage.assert_hook_ran();
     assert_eq!(store.pay(audit.as_ref()).0, all_paid(1));
     assert_eq!(store.recorded(&realm, &AuditAction::UserCreated).len(), 2);
+}
+
+#[test]
+fn an_event_whose_row_may_have_been_stored_is_found_by_the_next_look() {
+    let store = Store::new();
+    let realm = RealmId::generate();
+    let audit = Arc::new(store.audit());
+    let (node, storage, of) = (
+        Arc::clone(&audit),
+        Arc::clone(&store.storage),
+        realm.clone(),
+    );
+    store.storage.after_next_scan("rl:audit_owed:", move || {
+        storage.cut_off_writes_of("audit:", RetryClass::Unavailable);
+        storage.lose_answer_of_next_write("rl:audit_owed:");
+        let answer = node.append_after_change(&event(&of, "u-1"));
+        assert!(matches!(answer, Err(AuditError::Storage(_))), "{answer:?}");
+    });
+    assert_eq!(store.pay(audit.as_ref()).0, OwedPayment::default());
+    store.storage.assert_hook_ran();
+    assert_eq!(store.owed().len(), 1);
+    assert_eq!(store.pay(audit.as_ref()).0, all_paid(1));
+    assert_eq!(store.recorded(&realm, &AuditAction::UserCreated).len(), 1);
+}
+
+#[test]
+fn a_look_that_failed_is_made_again() {
+    let store = Store::new();
+    let realm = RealmId::generate();
+    store.cut_off();
+    owe(&store.audit(), &event(&realm, "before the restart"));
+    let audit = store.audit();
+    store.storage.refuse_read(0, "rl:audit_owed:");
+    let failed = audit.pay_owed(&|| false, &mut |_| ());
+    assert!(matches!(failed, Err(AuditError::Storage(_))), "{failed:?}");
+    assert_eq!(store.pay(&audit).0, all_paid(1));
 }
 
 #[test]
@@ -548,4 +639,642 @@ fn a_change_that_is_refused_without_its_event_does_not_owe_it() {
     let still_there = identity.get_idp(&realm, &connector.id).expect("read");
     assert!(still_there.is_some(), "the connector still works");
     assert_eq!(store.owed().len(), 0);
+}
+
+#[test]
+fn an_event_that_is_kept_after_a_look_that_found_nothing_is_written() {
+    let store = Store::new();
+    let (audit, realm) = (store.audit(), RealmId::generate());
+    assert_eq!(store.pay(&audit).0, OwedPayment::default());
+    store.cut_off();
+    owe(&audit, &event(&realm, "u-1"));
+    assert_eq!(store.pay(&audit).0, all_paid(1));
+}
+
+#[test]
+fn a_node_that_must_not_serve_reads_writes_none_of_its_events() {
+    let store = Store::new();
+    let (audit, realm) = (store.audit(), RealmId::generate());
+    store.cut_off();
+    owe(&audit, &event(&realm, "u-1"));
+    store.storage.fence_reads(true);
+    assert_eq!(store.pay(&audit).0, OwedPayment { paid: 0, left: 1 });
+    store.storage.fence_reads(false);
+    assert_eq!(store.pay(&audit).0, all_paid(1));
+}
+
+#[test]
+fn an_event_waits_until_its_first_write_can_no_longer_land() {
+    const WINDOW: Duration = Duration::from_millis(400);
+    for restarted in [false, true] {
+        let store = Store::new();
+        let realm = RealmId::generate();
+        store.storage.set_write_window(WINDOW);
+        store.cut_off();
+        let started = Instant::now();
+        let mut audit = store.audit();
+        owe(&audit, &event(&realm, "u-1"));
+        if restarted {
+            store.storage.set_write_window(Duration::ZERO);
+            audit = store.audit();
+        }
+        store.clock.advance(-7_200_000_000);
+        poll::blocking::eventually(Duration::from_secs(20), || match store.pay(&audit).0 {
+            payment if payment == all_paid(1) => Ok(()),
+            payment => Err(format!("{payment:?}")),
+        });
+        let waited = started.elapsed();
+        assert!(
+            waited >= WINDOW,
+            "restarted {restarted}: paid after {waited:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_event_whose_first_write_is_still_under_way_is_written_once() {
+    const WINDOW: Duration = Duration::from_millis(400);
+    let deadline = Instant::now() + WINDOW;
+    let (leader_node, follower_node) = (Store::new(), Store::new());
+    let realm = RealmId::generate();
+    let record = encode_realm_id(&realm);
+    let system = RealmId::system();
+    let leader_store = &leader_node.storage;
+    leader_store.put(&system, &record, b"{}").expect("realm");
+    let leader = Arc::new(leader_node.audit().with_known_realms_only());
+    let send = |leader: &Arc<EmbeddedAuditEngine>, realm: &RealmId, event: &[u8], until| {
+        let write = AuditedWrite {
+            realm: realm.clone(),
+            event: event.to_vec(),
+            conditions: Vec::new(),
+            puts: Vec::new(),
+            deletes: Vec::new(),
+            ends_access: false,
+        };
+        Arc::clone(leader).write(write, Arc::new(move || Instant::now() < until))
+    };
+    let first = Arc::new(Mutex::new(Vec::new()));
+    let connected = Arc::new(AtomicBool::new(false));
+    follower_node.storage.chain_through({
+        let (first, connected) = (Arc::clone(&first), Arc::clone(&connected));
+        let (leader, runtime) = (Arc::clone(&leader), tokio::runtime::Handle::current());
+        move |realm, event| {
+            if !connected.load(Ordering::SeqCst) {
+                *first.lock().expect("first") = event.to_vec();
+                return Err(StorageError::ClusterWriteOutcomeUnknown {
+                    reason: "test: the connection was reset".to_string(),
+                });
+            }
+            let until = Instant::now() + Duration::from_secs(20);
+            match runtime.block_on(send(&leader, realm, event, until))? {
+                ChainedAnswer::Written(event) => Ok(LeaderChain::Written(event)),
+                _ => panic!("the leader did not write the event"),
+            }
+        }
+    });
+    follower_node.storage.set_write_window(WINDOW);
+    let follower = Arc::new(follower_node.audit());
+    let (audit, request) = (Arc::clone(&follower), event(&realm, "u-1"));
+    tokio::task::spawn_blocking(move || owe(audit.as_ref(), &request))
+        .await
+        .expect("kept");
+    connected.store(true, Ordering::SeqCst);
+
+    let first = first.lock().expect("first").clone();
+    let payer = Arc::clone(&follower);
+    leader_store.after_next_read("realm:id:", move || {
+        let payment = std::thread::spawn(move || payer.pay_owed(&|| false, &mut |_| ()));
+        payment.join().expect("join").expect("pay");
+    });
+    let answer = send(&leader, &realm, &first, deadline).await;
+    assert!(
+        matches!(
+            answer,
+            Ok(ChainedAnswer::Written(_) | ChainedAnswer::TooLate)
+        ),
+        "the leader answers the first write"
+    );
+    leader_store.assert_hook_ran();
+    poll::eventually(Duration::from_secs(20), async || {
+        let payer = Arc::clone(&follower);
+        let payment =
+            tokio::task::spawn_blocking(move || payer.pay_owed(&|| false, &mut |_| ())).await;
+        match payment.expect("join").expect("pay").left {
+            0 => Ok(()),
+            left => Err(left),
+        }
+    })
+    .await;
+    let events = leader_node.recorded(&realm, &AuditAction::UserCreated);
+    assert_eq!(events.len(), 1, "one change has one event: {events:?}");
+}
+
+#[test]
+fn an_event_that_was_stamped_before_the_look_and_written_after_it_costs_no_second_look() {
+    let store = Store::new();
+    let (audit, realm) = (store.audit(), RealmId::generate());
+    audit.append(&event(&realm, "before")).expect("append");
+    store.cut_off();
+    owe(&audit, &event(&realm, "u-1"));
+    store.storage.reconnect();
+    let (other, clock, live) = (store.audit(), Arc::clone(&store.clock), realm.clone());
+    store.storage.after_next_read("audit:chain:head", move || {
+        other.append(&event(&live, "live")).expect("append");
+        clock.advance(1_000_000);
+    });
+    store.storage.count_scans_of("audit:actor:");
+    assert_eq!(store.pay(&audit).0, all_paid(1));
+    store.storage.assert_hook_ran();
+    assert_eq!(store.storage.counted_scans(), 1, "a look under the lock");
+    let events = store.recorded(&realm, &AuditAction::UserCreated);
+    assert_eq!(events.len(), 3);
+}
+
+fn new_realm(identity: &EmbeddedIdentityEngine) -> RealmId {
+    let realm = CreateRealmRequest {
+        name: "changes".to_string(),
+        config: Some(RealmConfig {
+            registration_policy: Some(RegistrationPolicy::Open),
+            ..RealmConfig::default()
+        }),
+    };
+    identity.create_realm(&realm).expect("realm").id().clone()
+}
+
+#[test]
+fn a_token_that_was_not_issued_leaves_no_event() {
+    let store = Store::new();
+    let (identity, _) = store.identity();
+    let realm = new_realm(&identity);
+    let user = identity.create_user(&realm, &person("u")).expect("user");
+    let session = identity
+        .create_session(&realm, user.id(), &SessionContext::default())
+        .expect("session");
+    store.storage.cut_off_writes_of("", RetryClass::Unavailable);
+    let refused = identity.issue_tokens(&realm, user.id(), session.id());
+    assert_eq!(
+        class(&refused.map(drop)),
+        Some(RetryClass::Unavailable),
+        "no token without a leader"
+    );
+    store.pay(&store.audit());
+    let events = store.recorded(&realm, &AuditAction::TokenIssued);
+    assert_eq!(events.len(), 0, "{events:?}");
+
+    let issued = identity.issue_tokens(&realm, user.id(), session.id());
+    issued.expect("a token while the store works");
+    assert_eq!(store.recorded(&realm, &AuditAction::TokenIssued).len(), 1);
+}
+
+#[test]
+fn a_sign_in_whose_first_answer_was_lost_has_one_event() {
+    let store = Store::new();
+    let (identity, _) = store.identity();
+    let realm = new_realm(&identity);
+    let user = identity.create_user(&realm, &person("u")).expect("user");
+    store.storage.lose_answer_of_next_write("audit:");
+    let session = identity
+        .create_session(&realm, user.id(), &SessionContext::default())
+        .expect("session");
+    let found = identity.get_session(&realm, session.id()).expect("read");
+    assert_eq!(found.map(|s| s.id().clone()), Some(session.id().clone()));
+    let events = store.recorded(&realm, &AuditAction::SessionCreated);
+    assert_eq!(events.len(), 1, "{events:?}");
+}
+
+const BEFORE: &str = "correct horse battery";
+const AFTER: &str = "another horse battery";
+const RP: &str = "changes.example.com";
+
+fn totp_code(secret: &str) -> String {
+    let secret = data_encoding::BASE32_NOPAD.decode(secret.as_bytes());
+    let secret = secret.expect("base32 secret");
+    let step = CHANGED_AT / 30_000_000;
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+    let tag = ring::hmac::sign(&key, &step.to_be_bytes());
+    let hash = tag.as_ref();
+    let at = usize::from(hash[hash.len() - 1] & 0x0f);
+    let number = u32::from_be_bytes([hash[at] & 0x7f, hash[at + 1], hash[at + 2], hash[at + 3]]);
+    format!("{:06}", number % 1_000_000)
+}
+
+struct People {
+    store: Store,
+    id: EmbeddedIdentityEngine,
+    realm: RealmId,
+    user: UserId,
+    members: Vec<UserId>,
+    org: OrganizationId,
+    clients: Vec<ClientId>,
+    agent: AgentId,
+    idp: IdpId,
+    session: SessionId,
+    refresh: String,
+    passkey: Vec<u8>,
+}
+
+impl People {
+    fn new() -> Self {
+        let store = Store::new();
+        let (id, _) = store.identity();
+        let realm = new_realm(&id);
+        let new_user = |name: &str| {
+            let user = id.create_user(&realm, &person(name)).expect("user");
+            user.id().clone()
+        };
+        let user = new_user("u");
+        let password = CleartextPassword::from_string(BEFORE.to_string());
+        id.set_password(&realm, &user, &password).expect("password");
+        let org = CreateOrganizationRequest {
+            name: "Org".to_string(),
+            slug: "org".to_string(),
+            ..CreateOrganizationRequest::default()
+        };
+        let org = id.create_organization(&realm, &org).expect("organization");
+        let org = org.id().clone();
+        let mut members = vec![user.clone()];
+        members.extend(["a", "b"].map(new_user));
+        for member in &members {
+            id.add_member(&realm, &org, member, OrganizationRole::Member)
+                .expect("member");
+        }
+        let clients: Vec<ClientId> = ["one", "two"]
+            .map(|name| register(&id, &realm, name))
+            .into();
+        for client in &clients {
+            let grant = ConsentGrant {
+                key: ConsentKey {
+                    user_id: user.clone(),
+                    client_id: client.clone(),
+                    org_id: None,
+                    resource: None,
+                },
+                scopes: vec!["openid".to_string()],
+                via: ConsentSurface::Web,
+            };
+            id.grant_consent(&realm, &grant).expect("consent");
+        }
+        let owners = [
+            AgentOwner::User(user.clone()),
+            AgentOwner::User(user.clone()),
+            AgentOwner::Organization(org.clone()),
+        ];
+        let [agent, ..] = owners.map(|owner| {
+            let agent = CreateAgentRequest {
+                display_name: "agent".to_string(),
+                description: None,
+                owner,
+                capabilities: Vec::new(),
+                max_delegation_depth: 1,
+                endpoint_url: None,
+            };
+            id.create_agent_with_login(&realm, &agent, &AgentLoginRequest::default(), None)
+                .expect("agent")
+                .agent
+        });
+        let connector = connector(&realm);
+        id.register_idp(&connector).expect("connector");
+        id.link_external_identity(&realm, &user, &connector.id, &connector.issuer, "sub")
+            .expect("link");
+        let factor = id.enroll_totp(&realm, &user).expect("enrolment");
+        id.verify_totp_enrollment(&realm, &user, &totp_code(&factor.secret_base32))
+            .expect("second factor");
+        let passkey = add_passkey(&id, &realm, &user);
+        let signed_in = SessionContext {
+            mfa_proof: MfaProof::Proved,
+            ..SessionContext::default()
+        };
+        let sessions = [(); 2].map(|()| {
+            id.create_session(&realm, &user, &signed_in)
+                .expect("session")
+        });
+        let session = sessions[0].id().clone();
+        let tokens = id.issue_tokens(&realm, &user, &session).expect("tokens");
+        Self {
+            agent: agent.id().clone(),
+            idp: connector.id,
+            refresh: tokens.refresh_token().to_string(),
+            store,
+            id,
+            realm,
+            user,
+            members,
+            org,
+            clients,
+            session,
+            passkey,
+        }
+    }
+
+    fn events(&self) -> BTreeMap<String, usize> {
+        let mut found = BTreeMap::new();
+        let audit = self.store.audit();
+        for realm in [&self.realm, &RealmId::system()] {
+            assert!(audit.verify_integrity(realm, None, None).expect("verify"));
+            let query = AuditQuery {
+                limit: Some(1_000),
+                ..AuditQuery::for_realm(realm.clone())
+            };
+            for event in audit.query(&query).expect("query") {
+                *found.entry(event.action.to_string()).or_default() += 1;
+            }
+        }
+        found
+    }
+
+    fn rows(&self) -> usize {
+        let rows = self.store.storage.scan(&self.realm, &[], &[0xFF; 64]);
+        let rows = rows.expect("scan");
+        let other = |row: &&ScanEntry| !row.key.starts_with(b"audit:");
+        rows.iter().filter(other).count()
+    }
+}
+
+fn register(id: &EmbeddedIdentityEngine, realm: &RealmId, name: &str) -> ClientId {
+    let request = RegisterClientRequest {
+        client_name: name.to_string(),
+        redirect_uris: vec!["https://app.example.com/cb".to_string()],
+        grant_types: vec!["authorization_code".to_string()],
+        require_consent: true,
+        ..RegisterClientRequest::default()
+    };
+    let client = id.register_client(realm, &request).expect("client");
+    client.client_id().clone()
+}
+
+fn add_passkey(id: &EmbeddedIdentityEngine, realm: &RealmId, user: &UserId) -> Vec<u8> {
+    let options = RegistrationOptions {
+        rp_id: RP.to_string(),
+        discoverable: true,
+    };
+    let challenge = id
+        .start_webauthn_registration(realm, user, &options)
+        .expect("challenge");
+    let origin = format!("https://{RP}");
+    let (client_data, attestation) =
+        TestAuthenticator::new(RP).build_verified_registration_response(&challenge, &origin);
+    let added = id.complete_webauthn_registration(
+        realm,
+        user,
+        &client_data,
+        &attestation,
+        &origin,
+        true,
+        &ClientExtensionResults::default(),
+    );
+    added.expect("passkey").credential_id().to_vec()
+}
+
+type Change = fn(&People) -> Result<(), IdentityError>;
+
+const CHANGES: [(&str, Change); 23] = [
+    ("change_password", |p| {
+        let [old, new] = [BEFORE, AFTER].map(|text| CleartextPassword::from_string(text.into()));
+        p.id.change_password(&p.realm, &p.user, &old, &new)
+    }),
+    ("set_password", |p| {
+        let new = CleartextPassword::from_string(AFTER.to_string());
+        p.id.set_password(&p.realm, &p.user, &new)
+    }),
+    ("disable_mfa", |p| p.id.disable_mfa(&p.realm, &p.user)),
+    ("remove_own_passkey", |p| {
+        p.id.remove_own_passkey(&p.realm, &p.user, &p.passkey)
+    }),
+    ("revoke_webauthn_credential", |p| {
+        p.id.revoke_webauthn_credential(&p.realm, &p.user, &p.passkey)
+    }),
+    ("unlink_external_identity", |p| {
+        p.id.unlink_external_identity(&p.realm, &p.user, &p.idp)
+    }),
+    ("disable_user", |p| {
+        let request = UpdateUserRequest {
+            status: Some(UserStatus::Disabled),
+            ..UpdateUserRequest::default()
+        };
+        p.id.update_user(&p.realm, &p.user, &request).map(drop)
+    }),
+    ("delete_user", |p| p.id.delete_user(&p.realm, &p.members[1])),
+    ("revoke_session", |p| {
+        p.id.revoke_session(&p.realm, &p.session)
+    }),
+    ("revoke_all_user_sessions", |p| {
+        let ended = p.id.revoke_all_user_sessions(&p.realm, &p.user, None);
+        ended.map(drop)
+    }),
+    ("revoke_token", |p| {
+        let request = TokenRevocationRequest {
+            token: p.refresh.clone(),
+            token_type_hint: None,
+            revoking_client_id: None,
+        };
+        p.id.revoke_token(&p.realm, &request)
+    }),
+    ("revoke_all_consents_for_user", |p| {
+        let revoked = p.id.revoke_all_consents_for_user(&p.realm, &p.user);
+        revoked.map(drop)
+    }),
+    ("revoke_consent", |p| {
+        let actor = Actor::User(p.user.clone());
+        let revoked =
+            p.id.revoke_consent(&p.realm, &p.user, &p.clients[0], &actor);
+        revoked.map(drop)
+    }),
+    ("remove_member", |p| {
+        p.id.remove_member(&p.realm, &p.org, &p.user)
+    }),
+    ("remove_three_members", |p| {
+        let request = UpdateScimOrganizationRequest {
+            remove_members: p.members.clone(),
+            ..UpdateScimOrganizationRequest::default()
+        };
+        let stored = p.id.update_scim_organization(&p.realm, &p.org, &request);
+        stored.map(drop)
+    }),
+    ("organization_needs_mfa", |p| {
+        let request = UpdateOrganizationRequest {
+            config: Some(OrganizationConfig {
+                mfa_required: true.into(),
+                ..OrganizationConfig::default()
+            }),
+            ..UpdateOrganizationRequest::default()
+        };
+        let updated = p.id.update_organization(&p.realm, &p.org, &request);
+        updated.map(drop)
+    }),
+    ("suspend_realm_that_needs_mfa", |p| {
+        let request = UpdateRealmRequest {
+            status: Some(RealmStatus::Suspended),
+            config: Some(RealmConfig {
+                mfa_required: Some(true).into(),
+                ..RealmConfig::default()
+            }),
+            ..UpdateRealmRequest::default()
+        };
+        p.id.update_realm(&p.realm, &request).map(drop)
+    }),
+    ("archive_client", |p| {
+        let request = UpdateClientRequest {
+            status: Some(ApplicationStatus::Archived),
+            ..UpdateClientRequest::default()
+        };
+        let updated = p.id.update_client(&p.realm, &p.clients[0], &request);
+        updated.map(drop)
+    }),
+    ("delete_client", |p| {
+        p.id.delete_client(&p.realm, &p.clients[0])
+    }),
+    ("revoke_agent", |p| {
+        p.id.revoke_agent(&p.realm, &p.agent, None).map(drop)
+    }),
+    ("delete_agent", |p| {
+        p.id.delete_agent(&p.realm, &p.agent, None)
+    }),
+    ("delete_owner_of_two_agents", |p| {
+        p.id.delete_user(&p.realm, &p.user)
+    }),
+    ("delete_organization", |p| {
+        p.id.delete_organization(&p.realm, &p.org)
+    }),
+];
+
+#[test]
+fn a_change_is_done_and_recorded_in_full_when_none_of_its_events_can_be_written() {
+    let mut differ = Vec::new();
+    for (name, change) in CHANGES {
+        let (online, cut_off) = (People::new(), People::new());
+        let before = online.events();
+        assert_eq!(cut_off.events(), before);
+        change(&online).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_ne!(online.events(), before, "{name} has an event");
+
+        cut_off.store.cut_off();
+        let answer = change(&cut_off);
+        assert!(
+            matches!(class(&answer), Some(RetryClass::Unavailable)) || answer.is_ok(),
+            "{name}: {answer:?}"
+        );
+        let (payment, _) = cut_off.store.pay(&cut_off.store.audit());
+        assert_eq!(payment.left, 0, "{name}");
+        let (want, got) = (online.events(), cut_off.events());
+        if (&want, online.rows()) != (&got, cut_off.rows()) {
+            let missing: Vec<_> = want
+                .iter()
+                .filter(|(k, n)| got.get(*k) != Some(n))
+                .collect();
+            let rows = (online.rows(), cut_off.rows());
+            differ.push(format!("{name}: rows {rows:?}, events {missing:?}"));
+        }
+    }
+    assert_eq!(differ, [""; 0], "changes that stopped half way");
+}
+
+fn registration(name: &str) -> RegisterUserRequest {
+    RegisterUserRequest {
+        email: format!("{name}@example.com"),
+        display_name: name.to_string(),
+        first_name: name.to_string(),
+        last_name: name.to_string(),
+        password: CleartextPassword::from_string(BEFORE.to_string()),
+        client_ip: None,
+        invitation_token: None,
+    }
+}
+
+#[test]
+fn an_account_whose_link_was_not_stored_still_has_its_events() {
+    let store = Store::new();
+    let (identity, _) = store.identity();
+    let realm = new_realm(&identity);
+    let count = |action| store.recorded(&realm, &action).len();
+    let register = |name| {
+        identity
+            .register_user(&realm, &registration(name))
+            .map(drop)
+    };
+
+    register("u").expect("registered");
+    let created = count(AuditAction::UserCreated);
+    assert_eq!(count(AuditAction::CredentialSet), 1);
+
+    store
+        .storage
+        .cut_off_writes_of("email:verify:", RetryClass::Unavailable);
+    let answer = register("v");
+    assert_eq!(class(&answer), Some(RetryClass::Unavailable), "{answer:?}");
+    store.storage.reconnect();
+    assert_eq!(count(AuditAction::CredentialSet), 2);
+    assert_eq!(count(AuditAction::UserCreated), 2 * created);
+}
+
+#[test]
+fn a_password_chosen_with_a_link_is_recorded_when_an_earlier_event_failed() {
+    let store = Store::new();
+    let (identity, _) = store.identity();
+    let realm = new_realm(&identity);
+    let link = identity.register_user(&realm, &registration("u"));
+    let link = link.expect("registered").verification_token.expect("link");
+    let count = |action| store.recorded(&realm, &action).len();
+    assert_eq!(count(AuditAction::CredentialSet), 1);
+
+    store.cut_off();
+    let new = CleartextPassword::from_string(AFTER.to_string());
+    let answer = identity.verify_email_with_new_password(&realm, &link, &new);
+    let answer = answer.map(drop);
+    assert_eq!(class(&answer), Some(RetryClass::Unavailable), "{answer:?}");
+    let (payment, _) = store.pay(&store.audit());
+    assert_eq!(payment.left, 0);
+    assert_eq!(count(AuditAction::CredentialSet), 2);
+}
+
+#[test]
+fn an_account_set_active_forgets_its_wrong_guesses_when_an_event_failed() {
+    let store = Store::new();
+    let (identity, _) = store.identity();
+    let realm = new_realm(&identity);
+    let user = identity.register_user(&realm, &registration("u"));
+    let user = user.expect("registered").user_id;
+    let password = CleartextPassword::from_string(AFTER.to_string());
+    let guess = || identity.verify_password(&realm, &user, &password);
+    let locked = (0..100).any(|_| matches!(guess(), Err(IdentityError::RateLimited)));
+    assert!(locked, "too many wrong guesses lock the account");
+
+    store.cut_off();
+    let request = UpdateUserRequest {
+        status: Some(UserStatus::Active),
+        ..UpdateUserRequest::default()
+    };
+    let admin = AuditContext {
+        actor: Actor::User(UserId::generate()),
+        metadata: None,
+    };
+    let answer = identity.update_user_attributed(&realm, &user, &request, &admin);
+    let answer = answer.map(drop);
+    assert_eq!(class(&answer), Some(RetryClass::Unavailable), "{answer:?}");
+    store.storage.reconnect();
+    let next = guess();
+    assert!(!matches!(next, Err(IdentityError::RateLimited)), "{next:?}");
+}
+
+#[test]
+fn a_batch_of_which_nothing_was_done_leaves_no_event() {
+    let store = Store::new();
+    let (identity, _) = store.identity();
+    let realm = new_realm(&identity);
+    let user = identity.create_user(&realm, &person("u")).expect("user");
+    let count = |action| store.recorded(&realm, &action).len();
+
+    let taken = identity.bulk_create_users(&realm, &[person("u")]);
+    assert_eq!(taken.expect("answers").len(), 1);
+    let unknown = identity.bulk_disable_users(&realm, &[UserId::generate()]);
+    assert_eq!(unknown.expect("answers").len(), 1);
+    assert_eq!(count(AuditAction::BulkUsersCreated), 0);
+    assert_eq!(count(AuditAction::BulkUsersDisabled), 0);
+
+    identity
+        .bulk_create_users(&realm, &[person("u"), person("v")])
+        .expect("answers");
+    let some = [UserId::generate(), user.id().clone()];
+    identity.bulk_disable_users(&realm, &some).expect("answers");
+    assert_eq!(count(AuditAction::BulkUsersCreated), 1);
+    assert_eq!(count(AuditAction::BulkUsersDisabled), 1);
 }

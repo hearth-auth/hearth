@@ -1,15 +1,19 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use hearth::core::RealmId;
 use hearth::storage::{
-    ClusterUnavailableCause, Precondition, RetryClass, ScanEntry, StorageDurabilityHandle,
-    StorageEngine, StorageError,
+    ClusterUnavailableCause, LeaderChain, Precondition, RetryClass, RowWrite, ScanEntry,
+    StorageDurabilityHandle, StorageEngine, StorageError,
 };
+
+type LeaderCall = dyn Fn(&RealmId, &[u8]) -> Result<LeaderChain, StorageError> + Send + Sync;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Moment {
     AfterRead,
+    AfterScan,
     BeforeWrite,
     AfterWrite,
 }
@@ -29,6 +33,10 @@ pub struct HookedStorage {
     refuse_read: Mutex<Option<(usize, Vec<u8>)>>,
     cut_off_from: Mutex<Option<CutOff>>,
     node_local_puts: AtomicUsize,
+    write_window: Mutex<Duration>,
+    reads_fenced: AtomicBool,
+    leader: Mutex<Option<Arc<LeaderCall>>>,
+    counted_scans: Mutex<(Vec<u8>, usize)>,
 }
 
 struct CutOff {
@@ -48,11 +56,43 @@ impl HookedStorage {
             refuse_read: Mutex::new(None),
             cut_off_from: Mutex::new(None),
             node_local_puts: AtomicUsize::new(0),
+            write_window: Mutex::new(Duration::ZERO),
+            reads_fenced: AtomicBool::new(false),
+            leader: Mutex::new(None),
+            counted_scans: Mutex::new((Vec::new(), 0)),
         }
+    }
+
+    pub fn set_write_window(&self, window: Duration) {
+        *self.write_window.lock().expect("write_window") = window;
+    }
+
+    pub fn fence_reads(&self, fenced: bool) {
+        self.reads_fenced.store(fenced, Ordering::SeqCst);
+    }
+
+    pub fn chain_through(
+        &self,
+        leader: impl Fn(&RealmId, &[u8]) -> Result<LeaderChain, StorageError> + Send + Sync + 'static,
+    ) {
+        *self.leader.lock().expect("leader") = Some(Arc::new(leader));
+    }
+
+    pub fn count_scans_of(&self, prefix: &str) {
+        *self.counted_scans.lock().expect("counted_scans") = (prefix.as_bytes().to_vec(), 0);
+    }
+
+    #[must_use]
+    pub fn counted_scans(&self) -> usize {
+        self.counted_scans.lock().expect("counted_scans").1
     }
 
     pub fn after_next_read(&self, prefix: &str, act: impl FnOnce() + Send + 'static) {
         self.arm(Moment::AfterRead, prefix, act);
+    }
+
+    pub fn after_next_scan(&self, prefix: &str, act: impl FnOnce() + Send + 'static) {
+        self.arm(Moment::AfterScan, prefix, act);
     }
 
     pub fn before_next_write(&self, prefix: &str, act: impl FnOnce() + Send + 'static) {
@@ -63,7 +103,7 @@ impl HookedStorage {
         self.arm(Moment::AfterWrite, prefix, act);
     }
 
-    pub fn lose_answer_of_next_conditional_write(&self, prefix: &str) {
+    pub fn lose_answer_of_next_write(&self, prefix: &str) {
         *self.lose_answer.lock().expect("lose_answer") = Some(prefix.as_bytes().to_vec());
     }
 
@@ -172,6 +212,13 @@ impl HookedStorage {
         keys: &(impl Iterator<Item = &'k [u8]> + Clone),
     ) -> Result<(), StorageError> {
         self.reach_the_cluster(keys.clone())?;
+        self.before_write_here(keys)
+    }
+
+    fn before_write_here<'k>(
+        &self,
+        keys: &(impl Iterator<Item = &'k [u8]> + Clone),
+    ) -> Result<(), StorageError> {
         for key in keys.clone() {
             self.run_hook(Moment::BeforeWrite, key);
         }
@@ -244,6 +291,30 @@ impl StorageEngine for HookedStorage {
         done
     }
 
+    fn serves_reads(&self) -> Result<(), StorageError> {
+        if self.reads_fenced.load(Ordering::SeqCst) {
+            return Err(StorageError::ClusterUnavailable {
+                cause: ClusterUnavailableCause::NotInContact,
+                reason: "test: the reads are fenced".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    fn write_window(&self) -> Duration {
+        *self.write_window.lock().expect("write_window")
+    }
+
+    fn chain_on_leader(
+        &self,
+        realm_id: &RealmId,
+        event: &[u8],
+        _rows: RowWrite<'_>,
+    ) -> Result<LeaderChain, StorageError> {
+        let leader = self.leader.lock().expect("leader").clone();
+        leader.map_or(Ok(LeaderChain::NoCluster), |leader| leader(realm_id, event))
+    }
+
     fn put_node_local(
         &self,
         realm_id: &RealmId,
@@ -251,8 +322,15 @@ impl StorageEngine for HookedStorage {
         value: &[u8],
     ) -> Result<(), StorageError> {
         self.node_local_puts.fetch_add(1, Ordering::SeqCst);
-        self.run_hook(Moment::BeforeWrite, key);
-        self.inner.put_node_local(realm_id, key, value)
+        self.before_write_here(&std::iter::once(key))?;
+        self.inner.put_node_local(realm_id, key, value)?;
+        let mut lost = self.lose_answer.lock().expect("lose_answer");
+        if lost.take_if(|prefix| key.starts_with(prefix)).is_some() {
+            return Err(StorageError::Io(std::io::Error::other(
+                "test: the answer of the write was lost",
+            )));
+        }
+        Ok(())
     }
 
     fn delete_node_local(&self, realm_id: &RealmId, key: &[u8]) -> Result<(), StorageError> {
@@ -265,7 +343,13 @@ impl StorageEngine for HookedStorage {
         start: &[u8],
         end: &[u8],
     ) -> Result<Vec<ScanEntry>, StorageError> {
-        self.inner.scan(realm_id, start, end)
+        let mut counted = self.counted_scans.lock().expect("counted_scans");
+        counted.1 += usize::from(!counted.0.is_empty() && start.starts_with(&counted.0));
+        drop(counted);
+        self.read_or_refuse(start)?;
+        let rows = self.inner.scan(realm_id, start, end);
+        self.run_hook(Moment::AfterScan, start);
+        rows
     }
 
     fn put_batch(

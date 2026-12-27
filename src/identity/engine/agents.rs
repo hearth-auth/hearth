@@ -12,6 +12,7 @@ use crate::identity::types::{
     ListAgentsQuery, Page, UpdateAgentLoginRequest, UpdateAgentRequest,
 };
 
+use super::access_cut::Made;
 use super::agent_login::{encode_agent_row, encode_login_row, login_id, new_agent_login};
 use super::agent_owner::owner_index_key;
 use super::EmbeddedIdentityEngine;
@@ -70,24 +71,25 @@ impl EmbeddedIdentityEngine {
             }
             Ok(!already_revoked)
         })?;
+        let mut made = Made::new(());
         if rows.login.is_some() && status != AgentStatus::Active {
-            self.revoke_client_grants(realm_id, &login_id(agent_id))?;
+            made = made.and(self.revoke_client_grants(realm_id, &login_id(agent_id)));
         }
         if status == AgentStatus::Active {
             self.agent_rate_monitor.forget(realm_id, agent_id);
         }
 
         if changed {
-            self.record_audit(
+            made = made.and(self.record_audit(
                 realm_id,
                 audit_ctx,
                 action,
                 "agent",
                 &agent_id.as_uuid().to_string(),
-            )?;
+            ));
         }
 
-        Ok(rows.agent)
+        made.finish().map(|()| rows.agent)
     }
 
     pub(super) fn resolve_agent_max_depth(
@@ -371,10 +373,13 @@ impl AgentEngine for EmbeddedIdentityEngine {
             }
             Ok(old_owner)
         })?;
+        let mut updated = Made::new(());
         if *rows.agent.owner() != old_owner {
-            self.cut_off_agent_of_stopped_owner(realm_id, &rows.agent)?;
+            updated = updated.and(self.cut_off_agent_of_stopped_owner(realm_id, &rows.agent));
         }
-        self.audit_agent_update(realm_id, &rows.agent, &old_owner, caller)?;
+        updated
+            .and(self.audit_agent_update(realm_id, &rows.agent, &old_owner, caller))
+            .finish()?;
         Ok(rows.agent)
     }
 
@@ -386,8 +391,15 @@ impl AgentEngine for EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
-        self.remove_agent_rows(realm_id, agent_id, None)?;
-        self.audit_agent_change(realm_id, agent_id, caller, AuditAction::AgentDeleted, &[])
+        self.remove_agent_rows(realm_id, agent_id, None)?
+            .and(self.audit_agent_change(
+                realm_id,
+                agent_id,
+                caller,
+                AuditAction::AgentDeleted,
+                &[],
+            ))
+            .finish()
     }
 
     fn list_agents(

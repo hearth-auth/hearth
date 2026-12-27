@@ -15,7 +15,7 @@ use crate::identity::types::{
 use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
-use super::access_cut::RowChange;
+use super::access_cut::{Made, RowChange};
 use super::single_use::single_use_marker;
 use super::{audit_metadata, hex_encode, EmbeddedIdentityEngine};
 
@@ -134,17 +134,16 @@ impl EmbeddedIdentityEngine {
         for key in &role_rows {
             self.rbac.on_replicated_row(realm_id, key);
         }
-        self.purge_organization_rights(realm_id, org_id, user_id)?;
-
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::GroupMemberRemoved,
-            "org_membership",
-            &user_id.as_uuid().to_string(),
-        )?;
-
-        Ok(())
+        Made::new(())
+            .and(self.purge_organization_rights(realm_id, org_id, user_id))
+            .and(self.record_audit(
+                realm_id,
+                None,
+                AuditAction::GroupMemberRemoved,
+                "org_membership",
+                &user_id.as_uuid().to_string(),
+            ))
+            .finish()
     }
 
     fn organization_right_rows(
@@ -298,19 +297,20 @@ impl EmbeddedIdentityEngine {
             .joining
             .iter()
             .map(|id| (AuditAction::GroupMemberAdded, id));
+        let mut changed = Made::new(());
         for (action, user_id) in removed.chain(added) {
-            self.record_audit(
+            changed = changed.and(self.record_audit(
                 realm_id,
                 None,
                 action,
                 "org_membership",
                 &user_id.as_uuid().to_string(),
-            )?;
+            ));
         }
         for user_id in &step.leaving {
-            self.purge_organization_rights(realm_id, org_id, user_id)?;
+            changed = changed.and(self.purge_organization_rights(realm_id, org_id, user_id));
         }
-        Ok(())
+        changed.finish()
     }
 
     pub(super) fn require_active_organization(org: &mut Organization) -> Result<(), IdentityError> {

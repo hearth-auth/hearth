@@ -683,7 +683,7 @@ async fn bulk_disable_users_response(
     };
     match operators.disable_users(&user_ids).await {
         Ok(results) => {
-            if operators.guarded() {
+            if operators.guarded() && results.iter().any(|disabled| disabled.result.is_ok()) {
                 let who = auth.as_admin();
                 crate::protocol::audit_log::record(
                     state.audit.as_ref(),

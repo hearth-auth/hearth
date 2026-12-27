@@ -1,15 +1,16 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use crate::audit::error::AuditError;
 use crate::audit::keys;
 use crate::audit::types::{AuditEvent, CreateAuditEvent};
 use crate::audit::{AuditMetadata, OwedPayment, Recorded};
 use crate::core::{AuditEventId, LockUnpoisoned, RealmId, Timestamp, OWED_AUDIT_KEY_PREFIX};
-use crate::storage::{RetryClass, StorageError};
+use crate::storage::{RetryClass, ScanEntry, StorageError};
 
 use super::append::{decode, encode, ForwardedEvent, LeaderWork, NewEvent, MAX_HEAD_CHANGES};
 use super::{decode_event, lock_off_worker, EmbeddedAuditEngine, StoredAuditEvent};
@@ -18,29 +19,61 @@ const MAX_OWED_ROWS: usize = 10_000;
 
 const CLOCK_MARGIN_MICROS: i64 = 60 * 60 * 1_000_000;
 
+const SECONDS_FROM_STAMP_TO_COMMIT: i64 = 5;
+
 #[derive(Default)]
-pub(super) struct OwedRows {
-    count: Mutex<usize>,
-    none: AtomicBool,
+pub(super) struct OwedRows(Mutex<Kept>);
+
+#[derive(Default)]
+struct Kept {
+    since: HashMap<Vec<u8>, Instant>,
+    all_known: bool,
 }
 
 impl OwedRows {
-    fn add_one(&self) -> bool {
-        let mut count = self.count.lock_unpoisoned();
-        let room = *count < MAX_OWED_ROWS;
-        *count += usize::from(room);
+    fn add(&self, key: &[u8]) -> bool {
+        let mut kept = self.0.lock_unpoisoned();
+        let room = kept.since.len() < MAX_OWED_ROWS;
+        if room {
+            kept.since.insert(key.to_vec(), Instant::now());
+        }
         room
     }
 
-    fn remove_one(&self) {
-        let mut count = self.count.lock_unpoisoned();
-        *count = count.saturating_sub(1);
+    fn remove(&self, key: &[u8]) {
+        self.0.lock_unpoisoned().since.remove(key);
     }
 
-    fn found(&self, rows: usize) {
-        let mut count = self.count.lock_unpoisoned();
-        *count = rows.max(*count);
+    fn look_again(&self) {
+        self.0.lock_unpoisoned().all_known = false;
     }
+
+    fn start_look(&self) -> bool {
+        let mut kept = self.0.lock_unpoisoned();
+        let needed = !(kept.all_known && kept.since.is_empty());
+        kept.all_known = true;
+        needed
+    }
+
+    fn found(&self, rows: Vec<ScanEntry>) -> Vec<FoundRow> {
+        let mut kept = self.0.lock_unpoisoned();
+        let now = Instant::now();
+        let found = rows.into_iter().map(|row| {
+            let known_since = kept.since.get(&row.key).copied();
+            FoundRow {
+                since: *kept.since.entry(row.key.clone()).or_insert(now),
+                is_new: known_since.is_none(),
+                row,
+            }
+        });
+        found.collect()
+    }
+}
+
+struct FoundRow {
+    row: ScanEntry,
+    since: Instant,
+    is_new: bool,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -53,6 +86,7 @@ pub(super) struct OwedEvent {
 struct OwedRow {
     realm: RealmId,
     owed: OwedEvent,
+    first_write_may_land_for: Duration,
 }
 
 struct Window<'a> {
@@ -98,17 +132,18 @@ impl EmbeddedAuditEngine {
                 event: ForwardedEvent::of(new)?,
                 changed_at,
             },
+            first_write_may_land_for: self.storage.write_window(),
         })?;
-        if !self.owed.add_one() {
+        let key = keys::owed_event_key(changed_at, &new.id);
+        if !self.owed.add(&key) {
             return Err(AuditError::from(StorageError::Io(std::io::Error::other(
                 format!("this node already keeps {MAX_OWED_ROWS} events that are not written"),
             ))));
         }
-        let key = keys::owed_event_key(changed_at, &new.id);
         let kept = self.storage.put_node_local(&RealmId::system(), &key, &row);
-        self.owed.none.store(false, Ordering::SeqCst);
         if kept.is_err() {
-            self.owed.remove_one();
+            self.owed.remove(&key);
+            self.owed.look_again();
         }
         Ok(kept?)
     }
@@ -119,23 +154,39 @@ impl EmbeddedAuditEngine {
         paid: &mut dyn FnMut(&AuditEvent),
     ) -> Result<OwedPayment, AuditError> {
         let mut payment = OwedPayment::default();
-        if self.owed.none.swap(true, Ordering::SeqCst) {
+        if !self.owed.start_look() {
             return Ok(payment);
         }
         let system = RealmId::system();
         let end = keys::prefix_end(OWED_AUDIT_KEY_PREFIX);
-        let rows = self.storage.scan(&system, OWED_AUDIT_KEY_PREFIX, &end);
-        if !rows.as_ref().is_ok_and(Vec::is_empty) {
-            self.owed.none.store(false, Ordering::SeqCst);
-        }
-        let rows = rows?;
-        self.owed.found(rows.len());
+        let rows = self
+            .storage
+            .scan(&system, OWED_AUDIT_KEY_PREFIX, &end)
+            .inspect_err(|_| self.owed.look_again())?;
+        let rows = self.owed.found(rows);
         payment.left = rows.len();
-        for row in rows {
+        for FoundRow { row, since, is_new } in rows {
             if stopping() || self.storage.serves_reads().is_err() {
                 break;
             }
-            let written = catch_unwind(AssertUnwindSafe(|| self.pay(&row.value)));
+            let owed: OwedRow = match decode(&row.value) {
+                Ok(owed) => owed,
+                Err(e) => {
+                    if is_new {
+                        tracing::error!(
+                            error = %e,
+                            key = %String::from_utf8_lossy(&row.key),
+                            "this node keeps an audit event that it cannot read; the event is \
+                             missing from the audit log and its row stays on the node"
+                        );
+                    }
+                    continue;
+                }
+            };
+            if since.elapsed() < owed.first_write_may_land_for {
+                continue;
+            }
+            let written = catch_unwind(AssertUnwindSafe(|| self.pay(owed)));
             let written = written.unwrap_or_else(|_| {
                 Err(AuditError::from(StorageError::Io(std::io::Error::other(
                     "the write of the event panicked",
@@ -147,7 +198,7 @@ impl EmbeddedAuditEngine {
             });
             match removed {
                 Ok(event) => {
-                    self.owed.remove_one();
+                    self.owed.remove(&row.key);
                     payment.left -= 1;
                     if let Some(event) = event {
                         payment.paid += 1;
@@ -164,8 +215,8 @@ impl EmbeddedAuditEngine {
         Ok(payment)
     }
 
-    fn pay(&self, row: &[u8]) -> Result<Option<AuditEvent>, AuditError> {
-        let OwedRow { realm, owed } = decode(row)?;
+    fn pay(&self, row: OwedRow) -> Result<Option<AuditEvent>, AuditError> {
+        let OwedRow { realm, owed, .. } = row;
         let on_leader: Option<Option<StoredAuditEvent>> =
             self.on_leader(&realm, &LeaderWork::Owed(Cow::Borrowed(&owed)))?;
         let written = match on_leader {
@@ -207,7 +258,10 @@ impl EmbeddedAuditEngine {
         };
         let hmac_key = self.get_realm_hmac_key(realm)?;
         let looked_up_to = self.head_to_extend(realm, &hmac_key, None)?.0.seq;
-        let looked_at = self.clock.now();
+        let stamped_from = self
+            .clock
+            .now()
+            .sub_micros(SECONDS_FROM_STAMP_TO_COMMIT * 1_000_000);
         if let Some(event) = self.written_in(realm, &whole)? {
             return Ok(Some(event));
         }
@@ -221,7 +275,7 @@ impl EmbeddedAuditEngine {
             let hmac_key = self.get_realm_hmac_key(realm)?;
             let (head, unchanged) = self.head_to_extend(realm, &hmac_key, None)?;
             let newer = (looked_up_to, head.seq);
-            if !self.is_absent_from(realm, newer, looked_at, &new.id)? {
+            if !self.is_absent_from(realm, newer, stamped_from, &new.id)? {
                 if let Some(event) = self.written_in(realm, &whole)? {
                     return Ok(Some(event));
                 }

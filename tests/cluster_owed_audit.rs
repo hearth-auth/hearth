@@ -54,10 +54,20 @@ async fn pay(audit: &Arc<EmbeddedAuditEngine>) -> (OwedPayment, Vec<AuditEvent>)
     .await
 }
 
-async fn pay_until_written(audit: &Arc<EmbeddedAuditEngine>) {
-    poll::eventually(Duration::from_secs(40), async || match pay(audit).await.0 {
-        ONE_PAID => Ok(()),
-        payment => Err(format!("{payment:?}")),
+async fn pay_until_written(audit: &Arc<EmbeddedAuditEngine>) -> Vec<AuditEvent> {
+    poll::eventually(Duration::from_secs(40), async || match pay(audit).await {
+        (ONE_PAID, paid) => Ok(paid),
+        (payment, _) => Err(format!("{payment:?}")),
+    })
+    .await
+}
+
+async fn pay_all(audit: &Arc<EmbeddedAuditEngine>) {
+    poll::eventually(Duration::from_secs(40), async || {
+        match pay(audit).await.0.left {
+            0 => Ok(()),
+            left => Err(format!("{left} events are owed")),
+        }
     })
     .await;
 }
@@ -133,14 +143,18 @@ async fn an_event_that_was_written_although_its_answer_was_lost_stays_single() {
     let _on_leader = audit_on(cluster.leader());
     let follower = cluster.followers()[0];
     let audit = audit_on(follower);
+    assert_eq!(
+        follower.storage.write_window(),
+        Duration::from_secs(18),
+        "write timeout, grace of a forwarded call, two elections"
+    );
     follower.faults.lose_forward_replies(cluster.leader_id);
     owe(&audit, &realm, "u-1").await;
     let (payment, _) = pay(&audit).await;
     assert_eq!(payment, OwedPayment { paid: 0, left: 1 }, "no answer yet");
 
     follower.faults.heal_all();
-    let (payment, paid) = pay(&audit).await;
-    assert_eq!(payment, ONE_PAID);
+    let paid = pay_until_written(&audit).await;
     cluster.converge().await;
     let nodes: Vec<_> = cluster.nodes.iter().collect();
     assert_written_once_on(&nodes, &realm, "u-1").await;
@@ -169,8 +183,7 @@ async fn an_event_that_never_reached_the_leader_is_written_once() {
         .deliver_held_forwards(cluster.leader_id)
         .await;
     assert_eq!(delivered, 1);
-    let (payment, _) = pay(&audit).await;
-    assert_eq!(payment, ONE_PAID);
+    pay_until_written(&audit).await;
     cluster.converge().await;
     let nodes: Vec<_> = cluster.nodes.iter().collect();
     assert_written_once_on(&nodes, &realm, "u-1").await;
@@ -295,13 +308,7 @@ async fn every_change_answered_around_the_death_of_a_leader_has_one_event() {
         .collect();
     wait_for_leader(&engines, &[dead], Duration::from_secs(30)).await;
     for (_, audit) in &survivors {
-        poll::eventually(Duration::from_secs(40), async || {
-            match pay(audit).await.0.left {
-                0 => Ok(()),
-                left => Err(format!("{left} events are owed")),
-            }
-        })
-        .await;
+        pay_all(audit).await;
     }
     answer_more(200).await;
     stop.store(true, Ordering::SeqCst);
@@ -310,7 +317,7 @@ async fn every_change_answered_around_the_death_of_a_leader_has_one_event() {
         changes.extend(writer.await.expect("a writer"));
     }
     for (_, audit) in &survivors {
-        assert_eq!(pay(audit).await.0.left, 0);
+        pay_all(audit).await;
     }
     wait_converged(&engines, Duration::from_secs(20)).await;
 

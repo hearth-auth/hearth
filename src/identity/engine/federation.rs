@@ -11,7 +11,7 @@ use crate::identity::prelude::*;
 use crate::identity::types::{ExternalIdChange, OrganizationRole, User};
 use crate::storage::Precondition;
 
-use super::access_cut::{Ending, RowChange};
+use super::access_cut::{Ending, Made, RowChange};
 use super::scim_ids::ScimSubject;
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
@@ -207,25 +207,28 @@ impl EmbeddedIdentityEngine {
             .storage
             .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
             .map_err(Self::storage_err)?;
+        let mut ended = Made::new(entries.len());
         for entry in &entries {
             let owner = <[u8; 16]>::try_from(entry.value.as_slice()).ok();
             let owner = owner.map(|user| UserId::new(uuid::Uuid::from_bytes(user)));
             if let Some(user_id) = &owner {
-                self.end_access_with(realm_id, user_id, Ending::Through(idp_id), || {
-                    let mut change = RowChange::default();
-                    if removes {
-                        let forward = keys::encode_federation_ext_fwd_key(user_id, idp_id);
-                        change.deletes = vec![forward, entry.key.clone()];
-                    }
-                    Ok(change)
-                })?;
+                let of_user =
+                    self.end_access_with(realm_id, user_id, Ending::Through(idp_id), || {
+                        let mut change = RowChange::default();
+                        if removes {
+                            let forward = keys::encode_federation_ext_fwd_key(user_id, idp_id);
+                            change.deletes = vec![forward, entry.key.clone()];
+                        }
+                        Ok(change)
+                    })?;
+                ended = ended.and(of_user.finish().map(drop));
             } else if removes {
                 self.storage
                     .delete(realm_id, &entry.key)
                     .map_err(Self::storage_err)?;
             }
         }
-        Ok(entries.len())
+        ended.finish()
     }
 
     fn holds_admin_permission(
@@ -508,7 +511,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
         let _ending = crate::storage::ending_access();
-        self.end_access_with(realm_id, user_id, Ending::All, || {
+        let unlinked = self.end_access_with(realm_id, user_id, Ending::All, || {
             let forward = keys::encode_federation_ext_fwd_key(user_id, idp_id);
             let forward = self.row_as_seen(realm_id, forward)?;
             let held = forward.expected.as_deref();
@@ -528,14 +531,14 @@ impl FederationEngine for EmbeddedIdentityEngine {
                 ..RowChange::default()
             })
         })?;
-        self.record_audit(
+        let audited = self.record_audit(
             realm_id,
             None,
             AuditAction::FederationAccountUnlinked,
             "federation",
             &idp_id.as_uuid().to_string(),
-        )?;
-        Ok(())
+        );
+        unlinked.and(audited).finish().map(drop)
     }
 
     fn find_user_by_external_identity(

@@ -651,9 +651,7 @@ fn a_sign_in_whose_answer_was_lost_stores_one_session() {
         .unwrap()
         .id()
         .clone();
-    nodes
-        .storage
-        .lose_answer_of_next_conditional_write("ses:latest:");
+    nodes.storage.lose_answer_of_next_write("ses:latest:");
 
     let session = nodes
         .here

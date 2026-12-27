@@ -10,7 +10,7 @@ use crate::identity::types::{
 use crate::identity::user_index::index_writes;
 use crate::storage::Precondition;
 
-use super::access_cut::RowChange;
+use super::access_cut::{Made, RowChange};
 use super::single_use::single_use_marker;
 use super::user_write::Row;
 use super::users::NewUser;
@@ -276,29 +276,30 @@ impl EmbeddedIdentityEngine {
             actor: Actor::User(user_id.clone()),
             metadata,
         };
-        self.record_removed_sign_in(realm_id, user_id)?;
+        let mut recorded = Made::new(()).and(self.record_removed_sign_in(realm_id, user_id));
         if user_created {
             let ctx = by_the_user(None);
-            self.record_audit(
+            recorded = recorded.and(self.record_audit(
                 realm_id,
                 Some(&ctx),
                 AuditAction::UserCreated,
                 "user",
                 &user,
-            )?;
+            ));
         }
         if joining.password.is_some() {
             let ctx = by_the_user(None);
             let action = AuditAction::CredentialSet;
-            self.record_audit(realm_id, Some(&ctx), action, "credential", &user)?;
+            let audited = self.record_audit(realm_id, Some(&ctx), action, "credential", &user);
+            recorded = recorded.and(audited);
         }
-        self.record_audit(
+        recorded = recorded.and(self.record_audit(
             realm_id,
             None,
             AuditAction::GroupMemberAdded,
             "org_membership",
             &user,
-        )?;
+        ));
         let ctx = by_the_user(Some(AuditMetadata::of(
             &audit_metadata::InvitationAccepted {
                 org_id: invitation.org_id().as_uuid().to_string(),
@@ -307,13 +308,13 @@ impl EmbeddedIdentityEngine {
                 user_created,
             },
         )));
-        self.record_audit(
+        let audited = self.record_audit(
             realm_id,
             Some(&ctx),
             AuditAction::InvitationAccepted,
             "org_invitation",
             &invitation.id().as_uuid().to_string(),
-        )?;
-        Ok(())
+        );
+        recorded.and(audited).finish()
     }
 }

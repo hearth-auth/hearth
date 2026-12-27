@@ -7,10 +7,11 @@ use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::ra_token::RaClaims;
-use crate::identity::{CleartextPassword, RequiredAction, UpdateUserRequest};
+use crate::identity::{CleartextPassword, RequiredAction};
 
 use super::super::handlers_common;
 use super::super::WebState;
+use super::clear_persisted_action;
 use super::{render_update_password_form, UpdatePasswordForm};
 
 pub(super) async fn asks_for_the_current_password(
@@ -131,23 +132,8 @@ pub(super) async fn record_password_updated(
     realm: &RealmId,
     user_id: &UserId,
 ) {
-    if let Err(e) = state
-        .identity
-        .update_user(
-            realm,
-            user_id,
-            &UpdateUserRequest {
-                remove_required_actions: vec![RequiredAction::UpdatePassword],
-                ..Default::default()
-            },
-        )
-        .await
-    {
-        tracing::warn!(
-            error = %e,
-            "update_password_submit: failed to clear UPDATE_PASSWORD from user record"
-        );
-    }
+    let cleared =
+        clear_persisted_action(state, realm, user_id, RequiredAction::UpdatePassword).await;
 
     crate::protocol::sign_in_change_mail::notify_sign_in_change(
         &state.identity,
@@ -158,6 +144,9 @@ pub(super) async fn record_password_updated(
         crate::identity::email::SignInChange::Password,
     )
     .await;
+    if !cleared {
+        return;
+    }
     crate::protocol::audit_log::record(
         state.audit.as_ref(),
         &CreateAuditEvent {

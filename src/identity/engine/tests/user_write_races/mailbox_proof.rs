@@ -1,6 +1,6 @@
 use super::account_takeover::{passkey, password, Waiting, STRANGERS};
 use super::*;
-use crate::identity::engine::access_cut::{Ending, RowChange};
+use crate::identity::engine::access_cut::{Ending, Made, RowChange};
 
 const CHOSEN: &str = "a password that the owner chose 4";
 
@@ -170,6 +170,7 @@ fn a_link_ended_while_it_is_used_activates_nothing() {
         w.f.after_reading(read, move |engine, realm| {
             engine
                 .end_access_with(realm, &user, Ending::All, || Ok(RowChange::default()))
+                .and_then(Made::finish)
                 .expect("end the access");
         });
 

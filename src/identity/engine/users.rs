@@ -14,9 +14,10 @@ use crate::identity::types::{
 use crate::identity::{keys, validation};
 use crate::rbac::OperatorTurn;
 
+use super::access_cut::{Made, RowChange};
 use super::scim_ids::ScimSubject;
 use super::user_write::Row;
-use super::{access_cut::RowChange, user_search, EmbeddedIdentityEngine};
+use super::{user_search, EmbeddedIdentityEngine};
 
 pub(super) struct NewUser<'a> {
     pub(super) status: UserStatus,
@@ -313,7 +314,7 @@ impl EmbeddedIdentityEngine {
         request: &UpdateUserRequest,
         audit_ctx: Option<&AuditContext>,
         turn: Option<&OperatorTurn>,
-    ) -> Result<User, IdentityError> {
+    ) -> Result<Made<User>, IdentityError> {
         let _ending = ending_access_with(request.status);
         let change = |user: &mut User| self.apply_user_update(realm_id, user, request);
         let link = || self.rows_of_the_turn(realm_id, turn);
@@ -327,11 +328,11 @@ impl EmbeddedIdentityEngine {
         change: impl Fn(&mut User) -> Result<(), IdentityError>,
         linked: impl Fn() -> Result<RowChange, IdentityError>,
         audit_ctx: Option<&AuditContext>,
-    ) -> Result<User, IdentityError> {
+    ) -> Result<Made<User>, IdentityError> {
         self.require_active_or_importing_realm(realm_id)?;
 
         let actor = audit_ctx.map_or(Actor::System, |ctx| ctx.actor.clone());
-        let (_, user) = self
+        let mut updated = self
             .modify_user_and(realm_id, user_id, change, |before, after| {
                 let mut rows = linked()?;
                 let waiting = self.waiting_change_rows(realm_id, before, after, actor.clone())?;
@@ -341,23 +342,25 @@ impl EmbeddedIdentityEngine {
                 rows.ends_access |= waiting.ends_access;
                 Ok(rows)
             })?
-            .ok_or(IdentityError::UserNotFound)?;
+            .ok_or(IdentityError::UserNotFound)?
+            .map(|(_, user)| user);
 
-        self.record_audit(
-            realm_id,
-            audit_ctx,
-            AuditAction::UserUpdated,
-            "user",
-            &user_id.as_uuid().to_string(),
-        )?;
+        updated = updated
+            .and(self.record_audit(
+                realm_id,
+                audit_ctx,
+                AuditAction::UserUpdated,
+                "user",
+                &user_id.as_uuid().to_string(),
+            ))
+            .and(self.record_removed_sign_in(realm_id, user_id));
 
-        self.record_removed_sign_in(realm_id, user_id)?;
-
-        if user.status() == UserStatus::Disabled {
-            self.cut_off_owned_agents(realm_id, &AgentOwner::User(user_id.clone()))?;
+        if updated.change.status() == UserStatus::Disabled {
+            let owner = AgentOwner::User(user_id.clone());
+            updated = updated.and(self.cut_off_owned_agents(realm_id, &owner));
         }
 
-        Ok(user)
+        Ok(updated)
     }
 
     fn apply_user_update(
@@ -426,36 +429,35 @@ impl EmbeddedIdentityEngine {
         audit_ctx: Option<&AuditContext>,
     ) -> Result<(), IdentityError> {
         let _ending = crate::storage::ending_access();
-        if !self.remove_user(realm_id, user_id)? {
-            let mut found_any = self.cascade_user_rows(realm_id, user_id)?;
+        let Some(removed) = self.remove_user(realm_id, user_id)? else {
+            let mut found_any = self.cascade_user_rows(realm_id, user_id)?.finish()?;
             found_any |= self.delete_second_factors(realm_id, user_id)?;
             found_any |= self.delete_ra_generation(realm_id, user_id)?;
             if found_any {
                 self.sweep_orphaned_email_index(realm_id, user_id)?;
             }
             return Err(IdentityError::UserNotFound);
-        }
+        };
 
-        self.record_audit(
+        let audited = self.record_audit(
             realm_id,
             audit_ctx,
             AuditAction::UserDeleted,
             "user",
             &user_id.as_uuid().to_string(),
-        )?;
-
-        Ok(())
+        );
+        removed.and(audited).finish()
     }
 
     pub(super) fn cascade_user_rows(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-    ) -> Result<bool, IdentityError> {
+    ) -> Result<Made<bool>, IdentityError> {
         let mut found_any = self.cascade_user_credentials(realm_id, user_id)?;
         found_any |= self.cascade_user_sessions_and_memberships(realm_id, user_id)?;
-        found_any |= self.cascade_user_links(realm_id, user_id)?;
-        Ok(found_any)
+        let links = self.cascade_user_links(realm_id, user_id)?;
+        Ok(links.map(|found| found || found_any))
     }
 
     pub(super) fn cascade_user_credentials(
@@ -594,7 +596,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-    ) -> Result<bool, IdentityError> {
+    ) -> Result<Made<bool>, IdentityError> {
         let mut found_any = false;
 
         let fed_fwd_prefix = keys::encode_federation_ext_fwd_prefix_for_user(user_id);
@@ -647,9 +649,8 @@ impl EmbeddedIdentityEngine {
                 reason: format!("rbac cascade failed during delete_user: {e}"),
             })?;
 
-        found_any |= self.delete_owned_agents(realm_id, &AgentOwner::User(user_id.clone()))?;
-
-        Ok(found_any)
+        let agents = self.delete_owned_agents(realm_id, &AgentOwner::User(user_id.clone()))?;
+        Ok(agents.map(|found| found || found_any))
     }
 
     pub(super) fn sweep_orphaned_email_index(
@@ -805,7 +806,8 @@ impl UserEngine for EmbeddedIdentityEngine {
         request: &UpdateUserRequest,
     ) -> Result<User, IdentityError> {
         self.require_active_or_importing_realm(realm_id)?;
-        self.update_user_impl(realm_id, user_id, request, None, None)
+        self.update_user_impl(realm_id, user_id, request, None, None)?
+            .finish()
     }
 
     fn get_user_by_former_email(
@@ -917,7 +919,8 @@ impl UserEngine for EmbeddedIdentityEngine {
                 Ok(rows)
             },
             None,
-        )
+        )?
+        .finish()
     }
 
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
@@ -933,12 +936,12 @@ impl UserEngine for EmbeddedIdentityEngine {
         audit_ctx: Option<&AuditContext>,
         turn: Option<&OperatorTurn>,
     ) -> Result<User, IdentityError> {
-        let user = self.update_user_impl(realm_id, user_id, request, audit_ctx, turn)?;
+        let updated = self.update_user_impl(realm_id, user_id, request, audit_ctx, turn)?;
         if audit_ctx.is_some() && request.status == Some(UserStatus::Active) {
             self.clear_attempts(realm_id, user_id);
             self.forget_mfa_guesses(realm_id, user_id);
         }
-        Ok(user)
+        updated.finish()
     }
 
     fn delete_user_in_turn(
@@ -950,8 +953,9 @@ impl UserEngine for EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
+        let mut disabled = None;
         if turn.is_some() {
-            self.modify_user_and(
+            disabled = self.modify_user_and(
                 realm_id,
                 user_id,
                 |user| {
@@ -961,7 +965,11 @@ impl UserEngine for EmbeddedIdentityEngine {
                 |_, _| self.rows_of_the_turn(realm_id, turn),
             )?;
         }
-        self.delete_user_impl(realm_id, user_id, audit_ctx)
+        let deleted = self.delete_user_impl(realm_id, user_id, audit_ctx);
+        match disabled {
+            Some(disabled) => disabled.and(deleted).finish().map(drop),
+            None => deleted,
+        }
     }
 
     fn create_user_attributed(

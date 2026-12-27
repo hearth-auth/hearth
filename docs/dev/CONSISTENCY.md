@@ -124,10 +124,21 @@ Evidence:
   them against the numbers of the chain; if one is missing from the count, it looks at all of them
   again. The row goes away after the answer. A snapshot does not carry these rows, and an install
   leaves them in place.
+  **The first write must be over.** It does not look for the ID, so the node waits until that write
+  can no longer land: the write timeout, the 2 s that a forwarded call gets on top, and two of the
+  longest election timeouts (18 s by default, `write_window`). The leader checks the deadline of a
+  forwarded event against its own clock after each read of the head and before each proposal, and no
+  other leader takes the event. A proposal names the head that it extends: it is in the log before
+  the late write reads the head, or it no longer holds. A leader that is paused for longer than the
+  margin has lost its place. The wait is stored with the event and runs on the monotonic clock
+  from the moment at which the node kept the event, after a restart from the moment at which it
+  found the row, so a changed wall clock neither shortens nor prolongs it.
   Only a caller that keeps its change does this (`append_after_change`). One that records before
   its change, or takes the change back when the event fails, uses `append`.
   **Limits:** a node that dies between the change and the event loses the event, and the caller got
-  no answer. A node whose disk is lost loses the events it kept. A node keeps at most 10,000,
+  no answer. A change whose own write has an unknown outcome gets no event, although it can be there.
+  A row that the node cannot read stays, takes one of the places, and is logged at `error` once per
+  start. A node whose disk is lost loses the events it kept. A node keeps at most 10,000,
   and logs at `error` the action and the ID of the target of an event that it cannot keep.
   Clocks that differ by more than an hour can make an event with an unknown outcome appear twice.
   Tests: `tests/cluster_owed_audit.rs`, `tests/owed_audit_events.rs`.

@@ -192,6 +192,10 @@ impl StorageEngine for ClusterStorageAdapter {
         }
     }
 
+    fn write_window(&self) -> std::time::Duration {
+        self.engine.write_window()
+    }
+
     fn put_node_local(
         &self,
         realm_id: &RealmId,

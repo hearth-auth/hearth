@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::access_cut::Made;
 use super::audit_metadata;
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{ClientId, RealmId, UserId};
@@ -190,12 +191,13 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         prefix: &[u8],
         actor: &Actor,
-    ) -> Result<usize, IdentityError> {
+    ) -> Result<Made<usize>, IdentityError> {
         let end = keys::prefix_end(prefix);
         let entries = self
             .storage
             .scan(realm_id, prefix, &end)
             .map_err(Self::storage_err)?;
+        let mut deleted = Made::new(entries.len());
         for entry in &entries {
             let rec: ConsentRecord =
                 serde_json::from_slice(&entry.value).map_err(|e| IdentityError::Serialization {
@@ -204,7 +206,7 @@ impl EmbeddedIdentityEngine {
             self.storage
                 .delete(realm_id, &entry.key)
                 .map_err(Self::storage_err)?;
-            self.record_audit(
+            deleted = deleted.and(self.record_audit(
                 realm_id,
                 Some(&AuditContext {
                     actor: actor.clone(),
@@ -218,9 +220,9 @@ impl EmbeddedIdentityEngine {
                 AuditAction::ClientConsentRevoked,
                 "consent",
                 &rec.client_id.as_uuid().to_string(),
-            )?;
+            ));
         }
-        Ok(entries.len())
+        Ok(deleted)
     }
 
     pub(super) fn delete_user_consents(
@@ -229,9 +231,12 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
     ) -> Result<usize, IdentityError> {
         let prefix = keys::encode_consent_prefix_for_user(user_id);
-        let deleted = self.delete_consent_rows(realm_id, &prefix, &Actor::User(user_id.clone()))?;
-        self.end_client_grants(realm_id, Some(user_id), None)?;
-        Ok(deleted)
+        self.delete_consent_rows(realm_id, &prefix, &Actor::User(user_id.clone()))?
+            .and(
+                self.end_client_grants(realm_id, Some(user_id), None)
+                    .map(drop),
+            )
+            .finish()
     }
 }
 
@@ -404,11 +409,11 @@ impl ConsentEngine for EmbeddedIdentityEngine {
         let _ending = crate::storage::ending_access();
         let prefix = keys::encode_consent_prefix_for_client(user_id, client_id);
         let deleted = self.delete_consent_rows(realm_id, &prefix, actor)?;
-        if deleted == 0 {
+        if deleted.change == 0 {
             return Err(IdentityError::ConsentNotFound);
         }
-        self.end_client_grants(realm_id, Some(user_id), Some(client_id))?;
-        Ok(deleted)
+        let ended = self.end_client_grants(realm_id, Some(user_id), Some(client_id));
+        deleted.and(ended.map(drop)).finish()
     }
 
     fn revoke_all_consents_for_user(

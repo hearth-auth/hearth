@@ -18,11 +18,17 @@ After an unknown outcome the event may be in the chain. The node that made the c
 
 The index of a busy actor can hold many events. The leader looks through it before it takes the lock of the chain. Under the lock it looks only at the events that came since, and checks by their numbers that it saw all of them. If not, it looks through the index again.
 
+The first attempt does not look for its ID: it carries the event of a request, and a look would cost every change. So the late write must not start while the first one can still land. The node waits for the write timeout, the grace of a forwarded call and two of the longest election timeouts. It measures that on the monotonic clock, from the moment at which it kept the event, and after a restart from the moment at which it found the row. The wall clock is not used, so a clock that is set back does not hold an event. The length of the wait is stored with the event, so that a shorter write timeout after a restart does not cut it.
+
+After the wait the first write is over. A forwarded event ends with the deadline of its sender, which the leader checks after each read of the head and before each proposal. Its margin covers a leader that stood still for less than an election; one that stood still for longer is no longer the leader, and its proposal does not commit. A proposal that is already in the log names the head that it extends, so it is applied before the late write reads the head, or not at all. Two late attempts are safe without a wait, because each looks for the ID again when the head has moved.
+
 ### 3. Only a change that stays keeps its event
 
 `append` does not keep an event. Callers use it that write the event before the change, or that take the change back when the event fails: operator tokens, disabled connectors, token exchange, the start of a large realm deletion, and removed sign-in methods, which repeat their event from a marker of their own. Registering a connector now records after the connector is stored.
 
-An action whose failed event fails the request still answers with the error. Its event is kept, because the change was made.
+An action whose failed event fails the request still answers with the error. Its event is kept, because the change was made. The rest of the change is done first, with all its events: an event that fails does not end the work half way. The caller reads the first error.
+
+A recorder in the protocol layer runs after the change succeeded. Two events do not: an export writes its event before any data leaves, as `abuse-prevention` demands, and a prune that fails writes its event with `complete: false`, because it can have deleted a part.
 
 ### 4. One task writes the kept events
 
@@ -42,4 +48,6 @@ A node keeps at most 10,000 events, and logs at `error` what it cannot keep.
 
 - [A node dies between the change and the event] → The event is lost. The caller got no answer, so nothing was confirmed.
 - [A node with kept events never comes back] → Its events are lost. The guide says to let such a node run before it is replaced.
+- [The write of the change itself has an unknown outcome] → The node records nothing, although the change can be there. The caller reads the unknown outcome.
+- [A row that the node cannot read] → It stays, takes one of the places, and is logged at `error` once per start. Deleting it would lose the event for good, and a newer version can perhaps read it.
 - [Clocks that differ by more than an hour] → An event with an unknown outcome can be written twice.

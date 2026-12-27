@@ -151,7 +151,7 @@ impl ClusterEngine {
             return Err(no_cluster());
         };
         let payload = wire::encode(&call).map_err(ClusterError::Raft)?;
-        let timeout = self.members_forward_timeout();
+        let timeout = self.write_window();
         let mut leader = leader;
         let mut stale = None;
         for round in 0..2 {
@@ -224,7 +224,7 @@ impl ClusterEngine {
         Err(ClusterError::MembershipRefused(Refusal::Unavailable))
     }
 
-    fn members_forward_timeout(&self) -> Duration {
+    pub(super) fn write_window(&self) -> Duration {
         self.write_timeout + Duration::from_millis(2 * ELECTION_TIMEOUT_MAX_MS) + FORWARD_GRACE
     }
 

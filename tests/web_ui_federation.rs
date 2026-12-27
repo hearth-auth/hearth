@@ -2170,9 +2170,7 @@ fn a_first_sign_in_that_fails_leaves_nothing_in_the_way() {
                 let other = engine.create_user(&realm, &new_person("new@example.com"));
                 other.expect("other");
             }),
-            _ => rig
-                .storage
-                .lose_answer_of_next_conditional_write("usr:email:"),
+            _ => rig.storage.lose_answer_of_next_write("usr:email:"),
         }
 
         seed_state(&rig, "first", "nonce");
@@ -2269,8 +2267,7 @@ fn three_first_sign_ins_at_once_with_an_unverified_address_all_wait_for_the_mail
 #[test]
 fn a_first_sign_in_that_finds_its_waiting_account_asks_for_the_mail() {
     let (rig, stub, outbox) = rig_with_outbox();
-    rig.storage
-        .lose_answer_of_next_conditional_write("usr:email:");
+    rig.storage.lose_answer_of_next_write("usr:email:");
     seed_state(&rig, "lost", "nonce");
     let email = "new@example.com";
     stub_successful_oidc_callback(&stub, "code", "nonce", "new-1", email, false);

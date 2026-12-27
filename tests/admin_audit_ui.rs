@@ -3,20 +3,25 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
-use hearth::audit::{AuditAction, AuditEngine, AuditEvent, CreateAuditEvent};
-use hearth::core::{AuditEventId, Clock as _, RealmId, SessionId, SystemClock, Timestamp};
+use hearth::audit::{
+    AuditAction, AuditEngine, AuditEvent, AuditQuery, CreateAuditEvent, EmbeddedAuditEngine,
+};
+use hearth::core::{
+    AuditEventId, Clock as _, FakeClock, RealmId, SessionId, SystemClock, Timestamp,
+};
 use hearth::identity::audit_prune::prune_all_realms;
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, UpdateUserRequest,
-    UserStatus,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, RealmEngine as _,
+    UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, EmbeddedRbacEngine, RbacEngine, Scope, Subject};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use hearth::webhook::{CreateWebhookRequest, EmbeddedWebhookEngine, WebhookEngine, WebhookQuery};
+use hearth_test_support::hooked_storage::HookedStorage;
 use tower::ServiceExt;
 
 const COOKIE_SECRET: [u8; 32] = [11u8; 32];
@@ -44,7 +49,7 @@ struct Rig {
     audit: Arc<dyn AuditEngine>,
     tenant_realm_id: RealmId,
     webhook: Arc<dyn WebhookEngine>,
-    storage: Arc<dyn StorageEngine>,
+    storage: Arc<HookedStorage>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -53,9 +58,9 @@ fn build_rig() -> Rig {
     let data_dir = temp.path().to_path_buf();
     let _ = temp.keep();
 
-    let storage = Arc::new(
+    let storage = Arc::new(HookedStorage::new(Arc::new(
         EmbeddedStorageEngine::open(StorageConfig::dev(data_dir.clone())).expect("storage"),
-    );
+    )));
     let clock = Arc::new(hearth::core::SystemClock) as Arc<dyn hearth::core::Clock>;
     let audit = Arc::new(hearth::audit::EmbeddedAuditEngine::new(
         Arc::clone(&storage) as Arc<dyn StorageEngine>,
@@ -975,4 +980,62 @@ async fn a_retention_longer_than_the_time_since_1970_deletes_nothing() {
         let after_the_button = rig.audit.count_events(realm.id()).expect("count");
         assert_eq!(after_the_button, held + 1, "prune button, {days} days");
     }
+}
+
+#[tokio::test]
+async fn a_prune_is_recorded_with_what_it_did() {
+    let rig = build_rig();
+    let old = SystemClock.now().add_micros(-400 * 24 * 3_600 * 1_000_000);
+    let storage = || Arc::clone(&rig.storage) as Arc<dyn StorageEngine>;
+    let then = Arc::new(FakeClock::new(old));
+    let past = Arc::new(EmbeddedAuditEngine::new(storage(), Arc::clone(&then) as _));
+    let config = IdentityConfig {
+        credential: CredentialConfig::fast_for_testing(),
+        ..IdentityConfig::default()
+    };
+    let realm = EmbeddedIdentityEngine::new(storage(), then, config, past)
+        .expect("engine")
+        .create_realm(&CreateRealmRequest {
+            name: "pruned".to_string(),
+            config: None,
+        })
+        .expect("realm");
+    let held = rig.audit.count_events(realm.id()).expect("count");
+    assert_ne!(held, 0, "the creation is an old event");
+
+    let csrf = "csrf-pruned";
+    let prune = || {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/ui/admin/api/realms/pruned/audit/prune")
+            .header(header::COOKIE, admin_cookie(&rig, csrf))
+            .header("x-csrf-token", csrf)
+            .body(Body::empty())
+            .expect("request");
+        status_of(&rig.app, request)
+    };
+    rig.storage.refuse_next_write("audit:evt:");
+    assert_eq!(prune().await, StatusCode::INTERNAL_SERVER_ERROR);
+    rig.storage.assert_hook_ran();
+    assert_eq!(prune().await, StatusCode::OK);
+
+    let events = rig
+        .audit
+        .query(&AuditQuery {
+            action: Some(AuditAction::AuditLogPruned),
+            ..AuditQuery::for_realm(realm.id().clone())
+        })
+        .expect("query");
+    let mut said: Vec<_> = events
+        .iter()
+        .map(|event| {
+            let metadata = event.metadata.as_ref().expect("metadata");
+            (
+                metadata["complete"].as_bool(),
+                metadata.get("deleted").and_then(serde_json::Value::as_u64),
+            )
+        })
+        .collect();
+    said.sort_unstable();
+    assert_eq!(said, [(Some(false), None), (Some(true), Some(held))]);
 }

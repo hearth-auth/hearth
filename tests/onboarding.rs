@@ -1070,7 +1070,7 @@ fn an_administrator_made_on_the_host_closes_a_setup_that_never_finished() {
     let env = TestEnv::new();
     env.start(env.data_dir()).expect("setup is open");
     env.storage
-        .lose_answer_of_next_conditional_write("rba:first_administrator");
+        .lose_answer_of_next_write("rba:first_administrator");
     let stuck = submit(&env, &env.service, "waiting@example.com");
     assert!(matches!(stuck, Err(OnboardingError::Authz(_))), "{stuck:?}");
     env.start(env.data_dir())

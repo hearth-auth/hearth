@@ -7,6 +7,7 @@ use crate::identity::tokens::TokenClaims;
 use crate::identity::types::{Agent, AgentOwner, AgentStatus};
 use crate::storage::Precondition;
 
+use super::access_cut::Made;
 use super::agent_login::{encode_agent_row, encode_login_row, login_id, login_status};
 use super::agent_owner::owner_index_key;
 use super::control::decode_revoked_jti_expiry;
@@ -124,7 +125,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         agent_id: &AgentId,
         only_of: Option<&AgentOwner>,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<Made<()>, IdentityError> {
         self.write_agent(realm_id, agent_id, |rows| {
             if only_of.is_some_and(|owner| owner != rows.agent.owner()) {
                 return Err(IdentityError::AgentNotFound);
@@ -132,11 +133,12 @@ impl EmbeddedIdentityEngine {
             rows.agent.set_status(AgentStatus::Revoked);
             Ok(())
         })?;
+        let mut removed = Made::new(());
         loop {
             let (agent, agent_unchanged) = self.agent_row(realm_id, agent_id)?;
             let (login, login_unchanged) = self.login_row(realm_id, agent_id)?;
             if login.is_some() {
-                self.remove_client(realm_id, &login_id(agent_id))?;
+                removed = removed.and(self.remove_client(realm_id, &login_id(agent_id))?.finish());
                 continue;
             }
             self.purge_agent_leftovers(realm_id, agent_id)?;
@@ -157,7 +159,7 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err)?
             {
                 self.insert_revoked_jti_cache(realm_id, &id, value);
-                return Ok(());
+                return Ok(removed);
             }
         }
     }
