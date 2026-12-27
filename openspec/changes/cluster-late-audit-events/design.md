@@ -12,6 +12,8 @@ The row holds what the event holds, in the same store as the audit log. No backu
 
 A write that succeeds costs nothing more: no row is written before the first attempt.
 
+A change can have many events, and without a leader each attempt lasts as long as a write may wait. After an attempt that failed after a second or more, the node keeps the events of the next second without an attempt. So such a change waits about once, not once for each event.
+
 ### 2. The ID makes the second attempt safe
 
 After an unknown outcome the event may be in the chain. The node that made the change chooses the ID, so the leader can look for it. It looks in the index of the actor, from one hour before the change on, to allow for clocks that differ. The write names the head of the chain that was read before the look (W7), so no event can come in between.

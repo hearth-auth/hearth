@@ -802,6 +802,39 @@ fn new_realm(identity: &EmbeddedIdentityEngine) -> RealmId {
 }
 
 #[test]
+fn events_after_a_long_wait_for_a_leader_are_kept_without_a_wait_of_their_own() {
+    let store = Store::new();
+    let audit = store.audit();
+    let attempts = Arc::new(Mutex::new(0));
+    let asked = Arc::clone(&attempts);
+    let (_leader, answer) = std::sync::mpsc::channel::<()>();
+    let answer = Mutex::new(answer);
+    store.storage.chain_through(move |_, _| {
+        *asked.lock().expect("attempts") += 1;
+        let answer = answer.lock().expect("answer");
+        let waited = answer.recv_timeout(Duration::from_millis(1_100));
+        assert_eq!(waited, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+        Err(StorageError::ClusterWriteOutcomeUnknown {
+            reason: "test: no leader answers".to_string(),
+        })
+    });
+    let realm = RealmId::system();
+    for member in 0..5 {
+        owe(&audit, &event(&realm, &format!("member-{member}")));
+    }
+    assert_eq!(*attempts.lock().expect("attempts"), 1);
+    assert_eq!(store.owed().len(), 5);
+
+    poll::blocking::eventually(Duration::from_secs(20), || {
+        owe(&audit, &event(&realm, "later"));
+        match *attempts.lock().expect("attempts") {
+            1 => Err("the leader was not asked again"),
+            _ => Ok(()),
+        }
+    });
+}
+
+#[test]
 fn a_token_that_was_not_issued_leaves_no_event() {
     let store = Store::new();
     let (identity, _) = store.identity();

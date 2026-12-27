@@ -10,7 +10,7 @@ use crate::audit::keys;
 use crate::audit::types::{AuditEvent, CreateAuditEvent};
 use crate::audit::{AuditMetadata, OwedPayment, Recorded};
 use crate::core::{AuditEventId, LockUnpoisoned, RealmId, Timestamp, OWED_AUDIT_KEY_PREFIX};
-use crate::storage::{RetryClass, ScanEntry, StorageError};
+use crate::storage::{ClusterUnavailableCause, RetryClass, ScanEntry, StorageError, WriteTrace};
 
 use super::append::{decode, encode, ForwardedEvent, LeaderWork, NewEvent, MAX_HEAD_CHANGES};
 use super::{decode_event, lock_off_worker, EmbeddedAuditEngine, StoredAuditEvent};
@@ -18,6 +18,10 @@ use super::{decode_event, lock_off_worker, EmbeddedAuditEngine, StoredAuditEvent
 const MAX_OWED_ROWS: usize = 10_000;
 
 const CLOCK_MARGIN_MICROS: i64 = 60 * 60 * 1_000_000;
+
+const LONG_WAIT: Duration = Duration::from_secs(1);
+
+const KEPT_UNTRIED_FOR: Duration = Duration::from_secs(1);
 
 const SECONDS_FROM_STAMP_TO_COMMIT: i64 = 5;
 
@@ -28,6 +32,7 @@ pub(super) struct OwedRows(Mutex<Kept>);
 struct Kept {
     since: HashMap<Vec<u8>, Instant>,
     all_known: bool,
+    waited_in_vain: Option<Instant>,
 }
 
 impl OwedRows {
@@ -42,6 +47,15 @@ impl OwedRows {
 
     fn remove(&self, key: &[u8]) {
         self.0.lock_unpoisoned().since.remove(key);
+    }
+
+    fn waited_in_vain(&self) {
+        self.0.lock_unpoisoned().waited_in_vain = Some(Instant::now());
+    }
+
+    fn may_try(&self) -> bool {
+        let waited = self.0.lock_unpoisoned().waited_in_vain;
+        waited.is_none_or(|at| at.elapsed() >= KEPT_UNTRIED_FOR)
     }
 
     fn look_again(&self) {
@@ -104,13 +118,25 @@ impl EmbeddedAuditEngine {
     pub(super) fn append_or_owe(&self, request: &CreateAuditEvent) -> Result<Recorded, AuditError> {
         let changed_at = self.clock.now();
         let new = NewEvent::of(request);
-        let error = match self.append_new(&new) {
-            Ok(event) => return Ok(Recorded::Written(event)),
-            Err(error) => error,
+        let error = if self.owed.may_try() {
+            let started = Instant::now();
+            let error = match self.append_new(&new) {
+                Ok(event) => return Ok(Recorded::Written(event)),
+                Err(error) => error,
+            };
+            if !may_be_written_later(&error) {
+                return Err(error);
+            }
+            if started.elapsed() >= LONG_WAIT {
+                self.owed.waited_in_vain();
+            }
+            error
+        } else {
+            AuditError::from(WriteTrace::unavailable(
+                ClusterUnavailableCause::NoLeader,
+                "an audit event before this one waited in vain for a leader".to_string(),
+            ))
         };
-        if !may_be_written_later(&error) {
-            return Err(error);
-        }
         match self.owe(&new, changed_at) {
             Ok(()) => Ok(Recorded::Owed(error)),
             Err(e) => {
