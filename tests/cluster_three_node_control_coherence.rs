@@ -192,6 +192,7 @@ impl LeaderOnly {
         let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), 3);
         let ports = [(); 3].map(|()| free_port());
 
+        hearth_test_support::cluster_threads::end_before_this_test();
         let mut engines = Vec::with_capacity(3);
         let mut handles = Vec::with_capacity(3);
         let mut configs = Vec::with_capacity(3);
@@ -780,6 +781,7 @@ async fn cold_cluster_nodes(
     let ports: Vec<u16> = (0..n).map(|_| free_port()).collect();
     let addrs: Vec<String> = ports.iter().map(|p| format!("127.0.0.1:{p}")).collect();
 
+    hearth_test_support::cluster_threads::end_before_this_test();
     let mut engines: Vec<Arc<ClusterEngine>> = Vec::with_capacity(n);
     let mut handles = Vec::with_capacity(n);
     let mut faults = Vec::with_capacity(n);

@@ -1,12 +1,12 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use openraft::storage::{RaftSnapshotBuilder as _, RaftStateMachine as _};
 use openraft::{CommittedLeaderId, Entry, EntryPayload, LogId, Snapshot};
 use tempfile::tempdir;
 use uuid::Uuid;
 
-use super::HearthStateMachine;
+use super::{HearthStateMachine, ObserverSlot};
 use crate::cluster::read_gate::{ReadGate, Refusal};
 use crate::cluster::types::{HearthRaftConfig, RaftCommand};
 use crate::cluster::ReplicatedWriteObserver;
@@ -164,8 +164,8 @@ async fn fixture() -> Fixture {
         read_at_reset: Mutex::new(Vec::new()),
         fail: AtomicBool::new(false),
     });
-    let slot: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>> = Arc::new(OnceLock::new());
-    let _ = slot.set(Arc::clone(&observer) as Arc<dyn ReplicatedWriteObserver>);
+    let slot = ObserverSlot::default();
+    assert!(slot.set(&(Arc::clone(&observer) as Arc<dyn ReplicatedWriteObserver>)));
     let mut sm = HearthStateMachine::with_observer_slot(engine, slot)
         .expect("state machine")
         .with_read_gate(Arc::clone(&gate));

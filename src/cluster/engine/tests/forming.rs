@@ -35,6 +35,7 @@ async fn start_with_users(
     rows: Rows<'_>,
     users: Rows<'_>,
 ) -> Running {
+    hearth_test_support::cluster_threads::end_before_this_test();
     let dir = tempdir().unwrap().keep();
     let leaf = ca.leaf_for_node(node_id);
     let (ca_path, cert, key) = (dir.join("ca"), dir.join("cert"), dir.join("key"));
