@@ -11,4 +11,4 @@
 ## 2. Close-out
 
 - [x] 2.1 `docs/dev/CONSISTENCY.md`, `docs/guides/clustering.md`, `docs/guides/auditing.md`, `CHANGELOG.md`.
-- [ ] 2.2 The fault tests of the cluster: no confirmed change without its event.
+- [x] 2.2 The fault tests of the cluster: `make jepsen TEST=audit-events`, no acknowledged change without its event and none with two. Red without the change.
