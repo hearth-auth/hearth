@@ -84,19 +84,17 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         owner: &AgentOwner,
     ) -> Result<Made<bool>, IdentityError> {
-        let mut deleted = Ok(());
+        let mut deleted = Made::new(());
         let found = self.for_each_owned_agent(realm_id, owner, |agent_id| {
             let action = AuditAction::AgentDeleted;
             let one = self
                 .remove_agent_rows(realm_id, agent_id, Some(owner))?
                 .and(self.audit_agent_change(realm_id, agent_id, None, action, &[]))
                 .finish();
-            if deleted.is_ok() {
-                deleted = one;
-            }
+            deleted = std::mem::replace(&mut deleted, Made::new(())).and(one);
             Ok(())
         })?;
-        Ok(Made::new(found).and(deleted))
+        Ok(deleted.map(|()| found))
     }
 
     pub(super) fn cut_off_agent_of_stopped_owner(

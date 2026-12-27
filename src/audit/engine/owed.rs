@@ -10,7 +10,7 @@ use crate::audit::keys;
 use crate::audit::types::{AuditEvent, CreateAuditEvent};
 use crate::audit::{AuditMetadata, OwedPayment, Recorded};
 use crate::core::{AuditEventId, LockUnpoisoned, RealmId, Timestamp, OWED_AUDIT_KEY_PREFIX};
-use crate::storage::{RetryClass, ScanEntry, StorageError, WriteTrace};
+use crate::storage::{RetryClass, ScanEntry, StorageError, VainWait, WriteTrace};
 
 use super::append::{decode, encode, ForwardedEvent, LeaderWork, NewEvent, MAX_HEAD_CHANGES};
 use super::{decode_event, lock_off_worker, EmbeddedAuditEngine, StoredAuditEvent};
@@ -108,9 +108,10 @@ impl EmbeddedAuditEngine {
         let new = NewEvent::of(request);
         let vain_wait = WriteTrace::recent_vain_wait();
         let was_sent = vain_wait.is_none();
+        let may_send_later = vain_wait.as_ref().is_some_and(|w| !w.was_last_attempt);
         let mut error = match vain_wait {
-            Some(ended_with) => AuditError::from(ended_with),
-            None => match self.try_once(&new) {
+            Some(wait) => AuditError::from(wait.ended_with),
+            None => match self.try_once(&new, false) {
                 Ok(event) => return Ok(Recorded::Written(event)),
                 Err(error) => error,
             },
@@ -126,8 +127,8 @@ impl EmbeddedAuditEngine {
         let Err(not_kept) = self.owe(&new, changed_at, may_land_for) else {
             return Ok(Recorded::Owed(error));
         };
-        if !was_sent {
-            match self.try_once(&new) {
+        if may_send_later {
+            match self.try_once(&new, true) {
                 Ok(event) => return Ok(Recorded::Written(event)),
                 Err(last) => error = last,
             }
@@ -141,12 +142,15 @@ impl EmbeddedAuditEngine {
         Err(error)
     }
 
-    fn try_once(&self, new: &NewEvent) -> Result<AuditEvent, AuditError> {
+    fn try_once(&self, new: &NewEvent, was_last_attempt: bool) -> Result<AuditEvent, AuditError> {
         let started = Instant::now();
         self.append_new(new).inspect_err(|error| {
             if let Some(error) = helped_by_waiting(error) {
                 if started.elapsed() >= LONG_WAIT {
-                    WriteTrace::note_vain_wait(error);
+                    WriteTrace::note_vain_wait(VainWait {
+                        ended_with: error.copy(),
+                        was_last_attempt,
+                    });
                 }
             }
         })

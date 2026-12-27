@@ -16,7 +16,7 @@ use crate::rbac::OperatorTurn;
 
 use super::access_cut::{Made, RowChange};
 use super::scim_ids::ScimSubject;
-use super::user_write::Row;
+use super::user_write::{AddressOfRemoved, Row};
 use super::{user_search, EmbeddedIdentityEngine};
 
 pub(super) struct NewUser<'a> {
@@ -426,10 +426,11 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        address: AddressOfRemoved,
         audit_ctx: Option<&AuditContext>,
     ) -> Result<Made<()>, IdentityError> {
         let _ending = crate::storage::ending_access();
-        let Some(removed) = self.remove_user(realm_id, user_id)? else {
+        let Some(removed) = self.remove_user(realm_id, user_id, address)? else {
             let cascaded = self.cascade_user_rows(realm_id, user_id)?;
             let mut found_any = cascaded.change;
             found_any |= self.delete_second_factors(realm_id, user_id)?;
@@ -927,7 +928,8 @@ impl UserEngine for EmbeddedIdentityEngine {
 
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
         self.require_active_or_restoring_realm(realm_id)?;
-        self.delete_user_impl(realm_id, user_id, None)?.finish()
+        self.delete_user_impl(realm_id, user_id, AddressOfRemoved::Reserved, None)?
+            .finish()
     }
 
     fn update_user_in_turn(
@@ -967,7 +969,8 @@ impl UserEngine for EmbeddedIdentityEngine {
                 |_, _| self.rows_of_the_turn(realm_id, turn),
             )?;
         }
-        let deleted = self.delete_user_impl(realm_id, user_id, audit_ctx)?;
+        let deleted =
+            self.delete_user_impl(realm_id, user_id, AddressOfRemoved::Reserved, audit_ctx)?;
         match disabled {
             Some(disabled) => disabled.and(deleted.finish()).finish().map(drop),
             None => deleted.finish(),
@@ -1007,8 +1010,13 @@ impl UserEngine for EmbeddedIdentityEngine {
         audit_ctx: &AuditContext,
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
-        self.delete_user_impl(realm_id, user_id, Some(audit_ctx))?
-            .finish()
+        self.delete_user_impl(
+            realm_id,
+            user_id,
+            AddressOfRemoved::Reserved,
+            Some(audit_ctx),
+        )?
+        .finish()
     }
 
     fn list_users(

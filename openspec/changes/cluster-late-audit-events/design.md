@@ -14,7 +14,7 @@ A write that succeeds costs nothing more: no row is written before the first att
 
 A change can have many events, and without a leader each attempt lasts as long as a write may wait. When an attempt of a request fails after a second or more, the node keeps the events that the same request makes in the next second without an attempt. So such a change waits about once, not once for each event. The note stands in the write trace of the request: other requests, and work without a trace, always try. A long request tries again after the second.
 
-An event without an attempt repeats the error of the attempt that failed. No write of it can land, so its row has a waiting time of zero. If the node cannot keep it, the node makes one attempt before it gives the event up.
+An event without an attempt repeats the error of the attempt that failed. No write of it can land, so its row has a waiting time of zero. If the node cannot keep it, the node makes one attempt before it gives the event up. When that attempt waits in vain too, the request makes no more attempts for the next second.
 
 ### 2. The ID makes the second attempt safe
 

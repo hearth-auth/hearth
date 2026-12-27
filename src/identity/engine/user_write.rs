@@ -17,6 +17,12 @@ fn reservation_in(row: &Precondition) -> Option<StoredEmailReservation> {
     serde_json::from_slice(row.expected.as_deref()?).ok()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AddressOfRemoved {
+    Reserved,
+    AsBefore,
+}
+
 impl EmbeddedIdentityEngine {
     pub(super) fn load_user_row(
         &self,
@@ -289,6 +295,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
+        address: AddressOfRemoved,
     ) -> Result<Option<Made<()>>, IdentityError> {
         let mut removed = Made::new(());
         loop {
@@ -310,7 +317,9 @@ impl EmbeddedIdentityEngine {
             let (email_row, owner) = self.email_index_row(realm_id, user.email())?;
             if owner.as_ref() == Some(user_id) {
                 deletes.push(email_row.key);
-                puts.push(self.reserve_email(user.email(), None)?);
+                if address == AddressOfRemoved::Reserved {
+                    puts.push(self.reserve_email(user.email(), None)?);
+                }
             }
             let former = self.release_former_emails(realm_id, user_id)?;
             conditions.extend(former.conditions);

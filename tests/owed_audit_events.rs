@@ -14,9 +14,12 @@ use hearth::core::{
     SessionId, Timestamp, UserId,
 };
 use hearth::identity::federation::{FederationSecret, IdpConfig, IdpKind};
+use hearth::identity::migration::cross_realm::{
+    execute_cross_realm_migration, CrossRealmMigrateOptions,
+};
 use hearth::identity::oidc::{
-    CodeChallengeMethod, DeviceAuthorizationRequest, TokenExchangeRequest, TokenRevocationRequest,
-    GRANT_DEVICE_CODE,
+    ClientCredentialsRequest, CodeChallengeMethod, DeviceAuthorizationRequest,
+    TokenExchangeRequest, TokenRevocationRequest, GRANT_DEVICE_CODE,
 };
 use hearth::identity::prelude::*;
 use hearth::identity::{
@@ -981,6 +984,26 @@ fn an_event_that_the_node_cannot_keep_is_tried_although_the_request_waited_in_va
 }
 
 #[test]
+fn a_request_stops_waiting_when_the_node_can_keep_nothing_and_no_leader_answers() {
+    let store = Store::new();
+    let (audit, realm) = (store.audit(), RealmId::generate());
+    store.cut_off();
+    for n in 1..MOST_OWED_ROWS {
+        owe(&audit, &event(&realm, &n.to_string()));
+    }
+    store.storage.reconnect();
+    let attempts = store.fail_attempts(usize::MAX, A_LONG_WAIT);
+    in_one_request(|| {
+        owe(&audit, &event(&realm, "slow"));
+        for n in 0..4 {
+            let lost = audit.append_after_change(&event(&realm, &format!("lost-{n}")));
+            assert!(matches!(lost, Err(AuditError::Storage(_))), "{lost:?}");
+        }
+    });
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn a_token_that_was_not_issued_leaves_no_event() {
     let store = Store::new();
     let (identity, _) = store.identity();
@@ -1596,6 +1619,118 @@ fn a_removed_copy_gives_its_address_back_when_its_event_failed() {
     identity
         .create_user(&realm, &person("u"))
         .expect("the next copy");
+}
+
+#[test]
+fn a_removed_copy_gives_its_address_back_when_the_cluster_is_lost_right_after() {
+    let store = Store::new();
+    let (identity, _) = store.identity();
+    let realm = new_realm(&identity);
+    let copy = identity.create_user(&realm, &person("u")).expect("user");
+    let storage = Arc::clone(&store.storage);
+    store.storage.after_next_write("usr:id:", move || {
+        storage.cut_off_writes_of("", RetryClass::Unavailable);
+    });
+    let removed = identity.remove_unfinished_copy(&realm, copy.id());
+    assert_eq!(
+        class(&removed),
+        Some(RetryClass::Unavailable),
+        "{removed:?}"
+    );
+    store.storage.reconnect();
+    identity
+        .create_user(&realm, &person("u"))
+        .expect("the address is free");
+}
+
+#[test]
+fn a_move_is_not_done_while_an_agent_of_the_disabled_user_keeps_its_access() {
+    let store = Store::new();
+    let (identity, rbac) = store.identity();
+    let realm = |name: &str| {
+        let request = CreateRealmRequest {
+            name: name.to_string(),
+            config: None,
+        };
+        let made = identity.create_realm(&request).expect("realm");
+        made.id().clone()
+    };
+    let (src, dst) = (realm("old-portal"), realm("new-portal"));
+    let user = identity.create_user(&src, &person("u")).expect("user");
+    let user = user.id().clone();
+    let set_source = |status| {
+        let change = UpdateRealmRequest {
+            status: Some(status),
+            ..Default::default()
+        };
+        identity.update_realm(&src, &change).expect("status");
+    };
+    let run = || {
+        set_source(RealmStatus::Suspended);
+        let opts = CrossRealmMigrateOptions {
+            move_semantics: true,
+            orgs: true,
+            ..Default::default()
+        };
+        let rows = store.storage.as_ref();
+        let report =
+            execute_cross_realm_migration(&identity, &rbac, rows, &src, &dst, "old-portal", &opts)
+                .expect("run");
+        set_source(RealmStatus::Active);
+        report
+    };
+    let in_source = || identity.get_user(&src, &user).expect("read").is_some();
+
+    let storage = Arc::clone(&store.storage);
+    store
+        .storage
+        .after_next_write("usr:id:", move || storage.refuse_next_write("usr:id:"));
+    run();
+    assert!(in_source(), "the first run stops with the user in both");
+
+    let agent = CreateAgentRequest {
+        display_name: "agent".to_string(),
+        description: None,
+        owner: AgentOwner::User(user.clone()),
+        capabilities: Vec::new(),
+        max_delegation_depth: 1,
+        endpoint_url: None,
+    };
+    let made = identity
+        .create_agent_with_login(&dst, &agent, &AgentLoginRequest::default(), None)
+        .expect("agent");
+    let request = ClientCredentialsRequest {
+        client_id: ClientId::new(*made.agent.id().as_uuid()),
+        client_secret: made.client_secret.map(|s| s.expose().to_string()),
+        scope: None,
+        dpop_jkt: None,
+        client_assertion_type: None,
+        client_assertion: None,
+        resource: None,
+    };
+    let token = identity
+        .client_credentials_token(&dst, &request)
+        .expect("token");
+    let works = || identity.validate_token(&dst, token.access_token()).is_ok();
+    assert!(works());
+
+    let disable = UpdateUserRequest {
+        status: Some(UserStatus::Disabled),
+        ..Default::default()
+    };
+    identity
+        .update_user(&src, &user, &disable)
+        .expect("disabled in the source");
+    let cut_off = format!("oauth:revjti:agent-cutoff:{}", made.agent.id().as_uuid());
+    store.storage.refuse_next_write(&cut_off);
+    let stopped = run();
+    store.storage.assert_hook_ran();
+    assert_eq!((stopped.migrated, stopped.failed), (0, 1));
+    assert!(in_source() && works());
+
+    let done = run();
+    assert_eq!((done.migrated, done.failed), (1, 0));
+    assert!(!in_source() && !works());
 }
 
 #[test]

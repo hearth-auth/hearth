@@ -770,8 +770,8 @@ fn follow_the_source(
             ..UpdateUserRequest::default()
         };
         let disabled = engine.update_user(dst_realm_id, user.id(), &disable);
-        match IdentityError::unless_done(disabled.map(drop)) {
-            Ok(()) | Err(IdentityError::UserNotFound) => {}
+        match disabled {
+            Ok(_) | Err(IdentityError::UserNotFound) => {}
             Err(e) => return Err(format!("the user was not disabled in the destination: {e}")),
         }
     }

@@ -24,7 +24,22 @@ pub struct WriteTrace(Arc<Trace>);
 #[derive(Debug, Default)]
 struct Trace {
     has_written: AtomicBool,
-    waited_in_vain: Mutex<Option<(Instant, StorageError)>>,
+    waited_in_vain: Mutex<Option<(Instant, VainWait)>>,
+}
+
+#[derive(Debug)]
+pub(crate) struct VainWait {
+    pub(crate) ended_with: StorageError,
+    pub(crate) was_last_attempt: bool,
+}
+
+impl VainWait {
+    fn copy(&self) -> Self {
+        Self {
+            ended_with: self.ended_with.copy(),
+            was_last_attempt: self.was_last_attempt,
+        }
+    }
 }
 
 struct Restore(Option<WriteTrace>);
@@ -74,18 +89,17 @@ impl WriteTrace {
         Self::current().is_some_and(|trace| trace.0.has_written.load(Ordering::Relaxed))
     }
 
-    pub(crate) fn note_vain_wait(ended_with: &StorageError) {
+    pub(crate) fn note_vain_wait(wait: VainWait) {
         if let Some(trace) = Self::current() {
-            let waited = (Instant::now(), ended_with.copy());
-            *trace.0.waited_in_vain.lock_unpoisoned() = Some(waited);
+            *trace.0.waited_in_vain.lock_unpoisoned() = Some((Instant::now(), wait));
         }
     }
 
-    pub(crate) fn recent_vain_wait() -> Option<StorageError> {
+    pub(crate) fn recent_vain_wait() -> Option<VainWait> {
         let trace = Self::current()?;
         let waited = trace.0.waited_in_vain.lock_unpoisoned();
-        let (at, ended_with) = waited.as_ref()?;
-        (at.elapsed() < VAIN_WAIT_COUNTS_FOR).then(|| ended_with.copy())
+        let (at, wait) = waited.as_ref()?;
+        (at.elapsed() < VAIN_WAIT_COUNTS_FOR).then(|| wait.copy())
     }
 }
 
