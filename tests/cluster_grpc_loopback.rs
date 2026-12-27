@@ -83,6 +83,7 @@ impl TestCluster {
         let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), n);
         let ports: Vec<u16> = (0..n).map(|_| free_port()).collect();
 
+        hearth_test_support::cluster_threads::end_before_this_test();
         let mut engines = Vec::with_capacity(n);
         let mut faults = Vec::with_capacity(n);
         let mut server_handles = Vec::with_capacity(n);

@@ -10,7 +10,7 @@ use hearth::cluster::{AuditChainWriter, ClusterEngine};
 use hearth::core::{RealmId, SystemClock};
 use hearth::storage::ScanEntry;
 use hearth_test_support::cluster_fixture::{
-    blocking, realm, wait_converged, wait_for_leader, Node, ThreeNodes,
+    blocking, realm, wait_converged, wait_for_leader, wait_ready, Node, ThreeNodes,
 };
 use hearth_test_support::poll;
 
@@ -125,6 +125,7 @@ async fn an_event_that_lost_its_leader_is_written_once_under_the_next_one() {
         .collect();
     let leader = wait_for_leader(&engines, &[dead], Duration::from_secs(30)).await;
     assert_ne!(leader, dead);
+    wait_ready(&engines, Duration::from_secs(20)).await;
     pay_until_written(&audits[at(owing.id)]).await;
     assert_eq!(
         pay(&audits[at(owing.id)]).await.0,
@@ -207,6 +208,7 @@ async fn a_leader_writes_its_own_owed_event_after_it_lost_the_others() {
 
     cluster.heal();
     wait_for_leader(&cluster.engines(), &[], Duration::from_secs(30)).await;
+    wait_ready(&cluster.engines(), Duration::from_secs(20)).await;
     pay_until_written(audit).await;
     cluster.converge().await;
     let nodes: Vec<_> = cluster.nodes.iter().collect();
@@ -238,6 +240,7 @@ async fn a_node_keeps_the_events_it_owes_over_a_restart_and_a_snapshot() {
         cluster.node(*other).faults.heal(id);
     }
     cluster.converge().await;
+    wait_ready(&cluster.engines(), Duration::from_secs(20)).await;
     let node = cluster.node(id);
     let installed = node.cluster.raft_metrics().and_then(|m| m.snapshot);
     assert!(installed.is_some(), "the node caught up without a snapshot");
@@ -307,6 +310,7 @@ async fn every_change_answered_around_the_death_of_a_leader_has_one_event() {
         .map(|(node, _)| Arc::clone(&node.cluster))
         .collect();
     wait_for_leader(&engines, &[dead], Duration::from_secs(30)).await;
+    wait_ready(&engines, Duration::from_secs(20)).await;
     for (_, audit) in &survivors {
         pay_all(audit).await;
     }

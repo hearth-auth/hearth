@@ -75,6 +75,7 @@ async fn one_node_cluster(dir: &std::path::Path) -> (Arc<ClusterEngine>, Arc<dyn
     let port = free_port();
     let data_dir = dir.join("node-1-data");
     std::fs::create_dir_all(&data_dir).unwrap();
+    hearth_test_support::cluster_threads::end_before_this_test();
     let storage_cfg = StorageConfig::dev(data_dir);
     let inner = Arc::new(EmbeddedStorageEngine::open(storage_cfg.clone()).unwrap());
     let cfg = ClusterConfig {

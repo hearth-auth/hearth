@@ -884,6 +884,7 @@ async fn held_new_follower(fail_first: bool) -> HeldNewFollower {
     let ports = [free_port(), free_port()];
     let (release, held) = tokio::sync::watch::channel(false);
 
+    hearth_test_support::cluster_threads::end_before_this_test();
     let mut nodes = Vec::new();
     let mut members = BTreeMap::new();
     let mut follower_dispatch = None;

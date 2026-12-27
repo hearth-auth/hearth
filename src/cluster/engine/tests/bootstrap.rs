@@ -59,6 +59,7 @@ async fn try_clustered_node(
 ) -> Result<ClusterEngine, ClusterBuildError> {
     use crate::cluster::PeerConfig;
 
+    hearth_test_support::cluster_threads::end_before_this_test();
     let leaf = ca.leaf_for_node(node_id);
     let ca_path = dir.join("ca.pem");
     let cert_path = dir.join("node.pem");
@@ -346,6 +347,44 @@ async fn a_node_skips_the_question_to_its_peers_only_when_it_has_a_past_or_no_pe
         .await;
         assert_eq!(first_start(&again), Over, "asked: {asked_its_peers}");
     }
+}
+
+struct HoldsTheNode {
+    _node: Arc<ClusterEngine>,
+}
+
+impl ReplicatedWriteObserver for HoldsTheNode {
+    fn on_replicated_put(&self, _realm: &RealmId, _key: &[u8], _value: &[u8]) {}
+
+    fn on_replicated_delete(&self, _realm: &RealmId, _key: &[u8]) {}
+
+    fn on_replicated_reset(
+        &self,
+        _storage: &dyn StorageEngine,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        Ok(())
+    }
+
+    fn on_leadership_acquired(&self) {}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_node_ends_its_threads_though_its_observer_holds_it() {
+    use hearth_test_support::cluster_threads::running;
+
+    let dir = tempdir().unwrap();
+    let node = Arc::new(clustered_node(dir.path(), 1, &[]).await);
+    assert!(running() > 0, "the node's threads have another name");
+    let observer: Arc<dyn ReplicatedWriteObserver> = Arc::new(HoldsTheNode {
+        _node: Arc::clone(&node),
+    });
+    node.set_replicated_write_observer(&observer);
+    drop((observer, node));
+    assert!(
+        eventually(|| running() == 0).await,
+        "{} threads still run",
+        running()
+    );
 }
 
 #[tokio::test]

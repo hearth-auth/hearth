@@ -18,7 +18,7 @@ use crate::cluster::removal::{self, Removal};
 use crate::cluster::runtime::ClusterRuntime;
 use crate::cluster::server::{IncomingRpcDispatch, LeaderRpcAnswer};
 use crate::cluster::settings::{Comparison, Differences};
-use crate::cluster::state_machine::{HearthStateMachine, RetiredNodes};
+use crate::cluster::state_machine::{HearthStateMachine, ObserverSlot, RetiredNodes};
 use crate::cluster::types::{
     ClusterId, FollowerStamp, ForwardDeadline, HearthNode, HearthRaftConfig, RaftCommand,
     StoreDigest,
@@ -237,7 +237,7 @@ pub struct ClusterEngine {
     self_node_id: Option<u64>,
     initial_members: Option<BTreeMap<u64, HearthNode>>,
     forming: Option<Arc<forming::Forming>>,
-    observer_slot: Option<Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>>,
+    observer_slot: Option<ObserverSlot>,
     forwarding: Option<Forwarding>,
     clock_offset: ClockOffsetMonitor,
     clock: Arc<dyn Clock>,
@@ -305,7 +305,7 @@ impl ClusterEngine {
 
     pub fn set_replicated_write_observer(&self, observer: &Arc<dyn ReplicatedWriteObserver>) {
         if let Some(slot) = &self.observer_slot {
-            if slot.set(Arc::clone(observer)).is_err() {
+            if !slot.set(observer) {
                 warn!("replicated-write observer already set; ignoring second registration");
                 return;
             }
@@ -381,8 +381,7 @@ impl ClusterEngine {
             .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
 
         let sm_engine = Arc::clone(&inner);
-        let observer_slot: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>> =
-            Arc::new(OnceLock::new());
+        let observer_slot = ObserverSlot::default();
         let threshold = config
             .read_lag_threshold_ms
             .unwrap_or(ClusterConfig::DEFAULT_READ_LAG_THRESHOLD_MS);
@@ -435,7 +434,7 @@ impl ClusterEngine {
         ));
         tokio::spawn(watch_leadership(
             raft.clone(),
-            Arc::clone(&observer_slot),
+            observer_slot.clone(),
             membership.clone(),
             write_timeout,
         ));
@@ -1338,7 +1337,7 @@ async fn open_removal(
 async fn open_state(
     log_store: &mut HearthLogStore,
     store: Arc<EmbeddedStorageEngine>,
-    observer: &Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
+    observer: &ObserverSlot,
     raft_db_path: &std::path::Path,
 ) -> Result<(HearthStateMachine, Option<forming::HeldData>), ClusterBuildError> {
     let log_state = openraft::storage::RaftLogStorage::get_log_state(log_store)
@@ -1349,7 +1348,7 @@ async fn open_state(
         .await
         .map_err(|e| ClusterBuildError::LogStore(e.to_string()))?;
     let log_is_empty = log_state.last_log_id.is_none() && vote.is_none();
-    let (observer, state_store) = (Arc::clone(observer), Arc::clone(&store));
+    let (observer, state_store) = (observer.clone(), Arc::clone(&store));
     let state_machine =
         spawn_blocking(move || HearthStateMachine::open(state_store, observer, last_purged))
             .await
@@ -1395,7 +1394,7 @@ async fn build_network_factory(
 
 async fn watch_leadership(
     raft: openraft::Raft<HearthRaftConfig>,
-    observer: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
+    observer: ObserverSlot,
     membership: membership::MembershipOps,
     write_timeout: Duration,
 ) {

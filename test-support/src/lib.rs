@@ -2,6 +2,7 @@ pub mod abuse_rig;
 pub mod approvals;
 pub mod browser;
 pub mod cluster_fixture;
+pub mod cluster_threads;
 pub mod common;
 pub mod connector;
 pub mod hooked_storage;

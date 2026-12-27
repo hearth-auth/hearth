@@ -18,6 +18,7 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use tempfile::TempDir;
 use uuid::Uuid;
 
+use crate::cluster_threads;
 use crate::poll;
 use crate::ports::free_port;
 use crate::small_disk::SmallDisk;
@@ -91,6 +92,7 @@ async fn start_node(
     peers: Vec<PeerConfig>,
     read_lag_threshold_ms: u64,
 ) -> Node {
+    cluster_threads::end_before_this_test();
     let data_dir = dir.join(format!("node-{id}-data"));
     std::fs::create_dir_all(&data_dir).expect("create data dir");
     let storage_cfg = StorageConfig::dev(data_dir);

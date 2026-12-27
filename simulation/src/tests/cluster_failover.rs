@@ -1065,7 +1065,7 @@ async fn a_learner_killed_during_its_snapshot_install_restarts(kill: InstallKill
     );
     let sm = HearthStateMachine::open(
         Arc::clone(&storage),
-        Arc::new(std::sync::OnceLock::new()),
+        Default::default(),
         log_state.last_purged_log_id,
     )
     .unwrap_or_else(|e| panic!("{kill:?}: the learner's state machine does not open: {e}"));

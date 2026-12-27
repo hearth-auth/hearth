@@ -216,7 +216,7 @@ async fn a_conditional_batch_is_decided_by_the_entries_before_it_in_the_log() {
     let mut sm = open_sm(dir.path().join("data").as_path());
     let seen = Arc::new(SeenRows::default());
     let observer: Arc<dyn crate::cluster::ReplicatedWriteObserver> = seen.clone();
-    assert!(sm.observer.set(observer).is_ok());
+    assert!(sm.observer.set(&observer));
     let realm = make_realm();
     let extend_if_live = |index: u64| Entry {
         log_id: make_log_id(index),
@@ -1009,7 +1009,7 @@ async fn a_start_behind_the_purged_log_finishes_the_install() {
 
     let engine = Arc::new(EmbeddedStorageEngine::open(StorageConfig::dev(follower)).unwrap());
     let mut sm_b =
-        HearthStateMachine::open(engine, Arc::new(OnceLock::new()), meta.last_log_id).unwrap();
+        HearthStateMachine::open(engine, ObserverSlot::default(), meta.last_log_id).unwrap();
     assert_eq!(sm_b.applied_state().await.unwrap().0, meta.last_log_id);
     assert_eq!(keys_of(&sm_b, &realm).len(), 100);
     let current = sm_b.get_current_snapshot().await.unwrap();
@@ -1415,13 +1415,11 @@ async fn applied_revjti_put_reaches_follower_projection() {
         "sanity: the follower must accept the token before revocation"
     );
 
-    let observer_slot: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>> = Arc::new(OnceLock::new());
+    let observer_slot = ObserverSlot::default();
     let mut sm =
-        HearthStateMachine::with_observer_slot(Arc::clone(&embedded), Arc::clone(&observer_slot))
+        HearthStateMachine::with_observer_slot(Arc::clone(&embedded), observer_slot.clone())
             .expect("state machine");
-    observer_slot
-        .set(Arc::clone(&follower) as Arc<dyn ReplicatedWriteObserver>)
-        .ok();
+    assert!(observer_slot.set(&(Arc::clone(&follower) as Arc<dyn ReplicatedWriteObserver>)));
     let revjti_key = crate::identity::keys::encode_revoked_jti(&jti);
     sm.apply([make_put_entry(
         1,

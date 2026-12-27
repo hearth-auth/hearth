@@ -229,13 +229,28 @@ impl RetiredNodes {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct ObserverSlot(Arc<OnceLock<Weak<dyn ReplicatedWriteObserver>>>);
+
+impl ObserverSlot {
+    #[must_use]
+    pub fn set(&self, observer: &Arc<dyn ReplicatedWriteObserver>) -> bool {
+        self.0.set(Arc::downgrade(observer)).is_ok()
+    }
+
+    #[must_use]
+    pub fn get(&self) -> Option<Arc<dyn ReplicatedWriteObserver>> {
+        self.0.get().and_then(Weak::upgrade)
+    }
+}
+
 pub struct HearthStateMachine {
     engine: Arc<dyn StorageEngine>,
     last_applied: Option<LogId<u64>>,
     last_membership: StoredMembership<u64, HearthNode>,
     current_snapshot: SnapshotSlot,
     store: SnapshotStore,
-    observer: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
+    observer: ObserverSlot,
     read_gate: Option<Arc<ReadGate>>,
     retired: Arc<RetiredNodes>,
     alive: Arc<()>,
@@ -244,12 +259,12 @@ pub struct HearthStateMachine {
 
 impl HearthStateMachine {
     pub fn new(engine: Arc<EmbeddedStorageEngine>) -> Result<Self, StorageError<u64>> {
-        Self::with_observer_slot(engine, Arc::new(OnceLock::new()))
+        Self::with_observer_slot(engine, ObserverSlot::default())
     }
 
     pub fn with_observer_slot(
         engine: Arc<EmbeddedStorageEngine>,
-        observer: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
+        observer: ObserverSlot,
     ) -> Result<Self, StorageError<u64>> {
         let store =
             SnapshotStore::open(engine.sealed_files(), engine.data_dir()).map_err(io_read_err)?;
@@ -273,7 +288,7 @@ impl HearthStateMachine {
 
     pub fn open(
         engine: Arc<EmbeddedStorageEngine>,
-        observer: Arc<OnceLock<Arc<dyn ReplicatedWriteObserver>>>,
+        observer: ObserverSlot,
         last_purged: Option<LogId<u64>>,
     ) -> Result<Self, StorageError<u64>> {
         if let Some(purged) = last_purged {
@@ -450,7 +465,6 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
         self.retired.store(retired);
 
         if let Some(obs) = self.observer.get() {
-            let obs = Arc::clone(obs);
             let engine = Arc::clone(&self.engine);
             spawn_blocking(move || obs.on_replicated_reset(engine.as_ref()))
                 .await
