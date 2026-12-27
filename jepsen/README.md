@@ -146,6 +146,7 @@ Each Hearth answer maps to one outcome (design decision 6):
 | `503` `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | `:info` | — |
 | `503` `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN` | `:info` | — |
 | `503` `HEARTH_CLUSTER_UNAVAILABLE` | `:fail` | `:fail` |
+| `504` (the request timed out in the server) | `:info` | `:fail` |
 | Timeout, or connection broken during the request | `:info` | `:fail` |
 | Connection refused (nothing sent) | `:fail` | `:fail` |
 | Any other error | `:fail`, with the code in the history | `:fail` |

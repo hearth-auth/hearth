@@ -238,6 +238,8 @@ out. `steady-memory.sh <hearth binary> <out dir>` runs it on any Linux host with
      gauges report: hot tier, block cache, SST readers, memtables) and the *allocator overhead*
      (`resident` minus `allocated`). A least-squares line through the bin means gives each
      slope and its 95 % bound (Student's t), per journey.
+     The output also has a row for each 10 minutes of the load with every part of the heap, so
+     that the log alone shows whether a FAIL is a steady growth, a step or a wave.
   4. **Mark:** each slope is below 3 bytes per journey (about 1.2 MiB/h at 120 journeys/s), the
      same limit as the in-process gate `tests/journey_heap.rs`.
   5. **Budget:** no bin is more than 30 % above the mean of the window's first 30 minutes. The
