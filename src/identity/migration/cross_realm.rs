@@ -772,7 +772,11 @@ fn follow_the_source(
         let disabled = engine.update_user(dst_realm_id, user.id(), &disable);
         match disabled {
             Ok(_) | Err(IdentityError::UserNotFound) => {}
-            Err(e) => return Err(format!("the user was not disabled in the destination: {e}")),
+            Err(e) => {
+                return Err(format!(
+                    "the disabling in the destination was not finished: {e}"
+                ))
+            }
         }
     }
     let left = access.only_in_source(user.id()).map_err(|e| {
