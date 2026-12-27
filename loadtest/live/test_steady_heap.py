@@ -106,6 +106,19 @@ class SteadyHeapTest(unittest.TestCase):
         self.assertRegex(out, r"unexplained live heap: .*highest bin [\d.]+ MiB, limit [\d.]+ MiB "
                               r"\(start [\d.]+ MiB \+ 30 %\) PASS")
 
+    def test_each_ten_minutes_of_the_load_have_a_row(self):
+        run(self.d, spike_mib=12.0, spike_at=170)
+        _, out = judge(self.d)
+        rows = {int(r[0]): r for r in
+                (line.split(" | ") for line in out.splitlines() if " | " in line)
+                if r[0].isdigit()}
+        self.assertEqual(sorted(rows), list(range(0, 300, 10)), out)
+        quiet, spike = ([float(x) for x in rows[m][1:]] for m in (160, 170))
+        self.assertAlmostEqual(quiet[0] - sum(quiet[1:5]), quiet[5], delta=0.3)
+        self.assertAlmostEqual(spike[0] - quiet[0], 12.0, delta=0.5)
+        self.assertAlmostEqual(spike[5] - quiet[5], 12.0, delta=0.5)
+        self.assertAlmostEqual(quiet[6], 20.0, delta=0.3)
+
     def test_a_live_heap_leak_fails(self):
         run(self.d, leak=10.0)
         code, out = judge(self.d)

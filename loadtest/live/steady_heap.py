@@ -116,6 +116,26 @@ def judge(name, points, start, rate, args):
     return verdict
 
 
+def unexplained_heap(s):
+    return s[ALLOCATED] - sum(s[g] for g in GAUGED)
+
+
+def print_course(scrapes, t0, duration_s, bin_min):
+    """Prints the MiB of every part for each whole bin of the load, so that the log alone
+    shows whether a FAIL is a steady growth, a step or a wave."""
+    parts = (lambda s: s[ALLOCATED], lambda s: s[GAUGED[0]], lambda s: s[GAUGED[1]],
+             lambda s: s[GAUGED[2]], lambda s: s[GAUGED[3]] + s[GAUGED[4]], unexplained_heap,
+             lambda s: s[RESIDENT] - s[ALLOCATED])
+    bins = {k: [] for k in range(int(duration_s // (bin_min * 60)))}
+    for ts, s in scrapes:
+        bins.get(int((ts - t0) // (bin_min * 60)), []).append(s)
+    print("from minute | allocated | hot tier | block cache | SST readers | memtables"
+          " | unexplained | overhead (MiB)")
+    for k, rows in ((k, rows) for k, rows in bins.items() if rows):
+        print(f"{k * bin_min:g} | " + " | ".join(
+            f"{statistics.mean(part(s) for s in rows) / MIB:.1f}" for part in parts))
+
+
 def read_summary(d):
     """The k6 summary of a run dir: k6-summary.json, or else the summary-g<i>.json files of
     a round (one per generator, from cloud.sh) added up: the earliest start, the sum of the
@@ -153,6 +173,7 @@ def run(d, args):
     if not scrapes:
         print("metrics.txt has no complete scrape (allocator and storage gauges)")
         return "INVALID"
+    print_course(scrapes, t0, args.duration_s, args.bin_min)
     start = steady_start(scrapes, t0, args)
     if start is None:
         print(f"no steady state by minute {args.max_warmup_min:g}: the caches are not full")
@@ -169,7 +190,7 @@ def run(d, args):
     window = [(ts, s) for ts, s in scrapes if start <= ts < end]
     print(f"window: minutes {(start - t0) / 60:.0f}-{(end - t0) / 60:.0f}, "
           f"{args.measure_min // args.bin_min:g} bins of {args.bin_min:g} min")
-    unexplained = [(ts, s[ALLOCATED] - sum(s[g] for g in GAUGED)) for ts, s in window]
+    unexplained = [(ts, unexplained_heap(s)) for ts, s in window]
     overhead = [(ts, s[RESIDENT] - s[ALLOCATED]) for ts, s in window]
     verdicts = [judge("unexplained live heap", unexplained, start, rate, args),
                 judge("allocator overhead", overhead, start, rate, args)]
