@@ -51,13 +51,21 @@
 (defn- event [resource] {"resource_id" resource "metadata" nil})
 
 (deftest a-tally-names-what-does-not-match
-  (is (= {:users 2 :no-event [] :several [] :strangers [] :late 1}
+  (is (= {:present [1 2] :no-event [] :several [] :strangers [] :late 1}
          (audit/tally users [(event "id-1")
                              (assoc (event "id-2") "metadata" {"changed_at_micros" 5})])))
-  (is (= {:users 2 :no-event [2] :several [1] :strangers ["gone"] :late 0}
+  (is (= {:present [1 2] :no-event [2] :several [1] :strangers ["gone"] :late 0}
          (audit/tally users [(event "id-1") (event "id-1") (event "gone")]))))
 
-(def clean {:users 2 :no-event [] :several [] :strangers [] :late 0})
+(deftest an-event-that-is-in-the-chain-twice-is-counted-twice
+  (let [first-write  (assoc (event "id-1") "id" "e" "integrity_hash" "aa")
+        second-write (assoc first-write "integrity_hash" "bb")
+        events       (-> {}
+                         (audit/add-page [first-write])
+                         (audit/add-page [first-write second-write]))]
+    (is (= [1] (:several (audit/tally users (vals events)))))))
+
+(def clean {:present [0 1 2] :no-event [] :several [] :strangers [] :late 0})
 
 (defn- final-read [process node value]
   [{:process process :type :invoke :f :read :value nil}
@@ -92,6 +100,11 @@
   (let [r (check-events (assoc clean :no-event [0]))]
     (is (false? (:valid? r)))
     (is (= {"n1" [0]} (:missing r)) (pr-str r))))
+
+(deftest an-acknowledged-user-that-a-node-does-not-have-is-invalid
+  (let [r (check-events (assoc clean :present [1 2]))]
+    (is (false? (:valid? r)))
+    (is (= {"n1" [0]} (:lost r)) (pr-str r))))
 
 (deftest a-second-event-or-an-event-of-no-user-is-invalid
   (is (= {"n1" [1]} (:several (check-events (assoc clean :several [1])))))

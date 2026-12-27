@@ -108,10 +108,17 @@
             (recur next users')
             {:users users'}))))))
 
+(defn add-page
+  "Adds a page of events to `events`, keyed by the chain hash: it removes the
+  overlap of two pages, and keeps an event that is in the chain twice, which
+  has one event ID."
+  [events page]
+  (into events (map (juxt #(get % "integrity_hash") identity)) page))
+
 (defn- read-events
-  "Every user_created event on `node` as {event-id event}, oldest first page
-  by page, or the failed page's result. Two pages overlap in the events of
-  one timestamp."
+  "Every user_created event on `node` as {chain-hash event}, oldest first
+  page by page, or the failed page's result. Two pages overlap in the events
+  of one timestamp."
   [db node]
   (loop [from 0, events {}]
     (let [r (admin/request! db node
@@ -121,7 +128,7 @@
       (if (not= 200 (:status r))
         r
         (let [page    (get-in r [:body "events"])
-              events' (into events (map (juxt #(get % "id") identity)) page)
+              events' (add-page events page)
               next    (get (peek (vec page)) "timestamp")]
           (if (and (= pages-of-events (count page)) (not= next from))
             (recur next events')
@@ -129,8 +136,8 @@
 
 (defn tally
   "Compares the users ({id email}) with the user_created events: the items
-  whose user has :no-event or :several, the :strangers (events of no user),
-  and how many events are :late."
+  that have a user (:present), those whose user has :no-event or :several,
+  the :strangers (events of no user), and how many events are :late."
   [users events]
   (let [per-user (frequencies (map #(get % "resource_id") events))
         items    (into (sorted-map)
@@ -140,7 +147,7 @@
                                  [(parse-long x) (get per-user id 0)])))
                        users)
         with     (fn [pred] (vec (keep (fn [[x n]] (when (pred n) x)) items)))]
-    {:users     (count items)
+    {:present   (vec (keys items))
      :no-event  (with zero?)
      :several   (with #(< 1 %))
      :strangers (vec (sort (remove users (keys per-user))))
@@ -177,8 +184,8 @@
 
 (defn events-checker
   "Valid when every node has a final read, and in each one every
-  acknowledged user has one user_created event, no user has several, and
-  every event has a user. A user whose creation had an unknown outcome may
+  acknowledged user is there and has one user_created event, no user has
+  several, and every event has a user. A user whose creation had an unknown outcome may
   have no event (CONSISTENCY.md, W3, limits): it is in :unknown-without."
   []
   (reify checker/Checker
@@ -198,12 +205,14 @@
                                        (when-let [xs (seq (items-of v))] [node (vec xs)])))
                                finals))
             missing    (per-node #(filter acked (:no-event %)))
+            lost       (per-node #(sort (remove (set (:present %)) acked)))
             several    (per-node :several)
             strangers  (per-node :strangers)]
-        {:valid?             (and (boolean (seq acked)) (empty? unread) (empty? missing)
-                                  (empty? several) (empty? strangers))
+        {:valid?             (and (boolean (seq acked)) (empty? unread) (empty? lost)
+                                  (empty? missing) (empty? several) (empty? strangers))
          :changed            (count acked)
          :unread             unread
+         :lost               lost
          :missing            missing
          :several            several
          :strangers          strangers
