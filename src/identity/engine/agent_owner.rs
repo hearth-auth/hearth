@@ -5,7 +5,7 @@ use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::types::{Agent, AgentNotServed, AgentOwner, OrganizationStatus, UserStatus};
 
-use super::{audit_metadata, EmbeddedIdentityEngine};
+use super::{access_cut::Made, audit_metadata, EmbeddedIdentityEngine};
 
 pub(super) fn owner_index_key(owner: &AgentOwner, agent_id: &AgentId) -> Vec<u8> {
     keys::encode_agent_owner_index(owner.storage_tag(), &owner.uuid_str(), agent_id)
@@ -83,11 +83,18 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         owner: &AgentOwner,
-    ) -> Result<bool, IdentityError> {
-        self.for_each_owned_agent(realm_id, owner, |agent_id| {
-            self.remove_agent_rows(realm_id, agent_id, Some(owner))?;
-            self.audit_agent_change(realm_id, agent_id, None, AuditAction::AgentDeleted, &[])
-        })
+    ) -> Result<Made<bool>, IdentityError> {
+        let mut deleted = Made::new(());
+        let found = self.for_each_owned_agent(realm_id, owner, |agent_id| {
+            let action = AuditAction::AgentDeleted;
+            let one = self
+                .remove_agent_rows(realm_id, agent_id, Some(owner))?
+                .and(self.audit_agent_change(realm_id, agent_id, None, action, &[]))
+                .finish();
+            deleted = std::mem::replace(&mut deleted, Made::new(())).and(one);
+            Ok(())
+        })?;
+        Ok(deleted.map(|()| found))
     }
 
     pub(super) fn cut_off_agent_of_stopped_owner(
@@ -119,7 +126,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         owner: &AgentOwner,
-        act: impl Fn(&AgentId) -> Result<(), IdentityError>,
+        mut act: impl FnMut(&AgentId) -> Result<(), IdentityError>,
     ) -> Result<bool, IdentityError> {
         let prefix = keys::agent_owner_scan_prefix(owner.storage_tag(), &owner.uuid_str());
         let entries = self

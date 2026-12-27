@@ -5,7 +5,7 @@ use crate::identity::oidc::LogoutTargets;
 use crate::identity::types::Session;
 use crate::storage::Precondition;
 
-use super::access_cut::{RowChange, ROUNDS_AGAINST_NEW_SESSIONS};
+use super::access_cut::{Made, RowChange, ROUNDS_AGAINST_NEW_SESSIONS};
 use super::EmbeddedIdentityEngine;
 
 pub(super) struct Renewal {
@@ -19,6 +19,14 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session_id: &SessionId,
     ) -> Result<LogoutTargets, IdentityError> {
+        self.make_session_end(realm_id, session_id)?.finish()
+    }
+
+    pub(super) fn make_session_end(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Made<LogoutTargets>, IdentityError> {
         self.end_session_and_browser(realm_id, session_id, |session| {
             let held = !session.is_app() && self.is_current_sign_in(realm_id, session)?;
             Ok(held.then(|| session.browser().clone()))
@@ -32,7 +40,8 @@ impl EmbeddedIdentityEngine {
     ) -> Result<LogoutTargets, IdentityError> {
         self.end_session_and_browser(realm_id, session_id, |session| {
             self.browser_of(realm_id, session).map(Some)
-        })
+        })?
+        .finish()
     }
 
     fn end_session_and_browser(
@@ -40,7 +49,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         session_id: &SessionId,
         browser_to_end: impl Fn(&Session) -> Result<Option<SessionId>, IdentityError>,
-    ) -> Result<LogoutTargets, IdentityError> {
+    ) -> Result<Made<LogoutTargets>, IdentityError> {
         let _ending = crate::storage::ending_access();
         self.require_active_realm(realm_id)?;
         for round in 0..=ROUNDS_AGAINST_NEW_SESSIONS {
@@ -66,11 +75,13 @@ impl EmbeddedIdentityEngine {
                 continue;
             };
             if let Some(browser) = browser.filter(|_| last) {
-                let late = self.live_sessions_of_browser(realm_id, &browser)?;
-                told.add(self.end_sessions(realm_id, &late)?);
+                let late = self
+                    .live_sessions_of_browser(realm_id, &browser)
+                    .and_then(|late| self.end_sessions(realm_id, &late)?.finish())
+                    .map(|late| told.change.add(late));
+                told = told.and(late);
             }
-            self.bump_ra_generation(realm_id, &user_id)?;
-            return Ok(told);
+            return Ok(told.and(self.bump_ra_generation(realm_id, &user_id)));
         }
         Err(Self::rows_differ_from_leader())
     }
@@ -142,8 +153,10 @@ impl EmbeddedIdentityEngine {
         let session = self
             .load_session_raw(realm_id, session_id)?
             .ok_or(IdentityError::SessionNotFound)?;
-        self.end_sessions(realm_id, std::slice::from_ref(&session))?;
-        self.bump_ra_generation(realm_id, session.user_id())
+        self.end_sessions(realm_id, std::slice::from_ref(&session))?
+            .and(self.bump_ra_generation(realm_id, session.user_id()))
+            .finish()
+            .map(drop)
     }
 
     pub(super) fn browser_of(

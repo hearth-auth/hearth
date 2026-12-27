@@ -112,8 +112,40 @@ Evidence:
   audit event, sometimes a clean-up. When the node loses the cluster in between, the answer is
   **unknown outcome**, never **unavailable**. Every "unavailable" is made by
   `WriteTrace::unavailable`, for the storage adapter (`src/cluster/engine/adapter.rs`) and for the
-  limit on identity calls. It asks a flag of the request whether a write was made before. A change can then stay without its audit event; the node logs that at
-  `error` with the action and the ID of the target. Tests: `tests/cluster_honest_unavailable.rs`.
+  limit on identity calls. It asks a flag of the request whether a write was made before. Tests: `tests/cluster_honest_unavailable.rs`.
+- **W3, the audit event of a change that was made.** The event has an ID from the node that made
+  the change. When its write fails as **unavailable** or **unknown outcome**, the node keeps the
+  event in a row of its own (`rl:audit_owed:` in the system realm, `src/audit/engine/owed.rs`), and
+  a task of the server (`run_owed_audit_payer`) sends it to the leader until the leader answers. The
+  leader looks for the ID among the events of the actor from one hour before the change on, and
+  writes the event only if it is not there. The write holds only if the chain still ends where the
+  leader began to look, so the look and the write are one step. The long part of the look runs
+  before the lock of the chain. Under the lock the leader looks at the events since then and counts
+  them against the numbers of the chain; if one is missing from the count, it looks at all of them
+  again. The row goes away after the answer. A snapshot does not carry these rows, and an install
+  leaves them in place.
+  **The first write must be over.** It does not look for the ID, so the node waits until that write
+  can no longer land: the write timeout, the 2 s that a forwarded call gets on top, and two of the
+  longest election timeouts (18 s by default, `write_window`). The leader checks the deadline of a
+  forwarded event against its own clock after each read of the head and before each proposal, and no
+  other leader takes the event. A proposal names the head that it extends: it is in the log before
+  the late write reads the head, or it no longer holds. A leader that is paused for longer than the
+  margin has lost its place. The wait is stored with the event and runs on the monotonic clock
+  from the moment at which the node kept the event, after a restart from the moment at which it
+  found the row, so a changed wall clock neither shortens nor prolongs it. When an attempt fails
+  after a second or more, the events that the same request makes in the next second are kept without
+  an attempt (`WriteTrace::recent_vain_wait`). They have no first write, so their wait is zero.
+  Only a caller that keeps its change does this (`append_after_change`). One that records before
+  its change, or takes the change back when the event fails, uses `append`.
+  **Limits:** a node that dies between the change and the event loses the event, and the caller got
+  no answer. A change whose own write has an unknown outcome gets no event, although it can be there.
+  A row that the node cannot read stays, takes one of the places, and is logged at `error` once per
+  start. A node whose disk is lost loses the events it kept. A node keeps at most 10,000,
+  and logs at `error` the action and the ID of the target of an event that it cannot keep.
+  Clocks that differ by more than an hour can make an event with an unknown outcome appear twice.
+  Tests: `tests/cluster_owed_audit.rs`, `tests/owed_audit_events.rs`.
+- **W3, a node whose Raft core stops.** A write that waits for the core at that moment can be in
+  the log, so its answer is **unknown outcome**.
 - **W3, a write that a new leader cut off.** openraft answers "not the leader" both for a write
   that it never took and for an entry that a new leader removed from this node's log. Another
   node can still hold that entry. The log store counts its truncations; when one happened while
@@ -427,7 +459,9 @@ These are **not** replicated. A client MUST NOT expect them to agree between nod
 | Session, claims, RBAC, realm-status and blocklist caches | in memory | Kept coherent by the observer and the control epoch (V1). |
 | Raft applied-state rows (`\0raft:sm:applied`, `\0raft:sm:membership`) | `state_machine.rs:766-780` | Excluded from snapshots. |
 
-Attempt-tracker rows are node-local by design, but snapshots still carry them (G3).
+Attempt-tracker rows are node-local by design, but snapshots still carry them (G3). Audit events
+that a node keeps for later (`rl:audit_owed:`, see W3) are node-local too, and snapshots leave them
+out.
 
 The secret that signs the browser cookies and the DPoP nonce secret of a realm are replicated: the
 node that needs one first stores it, with a conditional write, and all nodes use the stored one.
@@ -441,7 +475,7 @@ are build steps for finishing cluster mode, not regressions.
 
 | ID | Blocks | Today | To build |
 |---|---|---|---|
-| **G3** | Section 7 | The snapshot builder skips only the two applied-state rows (`state_machine.rs:204`). Tracker rows travel to the installing node and replace its own. | Exclude node-local key families from snapshot build and from the install's delete phase. |
+| **G3** | Section 7 | The snapshot builder skips only the two applied-state rows and the kept audit events (`write_snapshot`, `state_machine.rs`). Tracker rows travel to the installing node and replace its own. | Exclude the other node-local key families from snapshot build and from the install's delete phase. |
 | **G6** | [ARCHITECTURE.md §12.5](./ARCHITECTURE.md#125-graceful-shutdown) | Shutdown calls only `raft.shutdown()` (`src/cli/serve.rs:391` → `engine.rs:546-552`). | Step down before the drain when the node is leader. |
 | **G7** | W8 | `RaftCommand` has no request ID. No idempotency key exists. | A client request ID, deduplicated in the state machine. |
 | **G8** | C3 | `leader_timestamp` is discarded at apply (`state_machine.rs:499-531`). | Apply the leader's timestamp to replicated records, or drop the C3 promise. |

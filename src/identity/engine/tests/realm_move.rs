@@ -52,6 +52,10 @@ impl FailingWrites {
 }
 
 impl StorageEngine for FailingWrites {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn get(&self, realm: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         self.inner.get(realm, key)
     }

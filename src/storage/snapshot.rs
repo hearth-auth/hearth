@@ -34,6 +34,10 @@ impl SnapshotStorage {
 }
 
 impl StorageEngine for SnapshotStorage {
+    fn write_window(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         for reader in self.readers.iter() {
             match reader.get_uncached(realm_id, key)? {

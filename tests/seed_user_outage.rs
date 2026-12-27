@@ -93,7 +93,7 @@ fn a_seed_user_is_complete_after_the_try_that_follows_an_outage() {
 #[test]
 fn a_seed_user_whose_write_succeeded_without_an_answer_keeps_its_roles() {
     complete_after(
-        |storage| storage.lose_answer_of_next_conditional_write("usr:"),
+        |storage| storage.lose_answer_of_next_write("usr:"),
         "the answer is lost",
     );
 }

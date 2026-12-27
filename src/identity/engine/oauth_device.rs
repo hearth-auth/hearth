@@ -214,7 +214,7 @@ impl EmbeddedIdentityEngine {
         let written = self.write_if(realm_id, &[code_row], &[], &spent);
         if !matches!(written, Ok(true)) {
             tracing::info!(realm_id = %realm_id, "device code not spent; its session is ended");
-            self.revoke_session(realm_id, session_id)?;
+            self.end_refused_session(realm_id, session_id);
         }
         if written? {
             Ok(())

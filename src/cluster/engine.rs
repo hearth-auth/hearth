@@ -93,6 +93,9 @@ pub enum ClusterError {
     )]
     CutOffFromLog,
 
+    #[error("this node's Raft core stopped during the write ({reason}); its outcome is unknown")]
+    StoppedDuringWrite { reason: String },
+
     #[error("the leader at {leader_addr} is at its write limit; retry shortly")]
     LeaderBusy { leader_addr: String },
 

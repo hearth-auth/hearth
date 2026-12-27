@@ -8,13 +8,19 @@ use crate::identity::validation;
 use crate::rbac::OperatorTurn;
 use crate::storage::Precondition;
 
-use super::access_cut::{Ending, RowChange};
+use super::access_cut::{Ending, Made, RowChange};
 use super::{EmbeddedIdentityEngine, StoredEmailReservation};
 
 pub(super) type Row = (Vec<u8>, Vec<u8>);
 
 fn reservation_in(row: &Precondition) -> Option<StoredEmailReservation> {
     serde_json::from_slice(row.expected.as_deref()?).ok()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AddressOfRemoved {
+    Reserved,
+    AsBefore,
 }
 
 impl EmbeddedIdentityEngine {
@@ -163,7 +169,7 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         change: impl Fn(&mut User) -> Result<(), IdentityError>,
         linked: impl Fn(&User, &User) -> Result<RowChange, IdentityError>,
-    ) -> Result<Option<(User, User)>, IdentityError> {
+    ) -> Result<Option<Made<(User, User)>>, IdentityError> {
         loop {
             let Some((before, unchanged)) = self.load_user_row(realm_id, user_id)? else {
                 return Ok(None);
@@ -176,7 +182,7 @@ impl EmbeddedIdentityEngine {
                     .is_empty();
             let linked = linked(&before, &user)?;
             if user == before && !left_open && linked.changes_nothing() {
-                return Ok(Some((before, user)));
+                return Ok(Some(Made::new((before, user))));
             }
 
             let ends_access = linked.ends_access
@@ -219,12 +225,13 @@ impl EmbeddedIdentityEngine {
             }
             let written = if ends_access {
                 self.write_and_end_access(realm_id, user_id, Ending::All, &write)?
-                    .is_some()
+                    .map(|ended| ended.map(drop))
             } else {
                 self.write_if(realm_id, &write.conditions, &write.puts, &write.deletes)?
+                    .then(|| Made::new(()))
             };
-            if written {
-                return Ok(Some((before, user)));
+            if let Some(written) = written {
+                return Ok(Some(written.map(|()| (before, user))));
             }
         }
     }
@@ -277,18 +284,25 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
+    fn clear_rows_of(&self, realm_id: &RealmId, user: &User) -> Result<Made<()>, IdentityError> {
+        let cascaded = self.cascade_user_rows(realm_id, user.id())?;
+        let withdrawn = self.withdraw_invitations_to(realm_id, user.email())?;
+        self.delete_links_to(realm_id, user)?;
+        Ok(cascaded.map(drop).and(withdrawn.finish()))
+    }
+
     pub(super) fn remove_user(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-    ) -> Result<bool, IdentityError> {
+        address: AddressOfRemoved,
+    ) -> Result<Option<Made<()>>, IdentityError> {
+        let mut removed = Made::new(());
         loop {
             let Some((user, unchanged)) = self.load_user_row(realm_id, user_id)? else {
-                return Ok(false);
+                return Ok(None);
             };
-            self.cascade_user_rows(realm_id, user_id)?;
-            self.withdraw_invitations_to(realm_id, user.email())?;
-            self.delete_links_to(realm_id, &user)?;
+            removed = removed.and(self.clear_rows_of(realm_id, &user)?.finish());
 
             let (mut puts, mut deletes) = index_writes(Some(&user), None);
             deletes.extend([
@@ -303,18 +317,20 @@ impl EmbeddedIdentityEngine {
             let (email_row, owner) = self.email_index_row(realm_id, user.email())?;
             if owner.as_ref() == Some(user_id) {
                 deletes.push(email_row.key);
-                puts.push(self.reserve_email(user.email(), None)?);
+                if address == AddressOfRemoved::Reserved {
+                    puts.push(self.reserve_email(user.email(), None)?);
+                }
             }
             let former = self.release_former_emails(realm_id, user_id)?;
             conditions.extend(former.conditions);
             puts.extend(former.puts);
             deletes.extend(former.deletes);
             if self.write_if(realm_id, &conditions, &puts, &deletes)? {
-                self.cascade_user_rows(realm_id, user_id)?;
-                self.withdraw_invitations_to(realm_id, user.email())?;
-                self.delete_links_to(realm_id, &user)?;
-                self.delete_second_factors(realm_id, user_id)?;
-                return Ok(true);
+                let cleared = self.clear_rows_of(realm_id, &user).and_then(|cleared| {
+                    self.delete_second_factors(realm_id, user_id)?;
+                    cleared.finish()
+                });
+                return Ok(Some(removed.and(cleared)));
             }
         }
     }

@@ -13,7 +13,7 @@ use crate::identity::{keys, validation};
 use crate::rbac::RbacError;
 use crate::storage::Precondition;
 
-use super::access_cut::RowChange;
+use super::access_cut::{Made, RowChange};
 use super::memberships::MemberStep;
 use super::scim_ids::ScimSubject;
 use super::{audit_metadata, EmbeddedIdentityEngine, StoredSlugReservation};
@@ -229,15 +229,16 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             self.modify_organization(realm_id, org_id, change, |_| Ok(RowChange::default()))?;
         let previous_mfa = before.config().mfa_required;
 
-        self.record_audit(
+        let mut updated = Made::new(()).and(self.record_audit(
             realm_id,
             None,
             AuditAction::OrgUpdated,
             "org",
             &org_id.as_uuid().to_string(),
-        )?;
+        ));
         if org.status() != OrganizationStatus::Active {
-            self.cut_off_owned_agents(realm_id, &AgentOwner::Organization(org_id.clone()))?;
+            let owner = AgentOwner::Organization(org_id.clone());
+            updated = updated.and(self.cut_off_owned_agents(realm_id, &owner));
         }
         let mfa = org.config().mfa_required;
         if mfa != previous_mfa {
@@ -248,16 +249,16 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                     new: mfa,
                 })),
             };
-            self.record_audit(
+            updated = updated.and(self.record_audit(
                 realm_id,
                 Some(&ctx),
                 AuditAction::MfaRequirementChanged,
                 "org",
                 &org_id.as_uuid().to_string(),
-            )?;
+            ));
         }
 
-        Ok(org)
+        updated.finish().map(|()| org)
     }
 
     fn delete_organization(
@@ -273,7 +274,8 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
 
         self.delete_org_invitations(realm_id, org_id)?;
         self.release_org_slug(realm_id, &org)?;
-        self.delete_owned_agents(realm_id, &AgentOwner::Organization(org_id.clone()))?;
+        let agents =
+            self.delete_owned_agents(realm_id, &AgentOwner::Organization(org_id.clone()))?;
 
         self.rbac
             .purge_org_roles_for_org(realm_id, org_id)
@@ -283,15 +285,16 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
 
         self.delete_org_row(realm_id, org_id)?;
 
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::OrgDeleted,
-            "org",
-            &org_id.as_uuid().to_string(),
-        )?;
-
-        Ok(())
+        agents
+            .and(self.record_audit(
+                realm_id,
+                None,
+                AuditAction::OrgDeleted,
+                "org",
+                &org_id.as_uuid().to_string(),
+            ))
+            .finish()
+            .map(drop)
     }
 
     fn list_organizations(
@@ -373,19 +376,21 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 Ok(rows)
             },
         )?;
-        self.record_member_changes(realm_id, org_id, &step)?;
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::OrgUpdated,
-            "org",
-            &org_id.as_uuid().to_string(),
-        )?;
-        Ok(if step.complete {
+        let stored = if step.complete {
             ScimMembersStored::All
         } else {
             ScimMembersStored::Part
-        })
+        };
+        Made::new(stored)
+            .and(self.record_member_changes(realm_id, org_id, &step))
+            .and(self.record_audit(
+                realm_id,
+                None,
+                AuditAction::OrgUpdated,
+                "org",
+                &org_id.as_uuid().to_string(),
+            ))
+            .finish()
     }
 
     fn create_organization(

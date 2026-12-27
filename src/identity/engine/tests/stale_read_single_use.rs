@@ -43,6 +43,10 @@ impl StickyReads {
 }
 
 impl StorageEngine for StickyReads {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         if let Some(old) = self.behind.lock().expect("behind").remove(key) {
             return Ok(Some(old));

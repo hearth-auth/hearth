@@ -1,17 +1,24 @@
 use hearth_test_support::common;
+use hearth_test_support::hooked_storage::HookedStorage;
+
+use std::sync::Arc;
 
 use base64::Engine as _;
 use secrecy::SecretString;
 use tempfile::NamedTempFile;
 
+use hearth::audit::EmbeddedAuditEngine;
 use hearth::backup::{
     BackupArchive, BackupError, BackupExporter, BackupImporter, BackupManifest, ExportOptions,
     ImportOptions, ImportReport, RestoreMode,
 };
 use hearth::core::{Clock, SystemClock};
 use hearth::core::{RealmId, UserId};
-use hearth::identity::{CleartextPassword, CreateUserRequest, SessionContext};
+use hearth::identity::{
+    CleartextPassword, CreateUserRequest, EmbeddedIdentityEngine, IdentityConfig, SessionContext,
+};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
+use hearth::storage::StorageEngine;
 
 const SYSTEM_SLUG: &str = "system";
 
@@ -1046,4 +1053,38 @@ async fn a_system_realm_restore_refuses_what_the_live_api_never_creates_there() 
         scim_mappings, 0,
         "no SCIM mapping lands in the system realm"
     );
+}
+
+#[tokio::test]
+async fn an_overwritten_operator_comes_back_when_the_event_of_the_removal_failed() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let sys = system_realm();
+    seed_operator(&h, "op@example.com", "Correct-Horse-1");
+    let archive = export(&h, std::slice::from_ref(&sys));
+
+    let storage = Arc::new(HookedStorage::new(h.storage_arc()));
+    let shared = || Arc::clone(&storage) as Arc<dyn StorageEngine>;
+    let audit = Arc::new(EmbeddedAuditEngine::new(shared(), h.clock_arc()));
+    let identity = EmbeddedIdentityEngine::with_rbac(
+        shared(),
+        h.clock_arc(),
+        IdentityConfig::default(),
+        h.rbac_arc(),
+        Arc::clone(&audit) as _,
+    );
+    let refused = Arc::clone(&storage);
+    storage.before_next_write("usr:id:", move || refused.refuse_next_write("audit:"));
+    let importer = BackupImporter::new(
+        Arc::new(identity.expect("engine")),
+        h.rbac_arc(),
+        audit,
+        h.webhooks_arc(),
+    );
+    let reader = BackupArchive::open(archive.path()).expect("open archive");
+    let report = importer
+        .import_realm(SYSTEM_SLUG, &reader, &opts(RestoreMode::Overwrite))
+        .expect("the event is late, and the account can be restored");
+    storage.assert_hook_ran();
+    assert_eq!(report.users.overwritten, 1);
+    assert!(password_ok(&h, "op@example.com", "Correct-Horse-1"));
 }

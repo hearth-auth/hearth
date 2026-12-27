@@ -46,6 +46,7 @@ pub use scan::{prefix_scan_end, ScanEntry};
 pub use sealed_file::{
     SealedFiles, SealedReader, SealedWriter, CHUNK_LEN as SEALED_CHUNK_LEN, RAFT_SNAPSHOT_DIR,
 };
+pub(crate) use write_trace::VainWait;
 pub use write_trace::WriteTrace;
 
 use crate::core::LockUnpoisoned;
@@ -73,6 +74,8 @@ pub trait StorageEngine: Send + Sync {
     fn serves_reads(&self) -> Result<(), StorageError> {
         Ok(())
     }
+
+    fn write_window(&self) -> std::time::Duration;
 
     fn put_node_local(
         &self,

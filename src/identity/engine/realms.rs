@@ -15,6 +15,7 @@ use crate::identity::types::{
     UpdateRealmRequest,
 };
 
+use super::access_cut::Made;
 use super::failed_sign_ins::{Account, Step};
 use super::realm_cascade::RunningDelete;
 use super::retired_keys::KeyFamily;
@@ -270,16 +271,19 @@ impl EmbeddedIdentityEngine {
             "realm",
             &realm_id.as_uuid().to_string(),
         )?;
-        self.audit_realm_mfa_change(realm_id, audit_ctx, previous_mfa, &realm)?;
+        let mut updated = Made::new((previous_status, realm));
+        let audited =
+            self.audit_realm_mfa_change(realm_id, audit_ctx, previous_mfa, &updated.change.1);
+        updated = updated.and(audited);
 
         if matches!(
             request.status,
             Some(RealmStatus::Suspended | RealmStatus::Archived | RealmStatus::DeletingInProgress)
         ) {
-            self.bulk_revoke_sessions(realm_id)?;
+            updated = updated.and(self.bulk_revoke_sessions(realm_id));
         }
 
-        Ok((previous_status, realm))
+        updated.finish()
     }
 }
 
@@ -511,7 +515,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
 
         if cascade_count > background_threshold {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                self.record_realm_deleted(realm_id)?;
+                self.record_realm_deletion_ahead(realm_id)?;
                 self.spawn_realm_cascade(
                     &handle,
                     realm_id,

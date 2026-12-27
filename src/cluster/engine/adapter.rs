@@ -156,6 +156,7 @@ pub(crate) fn cluster_to_storage_err(e: ClusterError) -> crate::storage::Storage
         | ClusterError::ForwardOutcomeUnknown { .. }
         | ClusterError::NotAppliedLocally { .. }
         | ClusterError::CutOffFromLog
+        | ClusterError::StoppedDuringWrite { .. }
         | ClusterError::MembershipOutcomeUnknown { .. } => {
             WriteTrace::note_write();
             StorageError::ClusterWriteOutcomeUnknown {
@@ -189,6 +190,10 @@ impl StorageEngine for ClusterStorageAdapter {
         } else {
             Err(cluster_to_storage_err(self.engine.reads_fenced()))
         }
+    }
+
+    fn write_window(&self) -> std::time::Duration {
+        self.engine.write_window()
     }
 
     fn put_node_local(

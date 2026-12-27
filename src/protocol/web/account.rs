@@ -795,14 +795,16 @@ pub async fn totp_disable(
         .disable_mfa(&session.realm_id, &session.user_id)
         .await
     {
-        Ok(()) | Err(IdentityError::MfaNotEnabled) => {
+        disabled @ (Ok(()) | Err(IdentityError::MfaNotEnabled)) => {
             let change = if proof == "recovery_code" {
                 SignInChange::TotpRemovedWithRecoveryCode
             } else {
                 SignInChange::TotpRemoved
             };
             mail_totp_change(&state, &session, change).await;
-            audit_mfa_event(&state, &session, "mfa_disable", Some(proof));
+            if disabled.is_ok() {
+                audit_mfa_event(&state, &session, "mfa_disable", Some(proof));
+            }
             sign_in_again(&state, &session, "totp_removed").await
         }
         Err(e) => {

@@ -18,6 +18,7 @@ use crate::identity::types::{
 
 use super::bulk_import::LiveImport;
 use super::retired_keys::KeyFamily;
+use super::user_write::AddressOfRemoved;
 use super::{control, EmbeddedIdentityEngine, RESTORE_PIPELINE_DEPTH};
 use crate::audit::AuditContext;
 
@@ -683,7 +684,8 @@ impl RecordEngine for EmbeddedIdentityEngine {
     }
 
     fn remove_moved_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
-        self.delete_user_impl(realm_id, user_id, None)
+        self.delete_user_impl(realm_id, user_id, AddressOfRemoved::Reserved, None)?
+            .finish()
     }
 
     fn remove_unfinished_copy(
@@ -691,25 +693,11 @@ impl RecordEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<(), IdentityError> {
-        let _ending = crate::storage::ending_access();
-        let reservation = match self.get_user(realm_id, user_id)? {
-            Some(user) => {
-                let key = keys::encode_email_reserved(user.email());
-                let before = self.storage.get(realm_id, &key);
-                Some((key, before.map_err(Self::storage_err)?))
-            }
-            None => None,
-        };
-        match self.delete_user_impl(realm_id, user_id, None) {
-            Ok(()) | Err(IdentityError::UserNotFound) => {}
-            Err(e) => return Err(e),
+        match self.delete_user_impl(realm_id, user_id, AddressOfRemoved::AsBefore, None) {
+            Ok(removed) => removed.finish(),
+            Err(IdentityError::UserNotFound) => Ok(()),
+            Err(e) => Err(e),
         }
-        match reservation {
-            Some((key, Some(before))) => self.storage.put(realm_id, &key, &before),
-            Some((key, None)) => self.storage.delete(realm_id, &key),
-            None => Ok(()),
-        }
-        .map_err(Self::storage_err)
     }
 
     fn import_mfa_factor(

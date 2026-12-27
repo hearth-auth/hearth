@@ -237,7 +237,11 @@ impl ClusterEngine {
             RaftError::APIError(ClientWriteError::ForwardToLeader(fwd)) => {
                 LocalProposal::NotLeader(fwd.leader_id)
             }
-            other => LocalProposal::Failed(ClusterError::Raft(other.to_string())),
+            RaftError::Fatal(e) => {
+                let reason = e.to_string();
+                LocalProposal::Failed(ClusterError::StoppedDuringWrite { reason })
+            }
+            RaftError::APIError(e) => LocalProposal::Failed(ClusterError::Raft(e.to_string())),
         })
     }
 
@@ -441,10 +445,10 @@ impl ClusterEngine {
                 log_index,
                 timeout_ms: u64::try_from(self.write_timeout.as_millis()).unwrap_or(u64::MAX),
             }),
-            Err(WaitError::ShuttingDown) => Err(ClusterError::Raft(
-                "this node's Raft core stopped while a forwarded write was being applied"
+            Err(WaitError::ShuttingDown) => Err(ClusterError::StoppedDuringWrite {
+                reason: "this node's Raft core stopped before it applied a write of the leader"
                     .to_string(),
-            )),
+            }),
         }
     }
 

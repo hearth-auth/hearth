@@ -641,6 +641,10 @@ impl KilledAfter<'_> {
 }
 
 impl StorageEngine for KilledAfter<'_> {
+    fn write_window(&self) -> std::time::Duration {
+        self.storage.write_window()
+    }
+
     fn get(&self, realm: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         self.storage.get(realm, key)
     }

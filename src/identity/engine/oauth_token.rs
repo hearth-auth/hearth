@@ -632,7 +632,7 @@ impl EmbeddedIdentityEngine {
                 client_id = %request.client_id,
                 "authorization code not spent; its session is ended"
             );
-            self.revoke_session(realm_id, session_id)?;
+            self.end_refused_session(realm_id, session_id);
         }
         if !written? {
             return Err(IdentityError::InvalidAuthorizationCode);
@@ -647,6 +647,16 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidAuthorizationCode);
         }
         Ok(())
+    }
+
+    pub(super) fn end_refused_session(&self, realm_id: &RealmId, session_id: &SessionId) {
+        if let Err(e) = self.revoke_session(realm_id, session_id) {
+            tracing::warn!(
+                error = %e,
+                session_id = %session_id.as_uuid(),
+                "the request was refused, but its session was not ended or the event of that is late"
+            );
+        }
     }
 
     fn end_reused_code_grant(

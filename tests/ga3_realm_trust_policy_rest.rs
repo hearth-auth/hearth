@@ -302,9 +302,11 @@ async fn a_bulk_disable_of_server_administrators_is_one_event_by_the_admin() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let (operator_id, token) = system_admin(&h);
     let (victim, _) = system_admin(&h);
-    let body = serde_json::json!({ "operation": "disable", "user_ids": [victim.as_uuid()] });
-    let (status, body) = rest(&h, "POST", &token, "/admin/users/bulk", Some(body)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    for id in [uuid::Uuid::new_v4(), *victim.as_uuid()] {
+        let body = serde_json::json!({ "operation": "disable", "user_ids": [id] });
+        let (status, body) = rest(&h, "POST", &token, "/admin/users/bulk", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
 
     let events = h
         .audit()

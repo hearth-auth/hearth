@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Fixed
+
+- **Cluster:** a change that was made keeps its audit event when the leader goes away in between. The node keeps the event on its disk and writes it once when a leader answers again, also after a restart. A late event holds the time of the change in `metadata.changed_at_micros`, and webhooks get it when it is written. **Breaking:** a rolling upgrade is not possible. Stop all nodes of the cluster, then start them all on this version.
+- **Cluster:** a write that waits while the leader stops answers `503` with `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN`. It answered `500`.
+- A change with several audit events, such as a new password that ends sessions or the removal of several members, is done in full and records all of them when one cannot be written.
+- A code or a session that is refused gets its own answer, such as `invalid_grant`, also when the audit event of the ended session cannot be written. It got a storage error.
+- A restore with `overwrite` puts an account back when the audit event of its removal cannot be written, and a connector that cannot be switched off no longer keeps the others on.
+- `token_issued`, `required_action_completed`, `required_action_auto_cleared` and the events of bulk operations are recorded only when the change was made. `audit_log_pruned` is recorded after the prune, with `deleted` and `complete`.
+
 ## [5.0.0] — 2026-12-26
 
 Version 5.0.0 changes many defaults and refuses more mistakes. Before you upgrade:

@@ -1239,6 +1239,10 @@ struct IncrementProbe {
 }
 
 impl StorageEngine for IncrementFault {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn accepts_writes(&self) -> bool {
         self.inner.accepts_writes()
     }
@@ -1674,6 +1678,10 @@ struct GatedReads {
 }
 
 impl StorageEngine for GatedReads {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn accepts_writes(&self) -> bool {
         self.inner.accepts_writes()
     }

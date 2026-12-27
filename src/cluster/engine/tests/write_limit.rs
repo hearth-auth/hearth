@@ -506,3 +506,16 @@ async fn a_write_may_reach_the_size_limit_and_one_byte_more_is_refused() {
     let stored = engine.get(&realm, b"key").await.unwrap();
     assert_eq!(stored.map(|v| v.len()), Some(largest));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_of_the_leader_that_a_stopping_node_did_not_apply_has_an_unknown_outcome() {
+    let dir = tempdir().unwrap();
+    let engine = super::bootstrap::clustered_node(dir.path(), 1, &[]).await;
+    let raft = engine.raft.clone().unwrap();
+    raft.shutdown().await.unwrap();
+    let applied = engine.await_applied(&raft, 1_000_000).await;
+    let class = applied
+        .map_err(super::super::adapter::cluster_to_storage_err)
+        .map_err(|e| e.retry_class());
+    assert_eq!(class, Err(Some(crate::storage::RetryClass::OutcomeUnknown)));
+}

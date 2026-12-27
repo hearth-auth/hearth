@@ -384,7 +384,9 @@ async fn record_totp_set_up(
         change,
     )
     .await;
-    clear_persisted_action(state, realm, user_id, RequiredAction::EnrollMfa).await;
+    if !clear_persisted_action(state, realm, user_id, RequiredAction::EnrollMfa).await {
+        return;
+    }
     crate::protocol::audit_log::record(
         state.audit.as_ref(),
         &CreateAuditEvent {

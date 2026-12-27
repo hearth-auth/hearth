@@ -9,7 +9,7 @@ use crate::identity::prelude::*;
 use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
-use super::access_cut::{Ending, RowChange};
+use super::access_cut::{Ending, Made, RowChange};
 use super::failed_sign_ins::{Account, Step};
 use super::{remaining_lockout, AuditGap, EmbeddedIdentityEngine};
 
@@ -308,7 +308,7 @@ impl EmbeddedIdentityEngine {
         (password, history_depth): (&CleartextPassword, usize),
         seen: PasswordRows,
         mut change: RowChange,
-    ) -> Result<Option<uuid::Uuid>, IdentityError> {
+    ) -> Result<Option<Made<uuid::Uuid>>, IdentityError> {
         let now = self.clock.now().as_micros();
         let credential_cfg = self.credential_config_for_realm(realm_id)?;
         let cred = credentials::hash_password(password, &credential_cfg, now)?;
@@ -350,14 +350,16 @@ impl EmbeddedIdentityEngine {
         };
         self.clear_attempts(realm_id, user_id);
 
-        self.record_audit(
+        let audited = self.record_audit(
             realm_id,
             None,
             AuditAction::CredentialSet,
             "credential",
             &user_id.as_uuid().to_string(),
-        )?;
-        Ok(Some(ended.access_generation))
+        );
+        Ok(Some(
+            ended.and(audited).map(|ended| ended.access_generation),
+        ))
     }
 
     fn replace_password(
@@ -368,7 +370,7 @@ impl EmbeddedIdentityEngine {
         new_password: &CleartextPassword,
         proved_under: Option<uuid::Uuid>,
     ) -> Result<uuid::Uuid, IdentityError> {
-        let access_generation = loop {
+        let changed = loop {
             let seen = self.password_rows(realm_id, user_id, proved_under)?;
             if !self.verify_password(realm_id, user_id, old_password)? {
                 return Err(IdentityError::InvalidCredential {
@@ -376,24 +378,24 @@ impl EmbeddedIdentityEngine {
                 });
             }
             let history_depth = self.vet_new_password(realm_id, user_id, new_password)?;
-            if let Some(generation) = self.store_vetted_password(
+            if let Some(changed) = self.store_vetted_password(
                 realm_id,
                 user_id,
                 (new_password, history_depth),
                 seen,
                 RowChange::default(),
             )? {
-                break generation;
+                break changed;
             }
         };
-        self.record_audit(
+        let audited = self.record_audit(
             realm_id,
             None,
             AuditAction::CredentialChanged,
             "credential",
             &user_id.as_uuid().to_string(),
-        )?;
-        Ok(access_generation)
+        );
+        changed.and(audited).finish()
     }
 
     fn write_password(
@@ -406,14 +408,14 @@ impl EmbeddedIdentityEngine {
         loop {
             let seen = self.password_rows(realm_id, user_id, proved_under)?;
             let history_depth = self.vet_new_password(realm_id, user_id, password)?;
-            if let Some(generation) = self.store_vetted_password(
+            if let Some(stored) = self.store_vetted_password(
                 realm_id,
                 user_id,
                 (password, history_depth),
                 seen,
                 RowChange::default(),
             )? {
-                return Ok(generation);
+                return stored.finish();
             }
         }
     }

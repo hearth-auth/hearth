@@ -246,7 +246,7 @@ impl EmbeddedIdentityEngine {
                 removed: &removal.kinds,
             })),
         };
-        self.record_audit(
+        self.record_audit_before_change(
             realm_id,
             Some(&ctx),
             AuditAction::CredentialChanged,

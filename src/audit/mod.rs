@@ -7,6 +7,7 @@ pub mod error;
 mod import;
 pub(crate) mod keys;
 pub mod off_thread;
+mod owed;
 mod pending;
 pub(crate) mod record;
 mod types;
@@ -18,6 +19,7 @@ pub use context::{Actor, AuditContext, AuditMetadata};
 pub use engine::{first_broken_link, ChainVerifier, EmbeddedAuditEngine};
 pub use error::AuditError;
 pub use import::AuditImportOutcome;
+pub use owed::{run_owed_audit_payer, OwedPayment, Recorded};
 pub use pending::AuditPendingWrite;
 pub(crate) use types::retention_cutoff;
 pub use types::{
@@ -35,6 +37,18 @@ pub trait AuditEngine: Send + Sync {
         None
     }
     fn append(&self, event: &CreateAuditEvent) -> Result<AuditEvent, AuditError>;
+
+    fn append_after_change(&self, event: &CreateAuditEvent) -> Result<Recorded, AuditError> {
+        self.append(event).map(Recorded::Written)
+    }
+
+    fn pay_owed(
+        &self,
+        _stopping: &dyn Fn() -> bool,
+        _paid: &mut dyn FnMut(&AuditEvent),
+    ) -> Result<OwedPayment, AuditError> {
+        Ok(OwedPayment::default())
+    }
 
     fn import_events(
         &self,

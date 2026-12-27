@@ -11,9 +11,9 @@ use crate::identity::prelude::*;
 use crate::identity::types::{ExternalIdChange, OrganizationRole, User};
 use crate::storage::Precondition;
 
-use super::access_cut::{Ending, RowChange};
+use super::access_cut::{Ending, Made, RowChange};
 use super::scim_ids::ScimSubject;
-use super::{audit_metadata, EmbeddedIdentityEngine};
+use super::{audit_metadata, AuditGap, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
     pub(super) fn record_federated_unlink(
@@ -30,7 +30,7 @@ impl EmbeddedIdentityEngine {
                 reason,
             })),
         };
-        self.record_audit(
+        self.record_audit_before_change(
             realm_id,
             Some(&ctx),
             AuditAction::FederationAccountUnlinked,
@@ -192,7 +192,8 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
     ) -> Result<usize, IdentityError> {
-        self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Remove)
+        self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Remove)?
+            .finish()
     }
 
     fn end_sessions_through(
@@ -200,32 +201,35 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
         links: LinksOfUsers,
-    ) -> Result<usize, IdentityError> {
+    ) -> Result<Made<usize>, IdentityError> {
         let removes = links == LinksOfUsers::Remove;
         let prefix = keys::encode_federation_ext_prefix_for_idp(idp_id);
         let entries = self
             .storage
             .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
             .map_err(Self::storage_err)?;
+        let mut ended = Made::new(entries.len());
         for entry in &entries {
             let owner = <[u8; 16]>::try_from(entry.value.as_slice()).ok();
             let owner = owner.map(|user| UserId::new(uuid::Uuid::from_bytes(user)));
             if let Some(user_id) = &owner {
-                self.end_access_with(realm_id, user_id, Ending::Through(idp_id), || {
-                    let mut change = RowChange::default();
-                    if removes {
-                        let forward = keys::encode_federation_ext_fwd_key(user_id, idp_id);
-                        change.deletes = vec![forward, entry.key.clone()];
-                    }
-                    Ok(change)
-                })?;
+                let of_user =
+                    self.end_access_with(realm_id, user_id, Ending::Through(idp_id), || {
+                        let mut change = RowChange::default();
+                        if removes {
+                            let forward = keys::encode_federation_ext_fwd_key(user_id, idp_id);
+                            change.deletes = vec![forward, entry.key.clone()];
+                        }
+                        Ok(change)
+                    })?;
+                ended = ended.and(of_user.finish().map(drop));
             } else if removes {
                 self.storage
                     .delete(realm_id, &entry.key)
                     .map_err(Self::storage_err)?;
             }
         }
-        Ok(entries.len())
+        Ok(ended)
     }
 
     fn holds_admin_permission(
@@ -260,13 +264,6 @@ impl FederationEngine for EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let key = keys::encode_idp_key(&config.id);
         let bytes = self.sealed_idp(&config.realm_id, &key, config)?;
-        self.record_audit(
-            &config.realm_id,
-            None,
-            AuditAction::FederationAccountLinked,
-            "idp",
-            &config.id.as_uuid().to_string(),
-        )?;
         let mut moved = false;
         loop {
             let unchanged = self.row_as_seen(&config.realm_id, key.clone())?;
@@ -287,6 +284,13 @@ impl FederationEngine for EmbeddedIdentityEngine {
                 break;
             }
         }
+        self.record_audit(
+            &config.realm_id,
+            None,
+            AuditAction::FederationAccountLinked,
+            "idp",
+            &config.id.as_uuid().to_string(),
+        )?;
         if moved {
             self.remove_idp_links(&config.realm_id, &config.id)?;
         }
@@ -336,14 +340,15 @@ impl FederationEngine for EmbeddedIdentityEngine {
         if self.get_idp(realm_id, idp_id)?.is_none() {
             return Ok(());
         }
-        self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Keep)?;
-        self.record_audit(
+        let ended = self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Keep)?;
+        self.record_audit_before_change(
             realm_id,
             None,
             AuditAction::FederationAccountUnlinked,
             "idp",
             &idp_id.as_uuid().to_string(),
-        )?;
+        )
+        .map_err(AuditGap::before_change)?;
         let key = keys::encode_idp_key(idp_id);
         loop {
             let unchanged = self.row_as_seen(realm_id, key.clone())?;
@@ -357,8 +362,10 @@ impl FederationEngine for EmbeddedIdentityEngine {
                 break;
             }
         }
-        self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Keep)?;
-        Ok(())
+        let late = self
+            .end_sessions_through(realm_id, idp_id, LinksOfUsers::Keep)
+            .and_then(Made::finish);
+        ended.map(drop).and(late.map(drop)).finish()
     }
 
     fn is_administrator(
@@ -508,7 +515,7 @@ impl FederationEngine for EmbeddedIdentityEngine {
         idp_id: &crate::core::IdpId,
     ) -> Result<(), IdentityError> {
         let _ending = crate::storage::ending_access();
-        self.end_access_with(realm_id, user_id, Ending::All, || {
+        let unlinked = self.end_access_with(realm_id, user_id, Ending::All, || {
             let forward = keys::encode_federation_ext_fwd_key(user_id, idp_id);
             let forward = self.row_as_seen(realm_id, forward)?;
             let held = forward.expected.as_deref();
@@ -528,14 +535,14 @@ impl FederationEngine for EmbeddedIdentityEngine {
                 ..RowChange::default()
             })
         })?;
-        self.record_audit(
+        let audited = self.record_audit(
             realm_id,
             None,
             AuditAction::FederationAccountUnlinked,
             "federation",
             &idp_id.as_uuid().to_string(),
-        )?;
-        Ok(())
+        );
+        unlinked.and(audited).finish().map(drop)
     }
 
     fn find_user_by_external_identity(

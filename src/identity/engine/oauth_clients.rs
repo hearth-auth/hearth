@@ -15,6 +15,7 @@ use crate::identity::tokens::{self, issued_client_id};
 use crate::identity::validation;
 use crate::storage::takes_away;
 
+use super::access_cut::Made;
 use super::{audit_metadata, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
@@ -382,19 +383,20 @@ impl EmbeddedIdentityEngine {
             .status
             .is_some_and(|s| s != ApplicationStatus::Active)
             && stored.status() == ApplicationStatus::Active;
+        let mut updated = Made::new(client);
         if archiving {
-            self.revoke_client_grants(realm_id, client_id)?;
+            updated = updated.and(self.revoke_client_grants(realm_id, client_id));
         }
 
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::ClientUpdated,
-            "client",
-            &client_id.as_uuid().to_string(),
-        )?;
-
-        Ok(client)
+        updated
+            .and(self.record_audit(
+                realm_id,
+                None,
+                AuditAction::ClientUpdated,
+                "client",
+                &client_id.as_uuid().to_string(),
+            ))
+            .finish()
     }
 
     fn apply_client_request(
@@ -574,7 +576,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         client_id: &crate::core::ClientId,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<Made<()>, IdentityError> {
         let key = keys::encode_oauth_client(client_id);
         self.storage
             .get(realm_id, &key)
@@ -585,6 +587,24 @@ impl EmbeddedIdentityEngine {
             .delete(realm_id, &key)
             .map_err(Self::storage_err)?;
 
+        crate::identity::client_auth::forget_client_secret(realm_id, client_id);
+        Ok(Made::new(())
+            .and(self.delete_consents_to(realm_id, client_id))
+            .and(self.revoke_client_grants(realm_id, client_id))
+            .and(self.record_audit(
+                realm_id,
+                None,
+                AuditAction::ClientDeleted,
+                "client",
+                &client_id.as_uuid().to_string(),
+            )))
+    }
+
+    fn delete_consents_to(
+        &self,
+        realm_id: &RealmId,
+        client_id: &crate::core::ClientId,
+    ) -> Result<(), IdentityError> {
         let consent_prefix = keys::oauth_consent_scan_prefix();
         let consent_end = keys::prefix_end(&consent_prefix);
         let consent_entries = self
@@ -602,15 +622,6 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        crate::identity::client_auth::forget_client_secret(realm_id, client_id);
-        self.revoke_client_grants(realm_id, client_id)?;
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::ClientDeleted,
-            "client",
-            &client_id.as_uuid().to_string(),
-        )?;
         Ok(())
     }
 }
@@ -919,7 +930,7 @@ impl ClientEngine for EmbeddedIdentityEngine {
             }
         }
 
-        self.remove_client(realm_id, client_id)
+        self.remove_client(realm_id, client_id)?.finish()
     }
 }
 

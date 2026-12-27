@@ -16,6 +16,11 @@ pub(crate) enum NotRemoved {
     Failed(RbacError),
 }
 
+pub(crate) struct DisabledInBulk {
+    pub(crate) results: Vec<BulkResult<()>>,
+    pub(crate) lacks_its_event: bool,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Operators<'a> {
     pub(crate) identity: &'a IdentityFacade,
@@ -100,24 +105,32 @@ impl Operators<'_> {
     pub(crate) async fn disable_users(
         &self,
         user_ids: &[UserId],
-    ) -> Result<Vec<BulkResult<()>>, IdentityError> {
+    ) -> Result<DisabledInBulk, IdentityError> {
         if !self.guarded() {
-            return self
-                .identity
-                .bulk_disable_users(self.realm_id, user_ids)
-                .await;
+            let results = self.identity.bulk_disable_users(self.realm_id, user_ids);
+            return Ok(DisabledInBulk {
+                results: results.await?,
+                lacks_its_event: false,
+            });
         }
         let req = UpdateUserRequest {
             status: Some(UserStatus::Disabled),
             ..UpdateUserRequest::default()
         };
         let mut results = Vec::with_capacity(user_ids.len());
+        let mut any_disabled = false;
         for (index, user_id) in user_ids.iter().enumerate() {
             let result = self.update_user(user_id, &req).await;
-            let result = result.map(|_| ()).map_err(|e| e.to_string());
+            any_disabled |= result
+                .as_ref()
+                .map_or_else(IdentityError::change_is_done, |_| true);
+            let result = result.map(drop).map_err(|e| e.to_string());
             results.push(BulkResult { index, result });
         }
-        Ok(results)
+        Ok(DisabledInBulk {
+            results,
+            lacks_its_event: any_disabled,
+        })
     }
 
     pub(crate) fn guarded(&self) -> bool {

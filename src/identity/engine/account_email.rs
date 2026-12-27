@@ -307,7 +307,8 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         origin: VerificationOrigin,
     ) -> Result<UserId, IdentityError> {
         let link = self.open_verification_link(realm_id, token)?;
-        self.activate_through_link(realm_id, link, &Proof::Opened(origin))
+        self.activate_through_link(realm_id, link, &Proof::Opened(origin))?
+            .finish()
     }
 
     fn verification_asks_for_password(
@@ -446,7 +447,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::EmailChangeTokenInvalid);
         }
 
-        let (_, user) = self
+        let changed = self
             .modify_user_and(
                 realm_id,
                 &user_id,
@@ -476,13 +477,14 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
 
         let _ = self.storage.delete(realm_id, &key);
 
-        self.record_audit(
+        let audited = self.record_audit(
             realm_id,
             None,
             AuditAction::EmailChangeConfirmed,
             "user",
             &user_id.as_uuid().to_string(),
-        )?;
+        );
+        let (_, user) = changed.and(audited).finish()?;
 
         Ok(ChangedEmail {
             user,

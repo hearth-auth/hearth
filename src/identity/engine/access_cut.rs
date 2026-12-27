@@ -18,6 +18,67 @@ pub(super) struct AccessEnded {
     pub(super) access_generation: Uuid,
 }
 
+#[must_use]
+pub(super) struct Made<T> {
+    pub(super) change: T,
+    after: Result<(), IdentityError>,
+}
+
+impl<T> Made<T> {
+    pub(super) fn new(change: T) -> Self {
+        Self {
+            change,
+            after: Ok(()),
+        }
+    }
+
+    pub(super) fn and<E: Into<IdentityError>>(mut self, next: Result<(), E>) -> Self {
+        self.after = worse_of(self.after, next.map_err(Into::into));
+        self
+    }
+
+    pub(super) fn map<U>(self, to: impl FnOnce(T) -> U) -> Made<U> {
+        Made {
+            change: to(self.change),
+            after: self.after,
+        }
+    }
+
+    pub(super) fn finish(self) -> Result<T, IdentityError> {
+        self.after.map(|()| self.change)
+    }
+
+    pub(super) fn answer(self) -> Result<T, IdentityError> {
+        self.finish().map_err(IdentityError::after_change)
+    }
+}
+
+fn worse_of(
+    first: Result<(), IdentityError>,
+    next: Result<(), IdentityError>,
+) -> Result<(), IdentityError> {
+    let (told, dropped) = match (first, next) {
+        (Err(first), Err(next)) if first.change_is_done() && !next.change_is_done() => {
+            (next, first)
+        }
+        (Err(first), Err(next)) => (first, next),
+        (first, next) => return first.and(next),
+    };
+    if dropped.change_is_done() {
+        tracing::debug!(error = %dropped, "another audit event of the same change failed");
+    } else {
+        tracing::warn!(error = %dropped, "another step of the same change failed");
+    }
+    Err(told)
+}
+
+impl Made<LogoutTargets> {
+    fn add(&mut self, other: Self) {
+        self.change.add(other.change);
+        self.after = worse_of(std::mem::replace(&mut self.after, Ok(())), other.after);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Ending<'a> {
     All,
@@ -114,10 +175,10 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         ending: Ending<'_>,
         change: impl Fn() -> Result<RowChange, IdentityError>,
-    ) -> Result<u32, IdentityError> {
+    ) -> Result<Made<u32>, IdentityError> {
         loop {
             if let Some(ended) = self.write_and_end_access(realm_id, user_id, ending, &change()?)? {
-                return Ok(ended.sessions);
+                return Ok(ended.map(|ended| ended.sessions));
             }
         }
     }
@@ -128,7 +189,7 @@ impl EmbeddedIdentityEngine {
         user_id: &UserId,
         ending: Ending<'_>,
         change: &RowChange,
-    ) -> Result<Option<AccessEnded>, IdentityError> {
+    ) -> Result<Option<Made<AccessEnded>>, IdentityError> {
         for round in 0..=ROUNDS_AGAINST_NEW_SESSIONS {
             let last = round == ROUNDS_AGAINST_NEW_SESSIONS;
             let latest = if last {
@@ -138,12 +199,18 @@ impl EmbeddedIdentityEngine {
             };
             if let Some(mut ended) = self.cut_access(realm_id, user_id, ending, change, latest)? {
                 if last {
-                    let late = self.live_sessions_of(realm_id, user_id, ending)?;
-                    self.end_sessions(realm_id, &late)?;
-                    ended.sessions = ended.sessions.saturating_add(count_of(&late));
+                    let late = self
+                        .live_sessions_of(realm_id, user_id, ending)
+                        .and_then(|late| {
+                            let told = self.end_sessions(realm_id, &late)?;
+                            ended.change.sessions =
+                                ended.change.sessions.saturating_add(count_of(&late));
+                            told.finish().map(drop)
+                        });
+                    ended = ended.and(late);
                 }
-                self.audit_ended_sessions(realm_id, user_id, ended.sessions)?;
-                return Ok(Some(ended));
+                let audited = self.audit_ended_sessions(realm_id, user_id, ended.change.sessions);
+                return Ok(Some(ended.and(audited)));
             }
             if !self.still_hold(realm_id, &change.conditions)? {
                 break;
@@ -159,7 +226,7 @@ impl EmbeddedIdentityEngine {
         ending: Ending<'_>,
         change: &RowChange,
         latest: Option<Precondition>,
-    ) -> Result<Option<AccessEnded>, IdentityError> {
+    ) -> Result<Option<Made<AccessEnded>>, IdentityError> {
         let mut change = change.clone();
         change.conditions.extend(latest);
         let (_, [realm_row, _]) = self.access_generation_rows(realm_id, user_id)?;
@@ -183,15 +250,12 @@ impl EmbeddedIdentityEngine {
             ]);
         }
 
-        if self
-            .write_and_end_sessions(realm_id, sessions, change)?
-            .is_none()
-        {
-            return Ok(None);
-        }
-        Ok(Some(AccessEnded {
-            sessions: count,
-            access_generation: combined(generation_in(&realm_row), of_user),
+        let ended = self.write_and_end_sessions(realm_id, sessions, change)?;
+        Ok(ended.map(|ended| {
+            ended.map(|_| AccessEnded {
+                sessions: count,
+                access_generation: combined(generation_in(&realm_row), of_user),
+            })
         }))
     }
 
@@ -200,7 +264,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         mut sessions: Vec<Session>,
         mut change: RowChange,
-    ) -> Result<Option<LogoutTargets>, IdentityError> {
+    ) -> Result<Option<Made<LogoutTargets>>, IdentityError> {
         let surplus = sessions.split_off(sessions.len().min(SESSIONS_PER_WRITE));
         let mut told = self.end_sessions(realm_id, &surplus)?;
         Self::stage_ended_sessions(&sessions, &mut change)?;
@@ -209,9 +273,12 @@ impl EmbeddedIdentityEngine {
             self.forget_cached_sessions(realm_id, &sessions);
         }
         if !written? {
-            return Ok(None);
+            return match told.finish() {
+                Err(e) if !e.change_is_done() => Err(e),
+                _ => Ok(None),
+            };
         }
-        told.add(self.after_sessions_ended(realm_id, &sessions)?);
+        told.add(self.after_sessions_ended(realm_id, &sessions));
         Ok(Some(told))
     }
 
@@ -219,8 +286,8 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         sessions: &[Session],
-    ) -> Result<LogoutTargets, IdentityError> {
-        let mut told = LogoutTargets::default();
+    ) -> Result<Made<LogoutTargets>, IdentityError> {
+        let mut told = Made::new(LogoutTargets::default());
         for some in sessions.chunks(SESSIONS_PER_WRITE) {
             let mut rows = RowChange::default();
             Self::stage_ended_sessions(some, &mut rows)?;
@@ -230,7 +297,7 @@ impl EmbeddedIdentityEngine {
                 .map_err(Self::storage_err);
             self.forget_cached_sessions(realm_id, some);
             written?;
-            told.add(self.after_sessions_ended(realm_id, some)?);
+            told.add(self.after_sessions_ended(realm_id, some));
         }
         Ok(told)
     }
@@ -311,15 +378,46 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         sessions: &[Session],
-    ) -> Result<LogoutTargets, IdentityError> {
-        let mut told = LogoutTargets::default();
-        let mut ended = Ok(());
+    ) -> Made<LogoutTargets> {
+        let mut told = Made::new(LogoutTargets::default());
         for session in sessions {
-            ended = ended.and(self.after_session_revoked(realm_id, session));
+            told = told.and(self.after_session_revoked(realm_id, session));
             if !session.is_revoked() {
-                told.add(self.tell_clients_of_logout(realm_id, session.id(), session.user_id()));
+                let targets =
+                    self.tell_clients_of_logout(realm_id, session.id(), session.user_id());
+                told.change.add(targets);
             }
         }
-        ended.map(|()| told)
+        told
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::StorageError;
+
+    #[test]
+    fn a_step_that_failed_is_told_before_an_event_that_is_late() {
+        let late = || Err(IdentityError::from(StorageError::DiskFull).after_change());
+        let undone = || Err(IdentityError::from(StorageError::InvalidRange));
+        let told = |made: Made<LogoutTargets>| match made.finish() {
+            Err(IdentityError::Storage(e)) => e.to_string(),
+            other => panic!("{other:?}"),
+        };
+        let new = || Made::new(LogoutTargets::default());
+        let added = |mut first: Made<LogoutTargets>, next| {
+            first.add(next);
+            first
+        };
+        let expected = StorageError::InvalidRange.to_string();
+        for made in [
+            new().and::<IdentityError>(late()).and(undone()),
+            new().and::<IdentityError>(undone()).and(late()),
+            added(new().and(late()), new().and(undone())),
+            added(new().and(undone()), new().and(late())),
+        ] {
+            assert_eq!(told(made), expected);
+        }
     }
 }

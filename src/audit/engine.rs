@@ -19,8 +19,10 @@ use super::AuditEngine;
 mod append;
 mod chain_order;
 mod import_stream;
+mod owed;
 mod together;
 
+use append::NewEvent;
 use import_stream::ImportChunk;
 
 const GENESIS_HASH: &str = "genesis";
@@ -134,6 +136,7 @@ pub struct EmbeddedAuditEngine {
     hmac_key_cache: Mutex<HashMap<RealmId, [u8; 32]>>,
     known_realms_only: bool,
     system_retention_days: Option<u32>,
+    owed: owed::OwedRows,
 }
 
 fn lock_off_worker(
@@ -162,6 +165,7 @@ impl EmbeddedAuditEngine {
             hmac_key_cache: Mutex::new(HashMap::new()),
             known_realms_only: false,
             system_retention_days: None,
+            owed: owed::OwedRows::default(),
         }
     }
 
@@ -568,11 +572,22 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn append(&self, request: &CreateAuditEvent) -> Result<AuditEvent, AuditError> {
-        let _ending = request
-            .action
-            .is_a_removal()
-            .then(crate::storage::ending_access);
-        self.settle(self.with_pending_append(request, RowWrite::default())?)
+        self.append_new(&NewEvent::of(request))
+    }
+
+    fn append_after_change(
+        &self,
+        request: &CreateAuditEvent,
+    ) -> Result<super::Recorded, AuditError> {
+        self.append_or_owe(request)
+    }
+
+    fn pay_owed(
+        &self,
+        stopping: &dyn Fn() -> bool,
+        paid: &mut dyn FnMut(&AuditEvent),
+    ) -> Result<super::OwedPayment, AuditError> {
+        self.pay_owed_rows(stopping, paid)
     }
 
     fn with_pending_append(
@@ -580,11 +595,7 @@ impl AuditEngine for EmbeddedAuditEngine {
         request: &CreateAuditEvent,
         rows: RowWrite<'_>,
     ) -> Result<super::AuditPendingWrite, AuditError> {
-        let request = super::acting::attribute(request.clone());
-        if self.known_realms_only && !self.realm_is_known(&request.realm_id)? {
-            return Err(AuditError::UnknownRealm);
-        }
-        self.append_in_cluster(&request, rows)
+        self.pending_new(&NewEvent::of(request), rows)
     }
 
     fn export_chain_material(
@@ -790,6 +801,26 @@ impl AuditEngine for EmbeddedAuditEngine {
 }
 
 impl EmbeddedAuditEngine {
+    fn append_new(&self, new: &NewEvent) -> Result<AuditEvent, AuditError> {
+        let _ending = new
+            .request
+            .action
+            .is_a_removal()
+            .then(crate::storage::ending_access);
+        self.settle(self.pending_new(new, RowWrite::default())?)
+    }
+
+    fn pending_new(
+        &self,
+        new: &NewEvent,
+        rows: RowWrite<'_>,
+    ) -> Result<super::AuditPendingWrite, AuditError> {
+        if self.known_realms_only && !self.realm_is_known(&new.request.realm_id)? {
+            return Err(AuditError::UnknownRealm);
+        }
+        self.append_in_cluster(new, rows)
+    }
+
     fn event_matches_metadata_filters(event: &AuditEvent, query: &AuditQuery) -> bool {
         if let Some(ref agent_id) = query.agent_id {
             let found = event

@@ -293,20 +293,21 @@ pub async fn passkey_complete(
         crate::identity::email::SignInChange::Passkey,
     )
     .await;
-    clear_persisted_action(&state, &realm, &user_id, RequiredAction::EnrollMfa).await;
-    crate::protocol::audit_log::record(
-        state.audit.as_ref(),
-        &CreateAuditEvent {
-            realm_id: realm.clone(),
-            actor: user_id.as_uuid().to_string(),
-            action: AuditAction::RequiredActionCompleted,
-            resource_type: "user".to_string(),
-            resource_id: user_id.as_uuid().to_string(),
-            metadata: Some(crate::audit::AuditMetadata::of(
-                &serde_json::json!({ "action_type": "ENROLL_MFA", "factor": "passkey" }),
-            )),
-        },
-    );
+    if clear_persisted_action(&state, &realm, &user_id, RequiredAction::EnrollMfa).await {
+        crate::protocol::audit_log::record(
+            state.audit.as_ref(),
+            &CreateAuditEvent {
+                realm_id: realm.clone(),
+                actor: user_id.as_uuid().to_string(),
+                action: AuditAction::RequiredActionCompleted,
+                resource_type: "user".to_string(),
+                resource_id: user_id.as_uuid().to_string(),
+                metadata: Some(crate::audit::AuditMetadata::of(
+                    &serde_json::json!({ "action_type": "ENROLL_MFA", "factor": "passkey" }),
+                )),
+            },
+        );
+    }
 
     let secure = state.is_secure_request(&headers);
     claims.record_verified_passkey();

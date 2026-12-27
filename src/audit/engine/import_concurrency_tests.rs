@@ -39,6 +39,10 @@ impl ParkingStorage {
 }
 
 impl StorageEngine for ParkingStorage {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn enqueue_write_batch_if(
         &self,
         realm_id: &RealmId,

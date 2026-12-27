@@ -19,6 +19,10 @@ impl GatedStorage {
 }
 
 impl StorageEngine for GatedStorage {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn serves_reads(&self) -> Result<(), StorageError> {
         if self.open.load(Ordering::SeqCst) {
             Ok(())

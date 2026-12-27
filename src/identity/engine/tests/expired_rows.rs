@@ -548,6 +548,10 @@ fn an_old_signing_key_goes_after_its_grace_period_and_stays_marked() {
 struct Follower(Arc<dyn StorageEngine>);
 
 impl StorageEngine for Follower {
+    fn write_window(&self) -> std::time::Duration {
+        self.0.write_window()
+    }
+
     fn accepts_writes(&self) -> bool {
         false
     }
@@ -877,6 +881,10 @@ struct ReissuedDuringTheSweep {
 }
 
 impl StorageEngine for ReissuedDuringTheSweep {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn get(&self, realm: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         self.inner.get(realm, key)
     }

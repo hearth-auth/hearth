@@ -1,5 +1,5 @@
 use super::*;
-use crate::audit::{AuditAction, AuditEngine};
+use crate::audit::{AuditAction, AuditEngine, CreateAuditEvent};
 use crate::cluster::{ClusterEngine, ClusterStorageAdapter};
 use crate::core::{Clock, SystemClock, Timestamp};
 use crate::storage::{
@@ -18,14 +18,14 @@ fn engine() -> (tempfile::TempDir, Arc<EmbeddedAuditEngine>, RealmId) {
 fn claiming(realm: &RealmId, key: &str, resource: &str) -> Waiting {
     Waiting {
         bytes: 0,
-        request: CreateAuditEvent {
+        new: NewEvent::of(&CreateAuditEvent {
             realm_id: realm.clone(),
             actor: "system".to_string(),
             action: AuditAction::TokenRefreshed,
             resource_type: "token".to_string(),
             resource_id: resource.to_string(),
             metadata: None,
-        },
+        }),
         conditions: vec![Precondition::absent(key.as_bytes().to_vec())],
         puts: vec![(key.as_bytes().to_vec(), resource.as_bytes().to_vec())],
         deletes: Vec::new(),
@@ -113,7 +113,7 @@ fn claims_from_many_threads_are_won_once() {
                 let (engine, realm) = (&engine, &realm);
                 scope.spawn(move || {
                     let write = claiming(realm, "one", &n.to_string());
-                    let answer = engine.append_together(&write.request, write.rows());
+                    let answer = engine.append_together(&write.new, write.rows());
                     match answer {
                         Ok(_) => 1,
                         Err(AuditError::WriteRefused) => 0,
@@ -147,7 +147,7 @@ fn a_waiter_that_goes_away_passes_its_turn_on() {
     let waiting: Vec<String> = turn
         .take_batch()
         .into_iter()
-        .map(|write| write.request.resource_id)
+        .map(|write| write.new.request.resource_id)
         .collect();
     assert_eq!(waiting, ["next"]);
     drop(turn);
@@ -158,8 +158,8 @@ fn a_waiter_that_goes_away_passes_its_turn_on() {
 #[test]
 fn a_writer_that_panics_in_its_turn_does_not_stop_the_chain() {
     let (_dir, engine, realm) = engine();
-    let request = |resource: &str| claiming(&realm, "unused", resource).request;
-    engine.append(&request("before")).expect("append");
+    let request = |resource: &str| claiming(&realm, "unused", resource).new;
+    engine.append(&request("before").request).expect("append");
     let mut panics = engine.wait_for_turn(&request("lost"), RowWrite::default(), false, None);
     let mut in_its_batch =
         engine.wait_for_turn(&request("lost too"), RowWrite::default(), false, None);
@@ -193,7 +193,7 @@ fn a_writer_that_panics_in_its_turn_does_not_stop_the_chain() {
     let answer = engine.write_waiting(turn, &realm);
     let answer = engine.finish(answer, &request("next"), RowWrite::default(), None);
     assert_eq!(answer.expect("the next event").resource_id, "next");
-    engine.append(&request("after")).expect("append");
+    engine.append(&request("after").request).expect("append");
     assert_eq!(engine.count_events(&realm).expect("count"), 3);
     assert!(engine.verify_integrity(&realm, None, None).expect("verify"));
 }
@@ -208,7 +208,7 @@ fn one_entry_holds_a_limited_number_of_bytes_and_events() {
         write
     };
     let mut large_event = claiming(&realm, "b", "large");
-    large_event.request.resource_id = "x".repeat(MAX_BYTES_PER_ENTRY / 2 + 1);
+    large_event.new.request.resource_id = "x".repeat(MAX_BYTES_PER_ENTRY / 2 + 1);
     let mut first = queue.join(big("a"));
     let mut second = queue.join(large_event);
     let _rest: Vec<_> = (0..=MAX_EVENTS_PER_ENTRY)
@@ -238,12 +238,12 @@ fn an_event_that_waited_while_its_realm_was_deleted_is_not_written() {
         .expect("realm");
     let write = claiming(&realm, "a", "in time");
     engine
-        .append_together(&write.request, write.rows())
+        .append_together(&write.new, write.rows())
         .expect("event of a realm that exists");
 
-    let turn = engine.wait_for_turn(&write.request, RowWrite::default(), false, None);
+    let turn = engine.wait_for_turn(&write.new, RowWrite::default(), false, None);
     let late = claiming(&realm, "b", "late");
-    let mut waiting = engine.wait_for_turn(&late.request, late.rows(), false, None);
+    let mut waiting = engine.wait_for_turn(&late.new, late.rows(), false, None);
     let rows = engine.storage.scan(&realm, &[], &[0xff; 8]).expect("scan");
     let keys: Vec<Vec<u8>> = rows.into_iter().map(|row| row.key).collect();
     engine
@@ -278,13 +278,11 @@ fn a_full_entry_stays_below_the_limit_of_one_cluster_write() {
     let odd = "\u{1}".repeat(64);
     for many in [0, 1, 40, 400] {
         let mut write = claiming(&realm, "k", &odd);
-        write.request.actor = odd.repeat(many);
-        write.request.metadata = Some(crate::audit::AuditMetadata::of(&odd.repeat(many)));
+        write.new.request.actor = odd.repeat(many);
+        write.new.request.metadata = Some(crate::audit::AuditMetadata::of(&odd.repeat(many)));
         write.puts = vec![(b"k".to_vec(), Vec::new()); many];
         write.conditions = vec![Precondition::absent(b"k".to_vec()); many];
-        let staged = engine
-            .stage(&write.request, &hmac_key, &head)
-            .expect("stage");
+        let staged = engine.stage(&write.new, &hmac_key, &head).expect("stage");
         let counted = entry_bytes(&write);
         write.puts.extend(staged.event_rows);
         let stored = crate::cluster::RaftCommand::WriteBatchIf {
@@ -389,7 +387,7 @@ fn a_full_disk_takes_only_the_removals_that_share_an_entry() {
         let engine = EmbeddedAuditEngine::new(storage, Arc::clone(&clock) as Arc<dyn Clock>);
         let realm = RealmId::generate();
         let first = claiming(&realm, "a", "first");
-        engine.append(&first.request).expect("with free space");
+        engine.append(&first.new.request).expect("with free space");
         fs.set_space(ALMOST_FULL);
         clock.advance(1_000_000);
 
@@ -399,7 +397,7 @@ fn a_full_disk_takes_only_the_removals_that_share_an_entry() {
         ];
         let [mut leads, mut follows] = [0, 1].map(|n: usize| {
             let (write, removal) = &writes[n];
-            engine.wait_for_turn(&write.request, write.rows(), *removal, None)
+            engine.wait_for_turn(&write.new, write.rows(), *removal, None)
         });
         let Ok(Message::YourTurn(turn)) = leads.try_recv() else {
             panic!("the first one writes for both");
@@ -410,9 +408,9 @@ fn a_full_disk_takes_only_the_removals_that_share_an_entry() {
         };
         for (answer, (write, removal)) in [own, other].into_iter().zip(&writes) {
             let ended = with_ending_access(*removal, || {
-                engine.finish(answer, &write.request, write.rows(), None)
+                engine.finish(answer, &write.new, write.rows(), None)
             });
-            let name = &write.request.resource_id;
+            let name = &write.new.request.resource_id;
             match ended.map_err(AuditError::into_storage) {
                 Ok(_) => assert!(removal, "{name}: only a removal fits"),
                 Err(StorageError::DiskFull) => assert!(!removal, "{name}: a removal fits"),
@@ -421,7 +419,7 @@ fn a_full_disk_takes_only_the_removals_that_share_an_entry() {
         }
         let of = |action| CreateAuditEvent {
             action,
-            ..first.request.clone()
+            ..first.new.request.clone()
         };
         let removal = engine.append(&of(AuditAction::SessionRevoked));
         removal.expect("a removal fits");

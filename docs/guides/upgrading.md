@@ -808,9 +808,9 @@ new version before you upgrade. New refusals:
 
 ## Cluster upgrades
 
-Cluster mode is experimental. A release that changes the Raft log format or the peer transport
-needs a full-cluster restart, not a rolling upgrade: an older and a newer node cannot exchange
-Raft messages. The `CHANGELOG.md` entry of such a release says so. Before a full-cluster
+Cluster mode is experimental. A release that changes the Raft log format, the peer transport or
+the messages between nodes needs a full-cluster restart, not a rolling upgrade: an older and a
+newer node cannot work together. The `CHANGELOG.md` entry of such a release says so. Before a full-cluster
 restart, copy each node's whole data directory (including `raft.db`) aside, so that you can roll
 back.
 

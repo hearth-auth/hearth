@@ -19,6 +19,7 @@ use crate::rbac::tool_permissions::{
     allows, evaluate_tool_access, permissions_of_both, ToolAccessDecision,
 };
 
+use super::access_cut::Made;
 use super::scope_grant::parse_org_claim;
 use super::EmbeddedIdentityEngine;
 
@@ -123,10 +124,11 @@ impl EmbeddedIdentityEngine {
             }
         }
 
+        let mut revoked = Made::new(());
         match claims.token_type.as_str() {
             "access" | "id_token" => {
                 if claims.sid != "none" && claims.act.is_none() {
-                    self.end_session_of(realm_id, &claims)?;
+                    revoked = self.end_session_of(realm_id, &claims)?;
                 } else if let Some(ref jti) = claims.jti {
                     let jti_key = keys::encode_revoked_jti(jti);
                     self.storage
@@ -140,36 +142,36 @@ impl EmbeddedIdentityEngine {
                     self.revoke_family(realm_id, fid)?;
                 }
                 if claims.sid != "none" {
-                    self.end_session_of(realm_id, &claims)?;
+                    revoked = self.end_session_of(realm_id, &claims)?;
                 }
             }
             _ => {}
         }
 
         let token_ref = Self::audit_token_reference(&claims, &request.token);
-        self.record_audit(
+        let audited = self.record_audit(
             realm_id,
             None,
             AuditAction::SessionRevoked,
             "token",
             &token_ref,
-        )?;
-
-        Ok(())
+        );
+        revoked.and(audited).finish()
     }
 
     fn end_session_of(
         &self,
         realm_id: &RealmId,
         claims: &TokenClaims,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<Made<()>, IdentityError> {
         let sid = claims.sid.strip_prefix("session_").unwrap_or(&claims.sid);
         let Ok(uuid) = uuid::Uuid::parse_str(sid) else {
-            return Ok(());
+            return Ok(Made::new(()));
         };
         let session_id = SessionId::new(uuid);
-        match self.revoke_session(realm_id, &session_id) {
-            Ok(()) | Err(IdentityError::SessionNotFound) => Ok(()),
+        match self.make_session_end(realm_id, &session_id) {
+            Ok(ended) => Ok(ended.map(drop)),
+            Err(IdentityError::SessionNotFound) => Ok(Made::new(())),
             Err(e) => Err(e),
         }
     }

@@ -286,7 +286,7 @@ impl EmbeddedIdentityEngine {
             Some(session.id()),
             address,
         );
-        self.revoke_session(realm_id, session.id())?;
+        self.end_refused_session(realm_id, session.id());
         Err(IdentityError::Unauthorized)
     }
 }

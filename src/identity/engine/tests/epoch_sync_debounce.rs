@@ -32,6 +32,10 @@ impl EpochReadCountingStorage {
 }
 
 impl StorageEngine for EpochReadCountingStorage {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         if is_epoch_row(key) {
             self.epoch_reads.fetch_add(1, Ordering::SeqCst);

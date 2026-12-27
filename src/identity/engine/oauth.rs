@@ -15,6 +15,7 @@ use crate::identity::types::{
 };
 use crate::rbac::{ScopeMode, ScopeRequest};
 
+use super::access_cut::Made;
 use super::AuditGap;
 use super::EmbeddedIdentityEngine;
 use super::{audience_cutoff_hash_hex, AUDIENCE_CUTOFF_HASH_HEX_LEN, AUDIENCE_TOKEN_CUTOFF_PREFIX};
@@ -314,7 +315,7 @@ impl EmbeddedIdentityEngine {
         self.drop_unused_codes(realm_id, user_id, client_id)?;
 
         let prefix = keys::grant_family_scan_prefix();
-        let mut ended = 0usize;
+        let mut ended = Made::new(0usize);
         for entry in self
             .storage
             .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
@@ -334,13 +335,13 @@ impl EmbeddedIdentityEngine {
                 }
             }
             if self.revoke_family(realm_id, &family.family_id)? {
-                ended += 1;
+                ended.change += 1;
             }
             if session.is_some_and(|s| !s.is_revoked()) {
-                self.revoke_session(realm_id, &family.session_id)?;
+                ended = ended.and(self.revoke_session(realm_id, &family.session_id));
             }
         }
-        Ok(ended)
+        ended.finish()
     }
 
     fn drop_unused_codes(
@@ -428,26 +429,24 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Vec<BulkResult<User>>, IdentityError> {
         let count = requests.len();
         let mut results = Vec::with_capacity(count);
+        let mut any_created = false;
         for (index, request) in requests.iter().enumerate() {
-            let result = match self.create_user(realm_id, request) {
-                Ok(user) => BulkResult {
-                    index,
-                    result: Ok(user),
-                },
-                Err(e) => BulkResult {
-                    index,
-                    result: Err(e.to_string()),
-                },
-            };
-            results.push(result);
+            let result = self.create_user(realm_id, request);
+            any_created |= result
+                .as_ref()
+                .map_or_else(IdentityError::change_is_done, |_| true);
+            let result = result.map_err(|e| e.to_string());
+            results.push(BulkResult { index, result });
         }
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::BulkUsersCreated,
-            "user",
-            &count.to_string(),
-        )?;
+        if any_created {
+            self.record_audit(
+                realm_id,
+                None,
+                AuditAction::BulkUsersCreated,
+                "user",
+                &count.to_string(),
+            )?;
+        }
         Ok(results)
     }
 
@@ -458,34 +457,31 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Vec<BulkResult<()>>, IdentityError> {
         let _ending = crate::storage::ending_access();
         let count = user_ids.len();
+        let disable = UpdateUserRequest {
+            status: Some(UserStatus::Disabled),
+            ..UpdateUserRequest::default()
+        };
         let mut results = Vec::with_capacity(count);
+        let mut any_disabled = false;
         for (index, user_id) in user_ids.iter().enumerate() {
-            let result = match self.update_user(
-                realm_id,
-                user_id,
-                &UpdateUserRequest {
-                    status: Some(UserStatus::Disabled),
-                    ..UpdateUserRequest::default()
-                },
-            ) {
-                Ok(_) => BulkResult {
-                    index,
-                    result: Ok(()),
-                },
-                Err(e) => BulkResult {
-                    index,
-                    result: Err(e.to_string()),
-                },
-            };
-            results.push(result);
+            let result = self
+                .update_user_impl(realm_id, user_id, &disable, None, None)
+                .and_then(|disabled| {
+                    any_disabled = true;
+                    disabled.finish().map(drop)
+                })
+                .map_err(|e| e.to_string());
+            results.push(BulkResult { index, result });
         }
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::BulkUsersDisabled,
-            "user",
-            &count.to_string(),
-        )?;
+        if any_disabled {
+            self.record_audit(
+                realm_id,
+                None,
+                AuditAction::BulkUsersDisabled,
+                "user",
+                &count.to_string(),
+            )?;
+        }
         Ok(results)
     }
 

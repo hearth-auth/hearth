@@ -15,7 +15,7 @@ use crate::identity::types::{
 use crate::identity::{keys, validation};
 use crate::storage::Precondition;
 
-use super::access_cut::RowChange;
+use super::access_cut::{Made, RowChange};
 use super::single_use::single_use_marker;
 use super::{audit_metadata, hex_encode, EmbeddedIdentityEngine};
 
@@ -134,17 +134,16 @@ impl EmbeddedIdentityEngine {
         for key in &role_rows {
             self.rbac.on_replicated_row(realm_id, key);
         }
-        self.purge_organization_rights(realm_id, org_id, user_id)?;
-
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::GroupMemberRemoved,
-            "org_membership",
-            &user_id.as_uuid().to_string(),
-        )?;
-
-        Ok(())
+        Made::new(())
+            .and(self.purge_organization_rights(realm_id, org_id, user_id))
+            .and(self.record_audit(
+                realm_id,
+                None,
+                AuditAction::GroupMemberRemoved,
+                "org_membership",
+                &user_id.as_uuid().to_string(),
+            ))
+            .finish()
     }
 
     fn organization_right_rows(
@@ -298,19 +297,20 @@ impl EmbeddedIdentityEngine {
             .joining
             .iter()
             .map(|id| (AuditAction::GroupMemberAdded, id));
+        let mut changed = Made::new(());
         for (action, user_id) in removed.chain(added) {
-            self.record_audit(
+            changed = changed.and(self.record_audit(
                 realm_id,
                 None,
                 action,
                 "org_membership",
                 &user_id.as_uuid().to_string(),
-            )?;
+            ));
         }
         for user_id in &step.leaving {
-            self.purge_organization_rights(realm_id, org_id, user_id)?;
+            changed = changed.and(self.purge_organization_rights(realm_id, org_id, user_id));
         }
-        Ok(())
+        changed.finish()
     }
 
     pub(super) fn require_active_organization(org: &mut Organization) -> Result<(), IdentityError> {
@@ -628,7 +628,7 @@ impl EmbeddedIdentityEngine {
         invitation_id: &InvitationId,
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
-        self.withdraw_invitation(realm_id, invitation_id)
+        self.withdraw_invitation(realm_id, invitation_id)?.finish()
     }
 
     fn is_open_invitation(
@@ -663,12 +663,13 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         email: &str,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<Made<()>, IdentityError> {
         let prefix = keys::invitation_org_email_prefix();
         let open = self
             .storage
             .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
             .map_err(Self::storage_err)?;
+        let mut withdrawn = Made::new(());
         for entry in open {
             if !keys::is_invitation_to(&entry.key, email) {
                 continue;
@@ -678,18 +679,19 @@ impl EmbeddedIdentityEngine {
                     reason: format!("invalid stored invitation id: {e}"),
                 })?;
             match self.withdraw_invitation(realm_id, &InvitationId::new(id)) {
-                Ok(()) | Err(IdentityError::InvitationInvalid) => {}
+                Ok(this) => withdrawn = withdrawn.and(this.finish()),
+                Err(IdentityError::InvitationInvalid) => {}
                 Err(e) => return Err(e),
             }
         }
-        Ok(())
+        Ok(withdrawn)
     }
 
     fn withdraw_invitation(
         &self,
         realm_id: &RealmId,
         invitation_id: &InvitationId,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<Made<()>, IdentityError> {
         let inv_key = keys::encode_invitation_id(invitation_id);
         let inv_bytes = self
             .storage
@@ -743,15 +745,13 @@ impl EmbeddedIdentityEngine {
                 role: format!("{:?}", invitation.role()),
             })),
         };
-        self.record_audit(
+        Ok(Made::new(()).and(self.record_audit(
             realm_id,
             Some(&ctx),
             AuditAction::InvitationRevoked,
             "org_invitation",
             &invitation_id.as_uuid().to_string(),
-        )?;
-
-        Ok(())
+        )))
     }
 
     pub(super) fn load_invitations(

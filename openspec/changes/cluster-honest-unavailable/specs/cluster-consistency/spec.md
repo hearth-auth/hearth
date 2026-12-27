@@ -19,8 +19,8 @@ When a new leader removes an entry from a node's log, that node SHALL answer the
 - **THEN** the write is answered `503` with `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN`
 
 ### Requirement: A lost audit event is visible to the operator
-When a change was made and its audit event cannot be written, the server SHALL log a line at `error` with the action and the ID of the target.
+When a change was made and its audit event can neither be written nor be kept for later, the server SHALL log a line at `error` with the action and the ID of the target.
 
 #### Scenario: The cluster is lost between a change and its event
-- **WHEN** a user is updated and the audit event cannot be written
+- **WHEN** a user is updated and the audit event can neither be written nor be kept for later
 - **THEN** the log has a line at `error` with the action `user_updated` and the user's ID

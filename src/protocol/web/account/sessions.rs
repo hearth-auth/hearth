@@ -123,9 +123,8 @@ pub async fn revoke_session(
         .revoke_session(&session.realm_id, &target)
         .await
     {
-        Ok(()) | Err(IdentityError::SessionNotFound) => {
-            audit_self_session_revoke(&state, &session, &target);
-        }
+        Ok(()) => audit_self_session_revoke(&state, &session, &target),
+        Err(IdentityError::SessionNotFound) => {}
         Err(e) => {
             tracing::warn!(error = %e, "revoke_session failed");
             return handlers_common::server_error();

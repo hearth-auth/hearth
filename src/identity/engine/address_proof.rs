@@ -9,7 +9,7 @@ use crate::identity::types::{User, UserStatus, VerificationOrigin};
 use crate::identity::user_index::index_writes;
 use crate::storage::Precondition;
 
-use super::access_cut::{Ending, RowChange};
+use super::access_cut::{Ending, Made, RowChange};
 use super::account_email::{StoredEmailVerification, EMAIL_VERIFY_EXPIRY_MICROS};
 use super::single_use::single_use_marker;
 use super::EmbeddedIdentityEngine;
@@ -186,7 +186,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         link: VerificationLink,
         proof: &Proof,
-    ) -> Result<UserId, IdentityError> {
+    ) -> Result<Made<UserId>, IdentityError> {
         let activate = |user: &mut User| {
             link.stored.check_address(user)?;
             let waits = user.status() == UserStatus::PendingVerification;
@@ -199,18 +199,20 @@ impl EmbeddedIdentityEngine {
             }
             Ok(())
         };
-        self.modify_user_and(realm_id, &link.user_id, activate, |before, _| {
-            let mut rows = self.spending_rows(realm_id, &link)?;
-            let sign_in = self.sign_in_rows(realm_id, &link, proof, before)?;
-            rows.conditions.extend(sign_in.conditions);
-            rows.puts.extend(sign_in.puts);
-            rows.deletes.extend(sign_in.deletes);
-            rows.ends_access = sign_in.ends_access;
-            Ok(rows)
-        })?
-        .ok_or(IdentityError::VerificationTokenInvalid)?;
-        self.record_removed_sign_in(realm_id, &link.user_id)?;
-        Ok(link.user_id)
+        let changed = self
+            .modify_user_and(realm_id, &link.user_id, activate, |before, _| {
+                let mut rows = self.spending_rows(realm_id, &link)?;
+                let sign_in = self.sign_in_rows(realm_id, &link, proof, before)?;
+                rows.conditions.extend(sign_in.conditions);
+                rows.puts.extend(sign_in.puts);
+                rows.deletes.extend(sign_in.deletes);
+                rows.ends_access = sign_in.ends_access;
+                Ok(rows)
+            })?
+            .ok_or(IdentityError::VerificationTokenInvalid)?;
+        Ok(changed
+            .and(self.record_removed_sign_in(realm_id, &link.user_id))
+            .map(|_| link.user_id))
     }
 
     pub(super) fn waiting_account_rows(
@@ -271,8 +273,8 @@ impl EmbeddedIdentityEngine {
             rows.conditions.push(mark);
             rows.conditions.extend(access);
             if let Some(ended) = self.write_and_end_access(realm_id, user_id, Ending::All, &rows)? {
-                self.record_removed_sign_in(realm_id, user_id)?;
-                return Ok(ended.access_generation);
+                let ended = ended.and(self.record_removed_sign_in(realm_id, user_id));
+                return Ok(ended.finish()?.access_generation);
             }
         }
     }
@@ -286,7 +288,9 @@ impl EmbeddedIdentityEngine {
         let link = self.open_verification_link(realm_id, token)?;
         if !self.link_asks_for_password(realm_id, &link)? {
             let elsewhere = Proof::Opened(VerificationOrigin::Elsewhere);
-            return self.activate_through_link(realm_id, link, &elsewhere);
+            return self
+                .activate_through_link(realm_id, link, &elsewhere)?
+                .finish();
         }
         let key = keys::encode_credential_key(&link.user_id);
         loop {
@@ -298,7 +302,7 @@ impl EmbeddedIdentityEngine {
             }
             if self.row_as_seen(realm_id, key.clone())? == checked {
                 let proof = Proof::RegisteredPassword(checked);
-                return self.activate_through_link(realm_id, link, &proof);
+                return self.activate_through_link(realm_id, link, &proof)?.finish();
             }
         }
     }
@@ -320,14 +324,14 @@ impl EmbeddedIdentityEngine {
             self.clock.now().as_micros(),
         )?;
         let proof = Proof::NewPassword(Self::serialize_credential(&hashed)?);
-        let user_id = self.activate_through_link(realm_id, link, &proof)?;
-        self.record_audit(
+        let activated = self.activate_through_link(realm_id, link, &proof)?;
+        let audited = self.record_audit(
             realm_id,
             None,
             AuditAction::CredentialSet,
             "credential",
-            &user_id.as_uuid().to_string(),
-        )?;
-        Ok(user_id)
+            &activated.change.as_uuid().to_string(),
+        );
+        activated.and(audited).finish()
     }
 }

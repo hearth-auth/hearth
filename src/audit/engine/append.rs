@@ -14,12 +14,30 @@ use crate::storage::{
 };
 
 use super::import_stream::{ImportChunk, ImportedChunk};
+use super::owed::OwedEvent;
 use super::together::writer_stopped;
-use super::{decode_event, encode_event, lock_off_worker, ChainHead, EmbeddedAuditEngine};
+use super::{
+    decode_event, encode_event, lock_off_worker, ChainHead, EmbeddedAuditEngine, StoredAuditEvent,
+};
 
 pub(super) const MAX_HEAD_CHANGES: usize = 32;
 
 pub(super) type Row = (Vec<u8>, Vec<u8>);
+
+#[derive(Clone)]
+pub(super) struct NewEvent {
+    pub(super) id: AuditEventId,
+    pub(super) request: CreateAuditEvent,
+}
+
+impl NewEvent {
+    pub(super) fn of(request: &CreateAuditEvent) -> Self {
+        Self {
+            id: AuditEventId::generate(),
+            request: crate::audit::acting::attribute(request.clone()),
+        }
+    }
+}
 
 pub(super) struct Staged {
     pub(super) event: AuditEvent,
@@ -32,18 +50,20 @@ pub(super) enum LeaderWork<'a> {
     Event(ForwardedEvent),
     Prune(Cow<'a, [EventAddress]>),
     Import(Cow<'a, ImportChunk>),
+    Owed(Cow<'a, OwedEvent>),
 }
 
 pub(super) fn encode<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, AuditError> {
     codec::encode(value).map_err(|reason| AuditError::Serialization { reason })
 }
 
-fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, AuditError> {
+pub(super) fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, AuditError> {
     codec::decode(bytes).map_err(|reason| AuditError::Serialization { reason })
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ForwardedEvent {
+    id: AuditEventId,
     actor: String,
     action: AuditAction,
     resource_type: String,
@@ -52,7 +72,8 @@ pub(super) struct ForwardedEvent {
 }
 
 impl ForwardedEvent {
-    pub(super) fn of(request: &CreateAuditEvent) -> Result<Self, AuditError> {
+    pub(super) fn of(event: &NewEvent) -> Result<Self, AuditError> {
+        let request = &event.request;
         let metadata_json = request
             .metadata
             .clone()
@@ -62,6 +83,7 @@ impl ForwardedEvent {
                 reason: e.to_string(),
             })?;
         Ok(Self {
+            id: event.id.clone(),
             actor: request.actor.clone(),
             action: request.action.clone(),
             resource_type: request.resource_type.clone(),
@@ -77,7 +99,7 @@ impl ForwardedEvent {
             + self.metadata_json.as_ref().map_or(0, Vec::len)
     }
 
-    fn into_request(self, realm_id: RealmId) -> Result<CreateAuditEvent, AuditError> {
+    pub(super) fn into_event(self, realm_id: RealmId) -> Result<NewEvent, AuditError> {
         let metadata = self
             .metadata_json
             .map(|json| serde_json::from_slice::<serde_json::Value>(&json))
@@ -85,13 +107,16 @@ impl ForwardedEvent {
             .map_err(|e| AuditError::Serialization {
                 reason: e.to_string(),
             })?;
-        Ok(CreateAuditEvent {
-            realm_id,
-            actor: self.actor,
-            action: self.action,
-            resource_type: self.resource_type,
-            resource_id: self.resource_id,
-            metadata: metadata.as_ref().map(AuditMetadata::of),
+        Ok(NewEvent {
+            id: self.id,
+            request: CreateAuditEvent {
+                realm_id,
+                actor: self.actor,
+                action: self.action,
+                resource_type: self.resource_type,
+                resource_id: self.resource_id,
+                metadata: metadata.as_ref().map(AuditMetadata::of),
+            },
         })
     }
 }
@@ -118,8 +143,8 @@ impl EmbeddedAuditEngine {
         let realm = write.realm.clone();
         match decode(&write.event)? {
             LeaderWork::Event(event) => {
-                let request = event.into_request(realm)?;
-                let written = self.append_together_async(request, write, in_time);
+                let event = event.into_event(realm)?;
+                let written = self.append_together_async(event, write, in_time);
                 encode_event(&written.await?)
             }
             LeaderWork::Prune(events) => {
@@ -131,6 +156,17 @@ impl EmbeddedAuditEngine {
             LeaderWork::Import(chunk) => {
                 self.in_a_peer_thread(in_time, move |engine| {
                     engine.import_chunk_here(&realm, &chunk)
+                })
+                .await
+            }
+            LeaderWork::Owed(owed) => {
+                let owed = owed.into_owned();
+                self.in_a_peer_thread(in_time, move |engine| {
+                    let written = engine.write_owed_here(&realm, owed)?;
+                    written
+                        .as_ref()
+                        .map(StoredAuditEvent::from_event)
+                        .transpose()
                 })
                 .await
             }
@@ -155,7 +191,7 @@ impl EmbeddedAuditEngine {
         .unwrap_or_else(|_| Err(AuditError::from(writer_stopped())))
     }
 
-    fn on_leader<T: serde::de::DeserializeOwned>(
+    pub(super) fn on_leader<T: serde::de::DeserializeOwned>(
         &self,
         realm_id: &RealmId,
         work: &LeaderWork<'_>,
@@ -194,16 +230,16 @@ impl EmbeddedAuditEngine {
 
     pub(super) fn append_in_cluster(
         &self,
-        request: &CreateAuditEvent,
+        new: &NewEvent,
         rows: RowWrite<'_>,
     ) -> Result<AuditPendingWrite, AuditError> {
-        let encoded = encode(&LeaderWork::Event(ForwardedEvent::of(request)?))?;
+        let encoded = encode(&LeaderWork::Event(ForwardedEvent::of(new)?))?;
         let on_leader = self
             .storage
-            .chain_on_leader(&request.realm_id, &encoded, rows)?;
+            .chain_on_leader(&new.request.realm_id, &encoded, rows)?;
         let event = match on_leader {
-            LeaderChain::NoCluster => return self.append_here(request, rows, None),
-            LeaderChain::ThisNode => self.append_together(request, rows)?,
+            LeaderChain::NoCluster => return self.append_here(new, rows, None),
+            LeaderChain::ThisNode => self.append_together(new, rows)?,
             LeaderChain::Written(event) => decode_event(&event)?,
             LeaderChain::ConditionUnmet => return Err(AuditError::WriteRefused),
         };
@@ -228,18 +264,18 @@ impl EmbeddedAuditEngine {
 
     pub(super) fn append_here(
         &self,
-        request: &CreateAuditEvent,
+        new: &NewEvent,
         rows: RowWrite<'_>,
         in_time: Option<&InTime>,
     ) -> Result<AuditPendingWrite, AuditError> {
-        let chain_lock = self.realm_chain_lock(&request.realm_id);
+        let chain_lock = self.realm_chain_lock(&new.request.realm_id);
         let (event, handle) = {
             let mut cached = lock_off_worker(&chain_lock);
-            self.append_to_head(request, rows, in_time, &mut cached)?
+            self.append_to_head(new, rows, in_time, &mut cached)?
         };
 
         let anchor_storage = Arc::clone(&self.storage);
-        let anchor_realm_id = request.realm_id.clone();
+        let anchor_realm_id = new.request.realm_id.clone();
         Ok(AuditPendingWrite {
             event,
             handle,
@@ -254,16 +290,16 @@ impl EmbeddedAuditEngine {
 
     fn append_to_head(
         &self,
-        request: &CreateAuditEvent,
+        new: &NewEvent,
         rows: RowWrite<'_>,
         in_time: Option<&InTime>,
         cached: &mut Option<ChainHead>,
     ) -> Result<(AuditEvent, StorageDurabilityHandle), AuditError> {
-        let realm_id = &request.realm_id;
+        let realm_id = &new.request.realm_id;
         let hmac_key = self.get_realm_hmac_key(realm_id)?;
         let (mut head, mut unchanged) = self.head_to_extend(realm_id, &hmac_key, cached.take())?;
         for _ in 0..MAX_HEAD_CHANGES {
-            let staged = self.stage(request, &hmac_key, &head)?;
+            let staged = self.stage(new, &hmac_key, &head)?;
             let head_row = (keys::chain_head_key(), Self::head_bytes(&staged.head)?);
             let own_rows = [staged.event_rows.as_slice(), &[head_row]].concat();
             let enqueued = if rows.is_empty() && in_time.is_none() {
@@ -342,14 +378,15 @@ impl EmbeddedAuditEngine {
 
     pub(super) fn stage(
         &self,
-        request: &CreateAuditEvent,
+        new: &NewEvent,
         hmac_key: &[u8],
         head: &ChainHead,
     ) -> Result<Staged, AuditError> {
+        let request = &new.request;
         let seq = head.seq + 1;
         let timestamp = self.clock.now().max(Timestamp::from_micros(0));
         let mut event = AuditEvent {
-            id: AuditEventId::generate(),
+            id: new.id.clone(),
             realm_id: request.realm_id.clone(),
             actor: request.actor.clone(),
             action: request.action.clone(),

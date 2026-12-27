@@ -703,20 +703,26 @@ pub async fn admin_api_audit_prune(
     }
     let cutoff = crate::audit::retention_cutoff(config.retention_days, state.clock.now());
 
-    let prune_event = crate::audit::CreateAuditEvent {
-        realm_id: target.id().clone(),
-        actor: session.user_id.as_uuid().to_string(),
-        action: crate::audit::AuditAction::AuditLogPruned,
-        resource_type: "audit_log".to_string(),
-        resource_id: target.id().as_uuid().to_string(),
-        metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-            "cutoff_micros": cutoff.as_micros(),
-            "retention_days": config.retention_days,
-        }))),
-    };
-    crate::protocol::audit_log::record(state.audit.as_ref(), &prune_event);
+    let pruned =
+        crate::audit::off_thread::prune_before(&state.audit, target.id().clone(), cutoff).await;
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &crate::audit::CreateAuditEvent {
+            realm_id: target.id().clone(),
+            actor: session.user_id.as_uuid().to_string(),
+            action: crate::audit::AuditAction::AuditLogPruned,
+            resource_type: "audit_log".to_string(),
+            resource_id: target.id().as_uuid().to_string(),
+            metadata: Some(crate::audit::AuditMetadata::of(&PruneEvent {
+                cutoff_micros: cutoff.as_micros(),
+                retention_days: config.retention_days,
+                deleted: pruned.as_ref().ok().copied(),
+                complete: pruned.is_ok(),
+            })),
+        },
+    );
 
-    match crate::audit::off_thread::prune_before(&state.audit, target.id().clone(), cutoff).await {
+    match pruned {
         Ok(deleted) => {
             tracing::info!(
                 realm = %target.0.name(),
@@ -730,6 +736,15 @@ pub async fn admin_api_audit_prune(
             super::handlers_common::server_error()
         }
     }
+}
+
+#[derive(serde::Serialize)]
+struct PruneEvent {
+    cutoff_micros: i64,
+    retention_days: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deleted: Option<u64>,
+    complete: bool,
 }
 
 fn csv_append_field(out: &mut String, value: &str) {

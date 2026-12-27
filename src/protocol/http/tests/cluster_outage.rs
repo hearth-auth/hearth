@@ -71,6 +71,10 @@ impl ClusterOutage {
 }
 
 impl StorageEngine for ClusterOutage {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn serves_reads(&self) -> Result<(), crate::storage::StorageError> {
         if self.mode.load(std::sync::atomic::Ordering::SeqCst) == 4 {
             return Err(crate::storage::StorageError::ClusterUnavailable {

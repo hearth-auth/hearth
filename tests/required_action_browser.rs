@@ -1,4 +1,5 @@
 use hearth_test_support::browser;
+use hearth_test_support::hooked_storage::HookedStorage;
 use hearth_test_support::webauthn_helper;
 use std::collections::BTreeMap;
 
@@ -18,7 +19,7 @@ use hearth::identity::{
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
-use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
+use hearth::storage::{EmbeddedStorageEngine, RetryClass, StorageConfig};
 
 const COOKIE_SECRET: [u8; 32] = [31u8; 32];
 const PASSWORD: &str = "browser-jar-password-1";
@@ -96,6 +97,7 @@ struct Rig {
     outbox: Arc<Outbox>,
     audit: Arc<dyn AuditEngine>,
     realm_name: String,
+    storage: Arc<HookedStorage>,
 }
 
 fn build_rig(mfa_methods: &[&str]) -> Rig {
@@ -106,9 +108,9 @@ fn build_rig_with(mfa_methods: &[&str], webauthn_required: bool) -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
     let _ = temp.keep();
-    let storage = Arc::new(
+    let storage = Arc::new(HookedStorage::new(Arc::new(
         EmbeddedStorageEngine::open(StorageConfig::dev(data_dir.clone())).expect("storage"),
-    );
+    )));
     let clock = Arc::new(SystemClock) as Arc<dyn Clock>;
     let audit: Arc<dyn AuditEngine> = Arc::new(EmbeddedAuditEngine::new(
         Arc::clone(&storage) as _,
@@ -192,6 +194,7 @@ fn build_rig_with(mfa_methods: &[&str], webauthn_required: bool) -> Rig {
         outbox,
         audit,
         realm_name,
+        storage,
     }
 }
 
@@ -556,13 +559,7 @@ async fn email_verification_completes_in_a_real_browser() {
     open(&mut browser, &page).await;
     rig.outbox.wait_for_count(1).await;
     let mail = rig.outbox.last_mail();
-    let start = mail
-        .find("/required-action/VERIFY_EMAIL/confirm?token=")
-        .expect("a confirm link in the email");
-    let link: String = mail[start..]
-        .chars()
-        .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '<')
-        .collect();
+    let link = link_in(&mail, "/required-action/VERIFY_EMAIL/confirm?token=");
     let hop = browser.get(&link).await;
     assert_eq!(hop.status(), StatusCode::SEE_OTHER);
     let confirm = location(&hop).expect("Location");
@@ -740,9 +737,13 @@ fn pending_on_account(rig: &Rig, user: &UserId) -> Vec<RequiredAction> {
 }
 
 fn auto_cleared_events(rig: &Rig) -> Vec<hearth::audit::AuditEvent> {
+    events_of(rig, hearth::audit::AuditAction::RequiredActionAutoCleared)
+}
+
+fn events_of(rig: &Rig, action: hearth::audit::AuditAction) -> Vec<hearth::audit::AuditEvent> {
     rig.audit
         .query(&hearth::audit::AuditQuery {
-            action: Some(hearth::audit::AuditAction::RequiredActionAutoCleared),
+            action: Some(action),
             ..hearth::audit::AuditQuery::for_realm(rig.realm_id.clone())
         })
         .expect("audit query")
@@ -1616,4 +1617,153 @@ async fn the_address_is_only_verified_in_a_flow_that_asks_for_it() {
         rig.outbox.mail.lock().unwrap().is_empty(),
         "no mail is sent for a step that is not asked for"
     );
+}
+
+const USER_RECORDS: &str = "usr:id:";
+
+fn stop_user_writes(rig: &Rig) {
+    rig.storage
+        .cut_off_writes_of(USER_RECORDS, RetryClass::Unavailable);
+}
+
+fn stop_user_writes_after_the_next_write_of(rig: &Rig, prefix: &str) {
+    let storage = Arc::clone(&rig.storage);
+    rig.storage.after_next_write(prefix, move || {
+        storage.cut_off_writes_of(USER_RECORDS, RetryClass::Unavailable);
+    });
+}
+
+fn assert_still_pending_without_an_event(rig: &Rig, user: &UserId, action: RequiredAction) {
+    rig.storage.assert_hook_ran();
+    assert_eq!(
+        pending_on_account(rig, user),
+        [action],
+        "it was not cleared"
+    );
+    for event in [
+        hearth::audit::AuditAction::RequiredActionCompleted,
+        hearth::audit::AuditAction::RequiredActionAutoCleared,
+    ] {
+        let events = events_of(rig, event);
+        assert_eq!(events.len(), 0, "{action:?}: {events:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_satisfied_action_that_could_not_be_cleared_has_no_event() {
+    let rig = build_rig(&["totp"]);
+    let action = RequiredAction::EnrollMfa;
+    let (mut browser, user) = signed_in_browser(&rig, "kept-totp@example.com", vec![action]);
+    enrol_totp(&rig, &user);
+    let page = start_flow(&rig, &mut browser).await;
+    stop_user_writes(&rig);
+    get_without_self_redirect(&mut browser, &page).await;
+    assert_still_pending_without_an_event(&rig, &user, action);
+}
+
+#[tokio::test]
+async fn a_verified_address_whose_action_could_not_be_cleared_has_no_event() {
+    let rig = build_rig(&[]);
+    let action = RequiredAction::VerifyEmail;
+    let (mut browser, user) = signed_in_browser(&rig, "kept-verified@example.com", vec![action]);
+    let token = rig
+        .identity
+        .issue_email_verification_token(&rig.realm_id, &user)
+        .expect("token");
+    rig.identity
+        .verify_email_token(&rig.realm_id, &token)
+        .expect("verify");
+    let add_again = UpdateUserRequest {
+        add_required_actions: vec![action],
+        ..Default::default()
+    };
+    rig.identity
+        .update_user(&rig.realm_id, &user, &add_again)
+        .expect("re-add the action");
+    let page = start_flow(&rig, &mut browser).await;
+    stop_user_writes(&rig);
+    get_without_self_redirect(&mut browser, &page).await;
+    assert_still_pending_without_an_event(&rig, &user, action);
+}
+
+#[tokio::test]
+async fn a_new_password_whose_action_could_not_be_cleared_has_no_event_but_a_mail() {
+    let rig = build_rig(&[]);
+    let action = RequiredAction::UpdatePassword;
+    let (mut browser, user) = signed_in_browser(&rig, "kept-password@example.com", vec![action]);
+    let page = start_flow(&rig, &mut browser).await;
+    let html = open(&mut browser, &page).await;
+    stop_user_writes_after_the_next_write_of(&rig, "cred:user:");
+    let new = "jar-new-password-3";
+    let typed = [
+        ("current_password", PASSWORD),
+        ("new_password", new),
+        ("confirm_password", new),
+    ];
+    submit(&mut browser, &html, &page, &typed).await;
+    rig.outbox.wait_for("The password was changed for").await;
+    assert_still_pending_without_an_event(&rig, &user, action);
+}
+
+#[tokio::test]
+async fn an_enrolled_factor_whose_action_could_not_be_cleared_has_no_event() {
+    let rig = build_rig(&["totp"]);
+    let action = RequiredAction::EnrollMfa;
+    let (mut browser, user) = signed_in_browser(&rig, "kept-enrol@example.com", vec![action]);
+    let page = start_flow(&rig, &mut browser).await;
+    let html = open(&mut browser, &page).await;
+    let secret = rig
+        .identity
+        .load_pending_totp_secret(&rig.realm_id, &user, None)
+        .expect("load secret")
+        .expect("a pending enrolment");
+    stop_user_writes_after_the_next_write_of(&rig, "mfa:totp:");
+    submit(&mut browser, &html, &page, &[("code", &totp_now(&secret))]).await;
+    assert_eq!(
+        rig.identity.mfa_enabled(&rig.realm_id, &user).ok(),
+        Some(true)
+    );
+    assert_still_pending_without_an_event(&rig, &user, action);
+}
+
+#[tokio::test]
+async fn a_new_passkey_whose_action_could_not_be_cleared_has_no_event() {
+    let rig = build_rig_with(&["webauthn"], true);
+    let action = RequiredAction::EnrollMfa;
+    let (mut browser, user) = signed_in_browser_with(
+        &rig,
+        "kept-passkey@example.com",
+        vec![action],
+        hearth::identity::MfaProof::ProvedWebAuthn,
+    );
+    let page = start_flow(&rig, &mut browser).await;
+    let csrf = page_csrf(&open(&mut browser, &page).await);
+    let challenge = begin_registration(&mut browser, &csrf).await;
+    let registration = webauthn_helper::TestAuthenticator::new(RP_ID)
+        .build_verified_registration_response(&challenge, ORIGIN);
+    stop_user_writes_after_the_next_write_of(&rig, "webauthn:cred:");
+    complete_registration(&mut browser, &csrf, &registration).await;
+    assert_eq!(passkeys(&rig, &user), 1, "the passkey is registered");
+    assert_still_pending_without_an_event(&rig, &user, action);
+}
+
+#[tokio::test]
+async fn a_clicked_link_whose_action_could_not_be_cleared_has_no_event() {
+    let rig = build_rig(&[]);
+    let action = RequiredAction::VerifyEmail;
+    let (mut browser, user) = signed_in_browser(&rig, "kept-link@example.com", vec![action]);
+    let page = start_flow(&rig, &mut browser).await;
+    open(&mut browser, &page).await;
+    rig.outbox.wait_for_count(1).await;
+    let link = link_in(
+        &rig.outbox.last_mail(),
+        "/required-action/VERIFY_EMAIL/confirm?token=",
+    );
+    let confirm = location(&browser.get(&link).await).expect("Location");
+    let html = open(&mut browser, &confirm).await;
+    stop_user_writes_after_the_next_write_of(&rig, USER_RECORDS);
+    submit(&mut browser, &html, &confirm, &[]).await;
+    let stored = rig.identity.get_user(&rig.realm_id, &user).expect("lookup");
+    assert!(stored.expect("user").email_verified());
+    assert_still_pending_without_an_event(&rig, &user, action);
 }

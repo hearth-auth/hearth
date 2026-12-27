@@ -264,8 +264,6 @@ impl EmbeddedIdentityEngine {
             &user.id().as_uuid().to_string(),
         )?;
 
-        let verification_token = self.store_verification_token(realm_id, &user, None)?;
-
         let new_user_id = user.id().clone();
         self.record_audit(
             realm_id,
@@ -278,6 +276,7 @@ impl EmbeddedIdentityEngine {
             &new_user_id.as_uuid().to_string(),
         )?;
 
+        let verification_token = self.store_verification_token(realm_id, &user, None)?;
         Ok(RegisterUserResponse {
             user_id: new_user_id,
             verification_token: Some(verification_token),

@@ -888,8 +888,8 @@ impl BackupImporter {
                 RestoreMode::Overwrite => {
                     match self.identity.get_user_by_email(realm_id, &req.email) {
                         Ok(Some(existing)) => {
-                            self.identity
-                                .delete_user(realm_id, existing.id())
+                            let removed = self.identity.delete_user(realm_id, existing.id());
+                            IdentityError::unless_done(removed)
                                 .map_err(|e| identity_to_backup_err(&e))?;
                             self.import_factors_of(req, operator_factors)?;
                             self.identity
@@ -1009,7 +1009,8 @@ impl BackupImporter {
         report: &mut ImportReport,
     ) {
         if let Some(ref cid) = req.id {
-            if let Ok(()) = self.identity.remove_client_for_import(realm_id, cid) {
+            let removed = self.identity.remove_client_for_import(realm_id, cid);
+            if IdentityError::unless_done(removed).is_ok() {
                 match self.identity.import_client(realm_id, req) {
                     Ok(_) => report.clients.overwritten += 1,
                     Err(e) => {

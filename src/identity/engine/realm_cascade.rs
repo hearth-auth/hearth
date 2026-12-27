@@ -10,7 +10,7 @@ use crate::identity::keys;
 use crate::identity::types::Realm;
 use crate::storage::StorageEngine;
 
-use super::{control, EmbeddedIdentityEngine, StoredSlugReservation};
+use super::{control, AuditGap, EmbeddedIdentityEngine, StoredSlugReservation};
 
 impl EmbeddedIdentityEngine {
     pub(super) fn spawn_realm_cascade(
@@ -100,6 +100,20 @@ impl EmbeddedIdentityEngine {
             &realm_id.as_uuid().to_string(),
         )?;
         Ok(())
+    }
+
+    pub(super) fn record_realm_deletion_ahead(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<(), IdentityError> {
+        self.record_audit_before_change(
+            &keys::system_realm_id(),
+            None,
+            crate::audit::AuditAction::RealmDeleted,
+            "realm",
+            &realm_id.as_uuid().to_string(),
+        )
+        .map_err(AuditGap::before_change)
     }
 
     pub(super) fn estimate_cascade_count(&self, realm_id: &RealmId) -> usize {

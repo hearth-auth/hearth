@@ -685,14 +685,12 @@ impl UserMove<'_> {
         } else {
             stands_still.map_err(|reason| format!("the user is in both realms now: {reason}"))?;
         }
-        self.engine
-            .remove_moved_user(self.src, user_id)
-            .map_err(|e| {
-                format!(
-                    "the user is in both realms now, and the account in the destination realm \
-                     counts, because the one in the source was not removed: {e}"
-                )
-            })
+        IdentityError::unless_done(self.engine.remove_moved_user(self.src, user_id)).map_err(|e| {
+            format!(
+                "the user is in both realms now, and the account in the destination realm \
+                 counts, because the one in the source was not removed: {e}"
+            )
+        })
     }
 
     fn is_unchanged(&self, user: &User, (rows, found): &Copied) -> Result<(), String> {
@@ -750,8 +748,7 @@ impl UserMove<'_> {
             return self.forget_progress(user_id);
         }
         self.mark(user_id, COPYING_MARKER)?;
-        self.engine
-            .remove_unfinished_copy(self.dst, user_id)
+        IdentityError::unless_done(self.engine.remove_unfinished_copy(self.dst, user_id))
             .map_err(|e| format!("the unfinished copy was not removed: {e}"))?;
         self.forget_copy_row(user_id)?;
         self.forget_progress(user_id)
@@ -772,9 +769,14 @@ fn follow_the_source(
             status: Some(UserStatus::Disabled),
             ..UpdateUserRequest::default()
         };
-        match engine.update_user(dst_realm_id, user.id(), &disable) {
+        let disabled = engine.update_user(dst_realm_id, user.id(), &disable);
+        match disabled {
             Ok(_) | Err(IdentityError::UserNotFound) => {}
-            Err(e) => return Err(format!("the user was not disabled in the destination: {e}")),
+            Err(e) => {
+                return Err(format!(
+                    "the disabling in the destination was not finished: {e}"
+                ))
+            }
         }
     }
     let left = access.only_in_source(user.id()).map_err(|e| {

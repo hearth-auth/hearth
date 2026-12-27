@@ -1,10 +1,17 @@
 use hearth_test_support::common;
+use hearth_test_support::hooked_storage::HookedStorage;
 
+use std::sync::Arc;
+
+use hearth::audit::EmbeddedAuditEngine;
 use hearth::config::reconcile::reconcile_realms;
 use hearth::config::Config;
 use hearth::core::RealmId;
-use hearth::identity::{CreateUserRequest, IdentityError};
+use hearth::identity::{
+    CreateUserRequest, EmbeddedIdentityEngine, FederationEngine as _, IdentityConfig, IdentityError,
+};
 use hearth::rbac::{PermissionStatus, RoleScopeKind, RoleStatus};
+use hearth::storage::StorageEngine;
 
 const CONNECTORS: &str = r#"
     federation:
@@ -103,6 +110,25 @@ async fn a_connector_that_leaves_the_file_is_off_and_keeps_the_links_of_its_user
             "{without:?}: the link survives"
         );
     }
+}
+
+#[tokio::test]
+async fn a_connector_that_cannot_be_switched_off_does_not_keep_the_others_on() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let corp = CONNECTORS.split_once("        corp:").expect("corp").1;
+    let two = format!("{CONNECTORS}        other:{corp}");
+    let realm = apply(&h, &two).unwrap();
+    assert_eq!(h.identity().list_idps(&realm).unwrap().len(), 2);
+
+    let storage = Arc::new(HookedStorage::new(h.storage_arc()));
+    let shared = || Arc::clone(&storage) as Arc<dyn StorageEngine>;
+    let audit = Arc::new(EmbeddedAuditEngine::new(shared(), h.clock_arc()));
+    let config_of_node = IdentityConfig::default();
+    let node = EmbeddedIdentityEngine::new(shared(), h.clock_arc(), config_of_node, audit);
+    let node = node.expect("engine");
+    storage.refuse_next_write("fed:idp:");
+    let told = reconcile_realms(&node, h.authz(), &config(""));
+    assert_eq!(node.list_idps(&realm).unwrap().len(), 1, "{told:?}");
 }
 
 #[tokio::test]

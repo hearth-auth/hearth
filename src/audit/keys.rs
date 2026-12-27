@@ -1,4 +1,4 @@
-use crate::core::{AuditEventId, Timestamp};
+use crate::core::{AuditEventId, Timestamp, OWED_AUDIT_KEY_PREFIX};
 pub(crate) use crate::storage::prefix_scan_end as prefix_end;
 
 const EVENT_PREFIX: &str = "audit:evt:";
@@ -125,6 +125,12 @@ pub(crate) fn audit_hmac_key() -> Vec<u8> {
 
 pub(crate) fn chain_anchor_key(realm_id: &crate::core::RealmId) -> Vec<u8> {
     format!("{AUDIT_CHAIN_ANCHOR_PREFIX}{}", realm_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn owed_event_key(changed_at: Timestamp, event_id: &AuditEventId) -> Vec<u8> {
+    let mut key = time_bound(OWED_AUDIT_KEY_PREFIX, changed_at);
+    key.extend_from_slice(event_id.as_uuid().as_bytes());
+    key
 }
 
 pub(crate) fn chain_head_key() -> Vec<u8> {

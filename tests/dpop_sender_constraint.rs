@@ -76,6 +76,10 @@ struct FaultStorage {
 type Pair = (Vec<u8>, Vec<u8>);
 
 impl StorageEngine for FaultStorage {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn serves_reads(&self) -> Result<(), StorageError> {
         self.faults.check()?;
         if self.faults.refuse_next.fetch_sub(1, Ordering::SeqCst) > 0 {

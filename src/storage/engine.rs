@@ -633,6 +633,10 @@ impl EmbeddedStorageEngine {
 }
 
 impl StorageEngine for EmbeddedStorageEngine {
+    fn write_window(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     fn is_write_fenced(&self) -> bool {
         self.wal_for_a_write().is_fenced()
     }
