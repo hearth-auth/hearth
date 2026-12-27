@@ -13,7 +13,7 @@ use crate::identity::types::{
 };
 use crate::storage::{Precondition, RowWrite};
 
-use super::access_cut::{Ending, RowChange};
+use super::access_cut::{Ending, Made, RowChange};
 use super::failed_sign_ins::{Account, Step};
 use super::write_if::ATTEMPTS_ON_UNCHANGED_ROWS;
 use super::{advisory_lock, audit_metadata, EmbeddedIdentityEngine};
@@ -765,15 +765,15 @@ impl EmbeddedIdentityEngine {
         session: &Session,
     ) -> Result<(), IdentityError> {
         let session_id = session.id();
-        let revoked = self
-            .families_of_session(realm_id, session_id)
-            .and_then(|families| {
-                let mut revoked = Ok(());
+        let mut revoked = Made::new(());
+        match self.families_of_session(realm_id, session_id) {
+            Ok(families) => {
                 for family_id in &families {
                     revoked = revoked.and(self.revoke_family(realm_id, family_id).map(drop));
                 }
-                revoked
-            });
+            }
+            Err(e) => revoked = revoked.and(Err(e)),
+        }
 
         let audit_ctx = AuditContext {
             actor: Actor::User(session.user_id().clone()),
@@ -786,8 +786,7 @@ impl EmbeddedIdentityEngine {
             "session",
             &session_id.as_uuid().to_string(),
         );
-        revoked?;
-        Ok(audited?)
+        revoked.and(audited).finish()
     }
 
     pub(super) fn sessions_of_user(

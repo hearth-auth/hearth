@@ -132,7 +132,9 @@ Evidence:
   the late write reads the head, or it no longer holds. A leader that is paused for longer than the
   margin has lost its place. The wait is stored with the event and runs on the monotonic clock
   from the moment at which the node kept the event, after a restart from the moment at which it
-  found the row, so a changed wall clock neither shortens nor prolongs it.
+  found the row, so a changed wall clock neither shortens nor prolongs it. When an attempt fails
+  after a second or more, the events that the same request makes in the next second are kept without
+  an attempt (`WriteTrace::recent_vain_wait`). They have no first write, so their wait is zero.
   Only a caller that keeps its change does this (`append_after_change`). One that records before
   its change, or takes the change back when the event fails, uses `append`.
   **Limits:** a node that dies between the change and the event loses the event, and the caller got

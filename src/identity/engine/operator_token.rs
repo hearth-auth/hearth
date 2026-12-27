@@ -205,7 +205,7 @@ impl EmbeddedIdentityEngine {
                 action: event.action,
                 error: e,
             }
-            .into());
+            .before_change());
         }
         Ok(())
     }

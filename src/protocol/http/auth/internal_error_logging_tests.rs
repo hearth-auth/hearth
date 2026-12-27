@@ -66,6 +66,7 @@ fn an_audit_failure_500_logs_its_cause() {
     let err = IdentityError::AuditFailure {
         action: "user_deleted".to_string(),
         reason: "audit chain append refused".to_string(),
+        change_is_done: true,
     };
     let (status, _, logs) = map_capturing(&err);
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);

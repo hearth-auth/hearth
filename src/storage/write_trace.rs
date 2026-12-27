@@ -1,9 +1,14 @@
 use std::cell::RefCell;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::core::LockUnpoisoned;
 
 use super::{ClusterUnavailableCause, StorageError};
+
+const VAIN_WAIT_COUNTS_FOR: Duration = Duration::from_secs(1);
 
 thread_local! {
     static CALL: RefCell<Option<WriteTrace>> = const { RefCell::new(None) };
@@ -14,7 +19,13 @@ tokio::task_local! {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct WriteTrace(Arc<AtomicBool>);
+pub struct WriteTrace(Arc<Trace>);
+
+#[derive(Debug, Default)]
+struct Trace {
+    has_written: AtomicBool,
+    waited_in_vain: Mutex<Option<(Instant, StorageError)>>,
+}
 
 struct Restore(Option<WriteTrace>);
 
@@ -46,7 +57,7 @@ impl WriteTrace {
 
     pub(crate) fn note_write() {
         if let Some(trace) = Self::current() {
-            trace.0.store(true, Ordering::Relaxed);
+            trace.0.has_written.store(true, Ordering::Relaxed);
         }
     }
 
@@ -60,7 +71,21 @@ impl WriteTrace {
     }
 
     pub(crate) fn has_written() -> bool {
-        Self::current().is_some_and(|trace| trace.0.load(Ordering::Relaxed))
+        Self::current().is_some_and(|trace| trace.0.has_written.load(Ordering::Relaxed))
+    }
+
+    pub(crate) fn note_vain_wait(ended_with: &StorageError) {
+        if let Some(trace) = Self::current() {
+            let waited = (Instant::now(), ended_with.copy());
+            *trace.0.waited_in_vain.lock_unpoisoned() = Some(waited);
+        }
+    }
+
+    pub(crate) fn recent_vain_wait() -> Option<StorageError> {
+        let trace = Self::current()?;
+        let waited = trace.0.waited_in_vain.lock_unpoisoned();
+        let (at, ended_with) = waited.as_ref()?;
+        (at.elapsed() < VAIN_WAIT_COUNTS_FOR).then(|| ended_with.copy())
     }
 }
 

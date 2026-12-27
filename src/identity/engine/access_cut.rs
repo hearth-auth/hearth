@@ -33,7 +33,7 @@ impl<T> Made<T> {
     }
 
     pub(super) fn and<E: Into<IdentityError>>(mut self, next: Result<(), E>) -> Self {
-        self.after = self.after.and(next.map_err(Into::into));
+        self.after = worse_of(self.after, next.map_err(Into::into));
         self
     }
 
@@ -47,12 +47,35 @@ impl<T> Made<T> {
     pub(super) fn finish(self) -> Result<T, IdentityError> {
         self.after.map(|()| self.change)
     }
+
+    pub(super) fn answer(self) -> Result<T, IdentityError> {
+        self.finish().map_err(IdentityError::after_change)
+    }
+}
+
+fn worse_of(
+    first: Result<(), IdentityError>,
+    next: Result<(), IdentityError>,
+) -> Result<(), IdentityError> {
+    let (told, dropped) = match (first, next) {
+        (Err(first), Err(next)) if first.change_is_done() && !next.change_is_done() => {
+            (next, first)
+        }
+        (Err(first), Err(next)) => (first, next),
+        (first, next) => return first.and(next),
+    };
+    if dropped.change_is_done() {
+        tracing::debug!(error = %dropped, "another audit event of the same change failed");
+    } else {
+        tracing::warn!(error = %dropped, "another step of the same change failed");
+    }
+    Err(told)
 }
 
 impl Made<LogoutTargets> {
     fn add(&mut self, other: Self) {
         self.change.add(other.change);
-        self.after = std::mem::replace(&mut self.after, Ok(())).and(other.after);
+        self.after = worse_of(std::mem::replace(&mut self.after, Ok(())), other.after);
     }
 }
 
@@ -250,7 +273,10 @@ impl EmbeddedIdentityEngine {
             self.forget_cached_sessions(realm_id, &sessions);
         }
         if !written? {
-            return told.finish().map(|_| None);
+            return match told.finish() {
+                Err(e) if !e.change_is_done() => Err(e),
+                _ => Ok(None),
+            };
         }
         told.add(self.after_sessions_ended(realm_id, &sessions));
         Ok(Some(told))
@@ -363,5 +389,35 @@ impl EmbeddedIdentityEngine {
             }
         }
         told
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::StorageError;
+
+    #[test]
+    fn a_step_that_failed_is_told_before_an_event_that_is_late() {
+        let late = || Err(IdentityError::from(StorageError::DiskFull).after_change());
+        let undone = || Err(IdentityError::from(StorageError::InvalidRange));
+        let told = |made: Made<LogoutTargets>| match made.finish() {
+            Err(IdentityError::Storage(e)) => e.to_string(),
+            other => panic!("{other:?}"),
+        };
+        let new = || Made::new(LogoutTargets::default());
+        let added = |mut first: Made<LogoutTargets>, next| {
+            first.add(next);
+            first
+        };
+        let expected = StorageError::InvalidRange.to_string();
+        for made in [
+            new().and::<IdentityError>(late()).and(undone()),
+            new().and::<IdentityError>(undone()).and(late()),
+            added(new().and(late()), new().and(undone())),
+            added(new().and(undone()), new().and(late())),
+        ] {
+            assert_eq!(told(made), expected);
+        }
     }
 }

@@ -427,15 +427,17 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         audit_ctx: Option<&AuditContext>,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<Made<()>, IdentityError> {
         let _ending = crate::storage::ending_access();
         let Some(removed) = self.remove_user(realm_id, user_id)? else {
-            let mut found_any = self.cascade_user_rows(realm_id, user_id)?.finish()?;
+            let cascaded = self.cascade_user_rows(realm_id, user_id)?;
+            let mut found_any = cascaded.change;
             found_any |= self.delete_second_factors(realm_id, user_id)?;
             found_any |= self.delete_ra_generation(realm_id, user_id)?;
             if found_any {
                 self.sweep_orphaned_email_index(realm_id, user_id)?;
             }
+            cascaded.finish()?;
             return Err(IdentityError::UserNotFound);
         };
 
@@ -446,7 +448,7 @@ impl EmbeddedIdentityEngine {
             "user",
             &user_id.as_uuid().to_string(),
         );
-        removed.and(audited).finish()
+        Ok(removed.and(audited))
     }
 
     pub(super) fn cascade_user_rows(
@@ -807,7 +809,7 @@ impl UserEngine for EmbeddedIdentityEngine {
     ) -> Result<User, IdentityError> {
         self.require_active_or_importing_realm(realm_id)?;
         self.update_user_impl(realm_id, user_id, request, None, None)?
-            .finish()
+            .answer()
     }
 
     fn get_user_by_former_email(
@@ -920,12 +922,12 @@ impl UserEngine for EmbeddedIdentityEngine {
             },
             None,
         )?
-        .finish()
+        .answer()
     }
 
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
         self.require_active_or_restoring_realm(realm_id)?;
-        self.delete_user_impl(realm_id, user_id, None)
+        self.delete_user_impl(realm_id, user_id, None)?.finish()
     }
 
     fn update_user_in_turn(
@@ -941,7 +943,7 @@ impl UserEngine for EmbeddedIdentityEngine {
             self.clear_attempts(realm_id, user_id);
             self.forget_mfa_guesses(realm_id, user_id);
         }
-        updated.finish()
+        updated.answer()
     }
 
     fn delete_user_in_turn(
@@ -965,10 +967,10 @@ impl UserEngine for EmbeddedIdentityEngine {
                 |_, _| self.rows_of_the_turn(realm_id, turn),
             )?;
         }
-        let deleted = self.delete_user_impl(realm_id, user_id, audit_ctx);
+        let deleted = self.delete_user_impl(realm_id, user_id, audit_ctx)?;
         match disabled {
-            Some(disabled) => disabled.and(deleted).finish().map(drop),
-            None => deleted,
+            Some(disabled) => disabled.and(deleted.finish()).finish().map(drop),
+            None => deleted.finish(),
         }
     }
 
@@ -1005,7 +1007,8 @@ impl UserEngine for EmbeddedIdentityEngine {
         audit_ctx: &AuditContext,
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
-        self.delete_user_impl(realm_id, user_id, Some(audit_ctx))
+        self.delete_user_impl(realm_id, user_id, Some(audit_ctx))?
+            .finish()
     }
 
     fn list_users(

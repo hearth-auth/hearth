@@ -233,7 +233,8 @@ mod tests {
         assert_eq!(
             for_identity_error(&IdentityError::AuditFailure {
                 action: "delete_user".to_string(),
-                reason: "storage".to_string()
+                reason: "storage".to_string(),
+                change_is_done: true,
             }),
             None
         );

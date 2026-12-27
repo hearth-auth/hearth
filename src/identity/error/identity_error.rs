@@ -225,7 +225,11 @@ pub enum IdentityError {
     #[error("invalid attribute: {reason}")]
     InvalidAttribute { reason: String },
     #[error("audit append failed for destructive action '{action}': {reason}")]
-    AuditFailure { action: String, reason: String },
+    AuditFailure {
+        action: String,
+        reason: String,
+        change_is_done: bool,
+    },
     #[error("password has expired and must be reset")]
     PasswordExpired,
     #[error("password was recently used and cannot be reused")]

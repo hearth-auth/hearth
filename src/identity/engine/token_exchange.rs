@@ -8,7 +8,7 @@ use crate::identity::types::{Rfc8693Request, Rfc8693Response};
 
 use crate::rbac::tool_permissions::{is_tool_permission, remove_denied_tools};
 
-use super::{audit_metadata, EmbeddedIdentityEngine};
+use super::{audit_metadata, AuditGap, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
     pub(super) fn exchange_rfc8693_token(
@@ -447,8 +447,8 @@ impl EmbeddedIdentityEngine {
             AuditAction::AgentDelegation,
             "token",
             jti,
-        )?;
-        Ok(())
+        )
+        .map_err(AuditGap::before_change)
     }
 
     fn store_exchange_grant(

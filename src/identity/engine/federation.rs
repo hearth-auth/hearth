@@ -13,7 +13,7 @@ use crate::storage::Precondition;
 
 use super::access_cut::{Ending, Made, RowChange};
 use super::scim_ids::ScimSubject;
-use super::{audit_metadata, EmbeddedIdentityEngine};
+use super::{audit_metadata, AuditGap, EmbeddedIdentityEngine};
 
 impl EmbeddedIdentityEngine {
     pub(super) fn record_federated_unlink(
@@ -192,7 +192,8 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
     ) -> Result<usize, IdentityError> {
-        self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Remove)
+        self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Remove)?
+            .finish()
     }
 
     fn end_sessions_through(
@@ -200,7 +201,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         idp_id: &crate::core::IdpId,
         links: LinksOfUsers,
-    ) -> Result<usize, IdentityError> {
+    ) -> Result<Made<usize>, IdentityError> {
         let removes = links == LinksOfUsers::Remove;
         let prefix = keys::encode_federation_ext_prefix_for_idp(idp_id);
         let entries = self
@@ -228,7 +229,7 @@ impl EmbeddedIdentityEngine {
                     .map_err(Self::storage_err)?;
             }
         }
-        ended.finish()
+        Ok(ended)
     }
 
     fn holds_admin_permission(
@@ -339,14 +340,15 @@ impl FederationEngine for EmbeddedIdentityEngine {
         if self.get_idp(realm_id, idp_id)?.is_none() {
             return Ok(());
         }
-        self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Keep)?;
+        let ended = self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Keep)?;
         self.record_audit_before_change(
             realm_id,
             None,
             AuditAction::FederationAccountUnlinked,
             "idp",
             &idp_id.as_uuid().to_string(),
-        )?;
+        )
+        .map_err(AuditGap::before_change)?;
         let key = keys::encode_idp_key(idp_id);
         loop {
             let unchanged = self.row_as_seen(realm_id, key.clone())?;
@@ -360,8 +362,10 @@ impl FederationEngine for EmbeddedIdentityEngine {
                 break;
             }
         }
-        self.end_sessions_through(realm_id, idp_id, LinksOfUsers::Keep)?;
-        Ok(())
+        let late = self
+            .end_sessions_through(realm_id, idp_id, LinksOfUsers::Keep)
+            .and_then(Made::finish);
+        ended.map(drop).and(late.map(drop)).finish()
     }
 
     fn is_administrator(

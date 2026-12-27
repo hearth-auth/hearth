@@ -429,20 +429,16 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Vec<BulkResult<User>>, IdentityError> {
         let count = requests.len();
         let mut results = Vec::with_capacity(count);
+        let mut any_created = false;
         for (index, request) in requests.iter().enumerate() {
-            let result = match self.create_user(realm_id, request) {
-                Ok(user) => BulkResult {
-                    index,
-                    result: Ok(user),
-                },
-                Err(e) => BulkResult {
-                    index,
-                    result: Err(e.to_string()),
-                },
-            };
-            results.push(result);
+            let result = self.create_user(realm_id, request);
+            any_created |= result
+                .as_ref()
+                .map_or_else(IdentityError::change_is_done, |_| true);
+            let result = result.map_err(|e| e.to_string());
+            results.push(BulkResult { index, result });
         }
-        if results.iter().any(|one| one.result.is_ok()) {
+        if any_created {
             self.record_audit(
                 realm_id,
                 None,
@@ -461,28 +457,23 @@ impl EmbeddedIdentityEngine {
     ) -> Result<Vec<BulkResult<()>>, IdentityError> {
         let _ending = crate::storage::ending_access();
         let count = user_ids.len();
+        let disable = UpdateUserRequest {
+            status: Some(UserStatus::Disabled),
+            ..UpdateUserRequest::default()
+        };
         let mut results = Vec::with_capacity(count);
+        let mut any_disabled = false;
         for (index, user_id) in user_ids.iter().enumerate() {
-            let result = match self.update_user(
-                realm_id,
-                user_id,
-                &UpdateUserRequest {
-                    status: Some(UserStatus::Disabled),
-                    ..UpdateUserRequest::default()
-                },
-            ) {
-                Ok(_) => BulkResult {
-                    index,
-                    result: Ok(()),
-                },
-                Err(e) => BulkResult {
-                    index,
-                    result: Err(e.to_string()),
-                },
-            };
-            results.push(result);
+            let result = self
+                .update_user_impl(realm_id, user_id, &disable, None, None)
+                .and_then(|disabled| {
+                    any_disabled = true;
+                    disabled.finish().map(drop)
+                })
+                .map_err(|e| e.to_string());
+            results.push(BulkResult { index, result });
         }
-        if results.iter().any(|one| one.result.is_ok()) {
+        if any_disabled {
             self.record_audit(
                 realm_id,
                 None,

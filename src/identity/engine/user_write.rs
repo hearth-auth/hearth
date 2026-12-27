@@ -278,6 +278,13 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
+    fn clear_rows_of(&self, realm_id: &RealmId, user: &User) -> Result<Made<()>, IdentityError> {
+        let cascaded = self.cascade_user_rows(realm_id, user.id())?;
+        let withdrawn = self.withdraw_invitations_to(realm_id, user.email())?;
+        self.delete_links_to(realm_id, user)?;
+        Ok(cascaded.map(drop).and(withdrawn.finish()))
+    }
+
     pub(super) fn remove_user(
         &self,
         realm_id: &RealmId,
@@ -288,13 +295,7 @@ impl EmbeddedIdentityEngine {
             let Some((user, unchanged)) = self.load_user_row(realm_id, user_id)? else {
                 return Ok(None);
             };
-            removed = removed.and(
-                self.cascade_user_rows(realm_id, user_id)?
-                    .finish()
-                    .map(drop),
-            );
-            self.withdraw_invitations_to(realm_id, user.email())?;
-            self.delete_links_to(realm_id, &user)?;
+            removed = removed.and(self.clear_rows_of(realm_id, &user)?.finish());
 
             let (mut puts, mut deletes) = index_writes(Some(&user), None);
             deletes.extend([
@@ -316,13 +317,11 @@ impl EmbeddedIdentityEngine {
             puts.extend(former.puts);
             deletes.extend(former.deletes);
             if self.write_if(realm_id, &conditions, &puts, &deletes)? {
-                let cleaned = self
-                    .cascade_user_rows(realm_id, user_id)
-                    .and_then(Made::finish)
-                    .and_then(|_| self.withdraw_invitations_to(realm_id, user.email()))
-                    .and_then(|()| self.delete_links_to(realm_id, &user))
-                    .and_then(|()| self.delete_second_factors(realm_id, user_id));
-                return Ok(Some(removed.and(cleaned.map(drop))));
+                let cleared = self.clear_rows_of(realm_id, &user).and_then(|cleared| {
+                    self.delete_second_factors(realm_id, user_id)?;
+                    cleared.finish()
+                });
+                return Ok(Some(removed.and(cleared)));
             }
         }
     }

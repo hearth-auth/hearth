@@ -87,6 +87,8 @@ pub enum StorageError {
     ClusterWriteOutcomeUnknown {
         reason: String,
     },
+
+    AfterChange(Box<StorageError>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +141,7 @@ impl StorageError {
             Self::ClusterUnavailable { .. } => Some(RetryClass::Unavailable),
             Self::ClusterWriteOutcomeUnknown { .. } => Some(RetryClass::OutcomeUnknown),
             Self::DiskFull => Some(RetryClass::DiskFull),
+            Self::AfterChange(e) => e.retry_class(),
             _ => None,
         }
     }
@@ -146,6 +149,20 @@ impl StorageError {
     #[must_use]
     pub fn retry_class_of(err: &(dyn std::error::Error + 'static)) -> Option<RetryClass> {
         err.downcast_ref::<Self>().and_then(Self::retry_class)
+    }
+
+    pub(crate) fn copy(&self) -> Self {
+        match self {
+            Self::ClusterUnavailable { cause, reason } => Self::ClusterUnavailable {
+                cause: *cause,
+                reason: reason.clone(),
+            },
+            Self::ClusterWriteOutcomeUnknown { reason } => Self::ClusterWriteOutcomeUnknown {
+                reason: reason.clone(),
+            },
+            Self::DiskFull => Self::DiskFull,
+            e => Self::Io(std::io::Error::other(e.to_string())),
+        }
     }
 }
 
@@ -258,6 +275,7 @@ impl fmt::Display for StorageError {
             Self::ClusterWriteOutcomeUnknown { reason } => {
                 write!(f, "cluster write outcome unknown: {reason}")
             }
+            Self::AfterChange(e) => write!(f, "a step after a change failed: {e}"),
             Self::Crypto { reason } => {
                 write!(f, "cryptographic operation failed: {reason}")
             }
@@ -351,6 +369,7 @@ impl std::error::Error for StorageError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(err) => Some(err),
+            Self::AfterChange(e) => Some(e),
             Self::ChecksumMismatch { .. }
             | Self::DeserializationFailed { .. }
             | Self::Corrupted { .. }

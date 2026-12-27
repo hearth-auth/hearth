@@ -12,7 +12,9 @@ The row holds what the event holds, in the same store as the audit log. No backu
 
 A write that succeeds costs nothing more: no row is written before the first attempt.
 
-A change can have many events, and without a leader each attempt lasts as long as a write may wait. After an attempt that failed after a second or more, the node keeps the events of the next second without an attempt. So such a change waits about once, not once for each event.
+A change can have many events, and without a leader each attempt lasts as long as a write may wait. When an attempt of a request fails after a second or more, the node keeps the events that the same request makes in the next second without an attempt. So such a change waits about once, not once for each event. The note stands in the write trace of the request: other requests, and work without a trace, always try. A long request tries again after the second.
+
+An event without an attempt repeats the error of the attempt that failed. No write of it can land, so its row has a waiting time of zero. If the node cannot keep it, the node makes one attempt before it gives the event up.
 
 ### 2. The ID makes the second attempt safe
 
@@ -28,7 +30,7 @@ After the wait the first write is over. A forwarded event ends with the deadline
 
 `append` does not keep an event. Callers use it that write the event before the change, or that take the change back when the event fails: operator tokens, disabled connectors, token exchange, the start of a large realm deletion, and removed sign-in methods, which repeat their event from a marker of their own. Registering a connector now records after the connector is stored.
 
-An action whose failed event fails the request still answers with the error. Its event is kept, because the change was made. The rest of the change is done first, with all its events: an event that fails does not end the work half way. The caller reads the first error.
+An action whose failed event fails the request still answers with the error. Its event is kept, because the change was made. The rest of the change is done first, with all its events: an event that fails does not end the work half way. The caller reads the first error, but an error that says that a step was not done comes before one that says that an event is late. When the request is refused in any case, such as a code that was used before, the refusal is the answer, and the late event is only logged.
 
 A recorder in the protocol layer runs after the change succeeded. Two events do not: an export writes its event before any data leaves, as `abuse-prevention` demands, and a prune that fails writes its event with `complete: false`, because it can have deleted a part.
 

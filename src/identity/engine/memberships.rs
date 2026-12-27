@@ -628,7 +628,7 @@ impl EmbeddedIdentityEngine {
         invitation_id: &InvitationId,
     ) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
-        self.withdraw_invitation(realm_id, invitation_id)
+        self.withdraw_invitation(realm_id, invitation_id)?.finish()
     }
 
     fn is_open_invitation(
@@ -663,12 +663,13 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         email: &str,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<Made<()>, IdentityError> {
         let prefix = keys::invitation_org_email_prefix();
         let open = self
             .storage
             .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
             .map_err(Self::storage_err)?;
+        let mut withdrawn = Made::new(());
         for entry in open {
             if !keys::is_invitation_to(&entry.key, email) {
                 continue;
@@ -678,18 +679,19 @@ impl EmbeddedIdentityEngine {
                     reason: format!("invalid stored invitation id: {e}"),
                 })?;
             match self.withdraw_invitation(realm_id, &InvitationId::new(id)) {
-                Ok(()) | Err(IdentityError::InvitationInvalid) => {}
+                Ok(this) => withdrawn = withdrawn.and(this.finish()),
+                Err(IdentityError::InvitationInvalid) => {}
                 Err(e) => return Err(e),
             }
         }
-        Ok(())
+        Ok(withdrawn)
     }
 
     fn withdraw_invitation(
         &self,
         realm_id: &RealmId,
         invitation_id: &InvitationId,
-    ) -> Result<(), IdentityError> {
+    ) -> Result<Made<()>, IdentityError> {
         let inv_key = keys::encode_invitation_id(invitation_id);
         let inv_bytes = self
             .storage
@@ -743,15 +745,13 @@ impl EmbeddedIdentityEngine {
                 role: format!("{:?}", invitation.role()),
             })),
         };
-        self.record_audit(
+        Ok(Made::new(()).and(self.record_audit(
             realm_id,
             Some(&ctx),
             AuditAction::InvitationRevoked,
             "org_invitation",
             &invitation_id.as_uuid().to_string(),
-        )?;
-
-        Ok(())
+        )))
     }
 
     pub(super) fn load_invitations(

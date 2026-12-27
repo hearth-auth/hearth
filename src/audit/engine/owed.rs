@@ -10,7 +10,7 @@ use crate::audit::keys;
 use crate::audit::types::{AuditEvent, CreateAuditEvent};
 use crate::audit::{AuditMetadata, OwedPayment, Recorded};
 use crate::core::{AuditEventId, LockUnpoisoned, RealmId, Timestamp, OWED_AUDIT_KEY_PREFIX};
-use crate::storage::{ClusterUnavailableCause, RetryClass, ScanEntry, StorageError, WriteTrace};
+use crate::storage::{RetryClass, ScanEntry, StorageError, WriteTrace};
 
 use super::append::{decode, encode, ForwardedEvent, LeaderWork, NewEvent, MAX_HEAD_CHANGES};
 use super::{decode_event, lock_off_worker, EmbeddedAuditEngine, StoredAuditEvent};
@@ -21,8 +21,6 @@ const CLOCK_MARGIN_MICROS: i64 = 60 * 60 * 1_000_000;
 
 const LONG_WAIT: Duration = Duration::from_secs(1);
 
-const KEPT_UNTRIED_FOR: Duration = Duration::from_secs(1);
-
 const SECONDS_FROM_STAMP_TO_COMMIT: i64 = 5;
 
 #[derive(Default)]
@@ -32,7 +30,6 @@ pub(super) struct OwedRows(Mutex<Kept>);
 struct Kept {
     since: HashMap<Vec<u8>, Instant>,
     all_known: bool,
-    waited_in_vain: Option<Instant>,
 }
 
 impl OwedRows {
@@ -47,15 +44,6 @@ impl OwedRows {
 
     fn remove(&self, key: &[u8]) {
         self.0.lock_unpoisoned().since.remove(key);
-    }
-
-    fn waited_in_vain(&self) {
-        self.0.lock_unpoisoned().waited_in_vain = Some(Instant::now());
-    }
-
-    fn may_try(&self) -> bool {
-        let waited = self.0.lock_unpoisoned().waited_in_vain;
-        waited.is_none_or(|at| at.elapsed() >= KEPT_UNTRIED_FOR)
     }
 
     fn look_again(&self) {
@@ -118,47 +106,65 @@ impl EmbeddedAuditEngine {
     pub(super) fn append_or_owe(&self, request: &CreateAuditEvent) -> Result<Recorded, AuditError> {
         let changed_at = self.clock.now();
         let new = NewEvent::of(request);
-        let error = if self.owed.may_try() {
-            let started = Instant::now();
-            let error = match self.append_new(&new) {
+        let vain_wait = WriteTrace::recent_vain_wait();
+        let was_sent = vain_wait.is_none();
+        let mut error = match vain_wait {
+            Some(ended_with) => AuditError::from(ended_with),
+            None => match self.try_once(&new) {
                 Ok(event) => return Ok(Recorded::Written(event)),
                 Err(error) => error,
-            };
-            if !may_be_written_later(&error) {
-                return Err(error);
-            }
-            if started.elapsed() >= LONG_WAIT {
-                self.owed.waited_in_vain();
-            }
-            error
-        } else {
-            AuditError::from(WriteTrace::unavailable(
-                ClusterUnavailableCause::NoLeader,
-                "an audit event before this one waited in vain for a leader".to_string(),
-            ))
+            },
         };
-        match self.owe(&new, changed_at) {
-            Ok(()) => Ok(Recorded::Owed(error)),
-            Err(e) => {
-                tracing::error!(
-                    realm_id = %request.realm_id,
-                    action = %request.action,
-                    error = %e,
-                    "the audit event of a change could not be kept on this node to be written later"
-                );
-                Err(error)
+        if helped_by_waiting(&error).is_none() {
+            return Err(error);
+        }
+        let may_land_for = if was_sent {
+            self.storage.write_window()
+        } else {
+            Duration::ZERO
+        };
+        let Err(not_kept) = self.owe(&new, changed_at, may_land_for) else {
+            return Ok(Recorded::Owed(error));
+        };
+        if !was_sent {
+            match self.try_once(&new) {
+                Ok(event) => return Ok(Recorded::Written(event)),
+                Err(last) => error = last,
             }
         }
+        tracing::error!(
+            realm_id = %request.realm_id,
+            action = %request.action,
+            error = %not_kept,
+            "the audit event of a change could not be kept on this node to be written later"
+        );
+        Err(error)
     }
 
-    fn owe(&self, new: &NewEvent, changed_at: Timestamp) -> Result<(), AuditError> {
+    fn try_once(&self, new: &NewEvent) -> Result<AuditEvent, AuditError> {
+        let started = Instant::now();
+        self.append_new(new).inspect_err(|error| {
+            if let Some(error) = helped_by_waiting(error) {
+                if started.elapsed() >= LONG_WAIT {
+                    WriteTrace::note_vain_wait(error);
+                }
+            }
+        })
+    }
+
+    fn owe(
+        &self,
+        new: &NewEvent,
+        changed_at: Timestamp,
+        first_write_may_land_for: Duration,
+    ) -> Result<(), AuditError> {
         let row = encode(&OwedRow {
             realm: new.request.realm_id.clone(),
             owed: OwedEvent {
                 event: ForwardedEvent::of(new)?,
                 changed_at,
             },
-            first_write_may_land_for: self.storage.write_window(),
+            first_write_may_land_for,
         })?;
         let key = keys::owed_event_key(changed_at, &new.id);
         if !self.owed.add(&key) {
@@ -372,12 +378,14 @@ impl EmbeddedAuditEngine {
     }
 }
 
-fn may_be_written_later(error: &AuditError) -> bool {
+fn helped_by_waiting(error: &AuditError) -> Option<&StorageError> {
     let AuditError::Storage(e) = error else {
-        return false;
+        return None;
     };
-    matches!(
-        StorageError::retry_class_of(&**e),
-        Some(RetryClass::Unavailable | RetryClass::OutcomeUnknown)
-    )
+    e.downcast_ref::<StorageError>().filter(|e| {
+        matches!(
+            e.retry_class(),
+            Some(RetryClass::Unavailable | RetryClass::OutcomeUnknown)
+        )
+    })
 }

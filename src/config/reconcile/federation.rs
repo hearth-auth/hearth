@@ -37,7 +37,7 @@ pub(super) fn reconcile_federation_for_realm(
         failures.keep(realm_name, "federation", told);
     }
 
-    let disabled = disable_undeclared_idps(engine, realm_id, realm_name, &yaml_ids);
+    let disabled = disable_undeclared_idps(engine, realm_id, realm_name, &yaml_ids, failures);
     failures.keep(realm_name, "federation", disabled);
 }
 
@@ -82,10 +82,15 @@ fn disable_undeclared_idps(
     realm_id: &RealmId,
     realm_name: &str,
     yaml_ids: &std::collections::HashSet<IdpId>,
+    failures: &mut Failures,
 ) -> Result<(), IdentityError> {
     for cfg in engine.list_idps(realm_id)? {
-        if !yaml_ids.contains(&cfg.id) {
-            engine.disable_idp(realm_id, &cfg.id)?;
+        if yaml_ids.contains(&cfg.id) {
+            continue;
+        }
+        let disabled = engine.disable_idp(realm_id, &cfg.id);
+        let what = format!("federation.providers.{}", cfg.name);
+        if failures.keep(realm_name, &what, disabled).is_some() {
             info!(realm = %realm_name, idp = %cfg.name, "federation connector is no longer in hearth.yaml; switched off, the links of its users stay");
         }
     }

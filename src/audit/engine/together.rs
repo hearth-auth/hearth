@@ -276,7 +276,7 @@ impl EmbeddedAuditEngine {
             Ok(false) => return batch.iter().map(|_| Answer::NoRealm).collect(),
             Err(e) => {
                 let e = e.into_storage();
-                return batch.iter().map(|_| Answer::Failed(copy_of(&e))).collect();
+                return batch.iter().map(|_| Answer::Failed(e.copy())).collect();
             }
         }
         if let [only] = batch {
@@ -304,7 +304,7 @@ impl EmbeddedAuditEngine {
                 let answer = |write: &Waiting| match write.in_time {
                     _ if disk_full => Answer::Alone,
                     None if no_leader => Answer::Alone,
-                    _ => Answer::Failed(copy_of(&e)),
+                    _ => Answer::Failed(e.copy()),
                 };
                 batch.iter().map(answer).collect()
             }
@@ -411,22 +411,6 @@ fn seen_by_its_caller(answer: Answer) -> Answer {
 pub(super) fn writer_stopped() -> StorageError {
     StorageError::ClusterWriteOutcomeUnknown {
         reason: "the writer of the audit chain stopped".to_string(),
-    }
-}
-
-fn copy_of(e: &StorageError) -> StorageError {
-    match e {
-        StorageError::ClusterUnavailable { cause, reason } => StorageError::ClusterUnavailable {
-            cause: *cause,
-            reason: reason.clone(),
-        },
-        StorageError::ClusterWriteOutcomeUnknown { reason } => {
-            StorageError::ClusterWriteOutcomeUnknown {
-                reason: reason.clone(),
-            }
-        }
-        StorageError::DiskFull => StorageError::DiskFull,
-        e => StorageError::Io(std::io::Error::other(e.to_string())),
     }
 }
 

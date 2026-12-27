@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
+use hearth::audit::{AuditAction, AuditQuery, EmbeddedAuditEngine};
 use hearth::core::{OrganizationId, PageRequest, RealmId, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
@@ -19,7 +20,7 @@ use hearth::rbac::{
     EmbeddedRbacEngine, GroupId, GroupMember, Permission, RbacEngine, RbacError, RoleId,
     RoleStatus, Scope, Subject, UpdateRoleRequest, UserPermissionGrant,
 };
-use hearth::storage::StorageEngine;
+use hearth::storage::{RetryClass, StorageEngine};
 use hearth_test_support::browser::opened_field;
 use hearth_test_support::common;
 use hearth_test_support::hooked_storage::HookedStorage;
@@ -118,7 +119,7 @@ impl Fixture {
             self.h.clock_arc(),
             IdentityConfig::default(),
             Arc::clone(&rbac) as Arc<dyn RbacEngine>,
-            self.h.audit_arc(),
+            Arc::new(EmbeddedAuditEngine::new(shared(), self.h.clock_arc())),
         );
         (Arc::new(identity.expect("identity engine")), rbac, storage)
     }
@@ -1195,4 +1196,39 @@ async fn a_right_given_while_the_member_leaves_goes_too() {
             o.join();
         }
     }
+}
+
+#[tokio::test]
+async fn a_bulk_disable_has_its_event_when_those_of_its_users_failed() {
+    let f = Fixture::new().await;
+    let [me, them] = ["me", "them"].map(|name| {
+        let user = f.operator(name);
+        role_holder(&f, &user);
+        user
+    });
+    let signed_in =
+        f.h.identity()
+            .create_session(&f.system, &them, &SessionContext::default());
+    signed_in.expect("session");
+    let (node, storage) = f.second_node();
+    storage.cut_off_writes_of("audit:", RetryClass::Unavailable);
+
+    let body = json!({"operation": "disable", "user_ids": [them.as_uuid()]});
+    let request = f.rest_request(&me, "POST", "/admin/users/bulk", &body.to_string());
+    let answer = node.api.oneshot(request).await.expect("answer");
+    assert_eq!(answer.status(), StatusCode::OK);
+    let body = to_bytes(answer.into_body(), 10_000).await.expect("body");
+    let body: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
+    assert!(
+        body["results"][0]["error"].is_string(),
+        "the event of the ended session failed: {body}"
+    );
+    let disabled = f.h.identity().get_user(&f.system, &them).expect("read");
+    assert_eq!(disabled.expect("user").status(), UserStatus::Disabled);
+    let bulk = AuditQuery {
+        action: Some(AuditAction::BulkUsersDisabled),
+        ..AuditQuery::for_realm(f.system.clone())
+    };
+    let events = f.h.audit().query(&bulk).expect("query");
+    assert_eq!(events.len(), 1, "{events:?}");
 }

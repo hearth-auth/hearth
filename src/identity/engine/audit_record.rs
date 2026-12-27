@@ -15,6 +15,19 @@ pub(super) struct AuditGap {
 }
 
 impl AuditGap {
+    pub(super) fn before_change(self) -> IdentityError {
+        match self.error {
+            AuditError::Storage(e) if StorageError::retry_class_of(&*e).is_some() => {
+                IdentityError::Storage(e)
+            }
+            error => IdentityError::AuditFailure {
+                action: self.action.as_str().to_string(),
+                reason: error.to_string(),
+                change_is_done: false,
+            },
+        }
+    }
+
     pub(super) fn already_failing(_gap: Self) {}
 
     pub(super) fn revocation_must_complete(_gap: Self) {}
@@ -22,15 +35,7 @@ impl AuditGap {
 
 impl From<AuditGap> for IdentityError {
     fn from(gap: AuditGap) -> Self {
-        match gap.error {
-            AuditError::Storage(e) if StorageError::retry_class_of(&*e).is_some() => {
-                Self::Storage(e)
-            }
-            error => Self::AuditFailure {
-                action: gap.action.as_str().to_string(),
-                reason: error.to_string(),
-            },
-        }
+        gap.before_change().after_change()
     }
 }
 

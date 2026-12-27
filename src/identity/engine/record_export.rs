@@ -16,6 +16,7 @@ use crate::identity::types::{
     RetiringSigningKeyExport, RevocationExport, ScimMappingExport, ScimMappingKind, User, Webhook,
 };
 
+use super::access_cut::Made;
 use super::bulk_import::LiveImport;
 use super::retired_keys::KeyFamily;
 use super::{control, EmbeddedIdentityEngine, RESTORE_PIPELINE_DEPTH};
@@ -683,7 +684,7 @@ impl RecordEngine for EmbeddedIdentityEngine {
     }
 
     fn remove_moved_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError> {
-        self.delete_user_impl(realm_id, user_id, None)
+        self.delete_user_impl(realm_id, user_id, None)?.finish()
     }
 
     fn remove_unfinished_copy(
@@ -700,16 +701,17 @@ impl RecordEngine for EmbeddedIdentityEngine {
             }
             None => None,
         };
-        match self.delete_user_impl(realm_id, user_id, None) {
-            Ok(()) | Err(IdentityError::UserNotFound) => {}
+        let removed = match self.delete_user_impl(realm_id, user_id, None) {
+            Ok(removed) => removed,
+            Err(IdentityError::UserNotFound) => Made::new(()),
             Err(e) => return Err(e),
-        }
-        match reservation {
+        };
+        let restored = match reservation {
             Some((key, Some(before))) => self.storage.put(realm_id, &key, &before),
             Some((key, None)) => self.storage.delete(realm_id, &key),
             None => Ok(()),
-        }
-        .map_err(Self::storage_err)
+        };
+        removed.and(restored.map_err(Self::storage_err)).finish()
     }
 
     fn import_mfa_factor(
