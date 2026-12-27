@@ -28,6 +28,10 @@
 (deftest an-unknown-outcome-on-a-read-is-fail
   (is (= :fail (:type (http/outcome :read unknown)))))
 
+(deftest a-timed-out-request-is-info-for-a-write
+  (is (= :info (:type (http/outcome :write {:status 504 :body nil}))))
+  (is (= :fail (:type (http/outcome :read {:status 504 :body nil})))))
+
 (deftest an-unknown-membership-outcome-is-info
   (testing "a membership call counts as a write (spec: \"Client answers map to Jepsen outcomes\")"
     (let [o (http/outcome :write (answer 503 "HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN"))]

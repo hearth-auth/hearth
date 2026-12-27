@@ -505,7 +505,7 @@ G-item and flips to **pass** when the G-item lands (`jepsen/expectations.edn`).
 | W4 | `single-use` | Every node redeems the same refresh token | Partitions, `kill -9` | At most one success per token | pass |
 | W5 | none | — | — | Unit tests only (see below) | unit tests |
 | W7 | `audit` | Audited admin changes on every node at once; every node verifies the audit chain | none | The chain verifies on every node | pass |
-| W3, the audit event | `audit-events` | Create users on every node; 60 s after the heal every node lists the users and their events | Partitions, leader isolation, `kill -9` and restart | Every acknowledged user has one `user_created` event, no user has two, and every event has a user | pass |
+| W3, the audit event | `audit-events` | Create users on every node; 60 s after the heal every node lists the users and their events | Partitions, leader isolation, `kill -9` and restart | Every acknowledged user has one `user_created` event, no user has two, no refused creation left a user, and every event has a user | pass |
 | R1 | `same-node` | Write, then read back on the same node | Partitions, leader isolation | The read shows the write | pass |
 | R2 | `staleness` | One writer writes increasing values; every node reads | Partitions, leader isolation | No read returns less than a write acknowledged more than `read_lag_threshold_ms` before it began | pass |
 | R3, R4 | `snapshot` | Cut one node off, write past the snapshot point, heal; read the node while it installs the snapshot | Timed partition; `read_lag_threshold_ms` raised for this test only | No read goes backwards or misses data; at least one install logged | pass |

@@ -185,15 +185,19 @@
 (defn events-checker
   "Valid when every node has a final read, and in each one every
   acknowledged user is there and has one user_created event, no user has
-  several, and every event has a user. A user whose creation had an unknown outcome may
-  have no event (CONSISTENCY.md, W3, limits): it is in :unknown-without."
+  several, no refused creation left a user, and every event has a user. A user
+  whose creation had an unknown outcome may have no event (CONSISTENCY.md, W3,
+  limits): it is in :unknown-without."
   []
   (reify checker/Checker
     (check [_ test history _opts]
-      (let [acked      (into #{}
-                             (comp (filter #(and (= :change (:f %)) (= :ok (:type %))))
-                                   (map :value))
-                             history)
+      (let [ended      (fn [end]
+                         (into #{}
+                               (comp (filter #(and (= :change (:f %)) (= end (:type %))))
+                                     (map :value))
+                               history))
+            acked      (ended :ok)
+            refused    (ended :fail)
             finals     (into (sorted-map)
                              (comp (filter #(and (= :read (:f %)) (= :ok (:type %))))
                                    (map (juxt :node :value)))
@@ -204,15 +208,18 @@
                                (keep (fn [[node v]]
                                        (when-let [xs (seq (items-of v))] [node (vec xs)])))
                                finals))
+            made       (per-node #(filter refused (:present %)))
             missing    (per-node #(filter acked (:no-event %)))
             lost       (per-node #(sort (remove (set (:present %)) acked)))
             several    (per-node :several)
             strangers  (per-node :strangers)]
         {:valid?             (and (boolean (seq acked)) (empty? unread) (empty? lost)
-                                  (empty? missing) (empty? several) (empty? strangers))
+                                  (empty? made) (empty? missing) (empty? several)
+                                  (empty? strangers))
          :changed            (count acked)
          :unread             unread
          :lost               lost
+         :made-though-refused made
          :missing            missing
          :several            several
          :strangers          strangers

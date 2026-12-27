@@ -60,7 +60,9 @@
         (<= 200 status 299)
         {:type :ok}
 
-        (and (= kind :write) (= status 503) (#{unknown-code membership-unknown-code} code))
+        (and (= kind :write)
+             (or (= status 504)
+                 (and (= status 503) (#{unknown-code membership-unknown-code} code))))
         {:type :info :error {:status status :code code}}
 
         :else
