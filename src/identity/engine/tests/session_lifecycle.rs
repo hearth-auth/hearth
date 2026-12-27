@@ -840,6 +840,10 @@ impl CountingWriteStorage {
 }
 
 impl StorageEngine for CountingWriteStorage {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn get(
         &self,
         realm_id: &RealmId,

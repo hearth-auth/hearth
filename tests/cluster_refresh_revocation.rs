@@ -56,6 +56,10 @@ impl HeldWrites {
 }
 
 impl StorageEngine for HeldWrites {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn get(&self, r: &RealmId, k: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         self.inner.get(r, k)
     }

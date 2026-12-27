@@ -74,9 +74,7 @@ pub trait StorageEngine: Send + Sync {
         Ok(())
     }
 
-    fn write_window(&self) -> std::time::Duration {
-        std::time::Duration::ZERO
-    }
+    fn write_window(&self) -> std::time::Duration;
 
     fn put_node_local(
         &self,

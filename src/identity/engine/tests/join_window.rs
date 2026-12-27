@@ -72,6 +72,10 @@ impl NodeStorage {
 }
 
 impl StorageEngine for NodeStorage {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn accepts_writes(&self) -> bool {
         self.leads.load(Ordering::SeqCst)
     }

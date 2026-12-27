@@ -34,6 +34,10 @@ impl WholeRealmReadRefused {
 }
 
 impl StorageEngine for WholeRealmReadRefused {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         self.inner.get(realm_id, key)
     }

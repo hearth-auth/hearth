@@ -24,6 +24,10 @@ struct PartialFaultEngine {
 }
 
 impl StorageEngine for PartialFaultEngine {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn is_write_fenced(&self) -> bool {
         self.write_fenced.load(Ordering::Relaxed) || self.inner.is_write_fenced()
     }

@@ -116,6 +116,10 @@ mod tests {
     }
 
     impl StorageEngine for WalkOnlyStore {
+        fn write_window(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+
         fn get(&self, _realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
             Ok(self.rows.get(key).cloned())
         }
@@ -298,6 +302,10 @@ mod tests {
     struct OnlyWhatIsRequired(std::sync::Mutex<BTreeMap<Vec<u8>, Vec<u8>>>);
 
     impl StorageEngine for OnlyWhatIsRequired {
+        fn write_window(&self) -> std::time::Duration {
+            std::time::Duration::ZERO
+        }
+
         fn get(&self, _: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
             Ok(self.0.lock().expect("rows").get(key).cloned())
         }

@@ -20,6 +20,10 @@ struct RevocationReadFaultEngine {
 }
 
 impl StorageEngine for RevocationReadFaultEngine {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         if self.armed.load(Ordering::Relaxed) && key.starts_with(AAT_REVOKED_PREFIX) {
             return Err(StorageError::Io(std::io::Error::other(

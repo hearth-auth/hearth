@@ -23,6 +23,10 @@ impl EntryCountingStorage {
 }
 
 impl StorageEngine for EntryCountingStorage {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
     fn get(&self, realm_id: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
         self.add(1);
         self.inner.get(realm_id, key)
