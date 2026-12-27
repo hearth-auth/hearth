@@ -109,10 +109,11 @@
 (deftest a-user-of-a-refused-change-is-invalid
   (let [refused [{:process 4 :type :invoke :f :change :value 7}
                  {:process 4 :type :fail :f :change :value 7 :error {:status 503}}]
-        r       (check-events (assoc clean :present [0 1 2 7])
+        r       (check-events (assoc clean :present [0 1 2 7] :no-event [7])
                               (into refused (final-read 4 "n3" clean)))]
     (is (false? (:valid? r)))
-    (is (= {"n1" [7]} (:made-though-refused r)) (pr-str r))))
+    (is (= {"n1" [7]} (:made-though-refused r)) (pr-str r))
+    (is (= {} (:unknown-without r)))))
 
 (deftest a-second-event-or-an-event-of-no-user-is-invalid
   (is (= {"n1" [1]} (:several (check-events (assoc clean :several [1])))))

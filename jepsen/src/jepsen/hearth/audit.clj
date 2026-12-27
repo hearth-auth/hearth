@@ -223,7 +223,7 @@
          :missing            missing
          :several            several
          :strangers          strangers
-         :unknown-without    (per-node #(remove acked (:no-event %)))
+         :unknown-without    (per-node #(remove (into acked refused) (:no-event %)))
          :late               (into (sorted-map) (map (fn [[n v]] [n (:late v)])) finals)}))))
 
 (defn events-workload

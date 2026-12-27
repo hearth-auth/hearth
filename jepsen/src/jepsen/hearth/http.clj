@@ -7,6 +7,7 @@
     | 503 HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN      | :info   | :fail   |
     | 503 HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN | :info   | :fail   |
     | 503 HEARTH_CLUSTER_UNAVAILABLE                | :fail   | :fail   |
+    | 504 (the request timed out in the server)     | :info   | :fail   |
     | timeout, or connection broken mid-request     | :info   | :fail   |
     | connection refused (nothing was sent)         | :fail   | :fail   |
     | any other error                               | :fail   | :fail   |

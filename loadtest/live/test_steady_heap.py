@@ -119,6 +119,23 @@ class SteadyHeapTest(unittest.TestCase):
         self.assertAlmostEqual(spike[5] - quiet[5], 12.0, delta=0.5)
         self.assertAlmostEqual(quiet[6], 20.0, delta=0.3)
 
+    def test_a_row_names_each_part_and_a_gap_has_no_row(self):
+        def scrape(factor):
+            return {name: factor * MIB * 2**i for i, name in enumerate(
+                [steady_heap.GAUGED[0], steady_heap.GAUGED[1], steady_heap.GAUGED[2],
+                 steady_heap.GAUGED[3], steady_heap.GAUGED[4], steady_heap.ALLOCATED,
+                 steady_heap.RESIDENT])}
+        scrapes = [(T0 - 5, scrape(100)), (T0, scrape(1)), (T0 + 1200, scrape(2)),
+                   (T0 + 1800, scrape(100))]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            steady_heap.print_course(scrapes, T0, 1800, 10)
+        self.assertEqual(out.getvalue().splitlines(), [
+            "from minute | allocated | hot tier | block cache | SST readers | memtables"
+            " | unexplained | overhead (MiB)",
+            "0 | 32.0 | 1.0 | 2.0 | 4.0 | 24.0 | 1.0 | 32.0",
+            "20 | 64.0 | 2.0 | 4.0 | 8.0 | 48.0 | 2.0 | 64.0"])
+
     def test_a_live_heap_leak_fails(self):
         run(self.d, leak=10.0)
         code, out = judge(self.d)
