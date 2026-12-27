@@ -236,6 +236,8 @@ Response:
 
 If `retention_days` is `0` (unlimited), the endpoint returns `{"deleted": 0}` without touching any events.
 
+The prune is recorded as `audit_log_pruned`, with the number of deleted events in `metadata.deleted`. `metadata.complete` is `false` for a prune that failed half way; it has no `deleted` then.
+
 **When to use manual prune:**
 
 - GDPR / CPRA right-to-erasure requests (set a short window, then prune immediately).

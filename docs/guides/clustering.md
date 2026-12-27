@@ -294,6 +294,9 @@ An event can still be missing in these cases:
 - The write of the change itself had an unknown outcome. The client reads
   `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` and the node cannot tell whether there is a change to
   record. If the change is there after all, it has no event.
+- An account loses the sign-in methods that it got before its address was verified. The
+  `credential_changed` event for that is written with the next change of the account. It is missing
+  if the account is deleted before.
 - The node never comes back, or its disk is lost, while it keeps events. Before you
   [replace a voter](#replace-a-dead-voter) that still starts, let it run in the cluster for a minute.
 - The node cannot read an event that it kept, for example after a downgrade. The event stays on the
