@@ -10,6 +10,7 @@
  "revocation-isolated" :pass
  "staleness"  :pass
  "audit"      :pass
+ "audit-events" :pass
  "snapshot"   :pass
  "replace"    :pass
  "membership" :pass}

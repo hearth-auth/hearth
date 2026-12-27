@@ -50,6 +50,7 @@
    "revocation-isolated" revocation/isolated-workload
    "staleness"  staleness/workload
    "audit"      audit/workload
+   "audit-events" audit/events-workload
    "snapshot"   snapshot/workload
    "replace"    replace/workload
    "membership" membership/workload})
@@ -79,6 +80,10 @@
    ; W7: audited admin changes on every node at once. The leader chains the
    ; events of all nodes, so the chain verifies on each (G4, closed).
    "audit"      {:workload "audit" :nemesis []}
+   ; W3, the audit event of a change that was made: users created on every
+   ; node while the leader is isolated or killed. Each
+   ; acknowledged user has one event.
+   "audit-events" {:workload "audit-events" :nemesis [:partition :partition-leader :kill]}
    ; R3, R4: reads on a node while it installs a snapshot. The install
    ; deletes every key before it writes the snapshot, so it must fence reads
    ; (G2, closed). The workload times its own partition. This test raises

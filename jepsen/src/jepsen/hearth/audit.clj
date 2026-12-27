@@ -3,7 +3,10 @@
   makes audited admin changes on its own node at the same time; after the
   run, every node verifies the realm's audit hash chain once.
 
-  Checker: the chain verifies on every node (G4, closed)."
+  Checker: the chain verifies on every node (G4, closed).
+
+  The audit-events workload (W3): the same changes under faults; after the
+  heal, every user has exactly one user_created event."
   (:require [jepsen [checker :as checker]
                     [client :as client]
                     [generator :as gen]]
@@ -83,3 +86,143 @@
 
           :else
           {:valid? true :changed changed :finals (into (sorted-map) finals)})))))
+
+(def ^:private pages-of-events
+  "Events per GET /admin/audit page (the server's maximum)."
+  200)
+
+(defn- read-users
+  "Every user on `node` as {id email}, or the failed page's result."
+  [db node]
+  (loop [cursor nil, users {}]
+    (let [r (admin/request! db node
+                            (str "/admin/users?limit=100"
+                                 (when cursor (str "&cursor=" cursor)))
+                            {})]
+      (if (not= 200 (:status r))
+        r
+        (let [page   (get-in r [:body "items"])
+              users' (into users (map (juxt #(get % "id") #(get % "email"))) page)
+              next   (get-in r [:body "next_cursor"])]
+          (if (and next (seq page))
+            (recur next users')
+            {:users users'}))))))
+
+(defn- read-events
+  "Every user_created event on `node` as {event-id event}, oldest first page
+  by page, or the failed page's result. Two pages overlap in the events of
+  one timestamp."
+  [db node]
+  (loop [from 0, events {}]
+    (let [r (admin/request! db node
+                            (str "/admin/audit?action=user_created&limit=" pages-of-events
+                                 "&start_time=" from)
+                            {})]
+      (if (not= 200 (:status r))
+        r
+        (let [page    (get-in r [:body "events"])
+              events' (into events (map (juxt #(get % "id") identity)) page)
+              next    (get (peek (vec page)) "timestamp")]
+          (if (and (= pages-of-events (count page)) (not= next from))
+            (recur next events')
+            {:events events'}))))))
+
+(defn tally
+  "Compares the users ({id email}) with the user_created events: the items
+  whose user has :no-event or :several, the :strangers (events of no user),
+  and how many events are :late."
+  [users events]
+  (let [per-user (frequencies (map #(get % "resource_id") events))
+        items    (into (sorted-map)
+                       (keep (fn [[id email]]
+                               (when-let [[_ x] (re-matches #"^owed-(\d+)@jepsen\.test$"
+                                                            (str email))]
+                                 [(parse-long x) (get per-user id 0)])))
+                       users)
+        with     (fn [pred] (vec (keep (fn [[x n]] (when (pred n) x)) items)))]
+    {:users     (count items)
+     :no-event  (with zero?)
+     :several   (with #(< 1 %))
+     :strangers (vec (sort (remove users (keys per-user))))
+     :late      (count (filter #(get-in % ["metadata" "changed_at_micros"]) events))}))
+
+(defrecord EventsClient [db node]
+  client/Client
+  (open! [this _test node] (assoc this :node node))
+
+  (setup! [_ test] (admin/session! db test))
+
+  (invoke! [_ _test op]
+    (case (:f op)
+      :change (http/complete op :write
+                             (admin/request! db node "/admin/users"
+                                             {:method :post
+                                              :json   {"email"        (str "owed-" (:value op)
+                                                                           "@jepsen.test")
+                                                       "display_name" "owed"}}))
+      :read (let [u (read-users db node)
+                  e (when (:users u) (read-events db node))]
+              (if (:events e)
+                (assoc op :type :ok :node node :value (tally (:users u) (vals (:events e))))
+                (assoc (http/complete op :read (or e u)) :node node)))))
+
+  (teardown! [_ _test])
+  (close! [_ _test]))
+
+(def late-events-ms
+  "How long the nodes get after the heal to write the events they kept: the
+  18 s in which a first write may still land, and the longest pause (30 s)
+  between two rounds."
+  60000)
+
+(defn events-checker
+  "Valid when every node has a final read, and in each one every
+  acknowledged user has one user_created event, no user has several, and
+  every event has a user. A user whose creation had an unknown outcome may
+  have no event (CONSISTENCY.md, W3, limits): it is in :unknown-without."
+  []
+  (reify checker/Checker
+    (check [_ test history _opts]
+      (let [acked      (into #{}
+                             (comp (filter #(and (= :change (:f %)) (= :ok (:type %))))
+                                   (map :value))
+                             history)
+            finals     (into (sorted-map)
+                             (comp (filter #(and (= :read (:f %)) (= :ok (:type %))))
+                                   (map (juxt :node :value)))
+                             history)
+            unread     (vec (remove finals (:nodes test)))
+            per-node   (fn [items-of]
+                         (into (sorted-map)
+                               (keep (fn [[node v]]
+                                       (when-let [xs (seq (items-of v))] [node (vec xs)])))
+                               finals))
+            missing    (per-node #(filter acked (:no-event %)))
+            several    (per-node :several)
+            strangers  (per-node :strangers)]
+        {:valid?             (and (boolean (seq acked)) (empty? unread) (empty? missing)
+                                  (empty? several) (empty? strangers))
+         :changed            (count acked)
+         :unread             unread
+         :missing            missing
+         :several            several
+         :strangers          strangers
+         :unknown-without    (per-node #(remove acked (:no-event %)))
+         :late               (into (sorted-map) (map (fn [[n v]] [n (:late v)])) finals)}))))
+
+(defn events-workload
+  "Every client creates users on its own node during the faults. After the
+  heal the nodes get `late-events-ms`, then every node lists its users and
+  their events until a read succeeds, for at most 120 s."
+  [_opts db]
+  {:client          (->EventsClient db nil)
+   :generator       (->> (range)
+                         (map (fn [x] {:f :change :value x}))
+                         (gen/stagger 1/20))
+   :final-generator (gen/phases
+                      (gen/sleep (/ late-events-ms 1000))
+                      (gen/time-limit 120
+                                      (gen/each-thread
+                                        (gen/until-ok
+                                          (gen/stagger 1 (gen/repeat {:f :read}))))))
+   :checker         (events-checker)})
