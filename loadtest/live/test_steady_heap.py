@@ -105,7 +105,7 @@ class SteadyHeapTest(unittest.TestCase):
         self.assertIn("steady from minute 80", out)
         self.assertIn("window: minutes 80-260, 18 bins of 10 min", out)
         self.assertRegex(out, r"unexplained live heap: .*highest bin [\d.]+ MiB, limit [\d.]+ MiB "
-                              r"\(start [\d.]+ MiB \+ 30 %\) PASS")
+                              r"\(start [\d.]+ MiB \+ 24 %\) PASS")
 
     def test_each_ten_minutes_of_the_load_have_a_row(self):
         run(self.d, spike_mib=12.0, spike_at=170)
@@ -160,7 +160,7 @@ class SteadyHeapTest(unittest.TestCase):
 
     def test_a_wide_bound_does_not_block_a_pass(self):
         # The square wave widens the bound past the mark, but the slope stays near zero
-        # and every bin stays within 30 % of the start.
+        # and every bin stays within 24 % of the start.
         run(self.d, wobble_mib=10.0)
         code, out = judge(self.d)
         self.assertEqual(code, 0, out)

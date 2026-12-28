@@ -212,7 +212,7 @@ def main(argv=None):
     p.add_argument("--bin-min", type=float, default=10)
     p.add_argument("--max-bytes-per-journey", type=float, default=3.0)
     p.add_argument("--budget-base-min", type=float, default=30)
-    p.add_argument("--budget-frac", type=float, default=0.30)
+    p.add_argument("--budget-frac", type=float, default=0.24)
     p.add_argument("run_dir")
     args = p.parse_args(argv)
     verdict = run(args.run_dir, args)
