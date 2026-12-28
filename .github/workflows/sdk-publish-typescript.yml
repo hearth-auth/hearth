@@ -140,8 +140,8 @@ jobs:
 
       # Node 22 bundles npm 10, which predates OIDC trusted publishing.
       # Pinned to one 11.x release (GA audit): `npm@latest` became npm 12, which
-      # refused the Node of this job, and the sdk-ts-v1.6.9..v1.6.11 publishes
-      # all failed here.
+      # refused Node 20, the version of this job then, and the
+      # sdk-ts-v1.6.9..v1.6.11 publishes all failed here.
       - name: Upgrade npm for OIDC trusted publishing (>= 11.5.1)
         run: npm install -g --ignore-scripts "npm@11.21.3"
 
