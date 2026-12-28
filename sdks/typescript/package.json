@@ -68,7 +68,7 @@
     "@types/react-dom": "^18.3.0",
     "eslint": "^10.17.0",
     "fastify": "^5.12.10",
-    "jsdom": "^25.0.0",
+    "jsdom": "^31.3.0",
     "openapi-typescript": "7.13.0",
     "prettier": "3.10.3",
     "react": "^18.3.0",
