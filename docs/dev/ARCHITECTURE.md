@@ -162,7 +162,7 @@ normative specification.
 
 | Endpoint | Path classification | Reason |
 |---|---|---|
-| Token signature verify + claim read (embedded mode) | **Hot path** | In-process; zero allocations, zero syscalls, no network. |
+| Token check + claim read (embedded mode) | **Hot path** | In-process; zero allocations, zero syscalls, no network for a token in the claims cache. The first check of a token verifies its signature and allocates. |
 | `POST /introspect` | **Off hot path** | Validates signature + session liveness then resolves live RBAC in-process; cost is one network round-trip at the resource server. |
 | `POST /oauth/authorize` | **Off hot path** | Validates token + resolves live RBAC in-process for one permission; cost is one network round-trip at the resource server. |
 
@@ -311,13 +311,15 @@ Hearth's internal hot path validates tokens via **session lookup**, not signatur
   `tokio-rustls`, `hyper-rustls`, `tonic`, `lettre`, `ureq`) and of `rcgen`'s
   RSA key generation. `ring` MUST NOT come back beside it: `deny.toml` bans it.
 - TLS 1.3 connections MUST offer the post-quantum hybrid key exchange
-  X25519MLKEM768 first (the `prefer-post-quantum` feature of `rustls`) and MUST
-  keep a classical one for peers without it.
+  X25519MLKEM768 first (the default order of `rustls` 0.23.49 with
+  `aws-lc-rs`; `tests/tls.rs` checks it) and MUST keep a classical one for peers
+  without it.
 - An `aws-lc-rs` Ed25519 signature check also takes a public key in its
   44-byte X.509 encoding. Check the length (32) of a key that comes from
   outside before you use it.
 - `aws-lc-rs` allocates in C during a signature check, where `make bench-gate`
-  does not see it. Do not call one on the hot path; SHA-256 allocates nothing.
+  does not see it. Do not add one for a token in the claims cache; SHA-256
+  allocates nothing.
 - All comparisons of secrets (tokens, hashes, keys) MUST use constant-time comparison functions.
 
 ### 8.3 Password Hashing

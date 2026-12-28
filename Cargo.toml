@@ -92,8 +92,9 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 # The one crypto library beside the RustCrypto crates: signatures, encryption,
 # hashes and, through rustls, TLS. `deny.toml` refuses `ring`, a second one.
 aws-lc-rs = { version = "1.20", default-features = false, features = ["alloc", "aws-lc-sys"] }
-# "prefer-post-quantum" puts the X25519MLKEM768 key exchange (RFC 10024) first.
-rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "logging", "prefer-post-quantum", "std", "tls12"] }
+# With aws-lc-rs, rustls offers the X25519MLKEM768 key exchange (RFC 10024)
+# first; tests/tls.rs checks the order.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
 rustls-pki-types = "1"
 scrypt = "0.11"
 serde = { version = "1", features = ["derive"] }
