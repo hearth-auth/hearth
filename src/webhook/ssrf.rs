@@ -446,6 +446,7 @@ mod tests {
         NextTimeout {
             after: UreqDuration::NotHappening,
             reason: Timeout::Resolve,
+            ..NextTimeout::default()
         }
     }
 

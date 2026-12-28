@@ -1208,6 +1208,35 @@ async fn native_app_redirect_addresses_are_accepted() {
 }
 
 #[tokio::test]
+async fn a_redirect_address_with_letters_outside_ascii_gets_its_code() {
+    let rig = rig().await;
+    let client = rig.client("letters");
+    let address = "https://app.example.com/caf\u{e9}";
+    rig.h
+        .identity()
+        .update_client(
+            &rig.realm,
+            client.client_id(),
+            &UpdateClientRequest {
+                redirect_uris: Some(vec![address.to_string()]),
+                ..UpdateClientRequest::default()
+            },
+        )
+        .expect("redirect address");
+    let mut browser = Browser::new(rig.ui.clone());
+    rig.sign_in(&mut browser);
+    let uri = rig.authorize_uri(&client, &[]).replace(
+        &query(&[("redirect_uri", CALLBACK)]),
+        &query(&[("redirect_uri", address)]),
+    );
+    let resp = browser.get(&uri).await;
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+    assert!(resp.headers()[header::LOCATION]
+        .as_bytes()
+        .starts_with(format!("{address}?code=").as_bytes()));
+}
+
+#[tokio::test]
 async fn a_request_with_pkce_does_not_need_state() {
     let rig = rig().await;
     let client = rig.client("app");
