@@ -22,7 +22,8 @@ All notable changes to `@hearth-auth/browser` and `@hearth-auth/node` are docume
 - **BREAKING: `finishWebAuthnAuthentication` returns `WebAuthnAuthenticationCompleteResponse`**
   with `credential_id`, `user_id` and `sign_count`, as the server answers. It never returned
   tokens.
-- **BREAKING: the lowest versions are Node.js 20, and Next.js 14.2.25 or 15.2.3** — token
+- **BREAKING: the lowest versions are Node.js 22, and Next.js 14.2.25 or 15.2.3** — Node.js
+  20 (the lowest version of 5.0.0) gets no security fixes since April 2026. Token
   verification and PKCE never worked on Node.js 18, which has no global `crypto`. Older
   Next.js releases let a request bypass the middleware.
 - **BREAKING: the React bindings moved to `@hearth-auth/sdk/react`** — `HearthProvider`,

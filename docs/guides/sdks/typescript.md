@@ -414,7 +414,7 @@ HTTP 429 is surfaced as `OAuthFlowError`.
 
 On a Node.js server, `HearthClient` handles the OAuth callback, verifies incoming bearer
 tokens, and protects Express and Fastify routes. Create one `HearthClient` per process so the
-discovery document and JWKS cache are shared. Requires Node.js 20 or later.
+discovery document and JWKS cache are shared. Requires Node.js 22 or later.
 
 ### Login with PKCE on the server
 

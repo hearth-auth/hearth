@@ -3,7 +3,7 @@ name: SDK publish — typescript
 # CI dry-run on PRs and pushes to main; live publish on sdk-ts-v* tags.
 # Tokenless publish via npm OIDC trusted publishing — no NPM_TOKEN stored.
 # npm trusted-publisher binding: repo=hearth-auth/hearth, workflow=sdk-publish-typescript.yml
-# Requires npm >= 11.5.1 (Node 20 ships npm 10) — upgraded in the publish job.
+# Requires npm >= 11.5.1 (Node 22 ships npm 10) — upgraded in the publish job.
 
 on:
   push:
@@ -87,7 +87,7 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "20"
+          node-version: "22"
           registry-url: "https://registry.npmjs.org"
           cache: npm
           cache-dependency-path: sdks/typescript/package-lock.json
@@ -135,14 +135,13 @@ jobs:
     steps:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "20"
+          node-version: "22"
           registry-url: "https://registry.npmjs.org"
 
-      # Node 20 bundles npm 10, which predates OIDC trusted publishing.
-      # Pinned to one 11.x release (GA audit): `npm@latest` became npm 12, whose
-      # engines require Node ^22.22.2, so on this Node 20 job the upgrade died
-      # with EBADENGINE and the sdk-ts-v1.6.9..v1.6.11 publishes all failed
-      # here. 11.x supports Node ^20.17 and has OIDC trusted publishing.
+      # Node 22 bundles npm 10, which predates OIDC trusted publishing.
+      # Pinned to one 11.x release (GA audit): `npm@latest` became npm 12, which
+      # refused Node 20, the version of this job then, and the
+      # sdk-ts-v1.6.9..v1.6.11 publishes all failed here.
       - name: Upgrade npm for OIDC trusted publishing (>= 11.5.1)
         run: npm install -g --ignore-scripts "npm@11.21.3"
 
