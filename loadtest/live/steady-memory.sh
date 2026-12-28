@@ -48,7 +48,7 @@ K6=${K6:-k6}
 RATE=${RATE:-120}
 VUS=${VUS:-500}
 LOAD_MIN=${LOAD_MIN:-300}
-STALL_AT_MIN=${STALL_AT_MIN-20 30 40 50}
+STALL_AT_MIN=${STALL_AT_MIN-20 30 40 50 130 170 210}
 LOGIN_USERS=${LOGIN_USERS:-1000}
 export HOT_TIER_CAPACITY=${HOT_TIER_CAPACITY:-20000}
 export BLOCK_CACHE_BYTES=${BLOCK_CACHE_BYTES:-33554432}
@@ -168,7 +168,7 @@ stalls() {
     now=$at
     log "minute $at: the server stops for 5 s"
     kill -STOP "$server"
-    sleep 5
+    if [ "$at" -gt 80 ]; then sleep 1; else sleep 5; fi
     kill -CONT "$server"
   done
 }
