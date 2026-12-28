@@ -228,6 +228,30 @@ out. `steady-memory.sh <hearth binary> <out dir>` runs it on any Linux host with
   39703430574 found its cause.
 - **The load is the soak's:** k6 `mix` (refresh 65, login 15, userinfo 15, admin lookup 5) at 120
   journeys/s, 500 VUs, `CHAIN_REFRESHES=20 PRESENT=chain`, 1,000 login users, for 300 minutes.
+- **Four stalls before the measurement.** The script stops the server for 5 seconds at minutes
+  20, 30, 40 and 50 of the load (`STALL_AT_MIN`). After a stall the server starts more threads
+  for the requests that waited. The threads stay, and each has its own allocator cache (about
+  0.17 MiB), so the live heap rises in one step. A step of 2.5 MiB in the middle of the window is
+  above the mark, so one short stall of the runner there looks like a leak. That is the probable
+  cause of the FAIL of run 52098416313 (+3.6 B/journey; the same code had +0.4 the day before).
+  Two local servers under this load, stopped with SIGSTOP one stall after the other, show the
+  step and its end:
+
+  | Server | Stall | Threads | Live heap |
+  |--------|-------|---------|-----------|
+  | 1 | 0.3 s | 48 → 66 | +4 MiB |
+  | 1 | 1 s | 66 → 66 | no step |
+  | 1 | 2 s | 66 → 87 | +8 MiB |
+  | 1 | 2 s | 87 → 93 | no step |
+  | 2 | 2 s | 57 → 126 | +17 MiB |
+  | 2 | 2 s, three times | 126 → 126 | no step |
+  | 2 | 5 s | 126 → 126 | no step |
+  | 2 | 5 s | 126 → 195 | +15 MiB |
+  | 2 | 10 s | 195 → 202 | +4 MiB |
+
+  So a stall adds threads only when more requests wait than before, and one stall does not always
+  reach the top. The four long stalls make a further step from a short one unlikely, not
+  impossible. The hard limit is 1,024 blocking threads (`MAX_BLOCKING_THREADS`), about 180 MiB.
 - **The judgement** (`steady_heap.py`, tested by `test_steady_heap.py`) uses jemalloc's figures
   (`hearth_allocator_*_bytes`), not RSS:
   1. **Steady state:** the first scrape after minute 80 where the hot tier holds 95 % of its
@@ -240,11 +264,15 @@ out. `steady-memory.sh <hearth binary> <out dir>` runs it on any Linux host with
      slope and its 95 % bound (Student's t), per journey.
      The output also has a row for each 10 minutes of the load with every part of the heap, so
      that the log alone shows whether a FAIL is a steady growth, a step or a wave.
+     "Of it thread caches" is the part of the unexplained live heap that jemalloc keeps free for
+     each thread (`hearth_allocator_tcache_bytes`).
   4. **Mark:** each slope is below 3 bytes per journey (about 1.2 MiB/h at 120 journeys/s), the
      same limit as the in-process gate `tests/journey_heap.rs`.
-  5. **Budget:** no bin is more than 30 % above the mean of the window's first 30 minutes. The
+  5. **Budget:** no bin is more than 24 % above the mean of the window's first 30 minutes. The
      budget catches a jump that the slope misses. It is a percentage of the start, not a fixed
-     size, so it follows the test's config.
+     size, so it follows the test's config. It was 30 % before the four stalls, which
+     raise the start of the live heap by 8 to 19 %. With 24 %, the rise in MiB that it allows is
+     not larger than before.
   6. **Verdicts:** PASS when both values are below the mark and within the budget; FAIL when
      one is not; INCONCLUSIVE when there is no steady state or the window is incomplete;
      INVALID when fewer than 99 % of the journeys succeed or the rate is below 95 % of the

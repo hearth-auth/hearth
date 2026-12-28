@@ -62,6 +62,7 @@ def run(d, minutes=305, leak=0.0, overhead=0.0, fill_min=40, ok_rate=0.999, rate
         for name, value in (
             ("hearth_allocator_allocated_bytes", allocated),
             ("hearth_allocator_resident_bytes", resident),
+            ("hearth_allocator_tcache_bytes", 8 * MIB),
             ("hearth_storage_hot_tier_entries", entries),
             ("hearth_storage_hot_tier_evictions_total", evictions),
             ("hearth_storage_hot_tier_bytes", hot),
@@ -104,7 +105,7 @@ class SteadyHeapTest(unittest.TestCase):
         self.assertIn("steady from minute 80", out)
         self.assertIn("window: minutes 80-260, 18 bins of 10 min", out)
         self.assertRegex(out, r"unexplained live heap: .*highest bin [\d.]+ MiB, limit [\d.]+ MiB "
-                              r"\(start [\d.]+ MiB \+ 30 %\) PASS")
+                              r"\(start [\d.]+ MiB \+ 24 %\) PASS")
 
     def test_each_ten_minutes_of_the_load_have_a_row(self):
         run(self.d, spike_mib=12.0, spike_at=170)
@@ -117,14 +118,15 @@ class SteadyHeapTest(unittest.TestCase):
         self.assertAlmostEqual(quiet[0] - sum(quiet[1:5]), quiet[5], delta=0.3)
         self.assertAlmostEqual(spike[0] - quiet[0], 12.0, delta=0.5)
         self.assertAlmostEqual(spike[5] - quiet[5], 12.0, delta=0.5)
-        self.assertAlmostEqual(quiet[6], 20.0, delta=0.3)
+        self.assertAlmostEqual(quiet[6], 8.0, delta=0.1)
+        self.assertAlmostEqual(quiet[7], 20.0, delta=0.3)
 
     def test_a_row_names_each_part_and_a_gap_has_no_row(self):
         def scrape(factor):
             return {name: factor * MIB * 2**i for i, name in enumerate(
                 [steady_heap.GAUGED[0], steady_heap.GAUGED[1], steady_heap.GAUGED[2],
                  steady_heap.GAUGED[3], steady_heap.GAUGED[4], steady_heap.ALLOCATED,
-                 steady_heap.RESIDENT])}
+                 steady_heap.RESIDENT, steady_heap.THREAD_CACHES])}
         scrapes = [(T0 - 5, scrape(100)), (T0, scrape(1)), (T0 + 1200, scrape(2)),
                    (T0 + 1800, scrape(100))]
         out = io.StringIO()
@@ -132,9 +134,9 @@ class SteadyHeapTest(unittest.TestCase):
             steady_heap.print_course(scrapes, T0, 1800, 10)
         self.assertEqual(out.getvalue().splitlines(), [
             "from minute | allocated | hot tier | block cache | SST readers | memtables"
-            " | unexplained | overhead (MiB)",
-            "0 | 32.0 | 1.0 | 2.0 | 4.0 | 24.0 | 1.0 | 32.0",
-            "20 | 64.0 | 2.0 | 4.0 | 8.0 | 48.0 | 2.0 | 64.0"])
+            " | unexplained | of it thread caches | overhead (MiB)",
+            "0 | 32.0 | 1.0 | 2.0 | 4.0 | 24.0 | 1.0 | 128.0 | 32.0",
+            "20 | 64.0 | 2.0 | 4.0 | 8.0 | 48.0 | 2.0 | 256.0 | 64.0"])
 
     def test_a_live_heap_leak_fails(self):
         run(self.d, leak=10.0)
@@ -158,7 +160,7 @@ class SteadyHeapTest(unittest.TestCase):
 
     def test_a_wide_bound_does_not_block_a_pass(self):
         # The square wave widens the bound past the mark, but the slope stays near zero
-        # and every bin stays within 30 % of the start.
+        # and every bin stays within 24 % of the start.
         run(self.d, wobble_mib=10.0)
         code, out = judge(self.d)
         self.assertEqual(code, 0, out)

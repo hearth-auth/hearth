@@ -17,6 +17,8 @@
 #   VUS                       k6 VUs (500)
 #   LOAD_MIN                  minutes of load (300): the latest steady start, 120,
 #                             plus the 180-minute window
+#   STALL_AT_MIN              minutes of load, ascending, at which the server stops for
+#                             5 seconds ("20 30 40 50"; before the earliest steady start, 80)
 #   LOGIN_USERS               users with a password (1000)
 #   HOT_TIER_CAPACITY         storage.hot_tier_capacity (20000)
 #   BLOCK_CACHE_BYTES         storage.block_cache_bytes (33554432)
@@ -46,6 +48,7 @@ K6=${K6:-k6}
 RATE=${RATE:-120}
 VUS=${VUS:-500}
 LOAD_MIN=${LOAD_MIN:-300}
+STALL_AT_MIN=${STALL_AT_MIN-20 30 40 50}
 LOGIN_USERS=${LOGIN_USERS:-1000}
 export HOT_TIER_CAPACITY=${HOT_TIER_CAPACITY:-20000}
 export BLOCK_CACHE_BYTES=${BLOCK_CACHE_BYTES:-33554432}
@@ -64,6 +67,13 @@ die() {
   exit 2
 }
 
+previous=0
+for at in $STALL_AT_MIN; do
+  [[ "$at" =~ ^[1-9][0-9]*$ ]] && [ "$at" -gt "$previous" ] \
+    || die "STALL_AT_MIN: whole minutes, ascending, with blanks between them"
+  previous=$at
+done
+
 for dir in /opt/hearth /var/lib/hearth; do
   [ ! -e "$dir" ] || die "$dir exists; the test needs a host without a Hearth install"
 done
@@ -75,6 +85,8 @@ cleanup() {
   for pid in "${pids[@]}"; do
     kill "$pid" 2> /dev/null || true
   done
+  # A server that a stall has stopped takes the signal only when it goes on.
+  [ -z "${server:-}" ] || kill -CONT "$server" 2> /dev/null || true
   wait 2> /dev/null || true
   rm -rf "$work"
 }
@@ -143,6 +155,24 @@ k6_env() {
 }
 
 bash "$here/metrics-scrape.sh" "$out/metrics.txt" &
+pids+=("$!")
+
+# When the host stalls, the waiting requests make the server start more threads. The threads
+# stay, each with its own allocator cache, so the live heap rises in one step: by 4 MiB after a
+# stall of 0.3 s. Inside the measurement window that step looks like a leak. So the server gets
+# several long stalls before the window; README.md has the figures.
+stalls() {
+  local at now=0
+  for at in $STALL_AT_MIN; do
+    sleep $(((at - now) * 60))
+    now=$at
+    log "minute $at: the server stops for 5 s"
+    kill -STOP "$server"
+    sleep 5
+    kill -CONT "$server"
+  done
+}
+stalls &
 pids+=("$!")
 
 log "k6 mix at $RATE journeys/s for $LOAD_MIN min ($VUS VUs)"
