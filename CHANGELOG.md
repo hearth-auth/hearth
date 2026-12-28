@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Changed
+
+- Newer versions of the libraries that Hearth is built with, among them tokio 1.54.1, hyper 1.13.1, h2 0.4.21, ureq 3.5.2 and zstd 1.6.0.
+
 ### Fixed
 
 - **Cluster:** a change that was made keeps its audit event when the leader goes away in between. The node keeps the event on its disk and writes it once when a leader answers again, also after a restart. A late event holds the time of the change in `metadata.changed_at_micros`, and webhooks get it when it is written. **Breaking:** a rolling upgrade is not possible. Stop all nodes of the cluster, then start them all on this version.

@@ -66,7 +66,7 @@ impl Deadline {
         }
         Ok(NextTimeout {
             after: after.into(),
-            reason: timeout.reason,
+            ..timeout
         })
     }
 }

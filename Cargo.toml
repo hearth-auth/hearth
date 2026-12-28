@@ -142,7 +142,8 @@ opentelemetry-otlp = { version = "0.32", default-features = false, features = [
 ] }
 opentelemetry-semantic-conventions = "0.32"
 # Without "gzip" and "brotli": Hearth takes no compressed answers.
-ureq = { version = "3", default-features = false, features = ["json", "rustls"] }
+# Below 3.6: from there on, the "rustls" feature selects aws-lc-rs, not `ring`.
+ureq = { version = ">=3.5.2, <3.6", default-features = false, features = ["json", "rustls"] }
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 woothee = "0.13"
