@@ -17,6 +17,8 @@
 #   VUS                       k6 VUs (500)
 #   LOAD_MIN                  minutes of load (300): the latest steady start, 120,
 #                             plus the 180-minute window
+#   STALL_AT_MIN              minutes of load at which the server stops for 5 seconds
+#                             ("20 30"; all before the earliest steady start, 80)
 #   LOGIN_USERS               users with a password (1000)
 #   HOT_TIER_CAPACITY         storage.hot_tier_capacity (20000)
 #   BLOCK_CACHE_BYTES         storage.block_cache_bytes (33554432)
@@ -46,6 +48,7 @@ K6=${K6:-k6}
 RATE=${RATE:-120}
 VUS=${VUS:-500}
 LOAD_MIN=${LOAD_MIN:-300}
+STALL_AT_MIN=${STALL_AT_MIN-20 30}
 LOGIN_USERS=${LOGIN_USERS:-1000}
 export HOT_TIER_CAPACITY=${HOT_TIER_CAPACITY:-20000}
 export BLOCK_CACHE_BYTES=${BLOCK_CACHE_BYTES:-33554432}
@@ -72,6 +75,8 @@ work=$(mktemp -d)
 pids=()
 cleanup() {
   local pid
+  # A server that is stopped does not take the signal below.
+  [ -z "${server:-}" ] || kill -CONT "$server" 2> /dev/null || true
   for pid in "${pids[@]}"; do
     kill "$pid" 2> /dev/null || true
   done
@@ -143,6 +148,24 @@ k6_env() {
 }
 
 bash "$here/metrics-scrape.sh" "$out/metrics.txt" &
+pids+=("$!")
+
+# When the host stalls, the waiting requests make the server start more threads. The threads
+# stay, each with its own allocator cache: a stall of 0.3 s added 3 MiB for good, and a later
+# stall of the same length added nothing. A stall inside the measurement window would look like
+# a leak, so the server gets longer ones than a host normally has, before the window.
+stalls() {
+  local at now=0
+  for at in $STALL_AT_MIN; do
+    sleep $(((at - now) * 60))
+    now=$at
+    log "minute $at: the server stops for 5 s"
+    kill -STOP "$server"
+    sleep 5
+    kill -CONT "$server"
+  done
+}
+stalls &
 pids+=("$!")
 
 log "k6 mix at $RATE journeys/s for $LOAD_MIN min ($VUS VUs)"

@@ -50,6 +50,7 @@ from memory import fit  # noqa: E402
 MIB = 2**20
 ALLOCATED = "hearth_allocator_allocated_bytes"
 RESIDENT = "hearth_allocator_resident_bytes"
+THREAD_CACHES = "hearth_allocator_tcache_bytes"
 ENTRIES = "hearth_storage_hot_tier_entries"
 EVICTIONS = "hearth_storage_hot_tier_evictions_total"
 BLOCK_CACHE = "hearth_storage_block_cache_bytes"
@@ -61,7 +62,7 @@ GAUGED = (
     'hearth_storage_memtable_bytes{state="active"}',
     'hearth_storage_memtable_bytes{state="flushing"}',
 )
-NEEDED = (ALLOCATED, RESIDENT, ENTRIES, EVICTIONS) + GAUGED
+NEEDED = (ALLOCATED, RESIDENT, THREAD_CACHES, ENTRIES, EVICTIONS) + GAUGED
 ORDER = ("PASS", "INCONCLUSIVE", "FAIL", "INVALID")
 
 
@@ -125,12 +126,12 @@ def print_course(scrapes, t0, duration_s, bin_min):
     shows whether a FAIL is a steady growth, a step or a wave."""
     parts = (lambda s: s[ALLOCATED], lambda s: s[GAUGED[0]], lambda s: s[GAUGED[1]],
              lambda s: s[GAUGED[2]], lambda s: s[GAUGED[3]] + s[GAUGED[4]], unexplained_heap,
-             lambda s: s[RESIDENT] - s[ALLOCATED])
+             lambda s: s[THREAD_CACHES], lambda s: s[RESIDENT] - s[ALLOCATED])
     bins = {k: [] for k in range(int(duration_s // (bin_min * 60)))}
     for ts, s in scrapes:
         bins.get(int((ts - t0) // (bin_min * 60)), []).append(s)
     print("from minute | allocated | hot tier | block cache | SST readers | memtables"
-          " | unexplained | overhead (MiB)")
+          " | unexplained | of it thread caches | overhead (MiB)")
     for k, rows in ((k, rows) for k, rows in bins.items() if rows):
         print(f"{k * bin_min:g} | " + " | ".join(
             f"{statistics.mean(part(s) for s in rows) / MIB:.1f}" for part in parts))
