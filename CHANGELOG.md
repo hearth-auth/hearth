@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 ### Changed
 
 - Newer versions of the libraries that Hearth is built with, among them tokio 1.54.1, hyper 1.13.1, h2 0.4.21, ureq 3.5.2 and zstd 1.6.0.
+- **TypeScript SDK, breaking:** needs Node.js 22 or later on the server. Node.js 20 gets no security fixes since April 2026.
 
 ### Fixed
 

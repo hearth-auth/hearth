@@ -31,7 +31,7 @@ full-stack application: Vite/React SPA (frontend) + Go + Gin API server (backend
 |------------|---------|-------------|
 | [Rust + Cargo](https://rustup.rs) | stable | Building Hearth from source |
 | Go | 1.21+ | Building and running the backend |
-| Node.js | 18+ | Running the Vite/React frontend |
+| Node.js | 22+ | Running the Vite/React frontend |
 | `curl` | any | `demo.sh` bootstrap + health checks |
 | `jq` | any | `demo.sh` JSON parsing |
 

@@ -10,7 +10,7 @@ A minimal Next.js (App Router) application demonstrating:
 
 ## Prerequisites
 
-- Node.js 20.9+
+- Node.js 22+
 - A running Hearth instance (`make dev` from the repo root, or `docker compose up`)
 - An OAuth client registered in your Hearth realm
 

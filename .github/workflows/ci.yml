@@ -1086,7 +1086,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: tests/ui/package-lock.json
 
@@ -1185,7 +1185,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: sdks/typescript/package-lock.json
       - name: Set up Go
@@ -1343,7 +1343,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "20"
+          node-version: "22"
           cache: "npm"
           cache-dependency-path: sdks/typescript/package-lock.json
       - name: Install dependencies
@@ -1395,6 +1395,14 @@ jobs:
             npm install --no-save --ignore-scripts "fastify@$version"
             npx vitest run tests/fastify-hook.test.ts
           done
+      # The steps above run on the lowest supported Node.js, these on the LTS after it.
+      - name: Set up Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - name: Test on Node.js 24
+        working-directory: sdks/typescript
+        run: npm ci && npm test
 
   # ── §3.41 adversarial test-quality gate (HEA-1214) ─────────────────────────
   #

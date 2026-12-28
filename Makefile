@@ -905,7 +905,7 @@ helm-template:
 ## Requires a running dev server (make dev).
 ## HTML report: tests/ui/reports/html/
 ui-test:
-	@command -v node >/dev/null 2>&1 || (echo "ERROR: node not found — install Node.js 20+" && exit 1)
+	@command -v node >/dev/null 2>&1 || (echo "ERROR: node not found — install Node.js 22+" && exit 1)
 	cd tests/ui && npm install
 	cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 30000
 	bash tests/ui/pw-run.sh test \
@@ -916,7 +916,7 @@ ui-test:
 ## Waits up to 30 s for the server, then crawls all nav-reachable pages.
 ## HTML report: tests/ui/reports/html/   Manifest: tests/ui/reports/crawl-manifest.json
 ui-test-smoke:
-	@command -v node >/dev/null 2>&1 || (echo "ERROR: node not found — install Node.js 20+" && exit 1)
+	@command -v node >/dev/null 2>&1 || (echo "ERROR: node not found — install Node.js 22+" && exit 1)
 	cd tests/ui && npm install
 	cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 30000
 	bash tests/ui/pw-run.sh test --project=smoke
@@ -932,7 +932,7 @@ ui-coverage-check:
 ## Critical/serious violations fail the run; minor/moderate are logged as warnings.
 ## HTML report: tests/ui/reports/html/   Axe JSONs: tests/ui/reports/axe-*.json
 ui-test-accessibility:
-	@command -v node >/dev/null 2>&1 || (echo "ERROR: node not found — install Node.js 20+" && exit 1)
+	@command -v node >/dev/null 2>&1 || (echo "ERROR: node not found — install Node.js 22+" && exit 1)
 	cd tests/ui && npm install
 	cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 30000
 	bash tests/ui/pw-run.sh test --project=accessibility
@@ -940,7 +940,7 @@ ui-test-accessibility:
 ## Run the exploratory deep crawl against a running dev server.
 ## Discovers forms and pagination links; writes reports/deep-crawl-gaps.txt.
 ui-test-exploratory:
-	@command -v node >/dev/null 2>&1 || (echo "ERROR: node not found — install Node.js 20+" && exit 1)
+	@command -v node >/dev/null 2>&1 || (echo "ERROR: node not found — install Node.js 22+" && exit 1)
 	cd tests/ui && npm install
 	cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 30000
 	bash tests/ui/pw-run.sh test --project=exploratory
@@ -950,7 +950,7 @@ ui-test-exploratory:
 ## To lock/update baselines: make ui-test-visual UPDATE=1
 ## HTML report: tests/ui/reports/html/
 ui-test-visual:
-	@command -v node >/dev/null 2>&1 || (echo "ERROR: node not found — install Node.js 20+" && exit 1)
+	@command -v node >/dev/null 2>&1 || (echo "ERROR: node not found — install Node.js 22+" && exit 1)
 	cd tests/ui && npm install
 	cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 30000
 	@if [ "$(UPDATE)" = "1" ]; then \
@@ -963,7 +963,7 @@ ui-test-visual:
 ## Requires a running dev server. pw-run.sh installs all three browsers platform-aware.
 ## Note: Firefox/WebKit on NixOS require additional nixpkgs packages beyond shell.nix defaults.
 ui-test-cross-browser:
-	@command -v node >/dev/null 2>&1 || (echo "ERROR: node not found — install Node.js 20+" && exit 1)
+	@command -v node >/dev/null 2>&1 || (echo "ERROR: node not found — install Node.js 22+" && exit 1)
 	cd tests/ui && npm install
 	cd tests/ui && npx wait-on http://127.0.0.1:8420/health --timeout 30000
 	@if command -v apt-get >/dev/null 2>&1; then \
