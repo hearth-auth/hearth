@@ -53,14 +53,16 @@ hyper-util = { version = "0.1", features = ["tokio", "service", "server-auto"] }
 # CIDR matching for `server.trusted_proxies` (`core::TrustedProxy`). Already in
 # the dependency tree through hyper-util, so it adds no new crate.
 ipnet = "2"
-# HTTPS connector for the OTLP/HTTP exporter. Ring provider only — the OTLP
+# HTTPS connector for the OTLP/HTTP exporter. The OTLP
 # HTTP client moved off `reqwest` (audit 2026-08-28 §4.8#9) and hyper's default
 # connector is plaintext-only, which would break an https:// collector.
-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "tls12", "webpki-tokio"] }
 hmac = "0.12"
 lettre = { version = "0.11", default-features = false, features = [
     "smtp-transport",
-    "rustls-tls",
+    "rustls",
+    "aws-lc-rs",
+    "webpki-roots",
     "builder",
     "hostname",
 ] }
@@ -78,8 +80,7 @@ postcard = { version = "1", default-features = false, features = ["alloc"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 quick-xml = "0.41"
 # rcgen with the `aws_lc_rs` backend provides RSA key generation — RSA-2048
-# for SAML, RSA-3072 for RS256 ID tokens (the `ring` backend cannot generate
-# RSA keys). This replaces the `rsa` crate, which has no patched version for
+# for SAML, RSA-3072 for RS256 ID tokens. This replaces the `rsa` crate, which has no patched version for
 # RUSTSEC-2023-0071 (Marvin Attack). `zeroize` (no new crate: `zeroize` is
 # already a direct dependency) lets the ID-token key generator scrub rcgen's
 # internal copy of the PKCS#8 private key.
@@ -88,11 +89,11 @@ hex = "0.4"
 sha2 = "0.10"
 subtle = "2"
 rand_core = { version = "0.6", features = ["getrandom"] }
-ring = "0.17"
-# Pin the `ring` provider explicitly. rustls's default features select
-# `aws-lc-rs`, adding a third crypto backend to the binary by accident
-# (audit 2026-08-28 §4.8#9); aws-lc-rs stays only where rcgen needs it.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# The one crypto library beside the RustCrypto crates: signatures, encryption,
+# hashes and, through rustls, TLS. `deny.toml` refuses `ring`, a second one.
+aws-lc-rs = { version = "1.20", default-features = false, features = ["alloc", "aws-lc-sys"] }
+# "prefer-post-quantum" puts the X25519MLKEM768 key exchange (RFC 10024) first.
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "logging", "prefer-post-quantum", "std", "tls12"] }
 rustls-pki-types = "1"
 scrypt = "0.11"
 serde = { version = "1", features = ["derive"] }
@@ -106,13 +107,11 @@ tera = "1"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio = { version = "1", features = ["full"] }
-# Default features select the `aws_lc_rs` provider, which is what actually
-# dragged aws-lc-rs into the TLS path (audit 2026-08-28 §4.8#9). Ring only.
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12", "logging"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 openraft = { version = "0.9", features = ["serde", "storage-v2"] }
 redb = "2"
-tonic = { version = "0.14", features = ["transport", "tls-ring", "gzip"] }
+tonic = { version = "0.14", features = ["transport", "tls-aws-lc", "gzip"] }
 tonic-prost = "0.14"
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["catch-panic", "trace"] }
@@ -142,8 +141,7 @@ opentelemetry-otlp = { version = "0.32", default-features = false, features = [
 ] }
 opentelemetry-semantic-conventions = "0.32"
 # Without "gzip" and "brotli": Hearth takes no compressed answers.
-# Below 3.6: from there on, the "rustls" feature selects aws-lc-rs, not `ring`.
-ureq = { version = ">=3.5.2, <3.6", default-features = false, features = ["json", "rustls"] }
+ureq = { version = "3.6", default-features = false, features = ["json", "rustls"] }
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 woothee = "0.13"
@@ -202,7 +200,7 @@ h2 = "0.4"
 hearth-test-support = { path = "test-support" }
 criterion = { version = "0.5", features = ["html_reports"] }
 proptest = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "query", "rustls"] }
 tempfile = "3"
 tokio = { version = "1", features = ["full", "test-util"] }
 
@@ -263,7 +261,7 @@ harness = false
 # At opt-level 0, one Argon2id derivation with the backup parameters (64 MiB,
 # t=3, p=4) takes 1.8 s; at opt-level 3 it takes 0.12 s. Every test that hashes
 # a password, encrypts a backup or makes an RSA key paid that cost. For a C
-# crate (ring, aws-lc-sys, zstd-sys) the build script reads this opt-level too.
+# crate (aws-lc-sys, zstd-sys) the build script reads this opt-level too.
 [profile.dev.package.argon2]
 opt-level = 3
 [profile.dev.package.blake2]
@@ -285,8 +283,6 @@ opt-level = 3
 [profile.dev.package.digest]
 opt-level = 3
 [profile.dev.package.crc32fast]
-opt-level = 3
-[profile.dev.package.ring]
 opt-level = 3
 [profile.dev.package.aws-lc-rs]
 opt-level = 3

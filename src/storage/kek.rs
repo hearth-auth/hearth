@@ -1,5 +1,5 @@
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
-use ring::rand::{generate, SystemRandom};
+use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+use aws_lc_rs::rand::{generate, SystemRandom};
 use zeroize::Zeroizing;
 
 use crate::core::RealmId;

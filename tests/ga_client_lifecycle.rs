@@ -110,7 +110,10 @@ fn cc_request(client: &ClientId) -> ClientCredentialsRequest {
 
 fn par_request(client: &ClientId) -> PushedAuthorizationRequest {
     use base64::Engine as _;
-    let digest = ring::digest::digest(&ring::digest::SHA256, b"ga-lifecycle-verifier-0123456789");
+    let digest = aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        b"ga-lifecycle-verifier-0123456789",
+    );
     PushedAuthorizationRequest {
         dpop_jkt: None,
         organization: None,

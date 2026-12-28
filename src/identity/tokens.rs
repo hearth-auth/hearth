@@ -1,7 +1,7 @@
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{self, Ed25519KeyPair, KeyPair};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use ring::rand::SystemRandom;
-use ring::signature::{self, Ed25519KeyPair, KeyPair};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zeroize::Zeroize;
@@ -798,13 +798,13 @@ pub fn decode_claims_unverified(token: &str) -> Result<TokenClaims, IdentityErro
 }
 
 fn compute_key_id(public_key_bytes: &[u8]) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, public_key_bytes);
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, public_key_bytes);
     URL_SAFE_NO_PAD.encode(&digest.as_ref()[..16])
 }
 
 pub struct RsaSigningKey {
     pkcs8_doc: ZeroizingBytes,
-    ring_key: ring::signature::RsaKeyPair,
+    key_pair: aws_lc_rs::signature::RsaKeyPair,
     cert_der: Vec<u8>,
     key_id: String,
 }
@@ -828,7 +828,7 @@ impl RsaSigningKey {
     }
 
     pub fn from_pkcs8_and_cert(pkcs8_der: &[u8], cert_der: &[u8]) -> Result<Self, IdentityError> {
-        let ring_key = ring::signature::RsaKeyPair::from_pkcs8(pkcs8_der).map_err(|e| {
+        let key_pair = aws_lc_rs::signature::RsaKeyPair::from_pkcs8(pkcs8_der).map_err(|e| {
             IdentityError::SigningError {
                 reason: format!("RSA PKCS#8 parse failed: {e}"),
             }
@@ -836,7 +836,7 @@ impl RsaSigningKey {
         let key_id = compute_key_id(pkcs8_der);
         Ok(Self {
             pkcs8_doc: ZeroizingBytes(pkcs8_der.to_vec()),
-            ring_key,
+            key_pair,
             cert_der: cert_der.to_vec(),
             key_id,
         })
@@ -855,10 +855,15 @@ impl RsaSigningKey {
     }
 
     pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, IdentityError> {
-        let mut sig = vec![0u8; self.ring_key.public().modulus_len()];
-        let rng = ring::rand::SystemRandom::new();
-        self.ring_key
-            .sign(&ring::signature::RSA_PKCS1_SHA256, &rng, message, &mut sig)
+        let mut sig = vec![0u8; self.key_pair.public_modulus_len()];
+        let rng = aws_lc_rs::rand::SystemRandom::new();
+        self.key_pair
+            .sign(
+                &aws_lc_rs::signature::RSA_PKCS1_SHA256,
+                &rng,
+                message,
+                &mut sig,
+            )
             .map_err(|e| IdentityError::SigningError {
                 reason: format!("RSA sign failed: {e}"),
             })?;
@@ -866,7 +871,7 @@ impl RsaSigningKey {
     }
 
     pub fn to_jwk(&self) -> Result<Jwk, IdentityError> {
-        let (n_bytes, e_bytes) = parse_pkcs1_rsa_public_key(self.ring_key.public().as_ref())?;
+        let (n_bytes, e_bytes) = parse_pkcs1_rsa_public_key(self.key_pair.public_key().as_ref())?;
 
         Ok(Jwk {
             kty: "RSA".to_string(),
@@ -884,7 +889,7 @@ impl RsaSigningKey {
 }
 
 pub struct EcdsaSigningKey {
-    key_pair: ring::signature::EcdsaKeyPair,
+    key_pair: aws_lc_rs::signature::EcdsaKeyPair,
     key_id: String,
     pkcs8_doc: ZeroizingBytes,
 }
@@ -900,8 +905,8 @@ impl std::fmt::Debug for EcdsaSigningKey {
 impl EcdsaSigningKey {
     pub fn generate() -> Result<Self, IdentityError> {
         let rng = SystemRandom::new();
-        let pkcs8 = ring::signature::EcdsaKeyPair::generate_pkcs8(
-            &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+        let pkcs8 = aws_lc_rs::signature::EcdsaKeyPair::generate_pkcs8(
+            &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
             &rng,
         )
         .map_err(|e| IdentityError::SigningError {
@@ -911,11 +916,9 @@ impl EcdsaSigningKey {
     }
 
     pub fn from_pkcs8(pkcs8_der: &[u8]) -> Result<Self, IdentityError> {
-        let rng = SystemRandom::new();
-        let key_pair = ring::signature::EcdsaKeyPair::from_pkcs8(
-            &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+        let key_pair = aws_lc_rs::signature::EcdsaKeyPair::from_pkcs8(
+            &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
             pkcs8_der,
-            &rng,
         )
         .map_err(|e| IdentityError::SigningError {
             reason: format!("P-256 PKCS#8 parse failed: {e}"),
@@ -937,7 +940,7 @@ impl EcdsaSigningKey {
     }
 
     pub fn public_key_bytes(&self) -> &[u8] {
-        use ring::signature::KeyPair as _;
+        use aws_lc_rs::signature::KeyPair as _;
         self.key_pair.public_key().as_ref()
     }
 
@@ -964,7 +967,7 @@ impl EcdsaSigningKey {
 }
 
 pub struct RsaIdTokenSigningKey {
-    key_pair: ring::signature::RsaKeyPair,
+    key_pair: aws_lc_rs::signature::RsaKeyPair,
     key_id: String,
     pkcs8_doc: ZeroizingBytes,
 }
@@ -1001,12 +1004,12 @@ impl RsaIdTokenSigningKey {
     }
 
     pub fn from_pkcs8(pkcs8_der: &[u8]) -> Result<Self, IdentityError> {
-        let key_pair = ring::signature::RsaKeyPair::from_pkcs8(pkcs8_der).map_err(|e| {
+        let key_pair = aws_lc_rs::signature::RsaKeyPair::from_pkcs8(pkcs8_der).map_err(|e| {
             IdentityError::SigningError {
                 reason: format!("RSA ID-token key PKCS#8 parse failed: {e}"),
             }
         })?;
-        let bits = key_pair.public().modulus_len() * 8;
+        let bits = key_pair.public_modulus_len() * 8;
         if bits < RSA_ID_TOKEN_MIN_MODULUS_BITS {
             return Err(IdentityError::SigningError {
                 reason: format!(
@@ -1015,7 +1018,7 @@ impl RsaIdTokenSigningKey {
                 ),
             });
         }
-        let key_id = compute_key_id(key_pair.public().as_ref());
+        let key_id = compute_key_id(key_pair.public_key().as_ref());
         Ok(Self {
             key_pair,
             key_id,
@@ -1032,11 +1035,11 @@ impl RsaIdTokenSigningKey {
     }
 
     pub fn public_key_der(&self) -> &[u8] {
-        self.key_pair.public().as_ref()
+        self.key_pair.public_key().as_ref()
     }
 
     pub fn modulus_bits(&self) -> usize {
-        self.key_pair.public().modulus_len() * 8
+        self.key_pair.public_modulus_len() * 8
     }
 
     pub fn to_jwk(&self) -> Result<Jwk, IdentityError> {
@@ -1086,7 +1089,7 @@ impl RsaIdTokenSigningKey {
             URL_SAFE_NO_PAD.encode(&header_json),
             URL_SAFE_NO_PAD.encode(&claims_json)
         );
-        let mut sig = vec![0u8; self.key_pair.public().modulus_len()];
+        let mut sig = vec![0u8; self.key_pair.public_modulus_len()];
         self.key_pair
             .sign(
                 &signature::RSA_PKCS1_SHA256,

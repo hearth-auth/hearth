@@ -1,5 +1,5 @@
-use ring::hmac;
-use ring::rand::SecureRandom;
+use aws_lc_rs::hmac;
+use aws_lc_rs::rand::SecureRandom;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -165,7 +165,7 @@ fn hex_decode(s: &str) -> Result<Vec<u8>, ()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ring::rand::SystemRandom;
+    use aws_lc_rs::rand::SystemRandom;
 
     const TEST_KEY: &[u8] = b"hearth-test-hmac-key-32-bytes!!!";
     const TEST_RECIPIENT: &str = "alice@example.test";

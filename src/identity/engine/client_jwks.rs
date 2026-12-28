@@ -155,7 +155,10 @@ pub(super) fn verify_with_client_jwks(
                 return Err("EdDSA JWK must have kty=OKP and crv=Ed25519".to_string());
             }
             let pk_bytes = b64(selected.x.as_deref(), "x")?;
-            ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &pk_bytes)
+            if pk_bytes.len() != 32 {
+                return Err("EdDSA JWK 'x' must be 32 bytes".to_string());
+            }
+            aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, &pk_bytes)
                 .verify(signing_input.as_bytes(), &sig_bytes)
                 .map_err(|_| "EdDSA signature verification failed".to_string())
         }
@@ -167,12 +170,12 @@ pub(super) fn verify_with_client_jwks(
             }
             let n = b64(selected.n.as_deref(), "n")?;
             let e = b64(selected.e.as_deref(), "e")?;
-            ring::signature::RsaPublicKeyComponents {
+            aws_lc_rs::signature::RsaPublicKeyComponents {
                 n: n.as_slice(),
                 e: e.as_slice(),
             }
             .verify(
-                &ring::signature::RSA_PSS_2048_8192_SHA256,
+                &aws_lc_rs::signature::RSA_PSS_2048_8192_SHA256,
                 signing_input.as_bytes(),
                 &sig_bytes,
             )
@@ -191,8 +194,8 @@ pub(super) fn verify_with_client_jwks(
             pk_bytes.push(0x04);
             pk_bytes.extend_from_slice(&x);
             pk_bytes.extend_from_slice(&y);
-            ring::signature::UnparsedPublicKey::new(
-                &ring::signature::ECDSA_P256_SHA256_FIXED,
+            aws_lc_rs::signature::UnparsedPublicKey::new(
+                &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED,
                 &pk_bytes,
             )
             .verify(signing_input.as_bytes(), &sig_bytes)
@@ -206,10 +209,10 @@ pub(super) fn verify_with_client_jwks(
 mod tests {
 
     use super::*;
-    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 
     fn ed_key() -> Ed25519KeyPair {
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new()).unwrap();
         Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap()
     }
 
@@ -240,6 +243,22 @@ mod tests {
             jwks_json,
             CLIENT_ASSERTION_ALGS,
         )
+    }
+
+    #[test]
+    fn an_ed25519_key_in_another_encoding_is_refused() {
+        let k = ed_key();
+        let mut wrapped = vec![
+            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+        ];
+        wrapped.extend_from_slice(k.public_key().as_ref());
+        let mut jwk = ed_jwk(&k, "a");
+        jwk["x"] = serde_json::json!(URL_SAFE_NO_PAD.encode(&wrapped));
+        assert_eq!(
+            verify(&k, "a", &jwks(&[jwk])),
+            Err("EdDSA JWK 'x' must be 32 bytes".to_string())
+        );
+        verify(&k, "a", &jwks(&[ed_jwk(&k, "a")])).unwrap();
     }
 
     #[test]

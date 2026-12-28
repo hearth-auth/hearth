@@ -13,7 +13,7 @@ use hearth::rbac::{
 fn pkce_challenge(verifier: &str) -> String {
     use data_encoding::BASE64URL_NOPAD;
     BASE64URL_NOPAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref())
+        .encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, verifier.as_bytes()).as_ref())
 }
 const TEST_PKCE_VERIFIER: &str = "S4gKJfVNgWiFl2PQ8RxXS7E6Mhr9BqyTvUIe3WoA5Zc";
 

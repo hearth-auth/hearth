@@ -1,7 +1,7 @@
 use crate::identity::oidc::{has_csrf_protection, NO_CSRF_PROTECTION};
+use aws_lc_rs::rand::SecureRandom;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use ring::rand::SecureRandom;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{ClientId, OrganizationId, RealmId, SessionId, Uri, UserId};
@@ -451,7 +451,7 @@ impl EmbeddedIdentityEngine {
     }
 
     fn random_authorization_code() -> Result<String, IdentityError> {
-        let rng = ring::rand::SystemRandom::new();
+        let rng = aws_lc_rs::rand::SystemRandom::new();
         let mut code_bytes = [0u8; 32];
         rng.fill(&mut code_bytes)
             .map_err(|_| IdentityError::SigningError {

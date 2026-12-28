@@ -136,7 +136,7 @@ async fn rig(mfa_required: bool) -> Rig {
 }
 
 fn authorize_url(client: &ClientId, extra: &str) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, VERIFIER.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, VERIFIER.as_bytes());
     format!(
         "/oauth/authorize?response_type=code&client_id={}&scope=openid&state=s1\
          &redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb&nonce={}\
@@ -335,8 +335,8 @@ fn totp_code(secret_base32: &str, unix_secs: i64) -> String {
         .decode(secret_base32.as_bytes())
         .expect("base32 secret");
     let step = u64::try_from(unix_secs / 30).expect("time");
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
-    let tag = ring::hmac::sign(&key, &step.to_be_bytes());
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+    let tag = aws_lc_rs::hmac::sign(&key, &step.to_be_bytes());
     let hash = tag.as_ref();
     let at = usize::from(hash[hash.len() - 1] & 0x0f);
     let n = u32::from_be_bytes([hash[at] & 0x7f, hash[at + 1], hash[at + 2], hash[at + 3]]);

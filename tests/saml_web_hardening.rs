@@ -1101,8 +1101,8 @@ fn verifies(location: &str, certificate: &[u8]) -> bool {
         .expect("base64");
     let (_, certificate) = x509_parser::parse_x509_certificate(certificate).expect("certificate");
     let public = &certificate.public_key().subject_public_key.data;
-    let algorithm = &ring::signature::RSA_PKCS1_2048_8192_SHA256;
-    ring::signature::UnparsedPublicKey::new(algorithm, public)
+    let algorithm = &aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA256;
+    aws_lc_rs::signature::UnparsedPublicKey::new(algorithm, public)
         .verify(signed.as_bytes(), &signature)
         .is_ok()
 }

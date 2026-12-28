@@ -179,8 +179,9 @@ impl Rig {
             .decode(secret_base32.trim_end_matches('=').as_bytes())
             .expect("base32 secret");
         let now = u64::try_from(self.clock.now().as_secs()).expect("clock");
-        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
-        let tag = ring::hmac::sign(&key, &(now / 30 + steps_ahead).to_be_bytes());
+        let key =
+            aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+        let tag = aws_lc_rs::hmac::sign(&key, &(now / 30 + steps_ahead).to_be_bytes());
         let hash = tag.as_ref();
         let at = usize::from(hash[hash.len() - 1] & 0x0f);
         let n = u32::from_be_bytes([hash[at] & 0x7f, hash[at + 1], hash[at + 2], hash[at + 3]]);
@@ -1677,8 +1678,8 @@ impl Rig {
 }
 
 fn challenge() -> String {
-    URL_SAFE_NO_PAD.encode(ring::digest::digest(
-        &ring::digest::SHA256,
+    URL_SAFE_NO_PAD.encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
         VERIFIER.as_bytes(),
     ))
 }
@@ -1730,10 +1731,11 @@ async fn a_sign_in_time_in_the_future_is_not_recent() {
 
 #[tokio::test]
 async fn a_signed_request_from_an_old_session_comes_back_without_the_spent_object() {
-    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
     let rig = rig().await;
     rig.set_password();
-    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).expect("generate");
+    let pkcs8 =
+        Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new()).expect("generate");
     let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("key pair");
     let x = URL_SAFE_NO_PAD.encode(pair.public_key().as_ref());
     let jwks =

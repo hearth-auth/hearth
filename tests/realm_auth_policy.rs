@@ -14,8 +14,11 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
         .decode(secret_base32.as_bytes())
         .expect("decode base32");
     let step = unix_secs / 30;
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret_bytes);
-    let tag = ring::hmac::sign(&key, &step.to_be_bytes());
+    let key = aws_lc_rs::hmac::Key::new(
+        aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+        &secret_bytes,
+    );
+    let tag = aws_lc_rs::hmac::sign(&key, &step.to_be_bytes());
     let hash = tag.as_ref();
     let offset = (hash[hash.len() - 1] & 0x0f) as usize;
     let binary = u32::from_be_bytes([
@@ -178,7 +181,7 @@ async fn token_ttl_overrides_applied_at_issuance() {
         .expect("register client");
 
     let pkce_verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-    let digest = ring::digest::digest(&ring::digest::SHA256, pkce_verifier.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, pkce_verifier.as_bytes());
     let pkce_challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref());
 
     let auth = harness

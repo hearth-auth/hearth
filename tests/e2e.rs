@@ -1,13 +1,13 @@
 use hearth_test_support::common;
 use std::collections::BTreeMap;
 
+use aws_lc_rs::rand::SecureRandom;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::identity::{
     AuthorizationRequest, CleartextPassword, CodeChallengeMethod, CreateUserRequest,
     RegisterClientRequest, TokenExchangeRequest,
 };
-use ring::rand::SecureRandom;
 
 #[tokio::test]
 async fn developer_onramp_realm_app_oidc_login() {
@@ -59,11 +59,11 @@ async fn developer_onramp_realm_app_oidc_login() {
         .expect("verify password");
     assert!(verified, "correct password should verify");
 
-    let rng = ring::rand::SystemRandom::new();
+    let rng = aws_lc_rs::rand::SystemRandom::new();
     let mut verifier_bytes = [0u8; 32];
     rng.fill(&mut verifier_bytes).expect("fill random");
     let code_verifier = URL_SAFE_NO_PAD.encode(verifier_bytes);
-    let digest = ring::digest::digest(&ring::digest::SHA256, code_verifier.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, code_verifier.as_bytes());
     let code_challenge = URL_SAFE_NO_PAD.encode(digest.as_ref());
 
     let auth_response = harness

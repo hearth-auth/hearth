@@ -5,6 +5,7 @@ use hearth_test_support::poll;
 use hearth_test_support::server_output;
 use std::collections::BTreeMap;
 
+use aws_lc_rs::rand::SecureRandom;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::core::RealmId;
@@ -12,12 +13,11 @@ use hearth::identity::{
     AuthorizationRequest, CodeChallengeMethod, CreateUserRequest, IdentityError,
     RegisterClientRequest, TokenExchangeRequest, User,
 };
-use ring::rand::SecureRandom;
 
 fn pkce_challenge(verifier: &str) -> String {
     use data_encoding::BASE64URL_NOPAD;
     BASE64URL_NOPAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref())
+        .encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, verifier.as_bytes()).as_ref())
 }
 const TEST_PKCE_VERIFIER: &str = "S4gKJfVNgWiFl2PQ8RxXS7E6Mhr9BqyTvUIe3WoA5Zc";
 
@@ -393,12 +393,12 @@ async fn oidc_pkce_s256_flow() {
         )
         .expect("register client");
 
-    let rng = ring::rand::SystemRandom::new();
+    let rng = aws_lc_rs::rand::SystemRandom::new();
     let mut verifier_bytes = [0u8; 32];
     rng.fill(&mut verifier_bytes).expect("fill random bytes");
     let code_verifier = URL_SAFE_NO_PAD.encode(verifier_bytes);
 
-    let digest = ring::digest::digest(&ring::digest::SHA256, code_verifier.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, code_verifier.as_bytes());
     let code_challenge = URL_SAFE_NO_PAD.encode(digest.as_ref());
 
     let auth_response = harness

@@ -25,7 +25,10 @@ fn a_par_request_uri_is_consumed_once_under_concurrency() {
         .expect("register client")
         .client_id()
         .clone();
-    let digest = ring::digest::digest(&ring::digest::SHA256, b"par-racer-verifier-0123456789abc");
+    let digest = aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
+        b"par-racer-verifier-0123456789abc",
+    );
     let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref());
 
     for round in 0..5 {

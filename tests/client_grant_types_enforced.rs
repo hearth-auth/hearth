@@ -56,8 +56,9 @@ fn authorize(
     client: &ClientId,
     user: &UserId,
 ) -> Result<String, IdentityError> {
-    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, VERIFIER.as_bytes()).as_ref());
+    let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, VERIFIER.as_bytes()).as_ref(),
+    );
     h.identity()
         .authorize(
             realm,

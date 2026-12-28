@@ -52,7 +52,7 @@ impl std::fmt::Write for StackKeyBuf {
 
 impl EmbeddedIdentityEngine {
     pub(super) fn sha256_hex(data: &[u8]) -> String {
-        let digest = ring::digest::digest(&ring::digest::SHA256, data);
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data);
         hex_encode(digest.as_ref())
     }
 }

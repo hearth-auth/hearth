@@ -17,7 +17,7 @@ const REDIRECT_URI: &str = "https://app.example.com/cb";
 
 fn pkce_pair() -> (String, String) {
     let verifier = "hea1755-verifier-abcdefghijklmnopqrstuvwxyz-012345".to_string();
-    let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, verifier.as_bytes());
     let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref());
     (verifier, challenge)
 }

@@ -4,6 +4,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use std::sync::Arc;
 
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use hearth::audit::{AuditAction, AuditQuery};
 use hearth::core::{AgentId, ClientId, Clock, FakeClock, RealmId, SystemClock, UserId};
 use hearth::identity::{
@@ -15,7 +16,6 @@ use hearth::rbac::{
     AssignRoleRequest, CreateRoleRequest, Permission, RoleId, Scope, ScopeSpec, Subject,
 };
 use reqwest::{Method, StatusCode};
-use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde_json::{json, Value};
 
 const EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
@@ -272,7 +272,7 @@ fn claims(token: &str) -> Value {
 }
 
 fn key() -> (Ed25519KeyPair, Value) {
-    let doc = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+    let doc = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new()).unwrap();
     let pair = Ed25519KeyPair::from_pkcs8(doc.as_ref()).unwrap();
     let x = URL_SAFE_NO_PAD.encode(pair.public_key().as_ref());
     let jwks = json!({"keys": [{"kty": "OKP", "crv": "Ed25519", "kid": "k1", "x": x, "alg": "EdDSA", "use": "sig"}]});

@@ -354,8 +354,8 @@ async fn add_user(rig: &LoginRig, email: &str, email_otp_enabled: bool) -> UserI
 }
 
 fn server_email_otp_key() -> Vec<u8> {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &COOKIE_SECRET);
-    ring::hmac::sign(&key, b"hearth/email-otp-hmac-key/v1")
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &COOKIE_SECRET);
+    aws_lc_rs::hmac::sign(&key, b"hearth/email-otp-hmac-key/v1")
         .as_ref()
         .to_vec()
 }
@@ -430,8 +430,9 @@ const OTHER_EMAIL: &str = "other-user@fail-closed.test";
 const REDIRECT: &str = "https://app.example.com/cb";
 
 fn pkce_challenge() -> String {
-    data_encoding::BASE64URL_NOPAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref())
+    data_encoding::BASE64URL_NOPAD.encode(
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref(),
+    )
 }
 
 fn now_secs() -> u64 {
@@ -775,9 +776,9 @@ async fn jar_authorize_uri(rig: &LoginRig) -> String {
 }
 
 async fn jar_authorize_uri_with(rig: &LoginRig, overrides: &serde_json::Value) -> (String, String) {
+    use aws_lc_rs::signature::KeyPair;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
-    use ring::signature::KeyPair;
 
     let pair = jar_key();
     let x = URL_SAFE_NO_PAD.encode(pair.public_key().as_ref());
@@ -916,13 +917,15 @@ fn query_param(location: &str, name: &str) -> Option<String> {
         .map(|(_, v)| v.into_owned())
 }
 
-fn jar_key() -> &'static ring::signature::Ed25519KeyPair {
-    static KEY: std::sync::OnceLock<ring::signature::Ed25519KeyPair> = std::sync::OnceLock::new();
+fn jar_key() -> &'static aws_lc_rs::signature::Ed25519KeyPair {
+    static KEY: std::sync::OnceLock<aws_lc_rs::signature::Ed25519KeyPair> =
+        std::sync::OnceLock::new();
     KEY.get_or_init(|| {
-        let pkcs8 =
-            ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
-                .expect("keygen");
-        ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("pair")
+        let pkcs8 = aws_lc_rs::signature::Ed25519KeyPair::generate_pkcs8(
+            &aws_lc_rs::rand::SystemRandom::new(),
+        )
+        .expect("keygen");
+        aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("pair")
     })
 }
 

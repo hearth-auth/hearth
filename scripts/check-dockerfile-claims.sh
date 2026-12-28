@@ -13,8 +13,7 @@
 #   2. "copy the static-ish binary" — it is dynamically linked against glibc,
 #      which is why the runtime base is Debian and not `scratch`. Stage 1's own
 #      comment said so two lines earlier.
-#   3. "pure-Rust TLS" — `ring` bundles C and assembly, and `aws-lc-rs` compiles
-#      AWS-LC (C) for rcgen's RSA key generation.
+#   3. "pure-Rust TLS" — `aws-lc-rs` compiles AWS-LC (C and assembly).
 #   4. "keep the streaming phase under a couple of megabytes" — a clean checkout
 #      streams roughly 22 MB.
 #

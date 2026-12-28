@@ -244,8 +244,8 @@ const REDIRECT: &str = "https://app.example.com/cb";
 
 fn pkce_challenge() -> String {
     use base64::Engine as _;
-    let digest = ring::digest::digest(
-        &ring::digest::SHA256,
+    let digest = aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
         b"forwarding-verifier-0123456789abcdefghijklmn",
     );
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref())
@@ -878,7 +878,7 @@ async fn held_new_follower(fail_first: bool) -> HeldNewFollower {
     use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
     use std::collections::BTreeMap;
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let tempdir = tempfile::tempdir().unwrap();
     let (ca_path, leafs) = cluster_fixture::generate_cluster_certs(tempdir.path(), 2);
     let ports = [free_port(), free_port()];

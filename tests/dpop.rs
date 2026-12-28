@@ -2,6 +2,10 @@ use hearth_test_support::common;
 
 use std::sync::Arc;
 
+use aws_lc_rs::{
+    rand::SystemRandom,
+    signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
+};
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
@@ -9,10 +13,6 @@ use hearth::core::SystemClock;
 use hearth::core::{Clock, FakeClock, Timestamp};
 use hearth::identity::{ClientTrustLevel, CreateRealmRequest, RegisterClientRequest};
 use hearth::protocol::http::{router, AppState};
-use ring::{
-    rand::SystemRandom,
-    signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING},
-};
 use tower::ServiceExt as _;
 
 struct DPopKey {
@@ -25,8 +25,7 @@ impl DPopKey {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
         let key_pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-                .unwrap();
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref()).unwrap();
         let pub_bytes = key_pair.public_key().as_ref().to_vec();
         Self {
             key_pair,
@@ -264,7 +263,7 @@ async fn dpop_access_token_carries_cnf_jkt() {
 
     let jwk_json = dpop_key.public_jwk_json();
     let jwk_str = serde_json::to_string(&jwk_json).unwrap();
-    let digest = ring::digest::digest(&ring::digest::SHA256, jwk_str.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, jwk_str.as_bytes());
     let expected_jkt = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref());
 
     assert_eq!(
@@ -550,7 +549,7 @@ async fn dpop_nonce_secret_hex_decodes_correctly() {
 }
 
 fn make_resource_dpop_proof(key: &DPopKey, htm: &str, htu: &str, access_token: &str) -> String {
-    use ring::digest;
+    use aws_lc_rs::digest;
     let jwk = key.public_jwk_json();
     let header = serde_json::json!({"alg": "ES256", "jwk": jwk, "typ": "dpop+jwt"});
     let iat = SystemClock.now().as_secs();

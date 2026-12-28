@@ -1,7 +1,7 @@
 use super::*;
-use ring::rand::SecureRandom as _;
-use ring::rand::SystemRandom;
-use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+use aws_lc_rs::rand::SecureRandom as _;
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 
 pub(crate) struct WebAuthnTestHelper {
     key_pair_pkcs8: Vec<u8>,
@@ -26,9 +26,8 @@ impl WebAuthnTestHelper {
     }
 
     pub fn cose_public_key(&self) -> Vec<u8> {
-        let rng = SystemRandom::new();
         let key_pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.key_pair_pkcs8, &rng)
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.key_pair_pkcs8)
                 .expect("load key pair");
 
         let pub_key = key_pair.public_key().as_ref();
@@ -65,7 +64,8 @@ impl WebAuthnTestHelper {
     }
 
     pub fn build_auth_data(&self, sign_count: u32, include_credential: bool) -> Vec<u8> {
-        let rp_id_hash = ring::digest::digest(&ring::digest::SHA256, self.rp_id.as_bytes());
+        let rp_id_hash =
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, self.rp_id.as_bytes());
         let mut data = Vec::new();
         data.extend_from_slice(rp_id_hash.as_ref());
 
@@ -157,13 +157,14 @@ impl WebAuthnTestHelper {
         let client_data_json = Self::build_client_data_json("webauthn.create", challenge, origin);
         let auth_data = self.build_auth_data(0, true);
 
-        let client_data_hash = ring::digest::digest(&ring::digest::SHA256, &client_data_json);
+        let client_data_hash =
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &client_data_json);
         let mut signed_data = auth_data.clone();
         signed_data.extend_from_slice(client_data_hash.as_ref());
 
         let rng = SystemRandom::new();
         let key_pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.key_pair_pkcs8, &rng)
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.key_pair_pkcs8)
                 .expect("load key pair for signing");
         let sig = key_pair.sign(&rng, &signed_data).expect("sign");
 
@@ -207,13 +208,14 @@ impl WebAuthnTestHelper {
         let client_data_json = Self::build_client_data_json("webauthn.get", challenge, origin);
         let auth_data = self.build_auth_data(sign_count, false);
 
-        let client_data_hash = ring::digest::digest(&ring::digest::SHA256, &client_data_json);
+        let client_data_hash =
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &client_data_json);
         let mut signed_data = auth_data.clone();
         signed_data.extend_from_slice(client_data_hash.as_ref());
 
         let rng = SystemRandom::new();
         let key_pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.key_pair_pkcs8, &rng)
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.key_pair_pkcs8)
                 .expect("load key pair");
         let sig = key_pair.sign(&rng, &signed_data).expect("sign");
 
@@ -223,7 +225,7 @@ impl WebAuthnTestHelper {
     }
 
     pub fn build_auth_data_custom_rp(rp_id: &str, sign_count: u32) -> Vec<u8> {
-        let rp_id_hash = ring::digest::digest(&ring::digest::SHA256, rp_id.as_bytes());
+        let rp_id_hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, rp_id.as_bytes());
         let mut data = Vec::new();
         data.extend_from_slice(rp_id_hash.as_ref());
         data.push(0x01);
@@ -234,7 +236,7 @@ impl WebAuthnTestHelper {
     pub fn sign(&self, data: &[u8]) -> Vec<u8> {
         let rng = SystemRandom::new();
         let key_pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.key_pair_pkcs8, &rng)
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.key_pair_pkcs8)
                 .expect("load key pair");
         let sig = key_pair.sign(&rng, data).expect("sign");
         sig.as_ref().to_vec()

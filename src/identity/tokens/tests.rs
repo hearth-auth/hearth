@@ -434,9 +434,10 @@ fn adversarial_hmac_key_confusion_rejected() {
     let claims_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("ser"));
 
     let mac = |header: &str| {
-        let hmac_key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key.public_key_bytes());
+        let hmac_key =
+            aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, key.public_key_bytes());
         let signed = format!("{header}.{claims_b64}");
-        URL_SAFE_NO_PAD.encode(ring::hmac::sign(&hmac_key, signed.as_bytes()))
+        URL_SAFE_NO_PAD.encode(aws_lc_rs::hmac::sign(&hmac_key, signed.as_bytes()))
     };
     let token = format!("{header_b64}.{claims_b64}.{}", mac(&header_b64));
 
@@ -775,10 +776,10 @@ fn raw_rs256_jwt_with_header(
     let header_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(header).expect("header"));
     let claims_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).expect("claims"));
     let signing_input = format!("{header_b64}.{claims_b64}");
-    let pair = ring::signature::RsaKeyPair::from_pkcs8(key.pkcs8_bytes()).expect("pkcs8");
-    let mut sig = vec![0u8; pair.public().modulus_len()];
+    let pair = aws_lc_rs::signature::RsaKeyPair::from_pkcs8(key.pkcs8_bytes()).expect("pkcs8");
+    let mut sig = vec![0u8; pair.public_modulus_len()];
     pair.sign(
-        &ring::signature::RSA_PKCS1_SHA256,
+        &aws_lc_rs::signature::RSA_PKCS1_SHA256,
         &SystemRandom::new(),
         signing_input.as_bytes(),
         &mut sig,
@@ -865,9 +866,9 @@ fn rs256_id_token_carries_rs256_header_and_verifies_against_its_jwk() {
     let e = URL_SAFE_NO_PAD.decode(jwk.e.expect("e")).expect("e");
     let (signing_input, sig_b64) = token.rsplit_once('.').expect("jws");
     let sig = URL_SAFE_NO_PAD.decode(sig_b64).expect("sig");
-    ring::signature::RsaPublicKeyComponents { n: &n, e: &e }
+    aws_lc_rs::signature::RsaPublicKeyComponents { n: &n, e: &e }
         .verify(
-            &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+            &aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA256,
             signing_input.as_bytes(),
             &sig,
         )

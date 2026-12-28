@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ring::digest;
+use aws_lc_rs::digest;
 use thiserror::Error;
 
 #[non_exhaustive]

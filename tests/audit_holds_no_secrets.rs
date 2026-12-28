@@ -205,7 +205,7 @@ impl Rig {
                 },
             )
             .expect("consent");
-        let challenge = ring::digest::digest(&ring::digest::SHA256, VERIFIER.as_bytes());
+        let challenge = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, VERIFIER.as_bytes());
         let answer = self
             .identity
             .authorize(

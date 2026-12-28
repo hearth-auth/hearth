@@ -3,8 +3,8 @@ use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ring::hmac;
-use ring::rand::SecureRandom as _;
+use aws_lc_rs::hmac;
+use aws_lc_rs::rand::SecureRandom as _;
 use zeroize::Zeroizing;
 
 use crate::codec;
@@ -210,7 +210,7 @@ impl EmbeddedAuditEngine {
         if let Some(key) = self.peek_realm_hmac_key(realm_id)? {
             return Ok(key);
         }
-        let rng = ring::rand::SystemRandom::new();
+        let rng = aws_lc_rs::rand::SystemRandom::new();
         let mut key = [0u8; 32];
         rng.fill(&mut key).map_err(|_| AuditError::Serialization {
             reason: "failed to generate audit HMAC key".into(),

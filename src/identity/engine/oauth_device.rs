@@ -1,8 +1,8 @@
 use super::validate_claim_payload;
 use crate::identity::claims_config::ClaimTarget;
+use aws_lc_rs::rand::SecureRandom;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use ring::rand::SecureRandom;
 
 use crate::audit::{Actor, AuditAction, AuditContext};
 use crate::core::{ClientId, RealmId, SessionId, UserId};
@@ -370,7 +370,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             },
         )?;
 
-        let rng = ring::rand::SystemRandom::new();
+        let rng = aws_lc_rs::rand::SystemRandom::new();
         let mut device_code_bytes = [0u8; 32];
         rng.fill(&mut device_code_bytes)
             .map_err(|_| IdentityError::SigningError {

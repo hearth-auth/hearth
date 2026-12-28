@@ -18,10 +18,11 @@ async fn par_accepts_a_signed_request_object() {
         .await
         .expect("create realm");
 
-    let rng = ring::rand::SystemRandom::new();
-    let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).expect("keygen");
-    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("from_pkcs8");
-    let pub_bytes = ring::signature::KeyPair::public_key(&pair)
+    let rng = aws_lc_rs::rand::SystemRandom::new();
+    let pkcs8 = aws_lc_rs::signature::Ed25519KeyPair::generate_pkcs8(&rng).expect("keygen");
+    let pair =
+        aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("from_pkcs8");
+    let pub_bytes = aws_lc_rs::signature::KeyPair::public_key(&pair)
         .as_ref()
         .to_vec();
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -75,7 +76,7 @@ async fn par_accepts_a_signed_request_object() {
         .expect("claims json"),
     );
     let signing_input = format!("{header_b64}.{claims_b64}");
-    let sig = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())
+    let sig = aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())
         .expect("pair")
         .sign(signing_input.as_bytes());
     let jar_jwt = format!("{signing_input}.{}", b64.encode(sig.as_ref()));
@@ -206,7 +207,7 @@ fn jwks_client_assertion(
             .to_string()
         )
     );
-    let sig = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8)
+    let sig = aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8(pkcs8)
         .expect("pair")
         .sign(input.as_bytes());
     format!("{input}.{}", b64.encode(sig.as_ref()))
@@ -263,8 +264,8 @@ async fn authorize_succeeds_without_user_id_in_body_when_bearer_present() {
 
     let verifier = "dGhpcyBpcyBhIHRlc3QgdmVyaWZpZXIgdGhpcyBpcyBhIHRlc3Q";
     let challenge = {
+        use aws_lc_rs::digest;
         use data_encoding::BASE64URL_NOPAD;
-        use ring::digest;
         let hash = digest::digest(&digest::SHA256, verifier.as_bytes());
         BASE64URL_NOPAD.encode(hash.as_ref())
     };

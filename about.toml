@@ -22,7 +22,6 @@ accepted = [
     "CC0-1.0",
     "CDLA-Permissive-2.0",
     "Zlib",
-    # ring ships a bespoke OpenSSL/ISC/MIT combination; cargo-about surfaces
-    # this as OpenSSL for the crypto portions.
+    # aws-lc-sys carries code from OpenSSL; cargo-about surfaces it as OpenSSL.
     "OpenSSL",
 ]

@@ -116,8 +116,9 @@ impl Env {
             .decode(secret.as_bytes())
             .expect("base32");
         let step = self.clock.now().as_secs() / 30 + step_offset;
-        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
-        let tag = ring::hmac::sign(&key, &step.to_be_bytes());
+        let key =
+            aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+        let tag = aws_lc_rs::hmac::sign(&key, &step.to_be_bytes());
         let mac = tag.as_ref();
         let at = usize::from(mac[mac.len() - 1] & 0x0f);
         let word = u32::from_be_bytes([mac[at] & 0x7f, mac[at + 1], mac[at + 2], mac[at + 3]]);

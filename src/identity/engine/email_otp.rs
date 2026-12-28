@@ -86,7 +86,7 @@ impl EmbeddedIdentityEngine {
             None => (OTP_EXPIRY_SECS, OTP_MAX_ATTEMPTS),
         };
 
-        let rng = ring::rand::SystemRandom::new();
+        let rng = aws_lc_rs::rand::SystemRandom::new();
         let nonce = otp_mod::generate_otp_nonce(&rng)?;
         let expiry_unix_ts = now_unix_ts.saturating_add(expiry_secs);
         let (digits, stored) = StoredOtp::create(

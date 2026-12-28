@@ -156,7 +156,7 @@ fn prune_leaves_no_orphaned_index_entries() {
 
 #[test]
 fn verify_integrity_rejects_sha256_forgery() {
-    use ring::digest;
+    use aws_lc_rs::digest;
 
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
     let (engine, storage, _dir) = make_engine(Arc::clone(&clock) as Arc<dyn Clock>);

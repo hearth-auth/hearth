@@ -19,7 +19,7 @@ const VERIFIER: &str = "ga-fail-closed-verifier-0123456789abcdefghijk";
 
 fn challenge() -> String {
     use base64::Engine as _;
-    let digest = ring::digest::digest(&ring::digest::SHA256, VERIFIER.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, VERIFIER.as_bytes());
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref())
 }
 

@@ -1,9 +1,9 @@
 use std::path::Path;
 
+use aws_lc_rs::rand::SecureRandom as _;
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use ring::rand::SecureRandom as _;
-use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use zeroize::Zeroizing;
 
 use crate::backup::{ArchiveReader, BackupArchive, BackupError, BackupManifest};
@@ -41,7 +41,7 @@ pub fn verify_manifest_signature(
     archive: &ArchiveReader,
     public_key: &[u8; 32],
 ) -> Result<(), BackupError> {
-    use ring::signature::{UnparsedPublicKey, ED25519};
+    use aws_lc_rs::signature::{UnparsedPublicKey, ED25519};
 
     let sig_b64 = archive
         .manifest
@@ -88,7 +88,7 @@ pub struct BackupSigningKey {
 impl BackupSigningKey {
     pub fn generate() -> Result<(Self, Zeroizing<String>), BackupError> {
         let mut seed = Zeroizing::new([0u8; 32]);
-        ring::rand::SystemRandom::new()
+        aws_lc_rs::rand::SystemRandom::new()
             .fill(&mut seed[..])
             .map_err(|_| BackupError::Crypto("Ed25519 key generation failed".into()))?;
         let mut pkcs8 = Zeroizing::new(Vec::with_capacity(PKCS8_V1_ED25519_HEADER.len() + 32));

@@ -262,8 +262,8 @@ weaker-check: ## Refuse a change that weakens a structure check
 # ── Unsafe code (docs/dev/ARCHITECTURE.md §9.2) ────────────────
 
 ## §9.2: all `unsafe` MUST be covered by Miri tests where feasible, and by
-## address-sanitizer runs in CI. Hearth cannot be built for Miri (ring,
-## aws-lc-sys and zstd-sys are C), so unsafe-check/ compiles each source file
+## address-sanitizer runs in CI. Hearth cannot be built for Miri
+## (aws-lc-sys and zstd-sys are C), so unsafe-check/ compiles each source file
 ## that holds `unsafe` on its own, with its unit tests, on the nightly its
 ## rust-toolchain.toml pins (rustup installs it on first use).
 ## tests/unsafe_check_harness.rs keeps that list and its lockfile honest.

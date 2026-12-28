@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
+use aws_lc_rs::rand::SecureRandom;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use ring::rand::SecureRandom;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{InvitationId, OrganizationId, RealmId, UserId};
@@ -553,7 +553,7 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        let rng = ring::rand::SystemRandom::new();
+        let rng = aws_lc_rs::rand::SystemRandom::new();
         let mut token_bytes = [0u8; 32];
         rng.fill(&mut token_bytes)
             .map_err(|_| IdentityError::SigningError {
@@ -562,7 +562,7 @@ impl EmbeddedIdentityEngine {
         let plaintext_token = URL_SAFE_NO_PAD.encode(token_bytes);
 
         let token_hash = {
-            use ring::digest;
+            use aws_lc_rs::digest;
             let digest = digest::digest(&digest::SHA256, plaintext_token.as_bytes());
             hex_encode(digest.as_ref())
         };

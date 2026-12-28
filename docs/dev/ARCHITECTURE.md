@@ -306,12 +306,18 @@ Hearth's internal hot path validates tokens via **session lookup**, not signatur
 
 ### 8.2 Cryptographic Primitives
 
-- Use `ring` or `RustCrypto` crates only. No hand-rolled cryptography.
-- `aws-lc-rs` is permitted for exactly one purpose: `rcgen`'s RSA-2048 key
-  generation, which `ring` cannot do and which replaces the unpatched `rsa`
-  crate (RUSTSEC-2023-0071). It MUST NOT be selected as a TLS provider — pin
-  `ring` on `rustls` and `tokio-rustls`. `deny.toml` enforces this with
-  `wrappers = ["rcgen"]`.
+- Use `aws-lc-rs` or `RustCrypto` crates only. No hand-rolled cryptography.
+- `aws-lc-rs` is also the provider of every TLS connection (`rustls`,
+  `tokio-rustls`, `hyper-rustls`, `tonic`, `lettre`, `ureq`) and of `rcgen`'s
+  RSA key generation. `ring` MUST NOT come back beside it: `deny.toml` bans it.
+- TLS 1.3 connections MUST offer the post-quantum hybrid key exchange
+  X25519MLKEM768 first (the `prefer-post-quantum` feature of `rustls`) and MUST
+  keep a classical one for peers without it.
+- An `aws-lc-rs` Ed25519 signature check also takes a public key in its
+  44-byte X.509 encoding. Check the length (32) of a key that comes from
+  outside before you use it.
+- `aws-lc-rs` allocates in C during a signature check, where `make bench-gate`
+  does not see it. Do not call one on the hot path; SHA-256 allocates nothing.
 - All comparisons of secrets (tokens, hashes, keys) MUST use constant-time comparison functions.
 
 ### 8.3 Password Hashing
@@ -377,7 +383,7 @@ Each layer validates what it is responsible for. **Each layer MUST validate its 
   - `src/core/epoch_cell.rs` — the `Arc` raw-pointer round trip and pinned dereference behind `EpochCell`, the hot path's epoch-reclaimed atomic `Arc` (task 26.5). The grace period itself is `crossbeam-epoch`'s; the cell adds four small blocks, each with its `// SAFETY:` argument
   - Performance-critical data structures in the RBAC engine (if profiling shows crate abstractions are insufficient; this is unlikely given RBAC runs off the hot path)
 - All `unsafe` code MUST be covered by Miri tests where feasible, and by address sanitizer runs in CI.
-  - Hearth cannot be built for Miri (`ring`, `aws-lc-sys` and `zstd-sys` are C), so `unsafe-check/` compiles each source file that holds `unsafe` on its own, with its unit tests, against the dependency releases Hearth ships. `make miri` runs those tests under Miri (Tree Borrows, several scheduler seeds) and `make asan` under AddressSanitizer; CI runs both in the `unsafe-code` job, on the nightly `unsafe-check/rust-toolchain.toml` pins.
+  - Hearth cannot be built for Miri (`aws-lc-sys` and `zstd-sys` are C), so `unsafe-check/` compiles each source file that holds `unsafe` on its own, with its unit tests, against the dependency releases Hearth ships. `make miri` runs those tests under Miri (Tree Borrows, several scheduler seeds) and `make asan` under AddressSanitizer; CI runs both in the `unsafe-code` job, on the nightly `unsafe-check/rust-toolchain.toml` pins.
   - The cells built on `EpochCell` (hot tier, block cache, memtable, identity caches) run their concurrency tests under glibc heap checking: `make heap-check`, a step of CI's `quality` job.
   - `tests/unsafe_check_harness.rs` fails when a file in `src/` gains `unsafe` that `unsafe-check/` does not compile, unless the file is listed there with the reason Miri cannot run it. The one such file is `src/storage/fs.rs`, whose `memmap2::Mmap::map` call Miri cannot model; its soundness rests on the data directory's files not being truncated under a mapping.
 - New `unsafe` blocks require explicit reviewer approval.
@@ -562,7 +568,7 @@ src/storage/
 - Adding a new dependency MUST be justified in the PR description: what it provides, why a hand-written solution is not appropriate, and its maintenance status (last release, bus factor, known issues).
 - All new dependencies MUST pass `cargo-audit` with no known vulnerabilities.
 - All new dependencies MUST be reviewed for license compatibility. Acceptable: Apache 2.0, MIT, BSD, MPL-2.0. Not acceptable: GPL, AGPL, SSPL. (Hearth is Apache-2.0; copyleft dependencies are banned because they would impose incompatible downstream obligations.)
-- Dependencies MUST NOT introduce a C/C++ build toolchain requirement unless absolutely necessary (`ring` is acceptable; a dependency requiring `cmake` is suspect).
+- Dependencies MUST NOT introduce a C/C++ build toolchain requirement unless absolutely necessary (`aws-lc-rs` is acceptable: it builds with the C compiler alone; a dependency requiring `cmake` is suspect).
 
 ### 15.2 Approved Crates
 
@@ -572,7 +578,7 @@ These crates are pre-approved and need no additional justification:
 |---------|-------|-------|
 | Async runtime | `tokio` | Full features |
 | TLS | `rustls` | No OpenSSL dependency |
-| Crypto primitives | `ring` | |
+| Crypto primitives | `aws-lc-rs` | Also the TLS provider |
 | Password hashing | `argon2` | Argon2id default |
 | Serialization | `serde`, `serde_json` | Derive-based |
 | Protobuf | `prost`, `prost-build`, `pbjson` | API contract codegen |
@@ -597,7 +603,7 @@ These crates are pre-approved and need no additional justification:
   Enforced by `deny.toml` and by `scripts/check-production-deps.sh`, which fails if a banned
   crate reaches `cargo tree -e normal` — the transitive route that put `reqwest` in the
   published binary via `opentelemetry-otlp`'s default exporter (audit 2026-08-28 §4.8#9).
-- No second TLS or crypto backend. `openssl`, `native-tls`, `hyper-tls` and `boring` are denied
+- No second TLS or crypto backend. `ring`, `openssl`, `native-tls`, `hyper-tls` and `boring` are denied
   outright in `deny.toml`.
 
 ### 15.4 Auditing

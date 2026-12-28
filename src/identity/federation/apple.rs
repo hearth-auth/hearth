@@ -190,8 +190,8 @@ pub(crate) fn build_client_secret_jwt(
     private_key_pem: &str,
     now: Timestamp,
 ) -> Result<String, IdentityError> {
-    let rng = ring::rand::SystemRandom::new();
-    let key_pair = load_private_key(private_key_pem, &rng)?;
+    let rng = aws_lc_rs::rand::SystemRandom::new();
+    let key_pair = load_private_key(private_key_pem)?;
 
     let now = now.as_secs();
     let header = ClientSecretHeader {
@@ -234,13 +234,11 @@ pub(crate) fn build_client_secret_jwt(
 
 fn load_private_key(
     private_key_pem: &str,
-    rng: &ring::rand::SystemRandom,
-) -> Result<ring::signature::EcdsaKeyPair, IdentityError> {
+) -> Result<aws_lc_rs::signature::EcdsaKeyPair, IdentityError> {
     let der = pem_to_der(private_key_pem)?;
-    ring::signature::EcdsaKeyPair::from_pkcs8(
-        &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+    aws_lc_rs::signature::EcdsaKeyPair::from_pkcs8(
+        &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
         &der,
-        rng,
     )
     .map_err(|_| IdentityError::FederationUpstreamError {
         provider: IdpKind::Apple.label().to_string(),
@@ -249,7 +247,7 @@ fn load_private_key(
 }
 
 pub fn validate_private_key_pem(private_key_pem: &str) -> Result<(), IdentityError> {
-    load_private_key(private_key_pem, &ring::rand::SystemRandom::new()).map(|_| ())
+    load_private_key(private_key_pem).map(|_| ())
 }
 
 fn pem_to_der(pem: &str) -> Result<Vec<u8>, IdentityError> {
@@ -498,8 +496,8 @@ mod tests {
     }
 
     fn test_p256_pkcs8_pem() -> String {
-        use ring::rand::SystemRandom;
-        use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+        use aws_lc_rs::rand::SystemRandom;
+        use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
         let rng = SystemRandom::new();
         let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
         let b64 = BASE64_STD.encode(doc.as_ref());

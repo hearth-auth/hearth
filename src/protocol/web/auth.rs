@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use axum::extract::{FromRef, FromRequestParts};
 use axum::http::request::Parts;
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use data_encoding::BASE64URL_NOPAD;
 use hmac::{Hmac, Mac};
-use ring::rand::{SecureRandom, SystemRandom};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
@@ -40,7 +40,7 @@ pub struct CookieSecret(Arc<[u8; 32]>);
 impl CookieSecret {
     pub fn random() -> Self {
         let mut bytes = [0u8; 32];
-        // INVARIANT: `ring::rand::SystemRandom::fill` returns `Err` only on
+        // INVARIANT: `aws_lc_rs::rand::SystemRandom::fill` returns `Err` only on
         // catastrophic OS RNG failure, at which point the process
         // cannot proceed safely.
         #[allow(clippy::unwrap_used)]

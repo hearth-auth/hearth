@@ -110,7 +110,7 @@ impl Rig {
     }
 
     fn open_app(&self, browser: &SessionId) -> Result<OidcTokenResponse, IdentityError> {
-        let digest = ring::digest::digest(&ring::digest::SHA256, VERIFIER.as_bytes());
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, VERIFIER.as_bytes());
         let code = self
             .h
             .identity()

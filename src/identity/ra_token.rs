@@ -1,6 +1,6 @@
+use aws_lc_rs::signature;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use ring::signature;
 use serde::{Deserialize, Serialize};
 
 use crate::core::Timestamp;

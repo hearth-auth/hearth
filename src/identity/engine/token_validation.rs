@@ -54,7 +54,7 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(crate) fn token_cache_hash(token: &str) -> Option<[u8; 32]> {
-        let digest = ring::digest::digest(&ring::digest::SHA256, token.as_bytes());
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, token.as_bytes());
         digest.as_ref().try_into().ok()
     }
 

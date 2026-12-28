@@ -146,8 +146,8 @@ fn totp_code(secret_base32: &str, steps_ahead: u64) -> String {
         .decode(secret_base32.trim_end_matches('=').as_bytes())
         .expect("base32 secret");
     let now = u64::try_from(SystemClock.now().as_secs()).expect("clock");
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
-    let tag = ring::hmac::sign(&key, &(now / 30 + steps_ahead).to_be_bytes());
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+    let tag = aws_lc_rs::hmac::sign(&key, &(now / 30 + steps_ahead).to_be_bytes());
     let hash = tag.as_ref();
     let at = usize::from(hash[hash.len() - 1] & 0x0f);
     let n = u32::from_be_bytes([hash[at] & 0x7f, hash[at + 1], hash[at + 2], hash[at + 3]]);
@@ -350,7 +350,7 @@ impl Rig {
     }
 
     async fn authorize(&self, browser: &mut Browser, client: &ClientId) -> String {
-        let digest = ring::digest::digest(&ring::digest::SHA256, VERIFIER.as_bytes());
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, VERIFIER.as_bytes());
         let resp = browser
             .get(&format!(
                 "/ui/realms/{}/oauth/authorize?response_type=code&client_id={}\

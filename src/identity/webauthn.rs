@@ -1,8 +1,8 @@
 use std::fmt;
 
+use aws_lc_rs::signature;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use ring::signature;
 use serde::{Deserialize, Serialize};
 
 use crate::core::{RealmId, UserId};
@@ -687,7 +687,8 @@ pub(crate) fn complete_registration(
 
     let auth_data = parse_authenticator_data(&att_obj.auth_data)?;
 
-    let expected_rp_id_hash = ring::digest::digest(&ring::digest::SHA256, pending.rp_id.as_bytes());
+    let expected_rp_id_hash =
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, pending.rp_id.as_bytes());
     if auth_data.rp_id_hash != expected_rp_id_hash.as_ref() {
         return Err(IdentityError::WebAuthnRegistrationFailed {
             reason: "RP ID hash mismatch".to_string(),
@@ -781,7 +782,8 @@ pub(crate) fn complete_authentication(
 
     let auth_data = parse_authenticator_data(authenticator_data)?;
 
-    let expected_rp_id_hash = ring::digest::digest(&ring::digest::SHA256, pending.rp_id.as_bytes());
+    let expected_rp_id_hash =
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, pending.rp_id.as_bytes());
     if auth_data.rp_id_hash != expected_rp_id_hash.as_ref() {
         return Err(IdentityError::InvalidAssertion {
             reason: "RP ID hash mismatch".to_string(),
@@ -811,7 +813,7 @@ pub(crate) fn complete_authentication(
             reason: format!("invalid stored COSE key: {e}"),
         })?;
 
-    let client_data_hash = ring::digest::digest(&ring::digest::SHA256, client_data_json);
+    let client_data_hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, client_data_json);
     let mut signed_data = authenticator_data.to_vec();
     signed_data.extend_from_slice(client_data_hash.as_ref());
 

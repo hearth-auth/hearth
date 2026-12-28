@@ -1,5 +1,7 @@
 use hearth_test_support::common;
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair, RsaKeyPair};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId};
@@ -8,8 +10,6 @@ use hearth::identity::{
     ClientTrustLevel, CreateRealmRequest, CreateUserRequest, RegisterClientRequest,
     RsaIdTokenSigningKey, SessionContext, TokenIssuanceContext,
 };
-use ring::rand::SystemRandom;
-use ring::signature::{Ed25519KeyPair, KeyPair, RsaKeyPair};
 
 const JWT_BEARER: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 const TOKEN_EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
@@ -47,11 +47,11 @@ impl Signer {
         match self {
             Self::Ed(k) => k.sign(input).as_ref().to_vec(),
             Self::Rsa(k) => {
-                let padding: &dyn ring::signature::RsaEncoding = match alg {
-                    "PS256" => &ring::signature::RSA_PSS_SHA256,
-                    _ => &ring::signature::RSA_PKCS1_SHA256,
+                let padding: &dyn aws_lc_rs::signature::RsaEncoding = match alg {
+                    "PS256" => &aws_lc_rs::signature::RSA_PSS_SHA256,
+                    _ => &aws_lc_rs::signature::RSA_PKCS1_SHA256,
                 };
-                let mut sig = vec![0; k.public().modulus_len()];
+                let mut sig = vec![0; k.public_modulus_len()];
                 k.sign(padding, &SystemRandom::new(), input, &mut sig)
                     .unwrap();
                 sig

@@ -606,8 +606,8 @@ async fn hosted_pages_answer_503_while_reads_are_refused() {
 
 #[tokio::test]
 async fn a_client_with_valid_credentials_gets_503_not_401_in_an_outage() {
+    use aws_lc_rs::signature::KeyPair as _;
     use base64::Engine as _;
-    use ring::signature::KeyPair as _;
 
     let fixture = OutageFixture::new();
     let realm = fixture.realm("acme");
@@ -628,9 +628,10 @@ async fn a_client_with_valid_credentials_gets_503_not_401_in_an_outage() {
         .clone();
 
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
-        .expect("key");
-    let key = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("key");
+    let pkcs8 =
+        aws_lc_rs::signature::Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
+            .expect("key");
+    let key = aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("key");
     let jwks = serde_json::json!({"keys": [{
         "kty": "OKP", "crv": "Ed25519", "kid": "k1", "alg": "EdDSA", "use": "sig",
         "x": b64.encode(key.public_key().as_ref()),

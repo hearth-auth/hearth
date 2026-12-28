@@ -22,11 +22,6 @@ both THIRD_PARTY_LICENSES and this file with the updated attribution text.
 
 Key cryptographic dependencies and their provenance:
 
-  ring 0.17.x
-    BoringSSL (portions) — ISC / OpenSSL / MIT hybrid license.
-    BoringSSL itself contains code derived from OpenSSL.
-    See THIRD_PARTY_LICENSES for the full ring license text.
-
   aws-lc-rs / aws-lc-sys
     AWS-LC — Apache-2.0.
     AWS-LC is a general-purpose cryptographic library maintained by AWS.

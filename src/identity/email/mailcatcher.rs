@@ -147,9 +147,9 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 pub fn generate_password() -> String {
     const CHARSET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let rng = ring::rand::SystemRandom::new();
+    let rng = aws_lc_rs::rand::SystemRandom::new();
     let mut bytes = [0u8; 16];
-    ring::rand::SecureRandom::fill(&rng, &mut bytes).expect("ring CSPRNG unavailable");
+    aws_lc_rs::rand::SecureRandom::fill(&rng, &mut bytes).expect("system random source");
     bytes
         .iter()
         .map(|&b| CHARSET[usize::from(b) % CHARSET.len()] as char)

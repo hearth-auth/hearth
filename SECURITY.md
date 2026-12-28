@@ -96,7 +96,7 @@ This page will be updated with the pentest report summary and firm name once the
 The server's advisory ignore lists (`deny.toml`, `.cargo/audit.toml`) carry no exception for a
 crate that is compiled into the Hearth binary. The former RUSTSEC-2023-0071 (`rsa`) exception was
 removed: `rsa` is not in the server's `Cargo.lock` (RSA key generation uses `rcgen` + `aws-lc-rs`;
-signing uses `ring`).
+signing uses `aws-lc-rs`).
 
 Advisory exceptions for SDK and tooling lockfiles live in [`osv-scanner.toml`](osv-scanner.toml),
 each with its rationale.
@@ -135,11 +135,11 @@ For transparency, Hearth's core cryptographic primitive selections:
 
 | Purpose | Algorithm | Library |
 |---|---|---|
-| At-rest encryption | AES-256-GCM (3-tier envelope, active in 1.0) | `ring` 0.17 |
-| JWT signing | Ed25519 (EdDSA) | `ring` 0.17 |
-| ID-token signing, opt-in per client (`id_token_signed_response_alg: RS256`) | RSA-3072, RSASSA-PKCS1-v1_5 SHA-256 (RS256); never accepted as an access token | `ring` 0.17 (sign/verify), `rcgen` 0.13 + `aws-lc-rs` (key generation) |
+| At-rest encryption | AES-256-GCM (3-tier envelope, active in 1.0) | `aws-lc-rs` 1.20 |
+| JWT signing | Ed25519 (EdDSA) | `aws-lc-rs` 1.20 |
+| ID-token signing, opt-in per client (`id_token_signed_response_alg: RS256`) | RSA-3072, RSASSA-PKCS1-v1_5 SHA-256 (RS256); never accepted as an access token | `aws-lc-rs` 1.20; `rcgen` 0.13 calls it to generate the key |
 | Password hashing | Argon2id (OWASP params: 19 MiB, 2 iterations, p=1) | `argon2` 0.5 |
-| TLS | TLS 1.2 / 1.3 | `rustls` 0.23 |
-| Webhook signing | HMAC-SHA256 | `ring` 0.17 |
-| SCIM token comparison | SHA-256 + constant-time eq | `ring` + `subtle` |
+| TLS | TLS 1.2 / 1.3; on TLS 1.3, X25519MLKEM768 (post-quantum hybrid) key exchange first | `rustls` 0.23 + `aws-lc-rs` 1.20 |
+| Webhook signing | HMAC-SHA256 | `aws-lc-rs` 1.20 |
+| SCIM token comparison | SHA-256 + constant-time eq | `aws-lc-rs` + `subtle` |
 

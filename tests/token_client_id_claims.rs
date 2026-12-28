@@ -84,7 +84,8 @@ impl Env {
             .identity()
             .export_realm_signing_key_pkcs8(&self.realm)
             .expect("the realm's key");
-        let key = ring::signature::Ed25519KeyPair::from_pkcs8_maybe_unchecked(&key).expect("key");
+        let key =
+            aws_lc_rs::signature::Ed25519KeyPair::from_pkcs8_maybe_unchecked(&key).expect("key");
         let mut parts = jwt.split('.');
         let header = URL_SAFE_NO_PAD.decode(parts.next().unwrap()).unwrap();
         let mut header: serde_json::Value = serde_json::from_slice(&header).unwrap();
@@ -124,8 +125,9 @@ impl Env {
         response_mode: Option<ResponseMode>,
     ) -> hearth::identity::AuthorizationResponse {
         use data_encoding::BASE64URL_NOPAD;
-        let challenge = BASE64URL_NOPAD
-            .encode(ring::digest::digest(&ring::digest::SHA256, VERIFIER.as_bytes()).as_ref());
+        let challenge = BASE64URL_NOPAD.encode(
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, VERIFIER.as_bytes()).as_ref(),
+        );
         self.h
             .identity()
             .authorize(

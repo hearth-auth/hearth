@@ -82,7 +82,7 @@ fn password(text: &str) -> CleartextPassword {
 
 fn challenge() -> String {
     use base64::Engine as _;
-    let digest = ring::digest::digest(&ring::digest::SHA256, VERIFIER.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, VERIFIER.as_bytes());
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref())
 }
 
@@ -91,8 +91,8 @@ fn totp_code(secret_base32: &str, h: &TestHarness) -> String {
         .decode(secret_base32.as_bytes())
         .expect("base32 secret");
     let step = h.clock_arc().now().as_micros() / 30_000_000;
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
-    let tag = ring::hmac::sign(&key, &step.to_be_bytes());
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+    let tag = aws_lc_rs::hmac::sign(&key, &step.to_be_bytes());
     let hash = tag.as_ref();
     let at = usize::from(hash[hash.len() - 1] & 0x0f);
     let number = u32::from_be_bytes([hash[at] & 0x7f, hash[at + 1], hash[at + 2], hash[at + 3]]);

@@ -1,7 +1,7 @@
+use aws_lc_rs::rand::SecureRandom;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use hmac::{Hmac, Mac};
-use ring::rand::SecureRandom;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
@@ -66,7 +66,7 @@ pub fn verify_federation_state_mac(
 
 fn fill_random_b64(n: usize) -> Result<String, IdentityError> {
     let mut bytes = vec![0u8; n];
-    ring::rand::SystemRandom::new()
+    aws_lc_rs::rand::SystemRandom::new()
         .fill(&mut bytes)
         .map_err(|_| IdentityError::SigningError {
             reason: "failed to generate random token".to_string(),

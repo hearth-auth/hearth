@@ -648,8 +648,9 @@ fn par_setup_engine_and_public_client() -> (
 fn par_pkce_challenge() -> (String, String) {
     use data_encoding::BASE64URL_NOPAD;
     let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
-    let challenge = BASE64URL_NOPAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref());
+    let challenge = BASE64URL_NOPAD.encode(
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, verifier.as_bytes()).as_ref(),
+    );
     (verifier.to_string(), challenge)
 }
 

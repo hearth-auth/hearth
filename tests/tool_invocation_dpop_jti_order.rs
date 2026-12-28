@@ -1,13 +1,13 @@
 use hearth_test_support::common;
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use base64::Engine as _;
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     ClientCredentialsRequest, ClientTrustLevel, CreateRealmRequest, IdentityError,
     RegisterClientRequest,
 };
-use ring::rand::SystemRandom;
-use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use sha2::{Digest, Sha256};
 
 const B64: base64::engine::general_purpose::GeneralPurpose =
@@ -23,8 +23,7 @@ impl DPopKey {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
         let key_pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-                .unwrap();
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref()).unwrap();
         let pub_bytes = key_pair.public_key().as_ref().to_vec();
         Self {
             key_pair,

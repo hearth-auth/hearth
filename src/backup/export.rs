@@ -2,10 +2,10 @@ use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
+use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+use aws_lc_rs::rand::{generate, SecureRandom, SystemRandom};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
-use ring::rand::{generate, SecureRandom, SystemRandom};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use tracing::instrument;

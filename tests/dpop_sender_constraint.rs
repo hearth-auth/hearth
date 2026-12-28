@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use axum::body::{to_bytes, Body, Bytes};
 use axum::http::{Request, StatusCode};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -20,7 +21,6 @@ use hearth::storage::{
     ClusterUnavailableCause, EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine,
     StorageError,
 };
-use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -32,7 +32,7 @@ const ACCESS_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
 const NOW: i64 = 1_700_000_000;
 
 fn sha256_b64(data: &[u8]) -> String {
-    URL_SAFE_NO_PAD.encode(ring::digest::digest(&ring::digest::SHA256, data))
+    URL_SAFE_NO_PAD.encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, data))
 }
 
 fn claims_of(token: &str) -> Value {
@@ -133,7 +133,8 @@ struct Key(Ed25519KeyPair);
 
 impl Key {
     fn new() -> Self {
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).expect("key");
+        let pkcs8 =
+            Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new()).expect("key");
         Self(Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("key pair"))
     }
 

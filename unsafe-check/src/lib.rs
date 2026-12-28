@@ -2,7 +2,7 @@
 //!
 //! `docs/dev/ARCHITECTURE.md` §9.2: all `unsafe` code MUST be covered by
 //! Miri tests where feasible, and by address-sanitizer runs in CI. hearth
-//! itself cannot be built for Miri — `ring`, `aws-lc-sys` and `zstd-sys` are
+//! itself cannot be built for Miri — `aws-lc-sys` and `zstd-sys` are
 //! C — so each source file that holds `unsafe` is compiled here from the same
 //! file, with its own `#[cfg(test)]` unit tests, against the releases of its
 //! dependencies that hearth ships. `make miri` runs those tests under Miri and

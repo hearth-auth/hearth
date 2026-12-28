@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use axum::response::Response;
@@ -23,7 +24,6 @@ use hearth::identity::{
 use hearth::protocol::http::{self, AppState, BackchannelLogoutDispatcher};
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, Scope, Subject};
-use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -168,8 +168,8 @@ fn add_user(h: &common::TestHarness, realm: &RealmId) -> UserId {
 }
 
 fn challenge() -> String {
-    URL_SAFE_NO_PAD.encode(ring::digest::digest(
-        &ring::digest::SHA256,
+    URL_SAFE_NO_PAD.encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
         VERIFIER.as_bytes(),
     ))
 }
@@ -384,7 +384,8 @@ impl Rig {
     }
 
     fn signing_client(&self) -> (OAuthClient, Ed25519KeyPair) {
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).expect("key");
+        let pkcs8 =
+            Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new()).expect("key");
         let key = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("key pair");
         let jwks = json!({"keys": [{
             "kty": "OKP", "crv": "Ed25519", "alg": "EdDSA", "kid": "k",
@@ -464,8 +465,8 @@ fn totp_code(secret: &str, unix_secs: u64) -> String {
     let secret = data_encoding::BASE32_NOPAD
         .decode(secret.as_bytes())
         .expect("base32");
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
-    let tag = ring::hmac::sign(&key, &(unix_secs / 30).to_be_bytes());
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+    let tag = aws_lc_rs::hmac::sign(&key, &(unix_secs / 30).to_be_bytes());
     let hash = tag.as_ref();
     let at = usize::from(hash[hash.len() - 1] & 0x0f);
     let word = u32::from_be_bytes([hash[at] & 0x7f, hash[at + 1], hash[at + 2], hash[at + 3]]);

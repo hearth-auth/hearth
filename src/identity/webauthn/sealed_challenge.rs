@@ -9,9 +9,9 @@ use crate::storage::kek::{unwrap_key_strict, wrap_key};
 const KEY_LABEL: &[u8] = b"hearth-webauthn-challenge-v1";
 
 fn sealing_key(server_secret: &[u8; 32]) -> [u8; 32] {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, server_secret);
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, server_secret);
     let mut derived = [0u8; 32];
-    derived.copy_from_slice(ring::hmac::sign(&key, KEY_LABEL).as_ref());
+    derived.copy_from_slice(aws_lc_rs::hmac::sign(&key, KEY_LABEL).as_ref());
     derived
 }
 

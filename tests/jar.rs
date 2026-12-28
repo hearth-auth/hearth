@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{EcdsaKeyPair, Ed25519KeyPair, KeyPair};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use ring::rand::SystemRandom;
-use ring::signature::{EcdsaKeyPair, Ed25519KeyPair, KeyPair};
 
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{ClientId, Clock, FakeClock, RealmId, Timestamp, UserId};
@@ -109,8 +109,10 @@ fn jar_claims(client_id: &str, issuer: &str, jti: Option<&str>) -> serde_json::V
     let iat = EPOCH_MICROS / 1_000_000;
     let pkce_challenge = {
         use data_encoding::BASE64URL_NOPAD;
-        BASE64URL_NOPAD
-            .encode(ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref())
+        BASE64URL_NOPAD.encode(
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, PKCE_VERIFIER.as_bytes())
+                .as_ref(),
+        )
     };
     let mut claims = serde_json::json!({
         "iss": client_id,
@@ -587,11 +589,11 @@ fn jar_wrong_crv_rejected() {
 const ES256_KID: &str = "jar-test-ec-key";
 
 fn generate_es256() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    use ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING;
+    use aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING;
     let rng = SystemRandom::new();
     let pkcs8 =
         EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).expect("es256 keygen");
-    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref())
         .expect("es256 from_pkcs8");
     let pub_bytes = pair.public_key().as_ref().to_vec();
     assert_eq!(pub_bytes.len(), 65, "P-256 public key must be 65 bytes");
@@ -612,14 +614,16 @@ fn jwks_json_es256(x: &[u8], y: &[u8]) -> String {
 }
 
 fn sign_jar_es256(pkcs8_bytes: &[u8], client_id: &str, issuer: &str, jti: &str) -> String {
-    use ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING;
+    use aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING;
     let rng = SystemRandom::new();
     let exp = EPOCH_MICROS / 1_000_000 + 3600;
     let iat = EPOCH_MICROS / 1_000_000;
     let pkce_challenge = {
         use data_encoding::BASE64URL_NOPAD;
-        BASE64URL_NOPAD
-            .encode(ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref())
+        BASE64URL_NOPAD.encode(
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, PKCE_VERIFIER.as_bytes())
+                .as_ref(),
+        )
     };
     let header = serde_json::json!({"alg": "ES256", "kid": ES256_KID});
     let claims = serde_json::json!({
@@ -632,7 +636,7 @@ fn sign_jar_es256(pkcs8_bytes: &[u8], client_id: &str, issuer: &str, jti: &str) 
     let c_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims"));
     let signing_input = format!("{h_b64}.{c_b64}");
 
-    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8_bytes, &rng)
+    let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8_bytes)
         .expect("from_pkcs8");
     let sig = pair.sign(&rng, signing_input.as_bytes()).expect("sign");
     format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(sig.as_ref()))
@@ -649,8 +653,8 @@ struct Rs256TestKey {
 fn generate_rs256() -> Rs256TestKey {
     let keypair = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).expect("rsa keygen");
     let pkcs8 = keypair.serialize_der();
-    let ring_key = ring::signature::RsaKeyPair::from_pkcs8(&pkcs8).expect("ring from_pkcs8");
-    let (n_bytes, e_bytes) = pkcs1_public_key_components(ring_key.public().as_ref());
+    let signer = aws_lc_rs::signature::RsaKeyPair::from_pkcs8(&pkcs8).expect("from_pkcs8");
+    let (n_bytes, e_bytes) = pkcs1_public_key_components(signer.public_key().as_ref());
     Rs256TestKey {
         pkcs8,
         n_b64: URL_SAFE_NO_PAD.encode(&n_bytes),
@@ -670,8 +674,10 @@ fn sign_jar_rs256(pkcs8_bytes: &[u8], client_id: &str, issuer: &str, jti: &str) 
     let iat = EPOCH_MICROS / 1_000_000;
     let pkce_challenge = {
         use data_encoding::BASE64URL_NOPAD;
-        BASE64URL_NOPAD
-            .encode(ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref())
+        BASE64URL_NOPAD.encode(
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, PKCE_VERIFIER.as_bytes())
+                .as_ref(),
+        )
     };
     let header = serde_json::json!({"alg": "RS256", "kid": RS256_KID});
     let claims = serde_json::json!({
@@ -685,11 +691,11 @@ fn sign_jar_rs256(pkcs8_bytes: &[u8], client_id: &str, issuer: &str, jti: &str) 
     let c_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims"));
     let signing_input = format!("{h_b64}.{c_b64}");
 
-    let ring_key = ring::signature::RsaKeyPair::from_pkcs8(pkcs8_bytes).expect("from_pkcs8");
-    let mut sig = vec![0u8; ring_key.public().modulus_len()];
-    ring_key
+    let signer = aws_lc_rs::signature::RsaKeyPair::from_pkcs8(pkcs8_bytes).expect("from_pkcs8");
+    let mut sig = vec![0u8; signer.public_modulus_len()];
+    signer
         .sign(
-            &ring::signature::RSA_PKCS1_SHA256,
+            &aws_lc_rs::signature::RSA_PKCS1_SHA256,
             &rng,
             signing_input.as_bytes(),
             &mut sig,
@@ -740,8 +746,8 @@ const PS256_KID: &str = "jar-test-rsa-pss-key";
 fn generate_ps256() -> Rs256TestKey {
     let keypair = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).expect("rsa keygen");
     let pkcs8 = keypair.serialize_der();
-    let ring_key = ring::signature::RsaKeyPair::from_pkcs8(&pkcs8).expect("ring from_pkcs8");
-    let (n_bytes, e_bytes) = pkcs1_public_key_components(ring_key.public().as_ref());
+    let signer = aws_lc_rs::signature::RsaKeyPair::from_pkcs8(&pkcs8).expect("from_pkcs8");
+    let (n_bytes, e_bytes) = pkcs1_public_key_components(signer.public_key().as_ref());
     Rs256TestKey {
         pkcs8,
         n_b64: URL_SAFE_NO_PAD.encode(&n_bytes),
@@ -761,8 +767,10 @@ fn sign_jar_ps256(pkcs8_bytes: &[u8], client_id: &str, issuer: &str, jti: &str) 
     let iat = EPOCH_MICROS / 1_000_000;
     let pkce_challenge = {
         use data_encoding::BASE64URL_NOPAD;
-        BASE64URL_NOPAD
-            .encode(ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref())
+        BASE64URL_NOPAD.encode(
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, PKCE_VERIFIER.as_bytes())
+                .as_ref(),
+        )
     };
     let header = serde_json::json!({"alg": "PS256", "kid": PS256_KID});
     let claims = serde_json::json!({
@@ -776,11 +784,11 @@ fn sign_jar_ps256(pkcs8_bytes: &[u8], client_id: &str, issuer: &str, jti: &str) 
     let c_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims"));
     let signing_input = format!("{h_b64}.{c_b64}");
 
-    let ring_key = ring::signature::RsaKeyPair::from_pkcs8(pkcs8_bytes).expect("from_pkcs8");
-    let mut sig = vec![0u8; ring_key.public().modulus_len()];
-    ring_key
+    let signer = aws_lc_rs::signature::RsaKeyPair::from_pkcs8(pkcs8_bytes).expect("from_pkcs8");
+    let mut sig = vec![0u8; signer.public_modulus_len()];
+    signer
         .sign(
-            &ring::signature::RSA_PSS_SHA256,
+            &aws_lc_rs::signature::RSA_PSS_SHA256,
             &rng,
             signing_input.as_bytes(),
             &mut sig,
@@ -986,8 +994,10 @@ fn jar_direct_client_id_mismatch_rejected() {
     let iat = EPOCH_MICROS / 1_000_000;
     let pkce_challenge = {
         use data_encoding::BASE64URL_NOPAD;
-        BASE64URL_NOPAD
-            .encode(ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref())
+        BASE64URL_NOPAD.encode(
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, PKCE_VERIFIER.as_bytes())
+                .as_ref(),
+        )
     };
     let header = serde_json::json!({"alg": "EdDSA", "kid": TEST_KID});
     let claims = serde_json::json!({
@@ -1164,8 +1174,9 @@ fn sign_jar_with_claims(
     use data_encoding::BASE64URL_NOPAD;
 
     let header = serde_json::json!({ "alg": "EdDSA", "kid": TEST_KID });
-    let pkce_challenge = BASE64URL_NOPAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref());
+    let pkce_challenge = BASE64URL_NOPAD.encode(
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref(),
+    );
     let mut claims = serde_json::json!({
         "iss": client_id,
         "aud": issuer,
@@ -1275,8 +1286,9 @@ fn authorization_response_reports_the_outer_redirect_uri_without_a_jar() {
         .expect("create user");
 
     use data_encoding::BASE64URL_NOPAD;
-    let challenge = BASE64URL_NOPAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref());
+    let challenge = BASE64URL_NOPAD.encode(
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref(),
+    );
 
     let req = AuthorizationRequest {
         dpop_jkt: None,
