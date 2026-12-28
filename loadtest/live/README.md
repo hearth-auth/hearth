@@ -271,7 +271,8 @@ out. `steady-memory.sh <hearth binary> <out dir>` runs it on any Linux host with
   5. **Budget:** no bin is more than 24 % above the mean of the window's first 30 minutes. The
      budget catches a jump that the slope misses. It is a percentage of the start, not a fixed
      size, so it follows the test's config. It was 30 % before the four stalls, which
-     raise the start by about a quarter: the limit in MiB is the same.
+     raise the start of the live heap by 8 to 19 %. With 24 %, the rise in MiB that it allows is
+     not larger than before.
   6. **Verdicts:** PASS when both values are below the mark and within the budget; FAIL when
      one is not; INCONCLUSIVE when there is no steady state or the window is incomplete;
      INVALID when fewer than 99 % of the journeys succeed or the rate is below 95 % of the
