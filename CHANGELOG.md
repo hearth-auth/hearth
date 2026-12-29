@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+## [6.0.0] — 2026-12-29
+
 ### Added
 
 - **Post-quantum key exchange:** TLS 1.3 connections prefer X25519MLKEM768. A connection that is recorded today then stays secret when quantum computers can break the older key exchanges. This covers the HTTPS listener, the links between cluster nodes, and calls to other services. Clients without support connect as before. Tokens are signed as before.
