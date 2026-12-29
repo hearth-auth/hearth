@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hearth-auth/hearth/sdks/go/v5/hearth"
+	"github.com/hearth-auth/hearth/sdks/go/v6/hearth"
 )
 
 // fakeHearth stands in for a Hearth realm. It serves an OIDC discovery

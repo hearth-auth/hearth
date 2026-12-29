@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - Hearth uses `aws-lc-rs` in place of `ring` for all its cryptography. Keys, tokens, stored data and backups keep their format.
 - Newer versions of the libraries that Hearth is built with, among them tokio 1.54.1, hyper 1.13.1, h2 0.4.21, ureq 3.6.1 and zstd 1.6.0.
 - **TypeScript SDK, breaking:** needs Node.js 22 or later on the server. Node.js 20 gets no security fixes since April 2026.
+- **Go SDK, breaking:** the module path is `github.com/hearth-auth/hearth/sdks/go/v6`. Change `/v5` to `/v6` in `go.mod` and in every import. (#1242)
 
 ### Fixed
 

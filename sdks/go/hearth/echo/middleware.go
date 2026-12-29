@@ -3,8 +3,8 @@
 // Quick start:
 //
 //	import (
-//	    hearth      "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
-//	    hearthecho  "github.com/hearth-auth/hearth/sdks/go/v5/hearth/echo"
+//	    hearth      "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
+//	    hearthecho  "github.com/hearth-auth/hearth/sdks/go/v6/hearth/echo"
 //	)
 //
 //	client := hearth.NewClient("https://hearth.example.com", "<realm-id>")
@@ -29,7 +29,7 @@ import (
 	"strings"
 	"sync"
 
-	hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
+	hearth "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
 	"github.com/labstack/echo/v5"
 )
 

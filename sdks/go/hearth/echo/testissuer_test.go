@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	hearth "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
+	hearth "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
 )
 
 // testIssuer is an httptest-backed stand-in for a Hearth deployment: it serves
