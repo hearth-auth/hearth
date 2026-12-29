@@ -234,8 +234,9 @@ fn urlencode(s: &str) -> String {
 }
 
 fn authorize_uri(client: &OAuthClient) -> String {
-    let challenge = BASE64URL_NOPAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref());
+    let challenge = BASE64URL_NOPAD.encode(
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref(),
+    );
     format!(
         "/ui/oauth/authorize?client_id={}&redirect_uri={}&response_type=code&scope=openid&state=csrf-state&code_challenge={}&code_challenge_method=S256",
         client.client_id().as_uuid(),

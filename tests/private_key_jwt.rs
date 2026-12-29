@@ -17,7 +17,7 @@ const PKCE_VERIFIER: &str = "S4gKJfVNgWiFl2PQ8RxXS7E6Mhr9BqyTvUIe3WoA5Zc";
 fn pkce_challenge(verifier: &str) -> String {
     use data_encoding::BASE64URL_NOPAD;
     BASE64URL_NOPAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref())
+        .encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, verifier.as_bytes()).as_ref())
 }
 
 fn now_secs() -> i64 {
@@ -781,6 +781,10 @@ async fn auth_code_exchange_without_assertion_rejected_for_pkjwt_client() {
 mod jwks_only_client {
     use super::common;
 
+    use aws_lc_rs::rand::SystemRandom;
+    use aws_lc_rs::signature::{
+        EcdsaKeyPair, Ed25519KeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING,
+    };
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     use base64::Engine as _;
     use hearth::core::{ClientId, Clock, RealmId, SystemClock};
@@ -788,8 +792,6 @@ mod jwks_only_client {
         AuthorizationRequest, ClientTrustLevel, CodeChallengeMethod, CreateRealmRequest,
         CreateUserRequest, RegisterClientRequest,
     };
-    use ring::rand::SystemRandom;
-    use ring::signature::{EcdsaKeyPair, Ed25519KeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 
     const REDIRECT_URI: &str = "https://app.example.com/cb";
     const PKCE_VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
@@ -807,7 +809,7 @@ mod jwks_only_client {
             let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
                 .expect("test setup");
             Self::Es256(
-                EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
+                EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref())
                     .expect("test setup"),
             )
         }

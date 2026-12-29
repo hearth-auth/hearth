@@ -266,7 +266,7 @@ impl TestCluster {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn three_node_grpc_loopback_replicates_ten_writes() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _ = tracing_subscriber::fmt::try_init();
 
     let cluster = TestCluster::build(3).await;
@@ -347,7 +347,7 @@ async fn cluster_with_committed_baseline(
     write_timeout_ms: Option<u64>,
     n: u32,
 ) -> (TestCluster, u64, u64) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _ = tracing_subscriber::fmt::try_init();
 
     let cluster = TestCluster::build_with_write_timeout(3, write_timeout_ms).await;
@@ -622,7 +622,7 @@ async fn stale_vote(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn a_certificate_that_names_another_node_is_refused_on_both_sides() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let _ = tracing_subscriber::fmt::try_init();
     let cluster = TestCluster::build(3).await;
     cluster.wait_for_leader(Duration::from_secs(15)).await;
@@ -922,7 +922,7 @@ async fn an_event_refused_as_too_late_is_sent_again_with_a_newer_stamp() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_event_that_reaches_a_leader_before_its_followers_answer_is_sent_to_it_again() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cluster = TestCluster::build_with_limits(3, None, None).await;
     let (cluster, leader_id, _) = commit_baseline(cluster, 1).await;
     let peers = cluster.peers_of(leader_id);

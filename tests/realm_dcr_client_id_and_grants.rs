@@ -103,7 +103,7 @@ async fn realm_dcr_client_id_is_accepted_by_the_token_endpoint() {
         .clone();
 
     let verifier = "dcr-verifier-abcdefghijklmnopqrstuvwxyz-0123456789".to_string();
-    let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, verifier.as_bytes());
     let challenge = {
         use base64::Engine as _;
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref())

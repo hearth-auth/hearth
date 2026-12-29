@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
+use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce};
 use redb::{ReadableTable, Table};
-use ring::aead::{Aad, LessSafeKey, Nonce};
 
 use crate::storage::encryption::{counter_nonce, ENCRYPTION_HEADER_SIZE, TAG_SIZE};
 use crate::storage::{SealedFiles, StorageError};

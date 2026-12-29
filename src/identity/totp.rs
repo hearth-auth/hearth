@@ -1,10 +1,10 @@
 use std::fmt;
 
+use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+use aws_lc_rs::hkdf;
+use aws_lc_rs::hmac;
+use aws_lc_rs::rand::{generate, SecureRandom, SystemRandom};
 use base64::Engine as _;
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
-use ring::hkdf;
-use ring::hmac;
-use ring::rand::{generate, SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
@@ -39,7 +39,7 @@ impl fmt::Debug for TotpSecret {
 
 impl TotpSecret {
     pub(crate) fn generate() -> Result<Self, IdentityError> {
-        let rng = ring::rand::SystemRandom::new();
+        let rng = aws_lc_rs::rand::SystemRandom::new();
         let mut bytes = [0u8; 20];
         rng.fill(&mut bytes)
             .map_err(|_| IdentityError::SigningError {
@@ -255,7 +255,7 @@ pub(crate) fn validate_totp(
 }
 
 pub(crate) fn generate_recovery_codes() -> Result<Vec<String>, IdentityError> {
-    let rng = ring::rand::SystemRandom::new();
+    let rng = aws_lc_rs::rand::SystemRandom::new();
     let mut codes = Vec::with_capacity(RECOVERY_CODE_COUNT);
 
     for _ in 0..RECOVERY_CODE_COUNT {

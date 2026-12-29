@@ -466,7 +466,7 @@ async fn tls13_only_rejects_tls12_client() {
         root_store.add(cert).expect("add CA cert");
     }
     let client_config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_protocol_versions(&[&rustls::version::TLS12])
     .expect("TLS 1.2 client config")
@@ -489,6 +489,80 @@ async fn tls13_only_rejects_tls12_client() {
 
     drop(shutdown_tx);
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server_handle).await;
+}
+
+fn agreed_key_exchange(
+    client_offers: rustls::NamedGroup,
+) -> Result<rustls::NamedGroup, rustls::Error> {
+    let cert_dir = tempfile::tempdir().expect("cert dir");
+    let (_, cert_path, key_path, ca_cert, _) = generate_server_certs(cert_dir.path());
+    let tls_config = ReloadableTlsConfig::load(cert_path, key_path).expect("load TLS config");
+    let server_config = build_server_config(TlsConfigParams {
+        resolver: Arc::new(tls_config.resolver()),
+        client_ca_path: None,
+        require_client_cert: false,
+        crl_paths: vec![],
+        tls13_only: false,
+    })
+    .expect("server config");
+
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider
+        .kx_groups
+        .retain(|group| group.name() == client_offers);
+    assert_eq!(
+        provider.kx_groups.len(),
+        1,
+        "the client knows {client_offers:?}"
+    );
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(ca_cert.der().clone()).expect("add CA cert");
+    let client_config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .expect("client versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+
+    let name = rustls_pki_types::ServerName::try_from("localhost").expect("server name");
+    let mut client = rustls::ClientConnection::new(Arc::new(client_config), name).expect("client");
+    let mut server = rustls::ServerConnection::new(Arc::new(server_config)).expect("server");
+    while client.is_handshaking() || server.is_handshaking() {
+        let mut wire = Vec::new();
+        client.write_tls(&mut wire).expect("client writes");
+        server.read_tls(&mut wire.as_slice()).expect("server reads");
+        server.process_new_packets()?;
+        wire.clear();
+        server.write_tls(&mut wire).expect("server writes");
+        client.read_tls(&mut wire.as_slice()).expect("client reads");
+        client.process_new_packets()?;
+    }
+    Ok(server
+        .negotiated_key_exchange_group()
+        .expect("an agreed group")
+        .name())
+}
+
+#[test]
+fn a_connection_can_use_a_key_exchange_that_is_safe_from_quantum_computers() {
+    use rustls::NamedGroup::X25519MLKEM768;
+    assert_eq!(agreed_key_exchange(X25519MLKEM768), Ok(X25519MLKEM768));
+}
+
+#[test]
+fn a_client_without_post_quantum_support_still_connects() {
+    use rustls::NamedGroup::{secp256r1, X25519};
+    for group in [X25519, secp256r1] {
+        assert_eq!(agreed_key_exchange(group), Ok(group));
+    }
+}
+
+#[test]
+fn outgoing_connections_offer_the_post_quantum_key_exchange_first() {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    assert_eq!(
+        provider.kx_groups[0].name(),
+        rustls::NamedGroup::X25519MLKEM768
+    );
 }
 
 const CRL_CLIENT_SERIAL: u64 = 0x4242;

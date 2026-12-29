@@ -305,9 +305,11 @@ fn build_exporter(cfg: &OtlpConfig) -> Result<opentelemetry_otlp::SpanExporter, 
         OtlpProtocol::Http => {
             let runtime = tokio::runtime::Handle::try_current()
                 .map_err(|e| TelemetryError::OtlpBuild(Box::new(e)))?;
+            let client =
+                otlp_http_client(runtime).map_err(|e| TelemetryError::OtlpBuild(Box::new(e)))?;
             let mut builder = opentelemetry_otlp::SpanExporter::builder()
                 .with_http()
-                .with_http_client(otlp_http_client(runtime))
+                .with_http_client(client)
                 .with_endpoint(endpoint);
 
             if !cfg.headers.is_empty() {
@@ -358,20 +360,20 @@ type SendingSpans<'send> = std::pin::Pin<
 
 fn otlp_http_client(
     runtime: tokio::runtime::Handle,
-) -> impl opentelemetry_http::HttpClient + 'static {
+) -> Result<impl opentelemetry_http::HttpClient + 'static, rustls::Error> {
     let connector = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_webpki_roots()
+        .with_provider_and_webpki_roots(rustls::crypto::aws_lc_rs::default_provider())?
         .https_or_http()
         .enable_http1()
         .build();
-    OnRuntime {
+    Ok(OnRuntime {
         runtime,
         client: opentelemetry_http::hyper::HyperClient::new(
             connector,
             std::time::Duration::from_secs(10),
             None,
         ),
-    }
+    })
 }
 
 fn tonic_metadata_from_headers(

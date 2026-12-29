@@ -200,7 +200,7 @@ impl ThreeNodes {
     }
 
     async fn form(tempdir: TempDir, read_lag_threshold_ms: u64) -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let all = usize::try_from(*SPARES.end()).expect("spare count fits usize");
         let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), all);
         let mut leaf_certs: BTreeMap<u64, (PathBuf, PathBuf)> = (1..).zip(leaf_certs).collect();

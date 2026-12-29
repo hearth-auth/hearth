@@ -205,8 +205,9 @@ fn rig() -> Rig {
         )
         .expect("register client");
     let client_id = client.client_id().as_uuid().to_string();
-    let challenge = data_encoding::BASE64URL_NOPAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref());
+    let challenge = data_encoding::BASE64URL_NOPAD.encode(
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref(),
+    );
     let authorize_uri = format!(
         "/ui/oauth/authorize?client_id={client_id}&redirect_uri={REDIRECT_ENCODED}\
          &response_type=code&scope=openid&state=journey&code_challenge={challenge}\

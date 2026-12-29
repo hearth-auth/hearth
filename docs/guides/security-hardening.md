@@ -200,6 +200,12 @@ Verify the `X-Hearth-Signature-256` header on all incoming webhook deliveries.
 Hearth uses `rustls` 0.23 and supports TLS 1.2 and TLS 1.3. TLS 1.0 and 1.1 are not
 supported.
 
+On TLS 1.3, Hearth prefers the key exchange X25519MLKEM768. It keeps a connection that somebody
+records today secret when quantum computers can break the older key exchanges. This covers the
+HTTPS listener, the links between cluster nodes, and calls to other services. A client without
+support uses X25519 or P-256 as before. If a proxy ends TLS in front of Hearth, the proxy decides
+which key exchange browsers get. Tokens and certificates still use the older signatures.
+
 - **Terminate TLS at Hearth, not a reverse proxy**, unless you have a specific reason to use
   a proxy. Terminating at the proxy creates a plaintext hop between proxy and Hearth.
 - Use the `tls` configuration block to point Hearth at your certificate and key files.

@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use aws_lc_rs::digest::{digest, SHA256};
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use axum::http::StatusCode;
 use ciborium::Value as Cbor;
 use hearth::core::{RealmId, UserId};
@@ -15,8 +17,6 @@ use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth_test_support::browser::{body_text, Browser};
 use hearth_test_support::common::TestHarness;
 use hearth_test_support::webauthn_helper::{auth_data_for_rp, TestAuthenticator};
-use ring::digest::{digest, SHA256};
-use ring::signature::{Ed25519KeyPair, KeyPair as _};
 
 const SECRET: [u8; 32] = [42u8; 32];
 const CSRF: &str = "csrf-algorithms";

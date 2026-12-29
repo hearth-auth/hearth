@@ -64,7 +64,8 @@ pub(super) fn check_attestation_statement(
                     ),
                 });
             }
-            let client_data_hash = ring::digest::digest(&ring::digest::SHA256, client_data_json);
+            let client_data_hash =
+                aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, client_data_json);
             let mut signed_data = att_obj.auth_data.clone();
             signed_data.extend_from_slice(client_data_hash.as_ref());
             verify_signature(&cred_data.cose_public_key, &signed_data, sig)?;

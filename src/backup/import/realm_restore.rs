@@ -21,7 +21,7 @@ pub(super) enum Target {
 }
 
 pub(super) fn archive_fingerprint(reader: &ArchiveReader) -> String {
-    let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut digest = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
     digest.update(&reader.manifest.created_at.as_micros().to_le_bytes());
     for (path, checksum) in &reader.manifest.checksums {
         digest.update(path.as_bytes());

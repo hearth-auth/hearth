@@ -9,8 +9,11 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
         .decode(secret_base32.as_bytes())
         .expect("decode base32");
     let step = unix_secs / 30;
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret_bytes);
-    let tag = ring::hmac::sign(&key, &step.to_be_bytes());
+    let key = aws_lc_rs::hmac::Key::new(
+        aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+        &secret_bytes,
+    );
+    let tag = aws_lc_rs::hmac::sign(&key, &step.to_be_bytes());
     let hash = tag.as_ref();
     let offset = (hash[hash.len() - 1] & 0x0f) as usize;
     let binary = u32::from_be_bytes([

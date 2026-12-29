@@ -167,7 +167,7 @@ fn build_certified_key(cert_path: &Path, key_path: &Path) -> Result<Arc<Certifie
     let certs = load_certs(cert_path)?;
     let key = load_private_key(key_path)?;
 
-    let signing_key = rustls::crypto::ring::sign::any_supported_type(&key).map_err(|e| {
+    let signing_key = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).map_err(|e| {
         TlsError::InvalidPrivateKey {
             reason: e.to_string(),
         }
@@ -399,7 +399,7 @@ pub fn build_server_config(params: TlsConfigParams) -> Result<ServerConfig, TlsE
 pub fn build_reloadable_server_config(
     params: TlsConfigParams,
 ) -> Result<(ServerConfig, Option<Arc<ReloadableClientVerifier>>), TlsError> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
 
     let versions: &[&rustls::SupportedProtocolVersion] = if params.tls13_only {
         &[&rustls::version::TLS13]

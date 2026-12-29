@@ -1,6 +1,6 @@
+use aws_lc_rs::rand::SecureRandom;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use ring::rand::SecureRandom;
 
 use crate::audit::AuditAction;
 use crate::core::{RealmId, Timestamp, UserId};
@@ -87,7 +87,7 @@ impl EmbeddedIdentityEngine {
         user: &User,
         provider: Option<ProviderSubject>,
     ) -> Result<String, IdentityError> {
-        let rng = ring::rand::SystemRandom::new();
+        let rng = aws_lc_rs::rand::SystemRandom::new();
         let mut bytes = [0u8; 32];
         rng.fill(&mut bytes)
             .map_err(|_| IdentityError::SigningError {
@@ -374,7 +374,7 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         let in_use = self.row_as_seen(realm_id, keys::encode_user_email(&normalized))?;
         let reserved = self.unreserved_email(realm_id, &normalized, user_id, false);
 
-        let rng = ring::rand::SystemRandom::new();
+        let rng = aws_lc_rs::rand::SystemRandom::new();
         let mut buf = [0u8; 32];
         rng.fill(&mut buf)
             .map_err(|_| IdentityError::SigningError {

@@ -494,8 +494,8 @@ fn totp_now(secret_base32: &str) -> String {
         .decode(secret_base32.trim_end_matches('=').as_bytes())
         .expect("base32 secret");
     let step = u64::try_from(SystemClock.now().as_secs()).unwrap_or_default() / 30;
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
-    let tag = ring::hmac::sign(&key, &step.to_be_bytes());
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+    let tag = aws_lc_rs::hmac::sign(&key, &step.to_be_bytes());
     let hash = tag.as_ref();
     let offset = usize::from(hash[hash.len() - 1] & 0x0f);
     let binary = u32::from_be_bytes([

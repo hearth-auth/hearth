@@ -12,7 +12,7 @@ use hearth::identity::{
 fn pkce_challenge(verifier: &str) -> String {
     use data_encoding::BASE64URL_NOPAD;
     BASE64URL_NOPAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref())
+        .encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, verifier.as_bytes()).as_ref())
 }
 const ADV_PKCE_VERIFIER: &str = "AdvTestVerifierForHEASEC22ConurrentTest_ABCDEF";
 
@@ -87,8 +87,8 @@ fn forge_hs256(harness: &common::TestHarness, realm: &RealmId, valid_token: &str
         .expect("base64url key");
     header["alg"] = "HS256".into();
     let signed = format!("{}.{}", base64url.encode(header.to_string()), parts[1]);
-    let mac = ring::hmac::sign(
-        &ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &public_key),
+    let mac = aws_lc_rs::hmac::sign(
+        &aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &public_key),
         signed.as_bytes(),
     );
     format!("{signed}.{}", base64url.encode(mac))

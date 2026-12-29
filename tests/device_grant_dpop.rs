@@ -1,5 +1,7 @@
 use hearth_test_support::common;
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId, UserId};
@@ -8,8 +10,6 @@ use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, DeviceAuthorizationRequest, IdentityError,
     RegisterClientRequest,
 };
-use ring::rand::SystemRandom;
-use ring::signature::{Ed25519KeyPair, KeyPair};
 
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const JKT: &str = "device-grant-thumbprint-A";

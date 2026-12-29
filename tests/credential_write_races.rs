@@ -275,8 +275,8 @@ fn totp_code(secret_base32: &str, unix_secs: u64) -> String {
     let secret = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
         .unwrap();
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
-    let tag = ring::hmac::sign(&key, &(unix_secs / 30).to_be_bytes());
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+    let tag = aws_lc_rs::hmac::sign(&key, &(unix_secs / 30).to_be_bytes());
     let h = tag.as_ref();
     let o = usize::from(h[h.len() - 1] & 0x0f);
     let n = u32::from_be_bytes([h[o] & 0x7f, h[o + 1], h[o + 2], h[o + 3]]);

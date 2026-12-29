@@ -182,8 +182,8 @@ fn totp_code(secret_base32: &str, step: u64) -> String {
     let secret = data_encoding::BASE32_NOPAD
         .decode(secret_base32.as_bytes())
         .expect("decode base32 secret");
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
-    let tag = ring::hmac::sign(&key, &step.to_be_bytes());
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+    let tag = aws_lc_rs::hmac::sign(&key, &step.to_be_bytes());
     let hash = tag.as_ref();
     let offset = (hash[hash.len() - 1] & 0x0f) as usize;
     let binary = u32::from_be_bytes([
@@ -239,8 +239,8 @@ fn browser_with_session(rig: &Rig, proof: MfaProof) -> Browser {
 }
 
 async fn amr_after_authorize(rig: &Rig, browser: &mut Browser) -> Vec<String> {
-    let challenge = URL_SAFE_NO_PAD.encode(ring::digest::digest(
-        &ring::digest::SHA256,
+    let challenge = URL_SAFE_NO_PAD.encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
         VERIFIER.as_bytes(),
     ));
     let uri = format!(

@@ -1233,7 +1233,7 @@ pub(crate) fn resource_server_scan_prefix() -> Vec<u8> {
 }
 
 pub(crate) fn encode_resource_server_uri_index(uri: &str) -> Vec<u8> {
-    use ring::digest;
+    use aws_lc_rs::digest;
     let hash = digest::digest(&digest::SHA256, uri.as_bytes());
     let hex: String = hex::encode(hash.as_ref());
     format!("{RESOURCE_SERVER_URI_PREFIX}{hex}").into_bytes()

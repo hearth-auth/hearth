@@ -1350,8 +1350,8 @@ pub(super) fn email_otp_hmac_key_bytes(state: &Arc<WebState>) -> Vec<u8> {
 const EMAIL_OTP_KEY_LABEL: &[u8] = b"hearth/email-otp-hmac-key/v1";
 
 fn derive_email_otp_hmac_key(cookie_secret: &[u8]) -> Vec<u8> {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, cookie_secret);
-    ring::hmac::sign(&key, EMAIL_OTP_KEY_LABEL)
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, cookie_secret);
+    aws_lc_rs::hmac::sign(&key, EMAIL_OTP_KEY_LABEL)
         .as_ref()
         .to_vec()
 }

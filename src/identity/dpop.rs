@@ -1,5 +1,5 @@
+use aws_lc_rs::{digest, hmac, signature};
 use base64::Engine as _;
-use ring::{digest, hmac, signature};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
@@ -432,8 +432,8 @@ mod tests {
     const PROOF_NOW: i64 = 1_700_000_000;
 
     fn ed25519_key() -> (signature::Ed25519KeyPair, String) {
-        use ring::rand::SystemRandom;
-        use ring::signature::KeyPair as _;
+        use aws_lc_rs::rand::SystemRandom;
+        use aws_lc_rs::signature::KeyPair as _;
         let rng = SystemRandom::new();
         let pkcs8 = signature::Ed25519KeyPair::generate_pkcs8(&rng).expect("pkcs8");
         let kp = signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("keypair");

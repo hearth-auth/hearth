@@ -2,6 +2,8 @@ use hearth_test_support::common::{self, ListedExchange};
 
 use std::sync::Arc;
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
@@ -14,8 +16,6 @@ use hearth::identity::{
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, Scope, Subject};
-use ring::rand::SystemRandom;
-use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use tower::ServiceExt as _;
 
 const REDIRECT_URI: &str = "https://app.example.com/callback";
@@ -32,8 +32,7 @@ impl DPopKey {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
         let key_pair =
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng)
-                .unwrap();
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref()).unwrap();
         let pub_bytes = key_pair.public_key().as_ref().to_vec();
         Self {
             key_pair,
@@ -53,7 +52,7 @@ impl DPopKey {
 
     fn thumbprint(&self) -> String {
         let jwk = serde_json::to_string(&self.public_jwk_json()).unwrap();
-        let digest = ring::digest::digest(&ring::digest::SHA256, jwk.as_bytes());
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, jwk.as_bytes());
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref())
     }
 
@@ -62,8 +61,9 @@ impl DPopKey {
         let header =
             serde_json::json!({"alg": "ES256", "jwk": self.public_jwk_json(), "typ": "dpop+jwt"});
         let iat = SystemClock.now().as_secs();
-        let ath = b64
-            .encode(ring::digest::digest(&ring::digest::SHA256, access_token.as_bytes()).as_ref());
+        let ath = b64.encode(
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, access_token.as_bytes()).as_ref(),
+        );
         let claims = serde_json::json!({
             "htm": htm, "htu": htu, "iat": iat,
             "jti": uuid::Uuid::new_v4().to_string(), "ath": ath,

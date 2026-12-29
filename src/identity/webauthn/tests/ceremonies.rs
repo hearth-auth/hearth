@@ -676,7 +676,7 @@ fn rp_id_mismatch_rejected_on_authentication() {
     let client_data_json =
         WebAuthnTestHelper::build_client_data_json("webauthn.get", &challenge, origin);
 
-    let client_data_hash = ring::digest::digest(&ring::digest::SHA256, &client_data_json);
+    let client_data_hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &client_data_json);
     let mut signed_data = evil_auth_data.clone();
     signed_data.extend_from_slice(client_data_hash.as_ref());
     let sig = helper.sign(&signed_data);
@@ -797,7 +797,7 @@ fn tampered_origin_in_client_data_rejected() {
     };
 
     let auth_data = WebAuthnTestHelper::build_auth_data_custom_rp("example.com", 1);
-    let client_data_hash = ring::digest::digest(&ring::digest::SHA256, &evil_cdj);
+    let client_data_hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &evil_cdj);
     let mut signed_data = auth_data.clone();
     signed_data.extend_from_slice(client_data_hash.as_ref());
     let sig = helper.sign(&signed_data);

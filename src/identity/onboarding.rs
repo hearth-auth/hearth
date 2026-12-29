@@ -258,8 +258,8 @@ fn setup_token_path(data_dir: &Path) -> PathBuf {
 }
 
 fn generate_setup_token() -> Result<String, OnboardingError> {
-    use ring::rand::SecureRandom;
-    let rng = ring::rand::SystemRandom::new();
+    use aws_lc_rs::rand::SecureRandom;
+    let rng = aws_lc_rs::rand::SystemRandom::new();
     let mut bytes = [0u8; 32];
     rng.fill(&mut bytes)
         .map_err(|_| OnboardingError::Io("failed to generate setup token".to_string()))?;

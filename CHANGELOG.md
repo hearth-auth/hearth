@@ -6,9 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Added
+
+- **Post-quantum key exchange:** TLS 1.3 connections prefer X25519MLKEM768. A connection that is recorded today then stays secret when quantum computers can break the older key exchanges. This covers the HTTPS listener, the links between cluster nodes, and calls to other services. Clients without support connect as before. Tokens are signed as before.
+
 ### Changed
 
-- Newer versions of the libraries that Hearth is built with, among them tokio 1.54.1, hyper 1.13.1, h2 0.4.21, ureq 3.5.2 and zstd 1.6.0.
+- Hearth uses `aws-lc-rs` in place of `ring` for all its cryptography. Keys, tokens, stored data and backups keep their format.
+- Newer versions of the libraries that Hearth is built with, among them tokio 1.54.1, hyper 1.13.1, h2 0.4.21, ureq 3.6.1 and zstd 1.6.0.
 - **TypeScript SDK, breaking:** needs Node.js 22 or later on the server. Node.js 20 gets no security fixes since April 2026.
 
 ### Fixed

@@ -2,13 +2,13 @@ use hearth_test_support::common;
 
 use std::sync::Arc;
 
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use data_encoding::BASE64URL_NOPAD;
 use hearth::core::{ClientId, Clock, RealmId, SystemClock};
 use hearth::identity::{CreateRealmRequest, RegisterClientRequest};
 use hearth::protocol::http::{router, AppState};
-use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -26,7 +26,7 @@ struct Fixture {
 
 async fn setup() -> Fixture {
     let h = common::TestHarness::in_process().await.expect("harness");
-    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).expect("key");
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new()).expect("key");
     let key = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("key");
     let realm_name = format!("par-object-{}", uuid::Uuid::new_v4());
     let realm = h

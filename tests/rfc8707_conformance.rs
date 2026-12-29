@@ -14,7 +14,7 @@ const PKCE_VERIFIER: &str = "Rfc8707ConformanceVerifier1234567890abcdef";
 fn pkce_challenge(verifier: &str) -> String {
     use data_encoding::BASE64URL_NOPAD;
     BASE64URL_NOPAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref())
+        .encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, verifier.as_bytes()).as_ref())
 }
 
 fn make_realm(identity: &dyn IdentityEngine) -> RealmId {

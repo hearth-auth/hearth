@@ -69,7 +69,7 @@ static GLOBAL: CountingAllocator = CountingAllocator;
 const MEASURED_CALLS: usize = 2_000;
 
 async fn one_node_cluster(dir: &std::path::Path) -> (Arc<ClusterEngine>, Arc<dyn StorageEngine>) {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let (ca_path, mut leafs) = generate_cluster_certs(dir, 1);
     let (cert_path, key_path) = leafs.remove(0);
     let port = free_port();

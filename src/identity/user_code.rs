@@ -1,4 +1,4 @@
-use ring::rand::SecureRandom;
+use aws_lc_rs::rand::SecureRandom;
 
 use crate::identity::IdentityError;
 
@@ -18,7 +18,7 @@ pub fn user_code_char_for_byte(byte: u8) -> Option<char> {
 }
 
 pub fn generate_user_code() -> Result<String, IdentityError> {
-    let rng = ring::rand::SystemRandom::new();
+    let rng = aws_lc_rs::rand::SystemRandom::new();
     generate_user_code_with(&rng)
 }
 

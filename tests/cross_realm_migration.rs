@@ -508,8 +508,8 @@ async fn a_move_takes_the_user_out_of_the_source_search_index() {
 }
 
 fn totp_code(secret: &[u8], unix_secs: u64) -> String {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret);
-    let tag = ring::hmac::sign(&key, &(unix_secs / 30).to_be_bytes());
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret);
+    let tag = aws_lc_rs::hmac::sign(&key, &(unix_secs / 30).to_be_bytes());
     let hash = tag.as_ref();
     let offset = (hash[hash.len() - 1] & 0x0f) as usize;
     let binary = u32::from_be_bytes([

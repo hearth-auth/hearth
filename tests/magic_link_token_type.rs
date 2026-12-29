@@ -2,14 +2,14 @@ use hearth_test_support::common;
 
 use std::sync::Arc;
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::{CreateRealmRequest, CreateUserRequest};
 use hearth::protocol::http::{router, AppState};
-use ring::rand::SystemRandom;
-use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use tower::ServiceExt as _;
 
 fn token_endpoint_proof(key: &EcdsaKeyPair, htu: &str, nonce: Option<&str>) -> String {
@@ -74,8 +74,7 @@ async fn magic_link_grant_answers_bearer_for_its_unbound_tokens() {
     let htu = h.identity().oidc_discovery().token_endpoint;
     let rng = SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-    let key =
-        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+    let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref()).unwrap();
     let body = serde_json::json!({
         "grant_type": "urn:hearth:grant-type:magic-link",
         "token": minted.token(),

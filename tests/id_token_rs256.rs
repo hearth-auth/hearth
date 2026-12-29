@@ -165,7 +165,7 @@ fn new_user(engine: &dyn IdentityEngine, realm: &RealmId) -> hearth::core::UserI
 
 fn code_flow(engine: &dyn IdentityEngine, realm: &RealmId, client: &ClientId) -> OidcTokenResponse {
     let user = new_user(engine, realm);
-    let digest = ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, PKCE_VERIFIER.as_bytes());
     let challenge = URL_SAFE_NO_PAD.encode(digest.as_ref());
     let code = engine
         .authorize(
@@ -237,9 +237,9 @@ fn verify_against_jwks(token: &str, jwks: &serde_json::Value) -> serde_json::Val
             assert_eq!(jwk["alg"], "RS256");
             let n = URL_SAFE_NO_PAD.decode(jwk["n"].as_str().unwrap()).unwrap();
             let e = URL_SAFE_NO_PAD.decode(jwk["e"].as_str().unwrap()).unwrap();
-            ring::signature::RsaPublicKeyComponents { n: &n, e: &e }
+            aws_lc_rs::signature::RsaPublicKeyComponents { n: &n, e: &e }
                 .verify(
-                    &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+                    &aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA256,
                     signing_input.as_bytes(),
                     &sig,
                 )
@@ -248,7 +248,7 @@ fn verify_against_jwks(token: &str, jwks: &serde_json::Value) -> serde_json::Val
         Some("OKP") => {
             assert_eq!(jwk["alg"], "EdDSA");
             let x = URL_SAFE_NO_PAD.decode(jwk["x"].as_str().unwrap()).unwrap();
-            ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &x)
+            aws_lc_rs::signature::UnparsedPublicKey::new(&aws_lc_rs::signature::ED25519, &x)
                 .verify(signing_input.as_bytes(), &sig)
                 .expect("EdDSA signature must verify against the published OKP JWK");
         }

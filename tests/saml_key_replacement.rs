@@ -249,7 +249,10 @@ async fn an_operator_replaces_the_key_and_the_audit_log_names_each_step() {
         assert_eq!(status, StatusCode::OK, "{step}: {body}");
         assert!(!body.contains("PRIVATE") && !body.contains("pkcs8"));
         let newest = published(h.identity(), &realm).pop().expect("certificate");
-        let name = hex::encode(ring::digest::digest(&ring::digest::SHA256, &newest));
+        let name = hex::encode(aws_lc_rs::digest::digest(
+            &aws_lc_rs::digest::SHA256,
+            &newest,
+        ));
         assert!(body.contains(&name), "{step}: {body}");
         names.push((step, name));
     }

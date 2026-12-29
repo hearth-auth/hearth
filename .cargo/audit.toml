@@ -6,7 +6,7 @@
 ignore = [
     # RUSTSEC-2023-0071 (rsa, Marvin Attack) was removed by the GA audit (L1):
     # `rsa` is not in this Cargo.lock at all — RSA key generation moved to
-    # rcgen/aws-lc-rs (deny.toml), signing and verification are on `ring` — so
+    # rcgen and all signing and verification use aws-lc-rs (deny.toml) — so
     # the ignore matched nothing and only claimed a decision about a crate the
     # server does not link. The Rust SDK's own lockfile, which does contain rsa,
     # is covered by osv-scanner.toml.

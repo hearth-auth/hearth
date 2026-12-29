@@ -56,10 +56,10 @@ impl EngineFixture {
 }
 
 mod webauthn_helper {
+    use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+    use aws_lc_rs::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
-    use ring::rand::{SecureRandom, SystemRandom};
-    use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 
     const COSE_ALG_ES256: i64 = -7;
 
@@ -84,13 +84,9 @@ mod webauthn_helper {
         }
 
         fn cose_public_key(&self) -> Vec<u8> {
-            let rng = SystemRandom::new();
-            let key_pair = EcdsaKeyPair::from_pkcs8(
-                &ECDSA_P256_SHA256_FIXED_SIGNING,
-                &self.key_pair_pkcs8,
-                &rng,
-            )
-            .expect("load key pair");
+            let key_pair =
+                EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.key_pair_pkcs8)
+                    .expect("load key pair");
             let pub_bytes = key_pair.public_key().as_ref();
             let x = &pub_bytes[1..33];
             let y = &pub_bytes[33..65];
@@ -123,7 +119,8 @@ mod webauthn_helper {
         }
 
         fn build_auth_data(&self, extensions: &[(&str, bool)]) -> Vec<u8> {
-            let rp_id_hash = ring::digest::digest(&ring::digest::SHA256, self.rp_id.as_bytes());
+            let rp_id_hash =
+                aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, self.rp_id.as_bytes());
             let mut data = Vec::new();
             data.extend_from_slice(rp_id_hash.as_ref());
             data.push(if extensions.is_empty() {

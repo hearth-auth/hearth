@@ -1,5 +1,7 @@
 use hearth_test_support::common;
 
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use hearth::backup::{
@@ -11,8 +13,6 @@ use hearth::identity::{
     ClientTrustLevel, CreateRealmRequest, GeneratedClientSecret, RegisterClientRequest,
     UpdateClientRequest,
 };
-use ring::rand::SystemRandom;
-use ring::signature::{Ed25519KeyPair, KeyPair};
 use secrecy::SecretString;
 use tempfile::NamedTempFile;
 

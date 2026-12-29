@@ -3,8 +3,8 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
+use aws_lc_rs::rand::SecureRandom;
 use base64::Engine as _;
-use ring::rand::SecureRandom;
 
 use crate::identity::error::IdentityError;
 
@@ -103,7 +103,7 @@ impl MagicLinkResponse {
 }
 
 pub(crate) fn generate_magic_link_token() -> Result<MagicLinkToken, IdentityError> {
-    let rng = ring::rand::SystemRandom::new();
+    let rng = aws_lc_rs::rand::SystemRandom::new();
     let mut bytes = [0u8; MAGIC_LINK_TOKEN_BYTES];
     rng.fill(&mut bytes)
         .map_err(|_| IdentityError::SigningError {

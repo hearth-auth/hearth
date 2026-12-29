@@ -35,8 +35,9 @@ fn password() -> String {
 }
 
 fn pkce_challenge() -> String {
-    data_encoding::BASE64URL_NOPAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref())
+    data_encoding::BASE64URL_NOPAD.encode(
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, PKCE_VERIFIER.as_bytes()).as_ref(),
+    )
 }
 
 fn now_secs() -> u64 {
@@ -357,7 +358,7 @@ async fn decide_consent(
 fn client_assertion(
     rig: &Rig,
     client: &OAuthClient,
-    pair: &ring::signature::Ed25519KeyPair,
+    pair: &aws_lc_rs::signature::Ed25519KeyPair,
 ) -> String {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
@@ -391,7 +392,7 @@ fn client_assertion(
 fn exchanged_audience(
     rig: &Rig,
     client: &OAuthClient,
-    pair: Option<&ring::signature::Ed25519KeyPair>,
+    pair: Option<&aws_lc_rs::signature::Ed25519KeyPair>,
     code: String,
 ) -> Vec<String> {
     let tokens = rig
@@ -442,12 +443,15 @@ fn plain_uri(client: &OAuthClient, extra: &str) -> String {
     )
 }
 
-fn jar_client(rig: &Rig, require_consent: bool) -> (OAuthClient, ring::signature::Ed25519KeyPair) {
+fn jar_client(
+    rig: &Rig,
+    require_consent: bool,
+) -> (OAuthClient, aws_lc_rs::signature::Ed25519KeyPair) {
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine as _;
-    use ring::signature::{Ed25519KeyPair, KeyPair};
 
-    let rng = ring::rand::SystemRandom::new();
+    let rng = aws_lc_rs::rand::SystemRandom::new();
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).expect("keygen");
     let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("pair");
     let x = URL_SAFE_NO_PAD.encode(pair.public_key().as_ref());
@@ -460,7 +464,7 @@ fn jar_client(rig: &Rig, require_consent: bool) -> (OAuthClient, ring::signature
 fn jar_uri(
     rig: &Rig,
     client: &OAuthClient,
-    pair: &ring::signature::Ed25519KeyPair,
+    pair: &aws_lc_rs::signature::Ed25519KeyPair,
     overrides: &serde_json::Value,
     outer: &str,
 ) -> String {
@@ -474,7 +478,7 @@ fn jar_uri(
 fn jar_jwt(
     rig: &Rig,
     client: &OAuthClient,
-    pair: &ring::signature::Ed25519KeyPair,
+    pair: &aws_lc_rs::signature::Ed25519KeyPair,
     overrides: &serde_json::Value,
 ) -> String {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;

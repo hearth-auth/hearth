@@ -7,8 +7,8 @@ fn test_realm() -> RealmId {
 
 const CHALLENGE_SIZE: usize = 32;
 
-fn generate_challenge() -> Result<Vec<u8>, ring::error::Unspecified> {
-    ring::rand::generate::<[u8; CHALLENGE_SIZE]>(&ring::rand::SystemRandom::new())
+fn generate_challenge() -> Result<Vec<u8>, aws_lc_rs::error::Unspecified> {
+    aws_lc_rs::rand::generate::<[u8; CHALLENGE_SIZE]>(&aws_lc_rs::rand::SystemRandom::new())
         .map(|bytes| bytes.expose().to_vec())
 }
 

@@ -127,11 +127,11 @@ pub(super) fn build_guards(config: &Config) -> Result<RequestGuards, Box<dyn std
 fn dpop_nonce_secret(configured: Option<&str>) -> Result<[u8; 32], Box<dyn std::error::Error>> {
     let raw = configured.unwrap_or("auto");
     if raw == "auto" {
-        use ring::rand::SecureRandom as _;
-        let rng = ring::rand::SystemRandom::new();
+        use aws_lc_rs::rand::SecureRandom as _;
+        let rng = aws_lc_rs::rand::SystemRandom::new();
         let mut bytes = [0u8; 32];
         rng.fill(&mut bytes)
-            .map_err(|_| "failed to generate dpop_nonce_secret: ring CSPRNG error")?;
+            .map_err(|_| "failed to generate dpop_nonce_secret: the system random source failed")?;
         info!("dpop_nonce_secret: auto-generated (ephemeral; configure security.dpop_nonce_secret for persistence)");
         return Ok(bytes);
     }

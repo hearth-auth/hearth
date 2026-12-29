@@ -1,0 +1,4 @@
+- [x] 1. Test first: a client that offers only X25519MLKEM768 connects; a classical client still connects
+- [x] 2. `aws-lc-rs` in place of `ring` in the server, the tests and the build rules
+- [x] 3. An Ed25519 client key in another encoding stays refused
+- [x] 4. Checked by hand with the published 5.0.0 program: its data and backup open with the new version, and the other way round

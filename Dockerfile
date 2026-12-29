@@ -3,8 +3,8 @@
 # Hearth — multi-stage build.
 #
 # Stage 1 ("builder"): compile the release binary on top of the official Rust
-# image. Debian (not Alpine) because Hearth links against glibc via `ring` /
-# `rustls` and the stdlib — Alpine/musl compiles, but the extra yak-shaving
+# image. Debian (not Alpine) because Hearth links against glibc via
+# `aws-lc-rs` and the stdlib — Alpine/musl compiles, but the extra yak-shaving
 # (musl-dev, cc-variants, `cargo build --target`) isn't worth the ~10 MB image
 # savings for local dev.
 #
@@ -51,11 +51,11 @@ FROM rust:1.89-slim-bookworm@sha256:d7fc7de78bb8c1469933aeecbf801314d30d7d6e9f05
 #     together. `build.rs` looks for WKTs in /usr/include as a fallback when
 #     the buf module cache is absent (which it always is inside Docker).
 #   - pkg-config: cargo convention for native-dep crates even though we avoid
-#     the big ones. No libssl-dev: TLS is rustls with the `ring` provider, so
-#     OpenSSL is never linked. The crypto is not all Rust, though — `ring`
-#     bundles C and assembly, and `aws-lc-rs` compiles AWS-LC (C) for rcgen's
-#     RSA key generation. Both build from vendored source using the toolchain
-#     already in this image, so no system crypto package is needed.
+#     the big ones. No libssl-dev: TLS is rustls with the `aws-lc-rs` provider,
+#     so OpenSSL is never linked. The crypto is not all Rust, though —
+#     `aws-lc-rs` compiles AWS-LC (C and assembly) from vendored source with
+#     the toolchain already in this image, so no system crypto package is
+#     needed.
 #   - ca-certificates: so cargo can fetch from crates.io over HTTPS.
 #   - git: a handful of crates pull git metadata during `build.rs`.
 #   - make: `tikv-jemalloc-sys` builds jemalloc, the binary's allocator, from

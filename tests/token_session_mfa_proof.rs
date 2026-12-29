@@ -151,8 +151,8 @@ fn signed_in(rig: &Rig, proof: MfaProof) -> Browser {
 }
 
 fn challenge() -> String {
-    URL_SAFE_NO_PAD.encode(ring::digest::digest(
-        &ring::digest::SHA256,
+    URL_SAFE_NO_PAD.encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
         VERIFIER.as_bytes(),
     ))
 }

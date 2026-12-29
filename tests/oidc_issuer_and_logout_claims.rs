@@ -126,8 +126,9 @@ impl Env {
         response_mode: Option<ResponseMode>,
     ) -> hearth::identity::AuthorizationResponse {
         use data_encoding::BASE64URL_NOPAD;
-        let challenge = BASE64URL_NOPAD
-            .encode(ring::digest::digest(&ring::digest::SHA256, VERIFIER.as_bytes()).as_ref());
+        let challenge = BASE64URL_NOPAD.encode(
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, VERIFIER.as_bytes()).as_ref(),
+        );
         self.h
             .identity()
             .authorize(

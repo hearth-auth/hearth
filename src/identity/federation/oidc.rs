@@ -320,13 +320,13 @@ pub fn verify_rs256(jwt: &str, key: &Jwk) -> Result<(), IdentityError> {
         .decode(sig_b64)
         .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
 
-    let components = ring::signature::RsaPublicKeyComponents {
+    let components = aws_lc_rs::signature::RsaPublicKeyComponents {
         n: n.as_slice(),
         e: e.as_slice(),
     };
     components
         .verify(
-            &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+            &aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA256,
             signed.as_bytes(),
             &sig,
         )

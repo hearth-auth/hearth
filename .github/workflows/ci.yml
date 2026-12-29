@@ -1650,7 +1650,7 @@ jobs:
   # this job neither tool ran anywhere in CI: Miri had been run once, by hand,
   # from a scratch crate that was never committed.
   #
-  # hearth cannot be built for Miri (ring, aws-lc-sys and zstd-sys are C), so
+  # hearth cannot be built for Miri (aws-lc-sys and zstd-sys are C), so
   # unsafe-check/ compiles each file holding `unsafe` on its own, with its unit
   # tests, on the nightly its rust-toolchain.toml pins — the only place the pin
   # is written. `make miri` runs those tests under Miri with Tree Borrows,

@@ -639,7 +639,7 @@ This is the most common and most valid objection. Building a production-grade da
 
 **Mitigation**: Hearth's scope is deliberately narrower than a general-purpose database. It doesn't need a SQL parser, a query optimizer, a general-purpose type system, or support for arbitrary schemas. The data model is fixed and known: users, sessions, credentials, roles, groups, role assignments, audit events. This dramatically reduces the surface area of the storage engine. The system is closer in complexity to a purpose-built key-value store with domain-specific indexes than to Postgres.
 
-Additionally, the Rust ecosystem provides battle-tested building blocks: `tokio` for async I/O, `ring` and `rustls` for cryptography, `serde` for serialization. Hearth doesn't need to build everything from scratch.
+Additionally, the Rust ecosystem provides battle-tested building blocks: `tokio` for async I/O, `aws-lc-rs` and `rustls` for cryptography, `serde` for serialization. Hearth doesn't need to build everything from scratch.
 
 ### 11.2 The Zig/TigerBeetle Risk
 

@@ -7,13 +7,13 @@ use super::EmbeddedIdentityEngine;
 
 impl EmbeddedIdentityEngine {
     pub(super) fn generate_user_code(
-        rng: &ring::rand::SystemRandom,
+        rng: &aws_lc_rs::rand::SystemRandom,
     ) -> Result<String, IdentityError> {
         crate::identity::user_code::generate_user_code_with(rng)
     }
 
     pub(super) fn pkce_s256_challenge(verifier: &str) -> String {
-        let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
+        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, verifier.as_bytes());
         URL_SAFE_NO_PAD.encode(digest.as_ref())
     }
 

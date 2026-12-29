@@ -88,7 +88,7 @@ fn user_without_names(engine: &dyn IdentityEngine, realm: &RealmId) -> hearth::c
 fn code_flow(rig: &Rig, scope: &str) -> OidcTokenResponse {
     let engine = rig.harness.identity();
     let user = user_without_names(engine, &rig.realm);
-    let digest = ring::digest::digest(&ring::digest::SHA256, PKCE_VERIFIER.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, PKCE_VERIFIER.as_bytes());
     let code = engine
         .authorize(
             &rig.realm,

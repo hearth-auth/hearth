@@ -184,8 +184,8 @@ async fn signed_in_browser(rig: &Rig) -> Browser {
 }
 
 fn authorize_uri(rig: &Rig, extra: &str) -> String {
-    let challenge = URL_SAFE_NO_PAD.encode(ring::digest::digest(
-        &ring::digest::SHA256,
+    let challenge = URL_SAFE_NO_PAD.encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
         VERIFIER.as_bytes(),
     ));
     format!(
@@ -412,8 +412,8 @@ async fn a_forged_marker_does_not_skip_the_sign_in() {
 }
 
 fn pushed_uri(rig: &Rig, prompt: Option<&str>, max_age: Option<u32>) -> String {
-    let challenge = URL_SAFE_NO_PAD.encode(ring::digest::digest(
-        &ring::digest::SHA256,
+    let challenge = URL_SAFE_NO_PAD.encode(aws_lc_rs::digest::digest(
+        &aws_lc_rs::digest::SHA256,
         VERIFIER.as_bytes(),
     ));
     let pushed = rig

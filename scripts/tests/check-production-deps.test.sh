@@ -4,7 +4,7 @@
 #
 # The guard is the deliverable, so it needs a case that proves it goes RED.
 # The red case uses the real dependency graph and a crate that is genuinely in
-# it (`ring`), so the test cannot pass against an `exit 0` stub.
+# it (`aws-lc-rs`), so the test cannot pass against an `exit 0` stub.
 #
 # Usage: bash scripts/tests/check-production-deps.test.sh
 
@@ -37,9 +37,9 @@ run_case() {
     echo "ok: ${name}"
 }
 
-# 1 — RED: `ring` is genuinely in the production graph, so banning it must fail.
+# 1 — RED: `aws-lc-rs` is genuinely in the production graph, so banning it must fail.
 #     This is what an `exit 0` stub cannot satisfy.
-run_case "a crate that IS in the production graph is rejected" 1 "ring" \
+run_case "a crate that IS in the production graph is rejected" 1 "aws-lc-rs" \
     "reaches the published hearth binary"
 
 # 2 — the real ban list passes on the current tree.

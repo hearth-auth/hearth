@@ -251,8 +251,9 @@ impl Fixture {
         let (sid, rid) = (session.id().as_uuid(), self.realm.as_uuid());
         let signed = tag(&[sid.as_bytes(), rid.as_bytes()]);
         let cookie = format!("hearth_ui_session={sid}.{rid}.{signed}; hearth_ui_csrf=c");
-        let challenge = data_encoding::BASE64URL_NOPAD
-            .encode(ring::digest::digest(&ring::digest::SHA256, VERIFIER.as_bytes()).as_ref());
+        let challenge = data_encoding::BASE64URL_NOPAD.encode(
+            aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, VERIFIER.as_bytes()).as_ref(),
+        );
         let authorize = query(&[
             ("client_id", client_id),
             ("redirect_uri", CALLBACK),

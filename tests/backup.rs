@@ -1306,8 +1306,11 @@ fn compute_totp_code(secret_base32: &str, unix_secs: u64) -> String {
         .decode(secret_base32.as_bytes())
         .expect("decode base32");
     let step = unix_secs / 30;
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret_bytes);
-    let tag = ring::hmac::sign(&key, &step.to_be_bytes());
+    let key = aws_lc_rs::hmac::Key::new(
+        aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY,
+        &secret_bytes,
+    );
+    let tag = aws_lc_rs::hmac::sign(&key, &step.to_be_bytes());
     let hash = tag.as_ref();
     let offset = (hash[hash.len() - 1] & 0x0f) as usize;
     let binary = u32::from_be_bytes([
@@ -2423,8 +2426,9 @@ fn rs256_id_token(
         )
         .expect("create user");
     let verifier = "backup-rs256-verifier-abcdefghijklmnopqrstuvwxyz-0123456789";
-    let challenge = URL_SAFE_NO_PAD
-        .encode(ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes()).as_ref());
+    let challenge = URL_SAFE_NO_PAD.encode(
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, verifier.as_bytes()).as_ref(),
+    );
     let code = h
         .identity()
         .authorize(
@@ -2511,9 +2515,9 @@ fn verifies_against(token: &str, jwks: &hearth::identity::JwksDocument) -> bool 
         .decode(jwk.e.as_deref().expect("e"))
         .expect("e");
     let (signing_input, sig) = token.rsplit_once('.').expect("jws");
-    ring::signature::RsaPublicKeyComponents { n: &n, e: &e }
+    aws_lc_rs::signature::RsaPublicKeyComponents { n: &n, e: &e }
         .verify(
-            &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+            &aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA256,
             signing_input.as_bytes(),
             &URL_SAFE_NO_PAD.decode(sig).expect("sig"),
         )

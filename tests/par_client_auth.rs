@@ -2,6 +2,7 @@ use hearth_test_support::common;
 
 use std::time::Duration;
 
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use hearth::core::{ClientId, RealmId};
@@ -10,7 +11,6 @@ use hearth::identity::tokens::{Audience, JwtAssertionClaims};
 use hearth::identity::{
     CreateRealmRequest, KdfGateConfig, RegisterClientRequest, SigningKey, UpdateClientRequest,
 };
-use ring::signature::{Ed25519KeyPair, KeyPair};
 
 const SECRET: &str = "par-client-auth-secret-0123456789!";
 const REDIRECT_URI: &str = "https://app.example.com/cb";
@@ -124,7 +124,7 @@ struct JarKey {
 }
 
 fn jar_key() -> JarKey {
-    let rng = ring::rand::SystemRandom::new();
+    let rng = aws_lc_rs::rand::SystemRandom::new();
     let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).expect("keygen");
     let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).expect("pair");
     let x = URL_SAFE_NO_PAD.encode(pair.public_key().as_ref());

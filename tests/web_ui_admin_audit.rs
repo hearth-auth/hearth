@@ -242,11 +242,11 @@ fn activate(harness: &TestHarness, realm: &RealmId, user: &UserId) {
 }
 
 fn cookie(session: &SessionId, realm: &RealmId) -> String {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &COOKIE_SECRET);
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &COOKIE_SECRET);
     let mut signed = session.as_uuid().as_bytes().to_vec();
     signed.push(b'|');
     signed.extend_from_slice(realm.as_uuid().as_bytes());
-    let tag = data_encoding::BASE64URL_NOPAD.encode(ring::hmac::sign(&key, &signed).as_ref());
+    let tag = data_encoding::BASE64URL_NOPAD.encode(aws_lc_rs::hmac::sign(&key, &signed).as_ref());
     format!(
         "hearth_ui_session={}.{}.{tag}; hearth_ui_csrf={CSRF}",
         session.as_uuid(),
@@ -258,8 +258,8 @@ fn totp_code(secret: &str, unix_secs: u64) -> String {
     let secret = data_encoding::BASE32_NOPAD
         .decode(secret.as_bytes())
         .expect("base32");
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
-    let tag = ring::hmac::sign(&key, &(unix_secs / 30).to_be_bytes());
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+    let tag = aws_lc_rs::hmac::sign(&key, &(unix_secs / 30).to_be_bytes());
     let hash = tag.as_ref();
     let at = usize::from(hash[hash.len() - 1] & 0x0f);
     let word = u32::from_be_bytes(hash[at..at + 4].try_into().expect("four bytes"));

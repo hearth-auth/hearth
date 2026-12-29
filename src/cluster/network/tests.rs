@@ -248,6 +248,74 @@ async fn a_peer_client_echoes_the_stamp_of_its_latest_answer() {
 }
 
 #[tokio::test]
+async fn both_ends_of_a_peer_link_use_the_post_quantum_key_exchange() {
+    use crate::cluster::peer_identity::test_pki::{TestCa, TestLeaf};
+    use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer, ServerName};
+    use rustls::NamedGroup::X25519MLKEM768;
+
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups.retain(|g| g.name() == X25519MLKEM768);
+    let provider = Arc::new(provider);
+    let chain = |leaf: &TestLeaf| {
+        (
+            vec![CertificateDer::from_pem_slice(leaf.cert_pem.as_bytes()).unwrap()],
+            PrivateKeyDer::from_pem_slice(leaf.key_pem.as_bytes()).unwrap(),
+        )
+    };
+
+    let ca = TestCa::new();
+    let (certs, key) = chain(&ca.leaf_for_node(2));
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let accepted = tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        tokio_rustls::TlsAcceptor::from(Arc::new(config))
+            .accept(tcp)
+            .await
+            .map(|_| ())
+    });
+    let leaf = ca.leaf_for_node(1);
+    let creds = TlsCredentials {
+        cert: leaf.cert_pem.into_bytes(),
+        key: leaf.key_pem.into_bytes(),
+        ca: ca.pem().into_bytes(),
+        runtime: tokio::runtime::Handle::current(),
+    };
+    let _ = connect_mtls(&creds, 2, &addr).await;
+    assert!(
+        matches!(accepted.await, Ok(Ok(()))),
+        "a node connects to a peer that takes only the post-quantum key exchange"
+    );
+
+    let (_peer, _factory, node, server) = serve_stamping_peer();
+    let verifier = super::NodeIdServerVerifier::new(ca.pem().as_bytes(), 2).unwrap();
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    let tcp = tokio::net::TcpStream::connect(&node.addr).await.unwrap();
+    let refused = tokio_rustls::TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from("localhost").unwrap(), tcp)
+        .await
+        .unwrap_err()
+        .to_string();
+    server.abort();
+    assert!(
+        refused.contains("invalid peer certificate"),
+        "the key exchange is agreed, then the certificate of the other CA is refused: {refused}"
+    );
+}
+
+#[tokio::test]
 async fn a_batch_past_a_log_cut_goes_as_a_heartbeat_and_reads_as_unreachable() {
     use openraft::network::RaftNetworkFactory;
 

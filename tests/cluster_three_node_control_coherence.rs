@@ -418,7 +418,7 @@ fn make_role(node: &Node, realm: &RealmId, name: &str, permission: &str) -> Role
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_control_asserted_on_the_leader_binds_on_both_followers() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -445,7 +445,7 @@ async fn revoking_a_sessionless_token_on_the_leader_is_prompt_and_binds_on_both_
         TokenRevocationRequest,
     };
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -531,7 +531,7 @@ async fn revoking_a_sessionless_token_on_the_leader_is_prompt_and_binds_on_both_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_operator_token_minted_on_the_leader_validates_and_revokes_on_both_followers() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -874,7 +874,7 @@ async fn serve_start_sequence(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn a_cold_three_node_cluster_starts_every_node_without_a_manual_bootstrap() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let tempdir = tempfile::tempdir().unwrap();
     let (engines, handles, _faults) = cold_cluster_nodes(&tempdir, 3, 30_000).await;
 
@@ -922,7 +922,7 @@ async fn a_cold_three_node_cluster_starts_every_node_without_a_manual_bootstrap(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn the_start_up_sequence_completes_on_a_leader_whose_read_gate_is_closed() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let tempdir = tempfile::tempdir().unwrap();
     let threshold = hearth::config::ClusterConfig::DEFAULT_READ_LAG_THRESHOLD_MS;
     let (engines, handles, faults) = cold_cluster_nodes(&tempdir, 3, threshold).await;
@@ -993,7 +993,7 @@ async fn the_start_up_sequence_completes_on_a_leader_whose_read_gate_is_closed()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_rbac_grant_revoked_on_the_leader_stops_resolving_on_both_followers() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -1083,7 +1083,7 @@ async fn list_users(node: &Node, clock: &Arc<FakeClock>, realm: &RealmId, token:
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_admin_role_removed_on_the_leader_ends_admin_access_on_every_node() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -1157,7 +1157,7 @@ async fn an_admin_role_removed_on_the_leader_ends_admin_access_on_every_node() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_follower_persists_and_clears_its_own_rate_limit_tracker_rows() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -1315,7 +1315,7 @@ fn owed_gauge() -> i64 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -1533,7 +1533,7 @@ fn seed_by_offline_restore(clock: &Arc<FakeClock>, root: &Path) -> (PathBuf, Rea
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_cluster_seeded_from_one_offline_restored_directory_serves_it_on_every_node() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -1810,7 +1810,8 @@ const SINGLE_USE_VERIFIER: &str = "g4-single-use-verifier-0123456789abcdefghijk"
 
 fn single_use_challenge() -> String {
     use base64::Engine as _;
-    let digest = ring::digest::digest(&ring::digest::SHA256, SINGLE_USE_VERIFIER.as_bytes());
+    let digest =
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, SINGLE_USE_VERIFIER.as_bytes());
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref())
 }
 
@@ -1838,7 +1839,7 @@ fn register_client(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_par_request_uri_is_consumed_once_across_a_leader_change() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -1890,7 +1891,7 @@ async fn a_par_request_uri_is_consumed_once_across_a_leader_change() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_authorization_code_is_redeemed_once_across_a_leader_change() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -1956,7 +1957,7 @@ async fn an_authorization_code_is_redeemed_once_across_a_leader_change() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_device_code_is_redeemed_once_across_a_leader_change() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -2006,7 +2007,7 @@ fn seeded_email(realm_name: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_magic_link_is_redeemed_once_across_a_leader_change() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -2032,7 +2033,7 @@ async fn a_magic_link_is_redeemed_once_across_a_leader_change() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_password_reset_link_is_redeemed_once_across_a_leader_change() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -2063,7 +2064,7 @@ async fn a_password_reset_link_is_redeemed_once_across_a_leader_change() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_email_verification_link_is_redeemed_once_across_a_leader_change() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -2141,7 +2142,7 @@ fn issue_refresh_token(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_refresh_token_rotates_once_across_a_leader_change() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -2246,7 +2247,7 @@ fn node_by_id(cluster: &ThreeNodeCluster, id: u64) -> &Node {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_consent_revocation_is_not_undone_by_a_rotation_across_a_leader_change() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -2411,7 +2412,7 @@ fn is_member(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_revoked_invitation_is_not_accepted_across_a_leader_change() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -2462,7 +2463,7 @@ async fn a_revoked_invitation_is_not_accepted_across_a_leader_change() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn an_invitation_is_accepted_once_across_a_leader_change() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -2524,7 +2525,7 @@ async fn an_invitation_is_accepted_once_across_a_leader_change() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn every_node_reaches_the_same_mfa_decision() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -2645,7 +2646,7 @@ fn change_agent(engine: &dyn IdentityEngine, realm: &RealmId, agent: &AgentId, r
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_change_on_one_node_never_undoes_a_cut_off_on_another() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
     )));
@@ -2760,7 +2761,7 @@ async fn sign_in_repeatedly(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn sign_ins_on_every_node_at_once_write_one_audit_chain() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
     let cluster = ThreeNodeCluster::build(&clock).await;
     let leader = &cluster.leader().identity;
