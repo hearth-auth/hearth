@@ -3,12 +3,11 @@
 ## Supported Versions
 
 Only the latest release gets fixes (see [VERSIONING.md](VERSIONING.md#supported-versions)).
-The current line is 4.x. A fix lands on `main` first and ships in the next release. There are
-no back-port branches.
+A fix lands on `main` first and ships in the next release. There are no back-port branches.
 
 | Version | Supported |
 |---|---|
-| Latest 4.x release | ✅ Bug and security fixes |
+| Latest release | ✅ Bug and security fixes |
 | Older releases | ❌ Upgrade to the latest release |
 
 ## Reporting a Vulnerability
