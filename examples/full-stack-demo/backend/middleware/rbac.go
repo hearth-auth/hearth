@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"github.com/hearth-auth/hearth/sdks/go/v5/hearth"
+	"github.com/hearth-auth/hearth/sdks/go/v6/hearth"
 )
 
 // RequireRole returns a Gin middleware that aborts with 403 when the authenticated

@@ -13,7 +13,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/hearth-auth/hearth/sdks/go/v5/hearth"
+	"github.com/hearth-auth/hearth/sdks/go/v6/hearth"
 )
 
 type caseConfig struct {

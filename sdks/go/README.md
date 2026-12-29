@@ -7,19 +7,19 @@ Go client for the [Hearth](https://github.com/hearth-auth/hearth) identity API.
 ## Installation
 
 ```bash
-go get github.com/hearth-auth/hearth/sdks/go/v5@latest
+go get github.com/hearth-auth/hearth/sdks/go/v6@latest
 ```
 
 The module path carries the major version:
-`.../sdks/go/v5` for 5.x (`.../sdks/go/v4` for 4.x). Go resolves a v2 or later tag only for a module path that ends in
+`.../sdks/go/v6` for 6.x (`.../sdks/go/v5` for 5.x). Go resolves a v2 or later tag only for a module path that ends in
 `/vN`. Until 2026-10, the path had no suffix, so `go get github.com/hearth-auth/hearth/sdks/go`
 still stops at `v1.6.11`; the versions are listed at
-`https://proxy.golang.org/github.com/hearth-auth/hearth/sdks/go/v5/@v/list`.
+`https://proxy.golang.org/github.com/hearth-auth/hearth/sdks/go/v6/@v/list`.
 
 ## Quick start
 
 ```go
-import "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
+import "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
 
 client := hearth.NewClient("https://hearth.example.com/realms/<your-realm>", "<your-realm>")
 ```
@@ -286,7 +286,7 @@ import (
     "errors"
     "fmt"
 
-    "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
+    "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
 )
 
 tokens, err := client.ExchangeCode(ctx, req)

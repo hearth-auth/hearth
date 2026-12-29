@@ -826,6 +826,20 @@ your file before the upgrade in two cases:
 
 `hearth config validate` on the new version names the smallest value for your file.
 
+### Upgrading a cluster from v5 to v6
+
+v6.0.0 changes the message with which a node hands its audit events to the leader. Do not upgrade
+one node at a time. A cluster with both versions can report that it is ready and still answer
+requests, but a node cannot hand its audit events to a leader of the other version. Those events,
+and changes that need them, then fail.
+
+1. Stop every node.
+2. On each node, copy the whole data directory aside, then install the new binary.
+3. Start all nodes, and wait until `/readyz` answers `200` on each.
+
+Signing keys and tokens stay valid. To go back, stop all nodes, put every copy back and start all
+of them on v5. What was written on v6 is lost then.
+
 ### Upgrading a cluster to conditional writes
 
 The release after v4.18.7 adds a Raft command, the conditional batch write. An older node cannot

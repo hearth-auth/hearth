@@ -92,7 +92,9 @@ All notable changes to `hearth-go` are documented here.
   server, so an explicit empty organization now makes the decision fail closed, matching the
   TypeScript SDK. The old `string` with `omitempty` silently dropped an empty value and ran the
   check unscoped.
-- **BREAKING: the module path is `github.com/hearth-auth/hearth/sdks/go/v5`** — change `/v4`
+- **BREAKING: from v6.0.0 the module path is `github.com/hearth-auth/hearth/sdks/go/v6`** — change
+  `/v5` to `/v6` in `go.mod` and in every import. Nothing else changes from 5.0.0.
+- **BREAKING: from v5.0.0 the module path is `github.com/hearth-auth/hearth/sdks/go/v5`** — change `/v4`
   to `/v5` in `go.mod` and in every import. Go needs the major version in the path.
 - **BREAKING: `FinishWebAuthnAuthentication` returns `*WebAuthnAuthenticationCompleteResponse`**
   with `CredentialID`, `UserID` and `SignCount`, as the server answers. It never returned

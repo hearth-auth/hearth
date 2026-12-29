@@ -467,7 +467,7 @@ source tree; check the registry for the current version.
 | SDK | Package | Registry |
 |---|---|---|
 | TypeScript | `@hearth-auth/sdk` | npm |
-| Go | `github.com/hearth-auth/hearth/sdks/go/v5` | Go module proxy, from v5.0.0 (`.../sdks/go/v4` holds the 4.x releases and `.../sdks/go/v3` the 3.x releases; the old path `.../sdks/go` stops at v1.6.11) |
+| Go | `github.com/hearth-auth/hearth/sdks/go/v6` | Go module proxy, from v6.0.0 (`.../sdks/go/v5` holds the 5.x releases, `.../sdks/go/v4` the 4.x and `.../sdks/go/v3` the 3.x releases; the old path `.../sdks/go` stops at v1.6.11) |
 | Python | `hearth-sdk` | PyPI |
 
 There is no supported PHP SDK: the code in `sdks/php` gets no releases.
@@ -482,10 +482,10 @@ import { HearthClient } from "@hearth-auth/sdk";
 const hearth = new HearthClient({ issuerUrl: "https://auth.example.com/realms/<realm>" });
 ```
 
-**Go** — [`sdks/go/`](sdks/go) (module `github.com/hearth-auth/hearth/sdks/go/v5`)
+**Go** — [`sdks/go/`](sdks/go) (module `github.com/hearth-auth/hearth/sdks/go/v6`)
 
 ```go
-import "github.com/hearth-auth/hearth/sdks/go/v5/hearth"
+import "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
 client := hearth.NewClient("https://auth.example.com", realmID)
 ```
 

@@ -5,7 +5,7 @@ breaking change for each public surface, and which releases get fixes.
 
 ## Status: normative
 
-The current release line is 4.x. Releases are automatic: `semantic-release` reads the
+Releases are automatic: `semantic-release` reads the
 Conventional Commit messages on `main` and picks the next version (see
 [`docs/dev/DEVELOPMENT.md`](docs/dev/DEVELOPMENT.md)).
 
