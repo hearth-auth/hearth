@@ -3,7 +3,7 @@ use hearth_test_support::cluster_fixture;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cluster_fixture::{blocking, realm, wait_converged, ThreeNodes};
+use cluster_fixture::{blocking, realm, wait_converged, wait_ready, ThreeNodes};
 use hearth::cluster::ClusterEngine;
 use hearth::core::RealmId;
 
@@ -106,6 +106,7 @@ async fn a_lagging_follower_catches_up_through_a_multi_mib_append_batch() {
     heal(&cluster);
 
     wait_converged(&cluster.engines(), Duration::from_secs(60)).await;
+    wait_ready(&cluster.engines(), Duration::from_secs(30)).await;
     assert_holds_noise(&cluster, lagging, &realm, &[0, 1, 48, 95], 32 * 1024).await;
 
     cluster.shutdown();
@@ -151,6 +152,7 @@ async fn a_follower_behind_a_purged_log_installs_a_multi_mib_snapshot() {
     heal(&cluster);
 
     wait_converged(&cluster.engines(), Duration::from_secs(90)).await;
+    wait_ready(&cluster.engines(), Duration::from_secs(30)).await;
     let snap = cluster
         .node(lagging)
         .cluster
