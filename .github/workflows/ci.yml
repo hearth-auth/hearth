@@ -1246,19 +1246,26 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.11"
+      - name: Install uv
+        # Hash-pinned (Scorecard Pinned-Dependencies); regenerate with the
+        # command in the file's header.
+        run: pip install --require-hashes -r .github/requirements/ci-tools.txt
+      # The versions in uv.lock, so that a new release of a dependency cannot
+      # turn main red (#1004). Dependabot updates the lock, and the nightly
+      # SDK smoke run tests the newest versions.
       - name: Install with dev extras
         working-directory: sdks/python
-        run: pip install -e '.[dev]'
+        run: uv sync --locked --extra dev
       # ruff is pinned in the dev extra (pyproject.toml).
       - name: ruff check
         working-directory: sdks/python
-        run: ruff check .
+        run: uv run --locked --extra dev ruff check .
       - name: ruff format --check
         working-directory: sdks/python
-        run: ruff format --check .
+        run: uv run --locked --extra dev ruff format --check .
       - name: pytest
         working-directory: sdks/python
-        run: python -m pytest -q
+        run: uv run --locked --extra dev python -m pytest -q
 
   # PHP SDK — unit suite. Gated.
   sdk-php:

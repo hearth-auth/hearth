@@ -43,13 +43,14 @@
 # took up to 3.8 minutes, the shards of rbac-resolver (156 mutants) reached the
 # 330-minute limit, and the runs failed.
 #
-# The numbers below are safe at 3.8 minutes for one mutant (measured on GitHub),
-# 330 minutes for a job and 5 shards at a time (`max-parallel` in the workflow, so
-# that 15 of the 20 runners of the GitHub Free plan stay free): a shard has at
-# most 78 mutants, about 5 hours, and a run at most 22 shards, about a day. The
-# build for a mutant is now incremental, 150 s instead of 338 s on a machine
-# outside GitHub. If a run on GitHub confirms that, the core code can have fewer
-# shards and run every night again: remove its `night` keys.
+# In December 2026 a run was measured for each module. One mutant takes 4 to 4.7
+# minutes in token-issuance, rbac-resolver and permission-check, about 3 in
+# sessions and about 2 to 2.6 in storage-log, storage-tables and
+# config-reconcile. With 16 shards of 78 mutants, token-issuance reached the
+# 330-minute job limit on 2026-12-28 and 2026-12-30, so the numbers below keep
+# each measured shard under 5 hours. The workflow runs 5 shards at a time
+# (`max-parallel`, so that 15 of the 20 runners of the GitHub Free plan stay
+# free), and a run has at most 22 shards, about a day.
 #
 # Keys: `files` are cargo-mutants `--file` globs. `re` (optional) are
 # cargo-mutants `--re` regexes on the mutant name; they select functions in a
@@ -313,7 +314,7 @@ tests = [
     "resource_token_audience",
     "embedded_scope_narrowing",
 ]
-shards = 16
+shards = 22
 survivors = 214
 
 [modules.sessions]
@@ -389,8 +390,8 @@ tests = [
     "rbac_reconcile",
     "ga3_demotion_ceiling",
 ]
-shards = 9
-survivors = 211
+shards = 10
+survivors = 97
 
 [modules.permission-check]
 night = "weekday-b"
@@ -414,8 +415,8 @@ tests = [
     "account_endpoints_first_party",
     "ga3_demotion_ceiling",
 ]
-shards = 6
-survivors = 96
+shards = 5
+survivors = 25
 
 [modules.storage-log]
 night = "sunday-a"
@@ -447,8 +448,8 @@ tests = [
     "security_storage_boundary",
     "store_format_fixture",
 ]
-shards = 12
-survivors = 157
+shards = 9
+survivors = 44
 
 [modules.storage-tables]
 night = "sunday-a"
@@ -469,8 +470,8 @@ tests = [
     "security_storage_boundary",
     "store_format_fixture",
 ]
-shards = 9
-survivors = 101
+shards = 7
+survivors = 66
 
 [modules.storage-engine]
 night = "saturday-b"
@@ -588,7 +589,7 @@ shards = 8
 survivors = 130
 
 [modules.config-reconcile]
-night = "weekday-a"
+night = "sunday-a"
 files = [
     "src/config/abuse.rs",
     "src/config/custom_css.rs",
@@ -615,7 +616,7 @@ tests = [
     "yaml_managed_client_credentials",
 ]
 shards = 5
-survivors = 143
+survivors = 66
 
 [modules.config-settings]
 night = "sunday-b"

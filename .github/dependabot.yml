@@ -39,6 +39,25 @@ updates:
           - "*"
         update-types:
           - "patch"
+  - package-ecosystem: "uv"
+    directory: "/sdks/python"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "UTC"
+    # Only uv.lock: the lower bounds in pyproject.toml are for users of the SDK.
+    versioning-strategy: "lockfile-only"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "security"
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      python-sdk:
+        patterns:
+          - "*"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

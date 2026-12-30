@@ -136,6 +136,21 @@ impl Node {
         }
     }
 
+    fn wait_until_attempt_waits(&self, next_attempt: u32) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let pending = self.engine.list_pending().expect("list");
+            if pending.iter().any(|row| row.next_attempt == next_attempt) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no delivery waits for attempt {next_attempt}: {pending:?}"
+            );
+            std::thread::yield_now();
+        }
+    }
+
     fn wait_for_attempts(&self, n: usize) -> Vec<WebhookDelivery> {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
@@ -160,7 +175,7 @@ fn a_retry_that_waits_when_the_server_stops_is_made_after_the_restart() {
 
     let first = node.start();
     first.events.send(event.clone()).expect("dispatcher runs");
-    node.wait_for_attempts(1);
+    node.wait_until_attempt_waits(1);
     first.runtime.shutdown_background();
 
     node.clock.advance(6_000_000);

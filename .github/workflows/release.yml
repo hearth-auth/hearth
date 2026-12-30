@@ -148,6 +148,52 @@ jobs:
           path: ${{ matrix.artifact }}${{ matrix.exe_suffix }}
           if-no-files-found: error
 
+  # Starts each built program once on the system it is for. `hash` needs this
+  # job, and signing, provenance and publishing need `hash`, so a program that
+  # does not start is never published.
+  start:
+    name: Start ${{ matrix.artifact }}
+    needs: [build]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: hearth-linux-amd64
+          - os: ubuntu-24.04-arm
+            artifact: hearth-linux-arm64
+          - os: macos-26-intel
+            artifact: hearth-darwin-amd64
+          - os: macos-latest
+            artifact: hearth-darwin-arm64
+          - os: windows-latest
+            artifact: hearth-windows-amd64
+            exe_suffix: .exe
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Download the program
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ matrix.artifact }}
+          path: built
+
+      - name: Start it
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+          PROGRAM: built/${{ matrix.artifact }}${{ matrix.exe_suffix }}
+        run: |
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            VERSION="${VERSION_OVERRIDE:-0.0.0-dry-run}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          bash scripts/smoke-release-binary.sh "$PROGRAM" "$VERSION"
+
   # ── 2. Release validation (HEA-1264) ──────────────────────────────────────
   # §13.4 gate: a documented, reproducible validation run attached to the
   # release. Mirrors docs/ops/RELEASE_VALIDATION.md steps 1-3, 7 and 9 on the
@@ -425,7 +471,7 @@ jobs:
   # ── 4. Compute SHA-256 hashes (SLSA subjects) + write SHA256SUMS ──────────
   hash:
     name: Compute artifact hashes
-    needs: [build, sbom]
+    needs: [build, start, sbom]
     runs-on: ubuntu-latest
     outputs:
       hashes: ${{ steps.hash.outputs.hashes }}
