@@ -384,3 +384,119 @@ reason = "domutils 3.2.2 (2.8.0 is outside the affected range) in docs-site buil
 id = "GHSA-67xj-gfww-g738"
 ignoreUntil = 2027-02-01T00:00:00Z
 reason = "postcss-selector-parser 7.1.6 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only affected copy in a scanned lockfile. The flaw: parsing a crafted selector takes quadratic time; the advisory says that use on trusted input is not affected. npm parses a selector only for `npm query` and `npm sbom` (read in the 11.21.3 tarball, 2026-12-23), and in CI this npm runs only `npm version`. The fix is 7.1.8, but npm 11.21.3, the newest 11.x, bundles 7.1.6 (checked 2026-12-23), and a lockfile cannot change a bundled copy. Revisit when npm bundles postcss-selector-parser >= 7.1.8."
+
+# Advisories published on 2026-12-30.
+
+# guard: package=html-minifier-terser lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-fqqw-8w82-9whr"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "html-minifier-terser 7.2.0 (@docusaurus/bundler) and 6.1.0 (html-webpack-plugin) in docs-site build tooling only. The flaw: Template injection through escaped template delimiters that minification decodes. The build minifies only pages that it renders from this repository's own documents, and the docs site ships as static HTML, so no outside input reaches it. No release of html-minifier-terser has a fix, and its fixed relative html-minifier 5.6.5 has no CommonJS entry, which both packages need (checked 2026-12-30). Revisit when Docusaurus updates."
+
+# guard: package=html-minifier-terser lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-xj2w-hgmw-33h3"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "html-minifier-terser 7.2.0 (@docusaurus/bundler) and 6.1.0 (html-webpack-plugin) in docs-site build tooling only. The flaw: Cross-site scripting through CSS and JavaScript escapes in attribute values. The build minifies only pages that it renders from this repository's own documents, and the docs site ships as static HTML, so no outside input reaches it. No release of html-minifier-terser has a fix, and its fixed relative html-minifier 5.6.5 has no CommonJS entry, which both packages need (checked 2026-12-30). Revisit when Docusaurus updates."
+
+# guard: package=html-minifier-terser lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-xwg2-h89f-j6f4"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "html-minifier-terser 7.2.0 (@docusaurus/bundler) and 6.1.0 (html-webpack-plugin) in docs-site build tooling only. The flaw: Default `ignoreCustomFragment`s allows XSS by matching text in separate values as one template block. The build minifies only pages that it renders from this repository's own documents, and the docs site ships as static HTML, so no outside input reaches it. No release of html-minifier-terser has a fix, and its fixed relative html-minifier 5.6.5 has no CommonJS entry, which both packages need (checked 2026-12-30). Revisit when Docusaurus updates."
+
+# guard: package=html-minifier-terser lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-8qm5-hj8f-2jcg"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "html-minifier-terser 7.2.0 (@docusaurus/bundler) and 6.1.0 (html-webpack-plugin) in docs-site build tooling only. The flaw: XSS through malformed markup read differently than in browsers. The build minifies only pages that it renders from this repository's own documents, and the docs site ships as static HTML, so no outside input reaches it. No release of html-minifier-terser has a fix, and its fixed relative html-minifier 5.6.5 has no CommonJS entry, which both packages need (checked 2026-12-30). Revisit when Docusaurus updates."
+
+# guard: package=html-minifier-terser lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-rhj3-8v7v-9x9v"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "html-minifier-terser 7.2.0 (@docusaurus/bundler) and 6.1.0 (html-webpack-plugin) in docs-site build tooling only. The flaw: XSS through content of `noscript`, `noframes`, and `noembed` elements. The build minifies only pages that it renders from this repository's own documents, and the docs site ships as static HTML, so no outside input reaches it. No release of html-minifier-terser has a fix, and its fixed relative html-minifier 5.6.5 has no CommonJS entry, which both packages need (checked 2026-12-30). Revisit when Docusaurus updates."
+
+# guard: package=html-minifier-terser lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-8hjf-fpv2-qp3w"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "html-minifier-terser 7.2.0 (@docusaurus/bundler) and 6.1.0 (html-webpack-plugin) in docs-site build tooling only. The flaw: Denial of service through quadratic processing time on crafted input. The build minifies only pages that it renders from this repository's own documents, and the docs site ships as static HTML, so no outside input reaches it. No release of html-minifier-terser has a fix, and its fixed relative html-minifier 5.6.5 has no CommonJS entry, which both packages need (checked 2026-12-30). Revisit when Docusaurus updates."
+
+# guard: package=html-minifier-terser lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-w94h-pxwq-2r67"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "html-minifier-terser 7.2.0 (@docusaurus/bundler) and 6.1.0 (html-webpack-plugin) in docs-site build tooling only. The flaw: XSS through `processScripts` templates when `decodeEntities` or `minifyCSS` is enabled. The build minifies only pages that it renders from this repository's own documents, and the docs site ships as static HTML, so no outside input reaches it. No release of html-minifier-terser has a fix, and its fixed relative html-minifier 5.6.5 has no CommonJS entry, which both packages need (checked 2026-12-30). Revisit when Docusaurus updates."
+
+# guard: package=html-minifier-terser lockfile=docs-site/package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-64vc-xmc6-68xc"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "html-minifier-terser 7.2.0 (@docusaurus/bundler) and 6.1.0 (html-webpack-plugin) in docs-site build tooling only. The flaw: `minifyURLs` origin confusion: same-origin URLs rewritten to `javascript:` (XSS) or cross-origin hosts. The build minifies only pages that it renders from this repository's own documents, and the docs site ships as static HTML, so no outside input reaches it. No release of html-minifier-terser has a fix, and its fixed relative html-minifier 5.6.5 has no CommonJS entry, which both packages need (checked 2026-12-30). Revisit when Docusaurus updates."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-q375-c72j-q2hj"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only affected copy in a scanned lockfile. The flaw: Windows Drive Root Bypasses preservePaths False in PackBase.#finish() via Post-Strip winchars.decode(). In CI this npm runs only `npm version`, which opens no archive. The fix exists only in tar 8, and npm 11.21.3 and 12.2.3, the newest releases, still bundle tar 7.5.22 (checked 2026-12-30). Revisit when npm bundles tar 8."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-fv35-hr65-fh5c"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only affected copy in a scanned lockfile. The flaw: Archive paths of repeated `c:` roots cost quadratic CPU on extraction. In CI this npm runs only `npm version`, which opens no archive. The fix exists only in tar 8, and npm 11.21.3 and 12.2.3, the newest releases, still bundle tar 7.5.22 (checked 2026-12-30). Revisit when npm bundles tar 8."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-2h56-6pjq-xv8m"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only affected copy in a scanned lockfile. The flaw: A header with a checksum of 8 digits fails, so the parser reads the body of the entry as headers and shows entries that other tar programs do not show. In CI this npm runs only `npm version`, which opens no archive. The fix exists only in tar 8, and npm 11.21.3 and 12.2.3, the newest releases, still bundle tar 7.5.22 (checked 2026-12-30). Revisit when npm bundles tar 8."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-5vw7-xqq4-x9hg"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only affected copy in a scanned lockfile. The flaw: Quadratic splitPrefix() on header re-encode (delete / create @archive) enables O(N^2) CPU-amplification DoS from untrusted archive bytes. In CI this npm runs only `npm version`, which opens no archive. The fix exists only in tar 8, and npm 11.21.3 and 12.2.3, the newest releases, still bundle tar 7.5.22 (checked 2026-12-30). Revisit when npm bundles tar 8."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-9pfw-68pj-348w"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only affected copy in a scanned lockfile. The flaw: PAX record key with leading whitespace is honored by GNU tar but ignored by node-tar, causing an entry-name differential. In CI this npm runs only `npm version`, which opens no archive. The fix exists only in tar 8, and npm 11.21.3 and 12.2.3, the newest releases, still bundle tar 7.5.22 (checked 2026-12-30). Revisit when npm bundles tar 8."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-hjrx-998g-jwmr"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only affected copy in a scanned lockfile. The flaw: does not consume GNU oldgnu sparse (typeflag 'S') continuation blocks, causing an entry-framing differential. In CI this npm runs only `npm version`, which opens no archive. The fix exists only in tar 8, and npm 11.21.3 and 12.2.3, the newest releases, still bundle tar 7.5.22 (checked 2026-12-30). Revisit when npm bundles tar 8."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-8282-h5g3-523j"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only affected copy in a scanned lockfile. The flaw: ignores the ustar path prefix when the version field isn't '00', unlike GNU tar and Python. In CI this npm runs only `npm version`, which opens no archive. The fix exists only in tar 8, and npm 11.21.3 and 12.2.3, the newest releases, still bundle tar 7.5.22 (checked 2026-12-30). Revisit when npm bundles tar 8."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-844h-fxvq-x544"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only affected copy in a scanned lockfile. The flaw: prefers a PAX path over a preceding GNU long name, unlike Python tarfile. In CI this npm runs only `npm version`, which opens no archive. The fix exists only in tar 8, and npm 11.21.3 and 12.2.3, the newest releases, still bundle tar 7.5.22 (checked 2026-12-30). Revisit when npm bundles tar 8."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-p4w4-63wp-74wq"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only affected copy in a scanned lockfile. The flaw: Trailing-slash regular-file header coerced to Directory discards native size, smuggling body bytes as extra entries past GNU tar. In CI this npm runs only `npm version`, which opens no archive. The fix exists only in tar 8, and npm 11.21.3 and 12.2.3, the newest releases, still bundle tar 7.5.22 (checked 2026-12-30). Revisit when npm bundles tar 8."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-5mp5-f8vr-fwgg"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only affected copy in a scanned lockfile. The flaw: Oversized PAX header is silently ignored, causing a parser differential that hides archive entries from other tar implementations. In CI this npm runs only `npm version`, which opens no archive. The fix exists only in tar 8, and npm 11.21.3 and 12.2.3, the newest releases, still bundle tar 7.5.22 (checked 2026-12-30). Revisit when npm bundles tar 8."
+
+# guard: package=tar lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-qm2x-gh7j-rqqf"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only affected copy in a scanned lockfile. The flaw: After a header the parser refuses, its body is read as headers and its PAX fields go to the next entry. In CI this npm runs only `npm version`, which opens no archive. The fix exists only in tar 8, and npm 11.21.3 and 12.2.3, the newest releases, still bundle tar 7.5.22 (checked 2026-12-30). Revisit when npm bundles tar 8."
