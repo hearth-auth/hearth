@@ -208,7 +208,7 @@ impl EmbeddedIdentityEngine {
         Ok(self.row_as_seen(realm_id, link)?.expected.is_some())
     }
 
-    fn session_ids_of_browser(
+    pub(super) fn session_ids_of_browser(
         &self,
         realm_id: &RealmId,
         browser: &SessionId,

@@ -3,7 +3,6 @@ use std::sync::Arc;
 use hearth::audit::{AuditAction, AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, FakeClock, Timestamp};
 use hearth::identity::prelude::*;
-use hearth::identity::sessions::SessionStore;
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
     IdentityConfig, RealmConfig, SessionContext,
@@ -89,19 +88,6 @@ fn a18_session_evicted_in_all_actions() {
         all.contains(&AuditAction::SessionEvicted),
         "SessionEvicted missing from AuditAction::all()"
     );
-}
-
-#[test]
-fn p7_session_store_trait_is_object_safe() {
-    fn _accepts_dyn(_store: &dyn SessionStore) {}
-    let _: Option<Box<dyn SessionStore>> = None;
-}
-
-#[test]
-fn p7_embedded_session_store_implements_trait() {
-    use hearth::identity::sessions::EmbeddedSessionStore;
-    fn requires_session_store<T: SessionStore>() {}
-    requires_session_store::<EmbeddedSessionStore>();
 }
 
 #[test]

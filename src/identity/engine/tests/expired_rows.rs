@@ -38,7 +38,7 @@ impl Rig {
             },
             ..IdentityConfig::default()
         });
-        clock.advance((START - 1) * SECOND);
+        clock.advance(START * SECOND - clock.now().as_micros());
         let realm = create_test_realm(&engine);
         Self {
             _dir: dir,

@@ -48,8 +48,8 @@ fn create_session_returns_valid_session() {
         .expect("create session");
 
     assert_eq!(session.user_id(), user.id());
-    assert_eq!(session.created_at(), Timestamp::from_micros(1_000_000));
-    let expected_expiry = Timestamp::from_micros(1_000_000 + 86_400_000_000);
+    assert_eq!(session.created_at(), Timestamp::from_micros(START));
+    let expected_expiry = Timestamp::from_micros(START + 86_400_000_000);
     assert_eq!(session.expires_at(), expected_expiry);
     assert_eq!(session.last_refreshed_at(), session.created_at());
 }

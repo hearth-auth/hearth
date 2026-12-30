@@ -248,7 +248,7 @@ impl EmbeddedIdentityEngine {
         })
     }
 
-    fn approval_of_capability_token(
+    pub(super) fn approval_of_capability_token(
         &self,
         realm_id: &RealmId,
         token: &str,

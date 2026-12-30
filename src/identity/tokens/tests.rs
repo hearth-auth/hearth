@@ -1075,3 +1075,39 @@ fn a_header_type_that_contradicts_the_token_type_is_refused() {
         );
     }
 }
+
+#[test]
+fn tokens_and_private_keys_do_not_show_in_debug_output() {
+    let pair = TokenPair {
+        access_token: "secret-access".to_string(),
+        refresh_token: "secret-refresh".to_string(),
+    };
+    assert_eq!(
+        format!("{pair:?}"),
+        r#"TokenPair { access_token: "<redacted>", refresh_token: "<redacted>" }"#
+    );
+    let ed25519 = SigningKey::generate().expect("key");
+    assert_eq!(
+        format!("{ed25519:?}"),
+        format!("SigningKey {{ key_id: {:?}, .. }}", ed25519.key_id())
+    );
+    let saml = RsaSigningKey::generate("saml", 1, SystemClock.now()).expect("key");
+    assert_eq!(
+        format!("{saml:?}"),
+        format!("RsaSigningKey {{ key_id: {:?}, .. }}", saml.key_id())
+    );
+    let id_token = RsaIdTokenSigningKey::generate().expect("key");
+    let shown = format!("{id_token:?}");
+    assert!(shown.contains(id_token.key_id()), "{shown}");
+    assert!(shown.ends_with(", .. }"), "{shown}");
+}
+
+#[test]
+fn the_groups_of_an_organization_carry_its_slug() {
+    let groups = ["admins".to_string(), "devs".to_string()];
+    assert_eq!(
+        groups_of_org("team", &groups),
+        ["/team/admins", "/team/devs"]
+    );
+    assert_eq!(groups_of_org("team", &[]), [""; 0]);
+}

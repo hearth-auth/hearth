@@ -188,8 +188,5 @@ fn token_claims_cache_ttl_sweep_admits_fresh_after_expiry() {
         cache.contains_key(&key),
         "fresh token must land in cache after the TTL sweep evicts dead entries"
     );
-    assert!(
-        cache.len() <= MAX,
-        "expired entries must be evicted, not accumulated"
-    );
+    assert_eq!(cache.len(), 1, "each expired entry must be evicted");
 }

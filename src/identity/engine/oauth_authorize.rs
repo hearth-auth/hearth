@@ -254,7 +254,7 @@ impl EmbeddedIdentityEngine {
         Ok(held)
     }
 
-    fn check_grant_within_bearer(
+    pub(super) fn check_grant_within_bearer(
         &self,
         realm_id: &RealmId,
         claims: &TokenClaims,
@@ -460,7 +460,7 @@ impl EmbeddedIdentityEngine {
         Ok(URL_SAFE_NO_PAD.encode(code_bytes))
     }
 
-    fn approving_address(
+    pub(super) fn approving_address(
         &self,
         realm_id: &RealmId,
         bearer_session: Option<&SessionId>,
@@ -608,10 +608,7 @@ impl EmbeddedIdentityEngine {
         request: &crate::identity::oidc::PushedAuthorizationRequest,
     ) -> Result<crate::identity::oidc::PushedAuthorizationRequest, IdentityError> {
         let Some(ref jar_jwt) = request.request else {
-            return Ok(crate::identity::oidc::PushedAuthorizationRequest {
-                request: None,
-                ..request.clone()
-            });
+            return Ok(request.clone());
         };
         let mut signed = self
             .verify_jar(realm_id, &request.client_id, jar_jwt)?
