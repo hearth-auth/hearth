@@ -150,7 +150,8 @@ jobs:
 
   # Starts each built program once on the system it is for. `hash` needs this
   # job, and signing, provenance and publishing need `hash`, so a program that
-  # does not start is never published.
+  # does not start never becomes a file of the GitHub release. The Docker image
+  # has its own build and does not wait for this job.
   start:
     name: Start ${{ matrix.artifact }}
     needs: [build]

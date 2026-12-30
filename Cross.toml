@@ -13,5 +13,9 @@ pre-build = [
 # jemalloc, the binary's allocator, fixes its page size at build time, and a
 # jemalloc built for 4 KiB pages does not start on an arm64 kernel with 64 KiB
 # pages. Built for 64 KiB, it runs on both (#445).
+#
+# HEARTH_RELEASE_VERSION is the version of the release, which build.rs reads. The
+# container sees no other variable of the job, so without it the program reports
+# the version in Cargo.toml, which is the one of the release before.
 [target.aarch64-unknown-linux-gnu.env]
-passthrough = ["JEMALLOC_SYS_WITH_LG_PAGE=16"]
+passthrough = ["JEMALLOC_SYS_WITH_LG_PAGE=16", "HEARTH_RELEASE_VERSION"]

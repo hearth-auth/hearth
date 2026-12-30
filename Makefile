@@ -633,7 +633,7 @@ sdk-test:
 
 ## Run every SDK's linter and formatter check — the lint steps of CI's sdk-* jobs.
 ## Needs each SDK's dev dependencies installed (npm ci, composer install,
-## pip install -e '.[dev]') and golangci-lint v2.12.2 on PATH.
+## uv sync --locked --extra dev, with its .venv/bin on PATH) and golangci-lint v2.12.2 on PATH.
 sdk-lint:
 	cd sdks/go && golangci-lint run ./...
 	cd sdks/python && ruff check . && ruff format --check .
