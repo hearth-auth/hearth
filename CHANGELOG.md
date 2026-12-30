@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Security
+
+- When a first-party app asks for a scope that the user does not hold, together with `openid`, the browser sign-in issues a token with an empty `permissions` list, as the device flow does and the `custom-permissions` specification requires. The token carried the user's permissions. An app that needs all permissions of its user asks for `openid` alone.
+
 ## [6.0.0] — 2026-12-29
 
 ### Added
