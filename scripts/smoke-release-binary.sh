@@ -17,26 +17,26 @@ if [[ "$got" != "hearth ${version}" ]]; then
 fi
 echo "ok: ${got}"
 
+# An empty directory: the server reads a hearth.yaml that it finds in the current one.
 work="$(mktemp -d)"
-cd "$work"
-"$bin" serve --dev --bind 127.0.0.1 --port "$port" > server.log 2>&1 &
+(cd "$work" && exec "$bin" serve --dev --bind 127.0.0.1 --port "$port") > "$work/server.log" 2>&1 &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; cd /; rm -rf "$work" || true' EXIT
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$work" || true' EXIT
 
 for _ in $(seq 60); do
     if ! kill -0 "$pid" 2>/dev/null; then
         echo "FAIL: the server ended before it was ready" >&2
-        cat server.log >&2
+        cat "$work/server.log" >&2
         exit 1
     fi
-    if curl -fsS --max-time 5 "http://127.0.0.1:${port}/readyz" > ready.txt 2>/dev/null; then
-        echo "ok: ready: $(cat ready.txt)"
-        curl -fsS --max-time 5 "http://127.0.0.1:${port}/health" > health.txt
-        echo "ok: health: $(cat health.txt)"
+    if curl -fsS --max-time 5 "http://127.0.0.1:${port}/readyz" > "$work/ready.txt" 2>/dev/null; then
+        echo "ok: ready: $(cat "$work/ready.txt")"
+        curl -fsS --max-time 5 "http://127.0.0.1:${port}/health" > "$work/health.txt"
+        echo "ok: health: $(cat "$work/health.txt")"
         exit 0
     fi
     sleep 1
 done
 echo "FAIL: the server was not ready after 60 seconds" >&2
-cat server.log >&2
+cat "$work/server.log" >&2
 exit 1
