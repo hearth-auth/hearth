@@ -279,7 +279,7 @@ reason = "chrono-tz-build is unmaintained (RustSec notice, 2026-11-18): all vers
 # Advisories published on 2026-12-04 and 2026-12-05. Same dev and build tooling
 # as the 2026-10-30 and 2026-12-01 batches above: the glob and tar copies are
 # bundled inside the npm CLI 11.21.3 and pinned by the reflex-search 2.8.4
-# shrinkwrap; the minimatch copy is a TypeScript SDK dev dependency. The glob and
+# shrinkwrap. The glob and
 # tar fixes exist only in a new major version that no npm release bundles
 # (npm 11.21.3 is the newest 11.x, checked 2026-12-05). None of these packages
 # ships in the server binary or an SDK runtime.
@@ -288,11 +288,6 @@ reason = "chrono-tz-build is unmaintained (RustSec notice, 2026-11-18): all vers
 [[IgnoredVulns]]
 id = "GHSA-9239-v992-p74f"
 reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev scope; pulled in by @semantic-release/npm 13.2.0), the only copy in a scanned lockfile. The affected range is below 8.0.0 and the fix exists only in tar 8.0.0, a major release: npm 11.21.3 and 12.2.3 still require tar ^7.5.22 (checked 2026-12-05), and a lockfile cannot change a bundled copy. The flaw: a crafted archive bypasses the maxDecompressionRatio guard and allocates unbounded memory, so a caller that extracts it can run out of memory; availability only. Not reached: in CI this npm runs only `npm version`, which reads no archive; the worst case is a developer's root `npm install` running out of memory on a malicious registry tarball, which any current npm would do too. Revisit when npm bundles tar >= 8.0.0."
-
-# guard: package=minimatch lockfile=sdks/typescript/package-lock.json
-[[IgnoredVulns]]
-id = "GHSA-3924-r96c-gp9w"
-reason = "minimatch 11.0.9 in sdks/typescript (dev and build tooling only: eslint and typescript-eslint). The affected range is 11.0.6 to 11.0.9 and the fix is 11.0.10 (advisory published 2026-12-04); no other scanned lockfile holds a copy in the range. The flaw: a pattern with a `__proto__` key bypasses the cache-key weighting in minimatch's shared matcher cache, so a crafted pattern can make the cache use more memory; availability only. Each pattern here comes from this repository's own config files, not from outside input, and minimatch does not ship: the TypeScript SDK's runtime dependencies are jose and openapi-fetch. Revisit when eslint and typescript-eslint accept minimatch >= 11.0.10."
 
 # Advisories published on 2026-12-07 (OSV also lists them as CVE-2026-140118 and
 # CVE-2026-140119). Same bundled tar copy as the batches above: npm 11.21.3 and
