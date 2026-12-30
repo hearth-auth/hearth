@@ -5,7 +5,8 @@ use hearth::config::Config;
 use hearth::core::{ClientId, RealmId, UserId};
 use hearth::identity::{
     decode_claims_unverified, AuthorizationRequest, ClientCredentialsRequest, CodeChallengeMethod,
-    CreateUserRequest, IdentityError, TokenExchangeRequest, TokenIntrospectionRequest,
+    CreateOrganizationRequest, CreateUserRequest, IdentityError, OrganizationRole,
+    TokenExchangeRequest, TokenIntrospectionRequest,
 };
 use hearth::protocol::web::auth::issue_auth_cookies;
 use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -37,6 +38,7 @@ fn realm_yaml(with_view_bundle: bool) -> String {
          \x20   protected_resources:\n\
          \x20     - resource_uri: \"{MCP}\"\n        display_name: MCP\n        scopes:\n\
          \x20         - name: \"mcp:tools:invoke\"\n            display_name: Invoke\n            permissions: [docs.view]\n\
+         \x20         - name: \"mcp:tools:share\"\n            display_name: Share\n            permissions: [docs.share]\n\
          \x20   claims:\n      mappings:\n\
          \x20       - claim: docs_flag\n          source:\n            source: constant\n            value: on\n\
          \x20         first_party_only: false\n          required_scopes: [\"read:docs\"]\n\
@@ -172,7 +174,12 @@ impl Fixture {
             .map(|r| r.code().to_string())
     }
 
-    async fn authorize_in_browser(&self, client_key: &str, scope: &str) -> String {
+    async fn authorize_in_browser(
+        &self,
+        client_key: &str,
+        scope: &str,
+        extra: Option<(&str, &str)>,
+    ) -> String {
         use tower::ServiceExt as _;
         let session = self
             .h
@@ -220,6 +227,7 @@ impl Fixture {
             .append_pair("state", "s")
             .append_pair("code_challenge", PKCE_CHALLENGE)
             .append_pair("code_challenge_method", "S256")
+            .extend_pairs(extra)
             .finish();
         let response = app
             .oneshot(
@@ -351,7 +359,7 @@ async fn the_browser_grants_the_same_permissions_as_the_engine() {
         ),
         ("openid", vec!["openid"], vec!["docs.delete", "docs.view"]),
     ] {
-        let code = f.authorize_in_browser("fp", scope).await;
+        let code = f.authorize_in_browser("fp", scope, None).await;
         let (access, refresh) = f.exchange("fp", code, None).expect("exchange");
         let (engine, _) = f.code_flow("fp", scope, None);
         let refreshed =
@@ -372,6 +380,35 @@ async fn the_browser_grants_the_same_permissions_as_the_engine() {
                 "{scope}: permissions from {from}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_scope_leaves_no_permissions_in_any_browser_request() {
+    let f = setup().await;
+    let org =
+        f.h.identity()
+            .create_organization(
+                &f.realm,
+                &CreateOrganizationRequest {
+                    name: "Acme".into(),
+                    slug: "acme".into(),
+                    ..Default::default()
+                },
+            )
+            .expect("organization");
+    f.h.identity()
+        .add_member(&f.realm, org.id(), &f.user, OrganizationRole::Member)
+        .expect("member");
+    for (scope, extra) in [
+        ("openid read:docs", ("prompt", "none")),
+        ("openid read:docs", ("organization", "acme")),
+        ("openid mcp:tools:share", ("resource", MCP)),
+    ] {
+        let code = f.authorize_in_browser("fp", scope, Some(extra)).await;
+        let (access, _) = f.exchange("fp", code, None).expect("exchange");
+        assert_eq!(scope_of(&access), ["openid"], "{extra:?}: scope");
+        assert!(permissions_of(&access).is_empty(), "{extra:?}: permissions");
     }
 }
 
