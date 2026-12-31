@@ -434,7 +434,6 @@ impl SecurityYaml {
         }
         for (field, is_zero) in [
             ("max_failures", yaml.max_failures == 0),
-            ("failure_window_secs", yaml.failure_window_secs == 0),
             ("deny_list_capacity", yaml.deny_list_capacity == 0),
         ] {
             if is_zero {

@@ -18,7 +18,7 @@ A request that gets no permit within its queue wait SHALL be shed: it SHALL get 
 | `trusted_max_queue_wait_ms` | `2500` | Queue wait of a trusted sign-in attempt in the shared gate |
 | `admin_max_queue_wait_ms` | `2500` | Queue wait in the admin gate |
 | `retry_after_seconds` | `1` | `Retry-After` value on a shed response |
-| `pressure_window_secs` | `10` | How long the shared gate stays under pressure after an untrusted shed |
+| `pressure_window_secs` | `10` | How long the shared gate stays under pressure after it shed an untrusted login-form attempt |
 | `nice` | `10` | CPU priority offset of Argon2id work; `0` disables it |
 
 An explicit `0` for `max_in_flight`, `admin_max_in_flight`, `max_queue_wait_ms`, `trusted_max_queue_wait_ms` or `admin_max_queue_wait_ms` SHALL be refused at startup. So SHALL a `pressure_window_secs` of `0`, a `max_in_flight` or `admin_max_in_flight` above `1024`, and a `nice` value outside `0` to `19`.
@@ -70,14 +70,14 @@ There is one exception. When an administrator saves the user form with a new pas
 - **THEN** the `hearth_kdf_compute_seconds` observation for it does not include the time spent in session issuance
 
 ### Requirement: The shared gate reports pressure
-The shared gate SHALL be under pressure from the moment it sheds an untrusted waiter until `pressure_window_secs` pass with no untrusted shed. The gauge `hearth_kdf_pressure` SHALL be `1` while the gate is under pressure and `0` otherwise. Reading the pressure state SHALL NOT take a lock that a gate operation holds.
+The shared gate SHALL be under pressure from the moment it sheds an untrusted login-form attempt until `pressure_window_secs` pass with no such shed. A shed of another request, for example a client-secret check, SHALL NOT put the gate under pressure. The gauge `hearth_kdf_pressure` SHALL be `1` while the gate is under pressure and `0` otherwise. Reading the pressure state SHALL NOT take a lock that a gate operation holds.
 
 #### Scenario: A shed starts the pressure window
-- **WHEN** the shared gate sheds an untrusted waiter
+- **WHEN** the shared gate sheds an untrusted login-form attempt
 - **THEN** `hearth_kdf_pressure` is `1`
 
 #### Scenario: Pressure ends
-- **WHEN** `pressure_window_secs` pass with no untrusted shed
+- **WHEN** `pressure_window_secs` pass with no shed of an untrusted login-form attempt
 - **THEN** `hearth_kdf_pressure` is `0`
 
 ### Requirement: Passkey sign-in takes no hashing permit

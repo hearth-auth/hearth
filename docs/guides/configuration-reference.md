@@ -1117,8 +1117,9 @@ In that time the login page shows the widget to every password attempt without
 a valid device cookie (A-53), before the attempt takes hashing capacity. A solved
 CAPTCHA lets that one attempt continue. The admin console and the JSON sign-in
 endpoints are not challenged by this guard. Each challenge writes an
-`AbuseDetected` audit event with `guard: "a54"`, at most one per IP and username
-in each `pressure_window_secs`.
+`AbuseDetected` audit event with `guard: "a54"`, at most one per realm in each
+`pressure_window_secs`; it names the IP and username of the first challenge. The
+widget needs JavaScript; a browser with a device cookie is not challenged.
 
 ##### `security.device_cookies` (A-53)
 
@@ -1135,7 +1136,7 @@ the same account from that browser:
 - is not challenged by A-54.
 
 An account gets these advantages for one attempt at a time and for at most 10
-password checks per `failure_window_secs` on each node. After that its attempts are
+password checks per 15 minutes on each node. After that its attempts are
 ordinary ones.
 
 When the password of the account changes, the lockout applies again to every cookie
@@ -1149,9 +1150,8 @@ Hearth asks for it before a sensitive change, and to change the password.
 |-------|------|---------|-------------|
 | `enabled` | bool | `true` | Whether device cookies are issued and checked. |
 | `ttl_days` | integer | `90` | Lifetime of a cookie, `1` to `36500`. Each sign-in renews it. |
-| `max_failures` | integer | `5` | Wrong passwords with one cookie inside `failure_window_secs` before the node ignores that cookie until it expires. |
-| `failure_window_secs` | integer | `900` | Window for counting those wrong passwords, and the 10 password checks per account. |
-| `deny_list_capacity` | integer | `100000` | Ignored cookies that a node remembers. When the list is full, the cookies that expire first are dropped. |
+| `max_failures` | integer | `5` | Wrong passwords with one cookie, however slowly, before the node ignores that cookie until it expires. The next completed sign-in sets a new cookie. |
+| `deny_list_capacity` | integer | `100000` | Cookies with wrong passwords that a node remembers. When the list is full, the cookies that expire first are dropped. |
 
 Browsers accept the cookie only over HTTPS (and on `localhost`). The counts and
 the list of ignored cookies are kept in memory on each node, and a restart clears
@@ -2350,7 +2350,6 @@ Every field's default value at a glance.
 | `security.device_cookies` | `enabled` | `true` |
 | `security.device_cookies` | `ttl_days` | `90` |
 | `security.device_cookies` | `max_failures` | `5` |
-| `security.device_cookies` | `failure_window_secs` | `900` |
 | `security.device_cookies` | `deny_list_capacity` | `100000` |
 | `security.distributed_attack_detector` | `enabled` | `false` |
 | `security.distributed_attack_detector` | `window` | `"300s"` |

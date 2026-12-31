@@ -5,7 +5,7 @@ use std::time::Duration;
 use abuse_rig::{a16, password, wrong_password, Rig, SOLVED, WIDGET};
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
-use hearth::identity::{gate, init_gate, KdfGateConfig};
+use hearth::identity::{gate, init_gate, KdfClass, KdfGateConfig};
 use tower::ServiceExt as _;
 
 const PROVIDER: &str = "captcha: { provider: turnstile }";
@@ -22,7 +22,8 @@ fn one_permit() {
 
 async fn flood() {
     let permit = gate().admit().await.expect("the only permit");
-    gate().admit().await.map(drop).expect_err("shed");
+    let sign_in = gate().admitted_to_sign_in(KdfClass::Untrusted, async {});
+    sign_in.await.expect_err("shed");
     drop(permit);
     assert!(gate().under_pressure());
 }
@@ -46,26 +47,52 @@ async fn a54_untrusted_attempt_is_challenged_under_pressure() {
     assert_eq!(pages[0], pages[1], "the same page for an unknown address");
 
     let events = rig.abuse_events();
-    assert_eq!(events.len(), 2, "{events:?}");
-    assert!(events
-        .iter()
-        .all(|event| event["guard"] == "a54" && event["surface"] == "ui"));
-    assert!(events
-        .iter()
-        .any(|event| event["username"] == email.as_str() && event["ip"].is_string()));
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["guard"], "a54");
+    assert_eq!(events[0]["surface"], "ui");
+    assert_eq!(events[0]["username"], email.as_str());
+    assert!(events[0]["ip"].is_string());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a54_challenge_is_audited_once_per_ip_and_username_in_a_window() {
+async fn a54_many_challenges_write_one_audit_event_in_a_window() {
     one_permit();
     let rig = Rig::new(PROVIDER, true).await;
     flood().await;
 
-    for address in ["a@example.com", "a@example.com", "b@example.com"] {
-        let (status, _) = rig.ui_login(address, &wrong_password(), None).await;
+    for i in 0..20u8 {
+        let peer = std::net::SocketAddr::from(([198, 51, 100, i], 443));
+        let address = format!("nobody{i}@example.com");
+        let (status, _, _) = rig
+            .ui_login_at(peer, "", &address, &wrong_password(), None)
+            .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
-    assert_eq!(rig.abuse_events().len(), 2);
+    assert_eq!(rig.abuse_events().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a54_only_a_shed_sign_in_starts_the_challenge() {
+    one_permit();
+    let rig = Rig::new(PROVIDER, true).await;
+    let email = rig.create_user();
+
+    let busy = gate().admit().await.expect("the only permit");
+    gate()
+        .admitted(async {})
+        .await
+        .expect_err("another request that hashes is shed");
+    drop(busy);
+    let (status, page) = rig.ui_login(&email, &password(), None).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+
+    let busy = gate().admit().await.expect("the only permit");
+    let (status, _) = rig.ui_login(&email, &password(), None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    drop(busy);
+    let (_, page) = rig.ui_login(&email, &password(), None).await;
+    assert!(page.contains(WIDGET));
+    assert!(page.contains("<noscript>"), "the widget needs JavaScript");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

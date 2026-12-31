@@ -446,16 +446,12 @@ fn device_cookies_default_to_on_and_refuse_bounds_that_break_them() {
     let yaml = &sec.device_cookies;
     assert!(yaml.enabled);
     assert_eq!((yaml.ttl_days, yaml.max_failures), (90, 5));
-    assert_eq!(
-        (yaml.failure_window_secs, yaml.deny_list_capacity),
-        (900, 100_000)
-    );
+    assert_eq!(yaml.deny_list_capacity, 100_000);
 
     for (field, value) in [
         ("ttl_days", "0"),
         ("ttl_days", "36501"),
         ("max_failures", "0"),
-        ("failure_window_secs", "0"),
         ("deny_list_capacity", "0"),
     ] {
         let config: Config = serde_norway::from_str(&format!(

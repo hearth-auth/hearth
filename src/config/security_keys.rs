@@ -134,10 +134,6 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
         "src/protocol/web/device_cookie.rs (DeviceCookies, A-53)",
     ),
     key(
-        "security.device_cookies.failure_window_secs",
-        "src/protocol/web/device_cookie.rs (DeviceCookies, A-53)",
-    ),
-    key(
         "security.device_cookies.max_failures",
         "src/protocol/web/device_cookie.rs (DeviceCookies, A-53)",
     ),

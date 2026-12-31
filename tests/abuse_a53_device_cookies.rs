@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use abuse_rig::{a16, password, wrong_password, Rig, SOLVED, WIDGET};
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{header, HeaderMap, Request, StatusCode};
 use data_encoding::BASE64URL_NOPAD;
 use hearth::abuse::challenge::CaptchaProvider;
 use hearth::audit::{AuditAction, AuditQuery};
-use hearth::core::{Clock, FakeClock, Timestamp, UserId};
+use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
 use hearth::identity::{CleartextPassword, KdfGateConfig};
 use tower::ServiceExt as _;
 
@@ -502,4 +502,75 @@ async fn a53_the_ip_limit_still_refuses_a_trusted_attempt() {
     assert!(!signs_in(&rig, &browser, &email).await);
     clock.advance(PAST_THE_IP_WINDOW);
     assert!(signs_in(&rig, &browser, &email).await);
+}
+
+async fn post_form(rig: &Rig, path: &str, cookies: &str, body: String) -> (StatusCode, HeaderMap) {
+    let response = rig
+        .web
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::COOKIE, cookies)
+                .body(Body::from(body))
+                .expect("build POST"),
+        )
+        .await
+        .expect("oneshot");
+    (response.status(), response.headers().clone())
+}
+
+fn cookie_that_starts_with(headers: &HeaderMap, name: &str) -> Option<String> {
+    let mut lines = headers.get_all(header::SET_COOKIE).iter();
+    let line = lines.find_map(|line| line.to_str().ok().filter(|line| line.starts_with(name)))?;
+    line.split(';').next().map(str::to_string)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_an_operator_signs_in_while_an_attacker_locks_the_admin_login() {
+    const LOGIN: &str = "/ui/admin/login";
+    const PENDING: &str = "hearth_ui_mfa_pending=";
+    let (rig, clock) = a_rig("{}").await;
+    let identity = rig.h.identity();
+    let system = RealmId::new(uuid::Uuid::nil());
+    let operator = identity
+        .create_admin_user(&CreateUserRequest {
+            email: "root@example.com".to_string(),
+            display_name: "Root".to_string(),
+            ..CreateUserRequest::default()
+        })
+        .expect("operator");
+    let secret = identity
+        .enroll_totp(&system, operator.id())
+        .expect("enrol")
+        .secret_base32
+        .clone();
+    identity
+        .verify_totp_enrollment(&system, operator.id(), &totp_code(&secret, clock.now()))
+        .expect("confirm the enrolment");
+    let set = CleartextPassword::from_string(password());
+    identity
+        .set_password(&system, operator.id(), &set)
+        .expect("password");
+    clock.advance(PAST_THE_IP_WINDOW);
+    let form = |password: String| format!("email=root%40example.com&password={password}");
+
+    let (_, headers) = post_form(&rig, LOGIN, "", form(password())).await;
+    let pending = cookie_that_starts_with(&headers, PENDING).expect("the password step is done");
+    let code = format!("code={}", totp_code(&secret, clock.now()));
+    let (_, headers) = post_form(&rig, "/ui/mfa-challenge", &pending, code).await;
+    let browser = cookie_that_starts_with(&headers, "__Host-hearth_device_").expect("a cookie");
+
+    clock.advance(PAST_THE_IP_WINDOW);
+    for _ in 0..LOCKOUT_FAILURES {
+        let (status, _) = post_form(&rig, LOGIN, "", form(wrong_password())).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    clock.advance(PAST_THE_IP_WINDOW);
+    let (_, headers) = post_form(&rig, LOGIN, "", form(password())).await;
+    assert_eq!(cookie_that_starts_with(&headers, PENDING), None, "locked");
+    let (_, headers) = post_form(&rig, LOGIN, &browser, form(password())).await;
+    assert!(cookie_that_starts_with(&headers, PENDING).is_some());
 }

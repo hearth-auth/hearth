@@ -55,7 +55,7 @@ An attempt is **trusted** when all of these are true: the MAC verifies (constant
 
 An attempt is also untrusted while another trusted attempt for the same account runs or waits on this node. An attempt gives this place back while it waits for the CAPTCHA provider, and takes it again after the token is verified.
 
-An account has at most 10 trusted attempts that begin a password check in `failure_window_secs`, right and wrong passwords together (a constant; the count is in memory, per node and bounded like the deny list). Without these two limits, a number of ordinary accounts that sign in correctly in a loop could fill the trusted queue. Ten is far above what a person needs in 15 minutes.
+An account has at most 10 trusted attempts that begin a password check in 15 minutes, right and wrong passwords together (constants; the count is in memory, per node and bounded like the deny list). Without these two limits, a number of ordinary accounts that sign in correctly in a loop could fill the trusted queue. Ten is far above what a person needs in 15 minutes.
 
 The failure of an attempt is decided when the attempt ends. An attempt that began its password check and did not prove the password counts, also when the client went away. An attempt that never reached the check (shed by the gate, or challenged) does not count. With one attempt per account at a time, parallel guesses with one cookie cannot pass `max_failures`.
 
@@ -67,7 +67,7 @@ The cookie is issued in the one function that makes the cookies of a new browser
 
 The check needs no storage read and no user lookup. Thus it runs before the gate at almost no cost, and it is the same for known and unknown addresses.
 
-Each successful sign-in renews the cookie (new nonce, new `issued_at`). Wrong passwords on a trusted attempt count against the nonce. At `max_failures` inside `failure_window_secs`, the nonce goes on the deny list until it expires. The deny list is bounded (`deny_list_capacity`) and drops the cookies that expire first.
+Each successful sign-in renews the cookie (new nonce, new `issued_at`). Wrong passwords on a trusted attempt count against the nonce. At `max_failures`, the node denies the nonce until it expires. The count has no window: somebody who guesses slowly with a stolen cookie gets `max_failures` guesses in all, and a person who mistypes gets a new cookie with the next sign-in. The counts are bounded (`deny_list_capacity`) and drop the cookies that expire first.
 
 *Alternatives considered:*
 
@@ -139,9 +139,11 @@ Setting the nice value needs a system call. The identity layer must not contain 
 
 ### D6. The gate publishes a pressure signal
 
-The shared gate is **under pressure** while it shed at least one untrusted waiter in the last `pressure_window_secs` (default `10`). The gate exposes the state as a cheap atomic read and as the gauge `hearth_kdf_pressure` (`0` or `1`).
+The shared gate is **under pressure** while it shed at least one untrusted login-form attempt in the last `pressure_window_secs` (default `10`). The gate exposes the state as a cheap atomic read and as the gauge `hearth_kdf_pressure` (`0` or `1`).
 
 A-54 reads this state before the gate. Under pressure, an untrusted login-form attempt gets the A-16 challenge response when a CAPTCHA provider is configured. A solved CAPTCHA lets that one attempt continue. Without a provider, A-54 does nothing, and the gate sheds as before.
+
+A shed of another request that hashes, such as an introspection with a client secret, does not start the pressure: otherwise a few such requests could keep the challenge on for every new browser while no sign-in is refused. A challenge writes at most one audit event per realm in each window, because a challenged attempt costs the sender nothing and may not fill the audit log.
 
 A-54 covers the login form only. The JSON sign-in endpoints hash no password, so they add no load to the gate. The admin console's login uses the admin pool, so the pressure of the shared gate does not challenge it.
 
@@ -173,7 +175,7 @@ The new budgets in `performance-budgets` are graded by the live journeys (`loadt
 - [A stolen device cookie gives priority and avoids the account lockout for one account] → The attacker still needs the password. The cookie is `HttpOnly`, `Secure` and `__Host-`. Each nonce allows only `max_failures` wrong passwords before it is denied.
 - [A device cookie on a shared computer] → It helps the next person only for the same account, and only with that account's password. Sign-out does not remove it, because it carries no session. An operator can turn the guard off.
 - [A device cookie is a persistent identifier] → It is first-party, it is used only for sign-in security, and it holds no readable personal data. Privacy documentation must describe it.
-- [Untrusted attempts starve under constant trusted load] → Trusted volume can also come from accounts that an attacker owns. One account gets one trusted attempt at a time and 10 per `failure_window_secs` on each node. To keep a node that hashes 40 passwords per second busy with trusted attempts takes about 3,600 accounts. The pressure gauge and the shed counters show the condition.
+- [Untrusted attempts starve under constant trusted load] → Trusted volume can also come from accounts that an attacker owns. One account gets one trusted attempt at a time and 10 per 15 minutes on each node. To keep a node that hashes 40 passwords per second busy with trusted attempts takes about 3,600 accounts. The pressure gauge and the shed counters show the condition.
 - [The per-node deny list allows `max_failures` per nonce on each node] → This matches the per-node attempt trackers in `cluster-consistency`. A cluster of N nodes allows N × `max_failures` at most.
 - [The meaning of `hearth_kdf_compute_seconds` changes] → It is recorded in `CHANGELOG.md` under Changed. Hearth has no deployed dashboards.
 - [Nice has less effect when other processes on the host also use CPU] → The budgets are measured on a dedicated node. The setting is documented as a priority between Hearth's own threads.

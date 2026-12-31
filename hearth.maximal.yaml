@@ -204,7 +204,6 @@ security:
     enabled: true
     ttl_days: 90
     max_failures: 5                         # wrong passwords per cookie
-    failure_window_secs: 900
     deny_list_capacity: 100000              # per node
   adaptive_backoff:
     durations: ["1m", "5m", "30m", "24h"]   # nth offence -> nth duration

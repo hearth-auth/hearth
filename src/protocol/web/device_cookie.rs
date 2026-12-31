@@ -22,6 +22,7 @@ const SIGNED_LEN: usize = 1 + TAG_LEN + size_of::<i64>() + TAG_LEN;
 const DAY_SECS: u64 = 86_400;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_CHECKS_PER_ACCOUNT: usize = 10;
+const CHECKS_WINDOW: Duration = Duration::from_secs(900);
 
 type Tag = [u8; TAG_LEN];
 
@@ -94,21 +95,10 @@ fn cookie_name(realm_id: &RealmId) -> String {
     format!("__Host-hearth_device_{}", realm_id.as_uuid().as_simple())
 }
 
-type Times = ExpiringMap<Tag, Vec<i64>, i64>;
-
-fn count(times: &mut Times, tag: Tag, at: i64, window: Duration) -> usize {
-    times.upsert(tag, at, Vec::new, |times| {
-        times.retain(|earlier| earlier.plus(window) > at);
-        times.push(at);
-        (times.len(), at.plus(window))
-    })
-}
-
 struct Devices {
     trying: HashSet<Tag>,
-    checks: Times,
-    failures: Times,
-    denied: ExpiringMap<Tag, (), i64>,
+    checks: ExpiringMap<Tag, Vec<i64>, i64>,
+    failures: ExpiringMap<Tag, usize, i64>,
 }
 
 pub struct DeviceCookies {
@@ -126,13 +116,8 @@ impl DeviceCookies {
                 trying: HashSet::new(),
                 checks: ExpiringMap::new(capacity, SWEEP_INTERVAL),
                 failures: ExpiringMap::new(capacity, SWEEP_INTERVAL),
-                denied: ExpiringMap::new(capacity, SWEEP_INTERVAL),
             }),
         }
-    }
-
-    fn window(&self) -> Duration {
-        Duration::from_secs(self.config.failure_window_secs)
     }
 
     fn ttl_secs(&self) -> u64 {
@@ -187,11 +172,12 @@ impl DeviceCookies {
         }
         let mut devices = self.devices.lock_unpoisoned();
         let checks = devices.checks.get(&account).map_or(0, |checks| {
-            let recent = |at: &&i64| at.plus(self.window()) > now;
+            let recent = |at: &&i64| at.plus(CHECKS_WINDOW) > now;
             checks.iter().filter(recent).count()
         });
+        let failures = devices.failures.get(&cookie.nonce).copied().unwrap_or(0);
         if checks >= MAX_CHECKS_PER_ACCOUNT
-            || devices.denied.get(&cookie.nonce).is_some()
+            || failures >= self.config.max_failures
             || !devices.trying.insert(account)
         {
             return None;
@@ -214,19 +200,23 @@ impl DeviceCookies {
         if !attempt.began {
             return;
         }
-        let window = self.window();
-        count(&mut devices.checks, attempt.account, attempt.at, window);
-        if attempt.proved {
-            return;
-        }
-        let failures = count(&mut devices.failures, attempt.nonce, attempt.at, window);
-        if failures >= self.config.max_failures {
-            devices.failures.remove(&attempt.nonce);
-            devices.denied.upsert(
+        let at = attempt.at;
+        devices
+            .checks
+            .upsert(attempt.account, at, Vec::new, |checks| {
+                checks.retain(|earlier| earlier.plus(CHECKS_WINDOW) > at);
+                checks.push(at);
+                ((), at.plus(CHECKS_WINDOW))
+            });
+        if !attempt.proved {
+            devices.failures.upsert(
                 attempt.nonce,
-                attempt.at,
-                || (),
-                |()| ((), attempt.expires_at),
+                at,
+                || 0,
+                |failures| {
+                    *failures += 1;
+                    ((), attempt.expires_at)
+                },
             );
         }
     }
@@ -456,7 +446,7 @@ mod tests {
 
     #[test]
     fn an_account_has_ten_trusted_password_checks_in_a_window() {
-        let rig = rig("{ failure_window_secs: 100 }");
+        let rig = rig("{}");
         let bob = "bob@example.com";
         let bobs = rig.value(bob, START);
         for i in 0..20 {
@@ -473,25 +463,26 @@ mod tests {
             attempt.proved();
         }
         let value = rig.value(ANN, START);
-        assert!(!rig.is_trusted(&value, START + 99 * SEC), "ten are used");
-        assert!(rig.trust(&bobs, bob, START + 99 * SEC).is_some());
-        assert!(rig.is_trusted(&value, START + 100 * SEC), "one is free");
+        assert!(!rig.is_trusted(&value, START + 899 * SEC), "ten are used");
+        assert!(rig.trust(&bobs, bob, START + 899 * SEC).is_some());
+        assert!(rig.is_trusted(&value, START + 900 * SEC), "one is free");
     }
 
     #[test]
-    fn failures_count_inside_any_window_of_the_configured_length() {
-        let rig = rig("{ max_failures: 3, failure_window_secs: 100 }");
+    fn slow_failures_of_a_cookie_add_up() {
+        let rig = rig("{ max_failures: 5 }");
         let value = rig.value(ANN, START);
-        for secs in [0, 99, 100, 199, 200] {
-            rig.fail(&value, START + secs * SEC);
+        for day in 0..5 {
+            rig.fail(&value, START + day * DAY);
         }
-        rig.fail(&value, START + 201 * SEC);
-        assert!(!rig.is_trusted(&value, START + 202 * SEC));
+        assert!(!rig.is_trusted(&value, START + 6 * DAY));
+        let renewed = rig.value(ANN, START + 6 * DAY);
+        assert!(rig.is_trusted(&renewed, START + 6 * DAY));
     }
 
     #[test]
     fn a_denied_cookie_stays_denied_until_it_expires() {
-        let rig = rig("{ ttl_days: 2, max_failures: 1, failure_window_secs: 1 }");
+        let rig = rig("{ ttl_days: 2, max_failures: 1 }");
         let value = rig.value(ANN, START);
         rig.fail(&value, START + SEC);
         for i in 0..2_000 {
@@ -502,7 +493,11 @@ mod tests {
         let fresh = rig.value(ANN, START + 2 * DAY + 61 * SEC);
         rig.fail(&fresh, START + 2 * DAY + 61 * SEC);
         let devices = rig.cookies.devices.lock_unpoisoned();
-        assert_eq!(devices.denied.len(), 2_001, "only the expired one is gone");
+        assert_eq!(
+            devices.failures.len(),
+            2_001,
+            "only the expired one is gone"
+        );
     }
 
     #[test]
@@ -514,7 +509,7 @@ mod tests {
         for value in &values {
             rig.fail(value, START + SEC);
         }
-        assert_eq!(rig.cookies.devices.lock_unpoisoned().denied.len(), 8);
+        assert_eq!(rig.cookies.devices.lock_unpoisoned().failures.len(), 8);
         assert!(rig.is_trusted(&values[0], START + SEC));
         for value in &values[1..] {
             assert!(!rig.is_trusted(value, START + SEC));

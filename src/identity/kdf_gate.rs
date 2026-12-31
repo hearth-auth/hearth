@@ -173,15 +173,21 @@ impl KdfGate {
         &self,
         work: impl std::future::Future<Output = T>,
     ) -> Result<T, KdfGateError> {
-        self.admitted_as(KdfClass::Untrusted, work).await
+        let class = KdfClass::Untrusted;
+        let slot = self.acquire(class).await?;
+        Ok(self.scoped(class, slot, None, work).await)
     }
 
-    pub async fn admitted_as<T>(
+    pub async fn admitted_to_sign_in<T>(
         &self,
         class: KdfClass,
         work: impl std::future::Future<Output = T>,
     ) -> Result<T, KdfGateError> {
-        let slot = self.acquire(class).await?;
+        let slot = self.acquire(class).await.inspect_err(|_| {
+            if class == KdfClass::Untrusted {
+                self.pressure.starts(Instant::now());
+            }
+        })?;
         Ok(self.scoped(class, slot, None, work).await)
     }
 
@@ -238,7 +244,7 @@ impl KdfGate {
             return Ok(work());
         }
         let Some(slot) = self.slots.try_take() else {
-            return Err(self.shed(KdfClass::Untrusted));
+            return Err(self.refused());
         };
         crate::metrics::metrics()
             .kdf_queue_wait_seconds
@@ -269,7 +275,7 @@ impl KdfGate {
         };
         let turn = self.slots.wait_as_task(class);
         let Ok(Ok(slot)) = tokio::time::timeout(limit, turn).await else {
-            return Err(self.shed(class));
+            return Err(self.refused());
         };
         self.admitted_after(class, wait_start);
         Ok(slot)
@@ -279,7 +285,7 @@ impl KdfGate {
         let wait_start = Instant::now();
         let turn = self.slots.wait_as_thread(class);
         let Ok(slot) = turn.recv_timeout(MAX_WAIT_TO_GO_ON) else {
-            return Err(self.shed(class));
+            return Err(self.refused());
         };
         self.admitted_after(class, wait_start);
         Ok(slot)
@@ -293,13 +299,6 @@ impl KdfGate {
         if class == KdfClass::Trusted && self.pool == Pool::Shared {
             metrics.kdf_trusted_admitted_total.inc();
         }
-    }
-
-    fn shed(&self, class: KdfClass) -> KdfGateError {
-        if class == KdfClass::Untrusted {
-            self.pressure.starts(Instant::now());
-        }
-        self.refused()
     }
 
     fn refused(&self) -> KdfGateError {

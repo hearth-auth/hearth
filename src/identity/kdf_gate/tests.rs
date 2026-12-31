@@ -376,7 +376,7 @@ mod classes {
         let mut join = |class: KdfClass, name: &'static str| {
             let (gate, order) = (gate.clone(), order.clone());
             waiting.push(tokio::spawn(async move {
-                gate.admitted_as(class, async { order.send(name).expect("send") })
+                gate.admitted_to_sign_in(class, async { order.send(name).expect("send") })
                     .await
                     .expect("admitted");
             }));
@@ -413,7 +413,11 @@ mod classes {
         let held = gate.admit().await.expect("a free permit");
         let trusted = tokio::spawn({
             let gate = gate.clone();
-            async move { gate.admitted_as(KdfClass::Trusted, async {}).await.is_ok() }
+            async move {
+                gate.admitted_to_sign_in(KdfClass::Trusted, async {})
+                    .await
+                    .is_ok()
+            }
         });
         queued(&gate, 1, 0).await;
         for _ in 0..3 {
@@ -433,7 +437,7 @@ mod classes {
         let held = gate.admit().await.expect("a free permit");
         for class in [KdfClass::Untrusted, KdfClass::Trusted] {
             for _ in 0..20 {
-                let shed = gate.admitted_as(class, async {}).await;
+                let shed = gate.admitted_to_sign_in(class, async {}).await;
                 assert!(matches!(shed, Err(KdfGateError::Overloaded { .. })));
             }
         }
@@ -448,7 +452,11 @@ mod classes {
         let held = gate.admit().await.expect("a free permit");
         let trusted = tokio::spawn({
             let gate = gate.clone();
-            async move { gate.admitted_as(KdfClass::Trusted, async {}).await.is_ok() }
+            async move {
+                gate.admitted_to_sign_in(KdfClass::Trusted, async {})
+                    .await
+                    .is_ok()
+            }
         });
         queued(&gate, 1, 0).await;
         for _ in 0..50 {
@@ -480,7 +488,7 @@ mod pressure {
     }
 
     #[tokio::test]
-    async fn only_an_untrusted_shed_puts_the_gate_under_pressure() {
+    async fn only_an_untrusted_shed_sign_in_puts_the_gate_under_pressure() {
         let gate = KdfGate::new(KdfGateConfig {
             max_in_flight: 1,
             max_queue_wait: Duration::from_millis(5),
@@ -488,10 +496,15 @@ mod pressure {
             ..KdfGateConfig::default()
         });
         let _held = gate.admit().await.expect("a free permit");
-        let shed = gate.admitted_as(KdfClass::Trusted, async {}).await;
+        let shed = gate.admitted_to_sign_in(KdfClass::Trusted, async {}).await;
         assert!(matches!(shed, Err(KdfGateError::Overloaded { .. })));
         assert!(!gate.under_pressure());
         let shed = gate.admitted(async {}).await;
+        assert!(matches!(shed, Err(KdfGateError::Overloaded { .. })));
+        assert!(!gate.under_pressure());
+        let shed = gate
+            .admitted_to_sign_in(KdfClass::Untrusted, async {})
+            .await;
         assert!(matches!(shed, Err(KdfGateError::Overloaded { .. })));
         assert!(gate.under_pressure());
     }

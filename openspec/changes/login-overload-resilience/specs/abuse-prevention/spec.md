@@ -49,25 +49,26 @@ A trusted attempt SHALL get these treatments:
 - The per-account lockout of `login_per_account` SHALL NOT refuse it, unless the account's current password was set after the cookie was issued.
 - A-54 SHALL NOT challenge it.
 
+The admin console's login form SHALL treat a device cookie of the system realm the same way for the lockout. Its attempts use the admin gate, which has one class.
+
 All other guards SHALL apply to a trusted attempt as to an untrusted one.
 
 At most one trusted attempt per account SHALL run or wait on a node at a time. While it does, every other attempt for that account SHALL be untrusted, also with a valid device cookie. An attempt that waits for the CAPTCHA provider (A-3 or A-16) SHALL NOT hold this place.
 
-An account SHALL have at most 10 trusted attempts per node that begin a password check inside `failure_window_secs`, right and wrong passwords together. Further attempts for that account SHALL be untrusted. An attempt that the gate sheds, or that a challenge stops, SHALL NOT count.
+An account SHALL have at most 10 trusted attempts per node that begin a password check inside 15 minutes, right and wrong passwords together. Further attempts for that account SHALL be untrusted. An attempt that the gate sheds, or that a challenge stops, SHALL NOT count.
 
 When the account's current password was set after the cookie was issued, the attempt SHALL be checked and counted by `login_per_account` as an untrusted attempt is. The server SHALL decide this after the attempt passed the admission gate. An upgrade of the stored hash does not set a new password.
 
 In every other case a trusted attempt SHALL NOT change the count of `login_per_account`: a wrong password does not add to it, and a right password does not clear it. A wrong password on a trusted attempt SHALL still write the `login_failed` audit event.
 
-A wrong password on a trusted attempt SHALL count as a failure of that device cookie. When one device cookie reaches `max_failures` failures inside `failure_window_secs`, the node SHALL deny that cookie until it expires. A denied cookie SHALL make its attempts untrusted. The deny list SHALL hold at most `deny_list_capacity` entries and SHALL drop the cookies that expire first. Each successful sign-in SHALL replace the cookie with a new one.
+A wrong password on a trusted attempt SHALL count as a failure of that device cookie. When one device cookie reaches `max_failures` failures in its lifetime, however slowly, the node SHALL deny that cookie until it expires. A denied cookie SHALL make its attempts untrusted. A node SHALL remember the failures of at most `deny_list_capacity` cookies and SHALL drop the cookies that expire first. Each successful sign-in SHALL replace the cookie with a new one.
 
 | Key (`security.device_cookies.*`) | Default | Meaning |
 |-----|---------|---------|
 | `enabled` | `true` | Whether device cookies are issued and checked |
 | `ttl_days` | `90` | Lifetime of one device cookie |
 | `max_failures` | `5` | Wrong passwords per device cookie before it is denied |
-| `failure_window_secs` | `900` | Window for counting those failures |
-| `deny_list_capacity` | `100000` | Maximum denied cookies held per node |
+| `deny_list_capacity` | `100000` | Cookies with wrong passwords that a node remembers |
 
 #### Scenario: A completed sign-in sets the cookie
 - **WHEN** a user completes a sign-in on the hosted login page
@@ -89,6 +90,11 @@ A wrong password on a trusted attempt SHALL count as a failure of that device co
 - **AND** the owner signs in
 - **AND** the lockout stays in force for attempts without a valid device cookie
 
+#### Scenario: An operator signs in while an attacker locks the admin login
+- **WHEN** an attacker without a device cookie locks an operator's account on the admin console's login form
+- **AND** the operator submits the correct password there from a browser that holds a valid device cookie for that account
+- **THEN** the lockout does not refuse the operator's attempt, and the second factor is still required
+
 #### Scenario: A cookie for another account does not help
 - **WHEN** an attempt carries a valid device cookie that is bound to a different identifier than the one submitted
 - **THEN** the attempt is untrusted
@@ -99,7 +105,7 @@ A wrong password on a trusted attempt SHALL count as a failure of that device co
 - **THEN** the attempt is untrusted
 
 #### Scenario: A stolen cookie is limited
-- **WHEN** attempts that carry one device cookie submit `max_failures` wrong passwords inside `failure_window_secs`
+- **WHEN** attempts that carry one device cookie submit `max_failures` wrong passwords, also over several days
 - **THEN** later attempts with that cookie are untrusted on that node until the cookie expires
 
 #### Scenario: One trusted attempt per account at a time
@@ -108,7 +114,7 @@ A wrong password on a trusted attempt SHALL count as a failure of that device co
 - **THEN** the second attempt is untrusted
 
 #### Scenario: Correct sign-ins cannot fill the trusted queue
-- **WHEN** 10 trusted attempts for one account began a password check inside `failure_window_secs`
+- **WHEN** 10 trusted attempts for one account began a password check inside 15 minutes
 - **THEN** the next attempt for that account is untrusted, also with a valid device cookie
 - **AND** an attempt after the window is trusted again
 
@@ -139,7 +145,7 @@ A wrong password on a trusted attempt SHALL count as a failure of that device co
 ### Requirement: A-54 Challenge under KDF pressure
 While the shared KDF admission gate is under pressure (see `credential-hashing`), the server SHALL challenge every untrusted login-form attempt before it takes a permit. The challenge SHALL be answered as the A-16 table says for a configured provider. A trusted attempt (see A-53) SHALL NOT be challenged by this guard. The admin console's login form and the JSON sign-in endpoints SHALL NOT be challenged by this guard. A challenge by this guard SHALL NOT count as an A-16 failure; a token that the provider rejects SHALL. A token that the provider verifies SHALL let that one attempt continue to the admission gate. It SHALL NOT clear the pressure state. When no CAPTCHA provider is configured, this guard SHALL allow every attempt.
 
-Every challenge by this guard SHALL write an `AbuseDetected` audit event with metadata `ip`, `username`, `guard: "a54"` and `surface: "ui"`. At most one event SHALL be written per IP and username in each pressure window.
+Every challenge by this guard SHALL write an `AbuseDetected` audit event with metadata `ip`, `username`, `guard: "a54"` and `surface: "ui"`. At most one event SHALL be written per realm in each pressure window; it names the IP and the username of the first challenge.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
@@ -151,6 +157,10 @@ Every challenge by this guard SHALL write an `AbuseDetected` audit event with me
 - **THEN** the response is the login page with the provider's widget at `<!-- captcha-widget-slot -->`
 - **AND** no Argon2 work is done for the attempt
 - **AND** an `AbuseDetected` audit event with `guard: "a54"` is written
+
+#### Scenario: Many challenges write one event
+- **WHEN** challenged attempts arrive in one pressure window from many addresses with many usernames
+- **THEN** one `AbuseDetected` event with `guard: "a54"` is written for the realm
 
 #### Scenario: A solved challenge continues
 - **WHEN** the gate is under pressure and an untrusted attempt carries a CAPTCHA token that the provider verifies

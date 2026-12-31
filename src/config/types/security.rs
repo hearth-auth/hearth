@@ -404,7 +404,6 @@ pub struct DeviceCookiesYaml {
     pub enabled: bool,
     pub ttl_days: u32,
     pub max_failures: usize,
-    pub failure_window_secs: u64,
     pub deny_list_capacity: usize,
 }
 
@@ -414,7 +413,6 @@ impl Default for DeviceCookiesYaml {
             enabled: true,
             ttl_days: 90,
             max_failures: 5,
-            failure_window_secs: 900,
             deny_list_capacity: 100_000,
         }
     }

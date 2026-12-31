@@ -599,7 +599,7 @@ async fn login_submit_gated(
     let gated = if is_admin {
         admin_gate().admitted(finish).await
     } else {
-        gate().admitted_as(class, finish).await
+        gate().admitted_to_sign_in(class, finish).await
     };
     match gated {
         Ok(response) => {
