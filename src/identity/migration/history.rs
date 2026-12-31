@@ -67,6 +67,8 @@ impl MigrationHistoryRecord {
     }
 }
 
+const KEPT_RUNS: usize = 20;
+
 pub(crate) fn record_round(
     storage: &dyn StorageEngine,
     (source, destination): (&str, &str),
@@ -75,14 +77,26 @@ pub(crate) fn record_round(
     now: Timestamp,
 ) -> Result<(), StorageError> {
     let kind = if opts.move_semantics { "move" } else { "copy" };
-    let key = keys::config_migration_history_key(&format!("{source}:{destination}:{kind}"));
-    let earlier = if opts.after.is_some() {
-        storage.get(&keys::system_realm_id(), &key)?
-    } else {
-        None
-    };
+    let runs = format!("{source}:{destination}:{kind}:");
+    let prefix = keys::config_migration_history_key(&runs);
+    let mut stored = storage.scan(
+        &keys::system_realm_id(),
+        &prefix,
+        &keys::prefix_end(&prefix),
+    )?;
+    let earlier = opts.after.as_ref().and_then(|_| stored.pop());
+    let too_old: Vec<Vec<u8>> = stored
+        .iter()
+        .rev()
+        .skip(KEPT_RUNS - 1)
+        .map(|row| row.key.clone())
+        .collect();
+    let key = earlier.as_ref().map_or_else(
+        || keys::config_migration_history_key(&format!("{runs}{:020}", now.as_micros())),
+        |row| row.key.clone(),
+    );
     let mut record = earlier
-        .and_then(|row| serde_json::from_slice(&row).ok())
+        .and_then(|row| serde_json::from_slice(&row.value).ok())
         .unwrap_or_else(|| MigrationHistoryRecord {
             source_slug: source.to_string(),
             destination_slug: destination.to_string(),
@@ -110,7 +124,7 @@ pub(crate) fn record_round(
     let Ok(row) = serde_json::to_vec(&record) else {
         return Ok(());
     };
-    storage.put(&keys::system_realm_id(), &key, &row)
+    storage.write_batch(&keys::system_realm_id(), &[(key, row)], &too_old)
 }
 
 pub(crate) fn load(
@@ -124,6 +138,7 @@ pub(crate) fn load(
     )?;
     let mut records: Vec<MigrationHistoryRecord> = rows
         .iter()
+        .rev()
         .filter_map(|row| serde_json::from_slice(&row.value).ok())
         .collect();
     records.sort_by(|a, b| b.completed_at.cmp(&a.completed_at));
