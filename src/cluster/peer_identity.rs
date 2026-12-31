@@ -428,7 +428,7 @@ impl rustls::client::danger::ServerCertVerifier for NodeIdServerVerifier {
 pub(crate) mod test_pki {
     pub(crate) struct TestCa {
         cert: rcgen::Certificate,
-        key: rcgen::KeyPair,
+        issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
     }
 
     pub(crate) struct TestLeaf {
@@ -444,7 +444,10 @@ pub(crate) mod test_pki {
             params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
             let key = rcgen::KeyPair::generate().expect("ca key");
             let cert = params.self_signed(&key).expect("ca cert");
-            Self { cert, key }
+            Self {
+                cert,
+                issuer: rcgen::Issuer::new(params, key),
+            }
         }
 
         pub(crate) fn pem(&self) -> String {
@@ -459,13 +462,11 @@ pub(crate) mod test_pki {
             .expect("leaf params");
             for uri in uris {
                 params.subject_alt_names.push(rcgen::SanType::URI(
-                    rcgen::Ia5String::try_from(uri.as_str()).expect("ia5 uri"),
+                    rcgen::string::Ia5String::try_from(uri.as_str()).expect("ia5 uri"),
                 ));
             }
             let key = rcgen::KeyPair::generate().expect("leaf key");
-            let cert = params
-                .signed_by(&key, &self.cert, &self.key)
-                .expect("leaf cert");
+            let cert = params.signed_by(&key, &self.issuer).expect("leaf cert");
             TestLeaf {
                 cert_pem: cert.pem(),
                 key_pem: key.serialize_pem(),

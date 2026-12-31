@@ -68,17 +68,19 @@ fn write_certs(dir: &Path) -> String {
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let ca_key = rcgen::KeyPair::generate().expect("ca key");
     let ca = ca_params.self_signed(&ca_key).expect("ca cert");
+    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
     let leaf = |name: &str, node: Option<u64>| {
         let mut params =
             rcgen::CertificateParams::new(vec!["localhost".into(), "127.0.0.1".into()])
                 .expect("leaf params");
         if let Some(node) = node {
             params.subject_alt_names.push(rcgen::SanType::URI(
-                rcgen::Ia5String::try_from(format!("urn:hearth:node:{node}")).expect("node uri"),
+                rcgen::string::Ia5String::try_from(format!("urn:hearth:node:{node}"))
+                    .expect("node uri"),
             ));
         }
         let key = rcgen::KeyPair::generate().expect("leaf key");
-        let cert = params.signed_by(&key, &ca, &ca_key).expect("leaf cert");
+        let cert = params.signed_by(&key, &issuer).expect("leaf cert");
         std::fs::write(dir.join(format!("{name}.crt")), cert.pem()).expect("write leaf");
         std::fs::write(dir.join(format!("{name}.key")), key.serialize_pem()).expect("write key");
     };

@@ -78,13 +78,13 @@ pbkdf2 = { version = "0.12", default-features = false }
 # the default heapless features to keep the crate out of the dependency graph.
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-quick-xml = "0.41"
+quick-xml = "0.43"
 # rcgen with the `aws_lc_rs` backend provides RSA key generation — RSA-2048
 # for SAML, RSA-3072 for RS256 ID tokens. This replaces the `rsa` crate, which has no patched version for
 # RUSTSEC-2023-0071 (Marvin Attack). `zeroize` (no new crate: `zeroize` is
 # already a direct dependency) lets the ID-token key generator scrub rcgen's
 # internal copy of the PKCS#8 private key.
-rcgen = { version = "0.13", default-features = false, features = ["crypto", "aws_lc_rs", "pem", "zeroize"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem", "zeroize"] }
 hex = "0.4"
 sha2 = "0.10"
 subtle = "2"
@@ -153,7 +153,7 @@ form_urlencoded = "1.2.2"
 prometheus = { version = "0.14", default-features = false, features = ["process"] }
 tar = "0.4"
 zstd = "0.14"
-rpassword = "7"
+rpassword = "8"
 secrecy = { version = "0.8", features = ["alloc"] }
 
 # The binary's allocator (#445). jemalloc does not support MSVC; the Windows

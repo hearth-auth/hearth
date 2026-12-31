@@ -23,7 +23,7 @@ pub fn sanitize_svg(input: &str) -> String {
             Event::Eof => break,
 
             Event::Start(ref start) => {
-                let lname = local_name_lower(start.local_name().as_ref());
+                let lname = start.local_name().as_ref().to_ascii_lowercase();
                 if SVG_BLOCKED_ELEMENTS.contains(&lname.as_str()) || skip_depth > 0 {
                     skip_depth = skip_depth.saturating_add(1);
                 } else {
@@ -41,7 +41,7 @@ pub fn sanitize_svg(input: &str) -> String {
             }
 
             Event::Empty(ref start) => {
-                let lname = local_name_lower(start.local_name().as_ref());
+                let lname = start.local_name().as_ref().to_ascii_lowercase();
                 if skip_depth == 0 && !SVG_BLOCKED_ELEMENTS.contains(&lname.as_str()) {
                     let filtered = filter_svg_attrs(start);
                     let _ = writer.write_event(Event::Empty(filtered));
@@ -61,42 +61,29 @@ pub fn sanitize_svg(input: &str) -> String {
     String::from_utf8(out.into_inner()).unwrap_or_default()
 }
 
-fn local_name_lower(raw: &[u8]) -> String {
-    std::str::from_utf8(raw).unwrap_or("").to_ascii_lowercase()
-}
-
 fn filter_svg_attrs(
     start: &quick_xml::events::BytesStart<'_>,
 ) -> quick_xml::events::BytesStart<'static> {
-    let name_bytes = start.name();
-    let qname = std::str::from_utf8(name_bytes.as_ref()).unwrap_or("unknown");
-    let mut new = quick_xml::events::BytesStart::new(qname.to_string());
+    let mut new = quick_xml::events::BytesStart::new(start.name().as_ref().to_string());
 
     for attr_result in start.attributes() {
         let Ok(attr) = attr_result else { continue };
 
-        let key_str = std::str::from_utf8(attr.key.as_ref()).unwrap_or("");
-        let key_lower = key_str.to_ascii_lowercase();
+        let key_lower = attr.key.as_ref().to_ascii_lowercase();
 
         if key_lower.starts_with("on") {
             continue;
         }
 
-        if key_lower == "href" || key_lower == "xlink:href" {
-            let value = std::str::from_utf8(attr.value.as_ref()).unwrap_or("");
-            if !is_safe_svg_href(value) {
-                continue;
-            }
+        if (key_lower == "href" || key_lower == "xlink:href") && !is_safe_svg_href(&attr.value) {
+            continue;
         }
 
-        if key_lower == "style" {
-            let value = std::str::from_utf8(attr.value.as_ref()).unwrap_or("");
-            if has_dangerous_css(value) {
-                continue;
-            }
+        if key_lower == "style" && has_dangerous_css(&attr.value) {
+            continue;
         }
 
-        new.push_attribute((attr.key.as_ref(), attr.value.as_ref()));
+        new.push_attribute(attr);
     }
 
     new

@@ -90,7 +90,7 @@ impl NsScope {
         self.open();
         for a in e.attributes().with_checks(false) {
             let a = a.map_err(|err| parse_err(format!("bad attribute: {err}")))?;
-            if let Some(prefix) = declared_prefix(a.key.as_ref()) {
+            if let Some(prefix) = declared_prefix(a.key.as_ref().as_bytes()) {
                 self.declare(prefix, unescape_attr_value(&a)?.into_bytes())?;
             }
         }
@@ -104,7 +104,7 @@ impl NsScope {
     }
 
     fn is(&self, e: &BytesStart<'_>, namespace_uri: &str, local: &str) -> bool {
-        e.local_name().as_ref() == local.as_bytes()
+        e.local_name().as_ref() == local
             && element_namespace(self, e) == Some(namespace_uri.as_bytes())
     }
 }
@@ -124,9 +124,16 @@ pub(super) fn prefix_of(qname: &[u8]) -> &[u8] {
         .map_or(&[], |colon| &qname[..colon])
 }
 
+pub(super) fn local_part_of(qname: &[u8]) -> &[u8] {
+    qname
+        .iter()
+        .position(|&b| b == b':')
+        .map_or(qname, |colon| &qname[colon + 1..])
+}
+
 fn element_namespace<'s>(scope: &'s NsScope, e: &BytesStart<'_>) -> Option<&'s [u8]> {
     scope
-        .get(prefix_of(e.name().as_ref()))
+        .get(prefix_of(e.name().as_ref().as_bytes()))
         .filter(|uri| !uri.is_empty())
 }
 
@@ -139,7 +146,7 @@ pub struct ElementRef<'a> {
 impl ElementRef<'_> {
     #[must_use]
     pub fn is(&self, namespace_uri: &str, local: &str) -> bool {
-        self.start.local_name().as_ref() == local.as_bytes()
+        self.start.local_name().as_ref() == local
             && self.namespace == Some(namespace_uri.as_bytes())
     }
 
@@ -150,13 +157,13 @@ impl ElementRef<'_> {
 
     #[must_use]
     pub fn local_name(&self) -> &[u8] {
-        self.start.local_name().into_inner()
+        self.start.local_name().into_inner().as_bytes()
     }
 }
 
 pub fn attr(start: &BytesStart<'_>, name: &str) -> Option<String> {
     for a in start.attributes().with_checks(false).flatten() {
-        if a.key.as_ref() == name.as_bytes() {
+        if a.key.as_ref() == name {
             if let Ok(v) = unescape_attr_value(&a) {
                 return Some(v);
             }
@@ -166,7 +173,7 @@ pub fn attr(start: &BytesStart<'_>, name: &str) -> Option<String> {
 }
 
 pub fn unescape_text<'a>(t: &BytesText<'a>) -> Result<Cow<'a, str>, quick_xml::Error> {
-    match t.xml10_content()? {
+    match t.xml10_content() {
         Cow::Borrowed(s) => Ok(unescape(s)?),
         Cow::Owned(s) => Ok(Cow::Owned(unescape(&s)?.into_owned())),
     }
@@ -179,18 +186,14 @@ pub fn resolve_entity_ref(r: &BytesRef<'_>) -> Result<String, IdentityError> {
     {
         return Ok(c.to_string());
     }
-    let name = r
-        .decode()
-        .map_err(|e| parse_err(format!("bad entity reference: {e}")))?;
-    resolve_predefined_entity(&name)
+    let name: &str = r;
+    resolve_predefined_entity(name)
         .map(str::to_owned)
         .ok_or_else(|| parse_err(format!("disallowed XML entity reference: &{name};")))
 }
 
 pub fn unescape_attr_value(a: &Attribute<'_>) -> Result<String, IdentityError> {
-    let raw = std::str::from_utf8(a.value.as_ref())
-        .map_err(|e| parse_err(format!("attribute value not UTF-8: {e}")))?;
-    Ok(unescape(raw)
+    Ok(unescape(&a.value)
         .map_err(|e| parse_err(format!("bad attribute value: {e}")))?
         .into_owned())
 }
@@ -547,11 +550,11 @@ impl Element {
         let mut attributes = Vec::new();
         for a in e.attributes() {
             let a = a.map_err(|err| parse_err(format!("bad attribute: {err}")))?;
-            attributes.push((a.key.as_ref().to_vec(), unescape_attr_value(&a)?));
+            attributes.push((a.key.as_ref().as_bytes().to_vec(), unescape_attr_value(&a)?));
         }
         Ok(Self {
             namespace: element_namespace(scope, e).map(<[u8]>::to_vec),
-            local_name: e.local_name().as_ref().to_vec(),
+            local_name: e.local_name().as_ref().as_bytes().to_vec(),
             attributes,
             children: Vec::new(),
             text: String::new(),
@@ -654,7 +657,7 @@ pub fn child_elements(
                 if depth == 2 {
                     children.push(ChildElement {
                         namespace: element_namespace(&scope, e).map(<[u8]>::to_vec),
-                        local_name: e.local_name().as_ref().to_vec(),
+                        local_name: e.local_name().as_ref().as_bytes().to_vec(),
                         range: (pos_before, pos_before),
                         text: String::new(),
                     });
@@ -665,7 +668,7 @@ pub fn child_elements(
                 if depth + 1 == 2 {
                     children.push(ChildElement {
                         namespace: element_namespace(&scope, e).map(<[u8]>::to_vec),
-                        local_name: e.local_name().as_ref().to_vec(),
+                        local_name: e.local_name().as_ref().as_bytes().to_vec(),
                         range: (pos_before, byte_offset(&reader)),
                         text: String::new(),
                     });
@@ -805,9 +808,7 @@ where
             }
             Ok(Event::CData(ref c)) => {
                 if skipping.is_none() {
-                    let text = std::str::from_utf8(c.as_ref())
-                        .map_err(|e| parse_err(format!("CDATA not UTF-8: {e}")))?;
-                    visit(XmlStep::Text { text, depth })?;
+                    visit(XmlStep::Text { text: c, depth })?;
                 }
             }
             Ok(Event::DocType(_)) => {

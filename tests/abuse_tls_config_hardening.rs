@@ -17,7 +17,7 @@ fn generate_server_cert(dir: &Path) -> (PathBuf, PathBuf) {
     (cert_path, key_path)
 }
 
-fn generate_ca(dir: &Path) -> (PathBuf, rcgen::KeyPair, rcgen::Certificate) {
+fn generate_ca(dir: &Path) -> (PathBuf, rcgen::Issuer<'static, rcgen::KeyPair>) {
     let key_pair = rcgen::KeyPair::generate().expect("ca keygen");
     let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -25,10 +25,10 @@ fn generate_ca(dir: &Path) -> (PathBuf, rcgen::KeyPair, rcgen::Certificate) {
 
     let ca_path = dir.join("ca.pem");
     fs::write(&ca_path, cert.pem()).expect("write ca");
-    (ca_path, key_pair, cert)
+    (ca_path, rcgen::Issuer::new(params, key_pair))
 }
 
-fn generate_crl(dir: &Path, ca_cert: &rcgen::Certificate, ca_key: &rcgen::KeyPair) -> PathBuf {
+fn generate_crl(dir: &Path, issuer: &rcgen::Issuer<'static, rcgen::KeyPair>) -> PathBuf {
     use rcgen::{CertificateRevocationListParams, KeyIdMethod, SerialNumber};
     use time::{Duration, OffsetDateTime};
 
@@ -43,7 +43,7 @@ fn generate_crl(dir: &Path, ca_cert: &rcgen::Certificate, ca_key: &rcgen::KeyPai
         revoked_certs: vec![],
         key_identifier_method: KeyIdMethod::Sha256,
     };
-    let crl = crl_params.signed_by(ca_cert, ca_key).expect("sign crl");
+    let crl = crl_params.signed_by(issuer).expect("sign crl");
     let crl_pem = crl.pem().expect("crl pem");
 
     let crl_path = dir.join("client-ca.crl.pem");
@@ -115,9 +115,9 @@ fn a44_load_crls_non_crl_pem_errors() {
 #[test]
 fn a44_load_crls_valid_file_succeeds() {
     let dir = TempDir::new().expect("tempdir");
-    let (ca_path, ca_key, ca_cert) = generate_ca(dir.path());
+    let (ca_path, issuer) = generate_ca(dir.path());
     let _ = ca_path;
-    let crl_path = generate_crl(dir.path(), &ca_cert, &ca_key);
+    let crl_path = generate_crl(dir.path(), &issuer);
 
     let crls = load_crls(&crl_path).expect("load_crls must succeed on a valid CRL");
     assert!(!crls.is_empty(), "must return at least one CRL entry");
@@ -126,8 +126,8 @@ fn a44_load_crls_valid_file_succeeds() {
 #[test]
 fn a44_build_server_config_with_crl_path_succeeds() {
     let dir = TempDir::new().expect("tempdir");
-    let (ca_path, ca_key, ca_cert) = generate_ca(dir.path());
-    let crl_path = generate_crl(dir.path(), &ca_cert, &ca_key);
+    let (ca_path, issuer) = generate_ca(dir.path());
+    let crl_path = generate_crl(dir.path(), &issuer);
 
     let (cert_path, key_path) = generate_server_cert(dir.path());
     let reloadable =
@@ -146,7 +146,7 @@ fn a44_build_server_config_with_crl_path_succeeds() {
 #[test]
 fn a44_build_server_config_with_bad_crl_path_errors() {
     let dir = TempDir::new().expect("tempdir");
-    let (ca_path, _, _) = generate_ca(dir.path());
+    let (ca_path, _) = generate_ca(dir.path());
 
     let (cert_path, key_path) = generate_server_cert(dir.path());
     let reloadable =

@@ -266,7 +266,7 @@ jobs:
           persist-credentials: false
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-deny
 
@@ -309,7 +309,7 @@ jobs:
       # upload below still runs (`if: always()`), so alerts reach Code
       # Scanning either way.
       - name: Run OSV-Scanner
-        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
         with:
           # HEA-1523: Explicit lockfile list instead of --recursive so examples/**
           # and tests/ui/** are never scanned. The [[PackageOverrides]] `group`
