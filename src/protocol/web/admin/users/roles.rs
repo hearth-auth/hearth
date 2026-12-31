@@ -39,28 +39,7 @@ pub(super) async fn render_roles_tab(
 ) -> Response {
     let user_id_str = user_id.as_uuid().to_string();
     let role_assignments = build_role_assignment_rows(state, realm_id, user_id).await;
-    let available_roles: Vec<AvailableRole> = state
-        .rbac
-        .list_roles(realm_id, None, usize::MAX)
-        .map(|p| p.items)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|r| {
-            let mut perms: Vec<String> = r
-                .permissions
-                .iter()
-                .map(|p| p.as_str().to_string())
-                .collect();
-            perms.sort_unstable();
-            AvailableRole {
-                id: r.id.as_uuid().to_string(),
-                description: r.description.unwrap_or_default(),
-                scope_kind: format!("{:?}", r.scope_kind),
-                name: r.name,
-                permissions: perms,
-            }
-        })
-        .collect();
+    let available_roles = assignable_roles(state, realm_id, &AssignableIn::Either);
     let role_perms_map: std::collections::HashMap<&str, &[String]> = available_roles
         .iter()
         .map(|r| (r.id.as_str(), r.permissions.as_slice()))
@@ -198,7 +177,9 @@ pub async fn admin_user_assign_role(
             if is_htmx_request(&headers) {
                 super::templates::htmx_toast_response(&format!("{e}"), "error")
             } else {
-                back("The role could not be assigned.", "error")
+                let reason = crate::protocol::web::admin::rbac::refusal_text(&e)
+                    .unwrap_or_else(|| "The role could not be assigned.".to_string());
+                back(&reason, "error")
             }
         }
     }

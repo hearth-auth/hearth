@@ -492,10 +492,12 @@ pub(crate) fn identity_error_to_response(
     }
 
     let error_code = crate::protocol::error_codes::for_identity_error(err);
-    (
-        status,
-        Json(serde_json::json!({"error": message, "error_code": error_code})),
-    )
+    let mut body = serde_json::json!({"error": message, "error_code": error_code});
+    if let IdentityError::InvalidInput { reason } | IdentityError::InvalidAttribute { reason } = err
+    {
+        body["error_description"] = serde_json::json!(reason);
+    }
+    (status, Json(body))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -867,6 +869,7 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
         | RbacError::InvalidRoleName { .. }
         | RbacError::InvalidGroupSlug { .. }
         | RbacError::AdminRoleNeedsRealmScope { .. }
+        | RbacError::RoleScopeKind { .. }
         | RbacError::NotAMemberOfTheOrganization => (StatusCode::BAD_REQUEST, "invalid_request"),
         RbacError::CycleDetected { .. } => (StatusCode::BAD_REQUEST, "cycle_detected"),
         RbacError::DepthExceeded { .. }
@@ -874,6 +877,7 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
         | RbacError::TokenSizeExceeded { .. } => {
             (StatusCode::PAYLOAD_TOO_LARGE, "resource_exhausted")
         }
+        RbacError::BuiltInRole { .. } => (StatusCode::CONFLICT, "built_in_role"),
         RbacError::RoleArchived => (StatusCode::CONFLICT, "role_archived"),
         RbacError::OperatorTurnTaken => (StatusCode::CONFLICT, "conflict"),
         RbacError::RoleInUse { .. } => (StatusCode::CONFLICT, "role_in_use"),

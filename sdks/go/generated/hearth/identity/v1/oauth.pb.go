@@ -681,9 +681,23 @@ type OAuthClient struct {
 	// When true (the default), every authorization request from this client
 	// must carry a PKCE S256 code_challenge. Only a confidential client can
 	// have false; a public client always needs PKCE. Always set in a response.
-	RequirePkce   *bool `protobuf:"varint,11,opt,name=require_pkce,json=requirePkce,proto3,oneof" json:"require_pkce,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	RequirePkce *bool `protobuf:"varint,11,opt,name=require_pkce,json=requirePkce,proto3,oneof" json:"require_pkce,omitempty"`
+	// First-party (your own application) or third-party.
+	TrustLevel ClientTrustLevel `protobuf:"varint,12,opt,name=trust_level,json=trustLevel,proto3,enum=hearth.identity.v1.ClientTrustLevel" json:"trust_level,omitempty"`
+	// Whether a user is asked for consent before this client gets a token.
+	RequireConsent bool `protobuf:"varint,13,opt,name=require_consent,json=requireConsent,proto3" json:"require_consent,omitempty"`
+	// Where Hearth sends a logout token when a session of this client ends.
+	BackchannelLogoutUri *string `protobuf:"bytes,14,opt,name=backchannel_logout_uri,json=backchannelLogoutUri,proto3,oneof" json:"backchannel_logout_uri,omitempty"`
+	// The page of this client that Hearth loads in the browser at sign-out.
+	FrontchannelLogoutUri *string `protobuf:"bytes,15,opt,name=frontchannel_logout_uri,json=frontchannelLogoutUri,proto3,oneof" json:"frontchannel_logout_uri,omitempty"`
+	// The addresses this client may send a user to after sign-out.
+	PostLogoutRedirectUris []string `protobuf:"bytes,16,rep,name=post_logout_redirect_uris,json=postLogoutRedirectUris,proto3" json:"post_logout_redirect_uris,omitempty"`
+	// The name of this client in hearth.yaml and in claim rules.
+	Slug string `protobuf:"bytes,17,opt,name=slug,proto3" json:"slug,omitempty"`
+	// The scopes this client may ask for. Empty means no limit of its own.
+	DeclaredScopes []string `protobuf:"bytes,18,rep,name=declared_scopes,json=declaredScopes,proto3" json:"declared_scopes,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *OAuthClient) Reset() {
@@ -791,6 +805,55 @@ func (x *OAuthClient) GetRequirePkce() bool {
 		return *x.RequirePkce
 	}
 	return false
+}
+
+func (x *OAuthClient) GetTrustLevel() ClientTrustLevel {
+	if x != nil {
+		return x.TrustLevel
+	}
+	return ClientTrustLevel_CLIENT_TRUST_LEVEL_UNSPECIFIED
+}
+
+func (x *OAuthClient) GetRequireConsent() bool {
+	if x != nil {
+		return x.RequireConsent
+	}
+	return false
+}
+
+func (x *OAuthClient) GetBackchannelLogoutUri() string {
+	if x != nil && x.BackchannelLogoutUri != nil {
+		return *x.BackchannelLogoutUri
+	}
+	return ""
+}
+
+func (x *OAuthClient) GetFrontchannelLogoutUri() string {
+	if x != nil && x.FrontchannelLogoutUri != nil {
+		return *x.FrontchannelLogoutUri
+	}
+	return ""
+}
+
+func (x *OAuthClient) GetPostLogoutRedirectUris() []string {
+	if x != nil {
+		return x.PostLogoutRedirectUris
+	}
+	return nil
+}
+
+func (x *OAuthClient) GetSlug() string {
+	if x != nil {
+		return x.Slug
+	}
+	return ""
+}
+
+func (x *OAuthClient) GetDeclaredScopes() []string {
+	if x != nil {
+		return x.DeclaredScopes
+	}
+	return nil
 }
 
 // A cursor-based page of OAuth clients.
@@ -2363,7 +2426,7 @@ const file_hearth_identity_v1_oauth_proto_rawDesc = "" +
 	"\f_client_nameB\x1d\n" +
 	"\x1b_access_token_authorizationB\x0e\n" +
 	"\f_trust_levelB\x1f\n" +
-	"\x1d_id_token_signed_response_alg\"\xbb\x04\n" +
+	"\x1d_id_token_signed_response_alg\"\xd2\a\n" +
 	"\vOAuthClient\x12\x1b\n" +
 	"\tclient_id\x18\x01 \x01(\tR\bclientId\x12\x1f\n" +
 	"\vclient_name\x18\x02 \x01(\tR\n" +
@@ -2379,9 +2442,19 @@ const file_hearth_identity_v1_oauth_proto_rawDesc = "" +
 	"\rclient_secret\x18\t \x01(\tH\x00R\rclient_secret\x88\x01\x01\x12:\n" +
 	"\x18dpop_bound_access_tokens\x18\n" +
 	" \x01(\bR\x18dpop_bound_access_tokens\x12&\n" +
-	"\frequire_pkce\x18\v \x01(\bH\x01R\vrequirePkce\x88\x01\x01B\x10\n" +
+	"\frequire_pkce\x18\v \x01(\bH\x01R\vrequirePkce\x88\x01\x01\x12E\n" +
+	"\vtrust_level\x18\f \x01(\x0e2$.hearth.identity.v1.ClientTrustLevelR\n" +
+	"trustLevel\x12'\n" +
+	"\x0frequire_consent\x18\r \x01(\bR\x0erequireConsent\x129\n" +
+	"\x16backchannel_logout_uri\x18\x0e \x01(\tH\x02R\x14backchannelLogoutUri\x88\x01\x01\x12;\n" +
+	"\x17frontchannel_logout_uri\x18\x0f \x01(\tH\x03R\x15frontchannelLogoutUri\x88\x01\x01\x129\n" +
+	"\x19post_logout_redirect_uris\x18\x10 \x03(\tR\x16postLogoutRedirectUris\x12\x12\n" +
+	"\x04slug\x18\x11 \x01(\tR\x04slug\x12'\n" +
+	"\x0fdeclared_scopes\x18\x12 \x03(\tR\x0edeclaredScopesB\x10\n" +
 	"\x0e_client_secretB\x0f\n" +
-	"\r_require_pkce\"~\n" +
+	"\r_require_pkceB\x19\n" +
+	"\x17_backchannel_logout_uriB\x1a\n" +
+	"\x18_frontchannel_logout_uri\"~\n" +
 	"\x0fOAuthClientPage\x125\n" +
 	"\x05items\x18\x01 \x03(\v2\x1f.hearth.identity.v1.OAuthClientR\x05items\x12$\n" +
 	"\vnext_cursor\x18\x02 \x01(\tH\x00R\n" +
@@ -2615,43 +2688,44 @@ var file_hearth_identity_v1_oauth_proto_depIdxs = []int32{
 	0,  // 2: hearth.identity.v1.UpdateClientRequest.access_token_authorization:type_name -> hearth.identity.v1.AccessTokenAuthorization
 	1,  // 3: hearth.identity.v1.UpdateClientRequest.trust_level:type_name -> hearth.identity.v1.ClientTrustLevel
 	0,  // 4: hearth.identity.v1.OAuthClient.access_token_authorization:type_name -> hearth.identity.v1.AccessTokenAuthorization
-	8,  // 5: hearth.identity.v1.OAuthClientPage.items:type_name -> hearth.identity.v1.OAuthClient
-	0,  // 6: hearth.identity.v1.IntrospectionResponse.mode:type_name -> hearth.identity.v1.AccessTokenAuthorization
-	21, // 7: hearth.identity.v1.JwksDocument.keys:type_name -> hearth.identity.v1.JsonWebKey
-	7,  // 8: hearth.identity.v1.UpdateApplicationCall.body:type_name -> hearth.identity.v1.UpdateClientRequest
-	24, // 9: hearth.identity.v1.ApplicationAdminService.ListApplications:input_type -> hearth.identity.v1.ListApplicationsRequest
-	25, // 10: hearth.identity.v1.ApplicationAdminService.GetApplication:input_type -> hearth.identity.v1.GetApplicationRequest
-	6,  // 11: hearth.identity.v1.ApplicationAdminService.CreateApplication:input_type -> hearth.identity.v1.RegisterClientRequest
-	28, // 12: hearth.identity.v1.ApplicationAdminService.UpdateApplication:input_type -> hearth.identity.v1.UpdateApplicationCall
-	26, // 13: hearth.identity.v1.ApplicationAdminService.DeleteApplication:input_type -> hearth.identity.v1.DeleteApplicationRequest
-	27, // 14: hearth.identity.v1.ApplicationAdminService.RegenerateApplicationSecret:input_type -> hearth.identity.v1.RegenerateApplicationSecretRequest
-	2,  // 15: hearth.identity.v1.OAuthService.Authorize:input_type -> hearth.identity.v1.AuthorizationRequest
-	4,  // 16: hearth.identity.v1.OAuthService.TokenExchange:input_type -> hearth.identity.v1.TokenExchangeRequest
-	14, // 17: hearth.identity.v1.OAuthService.Revoke:input_type -> hearth.identity.v1.TokenRevocationRequest
-	15, // 18: hearth.identity.v1.OAuthService.Introspect:input_type -> hearth.identity.v1.TokenIntrospectionRequest
-	12, // 19: hearth.identity.v1.OAuthService.DeviceAuthorize:input_type -> hearth.identity.v1.DeviceAuthorizationRequest
-	10, // 20: hearth.identity.v1.OAuthService.ClientCredentials:input_type -> hearth.identity.v1.ClientCredentialsRequest
-	6,  // 21: hearth.identity.v1.OAuthService.RegisterClient:input_type -> hearth.identity.v1.RegisterClientRequest
-	17, // 22: hearth.identity.v1.OAuthService.Decide:input_type -> hearth.identity.v1.TokenDecisionRequest
-	9,  // 23: hearth.identity.v1.ApplicationAdminService.ListApplications:output_type -> hearth.identity.v1.OAuthClientPage
-	8,  // 24: hearth.identity.v1.ApplicationAdminService.GetApplication:output_type -> hearth.identity.v1.OAuthClient
-	8,  // 25: hearth.identity.v1.ApplicationAdminService.CreateApplication:output_type -> hearth.identity.v1.OAuthClient
-	8,  // 26: hearth.identity.v1.ApplicationAdminService.UpdateApplication:output_type -> hearth.identity.v1.OAuthClient
-	29, // 27: hearth.identity.v1.ApplicationAdminService.DeleteApplication:output_type -> hearth.identity.v1.OAuthEmpty
-	8,  // 28: hearth.identity.v1.ApplicationAdminService.RegenerateApplicationSecret:output_type -> hearth.identity.v1.OAuthClient
-	3,  // 29: hearth.identity.v1.OAuthService.Authorize:output_type -> hearth.identity.v1.AuthorizationResponse
-	5,  // 30: hearth.identity.v1.OAuthService.TokenExchange:output_type -> hearth.identity.v1.OidcTokenResponse
-	29, // 31: hearth.identity.v1.OAuthService.Revoke:output_type -> hearth.identity.v1.OAuthEmpty
-	16, // 32: hearth.identity.v1.OAuthService.Introspect:output_type -> hearth.identity.v1.IntrospectionResponse
-	13, // 33: hearth.identity.v1.OAuthService.DeviceAuthorize:output_type -> hearth.identity.v1.DeviceAuthorizationResponse
-	11, // 34: hearth.identity.v1.OAuthService.ClientCredentials:output_type -> hearth.identity.v1.ClientCredentialsResponse
-	8,  // 35: hearth.identity.v1.OAuthService.RegisterClient:output_type -> hearth.identity.v1.OAuthClient
-	18, // 36: hearth.identity.v1.OAuthService.Decide:output_type -> hearth.identity.v1.TokenDecisionResponse
-	23, // [23:37] is the sub-list for method output_type
-	9,  // [9:23] is the sub-list for method input_type
-	9,  // [9:9] is the sub-list for extension type_name
-	9,  // [9:9] is the sub-list for extension extendee
-	0,  // [0:9] is the sub-list for field type_name
+	1,  // 5: hearth.identity.v1.OAuthClient.trust_level:type_name -> hearth.identity.v1.ClientTrustLevel
+	8,  // 6: hearth.identity.v1.OAuthClientPage.items:type_name -> hearth.identity.v1.OAuthClient
+	0,  // 7: hearth.identity.v1.IntrospectionResponse.mode:type_name -> hearth.identity.v1.AccessTokenAuthorization
+	21, // 8: hearth.identity.v1.JwksDocument.keys:type_name -> hearth.identity.v1.JsonWebKey
+	7,  // 9: hearth.identity.v1.UpdateApplicationCall.body:type_name -> hearth.identity.v1.UpdateClientRequest
+	24, // 10: hearth.identity.v1.ApplicationAdminService.ListApplications:input_type -> hearth.identity.v1.ListApplicationsRequest
+	25, // 11: hearth.identity.v1.ApplicationAdminService.GetApplication:input_type -> hearth.identity.v1.GetApplicationRequest
+	6,  // 12: hearth.identity.v1.ApplicationAdminService.CreateApplication:input_type -> hearth.identity.v1.RegisterClientRequest
+	28, // 13: hearth.identity.v1.ApplicationAdminService.UpdateApplication:input_type -> hearth.identity.v1.UpdateApplicationCall
+	26, // 14: hearth.identity.v1.ApplicationAdminService.DeleteApplication:input_type -> hearth.identity.v1.DeleteApplicationRequest
+	27, // 15: hearth.identity.v1.ApplicationAdminService.RegenerateApplicationSecret:input_type -> hearth.identity.v1.RegenerateApplicationSecretRequest
+	2,  // 16: hearth.identity.v1.OAuthService.Authorize:input_type -> hearth.identity.v1.AuthorizationRequest
+	4,  // 17: hearth.identity.v1.OAuthService.TokenExchange:input_type -> hearth.identity.v1.TokenExchangeRequest
+	14, // 18: hearth.identity.v1.OAuthService.Revoke:input_type -> hearth.identity.v1.TokenRevocationRequest
+	15, // 19: hearth.identity.v1.OAuthService.Introspect:input_type -> hearth.identity.v1.TokenIntrospectionRequest
+	12, // 20: hearth.identity.v1.OAuthService.DeviceAuthorize:input_type -> hearth.identity.v1.DeviceAuthorizationRequest
+	10, // 21: hearth.identity.v1.OAuthService.ClientCredentials:input_type -> hearth.identity.v1.ClientCredentialsRequest
+	6,  // 22: hearth.identity.v1.OAuthService.RegisterClient:input_type -> hearth.identity.v1.RegisterClientRequest
+	17, // 23: hearth.identity.v1.OAuthService.Decide:input_type -> hearth.identity.v1.TokenDecisionRequest
+	9,  // 24: hearth.identity.v1.ApplicationAdminService.ListApplications:output_type -> hearth.identity.v1.OAuthClientPage
+	8,  // 25: hearth.identity.v1.ApplicationAdminService.GetApplication:output_type -> hearth.identity.v1.OAuthClient
+	8,  // 26: hearth.identity.v1.ApplicationAdminService.CreateApplication:output_type -> hearth.identity.v1.OAuthClient
+	8,  // 27: hearth.identity.v1.ApplicationAdminService.UpdateApplication:output_type -> hearth.identity.v1.OAuthClient
+	29, // 28: hearth.identity.v1.ApplicationAdminService.DeleteApplication:output_type -> hearth.identity.v1.OAuthEmpty
+	8,  // 29: hearth.identity.v1.ApplicationAdminService.RegenerateApplicationSecret:output_type -> hearth.identity.v1.OAuthClient
+	3,  // 30: hearth.identity.v1.OAuthService.Authorize:output_type -> hearth.identity.v1.AuthorizationResponse
+	5,  // 31: hearth.identity.v1.OAuthService.TokenExchange:output_type -> hearth.identity.v1.OidcTokenResponse
+	29, // 32: hearth.identity.v1.OAuthService.Revoke:output_type -> hearth.identity.v1.OAuthEmpty
+	16, // 33: hearth.identity.v1.OAuthService.Introspect:output_type -> hearth.identity.v1.IntrospectionResponse
+	13, // 34: hearth.identity.v1.OAuthService.DeviceAuthorize:output_type -> hearth.identity.v1.DeviceAuthorizationResponse
+	11, // 35: hearth.identity.v1.OAuthService.ClientCredentials:output_type -> hearth.identity.v1.ClientCredentialsResponse
+	8,  // 36: hearth.identity.v1.OAuthService.RegisterClient:output_type -> hearth.identity.v1.OAuthClient
+	18, // 37: hearth.identity.v1.OAuthService.Decide:output_type -> hearth.identity.v1.TokenDecisionResponse
+	24, // [24:38] is the sub-list for method output_type
+	10, // [10:24] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_hearth_identity_v1_oauth_proto_init() }

@@ -5,7 +5,10 @@ use crate::core::RealmId;
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::prelude::*;
-use crate::rbac::types::{CreateRoleRequest, Page, Role, RoleId, RoleStatus, UpdateRoleRequest};
+use crate::rbac::seed::{is_seed_role, seed_role_parents, seed_role_permissions};
+use crate::rbac::types::{
+    CreateRoleRequest, Page, Permission, Role, RoleId, RoleStatus, UpdateRoleRequest,
+};
 use crate::storage::takes_away;
 
 use super::EmbeddedRbacEngine;
@@ -103,9 +106,6 @@ impl EmbeddedRbacEngine {
         if let Some(name) = &req.name {
             Self::validate_role_name(name)?;
         }
-        if let Some(permissions) = &req.permissions {
-            Self::validate_permissions_for_operator(permissions)?;
-        }
         let ends_access = turn.is_some()
             || req.status == Some(RoleStatus::Archived)
             || self
@@ -117,12 +117,49 @@ impl EmbeddedRbacEngine {
             Self::refuse_yaml_managed_role(role)?;
             let before = role.clone();
             with_update(role, req);
+            if is_seed_role(&before.name) {
+                self.keep_built_in(&before, role)?;
+            }
+            if let Some(permissions) = &req.permissions {
+                let own = seed_role_permissions(&before.name);
+                let others = permissions.iter().filter(|p| !own.contains(&p.as_str()));
+                Self::validate_permissions_for_operator(others)?;
+            }
             if *role != before {
                 role.yaml_managed = false;
             }
             role.updated_at = now;
             Ok(())
         })
+    }
+}
+
+impl EmbeddedRbacEngine {
+    fn keep_built_in(&self, before: &Role, after: &Role) -> Result<(), RbacError> {
+        let own_permission =
+            |p: &&Permission| seed_role_permissions(&before.name).contains(&p.as_str());
+        let mut lost_permissions = before
+            .permissions
+            .iter()
+            .filter(own_permission)
+            .filter(|p| !after.permissions.contains(p));
+        let mut lost_parent = false;
+        for name in seed_role_parents(&before.name) {
+            let parent = self.load_role_id_by_name(&before.realm_id, name)?;
+            lost_parent |= parent.is_some_and(|id| {
+                before.parent_roles.contains(&id) && !after.parent_roles.contains(&id)
+            });
+        }
+        if lost_parent
+            || lost_permissions.next().is_some()
+            || (&after.name, after.scope_kind, after.status)
+                != (&before.name, before.scope_kind, before.status)
+        {
+            return Err(RbacError::BuiltInRole {
+                name: before.name.clone(),
+            });
+        }
+        Ok(())
     }
 }
 

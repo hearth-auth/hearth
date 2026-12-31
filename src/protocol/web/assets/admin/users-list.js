@@ -13,6 +13,7 @@
     var toolbar     = document.getElementById('bulk-toolbar');
     var countLabel  = document.getElementById('bulk-count-label');
     var actionSel   = document.getElementById('bulk-action-select');
+    var roleSel     = document.getElementById('bulk-role-select');
     var applyBtn    = document.getElementById('bulk-apply-btn');
     var selectAll   = document.getElementById('select-all-check');
     var TOTAL       = parseInt(form.dataset.totalUsers, 10) || 0;
@@ -46,11 +47,16 @@
       confirmPending = false;
       resetApplyBtn();
       if (applyBtn) applyBtn.classList.toggle('hidden', actionSel.value === '');
+      if (roleSel) roleSel.classList.toggle('hidden', actionSel.value !== 'assign_role');
     });
 
     applyBtn?.addEventListener('click', function() {
       var action = actionSel ? actionSel.value : '';
       if (!action) return;
+      if (action === 'assign_role' && roleSel && !roleSel.value) {
+        roleSel.focus();
+        return;
+      }
       if (action === 'deactivate' && !confirmPending) {
         confirmPending = true;
         applyBtn.className = 'rounded px-3 py-1 text-xs font-semibold transition-colors btn-danger text-graphite-950';

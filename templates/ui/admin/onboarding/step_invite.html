@@ -12,7 +12,7 @@
 <div class="mx-auto max-w-xl py-6">
 
   <div class="mb-6">
-    <p class="font-mono text-[11px] font-medium uppercase tracking-[0.12em] text-ht-content-muted">Getting started · Realm: <span class="text-ht-content-secondary">{{ realm_name }}</span></p>
+    <p class="font-mono text-[11px] font-medium uppercase tracking-[0.12em] text-ht-content-muted">Getting started · Realm: <span class="text-ht-content-secondary">{{ carried.realm }}</span></p>
     <h1 class="font-display text-3xl font-medium text-ht-content-primary">Invite a team member</h1>
     <p class="mt-2 text-sm text-ht-content-secondary">
       They'll receive an email with a magic link to set their password and accept the invitation.
@@ -43,7 +43,9 @@
           <input type="hidden" name="_csrf" value="{{ token }}">
         {% when None %}
       {% endmatch %}
-      <input type="hidden" name="realm" value="{{ realm_name }}">
+      <input type="hidden" name="realm" value="{{ carried.realm }}">
+      <input type="hidden" name="client_id" value="{{ carried.client_id }}">
+      <input type="hidden" name="app" value="{{ carried.app }}">
 
       {# Email #}
       <div>
@@ -57,7 +59,7 @@
                placeholder="colleague@example.com"
                value="{{ form_email }}"
                class="mt-1 input">
-        <p class="mt-1 text-xs text-ht-content-muted">A setup link will be sent to this address. It expires in 7 days.</p>
+        <p class="mt-1 text-xs text-ht-content-muted">A link to choose a password is sent to this address. It works for 3 days, unless <code class="font-mono">auth.token.set_password_token_ttl</code> sets another time for the realm. You can send a new one from the page of the user.</p>
       </div>
 
       {# Role #}
@@ -104,7 +106,7 @@
           Send invitation
           <svg class="ml-1.5 inline-block h-4 w-4 align-[-2px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
         </button>
-        <a href="/ui/admin/onboarding/email" class="text-sm text-ht-content-muted hover:text-ht-content-secondary">Skip this step</a>
+        <a href="{{ carried.link_to("email") }}" class="text-sm text-ht-content-muted hover:text-ht-content-secondary">Skip this step</a>
       </div>
     </form>
   </div>

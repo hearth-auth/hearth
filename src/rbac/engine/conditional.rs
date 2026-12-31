@@ -4,6 +4,7 @@ use crate::core::{ImportOutcome, RealmId};
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::operator_turn::OperatorTurn;
+use crate::rbac::seed::is_seed_role;
 use crate::rbac::store::StagedRows;
 use crate::rbac::types::{
     AssignRoleRequest, AssignmentId, Group, GroupId, GroupMember, Role, RoleAssignment, RoleId,
@@ -279,6 +280,9 @@ impl EmbeddedRbacEngine {
             let last_use = self.row_as_read(realm_id, keys::encode_role_last_use(role_id))?;
             let (role, unchanged) = self.load_role_row(realm_id, role_id)?;
             Self::refuse_yaml_managed_role(&role)?;
+            if is_seed_role(&role.name) {
+                return Err(RbacError::BuiltInRole { name: role.name });
+            }
             let name = self.row_as_read(realm_id, keys::encode_role_name(realm_id, &role.name))?;
             let owns_name = name.expected == Some(Self::ser(role_id)?);
             let references = self.role_references(realm_id, &role, owns_name)?;

@@ -136,6 +136,20 @@ message OAuthClient {
   // must carry a PKCE S256 code_challenge. Only a confidential client can
   // have false; a public client always needs PKCE. Always set in a response.
   optional bool require_pkce = 11;
+  // First-party (your own application) or third-party.
+  ClientTrustLevel trust_level = 12;
+  // Whether a user is asked for consent before this client gets a token.
+  bool require_consent = 13;
+  // Where Hearth sends a logout token when a session of this client ends.
+  optional string backchannel_logout_uri = 14;
+  // The page of this client that Hearth loads in the browser at sign-out.
+  optional string frontchannel_logout_uri = 15;
+  // The addresses this client may send a user to after sign-out.
+  repeated string post_logout_redirect_uris = 16;
+  // The name of this client in hearth.yaml and in claim rules.
+  string slug = 17;
+  // The scopes this client may ask for. Empty means no limit of its own.
+  repeated string declared_scopes = 18;
 }
 
 // A cursor-based page of OAuth clients.

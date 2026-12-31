@@ -135,7 +135,7 @@ impl Fixture {
                         .map(|p| Permission::new(*p).expect("perm"))
                         .collect(),
                     parent_roles: vec![],
-                    scope_kind: RoleScopeKind::default(),
+                    scope_kind: RoleScopeKind::Any,
                 },
             )
             .expect("create role")
@@ -886,9 +886,13 @@ async fn additional_org_role_removal_honours_the_ceiling() {
     let org = f.org("demote");
     let root = f.user("root");
     f.join(&org, &root);
-    f.h.rbac()
-        .add_additional_role(&f.realm, &org, &root, "realm.admin", None)
-        .expect("extra role");
+    common::holds_an_extra_role_since_an_older_version(
+        f.h.rbac(),
+        &f.realm,
+        &org,
+        &root,
+        "realm.admin",
+    );
     let (_, sub) = f.admin("hearth.realm.admin");
     let (status, _) = f
         .call(

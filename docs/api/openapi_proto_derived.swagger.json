@@ -3157,6 +3157,40 @@
         "require_pkce": {
           "type": "boolean",
           "description": "When true (the default), every authorization request from this client\nmust carry a PKCE S256 code_challenge. Only a confidential client can\nhave false; a public client always needs PKCE. Always set in a response."
+        },
+        "trust_level": {
+          "$ref": "#/definitions/v1ClientTrustLevel",
+          "description": "First-party (your own application) or third-party."
+        },
+        "require_consent": {
+          "type": "boolean",
+          "description": "Whether a user is asked for consent before this client gets a token."
+        },
+        "backchannel_logout_uri": {
+          "type": "string",
+          "description": "Where Hearth sends a logout token when a session of this client ends."
+        },
+        "frontchannel_logout_uri": {
+          "type": "string",
+          "description": "The page of this client that Hearth loads in the browser at sign-out."
+        },
+        "post_logout_redirect_uris": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The addresses this client may send a user to after sign-out."
+        },
+        "slug": {
+          "type": "string",
+          "description": "The name of this client in hearth.yaml and in claim rules."
+        },
+        "declared_scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The scopes this client may ask for. Empty means no limit of its own."
         }
       },
       "description": "A registered OAuth 2.0 client."

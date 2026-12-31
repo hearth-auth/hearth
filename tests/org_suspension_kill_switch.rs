@@ -179,7 +179,7 @@ fn seed_decision_fixture(
                 description: None,
                 permissions: perms(&["docs.read"]),
                 parent_roles: vec![],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("create realm role");
@@ -192,7 +192,7 @@ fn seed_decision_fixture(
                 description: None,
                 permissions: perms(&["docs.write"]),
                 parent_roles: vec![],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("create org role");
