@@ -130,6 +130,13 @@ pub(super) fn sweep_ended_records(
         "webhook delivery",
         |limit| ended::sweep_webhook_deliveries(realm_id, storage, now, limit),
     );
+    record(
+        realm_id,
+        &mut stats.repeat_marks_deleted,
+        tally,
+        "idempotency key",
+        |limit| ended::sweep_repeat_marks(realm_id, storage, now, limit),
+    );
     let now_secs = now.as_micros() / 1_000_000;
     record(
         realm_id,

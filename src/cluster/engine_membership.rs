@@ -119,6 +119,9 @@ impl ClusterEngine {
         let Ok(permit) = Arc::clone(&ops.permit).try_acquire_owned() else {
             return Err(ClusterError::MembershipRefused(Refusal::InProgress));
         };
+        if self.is_stepping_down() {
+            return Err(ClusterError::MembershipRefused(Refusal::Unavailable));
+        }
         let leadership = leadership(raft, &ops.acks, &request).await;
         let leadership = self.preflight(&request, leadership).await;
         let retired = self

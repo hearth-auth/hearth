@@ -809,6 +809,12 @@ fn save_error_message(e: &WebhookError) -> String {
             format!("Endpoint URL refused: {reason}")
         }
         WebhookError::SecretTooShort => secret_too_short(),
+        WebhookError::Unavailable {
+            class: crate::storage::RetryClass::OutcomeUnknown,
+            ..
+        } => "Hearth got no answer for this change. Open the list of webhooks to see whether it \
+              was saved."
+            .to_string(),
         _ => "Failed to save webhook. Please try again.".to_string(),
     }
 }

@@ -11,8 +11,9 @@ mod recording_peer {
         raft_service_server::RaftService, AppendEntriesRequest, AppendEntriesResponse,
         ForwardAuditedWriteRequest, ForwardAuditedWriteResponse, ForwardMembershipChangeRequest,
         ForwardMembershipChangeResponse, ForwardWriteRequest, ForwardWriteResponse,
-        GetNodeInfoRequest, GetNodeInfoResponse, InstallSnapshotRequest, InstallSnapshotResponse,
-        VoteRequest, VoteResponse,
+        GetLeaderContactRequest, GetLeaderContactResponse, GetNodeInfoRequest, GetNodeInfoResponse,
+        InstallSnapshotRequest, InstallSnapshotResponse, TakeLeadershipRequest,
+        TakeLeadershipResponse, VoteRequest, VoteResponse,
     };
 
     #[derive(Default)]
@@ -72,21 +73,35 @@ mod recording_peer {
         ) -> Result<Response<ForwardMembershipChangeResponse>, Status> {
             Err(self.record("forward_membership_change", &request))
         }
+        async fn get_leader_contact(
+            &self,
+            request: Request<GetLeaderContactRequest>,
+        ) -> Result<Response<GetLeaderContactResponse>, Status> {
+            Err(self.record("get_leader_contact", &request))
+        }
+        async fn take_leadership(
+            &self,
+            request: Request<TakeLeadershipRequest>,
+        ) -> Result<Response<TakeLeadershipResponse>, Status> {
+            Err(self.record("take_leadership", &request))
+        }
     }
 }
 
 mod stamping_peer {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Mutex;
 
     use tonic::{Request, Response, Status};
 
+    use crate::cluster::entry_pieces::ArrivingEntry;
     use crate::cluster::rpc::{
         raft_service_server::RaftService, AppendEntriesRequest, AppendEntriesResponse,
         FollowerStamp, ForwardAuditedWriteRequest, ForwardAuditedWriteResponse,
         ForwardMembershipChangeRequest, ForwardMembershipChangeResponse, ForwardWriteRequest,
-        ForwardWriteResponse, GetNodeInfoRequest, GetNodeInfoResponse, InstallSnapshotRequest,
-        InstallSnapshotResponse, VoteRequest, VoteResponse,
+        ForwardWriteResponse, GetLeaderContactRequest, GetLeaderContactResponse,
+        GetNodeInfoRequest, GetNodeInfoResponse, InstallSnapshotRequest, InstallSnapshotResponse,
+        TakeLeadershipRequest, TakeLeadershipResponse, VoteRequest, VoteResponse,
     };
     use crate::cluster::wire;
 
@@ -98,6 +113,8 @@ mod stamping_peer {
         pub(super) echoes: Mutex<Vec<Option<FollowerStamp>>>,
         pub(super) entries: Mutex<Vec<Vec<u64>>>,
         pub(super) bytes_per_ms: AtomicU64,
+        pub(super) is_an_older_build: AtomicBool,
+        arriving: ArrivingEntry,
     }
 
     #[tonic::async_trait]
@@ -106,12 +123,20 @@ mod stamping_peer {
             &self,
             request: Request<AppendEntriesRequest>,
         ) -> Result<Response<AppendEntriesResponse>, Status> {
-            let request = request.into_inner();
-            let size = u64::try_from(request.payload.len()).expect("size");
+            let mut request = request.into_inner();
+            let piece = request.entry_piece.take();
+            let in_piece = piece.as_ref().map_or(0, |p| p.data.len());
+            let size = u64::try_from(request.payload.len() + in_piece).expect("size");
             let on_the_way = size.checked_div(self.bytes_per_ms.load(Ordering::SeqCst));
             tokio::time::sleep(std::time::Duration::from_millis(on_the_way.unwrap_or(0))).await;
-            let rpc: openraft::raft::AppendEntriesRequest<crate::cluster::HearthRaftConfig> =
+            let mut rpc: openraft::raft::AppendEntriesRequest<crate::cluster::HearthRaftConfig> =
                 wire::decode(&request.payload).expect("decode");
+            let entry_bytes_held = if self.is_an_older_build.load(Ordering::SeqCst) {
+                None
+            } else {
+                let piece = piece.map(Into::into);
+                self.arriving.take_in(piece, &mut rpc).expect("a piece")
+            };
             let indexes = rpc.entries.iter().map(|e| e.log_id.index).collect();
             self.entries.lock().expect("entries lock").push(indexes);
             let echo = request.follower_stamp_echo;
@@ -124,6 +149,7 @@ mod stamping_peer {
                     process_epoch: EPOCH,
                     monotonic_ms: 100 * n,
                 }),
+                entry_bytes_held,
             }))
         }
         async fn vote(&self, _: Request<VoteRequest>) -> Result<Response<VoteResponse>, Status> {
@@ -158,6 +184,18 @@ mod stamping_peer {
             _: Request<ForwardMembershipChangeRequest>,
         ) -> Result<Response<ForwardMembershipChangeResponse>, Status> {
             Err(Status::unimplemented("forward_membership_change"))
+        }
+        async fn get_leader_contact(
+            &self,
+            _: Request<GetLeaderContactRequest>,
+        ) -> Result<Response<GetLeaderContactResponse>, Status> {
+            Err(Status::unimplemented("get_leader_contact"))
+        }
+        async fn take_leadership(
+            &self,
+            _: Request<TakeLeadershipRequest>,
+        ) -> Result<Response<TakeLeadershipResponse>, Status> {
+            Err(Status::unimplemented("take_leadership"))
         }
     }
 }
@@ -355,30 +393,13 @@ fn any_deadline() -> ForwardDeadline {
 #[tokio::test]
 async fn every_outgoing_rpc_carries_the_identity_metadata() {
     use crate::cluster::peer_identity::test_pki::TestCa;
-    use crate::cluster::rpc::raft_service_server::RaftServiceServer;
     use crate::cluster::types::ClusterId;
     use openraft::network::RaftNetworkFactory;
-    use tonic::transport::{Certificate, Server, ServerTlsConfig};
 
     let ca = TestCa::new();
-    let server_leaf = ca.leaf_for_node(2);
     let client_leaf = ca.leaf_for_node(1);
     let peer = Arc::new(recording_peer::RecordingPeer::default());
-    let incoming =
-        tonic::transport::server::TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let addr = incoming.local_addr().unwrap().to_string();
-    let tls = ServerTlsConfig::new()
-        .identity(Identity::from_pem(
-            &server_leaf.cert_pem,
-            &server_leaf.key_pem,
-        ))
-        .client_ca_root(Certificate::from_pem(ca.pem()));
-    let server = Server::builder()
-        .tls_config(tls)
-        .unwrap()
-        .add_service(RaftServiceServer::from_arc(Arc::clone(&peer)))
-        .serve_with_incoming(incoming);
-    let server = tokio::spawn(server);
+    let (addr, server) = serve_test_peer(&ca, 2, Arc::clone(&peer));
 
     let cluster_id = ClusterId::new(uuid::Uuid::from_u128(0xC1));
     let mut factory = HearthNetworkFactory::new(
@@ -429,6 +450,14 @@ async fn every_outgoing_rpc_carries_the_identity_metadata() {
         matches!(members, Err(ForwardFailure::Unknown(_))),
         "a peer that fails a delivered call leaves its outcome unknown: {members:?}"
     );
+    let peers = factory.node_info_client();
+    let contact = peers.has_leader(2, &addr, wait).await;
+    let handed_over = peers.take_leadership(2, &addr, wait).await;
+    assert!(
+        matches!(contact, Err(NodeInfoFailure::NoAnswer(_)))
+            && matches!(handed_over, Err(NodeInfoFailure::NoAnswer(_))),
+        "a peer that fails the call gives no answer: {contact:?}, {handed_over:?}"
+    );
     server.abort();
 
     let expected = Ok(PeerClaim {
@@ -449,7 +478,9 @@ async fn every_outgoing_rpc_carries_the_identity_metadata() {
             "forward_write",
             "forward_audited_write",
             "get_node_info",
-            "forward_membership_change"
+            "forward_membership_change",
+            "get_leader_contact",
+            "take_leadership"
         ],
         "every RPC reached the peer"
     );
@@ -796,9 +827,93 @@ async fn a_follower_far_behind_a_slow_link_catches_up() {
     assert_eq!(next, LAST + 1, "sends dropped: {dropped_after:?}");
     let sizes: Vec<usize> = peer.entries.lock().unwrap().iter().map(Vec::len).collect();
     assert!(
-        sizes.iter().max() > sizes.first(),
+        sizes.windows(2).any(|sends| sends[1] > sends[0]),
         "a send grows again after an answer: {sizes:?}"
     );
+}
+
+#[tokio::test]
+async fn an_entry_too_large_for_one_heartbeat_crosses_a_slow_link() {
+    use openraft::network::RaftNetworkFactory;
+    let in_time = Duration::from_millis(crate::cluster::ClusterConfig::RAFT_HEARTBEAT_INTERVAL_MS);
+    let largest = || request(vec![entry(1, 4 * 1024 * 1024 - 1024), entry(2, 10)]);
+
+    let (peer, mut factory, node, server) = serve_stamping_peer();
+    peer.bytes_per_ms
+        .store(2_000, std::sync::atomic::Ordering::SeqCst);
+    let mut client = factory.new_client(2, &node).await;
+    let mut answers = Vec::new();
+    for _ in 0..60 {
+        let sending = client.append_entries(largest(), RPCOption::new(in_time));
+        let answer = tokio::time::timeout(in_time, sending).await;
+        answers.push(answer.map(|answered| answered.expect("the peer answers")));
+        if peer
+            .entries
+            .lock()
+            .unwrap()
+            .last()
+            .is_some_and(|e| !e.is_empty())
+        {
+            break;
+        }
+    }
+    server.abort();
+
+    assert_eq!(peer.entries.lock().unwrap().last(), Some(&vec![1]));
+    let last = answers.pop().unwrap().expect("in time");
+    assert_eq!(
+        last,
+        AppendEntriesResponse::PartialSuccess(Some(entry(1, 0).log_id))
+    );
+    let in_a_row = answers.split(Result::is_ok).map(<[_]>::len).max();
+    assert!(
+        in_a_row <= Some(3),
+        "the peer hears from the leader during the transfer: {answers:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_peer_hears_from_the_leader_all_the_time_that_a_large_entry_is_on_the_way() {
+    use openraft::network::RaftNetworkFactory;
+    let in_time = Duration::from_millis(crate::cluster::ClusterConfig::RAFT_HEARTBEAT_INTERVAL_MS);
+    let (peer, mut factory, node, server) = serve_stamping_peer();
+    peer.bytes_per_ms
+        .store(600, std::sync::atomic::Ordering::SeqCst);
+    let mut client = factory.new_client(2, &node).await;
+    let (mut sends, mut lost) = (0, 0);
+    let arrived = || peer.entries.lock().unwrap().iter().any(|e| !e.is_empty());
+    while !arrived() {
+        let large = request(vec![entry(1, 9 << 18)]);
+        let sending = client.append_entries(large, RPCOption::new(in_time));
+        let answer = tokio::time::timeout(in_time, sending).await;
+        sends += 1;
+        lost += u32::from(answer.is_err());
+        assert!(sends < 60, "the entry does not arrive");
+    }
+    server.abort();
+    assert!(
+        lost <= 2,
+        "{lost} of {sends} sends were too large for the link"
+    );
+}
+
+#[tokio::test]
+async fn a_peer_that_does_not_take_pieces_gets_a_large_entry_whole() {
+    use openraft::network::RaftNetworkFactory;
+    let largest = || request(vec![entry(1, 3 * 1024 * 1024)]);
+    let option = || RPCOption::new(Duration::from_secs(30));
+
+    let (peer, mut factory, node, server) = serve_stamping_peer();
+    peer.is_an_older_build
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut client = factory.new_client(2, &node).await;
+    let asked = client.append_entries(largest(), option()).await.unwrap();
+    assert_eq!(asked, AppendEntriesResponse::PartialSuccess(None));
+    let sent = client.append_entries(largest(), option()).await.unwrap();
+    server.abort();
+
+    assert_eq!(sent, AppendEntriesResponse::Success);
+    assert_eq!(*peer.entries.lock().unwrap(), [vec![], vec![1]]);
 }
 
 #[tokio::test]
@@ -824,7 +939,13 @@ async fn a_lost_send_shrinks_only_the_batch_of_its_peer_until_the_link_is_quick_
     }
     pace(0);
 
-    slow.append_entries(backlog(), option()).await.unwrap();
+    let (first_piece, last_piece) = (
+        slow.append_entries(backlog(), option()).await.unwrap(),
+        slow.append_entries(backlog(), option()).await.unwrap(),
+    );
+    assert_eq!(first_piece, AppendEntriesResponse::PartialSuccess(None));
+    let first = AppendEntriesResponse::PartialSuccess(Some(entry(1, 0).log_id));
+    assert_eq!(last_piece, first, "an entry above the limit goes in pieces");
     other.append_entries(backlog(), option()).await.unwrap();
     for i in 1..=40 {
         let small = request(vec![entry(i, 10)]);
@@ -835,8 +956,8 @@ async fn a_lost_send_shrinks_only_the_batch_of_its_peer_until_the_link_is_quick_
 
     let sizes: Vec<usize> = peer.entries.lock().unwrap().iter().map(Vec::len).collect();
     let full = 20;
-    assert_eq!(sizes[0], 1, "an entry above the smallest limit goes whole");
-    assert_eq!(sizes[1], full, "the other peer still gets a full batch");
+    assert_eq!(sizes[..2], [0, 1], "the last piece brings the entry");
+    assert_eq!(sizes[2], full, "the other peer still gets a full batch");
     assert_eq!(sizes.last(), Some(&full), "the limit is back after answers");
 }
 
@@ -980,7 +1101,7 @@ async fn factory_creates_peer_with_correct_addr() {
 }
 
 #[tokio::test]
-async fn append_entries_returns_network_error_on_connection_failure() {
+async fn append_entries_reports_a_peer_that_cannot_be_connected_as_unreachable() {
     let mut factory = HearthNetworkFactory::new(
         1,
         ClusterIdentity::in_memory(None),
@@ -1009,8 +1130,8 @@ async fn append_entries_returns_network_error_on_connection_failure() {
     );
     let e = result.unwrap_err();
     assert!(
-        matches!(e, RPCError::Network(_)),
-        "expected RPCError::Network, got {e:?}"
+        matches!(e, RPCError::Unreachable(_)),
+        "expected RPCError::Unreachable, got {e:?}"
     );
 }
 
@@ -1041,4 +1162,45 @@ async fn vote_returns_network_error_on_connection_failure() {
         matches!(e, RPCError::Network(_)),
         "expected RPCError::Network on connection failure, got {e:?}"
     );
+}
+
+#[tokio::test]
+async fn a_peer_that_cannot_be_reached_is_tried_again_after_a_pause() {
+    use openraft::network::RaftNetworkFactory;
+
+    let (_peer, mut factory, node, server) = serve_stamping_peer();
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+    let mut client = factory.new_client(2, &node).await;
+
+    let refused = client
+        .append_entries(request(Vec::new()), RPCOption::new(Duration::from_secs(5)))
+        .await;
+    assert!(
+        matches!(refused, Err(RPCError::Unreachable(_))),
+        "openraft pauses only after this kind of error: {refused:?}"
+    );
+    let snapshot = client
+        .install_snapshot(
+            openraft::raft::InstallSnapshotRequest {
+                vote: openraft::Vote::new_committed(1, 1),
+                meta: openraft::SnapshotMeta::default(),
+                offset: 0,
+                data: Vec::new(),
+                done: false,
+            },
+            RPCOption::new(Duration::from_secs(5)),
+        )
+        .await;
+    assert!(
+        matches!(snapshot, Err(RPCError::Unreachable(_))),
+        "a snapshot must not be offered again without a pause: {snapshot:?}"
+    );
+
+    let mut pauses = client.backoff();
+    let pauses: Vec<_> = std::iter::from_fn(|| pauses.next())
+        .take(6)
+        .map(|pause| pause.as_millis())
+        .collect();
+    assert_eq!(pauses, [50, 100, 200, 500, 500, 500]);
 }

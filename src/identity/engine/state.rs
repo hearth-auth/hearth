@@ -142,6 +142,12 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
         self.rbac.on_replicated_row(realm_id, key);
         self.audit.on_replicated_row(realm_id, key);
         self.forget_replaced_secret(realm_id, key);
+        if keys::is_system_realm(realm_id) {
+            if let Some(deleted) = keys::parse_realm_id(key) {
+                self.forget_deleted_realm(&deleted);
+                return;
+            }
+        }
         let prefix = keys::revoked_jti_scan_prefix();
         if let Some(jti_bytes) = key.strip_prefix(prefix.as_slice()) {
             let jti = String::from_utf8_lossy(jti_bytes);
@@ -196,5 +202,10 @@ impl EmbeddedIdentityEngine {
     fn forget_all_secrets(&self) {
         self.mfa_dek_cache.lock_unpoisoned().clear();
         self.dpop_nonce_cache.lock_unpoisoned().clear();
+        self.realm_key_epoch.clear();
+        self.realm_signing_keys.clear();
+        self.realm_retiring_keys.clear();
+        self.realm_id_token_rsa_keys.clear();
+        self.realm_id_token_rsa_retiring_keys.clear();
     }
 }

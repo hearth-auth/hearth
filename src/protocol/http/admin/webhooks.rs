@@ -10,9 +10,10 @@ use tracing::error;
 use crate::core::{FormSecret, WebhookId};
 use crate::webhook::{
     off_thread, CreateWebhookRequest, DeliveryQuery, UpdateWebhookRequest, WebhookEngine,
-    WebhookQuery,
+    WebhookError, WebhookQuery,
 };
 
+use super::super::auth::cluster_unavailable_response;
 use super::super::{AdminAuth, AppState};
 use super::gate::{Admin, RealmAdmin};
 
@@ -68,6 +69,19 @@ fn change_log(state: &AppState, auth: &AdminAuth) -> off_thread::ChangeLog {
     }
 }
 
+fn failed(e: &WebhookError, what: &str) -> axum::response::Response {
+    if let WebhookError::Unavailable { class, .. } = e {
+        tracing::warn!("{what}: {e}");
+        return cluster_unavailable_response(*class).into_response();
+    }
+    error!("{what}: {e}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({ "error": what })),
+    )
+        .into_response()
+}
+
 fn parse_event_filters(
     raw: &[String],
 ) -> Result<Vec<crate::audit::AuditAction>, (StatusCode, Json<serde_json::Value>)> {
@@ -104,14 +118,7 @@ pub(super) async fn admin_list_webhooks(
             Json(serde_json::json!({ "webhooks": subs })),
         )
             .into_response(),
-        Err(e) => {
-            error!("list webhooks failed: {e}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "list webhooks failed"})),
-            )
-                .into_response()
-        }
+        Err(e) => failed(&e, "list webhooks failed"),
     }
 }
 
@@ -141,7 +148,7 @@ pub(super) async fn admin_create_webhook(
     let url_to_check = req.url.clone();
     match off_thread::check_url(url_to_check).await {
         Ok(()) => {}
-        Err(crate::webhook::WebhookError::Storage { .. }) => {
+        Err(WebhookError::Storage { .. }) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({"error": "ssrf check failed"})),
@@ -159,24 +166,17 @@ pub(super) async fn admin_create_webhook(
 
     match off_thread::create(&engine, change_log(&state, &auth), req).await {
         Ok(sub) => (StatusCode::CREATED, Json(sub)).into_response(),
-        Err(crate::webhook::WebhookError::InvalidUrl { reason }) => (
+        Err(WebhookError::InvalidUrl { reason }) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({"error": reason})),
         )
             .into_response(),
-        Err(crate::webhook::WebhookError::SecretTooShort) => (
+        Err(WebhookError::SecretTooShort) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({"error": "secret must be at least 16 bytes"})),
         )
             .into_response(),
-        Err(e) => {
-            error!("create webhook failed: {e}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "create webhook failed"})),
-            )
-                .into_response()
-        }
+        Err(e) => failed(&e, "create webhook failed"),
     }
 }
 
@@ -196,19 +196,12 @@ pub(super) async fn admin_get_webhook(
 
     match engine.get(&auth.realm_id, &webhook_id) {
         Ok(sub) => (StatusCode::OK, Json(sub)).into_response(),
-        Err(crate::webhook::WebhookError::NotFound { .. }) => (
+        Err(WebhookError::NotFound { .. }) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "webhook not found"})),
         )
             .into_response(),
-        Err(e) => {
-            error!("get webhook failed: {e}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "get webhook failed"})),
-            )
-                .into_response()
-        }
+        Err(e) => failed(&e, "get webhook failed"),
     }
 }
 
@@ -246,7 +239,7 @@ pub(super) async fn admin_update_webhook(
         let url_to_check = url.to_string();
         match off_thread::check_url(url_to_check).await {
             Ok(()) => {}
-            Err(crate::webhook::WebhookError::Storage { .. }) => {
+            Err(WebhookError::Storage { .. }) => {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(serde_json::json!({"error": "ssrf check failed"})),
@@ -266,29 +259,22 @@ pub(super) async fn admin_update_webhook(
     let log = change_log(&state, &auth);
     match off_thread::update(&engine, log, auth.realm_id, webhook_id, req).await {
         Ok(sub) => (StatusCode::OK, Json(sub)).into_response(),
-        Err(crate::webhook::WebhookError::NotFound { .. }) => (
+        Err(WebhookError::NotFound { .. }) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "webhook not found"})),
         )
             .into_response(),
-        Err(crate::webhook::WebhookError::InvalidUrl { reason }) => (
+        Err(WebhookError::InvalidUrl { reason }) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({"error": reason})),
         )
             .into_response(),
-        Err(crate::webhook::WebhookError::SecretTooShort) => (
+        Err(WebhookError::SecretTooShort) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({"error": "secret must be at least 16 bytes"})),
         )
             .into_response(),
-        Err(e) => {
-            error!("update webhook failed: {e}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "update webhook failed"})),
-            )
-                .into_response()
-        }
+        Err(e) => failed(&e, "update webhook failed"),
     }
 }
 
@@ -309,19 +295,12 @@ pub(super) async fn admin_delete_webhook(
     let log = change_log(&state, &auth);
     match off_thread::delete(&engine, log, auth.realm_id, webhook_id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(crate::webhook::WebhookError::NotFound { .. }) => (
+        Err(WebhookError::NotFound { .. }) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "webhook not found"})),
         )
             .into_response(),
-        Err(e) => {
-            error!("delete webhook failed: {e}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "delete webhook failed"})),
-            )
-                .into_response()
-        }
+        Err(e) => failed(&e, "delete webhook failed"),
     }
 }
 
@@ -342,21 +321,14 @@ pub(super) async fn admin_list_webhook_deliveries(
 
     match engine.get(&auth.realm_id, &webhook_id) {
         Ok(_) => {}
-        Err(crate::webhook::WebhookError::NotFound { .. }) => {
+        Err(WebhookError::NotFound { .. }) => {
             return (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({"error": "webhook not found"})),
             )
                 .into_response();
         }
-        Err(e) => {
-            error!("get webhook failed: {e}");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "get webhook failed"})),
-            )
-                .into_response();
-        }
+        Err(e) => return failed(&e, "get webhook failed"),
     }
 
     let query = DeliveryQuery {
@@ -371,14 +343,7 @@ pub(super) async fn admin_list_webhook_deliveries(
             Json(serde_json::json!({ "deliveries": deliveries })),
         )
             .into_response(),
-        Err(e) => {
-            error!("list webhook deliveries failed: {e}");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "list deliveries failed"})),
-            )
-                .into_response()
-        }
+        Err(e) => failed(&e, "list deliveries failed"),
     }
 }
 
@@ -393,6 +358,35 @@ fn parse_webhook_id(s: &str) -> Result<WebhookId, (StatusCode, Json<serde_json::
                 Json(serde_json::json!({"error": "invalid webhook id"})),
             )
         })
+}
+
+#[cfg(test)]
+mod storage_error_tests {
+    use super::*;
+    use crate::storage::{ClusterUnavailableCause, StorageError};
+
+    #[test]
+    fn a_refused_write_keeps_its_reason() {
+        let answers = [
+            (
+                StorageError::ClusterUnavailable {
+                    cause: ClusterUnavailableCause::NoLeader,
+                    reason: "no leader".to_string(),
+                },
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (StorageError::DiskFull, StatusCode::SERVICE_UNAVAILABLE),
+            (StorageError::RequestRepeated, StatusCode::CONFLICT),
+            (
+                StorageError::Io(std::io::Error::other("bad block")),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ];
+        for (error, status) in answers {
+            let error = WebhookError::from(error);
+            assert_eq!(failed(&error, "failed").status(), status, "{error}");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -719,6 +719,7 @@ async fn a_webhook_is_told_about_a_new_request() {
     tokio::spawn(dispatcher::run_dispatcher(
         webhooks.clone(),
         clock,
+        dispatcher::DeliveringNode::only_node(),
         receiver,
         stopped,
     ));

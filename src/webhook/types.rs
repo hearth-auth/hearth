@@ -104,12 +104,20 @@ pub struct WebhookDelivery {
     pub attempted_at: Timestamp,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingDelivery {
     pub webhook_id: WebhookId,
     pub event: AuditEvent,
     pub next_attempt: u32,
     pub due_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingDeliveries {
+    pub rows: Vec<PendingDelivery>,
+    pub every_realm_read: bool,
 }
 
 #[derive(Clone, Debug)]

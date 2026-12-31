@@ -17161,6 +17161,11 @@
           "follower_stamp": {
             "$ref": "#/components/schemas/v1FollowerStamp",
             "description": "The follower's clock when it answered, for the leader to echo in its\nnext AppendEntries."
+          },
+          "entry_bytes_held": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many bytes of the entry in entry_piece the follower holds, from its\nstart. The leader sends the next piece from there. Unset when the request\nhad no piece, and by a build that does not take pieces."
           }
         },
         "description": "AppendEntries RPC response.\nPayload is CBOR-encoded openraft::AppendEntriesResponse<u64>."
@@ -17655,6 +17660,39 @@
         "type": "object",
         "description": "Empty response type for delete RPCs."
       },
+      "v1EntryPiece": {
+        "type": "object",
+        "properties": {
+          "term": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The ID of the log entry: its term, the leader of that term and its index."
+          },
+          "node_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "index": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "entry_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size of the whole encoded entry."
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where in the encoded entry the data starts."
+          },
+          "data": {
+            "type": "string",
+            "format": "byte"
+          }
+        },
+        "description": "Bytes of one CBOR-encoded log entry. The follower keeps them until it holds\nthe whole entry, and appends the entry with the request that completes it."
+      },
       "v1FollowerStamp": {
         "type": "object",
         "properties": {
@@ -17715,6 +17753,16 @@
           }
         },
         "description": "ForwardWrite RPC response.\nPayload is CBOR-encoded hearth::cluster::ForwardedWriteOutcome."
+      },
+      "v1GetLeaderContactResponse": {
+        "type": "object",
+        "properties": {
+          "has_leader": {
+            "type": "boolean",
+            "description": "Whether the node leads with the acknowledgement of a quorum, or has heard\nfrom such a leader within the leader lease. False on a leader that is\nstepping down, and once the node has voted for a new leader."
+          }
+        },
+        "description": "GetLeaderContact RPC response."
       },
       "v1GetNodeInfoResponse": {
         "type": "object",
@@ -18656,6 +18704,10 @@
         ],
         "default": "SIGNING_KEY_CHECK_UNSPECIFIED",
         "description": "The outcome of a node's attempt to unwrap the system realm's global\nsigning key with its own key-encryption key.\n\n - SIGNING_KEY_CHECK_UNSPECIFIED: The node did not check: it is still starting, or it could not read its\nstorage.\n - SIGNING_KEY_CHECK_NOT_HELD: The node does not hold the key yet.\n - SIGNING_KEY_CHECK_UNWRAPPED: The node unwrapped the key.\n - SIGNING_KEY_CHECK_FAILED: The node holds the key and could not unwrap it: its key-encryption key\nis not the one that wrapped the key, or only one of the two is set."
+      },
+      "v1TakeLeadershipResponse": {
+        "type": "object",
+        "description": "TakeLeadership RPC response. Empty: the node has started its election. The\nleader sees the outcome in its own Raft state."
       },
       "v1TokenDecisionRequest": {
         "type": "object",

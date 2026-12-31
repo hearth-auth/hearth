@@ -312,7 +312,7 @@ storage:
 
 ### `cluster`
 
-> **⚠ EXPERIMENTAL — Do not use in production.** Multi-node clustering is not production-supported. Known defects: followers do not invalidate RBAC or session caches (C-5). (Writes to followers are forwarded to the leader — H-3 is fixed. Membership changes online — C-6 is fixed.) The production deployment model is single-node. See the [Clustering guide](../guides/clustering.md).
+> **⚠ EXPERIMENTAL — Do not use in production.** Multi-node clustering is not production-supported. What is still open is in the [Clustering guide](../guides/clustering.md). The production deployment model is single-node.
 
 Multi-node Raft consensus configuration. **Omit this section entirely for single-node deployments** — when absent, Hearth runs in single-node mode with no clustering overhead, no extra port, and no Raft log.
 
@@ -362,7 +362,7 @@ cluster:
 
 **Bootstrap:** On first cluster startup, the lowest node ID in `cluster.peers` initialises the cluster itself; the bootstrap API is accepted on that node only. A node with `join_existing: true` never initialises one. See the [Clustering guide](../guides/clustering.md) for the step-by-step sequence.
 
-**NTP requirement:** **NTP-synchronized clocks are a hard operational requirement for cluster mode.** Each Raft log entry carries a `leader_timestamp`, but records are not yet stamped from it ([CONSISTENCY.md](../dev/CONSISTENCY.md) G8): timestamps inside records come from the node that handled the request, and expiry checks use each node's clock with 60 s tolerance. Clock skew above 1 second causes a warning. Replication safety does not depend on clocks.
+**NTP requirement:** **NTP-synchronized clocks are a hard operational requirement for cluster mode.** Every node stores the same time for a record, the time of the node that handled the request ([CONSISTENCY.md](../dev/CONSISTENCY.md) C3), and expiry checks use each node's clock with 60 s tolerance. Clock skew above 1 second causes a warning. Replication safety does not depend on clocks.
 
 > **See also:** [Clustering guide](../guides/clustering.md) for bootstrap, quorum, cert generation, graceful shutdown, and backup strategy.
 
@@ -438,6 +438,13 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_storage_writes_shed_total` | counter | — | Single-node storage writes refused (`503`/`Retry-After`) because `storage.max_writes_in_flight` writes were already in progress |
 | `hearth_config_not_applied` | gauge | — | `1` while a part of `hearth.yaml` could not be applied, else `0`. Alert on it: such a server is ready and serves |
 | `hearth_cluster_settings_differ` | gauge | — | Cluster mode: how many settings of this node's `hearth.yaml` differ from the other nodes. See the [clustering guide](./clustering.md#settings-that-every-node-must-share) |
+| `hearth_cluster_has_leader` | gauge | — | Cluster mode: `1` while this node leads the cluster, or heard from its leader in the last 3 s. The seven gauges from here on are updated every 250 ms, or about every 2 s without a leader, and are absent on a single node |
+| `hearth_cluster_is_leader` | gauge | — | `1` while this node leads the cluster and a majority of the voters answers it. The sum over all nodes should be `1` |
+| `hearth_cluster_term` | gauge | — | The Raft term of this node. It rises with each election |
+| `hearth_cluster_last_log_index` | gauge | — | Index of the newest entry in this node's Raft log |
+| `hearth_cluster_applied_index` | gauge | — | Index of the newest Raft entry this node applied to its store. The leader's value minus a follower's is how far that follower is behind |
+| `hearth_cluster_voters` | gauge | — | Voters in the membership this node knows |
+| `hearth_cluster_silent_voters` | gauge | — | On the leader: voters that did not answer it in the last 3 s. `0` on other nodes. See [what to alert on](./clustering.md#cluster-status) |
 | `hearth_cluster_forwarded_writes_total` | counter | `outcome` | Cluster mode: writes this node forwarded to the Raft leader, by outcome (`too_late` is counted by the leader that refused the write) — a fixed set: `committed`, `not_applied_locally`, `not_leader`, `too_late`, `unreachable`, `busy`, `rejected`, `outcome_unknown` (all present at 0). See the clustering guide (H-3) |
 
 ### `observability`

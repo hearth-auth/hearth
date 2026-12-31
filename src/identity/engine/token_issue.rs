@@ -233,7 +233,7 @@ impl TokenEngine for EmbeddedIdentityEngine {
         let user_id = Self::parse_user_id_claim(&claims)?;
 
         let session = self
-            .load_session_raw(realm_id, &session_id)?
+            .session_or_agreed_absence(realm_id, &session_id)?
             .ok_or(IdentityError::InvalidToken)?;
         if session.user_id() != &user_id {
             return Err(IdentityError::InvalidToken);
@@ -289,11 +289,11 @@ impl TokenEngine for EmbeddedIdentityEngine {
 
         let jti_key = keys::encode_dpop_jti(jti);
         let expires_at = now_secs.saturating_add(DPOP_MAX_AGE_SECS + 2 * DPOP_MAX_CLOCK_SKEW_SECS);
-        if self
-            .storage
-            .put_if_absent(realm_id, &jti_key, &expires_at.to_le_bytes())
-            .map_err(Self::storage_err)?
-        {
+        let first_use = crate::storage::WriteTrace::beside_the_change(|| {
+            self.storage
+                .put_if_absent(realm_id, &jti_key, &expires_at.to_le_bytes())
+        });
+        if first_use.map_err(Self::storage_err)? {
             Ok(())
         } else {
             Err(IdentityError::DPopProofReplay)

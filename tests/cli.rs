@@ -299,6 +299,10 @@ cluster:
         all.contains("Raft ClusterEngine init failed"),
         "the output must report the cluster init failure; got: {all}"
     );
+    assert!(
+        all.contains("cluster.tls_cert_path") && all.contains("/nonexistent/cert.pem"),
+        "the output must name the key and the file; got: {all}"
+    );
 }
 
 fn write_peer_tls(dir: &std::path::Path) {

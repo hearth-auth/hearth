@@ -136,6 +136,8 @@ impl EmbeddedAuditEngine {
         tracing::error!(
             realm_id = %request.realm_id,
             action = %request.action,
+            resource_type = %request.resource_type,
+            resource_id = %request.resource_id,
             error = %not_kept,
             "the audit event of a change could not be kept on this node to be written later"
         );

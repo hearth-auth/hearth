@@ -4,20 +4,25 @@ use crate::audit::{
     acting_as, Actor, AuditAction, AuditContext, AuditEngine, AuditMetadata, CreateAuditEvent,
 };
 use crate::core::{RealmId, Timestamp, WebhookId};
+use crate::storage::WriteTrace;
 
+use super::dispatcher::{sign_body, sign_body_with_timestamp};
 use super::{
-    CreateWebhookRequest, PendingDelivery, UpdateWebhookRequest, WebhookDelivery, WebhookEngine,
-    WebhookError, WebhookQuery, WebhookSubscription,
+    CreateWebhookRequest, PendingDeliveries, PendingDelivery, UpdateWebhookRequest,
+    WebhookDelivery, WebhookEngine, WebhookError, WebhookQuery, WebhookSubscription,
 };
 
 async fn off_thread<T: Send + 'static>(
     call: impl FnOnce() -> Result<T, WebhookError> + Send + 'static,
 ) -> Result<T, WebhookError> {
-    tokio::task::spawn_blocking(call).await.unwrap_or_else(|e| {
-        Err(WebhookError::Storage {
-            reason: e.to_string(),
+    let trace = WriteTrace::of_request();
+    tokio::task::spawn_blocking(move || trace.during(call))
+        .await
+        .unwrap_or_else(|e| {
+            Err(WebhookError::Storage {
+                reason: e.to_string(),
+            })
         })
-    })
 }
 
 pub async fn list(
@@ -133,7 +138,7 @@ pub async fn delete(
 
 pub(super) async fn list_pending(
     engine: &Arc<dyn WebhookEngine>,
-) -> Result<Vec<PendingDelivery>, WebhookError> {
+) -> Result<PendingDeliveries, WebhookError> {
     let engine = Arc::clone(engine);
     off_thread(move || engine.list_pending()).await
 }
@@ -154,13 +159,23 @@ pub(super) async fn drop_pending(
     off_thread(move || engine.drop_pending(&pending)).await
 }
 
+pub(super) async fn claim_pending(
+    engine: &Arc<dyn WebhookEngine>,
+    seen: PendingDelivery,
+    claimed: PendingDelivery,
+) -> Result<bool, WebhookError> {
+    let engine = Arc::clone(engine);
+    off_thread(move || engine.claim_pending(&seen, &claimed)).await
+}
+
 pub(super) async fn record_attempt(
     engine: &Arc<dyn WebhookEngine>,
     delivery: WebhookDelivery,
-    pending: PendingDelivery,
-) -> Result<(), WebhookError> {
+    stored: Option<PendingDelivery>,
+    next: PendingDelivery,
+) -> Result<bool, WebhookError> {
     let engine = Arc::clone(engine);
-    off_thread(move || engine.record_attempt(&delivery, &pending)).await
+    off_thread(move || engine.record_attempt(&delivery, stored.as_ref(), &next)).await
 }
 
 pub async fn check_url(url: String) -> Result<(), WebhookError> {
@@ -205,15 +220,12 @@ fn test_ping(url: &str, secret: Option<&str>, now: Timestamp) -> (bool, String) 
         .header("User-Agent", "Hearth-Webhook/1.0");
 
     if let Some(s) = secret {
-        use hmac::{Hmac, Mac};
-        use sha2::Sha256;
-        type HmacSha256 = Hmac<Sha256>;
-        if let Ok(mut mac) = HmacSha256::new_from_slice(s.as_bytes()) {
-            mac.update(&payload_bytes);
-            let sig = mac.finalize().into_bytes();
-            let sig_hex = hex::encode(sig);
-            req = req.header("X-Hearth-Signature-256", &format!("sha256={sig_hex}"));
-        }
+        let sent_at_secs = now.as_micros() / 1_000_000;
+        let timestamped = sign_body_with_timestamp(s, sent_at_secs, &payload_bytes);
+        req = req
+            .header("X-Hearth-Signature-256", sign_body(s, &payload_bytes))
+            .header("X-Hearth-Signature", timestamped)
+            .header("X-Hearth-Timestamp", sent_at_secs.to_string());
     }
 
     match req.send(payload_bytes.as_slice()) {

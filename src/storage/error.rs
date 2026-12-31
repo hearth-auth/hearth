@@ -88,6 +88,8 @@ pub enum StorageError {
         reason: String,
     },
 
+    RequestRepeated,
+
     AfterChange(Box<StorageError>),
 }
 
@@ -132,6 +134,7 @@ pub enum RetryClass {
     Unavailable,
     OutcomeUnknown,
     DiskFull,
+    Repeated,
 }
 
 impl StorageError {
@@ -141,6 +144,7 @@ impl StorageError {
             Self::ClusterUnavailable { .. } => Some(RetryClass::Unavailable),
             Self::ClusterWriteOutcomeUnknown { .. } => Some(RetryClass::OutcomeUnknown),
             Self::DiskFull => Some(RetryClass::DiskFull),
+            Self::RequestRepeated => Some(RetryClass::Repeated),
             Self::AfterChange(e) => e.retry_class(),
             _ => None,
         }
@@ -161,6 +165,7 @@ impl StorageError {
                 reason: reason.clone(),
             },
             Self::DiskFull => Self::DiskFull,
+            Self::RequestRepeated => Self::RequestRepeated,
             e => Self::Io(std::io::Error::other(e.to_string())),
         }
     }
@@ -275,6 +280,9 @@ impl fmt::Display for StorageError {
             Self::ClusterWriteOutcomeUnknown { reason } => {
                 write!(f, "cluster write outcome unknown: {reason}")
             }
+            Self::RequestRepeated => {
+                f.write_str("an earlier request with the same idempotency key has made a change")
+            }
             Self::AfterChange(e) => write!(f, "a step after a change failed: {e}"),
             Self::Crypto { reason } => {
                 write!(f, "cryptographic operation failed: {reason}")
@@ -384,6 +392,7 @@ impl std::error::Error for StorageError {
             | Self::InvalidRange
             | Self::ReadOnlySnapshot
             | Self::DiskFull
+            | Self::RequestRepeated
             | Self::ClusterUnavailable { .. }
             | Self::ClusterWriteOutcomeUnknown { .. }
             | Self::TornSnapshotRestore { .. }

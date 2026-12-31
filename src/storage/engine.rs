@@ -885,6 +885,9 @@ impl StorageEngine for EmbeddedStorageEngine {
                 StorageDurabilityHandleKind::Immediate,
             ));
         }
+        #[cfg(any(test, feature = "test-hooks"))]
+        Self::run_hook(&self.pre_wal_hook);
+
         self.enqueue_applying(realm_id, puts, deletes, || Ok(()))
     }
 

@@ -205,7 +205,8 @@ where
                     .expose(),
             );
             let wrapped = wrap(candidate.as_slice(), kek, bound_to)?;
-            if storage.put_if_absent(row.realm, row.key, &wrapped)? {
+            let create = || storage.put_if_absent(row.realm, row.key, &wrapped);
+            if super::WriteTrace::beside_the_change(create)? {
                 Ok(*candidate)
             } else {
                 Err(KeyEnvelopeError::SecretGeneration.into())

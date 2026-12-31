@@ -9,7 +9,7 @@ use zeroize::Zeroizing;
 
 use crate::codec;
 use crate::core::{AuditEventId, Clock, LockUnpoisoned, RealmId, Timestamp};
-use crate::storage::{RowWrite, ScanEntry, StorageEngine};
+use crate::storage::{RowWrite, ScanEntry, StorageEngine, WriteTrace};
 
 use super::error::AuditError;
 use super::keys;
@@ -272,7 +272,8 @@ impl EmbeddedAuditEngine {
         match storage.get(&anchor_realm, &key) {
             Ok(Some(_)) => {}
             Ok(None) => {
-                if let Err(e) = storage.put(&anchor_realm, &key, b"1") {
+                let put = || storage.put(&anchor_realm, &key, b"1");
+                if let Err(e) = WriteTrace::beside_the_change(put) {
                     tracing::warn!(
                         realm_id = %realm_id,
                         error = %e,
@@ -515,6 +516,9 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn on_replicated_row(&self, realm_id: &RealmId, key: &[u8]) {
+        if key == keys::audit_hmac_key() {
+            self.hmac_key_cache.lock_unpoisoned().remove(realm_id);
+        }
         if key != keys::chain_head_key() {
             return;
         }
@@ -530,7 +534,9 @@ impl AuditEngine for EmbeddedAuditEngine {
     }
 
     fn on_replicated_snapshot(&self) {
-        let map = self.chain_locks.lock_unpoisoned();
+        self.hmac_key_cache.lock_unpoisoned().clear();
+        let mut map = self.chain_locks.lock_unpoisoned();
+        map.retain(|_, lock| Arc::strong_count(lock) > 1);
         let locks: Vec<Arc<Mutex<Option<ChainHead>>>> = map.values().map(Arc::clone).collect();
         drop(map);
         for lock in locks {
@@ -797,7 +803,7 @@ impl EmbeddedAuditEngine {
         if self.known_realms_only && !self.realm_is_known(&new.request.realm_id)? {
             return Err(AuditError::UnknownRealm);
         }
-        self.append_in_cluster(new, rows)
+        WriteTrace::beside_the_change(|| self.append_in_cluster(new, rows))
     }
 
     fn event_matches_metadata_filters(event: &AuditEvent, query: &AuditQuery) -> bool {
