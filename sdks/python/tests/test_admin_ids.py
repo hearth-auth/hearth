@@ -37,7 +37,14 @@ def test_an_id_that_changes_the_route_is_refused(name, ids, params, value, respx
         if name == "add_member_role" and bad == "role_name":
             continue  # sent in the body
         args = [
-            value if p == bad else ("id-1" if p in ids else _body(name)) for p in params
+            value
+            if p == bad
+            else "id-1"
+            if p in ids
+            else _body(name)
+            if p == "req"
+            else None
+            for p in params
         ]
         with pytest.raises(ValueError, match="cannot be used in a URL path"):
             getattr(admin, name)(*args)
@@ -48,4 +55,6 @@ def _body(name):
     from hearth import types
 
     model = "".join(part.title() for part in name.split("_")) + "Request"
-    return getattr(types, model).model_construct(role_id=str(uuid4()))
+    return getattr(types, model).model_construct(
+        role_id=str(uuid4()), user_id="u-1", role="member", email="a@b.test"
+    )

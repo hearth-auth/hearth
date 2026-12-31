@@ -442,9 +442,54 @@ class UpdateOrganizationRequest(BaseModel):
     attributes: dict[str, str] | None = None
 
 
-# OrgMember and AddOrgMemberRequest were removed with the org-membership
-# methods: Hearth serves no `/admin/orgs` route (audit 2026-08-28 §25.19).
-# Organizations are administered at `/admin/organizations` (Organization).
+class OrganizationMember(BaseModel):
+    """A member of an organization."""
+
+    user_id: str
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
+    #: Microseconds since the Unix epoch.
+    joined_at: int
+
+
+class AddMemberRequest(BaseModel):
+    """Request body for POST /admin/organizations/{id}/members."""
+
+    user_id: str
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
+
+
+class UpdateMemberRequest(BaseModel):
+    """Request body for PATCH /admin/organizations/{id}/members/{user_id}."""
+
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
+
+
+class OrganizationInvitation(BaseModel):
+    """An invitation to an organization."""
+
+    id: str
+    email: str
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
+    #: ``pending``, ``accepted``, ``revoked`` or ``expired``.
+    status: str
+    #: Microseconds since the Unix epoch.
+    created_at: int
+    #: Microseconds since the Unix epoch.
+    expires_at: int
+    #: Whether the email went out; only in the answer that made the invitation.
+    email_sent: bool | None = None
+
+
+class CreateInvitationRequest(BaseModel):
+    """Request body for POST /admin/organizations/{id}/invitations."""
+
+    email: str
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
 
 
 class Jwk(BaseModel):

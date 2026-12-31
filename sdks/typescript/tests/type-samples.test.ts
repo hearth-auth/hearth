@@ -42,7 +42,7 @@ type LoginOptions = import("@hearth-auth/sdk").LoginOptions;
 type TokenStorage = import("@hearth-auth/sdk").TokenStorage;
 type MePermissionsResponse = import("@hearth-auth/sdk").MePermissionsResponse;
 declare const token: string, accessToken: string, currentAccessToken: string, rawToken: string;
-declare const adminToken: string, subjectToken: string, userId: string, roleId: string, ownerUserId: string;
+declare const adminToken: string, subjectToken: string, userId: string, roleId: string, orgId: string, ownerUserId: string;
 declare const baseUrl: string, realmId: string, realmName: string, tokenUrl: string;
 declare const body: URLSearchParams;
 declare const agent: any, targetAgent: any, session: any, req: any, res: any, docsHandler: any;

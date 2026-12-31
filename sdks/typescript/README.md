@@ -422,6 +422,14 @@ const same = await admin.getOrganization(org.id);
 await admin.updateOrganization(org.id, { status: "suspended" });
 await admin.deleteOrganization(org.id);
 
+// Members: add at once, or invite by email (Hearth sends the link and never returns it)
+await admin.addMember(org.id, { user_id: "<user-id>", role: "member" });
+await admin.updateMember(org.id, "<user-id>", { role: "admin" });
+const members = await admin.listMembers(org.id);
+const invitation = await admin.createInvitation(org.id, { email: "bob@example.com", role: "member" });
+await admin.revokeInvitation(org.id, invitation.id);
+await admin.removeMember(org.id, "<user-id>"); // 409 for the last owner
+
 // Extra org roles of one member (the user must already be a member)
 await admin.addMemberRole(org.id, "<user-id>", "billing");
 const roles = await admin.listMemberRoles(org.id, "<user-id>"); // ["billing"]

@@ -68,6 +68,16 @@ describe("AdminClient — ids that change the route", () => {
     listUserRoles: (a, id) => a.listUserRoles(id),
     assignUserRole: (a, id) => a.assignUserRole(id, { role_id: "r1" }),
     unassignRole: (a, id) => a.unassignRole(id),
+    listMembers: (a, id) => a.listMembers(id),
+    addMember: (a, id) => a.addMember(id, { user_id: "u1", role: "member" }),
+    "updateMember, organization": (a, id) => a.updateMember(id, "u1", { role: "admin" }),
+    "updateMember, user": (a, id) => a.updateMember("o1", id, { role: "admin" }),
+    "removeMember, organization": (a, id) => a.removeMember(id, "u1"),
+    "removeMember, user": (a, id) => a.removeMember("o1", id),
+    listInvitations: (a, id) => a.listInvitations(id),
+    createInvitation: (a, id) => a.createInvitation(id, { email: "a@b.test", role: "member" }),
+    "revokeInvitation, organization": (a, id) => a.revokeInvitation(id, "i1"),
+    "revokeInvitation, invitation": (a, id) => a.revokeInvitation("o1", id),
     "listMemberRoles, organization": (a, id) => a.listMemberRoles(id, "u1"),
     "listMemberRoles, user": (a, id) => a.listMemberRoles("o1", id),
     "addMemberRole, organization": (a, id) => a.addMemberRole(id, "u1", "r"),
@@ -429,5 +439,72 @@ describe("AdminClient — a user's roles", () => {
     const [url, init] = lastCall();
     expect(url).toBe(`${BASE}/admin/assignments/${ASSIGNMENT.id}`);
     expect(init.method).toBe("DELETE");
+  });
+});
+
+describe("AdminClient — members and invitations of an organization", () => {
+  const MEMBER = { user_id: "u1", role: "member", joined_at: 1 };
+  const INVITATION = {
+    id: "i1",
+    email: "bob@example.com",
+    role: "admin",
+    status: "pending",
+    created_at: 1,
+    expires_at: 2,
+  };
+  const at = `${BASE}/admin/organizations/o1`;
+
+  it.each<[string, (a: AdminClient) => Promise<unknown>, string, string, unknown, unknown]>([
+    [
+      "addMember",
+      (a) => a.addMember("o1", { user_id: "u1", role: "member" }),
+      "POST",
+      "/members",
+      { user_id: "u1", role: "member" },
+      MEMBER,
+    ],
+    [
+      "updateMember",
+      (a) => a.updateMember("o1", "u1", { role: "admin" }),
+      "PATCH",
+      "/members/u1",
+      { role: "admin" },
+      { ...MEMBER, role: "admin" },
+    ],
+    ["removeMember", (a) => a.removeMember("o1", "u1"), "DELETE", "/members/u1", null, undefined],
+    [
+      "createInvitation",
+      (a) => a.createInvitation("o1", { email: "bob@example.com", role: "admin" }),
+      "POST",
+      "/invitations",
+      { email: "bob@example.com", role: "admin" },
+      { ...INVITATION, email_sent: true },
+    ],
+    [
+      "revokeInvitation",
+      (a) => a.revokeInvitation("o1", "i1"),
+      "DELETE",
+      "/invitations/i1",
+      null,
+      undefined,
+    ],
+  ])("%s", async (_name, call, method, path, body, answer) => {
+    vi.mocked(fetch).mockResolvedValue(answer ? mockOk(answer) : mockNoContent());
+    expect(await call(makeAdmin())).toEqual(answer);
+    const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(at + path);
+    expect(init.method).toBe(method);
+    expect(init.body ? JSON.parse(String(init.body)) : null).toEqual(body);
+  });
+
+  it.each<[string, (a: AdminClient) => Promise<unknown>, unknown]>([
+    ["members", (a) => a.listMembers("o1", { limit: 2, cursor: "c" }), MEMBER],
+    ["invitations", (a) => a.listInvitations("o1", { limit: 2, cursor: "c" }), INVITATION],
+  ])("lists the %s by page", async (path, call, item) => {
+    vi.mocked(fetch).mockResolvedValue(mockOk({ items: [item] }));
+    expect(await call(makeAdmin())).toEqual({ items: [item], next_cursor: null });
+    const [url] = vi.mocked(fetch).mock.calls[0] as [string];
+    expect(url).toMatch(`${at}/${path}?`);
+    expect(Object.fromEntries(new URL(url).searchParams)).toEqual({ limit: "2", cursor: "c" });
   });
 });

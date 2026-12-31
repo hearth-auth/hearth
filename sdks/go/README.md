@@ -314,6 +314,17 @@ org, err = admin.UpdateOrganization(ctx, org.Id.String(), hearth.UpdateOrganizat
     Status: &suspended,
 })
 
+// Members: add at once, or invite by email (Hearth sends the link and never returns it)
+member, err := admin.AddMember(ctx, "<org-id>", hearth.AddMemberRequest{UserId: "<user-id>", Role: "member"})
+member, err = admin.UpdateMember(ctx, "<org-id>", "<user-id>", hearth.UpdateMemberRequest{Role: "admin"})
+members, err := admin.ListMembers(ctx, "<org-id>", hearth.ListOptions{Limit: 50})
+invitation, err := admin.CreateInvitation(ctx, "<org-id>", hearth.CreateInvitationRequest{
+    Email: "bob@example.com",
+    Role:  "member",
+})
+err = admin.RevokeInvitation(ctx, "<org-id>", invitation.Id.String())
+err = admin.RemoveMember(ctx, "<org-id>", "<user-id>") // 409 for the last owner
+
 // Extra org roles of a member (the user must already be a member; 409 otherwise)
 err = admin.AddMemberRole(ctx, "<org-id>", "<user-id>", "billing")
 roles, err := admin.ListMemberRoles(ctx, "<org-id>", "<user-id>") // []string

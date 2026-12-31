@@ -89,6 +89,17 @@ export type CreateGroupParams = Schemas["AdminCreateGroupRequest"];
 /** Body of `PATCH /admin/groups/{id}`; absent fields are unchanged. */
 export type UpdateGroupParams = Schemas["AdminUpdateGroupRequest"];
 
+/** A member of an organization; `role` is `owner`, `admin` or `member`. */
+export type OrganizationMember = Schemas["AdminOrganizationMember"];
+/** Body of `POST /admin/organizations/{id}/members`. */
+export type AddMemberParams = Schemas["AdminAddOrganizationMemberRequest"];
+/** Body of `PATCH /admin/organizations/{id}/members/{user_id}`. */
+export type UpdateMemberParams = Schemas["AdminUpdateOrganizationMemberRequest"];
+/** An invitation to an organization. */
+export type OrganizationInvitation = Schemas["AdminOrganizationInvitation"];
+/** Body of `POST /admin/organizations/{id}/invitations`. */
+export type CreateInvitationParams = Schemas["AdminCreateOrganizationInvitationRequest"];
+
 /**
  * Admin API client for Hearth.
  *
@@ -423,6 +434,96 @@ export class AdminClient {
   /** DELETE /admin/organizations/:id — delete an organization. */
   async deleteOrganization(orgId: string): Promise<void> {
     await unwrap(this.api.DELETE("/admin/organizations/{id}", { params: { path: { id: orgId } } }));
+  }
+
+  /** GET /admin/organizations/:id/members — list the members with optional pagination. */
+  async listMembers(
+    orgId: string,
+    options?: PageOptions,
+  ): Promise<PageResponse<OrganizationMember>> {
+    const result = await unwrap(
+      this.api.GET("/admin/organizations/{id}/members", {
+        params: { path: { id: orgId }, query: page(options) },
+      }),
+    );
+    return { items: result.items, next_cursor: result.next_cursor ?? null };
+  }
+
+  /**
+   * POST /admin/organizations/:id/members — make a user of the realm a member
+   * at once, without an email. `createInvitation` asks the person first.
+   */
+  async addMember(orgId: string, params: AddMemberParams): Promise<OrganizationMember> {
+    return unwrap(
+      this.api.POST("/admin/organizations/{id}/members", {
+        params: { path: { id: orgId } },
+        body: params,
+      }),
+    );
+  }
+
+  /** PATCH /admin/organizations/:id/members/:userId — change a member's organization role. */
+  async updateMember(
+    orgId: string,
+    userId: string,
+    params: UpdateMemberParams,
+  ): Promise<OrganizationMember> {
+    return unwrap(
+      this.api.PATCH("/admin/organizations/{id}/members/{user_id}", {
+        params: { path: { id: orgId, user_id: userId } },
+        body: params,
+      }),
+    );
+  }
+
+  /**
+   * DELETE /admin/organizations/:id/members/:userId — remove a member, and the
+   * roles that the user held in the organization. The last owner stays (409).
+   */
+  async removeMember(orgId: string, userId: string): Promise<void> {
+    await unwrap(
+      this.api.DELETE("/admin/organizations/{id}/members/{user_id}", {
+        params: { path: { id: orgId, user_id: userId } },
+      }),
+    );
+  }
+
+  /** GET /admin/organizations/:id/invitations — list the invitations with optional pagination. */
+  async listInvitations(
+    orgId: string,
+    options?: PageOptions,
+  ): Promise<PageResponse<OrganizationInvitation>> {
+    const result = await unwrap(
+      this.api.GET("/admin/organizations/{id}/invitations", {
+        params: { path: { id: orgId }, query: page(options) },
+      }),
+    );
+    return { items: result.items, next_cursor: result.next_cursor ?? null };
+  }
+
+  /**
+   * POST /admin/organizations/:id/invitations — invite a person by email. The
+   * link is only in the email; `email_sent` says whether the email went out.
+   */
+  async createInvitation(
+    orgId: string,
+    params: CreateInvitationParams,
+  ): Promise<OrganizationInvitation> {
+    return unwrap(
+      this.api.POST("/admin/organizations/{id}/invitations", {
+        params: { path: { id: orgId } },
+        body: params,
+      }),
+    );
+  }
+
+  /** DELETE /admin/organizations/:id/invitations/:invitationId — revoke an invitation. */
+  async revokeInvitation(orgId: string, invitationId: string): Promise<void> {
+    await unwrap(
+      this.api.DELETE("/admin/organizations/{id}/invitations/{invitation_id}", {
+        params: { path: { id: orgId, invitation_id: invitationId } },
+      }),
+    );
   }
 
   /**

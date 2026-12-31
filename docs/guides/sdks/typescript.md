@@ -671,7 +671,20 @@ await admin.removeMemberRole(org.id, userId, "billing-admin");
 ```
 
 `listOrganizations`, `getOrganization` and `deleteOrganization` complete the set.
-Organization membership itself has no REST route.
+
+Members and invitations of an organization:
+
+```typescript
+await admin.addMember(orgId, { user_id: userId, role: "member" }); // at once, without an email
+await admin.updateMember(orgId, userId, { role: "admin" }); // owner, admin or member
+const members = await admin.listMembers(orgId, { limit: 50 }); // members.items
+await admin.removeMember(orgId, userId); // 409 for the last owner
+
+// Hearth sends the link by email and never returns it
+const invitation = await admin.createInvitation(orgId, { email: "bob@example.com", role: "member" });
+const invitations = await admin.listInvitations(orgId);
+await admin.revokeInvitation(orgId, invitation.id);
+```
 
 A non-2xx response throws `HearthError` with `status` and `body`.
 
