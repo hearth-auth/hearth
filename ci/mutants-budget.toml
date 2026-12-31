@@ -68,6 +68,7 @@
 # `/**` entry covers a whole directory: a new file in it needs no entry.
 outside = [
     "src/*/mod.rs",
+    "src/cluster/entry_pieces.rs",
     "src/cluster/generated/**",
     "src/identity/api/**",
     "src/identity/cleanup/**",
@@ -79,6 +80,7 @@ outside = [
     "src/identity/webauthn/**",
     "src/protocol/convert/**",
     "src/protocol/http/admin/**",
+    "src/protocol/http/auth/unavailable.rs",
     "src/protocol/http/oauth/**",
     "src/protocol/scim/**",
     "src/protocol/web/**",
