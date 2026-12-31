@@ -579,35 +579,39 @@ fn change_password_wrong_old_fails() {
 }
 
 #[test]
-fn verify_nonexistent_user_takes_comparable_time() {
+fn a_password_check_for_an_unknown_user_does_the_same_work() {
     let (_dir, engine, _clock) = setup_engine();
     let realm = create_test_realm(&engine);
     let user = create_test_user(&engine, &realm);
-
-    let pw = CleartextPassword::from_string("valid-password1".to_string());
     engine
-        .set_password(&realm, user.id(), &pw)
+        .set_password(
+            &realm,
+            user.id(),
+            &CleartextPassword::from_string("valid-password1".to_string()),
+        )
         .expect("set password");
 
-    let wrong = CleartextPassword::from_string("wrong".to_string());
-    let start_real = std::time::Instant::now();
-    let _ = engine.verify_password(&realm, user.id(), &wrong);
-    let real_time = start_real.elapsed();
-
-    let fake = CleartextPassword::from_string("wrong".to_string());
-    let start_fake = std::time::Instant::now();
-    let _ = engine.verify_password(&realm, &UserId::generate(), &fake);
-    let fake_time = start_fake.elapsed();
-
-    let tick = std::time::Duration::from_nanos(1);
-    let ratio = if real_time > fake_time {
-        real_time.div_duration_f64(fake_time.max(tick))
-    } else {
-        fake_time.div_duration_f64(real_time.max(tick))
+    let rows = || {
+        let rows = engine.storage.scan(&realm, &[], &[0xFF; 64]).expect("scan");
+        rows.len()
+    };
+    let work_for = |user_id: &UserId| {
+        let before = (credentials::hash_verification_count(), rows());
+        let wrong = CleartextPassword::from_string("wrong".to_string());
+        let answer = engine.verify_password(&realm, user_id, &wrong);
+        assert!(!answer.unwrap_or(false), "a wrong password was accepted");
+        (
+            credentials::hash_verification_count() - before.0,
+            rows() - before.1,
+        )
     };
 
-    assert!(
-        ratio < 10.0,
-        "timing ratio {ratio:.1}x too large: real={real_time:?}, fake={fake_time:?}"
+    let known = work_for(user.id());
+    assert_eq!(known.0, 1, "one password check is one hash");
+    assert!(known.1 > 0, "a failed check is recorded");
+    assert_eq!(
+        work_for(&UserId::generate()),
+        known,
+        "(hashes, new rows) of an unknown user"
     );
 }

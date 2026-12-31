@@ -8,4 +8,4 @@ cases="$(cd "$(dirname "${1:?usage: run.sh <cases.json>}")" && pwd)/$(basename "
 sdk="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # uv prints its progress on stderr; stdout carries only the result lines.
-exec uv run --quiet --project "$sdk" python "$sdk/conformance/runner.py" "$cases"
+exec uv run --quiet --locked --project "$sdk" python "$sdk/conformance/runner.py" "$cases"

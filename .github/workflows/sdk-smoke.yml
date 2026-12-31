@@ -363,6 +363,29 @@ jobs:
           HEARTH_BIN: /tmp/hearth-bin/hearth
         run: bash scripts/sdk-conformance.sh
 
+  # ── Python SDK with the newest dependencies ────────────────────────────────
+  # ci.yml tests the versions in sdks/python/uv.lock. Users get the newest ones,
+  # so the nightly run tests those. It blocks no pull request.
+  python-newest-dependencies:
+    name: python suite with the newest dependencies
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        run: pip install --require-hashes -r .github/requirements/ci-tools.txt
+
+      - name: pytest with the newest versions that pyproject.toml allows
+        working-directory: sdks/python
+        run: uv run --upgrade --extra dev python -m pytest -q
+
   # ── Required summary gate ──────────────────────────────────────────────────
   sdk-smoke-ok:
     name: sdk-smoke-ok

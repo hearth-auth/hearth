@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Fixed
+
+- **Linux ARM64:** `hearth --version` names its own release. The program of a release gave the version of the release before. (#1245)
+
 ## [6.0.0] — 2026-12-29
 
 ### Added
