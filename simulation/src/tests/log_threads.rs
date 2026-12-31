@@ -165,7 +165,7 @@ struct Swap {
     staging_fails: AtomicBool,
     in_flight: AtomicBool,
     overlaps: AtomicU64,
-    sst_syncs_ms: AtomicU64,
+    sst_sync_us: AtomicU64,
 }
 
 struct SwapFs(Arc<Swap>);
@@ -184,8 +184,8 @@ impl FsFile for SwapFile {
     }
     fn sync_all(&self) -> io::Result<()> {
         if self.2 {
-            let ms = self.1.sst_syncs_ms.load(Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(ms));
+            let latency = self.1.sst_sync_us.load(Ordering::SeqCst);
+            crate::sleep_with_jitter(latency, 0, &AtomicU64::new(0));
         }
         Ok(())
     }
@@ -345,7 +345,7 @@ fn the_log_stays_near_its_limit_while_a_flush_is_slow() {
         Arc::new(SwapFs(Arc::clone(&swap))),
     )
     .expect("open");
-    swap.sst_syncs_ms.store(1_000, Ordering::SeqCst);
+    swap.sst_sync_us.store(1_000_000, Ordering::SeqCst);
     let longest = AtomicU64::new(0);
     std::thread::scope(|scope| {
         for thread in 0..4 {

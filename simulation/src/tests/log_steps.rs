@@ -287,7 +287,7 @@ fn a_stop_at_any_step_keeps_every_acknowledged_write() {
             }
         }
     }
-    assert!(faults.is_empty(), "{} faults: {:#?}", faults.len(), &faults);
+    assert!(faults.is_empty(), "{} faults: {:#?}", faults.len(), faults);
 }
 
 #[test]
