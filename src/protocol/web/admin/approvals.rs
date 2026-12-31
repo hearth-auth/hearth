@@ -1,7 +1,7 @@
 use super::*;
 use crate::identity::{ApprovalDecider, ApprovalRequest, ApprovalRequestStatus, IdentityError};
 use crate::protocol::web::approval_view::{
-    detail, status_badge_class, status_label, visible, ApprovalDetail,
+    caller_id, caller_name, detail, status_badge_class, status_label, visible, ApprovalDetail,
 };
 
 pub struct ApprovalRow {
@@ -82,7 +82,7 @@ pub struct DenyForm {
 fn to_row(req: &ApprovalRequest, now: crate::core::Timestamp) -> ApprovalRow {
     ApprovalRow {
         request_id: req.request_id.clone(),
-        agent_id: req.agent_id.to_string(),
+        agent_id: caller_id(req),
         tool: visible(&req.tool),
         action: visible(&req.action),
         user_id: req.user_id.as_ref().map(ToString::to_string),
@@ -184,15 +184,11 @@ pub async fn admin_approval_detail(
         }
     };
 
-    let agent = identity
-        .get_agent(&realm_id, &req.agent_id)
-        .await
-        .ok()
-        .flatten();
+    let agent_name = caller_name(&identity, &realm_id, &req).await.ok().flatten();
 
     render(&ApprovalDetailTemplate {
         realm_name,
-        req: detail(&req, agent.as_ref(), now),
+        req: detail(&req, agent_name, now),
         flash: None,
         chrome: true,
         active: "approvals",

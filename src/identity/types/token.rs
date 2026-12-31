@@ -4,6 +4,7 @@ use crate::core::{
     AgentId, ClaimValue, ClientId, CustomClaims, OrganizationId, RealmId, ResourceServerId,
     Timestamp, UserId, WebhookId,
 };
+use crate::identity::tokens::CnfClaim;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConsentRecord {
@@ -471,6 +472,7 @@ pub struct ListAgentsQuery {
 pub struct AgentLoginRequest {
     pub scopes: Vec<String>,
     pub jwks: Option<String>,
+    pub dpop_bound_access_tokens: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -478,6 +480,7 @@ pub struct UpdateAgentLoginRequest {
     pub scopes: Option<Vec<String>>,
     pub token_exchange_clients: Option<Vec<ClientId>>,
     pub jwks: Option<String>,
+    pub dpop_bound_access_tokens: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -629,6 +632,10 @@ pub struct AatClaims {
     pub aat_parent: Option<String>,
     #[serde(default)]
     pub aat_chain: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_behalf_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cnf: Option<CnfClaim>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -639,6 +646,30 @@ pub struct IssueAatRequest {
     pub scope: Vec<String>,
     pub aud: Option<String>,
     pub expires_in_secs: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAatRequest {
+    #[serde(default)]
+    pub agent_id: Option<AgentId>,
+    pub tools: Vec<AatToolPermission>,
+    pub scope: Vec<String>,
+    pub aud: Option<String>,
+    pub expires_in_secs: Option<i64>,
+}
+
+impl AgentAatRequest {
+    #[must_use]
+    pub fn for_agent(self, agent_id: AgentId) -> IssueAatRequest {
+        IssueAatRequest {
+            agent_id,
+            tools: self.tools,
+            scope: self.scope,
+            aud: self.aud,
+            expires_in_secs: self.expires_in_secs,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -677,6 +708,28 @@ pub struct CreateTransactionTokenRequest {
     pub target_agent_id: AgentId,
     pub txn_id: String,
     pub delegation_context: Option<ClaimValue>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTransactionRequest {
+    #[serde(default)]
+    pub requesting_agent_id: Option<AgentId>,
+    pub target_agent_id: AgentId,
+    pub txn_id: String,
+    pub delegation_context: Option<ClaimValue>,
+}
+
+impl AgentTransactionRequest {
+    #[must_use]
+    pub fn from_agent(self, requesting_agent_id: AgentId) -> CreateTransactionTokenRequest {
+        CreateTransactionTokenRequest {
+            requesting_agent_id,
+            target_agent_id: self.target_agent_id,
+            txn_id: self.txn_id,
+            delegation_context: self.delegation_context,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

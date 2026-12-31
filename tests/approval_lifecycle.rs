@@ -62,15 +62,19 @@ fn person_with_role(
         .id()
         .clone();
     assign(h, realm, &id, role);
+    let token = token_of(h, realm, &id, scopes);
+    Person { id, token }
+}
+
+fn token_of(h: &common::TestHarness, realm: &RealmId, id: &UserId, scopes: &[&str]) -> String {
     let session = h
         .identity()
-        .create_session(realm, &id, &SessionContext::default())
+        .create_session(realm, id, &SessionContext::default())
         .unwrap();
-    let token = h
-        .identity()
+    h.identity()
         .issue_tokens_with_context(
             realm,
-            &id,
+            id,
             session.id(),
             &TokenIssuanceContext {
                 granted_scopes: scopes.iter().map(ToString::to_string).collect(),
@@ -80,8 +84,7 @@ fn person_with_role(
         )
         .unwrap()
         .access_token()
-        .to_string();
-    Person { id, token }
+        .to_string()
 }
 
 fn add_role(h: &common::TestHarness, realm: &RealmId, permissions: &[&str]) -> RoleId {
@@ -821,7 +824,7 @@ async fn an_outside_app_does_not_decide_for_the_user() {
     }
     assert_eq!(
         f.read(&f.user.token, &request).await.0,
-        StatusCode::FORBIDDEN
+        StatusCode::NOT_FOUND
     );
 }
 
@@ -845,4 +848,138 @@ async fn an_administrator_who_lost_the_role_decides_nothing_for_others() {
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     let (status, body) = f.decide(&f.user.token, &id, "approve").await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+const MCP: &str = "https://mcp.example.com/mail";
+
+#[tokio::test]
+async fn an_agent_asks_with_a_token_for_another_server() {
+    let f = fixture().await;
+    let mail = ["tool.mail.invoke_with_approval"];
+    let (id, rbac) = (f.h.identity(), f.h.rbac());
+    let server = approvals::declare_server(id, rbac, &f.realm, (MCP, "mail:use"), &mail);
+    let user_token = token_of(&f.h, &f.realm, &f.user.id, &["mail:use"]);
+    let exchanger = f.agent.client_id.parse().unwrap();
+    common::list_exchanger(id, &f.realm, &user_token, &exchanger);
+    let form = [
+        ("grant_type", EXCHANGE),
+        ("subject_token", user_token.as_str()),
+        ("subject_token_type", ACCESS),
+        ("resource", MCP),
+    ];
+    let delegated = f.token(&f.agent, &form).await;
+    let claims = hearth::identity::tokens::decode_claims_unverified(&delegated).unwrap();
+    assert!(claims.aud.contains(MCP) && !claims.aud.contains("hearth"));
+
+    let id = f.asked(&delegated, MAIL).await;
+    for (what, status) in [
+        ("approve", f.decide(&delegated, &id, "approve").await.0),
+        ("deny", f.decide(&delegated, &id, "deny").await.0),
+        ("read", f.read(&delegated, &id).await.0),
+        (
+            "list",
+            f.send(Method::GET, REQUESTS, &delegated, None, None)
+                .await
+                .0,
+        ),
+    ] {
+        assert!(
+            matches!(status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED),
+            "{what}: {status}"
+        );
+    }
+    let (status, answer) = f.decide(&f.user.token, &id, "approve").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (_, answer) = f.read(&f.own_token(&f.agent).await, &id).await;
+    let capability = answer["capability_token"]["token"].as_str().unwrap();
+    assert_eq!(f.invoke(&delegated, capability, MAIL).await, StatusCode::OK);
+    assert_eq!(
+        f.invoke(&delegated, capability, MAIL).await,
+        StatusCode::FORBIDDEN
+    );
+
+    f.h.identity()
+        .delete_protected_resource(&f.realm, &server)
+        .unwrap();
+    let (status, answer) = f.ask(&delegated, MAIL).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
+}
+
+fn tool_events(f: &Fixture) -> Vec<(String, Value)> {
+    let query = AuditQuery {
+        action: Some(AuditAction::AgentToolInvocation),
+        ..AuditQuery::for_realm(f.realm.clone())
+    };
+    let events = f.h.audit().query(&query).unwrap();
+    events
+        .into_iter()
+        .map(|e| (e.actor, serde_json::to_value(&e.metadata).unwrap()))
+        .collect()
+}
+
+#[tokio::test]
+async fn each_tool_check_records_who_acted_for_whom_and_the_answer() {
+    let f = fixture().await;
+    let (delegated, capability) = f.approved(MAIL).await;
+    let claims = hearth::identity::tokens::decode_claims_unverified(&delegated).unwrap();
+    let (agent, user) = (f.agent.id.to_string(), f.user.id.to_string());
+    for (body, status, outcome) in [
+        (r#"{"tool":"read"}"#, StatusCode::OK, "allowed"),
+        (r#"{"tool":"unknown"}"#, StatusCode::FORBIDDEN, "refused"),
+        (MAIL, StatusCode::OK, "allowed"),
+    ] {
+        let before: Vec<_> = tool_events(&f);
+        let (answered, answer) = f
+            .send(
+                Method::POST,
+                "/v1/tools/invoke",
+                &delegated,
+                Some(&capability),
+                Some(body.into()),
+            )
+            .await;
+        assert_eq!(answered, status, "{body}: {answer}");
+        if status == StatusCode::OK {
+            assert_eq!(answer["agent_id"], agent, "{body}");
+        }
+        let after = tool_events(&f);
+        assert_eq!(after.len(), before.len() + 1, "{body}");
+        let new = after.iter().find(|event| !before.contains(event)).unwrap();
+        assert_eq!(new.0, f.agent.id.as_uuid().to_string(), "{body}");
+        let recorded = &new.1;
+        assert_eq!(recorded["agent_id"], agent, "{body}");
+        assert_eq!(recorded["on_behalf_of"], user, "{body}");
+        assert_eq!(recorded["delegation_chain"][0], user, "{body}");
+        assert_eq!(recorded["token_jti"], json!(claims.jti), "{body}");
+        assert_eq!(recorded["outcome"], outcome, "{body}");
+        assert_eq!(recorded["approval_id"].is_string(), body == MAIL, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_says_what_is_wrong() {
+    let f = fixture().await;
+    let path = format!("{REQUESTS}?status=pendign");
+    let (status, body) = f.send(Method::GET, &path, &f.admin.token, None, None).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let delegated = f.delegated(&f.agent, &f.user).await;
+    let (_, body) = f.ask(&delegated, r#"{"tool":"read"}"#).await;
+    assert_eq!(body["error_description"], "this tool needs no approval");
+    let nameless = json!({
+        "display_name": "",
+        "owner_type": "user",
+        "owner_id": f.admin.id.as_uuid().to_string(),
+    });
+    let (status, body) = f
+        .send(
+            Method::POST,
+            "/v1/agents",
+            &f.admin.token,
+            None,
+            Some(nameless.to_string()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let hint = body["error_description"].as_str().unwrap_or_default();
+    assert!(hint.contains("name"), "{body}");
 }

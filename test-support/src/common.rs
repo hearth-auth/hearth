@@ -330,7 +330,8 @@ impl TestHarness {
                 Arc::clone(&clock),
             )))
             .with_agent_identity(agents_enabled)
-            .with_agent_approval(agents_enabled),
+            .with_agent_approval(agents_enabled)
+            .with_agent_advanced(agents_enabled),
         );
         let router = hearth::protocol::http::router(app_state);
 

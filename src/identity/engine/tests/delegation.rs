@@ -487,7 +487,7 @@ fn decide_denies_a_delegated_token_after_its_delegation_is_revoked() {
         .rfc8693_token_exchange(
             &realm,
             &Rfc8693Request {
-                client_id,
+                client_id: client_id.clone(),
                 subject_token,
                 subject_token_type: "urn:ietf:params:oauth:token-type:access_token".to_string(),
                 actor_token: None,
@@ -502,6 +502,40 @@ fn decide_denies_a_delegated_token_after_its_delegation_is_revoked() {
         )
         .expect("token exchange")
         .access_token;
+
+    let mut without_id = decode_claims_unverified(&delegated).expect("decode");
+    without_id.jti = None;
+    let without_id = engine
+        .issuing_key(&realm)
+        .expect("signing key")
+        .issue_token(&without_id)
+        .expect("sign");
+    let refused = engine.rfc8693_token_exchange(
+        &realm,
+        &Rfc8693Request {
+            client_id,
+            subject_token: without_id,
+            subject_token_type: "urn:ietf:params:oauth:token-type:access_token".to_string(),
+            actor_token: None,
+            actor_token_type: None,
+            requested_token_type: None,
+            scope: None,
+            resource: None,
+            audience: None,
+            dpop_jkt: None,
+            dpop_jti: None,
+        },
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(IdentityError::TokenExchangeRejected {
+                oauth_error: "invalid_grant",
+                ..
+            })
+        ),
+        "a token that cannot be revoked by its id: {refused:?}"
+    );
 
     let mut claims = decode_claims_unverified(&delegated).expect("decode delegated claims");
     assert!(claims.act.is_some(), "the exchanged token is delegated");

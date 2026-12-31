@@ -399,6 +399,24 @@ impl EmailService {
         });
     }
 
+    pub fn send_approval_waiting_off_request_path(
+        self: &std::sync::Arc<Self>,
+        to: String,
+        approvals_url: String,
+        realm_branding: Option<EmailBranding>,
+    ) {
+        let service = std::sync::Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let branding = service.resolve_branding(realm_branding.as_ref());
+            let sent = templates::render_approval_waiting(&approvals_url, &branding)
+                .and_then(|msg| service.sender.send(&EmailMessage { to, ..msg }));
+            if let Err(e) = sent {
+                let error = crate::telemetry::log_text::sanitize_log_text(&e.to_string());
+                tracing::warn!(error = %error, "approval notice: delivery failed");
+            }
+        });
+    }
+
     fn send_sign_in_changed(
         &self,
         to: &str,

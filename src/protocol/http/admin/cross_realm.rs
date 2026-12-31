@@ -24,11 +24,6 @@ pub(super) async fn admin_create_cross_realm_policy(
     State(state): State<Arc<AppState>>,
     Json(body): Json<crate::identity::CreateCrossRealmPolicyRequest>,
 ) -> impl IntoResponse {
-    if let Err(e) =
-        super::advanced::reject_tenant_authored_system_source(&auth.realm_id, &body.source_realm_id)
-    {
-        return e;
-    }
     let identity = auth.identity(&state);
     match identity.create_cross_realm_policy(&realm_id, &body).await {
         Ok(policy) => (StatusCode::CREATED, Json(policy)).into_response(),

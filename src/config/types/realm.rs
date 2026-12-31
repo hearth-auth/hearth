@@ -797,9 +797,18 @@ impl AgentAuthCapabilities {
     }
 }
 
-#[derive(Debug, Clone, Default, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct AgentAuthConfig {
-    #[serde(default)]
     pub capabilities: AgentAuthCapabilities,
+    pub requests_per_minute: u64,
+}
+
+impl Default for AgentAuthConfig {
+    fn default() -> Self {
+        Self {
+            capabilities: AgentAuthCapabilities::default(),
+            requests_per_minute: 1_000,
+        }
+    }
 }

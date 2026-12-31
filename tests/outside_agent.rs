@@ -8,7 +8,7 @@ use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     AccessTokenAuthorization, ClientTrustLevel, CreateRealmRequest, CreateUserRequest, DcrPolicy,
-    DecidePermissionRequest, RealmConfig, RegisterClientRequest, SessionContext,
+    DecidePermissionRequest, IdentityError, RealmConfig, RegisterClientRequest, SessionContext,
     TokenIntrospectionRequest, UpdateClientRequest, UpdateRealmRequest,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -600,4 +600,205 @@ async fn a_tool_added_to_an_agreed_group_reaches_an_outside_agent_until_the_cons
     f.change(&app, "consent withdrawn");
     assert_ne!(f.call(&app.token, "fax").await.0, StatusCode::OK);
     assert!(!f.decides(&app.token, "tool.fax.invoke"));
+}
+
+const POST_MAIL: &str = r#"{"tool":"post_mail","parameters":{"to":"a@example.com"}}"#;
+
+async fn fixture_with_an_approved_tool() -> Fixture {
+    const POST: &str = "tool.post_mail.invoke_with_approval";
+    let f = fixture().await;
+    define_scope(&f.h, &f.realm, &[READ_MAIL, POST]);
+    let held = UserPermissionGrant {
+        realm_id: f.realm.clone(),
+        user_id: f.user.clone(),
+        permission: Permission::new(POST).unwrap(),
+        scope: Scope::Realm,
+        granted_at: Timestamp::from_micros(0),
+        granted_by: None,
+    };
+    f.h.rbac().grant_user_permission(&f.realm, &held).unwrap();
+    f
+}
+
+impl Fixture {
+    async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        token: &str,
+        capability: Option<&str>,
+        body: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut request = self
+            .http
+            .request(method, self.url(path))
+            .bearer_auth(token)
+            .header("X-Realm-ID", self.realm.as_uuid().to_string());
+        if let Some(capability) = capability {
+            request = request.header("X-Capability-Token", capability);
+        }
+        if let Some(body) = body {
+            request = request
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or_default())
+    }
+
+    async fn ask(&self, token: &str) -> (StatusCode, Value) {
+        let path = "/v1/approval-requests";
+        self.send(reqwest::Method::POST, path, token, None, Some(POST_MAIL))
+            .await
+    }
+
+    async fn read(&self, token: &str, id: &str) -> (StatusCode, Value) {
+        let path = format!("/v1/approval-requests/{id}");
+        self.send(reqwest::Method::GET, &path, token, None, None)
+            .await
+    }
+
+    async fn invoke(&self, token: &str, capability: &str) -> (StatusCode, Value) {
+        let path = "/v1/tools/invoke";
+        self.send(
+            reqwest::Method::POST,
+            path,
+            token,
+            Some(capability),
+            Some(POST_MAIL),
+        )
+        .await
+    }
+
+    fn approve(&self, id: &str) {
+        let decider = hearth::identity::ApprovalDecider::User(self.user.clone());
+        self.h
+            .identity()
+            .approve_approval_request(&self.realm, id, &decider, None)
+            .unwrap();
+    }
+
+    async fn approved(&self, app: &App) -> String {
+        let (status, asked) = self.ask(&app.token).await;
+        assert_eq!(status, StatusCode::CREATED, "{asked}");
+        let id = text(&asked, "request_id");
+        self.approve(&id);
+        let (_, read) = self.read(&app.token, &id).await;
+        text(&read["capability_token"], "token")
+    }
+}
+
+#[tokio::test]
+async fn an_outside_agent_asks_the_user_and_uses_the_approval_once() {
+    let f = fixture_with_an_approved_tool().await;
+    let app = f.signed_in_app().await;
+    let other = f.signed_in_app().await;
+    let (status, body) = f.call(&app.token, "post_mail").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, asked) = f.ask(&app.token).await;
+    assert_eq!(status, StatusCode::CREATED, "{asked}");
+    assert_eq!(asked["client_id"], app.id.as_uuid().to_string());
+    assert_eq!(asked["user_id"], f.user.to_string());
+    assert!(asked.get("agent_id").is_none(), "{asked}");
+    let id = text(&asked, "request_id");
+    let (_, before) = f.read(&app.token, &id).await;
+    assert_eq!(before["status"], "pending");
+    assert!(before.get("capability_token").is_none(), "{before}");
+    assert_eq!(f.read(&other.token, &id).await.0, StatusCode::NOT_FOUND);
+    for decision in ["approve", "deny"] {
+        let path = format!("/v1/approval-requests/{id}/{decision}");
+        let (status, body) = f
+            .send(reqwest::Method::POST, &path, &app.token, None, None)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{decision}: {body}");
+    }
+    let path = "/v1/approval-requests";
+    let (status, _) = f
+        .send(reqwest::Method::GET, path, &app.token, None, None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    f.approve(&id);
+    let (_, read) = f.read(&app.token, &id).await;
+    let capability = text(&read["capability_token"], "token");
+    let (status, body) = f.invoke(&other.token, &capability).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "another app: {body}");
+    let (status, body) = f.invoke(&app.token, &capability).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["client_id"], app.id.as_uuid().to_string());
+    assert_eq!(
+        f.invoke(&app.token, &capability).await.0,
+        StatusCode::FORBIDDEN,
+        "a second call"
+    );
+}
+
+#[tokio::test]
+async fn an_approval_of_an_outside_agent_ends_with_what_the_user_agreed_to() {
+    for change in [
+        "consent withdrawn",
+        "scope changed",
+        "scope taken from the app",
+    ] {
+        let f = fixture_with_an_approved_tool().await;
+        let app = f.signed_in_app().await;
+        let capability = f.approved(&app).await;
+        f.change(&app, change);
+        let (status, body) = f.invoke(&app.token, &capability).await;
+        assert_ne!(status, StatusCode::OK, "{change}: {body}");
+        assert_ne!(f.ask(&app.token).await.0, StatusCode::CREATED, "{change}");
+    }
+}
+
+#[tokio::test]
+async fn an_app_that_is_gone_or_switched_off_gets_no_approval() {
+    for gone in [true, false] {
+        let f = fixture_with_an_approved_tool().await;
+        let app = f.signed_in_app().await;
+        let (_, asked) = f.ask(&app.token).await;
+        let id = text(&asked, "request_id");
+        if gone {
+            f.h.identity().delete_client(&f.realm, &app.id).unwrap();
+        } else {
+            let update = UpdateClientRequest {
+                status: Some(hearth::identity::ApplicationStatus::Archived),
+                ..UpdateClientRequest::default()
+            };
+            f.h.identity()
+                .update_client(&f.realm, &app.id, &update)
+                .unwrap();
+        }
+        let decider = hearth::identity::ApprovalDecider::User(f.user.clone());
+        let refused =
+            f.h.identity()
+                .approve_approval_request(&f.realm, &id, &decider, None);
+        assert!(
+            matches!(refused, Err(IdentityError::InvalidInput { .. })),
+            "gone: {gone}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_approval_page_names_the_outside_app() {
+    let f = fixture_with_an_approved_tool().await;
+    let app = f.signed_in_app().await;
+    let (_, asked) = f.ask(&app.token).await;
+    let id = text(&asked, "request_id");
+    let session =
+        f.h.identity()
+            .create_session(&f.realm, &f.user, &SessionContext::default())
+            .unwrap();
+    let (sid, rid) = (session.id().as_uuid(), f.realm.as_uuid());
+    let signed = tag(&[sid.as_bytes(), rid.as_bytes()]);
+    let cookie = format!("hearth_ui_session={sid}.{rid}.{signed}; hearth_ui_csrf=c");
+    let request =
+        Request::get(format!("/ui/account/approvals/{id}")).header(header::COOKIE, &cookie);
+    let shown = f.page(request, String::new()).await;
+    let shown = to_bytes(shown.into_body(), 1024 * 1024).await.unwrap();
+    let shown = String::from_utf8_lossy(&shown);
+    assert!(shown.contains("Outside agent"), "{shown}");
+    assert!(!shown.contains("agt_"), "{shown}");
 }

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::identity::{ApprovalDecider, ApprovalRequest, ApprovalRequestStatus, IdentityError};
 
 use super::account_consents::CsrfOnlyForm;
-use super::approval_view::{detail, visible, ApprovalDetail};
+use super::approval_view::{caller_name, detail, visible, ApprovalDetail};
 use super::auth::{verify_csrf_form_field, UiSession};
 use super::handlers_common;
 use super::templates::{render, Flash};
@@ -140,16 +140,12 @@ pub async fn approval_detail(
         Ok(_) => return refusal(&IdentityError::ApprovalRequestNotFound),
         Err(e) => return refusal(&e),
     };
-    let agent = match state
-        .identity
-        .get_agent(&session.realm_id, &request.agent_id)
-        .await
-    {
-        Ok(agent) => agent,
+    let agent_name = match caller_name(&state.identity, &session.realm_id, &request).await {
+        Ok(name) => name,
         Err(e) => return refusal(&e),
     };
     render(&ApprovalTemplate {
-        req: detail(&request, agent.as_ref(), state.clock.now()),
+        req: detail(&request, agent_name, state.clock.now()),
         chrome: true,
         active: "account",
         user_email: Some(session.user_email.clone()),
@@ -206,6 +202,7 @@ fn after_decision(decided: Result<ApprovalRequest, IdentityError>, done: &str) -
             | IdentityError::ApprovalRequestExpired
             | IdentityError::AgentNotFound
             | IdentityError::AgentRevoked
+            | IdentityError::InvalidInput { .. }
             | IdentityError::AgentOwnerInactive,
         ) => "closed",
         Err(e) => return refusal(&e),

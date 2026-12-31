@@ -144,7 +144,10 @@ fn an_approval_opens_the_tool_until_its_last_second_only() {
         assert_eq!(capability().is_some(), usable, "after {seconds_later} s");
         let called = engine.authorize_approved_call(&realm, &delegated(), &token, &deploy_call());
         match called {
-            Ok(by) => assert!(usable && by == agent, "after {seconds_later} s"),
+            Ok(by) => assert!(
+                usable && by == crate::identity::ToolCaller::Agent(agent.clone()),
+                "after {seconds_later} s"
+            ),
             Err(IdentityError::ToolApprovalRequired { .. }) => {
                 assert!(!usable, "after {seconds_later} s");
             }

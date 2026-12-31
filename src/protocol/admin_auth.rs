@@ -1050,34 +1050,50 @@ pub async fn admin_realm_scope(
     if !caller_realm.as_uuid().is_nil() {
         return Ok(AdminRealmScope::OtherRealm);
     }
-    if identity
-        .check_cross_realm_policy(target_realm, caller_realm, CROSS_REALM_ADMIN_CAPABILITY)
-        .await?
-    {
+    let limit = operator_limit(identity, target_realm).await?;
+    if limit == OperatorLimit::Allowed {
         return Ok(AdminRealmScope::Permitted);
     }
-    let governed = identity
-        .list_cross_realm_policies(target_realm)
-        .await?
-        .iter()
-        .any(|p| &p.source_realm_id == caller_realm);
-    if governed {
-        tracing::warn!(
-            source_realm = %caller_realm.as_uuid(),
-            target_realm = %target_realm.as_uuid(),
-            capability = CROSS_REALM_ADMIN_CAPABILITY,
-            "cross-realm admin operation refused by trust policy"
-        );
-        return Ok(AdminRealmScope::PolicyDenied);
-    }
+    let refused = limit == OperatorLimit::Refused;
     tracing::warn!(
         source_realm = %caller_realm.as_uuid(),
         target_realm = %target_realm.as_uuid(),
         capability = CROSS_REALM_ADMIN_CAPABILITY,
-        "cross-realm admin operation permitted by default: no cross-realm trust \
-         policy governs this realm pair"
+        refused,
+        "cross-realm admin operation decided by the trust policies of the realm; \
+         a realm without one permits it"
     );
-    Ok(AdminRealmScope::Permitted)
+    Ok(if refused {
+        AdminRealmScope::PolicyDenied
+    } else {
+        AdminRealmScope::Permitted
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OperatorLimit {
+    NoPolicy,
+    Allowed,
+    Refused,
+}
+
+pub(crate) async fn operator_limit(
+    identity: &crate::identity::IdentityFacade,
+    realm: &RealmId,
+) -> Result<OperatorLimit, crate::identity::IdentityError> {
+    let system = crate::identity::keys::system_realm_id();
+    if identity
+        .check_cross_realm_policy(realm, &system, CROSS_REALM_ADMIN_CAPABILITY)
+        .await?
+    {
+        return Ok(OperatorLimit::Allowed);
+    }
+    let policies = identity.list_cross_realm_policies(realm).await?;
+    Ok(if policies.iter().any(|p| p.source_realm_id == system) {
+        OperatorLimit::Refused
+    } else {
+        OperatorLimit::NoPolicy
+    })
 }
 
 pub(crate) fn realm_wide_permissions(

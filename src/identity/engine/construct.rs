@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use zeroize::Zeroizing;
 
+use crate::abuse::agent_monitor::{AgentRateConfig, AgentRateMonitor};
 use crate::audit::AuditEngine;
 use crate::core::{Clock, LockUnpoisoned};
 use crate::identity::credentials;
@@ -70,6 +71,7 @@ impl EmbeddedIdentityEngine {
         signing_key: Arc<SigningKey>,
     ) -> Self {
         let caches = control::ControlCaches::new(config.token.claims_cache_max);
+        let agent_rate = AgentRateConfig::per_minute(config.agent_requests_per_minute);
         let control =
             control::ControlPlane::new(Arc::clone(&storage), Arc::clone(&clock), caches.clone());
         Self {
@@ -140,9 +142,7 @@ impl EmbeddedIdentityEngine {
             dpop_nonce_cache: Mutex::new(HashMap::new()),
             blocked_dpop_jkt_cache: Arc::clone(&caches.blocked_jkt),
             revoked_jti_cache: Arc::clone(&caches.revoked_jti),
-            agent_rate_monitor: crate::abuse::agent_monitor::AgentRateMonitor::new(
-                crate::abuse::agent_monitor::AgentRateConfig::default(),
-            ),
+            agent_rate_monitor: AgentRateMonitor::new(agent_rate),
         }
     }
 
@@ -156,6 +156,7 @@ impl EmbeddedIdentityEngine {
     ) -> Self {
         let dummy_hash = credentials::compute_dummy_hash(&config.credential);
         let caches = control::ControlCaches::new(config.token.claims_cache_max);
+        let agent_rate = AgentRateConfig::per_minute(config.agent_requests_per_minute);
         let control =
             control::ControlPlane::new(Arc::clone(&storage), Arc::clone(&clock), caches.clone());
         let mut engine = Self {
@@ -226,9 +227,7 @@ impl EmbeddedIdentityEngine {
             dpop_nonce_cache: Mutex::new(HashMap::new()),
             blocked_dpop_jkt_cache: Arc::clone(&caches.blocked_jkt),
             revoked_jti_cache: Arc::clone(&caches.revoked_jti),
-            agent_rate_monitor: crate::abuse::agent_monitor::AgentRateMonitor::new(
-                crate::abuse::agent_monitor::AgentRateConfig::default(),
-            ),
+            agent_rate_monitor: AgentRateMonitor::new(agent_rate),
         };
         engine.purge_legacy_oidc_rsa_keys();
         if let Err(e) = engine.seed_system_realm_if_absent() {

@@ -185,7 +185,7 @@ pub(crate) fn user_id_scan_prefix() -> Vec<u8> {
     USER_ID_PREFIX.as_bytes().to_vec()
 }
 
-pub(crate) fn rows_of_user(user_id: &UserId) -> [Vec<u8>; 11] {
+pub(crate) fn rows_of_user(user_id: &UserId) -> [Vec<u8>; 12] {
     [
         encode_credential_key(user_id),
         encode_credential_history_key(user_id),
@@ -198,6 +198,7 @@ pub(crate) fn rows_of_user(user_id: &UserId) -> [Vec<u8>; 11] {
         encode_client_metadata_reads(user_id),
         encode_prompt_none_tracker(user_id),
         encode_mfa_guesses(user_id),
+        encode_approval_notice(user_id),
     ]
 }
 
@@ -1298,6 +1299,28 @@ pub(crate) fn encode_approval_request_pending(request_id: &str) -> Vec<u8> {
 }
 pub(crate) fn approval_request_pending_scan_prefix() -> Vec<u8> {
     APPROVAL_REQUEST_PENDING_PREFIX.as_bytes().to_vec()
+}
+
+const APPROVAL_REQUEST_USER_PREFIX: &str = "appreq:user:";
+
+pub(crate) const APPROVAL_REQUESTS_INDEXED_BY_USER: &[u8] = b"appreq:indexed-by-user";
+
+pub(crate) fn approval_requests_of_user_scan_prefix(user_id: &UserId) -> Vec<u8> {
+    format!("{APPROVAL_REQUEST_USER_PREFIX}{}:", user_id.as_uuid()).into_bytes()
+}
+pub(crate) fn encode_approval_request_of_user(user_id: &UserId, request_id: &str) -> Vec<u8> {
+    let mut key = approval_requests_of_user_scan_prefix(user_id);
+    key.extend_from_slice(request_id.as_bytes());
+    key
+}
+
+const APPROVAL_NOTICE_PREFIX: &str = "appreq:notice:";
+
+pub(crate) fn encode_approval_notice(user_id: &UserId) -> Vec<u8> {
+    format!("{APPROVAL_NOTICE_PREFIX}{}", user_id.as_uuid()).into_bytes()
+}
+pub(crate) fn approval_notice_scan_prefix() -> Vec<u8> {
+    APPROVAL_NOTICE_PREFIX.as_bytes().to_vec()
 }
 
 const CAPABILITY_JTI_PREFIX: &str = "appreq:cap-jti:";

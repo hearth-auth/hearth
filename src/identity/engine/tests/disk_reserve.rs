@@ -130,6 +130,24 @@ impl World {
             .clone()
     }
 
+    fn own_token(&self, agent: &AgentId) -> std::sync::Arc<crate::identity::TokenClaims> {
+        let login = self.engine.issue_agent_secret(&self.realm, agent, None);
+        let (login, secret) = login.expect("login");
+        let request = crate::identity::ClientCredentialsRequest {
+            client_id: login.client_id().clone(),
+            client_secret: Some(secret.expose().to_string()),
+            scope: None,
+            resource: None,
+            dpop_jkt: None,
+            client_assertion: None,
+            client_assertion_type: None,
+        };
+        let token = self.engine.client_credentials_token(&self.realm, &request);
+        self.engine
+            .validate_token(&self.realm, token.expect("token").access_token())
+            .expect("claims")
+    }
+
     fn organization(&self) -> OrganizationId {
         let name = format!("org-{}", uuid::Uuid::new_v4());
         self.engine
@@ -426,6 +444,9 @@ fn client_and_agent_removals(w: &World) -> Vec<Removal<'_>> {
     };
     let aat = engine.issue_aat(realm, &issued).expect("aat").aat;
     let jti = engine.validate_aat(realm, &aat, None).expect("valid").jti;
+    let aat = engine.issue_aat(realm, &issued).expect("aat").aat;
+    let own_jti = engine.validate_aat(realm, &aat, None).expect("valid").jti;
+    let own_token = w.own_token(&with_key);
     let resource = RegisterProtectedResourceRequest {
         resource_uri: "https://mcp.example.com".to_string(),
         display_name: "MCP".to_string(),
@@ -469,6 +490,11 @@ fn client_and_agent_removals(w: &World) -> Vec<Removal<'_>> {
             engine.delete_agent(realm, &deleted, None)
         }),
         removal("revoke_aat", move || engine.revoke_aat(realm, &jti)),
+        removal("revoke_own_aat", move || {
+            engine
+                .revoke_own_aat(realm, &own_token, &own_jti)
+                .map(|ended| assert!(ended, "the agent's own token"))
+        }),
         removal("delete_protected_resource", move || {
             engine.delete_protected_resource(realm, &resource)
         }),
@@ -812,7 +838,9 @@ fn an_old_signing_key_is_deleted_on_an_almost_full_disk() {
 #[test]
 fn every_call_that_ends_access_is_tried_on_an_almost_full_disk() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut sources = vec![std::fs::read_to_string(src.join("identity/facade.rs")).unwrap()];
+    let mut sources = ["identity/facade.rs", "identity/facade/agents.rs"]
+        .map(|file| std::fs::read_to_string(src.join(file)).unwrap())
+        .to_vec();
     for api in ["identity/api", "rbac/api"] {
         for file in std::fs::read_dir(src.join(api)).unwrap() {
             sources.push(std::fs::read_to_string(file.unwrap().path()).unwrap());

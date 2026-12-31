@@ -1179,6 +1179,12 @@ fn validate_agent_auth_all(
     dev_mode: bool,
     issues: &mut Vec<ValidationIssue>,
 ) {
+    if agent_auth.requests_per_minute == 0 {
+        issues.push(ValidationIssue {
+            field: "agent_auth.requests_per_minute".to_string(),
+            reason: "must be at least 1; an agent over this limit is suspended".to_string(),
+        });
+    }
     let on = agent_auth.capabilities.switches(dev_mode);
     for (name, enabled) in [("approval", on.approval), ("advanced", on.advanced)] {
         if enabled && !on.identity {

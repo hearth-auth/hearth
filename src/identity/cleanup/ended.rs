@@ -34,10 +34,15 @@ pub(super) fn sweep_approval_records(
             kept_long_enough(request.resolved_at.unwrap_or(request.expires_at), now)
         },
         |request| {
-            vec![
-                keys::encode_approval_request_list(&request.request_id),
-                keys::encode_approval_request_pending(&request.request_id),
+            let id = &request.request_id;
+            let of_user = request.user_id.as_ref();
+            [
+                keys::encode_approval_request_list(id),
+                keys::encode_approval_request_pending(id),
             ]
+            .into_iter()
+            .chain(of_user.map(|user| keys::encode_approval_request_of_user(user, id)))
+            .collect()
         },
     )?;
     let used = sweep_orphans(

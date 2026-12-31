@@ -38,6 +38,15 @@ const ALSO_FOR_THE_USER_OF_AN_AGENT: [&str; 5] = [
     "POST /v1/approval-requests/{id}/deny",
 ];
 
+const ALSO_FOR_AN_AGENT: [&str; 6] = [
+    "POST /v1/aats",
+    "POST /v1/aats/derive",
+    "POST /v1/aats/validate",
+    "DELETE /v1/aats/{jti}",
+    "POST /v1/transaction-tokens",
+    "POST /v1/transaction-tokens/consume",
+];
+
 const ADMIN_BODIES: [(&str, &str); 32] = [
     (
         "POST /admin/realms/{id}/move-users",
@@ -255,6 +264,7 @@ pub(super) fn is_admin_route(route: &super::FoundRoute) -> bool {
     !route.file.starts_with("src/protocol/scim/")
         && admin_prefix(route).is_some()
         && !ALSO_FOR_THE_USER_OF_AN_AGENT.contains(&&*template)
+        && !ALSO_FOR_AN_AGENT.contains(&&*template)
 }
 
 struct AdminRoute {

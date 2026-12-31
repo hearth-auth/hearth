@@ -106,6 +106,7 @@ pub(super) fn new_agent_login(
     login.set_trust_level(ClientTrustLevel::ThirdParty);
     login.set_declared_scopes(checked_scopes(&request.scopes)?);
     login.set_status(login_status(agent.status()));
+    login.set_dpop_bound_access_tokens(request.dpop_bound_access_tokens);
     let secret = if let Some(jwks) = request.jwks.as_deref() {
         set_login_keys(&mut login, jwks)?;
         None
@@ -166,6 +167,9 @@ impl EmbeddedIdentityEngine {
             if let Some(jwks) = request.jwks.as_deref() {
                 set_login_keys(login, jwks)?;
             }
+            if let Some(required) = request.dpop_bound_access_tokens {
+                login.set_dpop_bound_access_tokens(required);
+            }
             Ok(login.clone())
         })?;
         let changed: Vec<_> = [
@@ -175,6 +179,9 @@ impl EmbeddedIdentityEngine {
                 .as_ref()
                 .map(|_| "token_exchange_clients"),
             request.jwks.as_ref().map(|_| "keys"),
+            request
+                .dpop_bound_access_tokens
+                .map(|_| "dpop_bound_access_tokens"),
         ]
         .into_iter()
         .flatten()

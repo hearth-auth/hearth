@@ -483,3 +483,16 @@ fn an_agent_capability_that_no_file_names_is_off_in_production() {
     assert_eq!(switches("{ identity: false }", true), [false; 3]);
     assert_eq!(switches("{}", true), [true; 3]);
 }
+
+#[test]
+fn an_agent_may_send_a_thousand_requests_a_minute_unless_the_file_says_otherwise() {
+    for (yaml, expected) in [
+        ("{}", 1_000),
+        ("{ capabilities: { identity: true } }", 1_000),
+        ("{ requests_per_minute: 50 }", 50),
+    ] {
+        let agents: AgentAuthConfig = serde_norway::from_str(yaml).expect("YAML");
+        assert_eq!(agents.requests_per_minute, expected, "{yaml}");
+    }
+    assert_eq!(AgentAuthConfig::default().requests_per_minute, 1_000);
+}

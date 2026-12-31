@@ -15,7 +15,7 @@ use crate::protocol::proto::identity::v1 as pb;
 
 #[cfg(feature = "dev-endpoints")]
 use super::identity_error_to_response;
-use super::{advanced, oauth, run_user_create_admitted, AppState};
+use super::{oauth, run_user_create_admitted, AppState};
 
 use audit::{
     admin_get_user_effective_permissions, admin_list_audit, admin_list_user_consents,

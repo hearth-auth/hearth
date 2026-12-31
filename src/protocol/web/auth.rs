@@ -820,15 +820,51 @@ where
         let session = UiSession::from_request_parts(parts, state).await?;
         let web_state = Arc::<WebState>::from_ref(state);
 
-        if super::handlers::is_admin(&web_state, &session) {
-            Ok(RequireAdmin(session))
-        } else {
-            Err(render_status(
+        if !super::handlers::is_admin(&web_state, &session) {
+            return Err(render_status(
                 &ForbiddenTemplate::new(Some(session.user_email.clone())),
                 StatusCode::FORBIDDEN,
-            ))
+            ));
         }
+        let params = axum::extract::RawPathParams::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        if let Some((_, name)) = params.iter().find(|(key, _)| *key == "realm") {
+            require_open_to_operators(&web_state, &session, name).await?;
+        }
+        Ok(RequireAdmin(session))
     }
+}
+
+async fn require_open_to_operators(
+    state: &WebState,
+    session: &UiSession,
+    realm_name: &str,
+) -> Result<(), Response> {
+    use crate::protocol::admin_auth::{operator_limit, OperatorLimit};
+
+    let failed = |e| super::handlers_common::lookup_failed(&e);
+    if realm_name == crate::identity::keys::SYSTEM_REALM_NAME {
+        return Ok(());
+    }
+    let realm = state.identity.get_realm_by_name(realm_name).await;
+    let Some(realm) = realm.map_err(failed)? else {
+        return Ok(());
+    };
+    let limit = operator_limit(&state.identity, realm.id()).await;
+    if limit.map_err(failed)? != OperatorLimit::Refused {
+        return Ok(());
+    }
+    let page = ForbiddenTemplate {
+        detail: "This realm limits what server operators may do. An administrator of the realm \
+                 can change that.",
+        is_admin: true,
+        csrf: session.csrf.clone(),
+        back_href: "/ui/admin/realms".to_string(),
+        back_label: "Return to the realms",
+        ..ForbiddenTemplate::new(Some(session.user_email.clone()))
+    };
+    Err(render_status(&page, StatusCode::FORBIDDEN))
 }
 
 #[derive(Debug)]

@@ -232,6 +232,7 @@ async fn identity_config(
             .capabilities
             .switches(config.dev_mode)
             .identity,
+        agent_requests_per_minute: config.agent_auth.requests_per_minute,
         key_encryption_key: storage_kek,
         cluster_node_id: config.cluster.as_ref().map(|cluster| cluster.node_id),
         ..IdentityConfig::default()
