@@ -99,23 +99,24 @@ impl EmbeddedAuditEngine {
         failure.map_or(Ok(()), Err)
     }
 
-    pub(super) fn chain_is_intact(
+    pub(super) fn chain_break(
         &self,
         realm_id: &RealmId,
         start: Option<Timestamp>,
         end: Option<Timestamp>,
-    ) -> Result<bool, AuditError> {
+    ) -> Result<Option<String>, AuditError> {
         let check_lock = Self::realm_lock(&self.check_locks, realm_id);
         let _one_check_at_a_time = check_lock.lock_unpoisoned();
-        for _ in 0..2 {
-            if self.chain_holds(realm_id, start, end)? {
-                return Ok(true);
-            }
+        if self.first_break(realm_id, start, end)?.is_none() {
+            return Ok(None);
         }
-        let Some(snapshot) = self.storage.read_snapshot()? else {
-            return Ok(false);
+        let Some(place) = self.first_break(realm_id, start, end)? else {
+            return Ok(None);
         };
-        self.over(snapshot).chain_holds(realm_id, start, end)
+        let Some(snapshot) = self.storage.read_snapshot()? else {
+            return Ok(Some(place));
+        };
+        self.over(snapshot).first_break(realm_id, start, end)
     }
 
     pub(super) fn over(&self, storage: Arc<dyn StorageEngine>) -> Self {
@@ -126,16 +127,16 @@ impl EmbeddedAuditEngine {
         }
     }
 
-    fn chain_holds(
+    fn first_break(
         &self,
         realm_id: &RealmId,
         start: Option<Timestamp>,
         end: Option<Timestamp>,
-    ) -> Result<bool, AuditError> {
+    ) -> Result<Option<String>, AuditError> {
         let key = self.peek_realm_hmac_key(realm_id)?;
         let head = match &key {
             Some(key) => match self.load_head(realm_id, key) {
-                Err(AuditError::IntegrityViolation { .. }) => return Ok(false),
+                Err(e @ AuditError::IntegrityViolation { .. }) => return Ok(Some(e.to_string())),
                 head => head?,
             },
             None => None,
@@ -145,21 +146,22 @@ impl EmbeddedAuditEngine {
                 self.storage
                     .count_prefix(realm_id, &keys::event_scan_prefix(), 1)?
                     > 0;
-            return Ok(!holds_events && !self.chain_was_established(realm_id)?);
+            let missing = holds_events || self.chain_was_established(realm_id)?;
+            return Ok(missing.then(|| "the head or the key of the chain is missing".to_string()));
         };
 
         let whole = start.is_none() && end.is_none();
         let mut verifier = ChainVerifier::new(&key, &head.anchor);
         let mut number = head.seq.saturating_sub(head.count);
         let mut newest = head.seq;
-        let mut linked = true;
+        let mut wrong = None;
         let walk = self.visit_by_number(realm_id, &mut |address, value| {
             if address.number > head.seq {
                 newest = newest.max(address.number);
                 return ControlFlow::Continue(());
             }
             number += 1;
-            linked = address.number == number
+            let linked = address.number == number
                 && decode_event(value).is_ok_and(|event| {
                     let checked = start.is_none_or(|from| address.time >= from)
                         && end.is_none_or(|to| address.time < to);
@@ -173,24 +175,47 @@ impl EmbeddedAuditEngine {
                     }
                 });
             if linked {
-                ControlFlow::Continue(())
-            } else {
-                ControlFlow::Break(())
+                return ControlFlow::Continue(());
             }
+            wrong = Some(if address.number == number {
+                format!(
+                    "event {} (number {number}, time {}) was changed, or does not follow the \
+                     event before it",
+                    address.id,
+                    address.time.as_micros()
+                )
+            } else {
+                format!("event number {number} is missing or not in its place")
+            });
+            ControlFlow::Break(())
         });
         match walk {
-            Err(AuditError::Serialization { .. }) => return Ok(false),
+            Err(e @ AuditError::Serialization { .. }) => return Ok(Some(e.to_string())),
             walk => walk?,
+        }
+        if wrong.is_some() {
+            return Ok(wrong);
         }
         let recorded_meanwhile = newest == head.seq
             || self
                 .load_head(realm_id, &key)?
                 .is_some_and(|head| head.seq >= newest);
-        Ok(linked
-            && recorded_meanwhile
-            && (!whole
-                || (number == head.seq
-                    && super::integrity_tag_matches(&verifier.prev, &head.last_hash))))
+        if !recorded_meanwhile {
+            return Ok(Some(format!(
+                "the log holds event number {newest}, but its head ends at number {}",
+                head.seq
+            )));
+        }
+        let complete = !whole
+            || (number == head.seq
+                && super::integrity_tag_matches(&verifier.prev, &head.last_hash));
+        Ok((!complete).then(|| {
+            format!(
+                "the newest events are missing or changed: the log ends at number {number}, its \
+                 head at number {}",
+                head.seq
+            )
+        }))
     }
 
     pub(super) fn prune_older_than(

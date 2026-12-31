@@ -246,25 +246,28 @@ The prune is recorded as `audit_log_pruned`, with the number of deleted events i
 - Testing retention behavior in staging without waiting for the background job.
 
 :::note[Hash chain integrity after pruning]
-Pruning re-anchors the HMAC-SHA256 chain to the last-pruned event's hash, so the retained window continues to verify correctly — `verify_integrity` does **not** flag the pruned prefix as a tampering violation, and the surviving events form a coherent chain from the new anchor point. `POST /admin/realms/{realm}/audit/verify` reports this anchor; an unbroken chain from the original genesis is no longer available after a prune. If your compliance policy requires a continuous chain from genesis, export the events first, then prune.
+Pruning re-anchors the HMAC-SHA256 chain to the last-pruned event's hash, so the retained window continues to verify correctly — `verify_integrity` does **not** flag the pruned prefix as a tampering violation, and the surviving events form a coherent chain from the new anchor point. An unbroken chain from the original genesis is no longer available after a prune. If your compliance policy requires a continuous chain from genesis, export the events first, then prune.
 :::
 
 ---
 
 ## Integrity verification
 
-`POST /admin/realms/{realm}/audit/verify`
+In the admin console, open the audit page of the realm and choose the check of the chain. For a script, use `POST /admin/audit/verify` with an admin bearer token (see below).
 
-Recomputes the HMAC-SHA256 hash chain for the realm's audit log and reports any breaks. Use this to detect storage corruption, unauthorized deletion, or tail truncation (removing the newest events). The signed chain head is compared against the live event count on every call — a missing or mismatched head is reported as a truncation violation even if all surviving events form an internally valid chain.
+The check recomputes the HMAC-SHA256 hash chain of the realm's audit log. Use it to detect storage corruption, unauthorized deletion, or tail truncation (removing the newest events). The signed chain head is compared against the events on every check: a missing or mismatched head is reported as a violation even if all surviving events form an internally valid chain.
 
 ```bash
-curl -X POST https://auth.example.com/admin/realms/production/audit/verify \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
+curl -X POST https://auth.example.com/admin/audit/verify \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "X-Realm-ID: $REALM_ID"
 ```
 
-The check follows the order in which the events were recorded, not their times, so a changed server clock does not make it fail. It does not hold up new events. One check per realm runs at a time.
+The answer is `200` in both cases: `{"ok": true, "event_count": <n>}` for an intact log, and `"ok": false` for a broken one. The console shows the same result as a message. For a broken log, the server log names the first place that is wrong, in the error `the audit log of the realm failed its integrity check`: the number, ID and time of the changed event, the number of the missing event, or the number at which the log ends too early. The metric `hearth_audit_integrity_failures_total` counts the failed checks.
 
-A clean result returns `200 OK` with a summary of the verified event count. A broken chain returns a non-2xx status with the position of the first inconsistency.
+A data directory that was put back from an older copy passes the check, because the log in that copy is intact: the check sees what the store holds, not what it held later. If you must notice this, send the events to a second system as well (a webhook subscription or a regular export) and compare the newest event there with the newest one in Hearth.
+
+The check follows the order in which the events were recorded, not their times, so a changed server clock does not make it fail. It does not hold up new events. One check per realm runs at a time.
 
 If a realm answers "not ok" right after an upgrade, see [Audit chain check after the move to one audit engine](./upgrading.md#audit-chain-check-after-the-move-to-one-audit-engine): older versions could split the chain without changing an event.
 
