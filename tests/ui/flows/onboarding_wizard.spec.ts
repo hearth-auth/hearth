@@ -243,9 +243,9 @@ test.describe('Email flow — invite via mailcatcher', () => {
       page.click('#main button[type="submit"]'),
     ]);
 
-    // The invited person sets a password through the link of a reset email.
+    // The invited person sets a first password through the link of the welcome email.
     const found = await waitForEmail(mcAuth, (e) => e.to === email, 10_000);
-    expect(found.subject).toMatch(/^Reset your .* password$/);
+    expect(found.subject).toMatch(/^Welcome to /);
 
     const body = await fetchEmailBody(mcAuth, found.id);
     expect(body).toContain(email);
