@@ -32,12 +32,12 @@
 | LDAP / Active Directory federation | ❌ Removed in 3.0.0 | Never wired to config or login. Use SCIM, OIDC/SAML federation or the importers (OpenSpec `scope-trim-trusted-core`) |
 | Abuse extras (IP reputation, signal providers / bot signals, email reputation, login tarpit) | ❌ Removed in 3.0.0 | Their config keys now stop startup (OpenSpec `scope-trim-trusted-core`) |
 
-> **Cluster mode is experimental.** A cluster starts only with `cluster.experimental_opt_in: true`,
-> and the supported deployment is one node. What a cluster promises is in
+> **Cluster mode is supported**, within the
+> [limits of a cluster](guides/clustering.md#limits-of-a-cluster). What a cluster promises is in
 > [CONSISTENCY.md](dev/CONSISTENCY.md): no item is open there. A
 > [Jepsen suite](https://github.com/hearth-auth/hearth/tree/main/jepsen) runs every night against
-> five nodes with network splits and killed nodes. A cluster is not yet part of an
-> external penetration test.
+> five nodes with network splits and killed nodes. An external penetration test is still to come,
+> for one node and for a cluster.
 
 ---
 

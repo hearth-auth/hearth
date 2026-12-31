@@ -23,7 +23,7 @@ Token validation, session lookup, and permission checks run in-process against l
 > **Open gate:** the external penetration test. **Passed:** OpenID Foundation conformance
 > (Config OP and Basic OP, [report](reports/oidf-conformance-2026-11-14.md)), the entry-point
 > invariant registry and the mutation budget. Status and evidence: [`docs/STATUS.md`](docs/STATUS.md).
-> Cluster mode is experimental.
+> Cluster mode is supported within [its limits](docs/guides/clustering.md#limits-of-a-cluster), and the open gate counts for it too.
 
 ---
 
@@ -632,12 +632,12 @@ bundle. The guides have the full mapping, what is not imported, and the checklis
 | Protocol | `src/protocol/` | Stateless wire adapters (REST, OIDC, SAML, SCIM). |
 | Identity | `src/identity/` | Users, credentials, sessions, realms, tokens. |
 | RBAC | `src/rbac/` | Roles, groups, assignments, permission resolution into JWT claims. |
-| Cluster | `src/cluster/` | Raft consensus (`openraft`). Invisible in single-node mode. **Experimental — not production-supported.** |
+| Cluster | `src/cluster/` | Raft consensus (`openraft`). Invisible in single-node mode. |
 | Storage | `src/storage/` | WAL, memtable, SSTs, tiered storage. Leaf layer. |
 
 Dependencies flow strictly downward; `identity/` is the only layer allowed to call `rbac/` (to resolve permissions at token-issue time).
 
-**Guides:** [Getting Started](docs/guides/getting-started.mdx) · [Concepts](docs/guides/concepts.md) · [RBAC](docs/guides/rbac.mdx) · [Federation & Social Login](docs/guides/federation.md) · [SCIM Provisioning](docs/guides/scim-provisioning.md) · [Webhooks](docs/guides/webhooks.mdx) · [Organizations](docs/guides/organizations.mdx) · [Client-Scoped Roles](docs/guides/client-scoped-roles.md) · [Clustering (Experimental)](docs/guides/clustering.md) · [Troubleshooting](docs/guides/troubleshooting.md) · [Migrating from Keycloak](docs/guides/migrating-from-keycloak.md) · [Migrating from Auth0](docs/guides/migrating-from-auth0.md)
+**Guides:** [Getting Started](docs/guides/getting-started.mdx) · [Concepts](docs/guides/concepts.md) · [RBAC](docs/guides/rbac.mdx) · [Federation & Social Login](docs/guides/federation.md) · [SCIM Provisioning](docs/guides/scim-provisioning.md) · [Webhooks](docs/guides/webhooks.mdx) · [Organizations](docs/guides/organizations.mdx) · [Client-Scoped Roles](docs/guides/client-scoped-roles.md) · [Clustering](docs/guides/clustering.md) · [Troubleshooting](docs/guides/troubleshooting.md) · [Migrating from Keycloak](docs/guides/migrating-from-keycloak.md) · [Migrating from Auth0](docs/guides/migrating-from-auth0.md)
 
 ---
 

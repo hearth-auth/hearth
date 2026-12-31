@@ -14,7 +14,7 @@ Every application needs authentication and authorization. No application wants t
 
 The current landscape forces teams into a miserable choice: pay a SaaS vendor $50K–$500K per year for a black box you don't control, or self-host a JVM behemoth that requires a dedicated team to keep running. Neither option is acceptable for the growing number of teams that need auth to be fast, reliable, self-hosted, and operationally simple.
 
-**Hearth is a purpose-built identity database.** It is not another auth server bolted onto Postgres. It is a single-binary, memory-safe, high-performance database designed from first principles for identity workloads: storing users, managing sessions, validating tokens, enforcing permissions, and federating identity across protocols. It ships as one binary. It runs on one port. It stores its own data. Multi-node clustering via Raft is included but currently experimental (see §6.1). It targets sub-millisecond p99 latency on the hot path — the same class of performance you expect from Redis, because auth is on the critical path of every request.
+**Hearth is a purpose-built identity database.** It is not another auth server bolted onto Postgres. It is a single-binary, memory-safe, high-performance database designed from first principles for identity workloads: storing users, managing sessions, validating tokens, enforcing permissions, and federating identity across protocols. It ships as one binary. It runs on one port. It stores its own data. Multi-node clustering via Raft is included (see §6.1). It targets sub-millisecond p99 latency on the hot path — the same class of performance you expect from Redis, because auth is on the critical path of every request.
 
 The strategic insight is simple: **auth is a database problem masquerading as an application problem.** Keycloak, Ory, Auth0, and every other solution in this space are applications layered on top of generic databases. They inherit all the operational complexity of those databases (backups, replication, connection pooling, schema migrations) and add their own complexity on top. A purpose-built identity database collapses this entire stack into a single, optimized system — the same way TigerBeetle collapsed the "application + Postgres" ledger stack into a purpose-built ledger database, and the same way ClickHouse collapsed the "application + generic RDBMS" analytics stack.
 
@@ -263,8 +263,7 @@ Hearth compiles to a single binary (dynamically linked against the system C libr
 │                     │                                   │
 │  ┌──────────────────┴───────────────────────────────┐  │
 │  │          Cluster / Replication Layer              │  │
-│  │   Raft consensus · snapshots (experimental; HA    │  │
-│  │   failover is roadmap — single-node supported)    │  │
+│  │   Raft consensus · snapshots · leader election    │  │
 │  └──────────────────────────────────────────────────┘  │
 │                                                         │
 └─────────────────────────────────────────────────────────┘
@@ -291,9 +290,9 @@ See [`openspec/specs/rbac-model/spec.md`](../../openspec/specs/rbac-model/spec.m
 
 All data types except the audit log participate in a **hot/cold tiered storage model**. Recently accessed records are held in the hot tier (in-process lock-free hash structures) for sub-microsecond read access. Records that have not been accessed within the eviction window are demoted to the cold tier (on-disk SSTs) and transparently promoted back to the hot tier on next access. The hot tier is auto-sized based on available system memory, enabling a single node to manage far more total records than fit in RAM while maintaining sub-millisecond latency for the active working set. See Section 7.3.1 for capacity implications.
 
-**Cluster Layer** *(Experimental in 1.x)*: Raft-based consensus for multi-node deployments. Automatic leader election, log replication, and snapshot-based recovery. The cluster layer is designed to be invisible in single-node mode — no configuration, no port allocation, no ceremony.
+**Cluster Layer**: Raft-based consensus for multi-node deployments. Automatic leader election, log replication, and snapshot-based recovery. The cluster layer is designed to be invisible in single-node mode — no configuration, no port allocation, no ceremony.
 
-> **Note (Hearth 1.x):** Multi-node clustering is present but experimental. Known limitations: follower cache invalidation is partial — RBAC, audit, revoked-token and control-epoch rows are forwarded, other cached types are not proven coherent (C-5); writes and logins on follower nodes are forwarded to the leader (H-3, fixed); membership changes online through joint consensus (C-6, fixed). These are tracked for resolution in the Wave 5 roadmap. The supported production deployment for Hearth 1.x is single-node. See [Clustering Guide](../guides/clustering.md) for the full list of current limitations.
+> Its limits are in the [Clustering Guide](../guides/clustering.md#limits-of-a-cluster).
 
 ### 6.2 One Deployment Mode: Server
 
@@ -538,7 +537,7 @@ This is the same model used by Confluent (Kafka), Elastic (pre-license-change), 
 
 ### 9.3 What Hearth Cloud Is Not
 
-Hearth Cloud is not an excuse to cripple the open-source version. The open-source Hearth is intended to be the complete identity database: all protocol support, all authorization features, and all administrative capabilities ship in it, and clustering and replication will too when they are ready. **Status (2026-09-28): clustering is experimental and not supported for production.** Single-node is the only supported topology; multi-node must not be used for load-balanced traffic, for writes or logins on followers, or for HA failover (see [`docs/guides/clustering.md`](../guides/clustering.md)). Production-grade clustering and automatic failover are roadmap items, not shipped features. Hearth Cloud competes on operational convenience and enterprise requirements (compliance certifications, SLAs, support), not on feature gating.
+Hearth Cloud is not an excuse to cripple the open-source version. The open-source Hearth is intended to be the complete identity database: all protocol support, all authorization features, and all administrative capabilities ship in it, and clustering and replication too (see [`docs/guides/clustering.md`](../guides/clustering.md)). Hearth Cloud competes on operational convenience and enterprise requirements (compliance certifications, SLAs, support), not on feature gating.
 
 ### 9.4 Funding Path
 
@@ -595,11 +594,11 @@ This path is not the only option. The project could remain community-funded and 
 
 **Goal**: Multi-node deployment suitable for production use by teams with significant scale.
 
-> **Status (Hearth 1.x):** Most Phase 2 items have shipped. Multi-node clustering is present but currently **experimental** — the exit criteria below have not been met. Known blockers: partial follower cache invalidation (C-5), and per-node secrets and rate limits. These are tracked for Wave 5. Until they ship, the production deployment model is single-node.
+> **Status:** Most Phase 2 items have shipped. Cluster mode is supported within its [limits](../guides/clustering.md#limits-of-a-cluster).
 
-- Raft-based consensus and log replication *(shipped, experimental)*
-- Automatic leader election *(shipped, experimental)*; failover for client traffic *(not yet — follower writes are forwarded to the leader (H-3, fixed), but state is per node; do not use as HA failover)*
-- Online membership changes (add/remove nodes without downtime) *(shipped, experimental — C-6)*
+- Raft-based consensus and log replication *(shipped)*
+- Automatic leader election *(shipped)*; failover for client traffic *(shipped: any node takes any request)*
+- Online membership changes (add/remove nodes without downtime) *(shipped)*
 - Snapshot-based recovery *(shipped)*
 - SAML 2.0 support: SP *(shipped)*; IdP *(removed in 3.0.0)*
 - SCIM 2.0 provisioning *(shipped)*
@@ -610,7 +609,7 @@ This path is not the only option. The project could remain community-funded and 
 - Helm chart and systemd service file *(shipped)*
 - Security audit by a reputable third-party firm *(not yet)*
 
-**Exit criteria**: A team can deploy a 3-node Hearth cluster, survive node failures without downtime, and migrate from Auth0 or Keycloak with zero user-facing impact. v1.0 is declared production-ready. *(Not yet met for clustering.)*
+**Exit criteria**: A team can deploy a 3-node Hearth cluster, survive node failures without downtime, and migrate from Auth0 or Keycloak with zero user-facing impact. v1.0 is declared production-ready. *(Not yet met: a leader crash stops writes for 4.5 to 6 s, and some upgrades stop the whole cluster.)*
 
 ### Phase 3: Scale and Ecosystem (v2.0+)
 
