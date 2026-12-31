@@ -11,7 +11,7 @@ use data_encoding::BASE64URL_NOPAD;
 use hearth::abuse::challenge::CaptchaProvider;
 use hearth::audit::{AuditAction, AuditQuery};
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
-use hearth::identity::{CleartextPassword, KdfGateConfig};
+use hearth::identity::{CleartextPassword, CreateUserRequest, KdfGateConfig};
 use tower::ServiceExt as _;
 
 const LOCKOUT_FAILURES: usize = 5;
