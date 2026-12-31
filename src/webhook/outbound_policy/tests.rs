@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
@@ -130,12 +130,15 @@ fn company_server(answers: usize) -> Company {
     }
 }
 
+static KEPT: Mutex<Vec<&'static OutboundPolicy>> = Mutex::new(Vec::new());
+
 fn call(url: &str, networks: &[&str], roots: RootCerts) -> Result<String, String> {
     let networks = networks.iter().map(|n| n.parse().expect("network"));
     let policy: &'static OutboundPolicy = Box::leak(Box::new(OutboundPolicy {
         networks: networks.collect(),
         roots,
     }));
+    KEPT.lock().expect("kept").push(policy);
     let limit = Duration::from_secs(5);
     policy.check_url(url).map_err(|e| e.to_string())?;
     let agent = policy.agent(outbound::config(limit, limit).proxy(None));
