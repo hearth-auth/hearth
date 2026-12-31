@@ -532,3 +532,24 @@ fn a_footer_that_points_outside_the_file_is_refused_at_the_start() {
         refused(&bytes, what);
     }
 }
+
+#[test]
+fn a_damaged_block_names_its_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("000042.sst");
+    let (dek, enc) = test_encryption_context();
+    let realm = RealmId::generate();
+    SstWriter::write_sst(&path, &fixed_entries(&realm, 3), 42, &dek, &enc).expect("write");
+    let mut raw = std::fs::read(&path).expect("read");
+    raw[TOTAL_HEADER_SIZE + 5] ^= 0xff;
+    std::fs::write(&path, &raw).expect("rewrite");
+    let reader = SstReader::open(&path, 42, &dek).expect("the footer is whole");
+    let SstBody::Blocked(body) = &reader.body else {
+        panic!("expected a block-structured SST");
+    };
+    let mut walk = BlockWalk::from_start(body, 42, false);
+    let error = walk.next_block(None).map(drop);
+    let error = error.expect_err("a damaged block").to_string();
+    assert!(error.contains("000042.sst"), "{error}");
+    assert!(error.contains("damaged"), "{error}");
+}
