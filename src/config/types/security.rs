@@ -242,10 +242,16 @@ pub struct KdfAdmissionYaml {
     pub admin_max_in_flight: Option<usize>,
     #[serde(default = "KdfAdmissionYaml::default_max_queue_wait_ms")]
     pub max_queue_wait_ms: u64,
+    #[serde(default = "KdfAdmissionYaml::default_trusted_max_queue_wait_ms")]
+    pub trusted_max_queue_wait_ms: u64,
     #[serde(default)]
     pub admin_max_queue_wait_ms: Option<u64>,
     #[serde(default = "KdfAdmissionYaml::default_retry_after_seconds")]
     pub retry_after_seconds: u64,
+    #[serde(default = "KdfAdmissionYaml::default_pressure_window_secs")]
+    pub pressure_window_secs: u64,
+    #[serde(default = "KdfAdmissionYaml::default_nice")]
+    pub nice: u8,
 }
 
 impl Default for KdfAdmissionYaml {
@@ -254,8 +260,11 @@ impl Default for KdfAdmissionYaml {
             max_in_flight: None,
             admin_max_in_flight: None,
             max_queue_wait_ms: Self::default_max_queue_wait_ms(),
+            trusted_max_queue_wait_ms: Self::default_trusted_max_queue_wait_ms(),
             admin_max_queue_wait_ms: None,
             retry_after_seconds: Self::default_retry_after_seconds(),
+            pressure_window_secs: Self::default_pressure_window_secs(),
+            nice: Self::default_nice(),
         }
     }
 }
@@ -265,8 +274,20 @@ impl KdfAdmissionYaml {
         250
     }
 
+    const fn default_trusted_max_queue_wait_ms() -> u64 {
+        crate::identity::DEFAULT_TRUSTED_MAX_QUEUE_WAIT_MS
+    }
+
     const fn default_retry_after_seconds() -> u64 {
         1
+    }
+
+    const fn default_pressure_window_secs() -> u64 {
+        crate::identity::DEFAULT_PRESSURE_WINDOW_SECS
+    }
+
+    const fn default_nice() -> u8 {
+        crate::identity::DEFAULT_KDF_NICE
     }
 }
 

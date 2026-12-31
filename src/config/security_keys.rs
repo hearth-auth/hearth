@@ -191,7 +191,19 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
         "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
     ),
     key(
+        "security.password.kdf.nice",
+        "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
+    ),
+    key(
+        "security.password.kdf.pressure_window_secs",
+        "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
+    ),
+    key(
         "security.password.kdf.retry_after_seconds",
+        "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
+    ),
+    key(
+        "security.password.kdf.trusted_max_queue_wait_ms",
         "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
     ),
     secret(

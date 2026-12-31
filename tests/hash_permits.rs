@@ -172,6 +172,7 @@ fn setup() -> Setup {
             max_in_flight: 1,
             max_queue_wait: Duration::from_millis(50),
             retry_after: Duration::from_secs(1),
+            ..KdfGateConfig::default()
         }),
         realm,
         user,

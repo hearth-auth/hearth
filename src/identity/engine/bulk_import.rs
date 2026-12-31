@@ -468,10 +468,7 @@ impl EmbeddedIdentityEngine {
                         .to_string(),
                 });
             }
-            (Some(secret), None) => Some(credentials::hash_raw_secret(
-                secret.as_bytes(),
-                &self.config.credential,
-            )?),
+            (Some(secret), None) => Some(self.hash_client_secret(secret)?),
             (None, Some(hash)) => {
                 credentials::validate_stored_client_secret_hash(hash)?;
                 Some(hash.clone())

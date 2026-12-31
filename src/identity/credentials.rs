@@ -10,10 +10,11 @@ use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::identity::argon2_pool::{self, PooledArgon2};
 use crate::identity::error::IdentityError;
+use crate::identity::kdf_gate;
 
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct PepperKey {
@@ -228,9 +229,6 @@ pub fn hash_password(
     config: &CredentialConfig,
     created_at: i64,
 ) -> Result<StoredCredential, IdentityError> {
-    let argon2 = config.to_argon2()?;
-    let salt = SaltString::generate(&mut OsRng);
-
     let (effective_input, pepper_version) = if let Some(pepper_cfg) = &config.pepper {
         let peppered = apply_pepper(password.as_bytes(), &pepper_cfg.active_key);
         (peppered, Some(pepper_cfg.active_version))
@@ -238,18 +236,28 @@ pub fn hash_password(
         (password.as_bytes().to_vec(), None)
     };
 
-    let hash =
-        argon2
-            .hash_password(&effective_input, &salt)
-            .map_err(|e| IdentityError::InvalidInput {
-                reason: format!("password hashing failed: {e}"),
-            })?;
-
     Ok(StoredCredential {
         algorithm: PasswordAlgorithm::Argon2id,
-        hash: hash.to_string(),
+        hash: argon2id(Zeroizing::new(effective_input), config, "password")?,
         created_at,
         pepper_version,
+    })
+}
+
+fn argon2id(
+    secret: Zeroizing<Vec<u8>>,
+    config: &CredentialConfig,
+    what: &str,
+) -> Result<String, IdentityError> {
+    let argon2 = config.to_argon2()?;
+    let salt = SaltString::generate(&mut OsRng);
+    kdf_gate::compute(move || {
+        argon2
+            .hash_password(&secret, &salt)
+            .map(|hash| hash.to_string())
+    })?
+    .map_err(|e| IdentityError::InvalidInput {
+        reason: format!("{what} hashing failed: {e}"),
     })
 }
 
@@ -406,14 +414,20 @@ pub(crate) fn verify_hash(
     hash_str: &str,
 ) -> Result<bool, IdentityError> {
     HASH_VERIFICATIONS.fetch_add(1, Ordering::Relaxed);
+    let password = Zeroizing::new(password.as_bytes().to_vec());
+    let hash_str = hash_str.to_string();
+    kdf_gate::compute(move || matches_hash(&password, &hash_str))?
+}
+
+fn matches_hash(password: &[u8], hash_str: &str) -> Result<bool, IdentityError> {
     if hash_str.starts_with("$2b$") || hash_str.starts_with("$2a$") || hash_str.starts_with("$2y$")
     {
         bcrypt_cost_within_limit(hash_str)?;
-        return Ok(bcrypt::verify(password.as_bytes(), hash_str).unwrap_or(false));
+        return Ok(bcrypt::verify(password, hash_str).unwrap_or(false));
     }
 
     if hash_str.starts_with("$pbkdf2-sha256$") {
-        return verify_pbkdf2_sha256(password.as_bytes(), hash_str);
+        return verify_pbkdf2_sha256(password, hash_str);
     }
 
     let parsed = PasswordHash::new(hash_str).map_err(|e| IdentityError::InvalidInput {
@@ -424,12 +438,12 @@ pub(crate) fn verify_hash(
     if alg_id == argon2::ARGON2ID_IDENT {
         argon2_params_within(&parsed)?;
         Ok(PooledArgon2::verifier(argon2_pool::global())
-            .verify_password(password.as_bytes(), &parsed)
+            .verify_password(password, &parsed)
             .is_ok())
     } else if alg_id == scrypt::ALG_ID {
         scrypt_params_within(&parsed)?;
         Ok(scrypt::Scrypt
-            .verify_password(password.as_bytes(), &parsed)
+            .verify_password(password, &parsed)
             .is_ok())
     } else {
         Err(IdentityError::InvalidInput {
@@ -579,14 +593,7 @@ pub(crate) fn hash_raw_secret(
     secret: &[u8],
     config: &CredentialConfig,
 ) -> Result<String, IdentityError> {
-    let argon2 = config.to_argon2()?;
-    let salt = SaltString::generate(&mut OsRng);
-    let hash = argon2
-        .hash_password(secret, &salt)
-        .map_err(|e| IdentityError::InvalidInput {
-            reason: format!("secret hashing failed: {e}"),
-        })?;
-    Ok(hash.to_string())
+    argon2id(Zeroizing::new(secret.to_vec()), config, "secret")
 }
 
 pub(crate) fn verify_raw_secret(secret: &[u8], hash_str: &str) -> Result<bool, IdentityError> {
@@ -606,9 +613,15 @@ pub(crate) fn verify_raw_secret(secret: &[u8], hash_str: &str) -> Result<bool, I
         }
         return Ok(false);
     }
-    Ok(PooledArgon2::verifier(argon2_pool::global())
-        .verify_password(secret, &parsed)
-        .is_ok())
+    let secret = Zeroizing::new(secret.to_vec());
+    let hash_str = hash_str.to_string();
+    Ok(kdf_gate::compute(move || {
+        PasswordHash::new(&hash_str).is_ok_and(|parsed| {
+            PooledArgon2::verifier(argon2_pool::global())
+                .verify_password(&secret, &parsed)
+                .is_ok()
+        })
+    })?)
 }
 
 pub(crate) const FAST_CLIENT_SECRET_PREFIX: &str = "$hearth-sha256$v=1$";

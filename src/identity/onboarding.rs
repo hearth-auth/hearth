@@ -7,6 +7,7 @@ use subtle::ConstantTimeEq;
 
 use crate::core::RealmId;
 use crate::identity::email::{EmailError, EmailService};
+use crate::identity::kdf_gate::{admin_gate, with_a_permit};
 use crate::identity::{
     CleartextPassword, CreateUserRequest, IdentityEngine, IdentityError, UserId, UserStatus,
 };
@@ -434,7 +435,9 @@ impl OnboardingService {
         let waits = UserStatus::PendingVerification;
         if let Some(user) = self.identity.get_user_by_email(&realm_id, email)? {
             if user.status() == waits {
-                self.identity.set_password(&realm_id, user.id(), password)?;
+                with_a_permit(admin_gate(), || {
+                    self.identity.set_password(&realm_id, user.id(), password)
+                })?;
                 return Ok(user.id().clone());
             }
         }
@@ -443,9 +446,10 @@ impl OnboardingService {
             display_name: display_name.to_string(),
             ..Default::default()
         };
-        let user = self
-            .identity
-            .create_user_with_password(&realm_id, &request, password, waits)?;
+        let user = with_a_permit(admin_gate(), || {
+            self.identity
+                .create_user_with_password(&realm_id, &request, password, waits)
+        })?;
         Ok(user.id().clone())
     }
 

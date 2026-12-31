@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use super::kdf_gate::admitted_for_hashing;
 use super::migration::cross_realm::{CrossRealmMigrateOptions, CrossRealmMigrationReport};
 use super::migration::MigrationHistoryRecord;
 use super::prelude::*;
@@ -134,12 +135,6 @@ identity_facade! {
             identity: &federation::ExternalIdentity,
             address: federation::FederatedAddress,
         ) -> Result<User, IdentityError>;
-        fn create_user_with_password(
-            realm_id: &RealmId,
-            request: &CreateUserRequest,
-            password: CleartextPassword,
-            status: UserStatus,
-        ) -> Result<User, IdentityError>;
         fn create_admin_user(request: &CreateUserRequest) -> Result<User, IdentityError>;
         fn update_user(
             realm_id: &RealmId,
@@ -200,16 +195,6 @@ identity_facade! {
             user_id: &UserId,
             password: CleartextPassword,
         ) -> Result<(), IdentityError>;
-        fn set_password(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            password: CleartextPassword,
-        ) -> Result<(), IdentityError>;
-        fn verify_password(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            password: CleartextPassword,
-        ) -> Result<bool, IdentityError>;
         fn password_has_expired(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -451,11 +436,6 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<Option<String>, IdentityError>;
-        fn verify_totp_enrollment(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            code: &str,
-        ) -> Result<(), IdentityError>;
         fn start_totp_replacement(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -515,10 +495,6 @@ identity_facade! {
             nonce: &str,
             exp_secs: u64,
         ) -> Result<bool, IdentityError>;
-        fn regenerate_recovery_codes(
-            realm_id: &RealmId,
-            user_id: &UserId,
-        ) -> Result<Vec<String>, IdentityError>;
         fn load_pending_recovery_codes(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -1426,6 +1402,33 @@ identity_facade! {
             opts: &CrossRealmMigrateOptions,
         ) -> Result<CrossRealmMigrationReport, IdentityError>;
         fn realm_move_history() -> Result<Vec<MigrationHistoryRecord>, IdentityError>;
+    }
+    hashing {
+        fn create_user_with_password(
+            realm_id: &RealmId,
+            request: &CreateUserRequest,
+            password: CleartextPassword,
+            status: UserStatus,
+        ) -> Result<User, IdentityError>;
+        fn set_password(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            password: CleartextPassword,
+        ) -> Result<(), IdentityError>;
+        fn verify_password(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            password: CleartextPassword,
+        ) -> Result<bool, IdentityError>;
+        fn verify_totp_enrollment(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            code: &str,
+        ) -> Result<(), IdentityError>;
+        fn regenerate_recovery_codes(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<Vec<String>, IdentityError>;
     }
     infallible {
         fn login_lockout_remaining(

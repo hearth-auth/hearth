@@ -4,7 +4,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use crate::core::{ClientId, LockUnpoisoned, RealmId};
 use crate::identity::oidc::{ClientCredentialsRequest, ClientCredentialsResponse};
 use crate::identity::prelude::*;
-use crate::identity::{IdentityError, IdentityFacade, KdfGateError};
+use crate::identity::{IdentityError, IdentityFacade};
 
 pub const CLIENT_ASSERTION_TYPE_JWT_BEARER: &str =
     "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
@@ -188,20 +188,9 @@ async fn preverify(
         });
     }
     let (for_gate, hash_for_gate) = (secret.clone(), hash.clone());
-    let matched = match crate::identity::gate()
+    let matched = crate::identity::gate()
         .run(move || crate::identity::credentials::verify_raw_secret(&for_gate, &hash_for_gate))
-        .await
-    {
-        Ok(result) => result?,
-        Err(KdfGateError::Overloaded { retry_after }) => {
-            return Err(IdentityError::KdfOverloaded { retry_after })
-        }
-        Err(e) => {
-            return Err(IdentityError::Internal {
-                reason: format!("client secret verification failed: {e}"),
-            })
-        }
-    };
+        .await??;
     if matched {
         SECRET_MEMORY.clients().insert(
             client.clone(),

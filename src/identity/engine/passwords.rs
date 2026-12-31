@@ -4,7 +4,7 @@ use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{LockUnpoisoned, RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, CleartextPassword, CredentialConfig, StoredCredential};
 use crate::identity::error::IdentityError;
-use crate::identity::kdf_gate::{without_permit, KdfGateError};
+use crate::identity::kdf_gate::{compute, under_one_permit, without_permit};
 use crate::identity::prelude::*;
 use crate::identity::{keys, validation};
 use crate::storage::Precondition;
@@ -48,14 +48,6 @@ impl EmbeddedIdentityEngine {
         let timeout = std::time::Duration::from_millis(bc.timeout_ms);
         let lookup = without_permit(realm_id, account, || {
             self.hibp.is_pwned(password.as_bytes(), api_key, timeout)
-        })
-        .map_err(|error| match error {
-            KdfGateError::Overloaded { retry_after } => {
-                IdentityError::KdfOverloaded { retry_after }
-            }
-            KdfGateError::Join(e) => IdentityError::Internal {
-                reason: e.to_string(),
-            },
         })?;
         match lookup {
             Ok(true) => {
@@ -154,26 +146,31 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(crate) fn dummy_hash_for_realm(&self, realm_id: &RealmId) -> String {
-        // INVARIANT: a panic while the lock is held leaves the map unchanged, so
-        // a poisoned cache is still valid. One lock covers all realms.
-        let mut cache = self.dummy_hashes.lock_unpoisoned();
         let Ok(cfg) = self.credential_config_for_realm(realm_id) else {
             return self.dummy_hash.clone();
         };
-        if let Some(hash) = cache
-            .get(realm_id)
-            .filter(|hash| !credentials::argon2_params_need_rehash(hash, &cfg))
+        // INVARIANT: no thread hashes while it holds this lock: a hash can wait for
+        // a permit whose holder waits for the lock.
+        let known = self.dummy_hashes.lock_unpoisoned().get(realm_id).cloned();
+        if let Some(hash) =
+            known.filter(|hash| !credentials::argon2_params_need_rehash(hash, &cfg))
         {
-            return hash.clone();
+            return hash;
         }
-        let hash = credentials::compute_dummy_hash(&cfg);
-        cache.insert(realm_id.clone(), hash.clone());
+        let Ok(hash) = compute(move || credentials::compute_dummy_hash(&cfg)) else {
+            return self.dummy_hash.clone();
+        };
+        self.dummy_hashes
+            .lock_unpoisoned()
+            .insert(realm_id.clone(), hash.clone());
         hash
     }
 
     pub(super) fn dummy_verify_for_realm(&self, realm_id: &RealmId, password: &CleartextPassword) {
-        let dummy = self.dummy_hash_for_realm(realm_id);
-        let _ = credentials::verify_hash(password, &dummy);
+        under_one_permit(|| {
+            let dummy = self.dummy_hash_for_realm(realm_id);
+            let _ = credentials::verify_hash(password, &dummy);
+        });
     }
 
     pub(super) fn check_password_policy(
@@ -249,7 +246,10 @@ impl EmbeddedIdentityEngine {
         password: &CleartextPassword,
         history_depth: usize,
     ) -> Result<(), IdentityError> {
-        if history_depth > 0 {
+        if history_depth == 0 {
+            return Ok(());
+        }
+        under_one_permit(|| {
             let cfg = self.credential_config_for_realm(realm_id)?;
             let current_key = keys::encode_credential_key(user_id);
             if let Some(bytes) = self
@@ -276,9 +276,8 @@ impl EmbeddedIdentityEngine {
                     }
                 }
             }
-        }
-
-        Ok(())
+            Ok(())
+        })
     }
 
     pub(super) fn password_rows(
@@ -450,37 +449,47 @@ impl EmbeddedIdentityEngine {
 
             let cred = Self::deserialize_credential(&cred_bytes)?;
             let credential_cfg = self.credential_config_for_realm(realm_id)?;
-            let (matches, needs_pepper_rehash) =
-                credentials::verify_password_with_pepper(password, &cred, &credential_cfg)?;
-
-            if matches {
-                let needs_algo_upgrade = cred.algorithm != credentials::PasswordAlgorithm::Argon2id;
-                let needs_param_rehash = !needs_algo_upgrade
-                    && credentials::argon2_params_need_rehash(&cred.hash, &credential_cfg);
-
-                let verified_whole = cred.algorithm != credentials::PasswordAlgorithm::Bcrypt
-                    || password.as_bytes().len() < credentials::BCRYPT_MAX_BYTES;
-
-                if verified_whole
-                    && (needs_algo_upgrade || needs_param_rehash || needs_pepper_rehash)
-                {
-                    let now = self.clock.now().as_micros();
-                    let mut upgraded = credentials::hash_password(password, &credential_cfg, now)?;
-                    upgraded.created_at = cred.created_at;
-                    let upgraded_bytes = Self::serialize_credential(&upgraded)?;
-                    if !self.write_if(
-                        realm_id,
-                        &[Precondition::unchanged(cred_key.clone(), cred_bytes)],
-                        &[(cred_key.clone(), upgraded_bytes)],
-                        &[],
-                    )? {
-                        continue;
-                    }
+            let (matches, upgraded) = under_one_permit(|| {
+                self.verify_and_upgrade(password, &cred, &credential_cfg)
+            })?;
+            if let Some(upgraded) = upgraded {
+                if !self.write_if(
+                    realm_id,
+                    &[Precondition::unchanged(cred_key.clone(), cred_bytes)],
+                    &[(cred_key.clone(), Self::serialize_credential(&upgraded)?)],
+                    &[],
+                )? {
+                    continue;
                 }
             }
 
             return Ok(matches);
         }
+    }
+
+    fn verify_and_upgrade(
+        &self,
+        password: &CleartextPassword,
+        cred: &StoredCredential,
+        credential_cfg: &CredentialConfig,
+    ) -> Result<(bool, Option<StoredCredential>), IdentityError> {
+        let (matches, needs_pepper_rehash) =
+            credentials::verify_password_with_pepper(password, cred, credential_cfg)?;
+        if !matches {
+            return Ok((false, None));
+        }
+        let needs_algo_upgrade = cred.algorithm != credentials::PasswordAlgorithm::Argon2id;
+        let needs_param_rehash = !needs_algo_upgrade
+            && credentials::argon2_params_need_rehash(&cred.hash, credential_cfg);
+        let verified_whole = cred.algorithm != credentials::PasswordAlgorithm::Bcrypt
+            || password.as_bytes().len() < credentials::BCRYPT_MAX_BYTES;
+        if !verified_whole || !(needs_algo_upgrade || needs_param_rehash || needs_pepper_rehash) {
+            return Ok((true, None));
+        }
+        let now = self.clock.now().as_micros();
+        let mut upgraded = credentials::hash_password(password, credential_cfg, now)?;
+        upgraded.created_at = cred.created_at;
+        Ok((true, Some(upgraded)))
     }
 }
 

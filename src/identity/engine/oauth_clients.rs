@@ -5,6 +5,7 @@ use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{ClientId, RealmId};
 use crate::identity::credentials;
 use crate::identity::error::IdentityError;
+use crate::identity::kdf_gate::with_a_permit;
 use crate::identity::keys;
 use crate::identity::mfa_policy::{check_client_requirement, MfaSetting};
 use crate::identity::oidc::{
@@ -125,10 +126,7 @@ impl EmbeddedIdentityEngine {
                         .to_string(),
                 });
             }
-            (Some(secret), None) => Some(credentials::hash_raw_secret(
-                secret.as_bytes(),
-                &self.config.credential,
-            )?),
+            (Some(secret), None) => Some(self.hash_client_secret(secret)?),
             (None, Some(generated)) => Some(credentials::hash_generated_client_secret(generated)),
             (None, None) => None,
         };
@@ -242,6 +240,12 @@ impl EmbeddedIdentityEngine {
             .ok_or_else(|| refused("invalid assertion claims"))
     }
 
+    pub(super) fn hash_client_secret(&self, secret: &str) -> Result<String, IdentityError> {
+        with_a_permit(crate::identity::gate(), || {
+            credentials::hash_raw_secret(secret.as_bytes(), &self.config.credential)
+        })
+    }
+
     pub(super) fn verify_presented_client_secret(
         stored_hash: Option<&str>,
         presented: &str,
@@ -267,17 +271,8 @@ impl EmbeddedIdentityEngine {
                 }
                 let secret = zeroize::Zeroizing::new(presented.as_bytes().to_vec());
                 let hash = hash.to_string();
-                match crate::identity::gate()
-                    .try_run_inline(move || credentials::verify_raw_secret(&secret, &hash))
-                {
-                    Ok(verified) => verified,
-                    Err(crate::identity::KdfGateError::Overloaded { retry_after }) => {
-                        Err(IdentityError::KdfOverloaded { retry_after })
-                    }
-                    Err(e) => Err(IdentityError::Internal {
-                        reason: format!("client secret verification failed: {e}"),
-                    }),
-                }
+                crate::identity::gate()
+                    .try_run(move || credentials::verify_raw_secret(&secret, &hash))?
             }
             None => {
                 credentials::verify_dummy_client_secret(presented.as_bytes());
@@ -441,13 +436,12 @@ impl EmbeddedIdentityEngine {
             return Ok(());
         };
         let unchanged = client.client_secret_hash().is_some_and(|hash| {
-            credentials::verify_client_secret(secret.as_bytes(), hash).unwrap_or(false)
+            with_a_permit(crate::identity::gate(), || {
+                credentials::verify_client_secret(secret.as_bytes(), hash).unwrap_or(false)
+            })
         });
         if !unchanged {
-            client.set_client_secret_hash(credentials::hash_raw_secret(
-                secret.as_bytes(),
-                &self.config.credential,
-            )?);
+            client.set_client_secret_hash(self.hash_client_secret(secret)?);
         }
         Ok(())
     }

@@ -12,6 +12,15 @@ macro_rules! identity_facade {
                 fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> Result<$ok:ty, IdentityError>;
             )*
         }
+        hashing {
+            $(
+                $(#[$hash_meta:meta])*
+                fn $hash:ident(
+                    $hash_realm:ident: &RealmId,
+                    $($hash_arg:ident: $hash_ty:ty),* $(,)?
+                ) -> Result<$hash_ok:ty, IdentityError>;
+            )*
+        }
         infallible {
             $(
                 $(#[$plain_meta:meta])*
@@ -48,6 +57,24 @@ macro_rules! identity_facade {
                         engine.$name($(<$ty as Carried>::lend(&$arg)),*)
                     })
                     .await
+                }
+            )*
+
+            $(
+                $(#[$hash_meta])*
+                pub async fn $hash(
+                    &self,
+                    $hash_realm: &RealmId,
+                    $($hash_arg: $hash_ty),*
+                ) -> Result<$hash_ok, IdentityError> {
+                    let engine = Arc::clone(&self.engine);
+                    let realm = $hash_realm.clone();
+                    $(let $hash_arg = <$hash_ty as Carried>::own($hash_arg);)*
+                    let acting = self.acting.clone();
+                    let call = off_thread(stringify!($hash), acting, move || {
+                        engine.$hash(&realm, $(<$hash_ty as Carried>::lend(&$hash_arg)),*)
+                    });
+                    admitted_for_hashing($hash_realm, call).await
                 }
             )*
 
@@ -100,6 +127,7 @@ macro_rules! identity_facade {
         const FACADE_METHODS: &[&str] = &[
             $(stringify!($hot),)*
             $(stringify!($name),)*
+            $(stringify!($hash),)*
             $(stringify!($plain),)*
             $(stringify!($own),)*
             $(stringify!($effect),)*

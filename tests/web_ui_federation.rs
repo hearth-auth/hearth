@@ -3327,6 +3327,7 @@ fn an_overloaded_confirm_link_can_be_tried_again() {
             max_in_flight: 1,
             max_queue_wait: std::time::Duration::from_millis(20),
             retry_after: std::time::Duration::from_secs(1),
+            ..KdfGateConfig::default()
         }
     ));
     let stub = Arc::new(StubFederationTransport::new());

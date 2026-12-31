@@ -1655,6 +1655,7 @@ async fn create_user_does_not_wait_for_a_kdf_permit() {
             max_in_flight: 1,
             max_queue_wait: std::time::Duration::from_millis(20),
             retry_after: std::time::Duration::from_secs(1),
+            ..KdfGateConfig::default()
         }
     ));
     let h = common::TestHarness::in_process().await.expect("harness");

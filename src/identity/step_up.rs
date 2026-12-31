@@ -4,7 +4,7 @@ use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::tokens::CLOCK_SKEW_SECS;
 use crate::identity::webauthn::CompleteAuthenticationParams;
 use crate::identity::{
-    is_totp_code, CleartextPassword, IdentityError, IdentityFacade, KdfGateError, MfaProof,
+    is_totp_code, CleartextPassword, IdentityError, IdentityFacade, MfaProof,
     SecondFactors, Session, SignInMethod,
 };
 
@@ -274,26 +274,15 @@ async fn check_password(
     user_id: &UserId,
     password: CleartextPassword,
 ) -> Result<(), StepUpError> {
-    let kdf_gate = crate::identity::gate_for_realm(realm_id);
-    let engine = Arc::clone(&identity.engine);
-    let realm = realm_id.clone();
-    let user = user_id.clone();
-    match kdf_gate
-        .run(move || engine.verify_password(&realm, &user, &password))
-        .await
-    {
-        Ok(Ok(true)) => Ok(()),
-        Ok(Err(IdentityError::RateLimited)) => Err(StepUpError::Locked {
+    match identity.verify_password(realm_id, user_id, password).await {
+        Ok(true) => Ok(()),
+        Err(IdentityError::RateLimited) => Err(StepUpError::Locked {
             retry_after: password_retry_after(identity, realm_id, user_id),
         }),
-        Ok(Ok(false) | Err(_)) => Err(StepUpError::Required),
-        Err(KdfGateError::Overloaded { retry_after }) => {
+        Err(IdentityError::KdfOverloaded { retry_after }) => {
             Err(StepUpError::Overloaded { retry_after })
         }
-        Err(KdfGateError::Join(e)) => {
-            tracing::warn!(error = %e, "step-up password verify task failed");
-            Err(StepUpError::Required)
-        }
+        Ok(false) | Err(_) => Err(StepUpError::Required),
     }
 }
 

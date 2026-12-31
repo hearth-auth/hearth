@@ -110,6 +110,7 @@ async fn argon2_client_secrets_are_verified_behind_the_kdf_gate() {
         max_in_flight: 1,
         max_queue_wait: Duration::from_millis(40),
         retry_after: Duration::from_secs(2),
+        ..KdfGateConfig::default()
     });
     assert!(installed, "init_gate must win the process-global OnceLock");
 
@@ -211,6 +212,7 @@ fn an_argon2_client_auth_burst_larger_than_the_blocking_pool_completes() {
                     max_in_flight: 2,
                     max_queue_wait: Duration::from_millis(250),
                     retry_after: Duration::from_secs(1),
+                    ..KdfGateConfig::default()
                 }),
                 "init_gate must win the process-global OnceLock"
             );

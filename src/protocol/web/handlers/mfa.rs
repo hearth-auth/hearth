@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::core::{RealmId, UserId};
 use crate::identity::{
-    gate, is_totp_code, FactorEnrolment, IdentityError, KdfGateError, MfaProof, RequiredAction,
+    gate_for_realm, is_totp_code, FactorEnrolment, IdentityError, KdfGateError, MfaProof, RequiredAction,
     SecondFactor, SessionContext, SignInStep,
 };
 use crate::protocol::client_info::PeerAddr;
@@ -403,7 +403,7 @@ pub(in crate::protocol::web) async fn verify_code(
             state.identity.verify_totp(realm_id, user_id, code).await
         });
     }
-    match gate()
+    match gate_for_realm(realm_id)
         .admitted(async {
             if check.withdrawn {
                 state

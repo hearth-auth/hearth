@@ -134,6 +134,7 @@ async fn register_and_reset_are_shed_when_kdf_gate_is_saturated() {
         max_in_flight: 1,
         max_queue_wait: Duration::from_millis(40),
         retry_after: Duration::from_secs(2),
+        ..KdfGateConfig::default()
     });
     assert!(
         installed,

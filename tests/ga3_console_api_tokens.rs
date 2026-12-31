@@ -902,6 +902,7 @@ async fn an_operator_step_up_runs_on_the_admin_kdf_gate() {
         max_in_flight: 1,
         max_queue_wait: std::time::Duration::from_millis(40),
         retry_after: std::time::Duration::from_secs(2),
+        ..KdfGateConfig::default()
     });
     assert!(installed, "no earlier gate() call in this process");
     let rig = build_rig();
@@ -951,6 +952,7 @@ async fn hold_the_shared_kdf_gate() -> (tokio::task::JoinHandle<()>, std::sync::
         max_in_flight: 1,
         max_queue_wait: std::time::Duration::from_millis(40),
         retry_after: std::time::Duration::from_secs(2),
+        ..KdfGateConfig::default()
     });
     assert!(installed, "no earlier gate() call in this process");
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
