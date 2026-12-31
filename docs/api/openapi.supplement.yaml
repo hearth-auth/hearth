@@ -2492,6 +2492,38 @@ paths:
         "200":
           description: SCIM schema definitions
 
+  /scim/v2/ResourceTypes/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      summary: One SCIM resource type
+      operationId: scimResourceType
+      tags: [SCIM]
+      responses:
+        "200":
+          description: One SCIM resource type
+        "404":
+          description: No definition has this id
+
+  /scim/v2/Schemas/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      summary: One SCIM schema definition
+      operationId: scimSchema
+      tags: [SCIM]
+      responses:
+        "200":
+          description: One SCIM schema definition
+        "404":
+          description: No definition has this id
+
   # ── SCIM v2 under the realm path ──────────────────────────────────────────
   # The same SCIM surface as `/scim/v2`, with the realm named in the path
   # instead of `X-Realm-ID` — the recommended base URL for IdPs that cannot
@@ -2642,6 +2674,40 @@ paths:
       responses:
         "200":
           description: SCIM schema definitions
+
+  /realms/{realm_name}/scim/v2/ResourceTypes/{id}:
+    parameters:
+      - *scim_realm_name
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      summary: One SCIM resource type (realm path)
+      operationId: scimRealmResourceType
+      tags: [SCIM]
+      responses:
+        "200":
+          description: One SCIM resource type
+        "404":
+          description: No definition has this id
+
+  /realms/{realm_name}/scim/v2/Schemas/{id}:
+    parameters:
+      - *scim_realm_name
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      summary: One SCIM schema definition (realm path)
+      operationId: scimRealmSchema
+      tags: [SCIM]
+      responses:
+        "200":
+          description: One SCIM schema definition
+        "404":
+          description: No definition has this id
 
   # ── OpenAPI / docs ────────────────────────────────────────────────────────
   /openapi.json:

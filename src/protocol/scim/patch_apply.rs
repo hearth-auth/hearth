@@ -7,7 +7,9 @@ use crate::identity::ExternalIdChange;
 use crate::protocol::scim::body::without_schema;
 use crate::protocol::scim::error::ScimError;
 use crate::protocol::scim::filter::{self, FilterExpr};
-use crate::protocol::scim::types::{boolean_or_text, PatchOp, ScimEmail, ScimMember, ScimName};
+use crate::protocol::scim::types::{
+    boolean_or_text, PatchOp, ScimEmail, ScimMember, ScimName, ENTERPRISE_SCHEMA,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Verb {
@@ -160,11 +162,6 @@ impl UserPatch {
             }
             "name" => {
                 let name: ScimName = parsed("name", value)?;
-                if name.given_name.is_none() && name.family_name.is_none() {
-                    return Err(ScimError::invalid_value(
-                        "name requires givenName or familyName",
-                    ));
-                }
                 self.given_name = name.given_name.or(self.given_name.take());
                 self.family_name = name.family_name.or(self.family_name.take());
             }
@@ -186,10 +183,84 @@ impl UserPatch {
             "emails[type eq \"work\"].value" | "emails[primary eq true].value" => {
                 self.email = Some(required_text("the work email", value)?);
             }
+            _ if is_not_stored(path) => {}
             _ => return Err(unsupported_path(path)),
         }
         Ok(())
     }
+}
+
+const NOT_STORED: [&str; 11] = [
+    "name.formatted",
+    "name.middleName",
+    "name.honorificPrefix",
+    "name.honorificSuffix",
+    "nickName",
+    "profileUrl",
+    "title",
+    "userType",
+    "preferredLanguage",
+    "locale",
+    "timezone",
+];
+
+const NOT_STORED_WITH_PARTS: [&str; 5] = [
+    "phoneNumbers",
+    "ims",
+    "photos",
+    "addresses",
+    "x509Certificates",
+];
+
+const ENTERPRISE_ATTRIBUTES: [&str; 5] = [
+    "employeeNumber",
+    "costCenter",
+    "organization",
+    "division",
+    "department",
+];
+
+fn is_not_stored(path: &str) -> bool {
+    let after = |name: &str| {
+        path.split_at_checked(name.len())
+            .and_then(|(start, rest)| start.eq_ignore_ascii_case(name).then_some(rest))
+    };
+    if let Some(rest) = after(ENTERPRISE_SCHEMA) {
+        let is_manager = |rest: &str| {
+            rest.split_at_checked("manager".len())
+                .is_some_and(|(name, parts)| {
+                    name.eq_ignore_ascii_case("manager") && names_parts(parts)
+                })
+        };
+        return rest.is_empty()
+            || rest.strip_prefix(':').is_some_and(|name| {
+                is_manager(name)
+                    || ENTERPRISE_ATTRIBUTES
+                        .iter()
+                        .any(|known| known.eq_ignore_ascii_case(name))
+            });
+    }
+    NOT_STORED
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(path))
+        || NOT_STORED_WITH_PARTS
+            .iter()
+            .any(|name| after(name).is_some_and(names_parts))
+}
+
+fn names_parts(rest: &str) -> bool {
+    let sub_attribute = match rest.strip_prefix('[') {
+        None => rest,
+        Some(selected) => match selected.rsplit_once(']') {
+            Some((selector, sub_attribute)) if !selector.trim().is_empty() => sub_attribute,
+            _ => return false,
+        },
+    };
+    sub_attribute.is_empty()
+        || sub_attribute
+            .strip_prefix('.')
+            .map(|name| name.strip_prefix('$').unwrap_or(name))
+            .is_some_and(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 pub const ONE_ADDRESS: &str =
@@ -248,12 +319,8 @@ fn selected_member(path: &str) -> Option<Result<UserId, ScimError>> {
     if !attribute.eq_ignore_ascii_case("members") {
         return None;
     }
-    match filter::parse(selector) {
-        Ok(FilterExpr::Eq(name, filter::Value::Str(value)))
-            if name.eq_ignore_ascii_case("value") =>
-        {
-            Some(member_id(&value))
-        }
+    match filter::parse(selector, filter::MEMBER_ATTRIBUTES) {
+        Ok(FilterExpr::Eq(_, filter::Value::Str(value))) => Some(member_id(&value)),
         _ => None,
     }
 }
@@ -377,6 +444,27 @@ mod tests {
     }
 
     #[test]
+    fn attributes_that_are_not_stored_change_nothing() {
+        let extension = json!({ENTERPRISE_SCHEMA: {"department": "Sales"}, "title": "x"});
+        let mobile = "phoneNumbers[type eq \"mobile\"].value";
+        let department = format!("{ENTERPRISE_SCHEMA}:department");
+        let patch = user(&[
+            op("replace", Some("title"), Some(json!("x"))),
+            op("replace", Some("Name.Formatted"), Some(json!("x"))),
+            op("add", Some(mobile), Some(json!("1"))),
+            op("remove", Some(&department), None),
+            op("replace", Some("name"), Some(json!({"formatted": "A B"}))),
+            op("add", None, Some(extension)),
+        ])
+        .expect("read");
+        assert_eq!(
+            (patch.given_name, patch.family_name, patch.display_name),
+            (None, None, None)
+        );
+        assert_eq!(patch.active, None);
+    }
+
+    #[test]
     fn an_address_follows_the_later_operation_on_either_view() {
         let email = json!([{"value": "new@example.com", "primary": true}]);
         for operation in [
@@ -396,7 +484,7 @@ mod tests {
     fn paths_and_verbs_hearth_cannot_carry_out_are_refused() {
         for (operation, scim_type) in [
             (
-                op("replace", Some("title"), Some(json!("x"))),
+                op("replace", Some("password"), Some(json!("x"))),
                 "invalidPath",
             ),
             (
@@ -417,8 +505,8 @@ mod tests {
             ),
             (op("remove", Some("active"), None), "invalidValue"),
             (
-                op("replace", Some("name"), Some(json!({"formatted": "A B"}))),
-                "invalidValue",
+                op("replace", Some("titles"), Some(json!("x"))),
+                "invalidPath",
             ),
             (op("remove", None, None), "noTarget"),
         ] {
