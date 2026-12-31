@@ -39,7 +39,7 @@ fn token_endpoint_proof(key: &EcdsaKeyPair, htu: &str, nonce: Option<&str>) -> S
 }
 
 #[tokio::test]
-async fn magic_link_grant_answers_bearer_for_its_unbound_tokens() {
+async fn magic_link_grant_binds_its_token_to_a_proved_key() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h
         .identity()
@@ -75,9 +75,23 @@ async fn magic_link_grant_answers_bearer_for_its_unbound_tokens() {
     let rng = SystemRandom::new();
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
     let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref()).unwrap();
+    let link_app = h
+        .identity()
+        .register_client(
+            &realm,
+            &hearth::identity::RegisterClientRequest {
+                client_name: "Link App".into(),
+                grant_types: vec!["authorization_code".into()],
+                redirect_uris: vec!["https://app.example.com/cb".into()],
+                trust_level: hearth::identity::ClientTrustLevel::FirstParty,
+                ..Default::default()
+            },
+        )
+        .expect("application");
     let body = serde_json::json!({
         "grant_type": "urn:hearth:grant-type:magic-link",
         "token": minted.token(),
+        "client_id": link_app.client_id().as_uuid().to_string(),
     })
     .to_string();
     let send = |proof: String| {
@@ -113,12 +127,12 @@ async fn magic_link_grant_answers_bearer_for_its_unbound_tokens() {
     let access = json["access_token"].as_str().expect("access_token");
     let claims = h.identity().validate_token(&realm, access).expect("valid");
     assert!(
-        claims.cnf.is_none(),
-        "precondition: the magic-link grant issues unbound tokens"
+        claims.cnf.is_some(),
+        "the token is bound to the key of the proof"
     );
     assert_eq!(
         json["token_type"].as_str(),
-        Some("Bearer"),
-        "an unbound token must be announced as Bearer, not DPoP; body {json}"
+        Some("DPoP"),
+        "a bound token must be announced as DPoP; body {json}"
     );
 }

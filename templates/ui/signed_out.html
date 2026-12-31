@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  {# The end of an RP-initiated logout with no post-logout redirect to follow
+  {# The end of an RP-initiated logout with no post-logout redirect to follow,
+     with the front-channel logout frames if there are any
      (see src/protocol/web/signed_out_page.rs). Standalone, like the continue
      page: the API router serves it, without the UI's layout state. #}
   <title>Signed out</title>
@@ -18,5 +19,7 @@
       <p class="text-sm text-ht-content-secondary">You can close this window.</p>
     </main>
   </div>
+  {# Built and escaped by front_channel_page. #}
+  {{ frames|safe }}
 </body>
 </html>
