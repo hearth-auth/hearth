@@ -376,7 +376,7 @@ fn wal_rotation_flushes_memtable_to_sst_before_truncating() {
 }
 
 #[test]
-fn a_write_past_the_early_flush_mark_flushes_before_the_rotation() {
+fn a_write_past_the_early_flush_mark_flushes_and_shortens_the_log() {
     use crate::storage::wal::SyncMode;
     for sync_mode in [SyncMode::EveryWrite, SyncMode::None] {
         early_flush_before_rotation(&sync_mode);
@@ -400,10 +400,16 @@ fn early_flush_before_rotation(sync_mode: &crate::storage::wal::SyncMode) {
     };
 
     let mut i = 0u32;
-    while wal_len() < max_size - max_size / 64 {
+    let mut longest = 0;
+    while wal_len() >= longest {
+        longest = wal_len();
         assert!(
-            wal_len() >= max_size - max_size / 32 || engine.sst_readers.load().is_empty(),
+            engine.sst_readers.load().is_empty(),
             "{sync_mode:?}: no flush before the mark"
+        );
+        assert!(
+            longest <= max_size,
+            "{sync_mode:?}: the log never got shorter"
         );
         engine
             .put(&realm, format!("k-{i:05}").as_bytes(), &value)
@@ -412,19 +418,28 @@ fn early_flush_before_rotation(sync_mode: &crate::storage::wal::SyncMode) {
     }
 
     assert!(
-        wal_len() > max_size / 2,
-        "{sync_mode:?}: the segment has not rotated yet ({} bytes)",
-        wal_len()
-    );
-    assert!(
-        !engine.sst_readers.load().is_empty(),
-        "{sync_mode:?}: a write past the early-flush mark must flush the memtable \
-         before the rotation"
+        longest > max_size / 2,
+        "{sync_mode:?}: the flush came too early, at {longest} bytes"
     );
     assert_eq!(
-        engine.get(&realm, b"k-00000").expect("get").as_deref(),
-        Some(value.as_slice())
+        engine.sst_readers.load().len(),
+        1,
+        "{sync_mode:?}: a write past the early-flush mark must flush the memtable once"
     );
+    drop(engine);
+    let mut config = StorageConfig::test_config(dir.path().to_path_buf());
+    config.wal_config.sync_mode = sync_mode.clone();
+    let engine = EmbeddedStorageEngine::open(config).expect("reopen");
+    for k in 0..i {
+        assert_eq!(
+            engine
+                .get(&realm, format!("k-{k:05}").as_bytes())
+                .expect("get")
+                .as_deref(),
+            Some(value.as_slice()),
+            "{sync_mode:?}: row {k} of {i}"
+        );
+    }
 }
 
 #[test]

@@ -422,9 +422,20 @@ impl EmbeddedStorageEngine {
             self.flush_if_full()?;
         }
         if self.wal.claim_early_flush() {
-            if let Err(e) = self.trigger_flush() {
+            let flushed = self
+                .wal
+                .mark()
+                .and_then(|mark| self.trigger_flush().map(|()| mark));
+            let mark = match flushed {
+                Ok(mark) => mark,
+                Err(e) => {
+                    self.wal.release_early_flush();
+                    return Err(e);
+                }
+            };
+            if let Err(error) = self.wal.drop_records_before(mark, &*self.fs) {
                 self.wal.release_early_flush();
-                return Err(e);
+                tracing::warn!(%error, "the log keeps its flushed records until it is rotated");
             }
         }
         Ok(())

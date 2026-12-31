@@ -322,7 +322,7 @@ impl CommitTicket {
     }
 }
 
-const MAX_LEADER_BATCHES: usize = 16;
+const MAX_LEADER_BATCHES: usize = 1;
 
 struct GroupState {
     pending: VecDeque<GroupSlot>,
@@ -490,9 +490,19 @@ fn scan_records(
     skip: u64,
     visit: &mut RecordVisitor<'_>,
 ) -> Result<RecordScan, StorageError> {
+    scan_records_from(0, region, dek, skip, visit)
+}
+
+fn scan_records_from(
+    first: u64,
+    region: &[u8],
+    dek: &DataEncryptionKey,
+    skip: u64,
+    visit: &mut RecordVisitor<'_>,
+) -> Result<RecordScan, StorageError> {
     let mut pos: usize = 0;
     let mut valid_len: usize = 0;
-    let mut record_num: u64 = 0;
+    let mut record_num: u64 = first;
 
     while pos + 4 <= region.len() {
         let record_start = pos;
@@ -558,7 +568,7 @@ fn scan_records(
     }
 
     Ok(RecordScan {
-        count: record_num,
+        count: record_num - first,
         valid_len,
     })
 }
@@ -975,18 +985,20 @@ impl Wal {
 
         let file_size = file.seek(SeekFrom::End(0))?;
         let approx_record_size = 4 + plaintext.len() as u64 + encryption::TAG_SIZE as u64 + 4;
-        let rotated =
-            if self.config.max_size > 0 && file_size + approx_record_size > self.config.max_size {
-                pre_rotate()?;
-                let next = {
-                    let rot = self.lock_rotation()?;
-                    rot.first + rot.record_counter
-                };
-                self.rotate_locked(&mut **file, next)?;
-                true
-            } else {
-                false
+        let rotated = if self.must_rotate(file_size + approx_record_size) {
+            if let Err(e) = pre_rotate() {
+                self.release_early_flush();
+                return Err(e);
+            }
+            let next = {
+                let rot = self.lock_rotation()?;
+                rot.first + rot.record_counter
             };
+            self.rotate_locked(&mut **file, next)?;
+            true
+        } else {
+            false
+        };
 
         let base_len = if rotated {
             file.seek(SeekFrom::End(0))?
@@ -1100,8 +1112,8 @@ impl Wal {
                 .sum();
 
             let mut segment_start = file_size;
-            if self.config.max_size > 0 && file_size + approx_total > self.config.max_size {
-                if let Some(f) = pre_rotate {
+            if self.must_rotate(file_size + approx_total) {
+                if let Some(f) = pre_rotate.filter(|_| self.pre_rotate_fn.is_none()) {
                     f()?;
                 }
                 self.rotate_locked(&mut **file, self.position_of(batch[0].ticket))?;
@@ -1236,7 +1248,13 @@ impl Wal {
     pub(crate) fn claim_early_flush(&self) -> bool {
         let max = self.config.max_size;
         max > 0
-            && self.segment_len.load(Ordering::Relaxed) >= max - max / 32
+            && self.segment_len.load(Ordering::Relaxed) >= max - max / 4
+            && !self.early_flush_claimed.swap(true, Ordering::AcqRel)
+    }
+
+    fn must_rotate(&self, len: u64) -> bool {
+        self.config.max_size > 0
+            && len > self.config.max_size
             && !self.early_flush_claimed.swap(true, Ordering::AcqRel)
     }
 
@@ -1260,14 +1278,16 @@ impl Wal {
     }
 
     fn rotate_locked(&self, file: &mut dyn FsFile, next: u64) -> Result<(), StorageError> {
-        let fresh = NewSegment::generate(&self.kek)?;
-
-        if let Some(ref flush) = self.pre_rotate_fn {
-            flush(self)?;
-        }
         let listed = self.manifest.as_deref();
-        segment::announce(listed, &fresh, next)?;
-        self.early_flush_claimed.store(false, Ordering::Release);
+        let announced = NewSegment::generate(&self.kek).and_then(|fresh| {
+            if let Some(ref flush) = self.pre_rotate_fn {
+                flush(self)?;
+            }
+            segment::announce(listed, &fresh, next)?;
+            Ok(fresh)
+        });
+        self.release_early_flush();
+        let fresh = announced?;
 
         let rotate_result: Result<(), StorageError> = (|| {
             file.set_len(0)?;
@@ -1311,6 +1331,7 @@ impl std::fmt::Debug for Wal {
     }
 }
 
+mod rollover;
 pub(crate) mod segment;
 
 use segment::{NewSegment, SegmentKeys};

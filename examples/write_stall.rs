@@ -12,35 +12,50 @@ use hearth::storage::{EmbeddedStorageEngine, Fs, FsFile, RealFs, StorageConfig, 
 
 static SYNCS: AtomicU64 = AtomicU64::new(0);
 
-struct Disk {
+struct DiskModel {
     sync_delay: Duration,
+    bytes_per_second: f64,
+    transfer: Mutex<()>,
 }
+
+impl DiskModel {
+    fn sync(&self, bytes: u64) {
+        SYNCS.fetch_add(1, Ordering::Relaxed);
+        let kib = u32::try_from(bytes / 1024).unwrap_or(u32::MAX);
+        if self.bytes_per_second > 0.0 {
+            let _one_at_a_time = self.transfer.lock();
+            thread::sleep(Duration::from_secs_f64(
+                f64::from(kib) * 1024.0 / self.bytes_per_second,
+            ));
+        }
+        if !self.sync_delay.is_zero() {
+            thread::sleep(self.sync_delay);
+        }
+    }
+}
+
+struct Disk(Arc<DiskModel>);
 
 struct DiskFile {
     inner: Box<dyn FsFile>,
-    sync_delay: Duration,
-}
-
-fn slow_sync(delay: Duration) {
-    SYNCS.fetch_add(1, Ordering::Relaxed);
-    if !delay.is_zero() {
-        thread::sleep(delay);
-    }
+    disk: Arc<DiskModel>,
+    unsynced: AtomicU64,
 }
 
 impl FsFile for DiskFile {
     fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        self.unsynced.fetch_add(buf.len() as u64, Ordering::Relaxed);
         self.inner.write_all(buf)
     }
     fn read_to_end(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
         self.inner.read_to_end(buf)
     }
     fn sync_all(&self) -> io::Result<()> {
-        slow_sync(self.sync_delay);
+        self.disk.sync(self.unsynced.swap(0, Ordering::Relaxed));
         self.inner.sync_all()
     }
     fn sync_data(&self) -> io::Result<()> {
-        slow_sync(self.sync_delay);
+        self.disk.sync(self.unsynced.swap(0, Ordering::Relaxed));
         self.inner.sync_data()
     }
     fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
@@ -55,7 +70,8 @@ impl Disk {
     fn slow(&self, inner: Box<dyn FsFile>) -> Box<dyn FsFile> {
         Box::new(DiskFile {
             inner,
-            sync_delay: self.sync_delay,
+            disk: Arc::clone(&self.0),
+            unsynced: AtomicU64::new(0),
         })
     }
 }
@@ -95,7 +111,7 @@ impl Fs for Disk {
         RealFs.rename(from, to)
     }
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
-        slow_sync(self.sync_delay);
+        self.0.sync(0);
         RealFs.sync_dir(dir)
     }
 }
@@ -126,6 +142,7 @@ fn percentile(sorted: &[Duration], per_mille: usize) -> f64 {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sync_delay = Duration::from_micros(env_or("FSYNC_DELAY_US", 3300));
+    let disk_mb: f64 = env_or("DISK_MB_PER_S", 125.0);
     let rate: u32 = env_or("RATE", 1000);
     let seconds: u32 = env_or("SECS", 20);
     let row_bytes: usize = env_or("ROW_BYTES", 1024);
@@ -143,7 +160,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     config.dev_mode = true;
     let engine = Arc::new(EmbeddedStorageEngine::open_with_fs(
         config,
-        Arc::new(Disk { sync_delay }),
+        Arc::new(Disk(Arc::new(DiskModel {
+            sync_delay,
+            bytes_per_second: disk_mb * 1e6,
+            transfer: Mutex::new(()),
+        }))),
     )?);
     let store = Arc::new(ClusterStorageAdapter::with_max_writes_in_flight(
         Arc::new(ClusterEngine::single_node(Arc::clone(&engine))),
@@ -218,7 +239,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "{rate}/s, sync {} ms, limit {limit}, log {wal_mib} MiB: refused {refused} of {}, \
+        "{rate}/s, disk {disk_mb} MB/s, sync {} ms, limit {limit}, log {wal_mib} MiB: refused {refused} of {}, \
          p50 {:.1} ms, p99 {:.1} ms, max {:.1} ms, {} log rotations, {} disk syncs",
         millis(sync_delay),
         answers.len(),
