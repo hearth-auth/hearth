@@ -1,18 +1,35 @@
 """Hearth SDK error hierarchy — spec §5."""
 
+import re
 
-class HearthError(Exception):
+# Takes a whole run of base64url characters at a time (``*+``), so that the scan
+# stays linear on text such as "eyJeyJeyJ...".
+_JWT_SHAPE = re.compile(r"eyJ[A-Za-z0-9_-]*+(\.[A-Za-z0-9_-]++\.[A-Za-z0-9_-]*+)?+")
+
+
+def _redact_tokens(text: str) -> str:
+    """Replace JWT-shaped parts, so that a logged error does not log a token."""
+    return _JWT_SHAPE.sub(lambda m: "[redacted]" if m[1] else m[0], text)
+
+
+class HearthSdkError(Exception):
+    """Base class for all Hearth SDK errors (spec §5).
+
+    A JWT-shaped part of the message is replaced with ``[redacted]``.
+    """
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(_redact_tokens(message))
+
+
+class HearthError(HearthSdkError):
     """Raised when the Hearth API returns an error response."""
 
     def __init__(self, status_code: int, message: str, details: dict | None = None):
         self.status_code = status_code
-        self.message = message
+        self.message = _redact_tokens(message)
         self.details = details
         super().__init__(f"HTTP {status_code}: {message}")
-
-
-class HearthSdkError(Exception):
-    """Base class for all Hearth SDK client-side errors (spec §5)."""
 
 
 class ConfigurationError(HearthSdkError):
