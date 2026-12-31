@@ -108,6 +108,7 @@ mod provider_sessions;
 mod realm_lifecycle;
 mod realm_move;
 mod realm_restore;
+mod required_details;
 mod scim_external_ids;
 mod scim_write_races;
 mod session_lifecycle;

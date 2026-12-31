@@ -1,6 +1,6 @@
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 pub use crate::core::CidrPolicy;
@@ -9,6 +9,7 @@ use crate::identity::claims_config::ClaimProfile;
 use crate::identity::email::stored_templates::LocalizedEmailTemplate;
 use crate::identity::email::EmailBranding;
 use crate::identity::federation::LinkMode;
+use crate::identity::validation;
 use crate::rbac::{Group, PermissionDefinition, ProtectedResource, Role, ScopeBundle};
 
 use super::realm_restore::{UnfinishedRestore, IMPORT_MARK};
@@ -73,6 +74,8 @@ pub struct AttributeDefinition {
     pub type_: AttributeType,
     #[serde(default)]
     pub required: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_user: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -80,6 +83,36 @@ pub struct AttributeDefinition {
 }
 
 impl AttributeDefinition {
+    pub fn has_value_in(&self, attributes: &BTreeMap<String, String>) -> bool {
+        attributes
+            .get(&self.key)
+            .is_some_and(|value| !validation::is_blank(value))
+    }
+
+    pub fn required_of_an_administrator(&self) -> bool {
+        self.required && !self.ask_user
+    }
+
+    pub fn check_answer(&self, typed: &str) -> Result<String, String> {
+        let value = typed.trim().to_string();
+        let problem = if validation::is_blank(&value) {
+            "enter a value"
+        } else if value.chars().any(char::is_control) {
+            "remove the line breaks and control characters"
+        } else {
+            let answer = BTreeMap::from([(self.key.clone(), value.clone())]);
+            match validation::validate_attributes(&answer, Some(std::slice::from_ref(self))) {
+                Ok(()) => return Ok(value),
+                Err(_) => match self.type_ {
+                    AttributeType::Number => "enter a number",
+                    AttributeType::Boolean | AttributeType::Enum => "choose one of the values",
+                    AttributeType::String => "this value cannot be stored; try a shorter one",
+                },
+            }
+        };
+        Err(format!("{}: {problem}", self.display_label()))
+    }
+
     pub fn display_label(&self) -> &str {
         self.label.as_deref().unwrap_or(&self.key)
     }
@@ -114,6 +147,17 @@ pub struct AttributeDefinitions {
     pub users: Vec<AttributeDefinition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub organizations: Vec<AttributeDefinition>,
+}
+
+impl AttributeDefinitions {
+    pub fn to_ask<'a>(
+        &'a self,
+        held: &'a BTreeMap<String, String>,
+    ) -> impl Iterator<Item = &'a AttributeDefinition> + 'a {
+        self.users
+            .iter()
+            .filter(|def| def.required && def.ask_user && !def.has_value_in(held))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -558,6 +602,7 @@ mod tests {
             label: None,
             type_,
             required: false,
+            ask_user: false,
             description: None,
             enum_values: Vec::new(),
         }

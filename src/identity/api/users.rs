@@ -124,6 +124,13 @@ pub trait UserEngine: Send + Sync {
         audit_ctx: &AuditContext,
     ) -> Result<User, IdentityError>;
 
+    fn complete_profile(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        answers: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IdentityError>;
+
     fn delete_user_attributed(
         &self,
         realm_id: &RealmId,

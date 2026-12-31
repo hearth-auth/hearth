@@ -1,6 +1,6 @@
 # Required Actions — Operator Guide
 
-**Audience:** Operators who need to force users to complete a specific action — verify their email, change their password, or enroll an authentication factor — before they can obtain tokens or use the application.
+**Audience:** Operators who need to force users to complete a specific action — verify their email, change their password, enroll an authentication factor, or fill in missing details — before they can obtain tokens or use the application.
 
 ---
 
@@ -21,7 +21,7 @@ Required actions are stored on the user record in the `required_actions` array a
 
 ## Action types
 
-Four action types are supported. Values are SCREAMING_SNAKE_CASE strings in the JSON API.
+Five action types are supported. Values are SCREAMING_SNAKE_CASE strings in the JSON API.
 
 | Wire value | When to use | Auto-injected? |
 |---|---|---|
@@ -29,6 +29,7 @@ Four action types are supported. Values are SCREAMING_SNAKE_CASE strings in the 
 | `UPDATE_PASSWORD` | User must set a new password, or the first one if the user has none. Use after an admin-initiated credential reset or a forced rotation policy. | Yes, at a sign-in with a password older than the realm's `password_policy.max_age_days`. Otherwise assign explicitly. |
 | `ENROLL_MFA` | User must enroll a second factor: TOTP, or a passkey when the realm sets `webauthn_required` or does not offer TOTP. | Yes — injected when the realm, an organization of the user, the client or a role in `mfa_required_roles` requires MFA and the user has no passkey or TOTP. A user who signs in with a password and email OTP in such a realm also gets it: email OTP does not satisfy MFA. Also injected when the realm sets `webauthn_required` and the user has no passkey (see [Passkey enrolment during login](#passkey-enrolment-during-login)). |
 | `ENROLL_EMAIL_OTP` | User must enable email one-time codes as a second factor. | Yes — injected when the realm's `mfa_methods` includes `email_otp` and the user has not enabled it. A sign-in by magic link does not get it: a code sent to the same mailbox adds nothing. |
+| `COMPLETE_PROFILE` | User must fill in the required attributes that they lack and that the realm marks with `ask_user`. | Yes, when an account is created without such a value. An existing user gets it only when you assign it. See [Ask the user for a value](configuration-reference.md#ask-the-user-for-a-value). |
 
 `ENROLL_PHONE_OTP` was removed in Hearth 3.0.0 with SMS one-time codes; the API refuses it as an unknown action. A stored user that still carries it loads with the action dropped.
 
@@ -43,7 +44,8 @@ When a user has multiple pending actions, Hearth presents interstitials in a fix
 | 1 (first) | `VERIFY_EMAIL` |
 | 2 | `UPDATE_PASSWORD` |
 | 3 | `ENROLL_MFA` |
-| 4 (last) | `ENROLL_EMAIL_OTP` |
+| 4 | `ENROLL_EMAIL_OTP` |
+| 5 (last) | `COMPLETE_PROFILE` |
 
 The `VERIFY_EMAIL` page sends its mail when it is opened, at most once an hour. The button on the page sends another one, at most three mails an hour in total.
 
@@ -124,12 +126,19 @@ When a user with pending required actions visits the authorization endpoint:
 | `UPDATE_PASSWORD` | `/required-action/UPDATE_PASSWORD` |
 | `ENROLL_MFA` | `/required-action/enroll-mfa` |
 | `ENROLL_EMAIL_OTP` | `/required-action/ENROLL_EMAIL_OTP` |
+| `COMPLETE_PROFILE` | `/required-action/COMPLETE_PROFILE` |
 
 These pages are served by the Hearth browser UI. They require the `hearth_ra_session` cookie to be present; direct requests without the cookie are rejected. Every form on them carries a token bound to that cookie, and a submission without it is refused (`403`).
 
-An enrolment or verification action the user has **already satisfied** when its page is reached — TOTP or a passkey for `ENROLL_MFA`, email OTP for `ENROLL_EMAIL_OTP`, a verified address for `VERIFY_EMAIL` — is recorded as completed (`RequiredActionAutoCleared` audit event), removed from the account, and the login continues. An enrolment that the realm's `mfa_methods` does not allow is cleared the same way (reason `method_not_offered`), unless the login requires MFA and the realm offers neither TOTP nor passkeys; then the page answers `409`. A user who holds a TOTP or passkey that the realm no longer offers, and who has not used it in this sign-in, is asked for it once before `ENROLL_MFA` shows the set-up.
+An enrolment or verification action the user has **already satisfied** when its page is reached — TOTP or a passkey for `ENROLL_MFA`, email OTP for `ENROLL_EMAIL_OTP`, a verified address for `VERIFY_EMAIL`, no missing value for `COMPLETE_PROFILE` — is recorded as completed (`RequiredActionAutoCleared` audit event), removed from the account, and the login continues. An enrolment that the realm's `mfa_methods` does not allow is cleared the same way (reason `method_not_offered`), unless the login requires MFA and the realm offers neither TOTP nor passkeys; then the page answers `409`. A user who holds a TOTP or passkey that the realm no longer offers, and who has not used it in this sign-in, is asked for it once before `ENROLL_MFA` shows the set-up.
 
 When the enrolment is part of an authorization request, the new factor counts for that request: the ID token's `amr` names it, and the browser gets a new session that records it.
+
+### The page for missing details
+
+`COMPLETE_PROFILE` shows one field for each attribute that the realm marks with both `required` and `ask_user` and that the user has no value for. It shows the attribute's `label` and `description`, and a list for `enum` and `boolean`. The answers are stored together with the removal of the action. Hearth ignores every other field in the form, and does not change a value that the user already has. The audit log records `UserUpdated` and `RequiredActionCompleted`, without the values.
+
+The action also ends when an administrator, SCIM or the API supplies every missing value.
 
 ### Passkey enrolment during login
 
