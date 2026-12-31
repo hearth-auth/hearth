@@ -94,6 +94,58 @@ fn validate_prints_summary_on_success() {
 }
 
 #[test]
+fn validate_checks_the_networks_of_login_providers_and_warns_about_a_private_provider() {
+    let provider = r#"
+realms:
+  acme:
+    federation:
+      providers:
+        corp:
+          type: oidc
+          issuer: "https://10.20.0.5"
+          authorization_endpoint: "https://10.20.0.5/auth"
+          token_endpoint: "https://10.20.0.5/token"
+          jwks_uri: "https://10.20.0.5/jwks"
+          client_id: "hearth"
+          client_secret: "s"
+"#;
+    let with = |named: &str| {
+        let security = format!("security:\n  login_providers: {named}\n");
+        let config = VALID_CONFIG.replace("security:\n", &security);
+        let output = run_validate(&format!("{config}{provider}"));
+        let text = [output.stdout, output.stderr].concat();
+        (
+            output.status.success(),
+            String::from_utf8(text).expect("UTF-8"),
+        )
+    };
+    let (valid, said) = with("{}");
+    assert!(valid, "{said}");
+    assert!(
+        said.contains("! realms.acme.federation.providers.corp.token_endpoint"),
+        "{said}"
+    );
+
+    let (valid, said) = with(r#"{allowed_networks: ["10.20.0.0/16"]}"#);
+    assert!(valid && !said.contains("corp.token_endpoint"), "{said}");
+
+    let (valid, said) = with(r#"{allowed_networks: ["0.0.0.0/0"]}"#);
+    assert!(
+        !valid && said.contains("security.login_providers.allowed_networks"),
+        "{said}"
+    );
+
+    let (valid, said) = with(r#"{ca_file: "/dev/zero"}"#);
+    assert!(!valid && said.contains("not a regular file"), "{said}");
+
+    let (valid, said) = with(r#"{ca_file: "/nowhere/ca.pem"}"#);
+    assert!(
+        !valid && said.contains("security.login_providers.ca_file"),
+        "{said}"
+    );
+}
+
+#[test]
 fn validate_returns_1_for_empty_data_dir() {
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = dir.path().join("hearth.yaml");

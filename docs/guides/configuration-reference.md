@@ -1180,6 +1180,30 @@ security:
     ip_per_username_threshold: 20
 ```
 
+#### `security.login_providers`
+
+Which servers Hearth may call as a login provider (`token_endpoint`, `jwks_uri` and
+`userinfo_endpoint` of `realms.<name>.federation.providers`), besides public ones. Read at the start:
+a change needs a restart.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `allowed_networks` | list of strings | `[]` | Private networks (CIDR) or single addresses that Hearth may call. Only parts of `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` and `fc00::/7` are accepted. Loopback, link-local and cloud metadata addresses stay refused, whatever you name. |
+| `ca_file` | path | — | PEM file with the certificate of your company's own authority, or several. Hearth trusts them for these calls, besides the public authorities. An unreadable file fails `hearth config validate` and the start. |
+
+```yaml
+security:
+  login_providers:
+    allowed_networks: ["10.20.0.0/16"]
+    ca_file: /etc/hearth/company-ca.pem
+```
+
+`https` stays required, and Hearth follows no redirect. The setting counts for the providers of every
+realm. Providers are set in `hearth.yaml` only, so an administrator in the console or with the admin
+API cannot use it. **It does not count for webhooks and back-channel logout addresses**, which such an
+administrator can enter: those stay limited to public addresses. In a cluster, set the same values on
+every node.
+
 ##### `security.outbound_volume_shield` (A-4)
 
 Per-realm cap on the number of **distinct recipients** reached in a window.
@@ -1723,9 +1747,13 @@ Each entry under `providers` declares one external identity provider. The `type`
 | `client_id` | string | — | OAuth client ID registered at the upstream IdP. |
 | `client_secret` | string | — | OAuth client secret. Use `${ENV_VAR}` substitution — never commit plaintext. |
 | `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets. |
+| `authorization_endpoint`, `token_endpoint`, `jwks_uri` | string | preset default | **Required** for `type: oidc`. Hearth calls the last two itself, over `https`; for a private address see [`security.login_providers`](#securitylogin_providers). |
+| `userinfo_endpoint` | string | preset default | Asked for details that the ID token leaves out: `email`, `email_verified`, `name`, and claims named in `claim_mappings`. |
+| `entity_id`, `sso_url`, `idp_certificate_pem` | string | — | **Required** for `type: saml`. See the [SAML field reference](./federation.md#saml-field-reference), also for `attribute_map`, `sign_authn_requests`, `portal_sign_in`, `want_assertions_signed` and `trust_asserted_email`. |
+| `slo_url` | string | — | Not used: signing out of Hearth does not sign the user out of the provider. |
 | `allow_new_users` | bool | `false` | Whether somebody without an account here gets one at their first sign-in through this provider. With `true`, this provider admits every user it signs in, whatever `auth.registration` says. With `false`, `auth.registration` decides: `open` admits everybody, `domain_restricted` admits addresses in `allowed_domains`, and `invite_only` and `disabled` (the default) admit nobody. A user who already has an account linked to this provider signs in either way. |
 | `scopes` | list | preset default | OAuth scopes to request. Defaults to `["openid", "email", "profile"]` for OIDC types. |
-| `claim_mappings` | map | — | Per-claim renames for IdPs that use non-standard claim names. Maps a Hearth field name (e.g. `"email"`) to the upstream claim name the IdP sends (e.g. `"upn"`). Useful for Azure AD (`"email": "upn"`) and custom Okta apps. |
+| `claim_mappings` | map | — | Per-claim renames for IdPs that use non-standard claim names. Maps a Hearth field name (e.g. `"email"`) to the upstream claim name the IdP sends (e.g. `"upn"`). Useful for Azure AD (`"email": "upn"`) and custom Okta apps. Used for `oidc` and `google` only. |
 | `leeway_seconds` | integer | `60` | Clock-skew allowance in seconds applied to OIDC ID-token `exp` and `nbf` checks. The default (60 s) follows standard OIDC RP tolerance. Raise only for enterprise IdPs with known clock drift; **maximum 300 s**. |
 | `apple_team_id` | string | — | **Required for `type: apple`.** Apple Developer Team ID (10 characters, e.g. `A1B2C3D4E5`). |
 | `apple_key_id` | string | — | **Required for `type: apple`.** Key ID of the Sign In with Apple key from the Apple Developer portal. |
@@ -2372,6 +2400,7 @@ Every field's default value at a glance.
 | `security.rate_limiting.login_per_account` | `lockout_seconds` | `300` |
 | `security.rate_limiting` | `admin_per_minute` | `100` |
 | `security.rate_limiting` | `token_per_minute` | `200` |
+| `security.login_providers` | `allowed_networks` / `ca_file` | `[]` / *(unset)*: public addresses and authorities only |
 | `security.captcha` | `challenge_threshold` | *(unset)* — A-16 challenge disabled |
 | `security.captcha` | `window_secs` | `60` |
 | `security.captcha` | `challenge_ttl_secs` | `1800` (30 min) |

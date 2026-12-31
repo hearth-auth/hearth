@@ -56,6 +56,13 @@ struct Rig {
     admin_realm_id: RealmId,
 }
 
+fn certificate_until_2031() -> String {
+    let key = rcgen::KeyPair::generate().expect("key");
+    let mut params = rcgen::CertificateParams::new(Vec::new()).expect("params");
+    params.not_after = rcgen::date_time_ymd(2031, 5, 6);
+    params.self_signed(&key).expect("certificate").pem()
+}
+
 fn build_rig() -> Rig {
     build_rig_for(IdpKind::Oidc)
 }
@@ -118,11 +125,15 @@ fn build_rig_for(kind: IdpKind) -> Rig {
                 "profile".to_string(),
             ],
             client_id: "demo-client-id".to_string(),
-            client_secret: FederationSecret::new("demo-secret".to_string()),
+            client_secret: FederationSecret::new(if kind == IdpKind::Saml {
+                certificate_until_2031()
+            } else {
+                "demo-secret".to_string()
+            }),
             claim_mappings: BTreeMap::new(),
             leeway_seconds: IdpConfig::default_leeway_seconds(),
             sign_authn_requests: false,
-            portal_sign_in: false,
+            portal_sign_in: kind == IdpKind::Saml,
             want_assertions_signed: false,
             trust_asserted_email: false,
             disabled: false,
@@ -463,5 +474,17 @@ async fn detail_shows_the_acs_address_of_a_saml_provider() {
         )),
         "{text}"
     );
+    for shown in [
+        "http://localhost/ui/realms/demo</code>",
+        "/ui/realms/demo/federation/saml/metadata?idp=google</code>",
+        "2031-05-06",
+        "Entity ID of the provider",
+        "Signed sign-in requests",
+    ] {
+        assert!(text.contains(shown), "no {shown} in {text}");
+    }
+    for empty in ["Token endpoint", "Client ID"] {
+        assert!(!text.contains(empty), "{empty} says nothing for SAML");
+    }
     assert!(!text.contains("/federation/callback"), "{text}");
 }

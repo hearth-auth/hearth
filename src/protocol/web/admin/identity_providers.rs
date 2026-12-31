@@ -1,6 +1,8 @@
 use super::*;
 use crate::core::IdpId;
+use crate::identity::federation::saml::certificate_ends;
 use crate::identity::federation::{IdpConfig, IdpKind};
+use crate::protocol::web::saml;
 
 pub struct IdpRow {
     pub id: String,
@@ -26,30 +28,80 @@ pub struct IdpDetailRow {
     pub name: String,
     pub display_name: String,
     pub kind: String,
-    pub issuer: String,
-    pub authorization_endpoint: String,
-    pub token_endpoint: String,
-    pub userinfo_endpoint: String,
-    pub jwks_uri: String,
-    pub client_id: String,
+    pub addresses: Vec<(&'static str, String)>,
+    pub settings: Vec<(&'static str, String)>,
     pub scopes: Vec<String>,
 }
 
 impl From<IdpConfig> for IdpDetailRow {
     fn from(c: IdpConfig) -> Self {
+        let on_off = |on: bool| if on { "Yes" } else { "No" }.to_string();
+        let mut settings = vec![(
+            "Lets new people in when sign-up is closed",
+            on_off(c.allow_new_users),
+        )];
+        let mut addresses = if c.kind == IdpKind::Saml {
+            let ends = certificate_ends(c.client_secret.expose_secret());
+            settings.extend([
+                (
+                    "Sign-in from the provider's portal",
+                    on_off(c.portal_sign_in),
+                ),
+                ("Signed sign-in requests", on_off(c.sign_authn_requests)),
+                ("Certificate valid until", ends.join(", ")),
+            ]);
+            vec![
+                ("Entity ID of the provider", c.issuer),
+                ("Sign-in address", c.authorization_endpoint),
+            ]
+        } else {
+            vec![
+                ("Issuer", c.issuer),
+                ("Authorization endpoint", c.authorization_endpoint),
+                ("Token endpoint", c.token_endpoint),
+                ("UserInfo endpoint", c.userinfo_endpoint.unwrap_or_default()),
+                ("JWKS URI", c.jwks_uri.unwrap_or_default()),
+                ("Client ID", c.client_id),
+            ]
+        };
+        addresses.retain(|(_, value)| !value.is_empty());
+        settings.retain(|(_, value)| !value.is_empty());
         Self {
             name: c.name,
             display_name: c.display_name,
             kind: c.kind.label().to_string(),
-            issuer: c.issuer,
-            authorization_endpoint: c.authorization_endpoint,
-            token_endpoint: c.token_endpoint,
-            userinfo_endpoint: c.userinfo_endpoint.unwrap_or_default(),
-            jwks_uri: c.jwks_uri.unwrap_or_default(),
-            client_id: c.client_id,
+            addresses,
+            settings,
             scopes: c.scopes,
         }
     }
+}
+
+fn provider_setup(
+    state: &WebState,
+    headers: &axum::http::HeaderMap,
+    realm_name: &str,
+    config: &IdpConfig,
+) -> Vec<(&'static str, String)> {
+    if config.kind != IdpKind::Saml {
+        let callback = crate::identity::federation::connector_callback_url(
+            &state.federation_callback_url(realm_name),
+            &config.name,
+        );
+        return vec![("Callback URL", callback)];
+    }
+    let Some(entity_id) = saml::realm_base_url_from_headers(state, headers, realm_name) else {
+        return Vec::new();
+    };
+    let idp = form_urlencoded::byte_serialize(config.name.as_bytes()).collect::<String>();
+    vec![
+        ("ACS URL", format!("{entity_id}/federation/saml/acs")),
+        (
+            "Metadata",
+            format!("{entity_id}/federation/saml/metadata?idp={idp}"),
+        ),
+        ("Entity ID of Hearth", entity_id),
+    ]
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -148,7 +200,7 @@ struct IdpDetailTemplate {
     idp: IdpDetailRow,
     idp_id: String,
     realm_name: String,
-    callback_url: Option<String>,
+    setup: Vec<(&'static str, String)>,
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -176,14 +228,7 @@ pub async fn admin_idp_detail(
     let realm_name = target.0.name().to_string();
     match state.identity.get_idp(target.id(), &idp_id).await {
         Ok(Some(config)) => render(&IdpDetailTemplate {
-            callback_url: if config.kind == IdpKind::Saml {
-                crate::protocol::web::saml::acs_url(&state, &headers, &realm_name)
-            } else {
-                Some(crate::identity::federation::connector_callback_url(
-                    &state.federation_callback_url(&realm_name),
-                    &config.name,
-                ))
-            },
+            setup: provider_setup(&state, &headers, &realm_name, &config),
             idp_id: idp_id.as_uuid().to_string(),
             idp: IdpDetailRow::from(config),
             realm_name,

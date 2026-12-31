@@ -275,6 +275,9 @@ impl Config {
         if let Err(e) = self.security.validate_device_cookies() {
             issues.push(config_error_to_issue(&e));
         }
+        if let Err(e) = self.security.login_providers.policy() {
+            issues.push(config_error_to_issue(&e));
+        }
         if !(1..=32).contains(&self.security.max_act_chain_depth) {
             issues.push(ValidationIssue {
                 field: "security.max_act_chain_depth".to_string(),

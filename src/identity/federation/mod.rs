@@ -2,6 +2,7 @@ pub mod apple;
 pub mod connector;
 pub mod github;
 pub mod http;
+pub mod jws;
 pub mod oidc;
 pub mod presets;
 pub mod saml;
@@ -16,10 +17,10 @@ pub use http::{
     FedHttpRequest, FedHttpResponse, FederationHttpTransport, StubFederationTransport,
     StubResponse, UreqFederationTransport,
 };
+pub use jws::verify_jws;
 pub use oidc::{
-    fuzz_parse_id_token_claims, verify_id_token_claims, verify_iss_param, verify_rs256,
-    AudienceEntry, DiscoveryDocument, GenericOidcConnector, IdTokenClaims, IdpAudience, Jwk,
-    JwksDoc,
+    fuzz_parse_id_token_claims, verify_id_token_claims, verify_iss_param, AudienceEntry,
+    DiscoveryDocument, GenericOidcConnector, IdTokenClaims, IdpAudience, Jwk, JwksDoc,
 };
 pub use presets::{lookup as preset_lookup, Preset};
 pub use service::{connector_callback_url, FederationOutcome, FederationService};

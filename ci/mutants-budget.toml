@@ -632,6 +632,7 @@ files = [
     "src/config/durations.rs",
     "src/config/editor.rs",
     "src/config/logo.rs",
+    "src/config/provider_advice.rs",
     "src/config/restart.rs",
 ]
 lib_tests = ["config"]

@@ -189,12 +189,21 @@ impl WebState {
     }
 
     #[must_use]
-    pub(super) fn outgoing_http(
+    pub(super) fn provider_http(
         &self,
     ) -> Arc<dyn crate::identity::federation::FederationHttpTransport> {
-        self.federation_http
-            .clone()
-            .unwrap_or_else(|| Arc::new(crate::identity::federation::UreqFederationTransport))
+        self.federation_http.clone().unwrap_or_else(|| {
+            Arc::new(crate::identity::federation::UreqFederationTransport::to_providers())
+        })
+    }
+
+    #[must_use]
+    pub(super) fn public_http(
+        &self,
+    ) -> Arc<dyn crate::identity::federation::FederationHttpTransport> {
+        self.federation_http.clone().unwrap_or_else(|| {
+            Arc::new(crate::identity::federation::UreqFederationTransport::to_public_hosts())
+        })
     }
 
     #[must_use]
