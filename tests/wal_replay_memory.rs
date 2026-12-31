@@ -68,6 +68,7 @@ const BATCH: usize = 500;
 fn config(dir: &Path, flush_bytes: usize) -> StorageConfig {
     let mut config = StorageConfig::dev(dir.to_path_buf());
     config.set_memtable_flush_bytes(flush_bytes);
+    config.wal_config.max_size = 128 * 1024 * 1024;
     config.compaction.enabled = false;
     config
 }

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::core::{Clock, EpochCell, RealmId, SystemClock};
+use crate::storage::dead_ranges::{files_to_read, DeadRanges};
 use crate::storage::disk_reserve::DiskReserve;
 use crate::storage::error::StorageError;
 use crate::storage::fs::{Fs, RealFs};
@@ -196,6 +197,7 @@ pub struct EmbeddedStorageEngine {
     compaction_lock: Mutex<()>,
     put_if_absent_lock: Mutex<()>,
     counter_lock: Mutex<()>,
+    dead_ranges: DeadRanges,
     fs: Arc<dyn Fs>,
     key_registry: Arc<KeyRegistry>,
     compaction: CompactionConfig,
@@ -310,6 +312,7 @@ impl EmbeddedStorageEngine {
             compaction_lock: Mutex::new(()),
             put_if_absent_lock: Mutex::new(()),
             counter_lock: Mutex::new(()),
+            dead_ranges: DeadRanges::default(),
             fs,
             key_registry,
             compaction: config.compaction,
@@ -421,10 +424,11 @@ impl EmbeddedStorageEngine {
         if self.active_memtable.should_flush() {
             self.flush_if_full()?;
         }
-        if self.wal.claim_early_flush() {
-            if let Err(e) = self.trigger_flush() {
-                self.wal.release_early_flush();
-                return Err(e);
+        if let Some(mut turn) = self.wal.turn_to_shorten() {
+            let mark = self.wal.mark()?;
+            self.trigger_flush()?;
+            if let Err(error) = self.wal.drop_records_before(mark, &*self.fs, &mut turn) {
+                tracing::warn!(%error, "the log keeps its flushed records until it is rotated");
             }
         }
         Ok(())
@@ -1127,8 +1131,14 @@ impl StorageEngine for EmbeddedStorageEngine {
             .with_label_values(&["visit_keys"])
             .start_timer();
 
+        let range = (realm_id.clone(), start.to_vec(), end.to_vec());
+        let dead_files = self.dead_ranges.noted(&range);
+        let listed_before_the_maps = self.sst_readers.load_full();
         let maps = self.active_memtable.maps();
+        #[cfg(test)]
+        crate::storage::dead_ranges::meanwhile();
         let sst_readers = self.sst_readers.load_full();
+        let to_read = files_to_read(dead_files.as_ref(), &sst_readers);
 
         let mut cursors: Vec<Box<dyn KeyCursor + '_>> = Vec::with_capacity(2 + sst_readers.len());
         cursors.push(Box::new(MemtableKeyCursor::new(
@@ -1142,10 +1152,15 @@ impl StorageEngine for EmbeddedStorageEngine {
                 parked, realm_id, start, end,
             )));
         }
-        for reader in sst_readers.iter() {
+        let memtables = cursors.len();
+        for reader in &sst_readers[..to_read] {
             cursors.push(Box::new(reader.key_cursor(realm_id, start, end)?));
         }
-        key_merge::visit_merged(&mut cursors, visit)
+        let walk = key_merge::visit_merged(&mut cursors, visit)?;
+        if Arc::ptr_eq(&listed_before_the_maps, &sst_readers) {
+            self.dead_ranges.note(range, &walk, memtables, &sst_readers);
+        }
+        Ok(())
     }
 
     fn visit_entries(
@@ -1181,7 +1196,7 @@ impl StorageEngine for EmbeddedStorageEngine {
         for reader in sst_readers.iter() {
             cursors.push(Box::new(reader.uncached_cursor(realm_id, start, end)?));
         }
-        key_merge::visit_merged_entries(&mut cursors, visit)
+        key_merge::visit_merged_entries(&mut cursors, visit).map(drop)
     }
 
     fn list_realms(&self) -> Result<Vec<RealmId>, StorageError> {

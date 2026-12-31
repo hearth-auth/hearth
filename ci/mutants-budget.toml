@@ -469,6 +469,7 @@ night = "sunday-a"
 files = [
     "src/storage/block_cache.rs",
     "src/storage/compaction_worker.rs",
+    "src/storage/dead_ranges.rs",
     "src/storage/key_merge.rs",
     "src/storage/paging.rs",
     "src/storage/sst.rs",

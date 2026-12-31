@@ -224,6 +224,8 @@ impl Memtable {
     {
         let outcome = write_sst(&parked);
         if outcome.is_ok() {
+            #[cfg(test)]
+            crate::storage::dead_ranges::meanwhile();
             self.flushing.store(None);
             if let Ok(mut published) = self.write_lock.lock_or_refuse() {
                 published.set(MemtableStateLabel::Flushing, 0, 0);

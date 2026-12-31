@@ -170,9 +170,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - **Cluster:** a node syncs its disk once for all changes that it applies together, not once per change. Many writes at the same time are faster.
 - **Cluster:** a leader that is stopped hands over to another node first. Before, the cluster had no leader for 4.5 to 6 s after each stop of a leader.
 - **Cluster:** the line `state machine apply complete` is logged at `debug`. It was one `info` line per write on every node.
+- The log of the storage engine is shortened at 3/4 of `storage.wal_max_size_bytes`, while writes go on. Before, the server stopped all writes when the log was full, for up to 13 disk syncs.
+- The default of `storage.max_writes_in_flight` is 128. It was 32, which one short pause of a healthy disk could fill. A stalled disk can hold up to 128 waiting writes, about 20 MB more memory. A value in your `hearth.yaml` stays as it is.
+- The threads that a stalled disk added for sign-ins and other requests end after 10 seconds without work, also under a steady load. They stayed until the load ended.
 
 ### Fixed
 
+- Fewer writes are refused with `503` and `HEARTH_CLUSTER_UNAVAILABLE` on a server that is not overloaded. The pauses of the storage engine filled `storage.max_writes_in_flight`, and more CPUs did not help. (#910, #937)
+- Token introspection does not stall every minute after many users were imported. A background job read one deleted row per imported user again each time. (#911)
 - The passkey button of the sign-in page works while the browser's passkey autofill waits in the background. (#1275)
 - A realm or server that has reached its session limit says so after the right password, with status `429`. It said that the credentials were wrong. (#1275)
 - A used or expired password link says so at once, before the person types a new password. (#1275)
